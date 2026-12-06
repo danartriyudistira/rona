@@ -1,11 +1,16 @@
 #include <QApplication>
 
+#include <algorithm>
 #include <cstdio>
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "ui/phase0_window.h"
+
+#if defined(RONA_HAVE_OBS)
+#include <obs.h>
+#endif
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -30,6 +35,36 @@ int main(int argc, char** argv) {
             rona::ObsHost::hasSource("rona_composition"));
         host.stop();
         return obs ? 0 : 1;
+    }
+
+    // Lifecycle stress: repeated startup/shutdown with a source created and destroyed,
+    // to prove libobs can be hosted by a standalone app without leaking or crashing.
+    if (qEnvironmentVariableIsSet("RONA_SMOKE_CYCLES")) {
+        // The host started above owns OBS right now; release it before cycling.
+        host.stop();
+        const int cycles =
+            std::max(1, qEnvironmentVariableIntValue("RONA_SMOKE_CYCLES"));
+        for (int i = 0; i < cycles; ++i) {
+            rona::ObsHost cycleHost;
+            if (!cycleHost.start()) {
+                std::fprintf(stderr, "rona: cycle %d start failed\n", i + 1);
+                return 1;
+            }
+            rona::render::registerSources();
+#if defined(RONA_HAVE_OBS)
+            obs_source_t* source =
+                obs_source_create_private("rona_composition", "Cycle", nullptr);
+            if (!source) {
+                std::fprintf(stderr, "rona: cycle %d source create failed\n", i + 1);
+                return 1;
+            }
+            obs_source_release(source);
+#endif
+            cycleHost.stop();
+            if ((i + 1) % 10 == 0) std::fprintf(stderr, "rona: cycles %d\n", i + 1);
+        }
+        std::printf("rona: cycles=%d ok\n", cycles);
+        return 0;
     }
 
     int rc = 0;

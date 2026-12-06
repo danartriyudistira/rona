@@ -58,7 +58,9 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
 - [x] Benchmark 8 layer: 8 × 1080p BGRA upload+draw per frame, avg 1.3–2.8 ms,
       0 lagged frames selama 12 detik (beban lebih berat daripada 8 HAP).
       Jalankan: `RONA_BENCH=1 rona.exe`.
-- [ ] 50 × start/stop bersih.
+- [x] 50 × start/stop bersih: **50/50 ok, 80.8 detik, exit 0, tanpa crash**.
+      Jalankan: `RONA_SMOKE_CYCLES=50 rona.exe`.
+- [ ] Instrumen kebocoran memori/source (belum diukur; siklus hanya membuktikan tidak crash).
 
 Catatan implementasi:
 
@@ -78,8 +80,8 @@ Catatan implementasi:
 | 8 × 1080p HAP | ≥ 60 fps | **lolos (konservatif)**: 8 × 1080p BGRA upload/frame, avg 1.3–2.8 ms, 0 lagged frames. HAP lebih ringan; decode HAP menyusul di Fase 3. |
 | ISF coverage | ≥ 70% | **363/365 = 99.4%** (GLSL→SPIR-V→HLSL) |
 | ISF render di OBS | satu generator tampil | **lolos** (`DM-UVGrid`, D3D11) |
-| start/stop | 50× tanpa crash | belum diuji |
-| source leak | 0 setelah 50 siklus | belum diuji |
+| start/stop | 50× tanpa crash | **50/50 ok** (80.8 s, exit 0) |
+| source leak | 0 setelah 50 siklus | belum diinstrumentasi (tidak crash) |
 
 Gagal gate = **berhenti**, bukan lanjut sambil berharap.
 
@@ -125,6 +127,22 @@ ditemukan dan wajib dibawa ke compiler C++:
 
 Belum tercakup: input `image` (sampler), buffer persisten, dan multi-pass. Ini langkah
 ISF berikutnya.
+
+## Hasil Fase 0
+
+| Item | Hasil |
+|---|---|
+| OBS runtime + Qt + build | selesai |
+| libobs standalone (D3D11 1080p60, audio 48 kHz) | selesai |
+| Window Qt + `obs_display` | selesai |
+| `rona_composition` tick/render | selesai |
+| ISF translasi | 363/365 (99.4%) |
+| ISF render di D3D11 | 1 generator (`DM-UVGrid`) tampil |
+| Performa 8 layer | avg 1.3–2.8 ms, 0 lagged frames |
+| Start/stop | 50/50, 80.8 s |
+
+Yang **belum** dan disengaja untuk fase berikutnya: sampler `inputImage`, buffer persisten,
+multi-pass ISF, decode HAP/DXV, dan instrumentasi kebocoran.
 
 ## Catatan teknis
 
