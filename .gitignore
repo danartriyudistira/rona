@@ -1,0 +1,20 @@
+# Build output
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+
+# Vendored binaries (fetched, never committed)
+vendor/
+
+# IDE
+.vs/
+.vscode/
+*.user
+CMakeUserPresets.json
+
+# Local scratch
+scratch/
+*.log
