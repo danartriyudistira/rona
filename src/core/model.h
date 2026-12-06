@@ -133,6 +133,7 @@ struct Composition {
     std::vector<LayerGroup> groups;
     Crossfader crossfader{};
     float reactivity = 1.0f;
+    LaunchQuantise launch_quantise = LaunchQuantise::Off;
     uint64_t next_id = 1;
 
     bool operator==(const Composition&) const = default;

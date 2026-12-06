@@ -62,8 +62,32 @@ Bukti: `docs/phase-1-ui.png`.
   layer belum berlaku untuk video. Solid fallback memakai blend, video belum.
 - Jalur texrender per layer sudah ditulis tetapi belum berfungsi di callback display
   (gambar setelah `gs_texrender_end` tidak muncul); ini pekerjaan berikutnya.
+- Preview masih menampilkan output, belum clip yang di-preview (pilar 4).
 - Hanya satu video per layer, belum ada ISF/generator di UI, belum ada audio.
-- Belum ada project save/load dari UI.
+
+## Pondasi playback (pilar 1–2) — selesai
+
+**Safety & lifecycle**
+- State renderer memakai snapshot di bawah `std::recursive_mutex`; UI dan graphics thread
+  tidak lagi membaca/menulis bersamaan.
+- `stopShown()` memanggil `obs_source_media_stop`, `dec_showing`, `dec_active`.
+- Sumber video yang tidak dipakai >30 detik dilepas otomatis (eviction tiap 5 detik).
+- Event `Ended`/`Error` dari renderer diantrekan dan dikuras UI tiap tick.
+
+**Playback**
+- `generation` per layer: trigger ulang clip yang sama **merestart** video.
+- Play mode: Loop, Once & hold, Once & clear (lewat setting `looping` + event `Ended`).
+- Autopilot: Off / Next / Previous / Random / First / Last, dijalankan saat clip berakhir.
+- Trigger style Normal/Toggle (Toggle = trigger clip aktif mengosongkan layer).
+- Quantize **Off / Beat / Bar**: launch masuk antrean dan dieksekusi pada boundary beat;
+  grid menandai sel queued (kuning), aktif (cyan), error (merah).
+- Menu klik-kanan pada sel: Trigger now, Play mode, Trigger style, Autopilot, Clear layer.
+
+**Test**: 58 assertion / 10 test case (`next_launch_beat`, `autopilot_column`, model,
+tempo).
+
+**Belum**: speed/reverse/ping-pong (butuh decoder sendiri), opacity/blend video (pilar 3),
+preview clip (pilar 4), save/load (pilar 5).
 
 ## Berikutnya
 

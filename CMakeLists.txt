@@ -37,6 +37,7 @@ target_link_libraries(rona PRIVATE Qt6::Widgets rona-core)
 add_library(rona-core STATIC
     src/core/types.cpp
     src/core/model.cpp
+    src/core/playback.cpp
 )
 target_include_directories(rona-core PUBLIC src vendor)
 target_compile_features(rona-core PUBLIC cxx_std_20)

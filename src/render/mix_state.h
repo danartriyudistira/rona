@@ -1,24 +1,105 @@
 #pragma once
 
+#include <cstdint>
+#include <mutex>
 #include <optional>
 #include <vector>
 
-namespace rona::core {
-struct Composition;
-}
+#include "core/model.h"
 
 namespace rona::render {
 
+/// Per-layer runtime state. Owned by the UI; the renderer only reads a copy.
+struct LayerRuntime {
+    std::optional<size_t> active; ///< active column, nullopt when the layer is empty
+    uint64_t clip_id = 0;         ///< id of the active clip (0 = none)
+    uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts
+    std::optional<size_t> queued; ///< column waiting for a quantise boundary
+    double queued_beat = 0.0;     ///< beat at which the queued launch fires
+};
+
+enum class MixEventKind { Ended, Error };
+
+struct MixEvent {
+    MixEventKind kind = MixEventKind::Ended;
+    size_t layer = 0;
+    uint64_t clip_id = 0;
+};
+
 /// The state the composition source draws each frame. Owned by the UI; the renderer
-/// only reads it on the graphics thread.
+/// takes an immutable view under `mutex`.
 struct MixState {
     const core::Composition* comp = nullptr;
-    /// Active column per layer, or nullopt for an empty layer.
-    std::vector<std::optional<size_t>> active;
+    std::vector<LayerRuntime> layers;
     float master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
+
+    /// Media events reported by the renderer, drained by the UI each tick.
+    std::vector<MixEvent> events;
+
+    std::recursive_mutex mutex;
 };
+
+/// An immutable copy of what the renderer needs for one frame.
+struct LayerView {
+    size_t index = 0;
+    float opacity = 1.0f;
+    core::BlendMode blend = core::BlendMode::Normal;
+    bool bypass = false;
+    bool solo = false;
+    std::optional<core::Clip> clip; ///< active clip, if any
+    uint64_t generation = 0;
+};
+
+struct MixView {
+    std::vector<LayerView> layers;
+    float master = 1.0f;
+    float comp_master = 1.0f;
+    double time = 0.0;
+    float beat = 0.0f;
+    bool any_solo = false;
+};
+
+inline MixView takeView(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+
+    MixView view;
+    view.master = state.master;
+    view.time = state.time;
+    view.beat = state.beat;
+    if (!state.comp) return view;
+    view.comp_master = state.comp->master;
+
+    const auto& layers = state.comp->layers;
+    view.layers.reserve(layers.size());
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const core::Layer& layer = layers[i];
+        LayerView lv;
+        lv.index = i;
+        lv.opacity = layer.opacity;
+        lv.blend = layer.blend;
+        lv.bypass = layer.bypass;
+        lv.solo = layer.solo;
+        view.any_solo = view.any_solo || layer.solo;
+
+        if (i < state.layers.size()) {
+            const LayerRuntime& rt = state.layers[i];
+            lv.generation = rt.generation;
+            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
+                lv.clip = layer.clips[*rt.active];
+        }
+        view.layers.push_back(std::move(lv));
+    }
+    return view;
+}
+
+inline std::vector<MixEvent> takeEvents(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    std::vector<MixEvent> events;
+    events.swap(state.events);
+    return events;
+}
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.
 void setMixState(MixState* state);

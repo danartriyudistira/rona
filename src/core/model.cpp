@@ -269,6 +269,7 @@ void to_json(json& j, const Composition& v) {
              {"groups", v.groups},
              {"crossfader", v.crossfader},
              {"reactivity", v.reactivity},
+             {"launch_quantise", std::string(to_string(v.launch_quantise))},
              {"next_id", v.next_id}};
 }
 
@@ -297,6 +298,8 @@ void from_json(const json& j, Composition& v) {
     if (const auto it = j.find("crossfader"); it != j.end() && it->is_object())
         v.crossfader = it->get<Crossfader>();
     v.reactivity = value_or<float>(j, "reactivity", 1.0f);
+    v.launch_quantise =
+        launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
 }
 

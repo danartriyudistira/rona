@@ -14,6 +14,7 @@ class QDoubleSpinBox;
 class QGridLayout;
 class QHBoxLayout;
 class QLabel;
+class QPoint;
 class QPushButton;
 class QSlider;
 class QTimer;
@@ -46,6 +47,9 @@ private:
     void addVideosDialog();
     void tick();
     void clearLayer(int layer);
+    void applyTriggerLocked(int layer, int column);
+    void handleEndedLocked(size_t layer, uint64_t clipId);
+    void showClipMenu(int layer, int column, const QPoint& globalPos);
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -57,12 +61,14 @@ private:
     QGridLayout* grid_ = nullptr;
     QHBoxLayout* rootLayout_ = nullptr;
     QDoubleSpinBox* bpmBox_ = nullptr;
+    QComboBox* quantiseBox_ = nullptr;
     QSlider* masterSlider_ = nullptr;
     QLabel* status_ = nullptr;
     QTimer* timer_ = nullptr;
     QElapsedTimer elapsed_;
     double time_ = 0.0;
     double lastTick_ = 0.0;
+    std::vector<std::optional<size_t>> errorColumn_;
 
     std::vector<QPushButton*> cells_;
     std::vector<QPushButton*> headers_;

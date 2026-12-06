@@ -25,6 +25,8 @@ constexpr std::pair<std::string_view, PlayMode> kPlay[] = {
     {"loop", PlayMode::Loop},       {"bounce", PlayMode::Bounce},
     {"random", PlayMode::Random},   {"once_clear", PlayMode::OnceClear},
     {"once_hold", PlayMode::OnceHold}};
+constexpr std::pair<std::string_view, LaunchQuantise> kQuantise[] = {
+    {"off", LaunchQuantise::Off}, {"beat", LaunchQuantise::Beat}, {"bar", LaunchQuantise::Bar}};
 constexpr std::pair<std::string_view, Autopilot> kAuto[] = {
     {"off", Autopilot::Off},         {"next", Autopilot::Next},
     {"previous", Autopilot::Previous}, {"random", Autopilot::Random},
@@ -71,6 +73,11 @@ std::string_view to_string(PlayMode v) {
         if (value == v) return name;
     return "loop";
 }
+std::string_view to_string(LaunchQuantise v) {
+    for (const auto& [name, value] : kQuantise)
+        if (value == v) return name;
+    return "off";
+}
 std::string_view to_string(Autopilot v) {
     for (const auto& [name, value] : kAuto)
         if (value == v) return name;
@@ -96,6 +103,7 @@ BlendMode blend_mode_from(std::string_view s, BlendMode fallback) { return from_
 CrossfadeSide crossfade_side_from(std::string_view s, CrossfadeSide fallback) { return from_name(s, kSide, fallback); }
 CrossfadeCurve crossfade_curve_from(std::string_view s, CrossfadeCurve fallback) { return from_name(s, kCurve, fallback); }
 PlayMode play_mode_from(std::string_view s, PlayMode fallback) { return from_name(s, kPlay, fallback); }
+LaunchQuantise launch_quantise_from(std::string_view s, LaunchQuantise fallback) { return from_name(s, kQuantise, fallback); }
 Autopilot autopilot_from(std::string_view s, Autopilot fallback) { return from_name(s, kAuto, fallback); }
 TriggerStyle trigger_style_from(std::string_view s, TriggerStyle fallback) { return from_name(s, kTrigger, fallback); }
 GeneratorKind generator_kind_from(std::string_view s, GeneratorKind fallback) { return from_name(s, kGenerator, fallback); }

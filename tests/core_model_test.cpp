@@ -1,6 +1,7 @@
 #include <catch_amalgamated.hpp>
 
 #include "core/model.h"
+#include "core/playback.h"
 #include "core/tempo.h"
 
 using namespace rona::core;
@@ -34,6 +35,33 @@ TEST_CASE("bpm is clamped to a usable range") {
     REQUIRE(clock.bpm() == Catch::Approx(20.0f));
     clock.set_bpm(1000.0f);
     REQUIRE(clock.bpm() == Catch::Approx(300.0f));
+}
+
+TEST_CASE("launch quantise snaps to the next boundary") {
+    REQUIRE(next_launch_beat(10.4, LaunchQuantise::Off) == Catch::Approx(10.4));
+    REQUIRE(next_launch_beat(10.4, LaunchQuantise::Beat) == Catch::Approx(11.0));
+    REQUIRE(next_launch_beat(10.0, LaunchQuantise::Beat) == Catch::Approx(11.0));
+    REQUIRE(next_launch_beat(10.4, LaunchQuantise::Bar) == Catch::Approx(12.0));
+    REQUIRE(next_launch_beat(12.0, LaunchQuantise::Bar) == Catch::Approx(16.0));
+    REQUIRE(next_launch_beat(3.0, LaunchQuantise::Bar, 3.0) == Catch::Approx(6.0));
+}
+
+TEST_CASE("autopilot picks the expected column") {
+    const std::vector<bool> has = {true, false, true, true, false};
+
+    REQUIRE_FALSE(autopilot_column(has, 0, Autopilot::Off).has_value());
+    REQUIRE(autopilot_column(has, 0, Autopilot::Next) == 2);
+    REQUIRE(autopilot_column(has, 3, Autopilot::Next) == 0);
+    REQUIRE(autopilot_column(has, 2, Autopilot::Previous) == 0);
+    REQUIRE(autopilot_column(has, 0, Autopilot::First) == 0);
+    REQUIRE(autopilot_column(has, 0, Autopilot::Last) == 3);
+
+    // Random picks among occupied columns only.
+    REQUIRE(autopilot_column(has, 0, Autopilot::Random, 0.0) == 0);
+    REQUIRE(autopilot_column(has, 0, Autopilot::Random, 0.99) == 3);
+
+    const std::vector<bool> empty = {false, false};
+    REQUIRE_FALSE(autopilot_column(empty, 0, Autopilot::Next).has_value());
 }
 
 TEST_CASE("enum names follow serde snake_case") {
