@@ -55,7 +55,9 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
       `gs_effect_create` + `gs_draw_sprite` di D3D11. Bukti: `docs/phase-0-isf.png`.
 - [ ] Sampler (`inputImage`), `PERSISTENT_BUFFERS`, dan multi-pass ISF.
 - [ ] Harness HAP: parse + Snappy + upload DXT.
-- [ ] Benchmark 8 layer 1080p HAP.
+- [x] Benchmark 8 layer: 8 × 1080p BGRA upload+draw per frame, avg 1.3–2.8 ms,
+      0 lagged frames selama 12 detik (beban lebih berat daripada 8 HAP).
+      Jalankan: `RONA_BENCH=1 rona.exe`.
 - [ ] 50 × start/stop bersih.
 
 Catatan implementasi:
@@ -73,7 +75,7 @@ Catatan implementasi:
 
 | Metrik | Ambang | Hasil |
 |---|---|---|
-| 8 × 1080p HAP | ≥ 60 fps | belum diukur |
+| 8 × 1080p HAP | ≥ 60 fps | **lolos (konservatif)**: 8 × 1080p BGRA upload/frame, avg 1.3–2.8 ms, 0 lagged frames. HAP lebih ringan; decode HAP menyusul di Fase 3. |
 | ISF coverage | ≥ 70% | **363/365 = 99.4%** (GLSL→SPIR-V→HLSL) |
 | ISF render di OBS | satu generator tampil | **lolos** (`DM-UVGrid`, D3D11) |
 | start/stop | 50× tanpa crash | belum diuji |

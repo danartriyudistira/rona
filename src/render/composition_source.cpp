@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include <obs.h>
 #include <util/bmem.h>
@@ -31,6 +32,12 @@ struct CompositionStub {
 
     gs_effect_t* effect = nullptr;
     bool effect_tried = false;
+
+    // Benchmark: 8 full-size uploads per frame, heavier than 8 HAP layers.
+    bool bench = false;
+    std::vector<gs_texture_t*> benchTex;
+    std::vector<uint8_t> benchBuf;
+    double nextLog = 0.0;
 };
 
 std::string executableDir() {
@@ -86,6 +93,49 @@ void drawSolid(CompositionStub* ctx) {
     gs_technique_end(tech);
 }
 
+void drawBench(CompositionStub* ctx) {
+    if (ctx->benchTex.empty()) {
+        ctx->benchBuf.resize(static_cast<size_t>(ctx->width) * ctx->height * 4);
+        for (int i = 0; i < 8; ++i) {
+            gs_texture_t* tex =
+                gs_texture_create(ctx->width, ctx->height, GS_BGRA, 1, nullptr, 0);
+            if (tex) ctx->benchTex.push_back(tex);
+        }
+        std::fprintf(stderr, "rona-bench: %zu textures %ux%u\n", ctx->benchTex.size(),
+                     ctx->width, ctx->height);
+    }
+
+    // Vary the source each frame so this is a real upload, not a cached copy.
+    const uint8_t v = static_cast<uint8_t>(ctx->time * 60.0);
+    uint32_t* px = reinterpret_cast<uint32_t*>(ctx->benchBuf.data());
+    const size_t count = ctx->benchBuf.size() / 4;
+    for (size_t i = 0; i < count; ++i) px[i] = 0xFF000000u | (v << 16) | (i & 0xFF);
+
+    gs_effect_t* opaqueFx = obs_get_base_effect(OBS_EFFECT_OPAQUE);
+    gs_eparam_t* image = gs_effect_get_param_by_name(opaqueFx, "image");
+    gs_technique_t* tech = gs_effect_get_technique(opaqueFx, "Draw");
+
+    for (gs_texture_t* tex : ctx->benchTex) {
+        gs_texture_set_image(tex, ctx->benchBuf.data(), ctx->width * 4, false);
+        gs_effect_set_texture(image, tex);
+        gs_technique_begin(tech);
+        gs_technique_begin_pass(tech, 0);
+        gs_draw_sprite(tex, 0, ctx->width, ctx->height);
+        gs_technique_end_pass(tech);
+        gs_technique_end(tech);
+    }
+
+    if (ctx->time >= ctx->nextLog) {
+        ctx->nextLog = ctx->time + 1.0;
+        const uint32_t total = obs_get_total_frames();
+        const uint32_t lagged = obs_get_lagged_frames();
+        const uint64_t avg = obs_get_average_frame_time_ns();
+        std::fprintf(stderr, "rona-bench t=%.0f fps=%.1f lagged=%u avg_ms=%.2f\n",
+                     ctx->time, avg ? 1e9 / static_cast<double>(avg) : 0.0, lagged,
+                     avg / 1e6);
+    }
+}
+
 void drawIsf(CompositionStub* ctx) {
     if (gs_eparam_t* p = gs_effect_get_param_by_name(ctx->effect, "TIME"))
         gs_effect_set_float(p, static_cast<float>(ctx->time));
@@ -118,11 +168,10 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
 
 void compositionDestroy(void* data) {
     auto* ctx = static_cast<CompositionStub*>(data);
-    if (ctx->effect) {
-        obs_enter_graphics();
-        gs_effect_destroy(ctx->effect);
-        obs_leave_graphics();
-    }
+    obs_enter_graphics();
+    if (ctx->effect) gs_effect_destroy(ctx->effect);
+    for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
+    obs_leave_graphics();
     delete ctx;
 }
 
@@ -136,6 +185,12 @@ void compositionTick(void* data, float seconds) {
 void compositionRender(void* data, gs_effect_t* effect) {
     (void)effect;
     auto* ctx = static_cast<CompositionStub*>(data);
+
+    if (!ctx->bench && std::getenv("RONA_BENCH")) ctx->bench = true;
+    if (ctx->bench) {
+        drawBench(ctx);
+        return;
+    }
 
     if (!ctx->effect_tried) {
         ctx->effect_tried = true;
