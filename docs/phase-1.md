@@ -282,12 +282,12 @@ Belum aktif: capture FFT nyata, listener MIDI/OSC/DMX, dan panel Dashboard untuk
 
 ## Clip Inspector: pemisahan Slider vs Non-Slider — selesai
 
-Urutan blok: **Clip & Trigger → Audio → Video → Opacity → Transform → Transport →
-Autopilot**. Efek/mask belum punya engine, jadi belum ditampilkan.
+Urutan blok aktif sekarang: **Transport → Autopilot → Video → Opacity**. Header &
+Trigger serta Audio dinonaktifkan sementara; Transform tetap disembunyikan.
 
 **Slider (ModSlider + laci modulasi):**
 - Opacity (di luar drawer Video, setelah Video).
-- Audio: Volume (-60..12 dB) dan Pan (-1..1), muncul untuk clip media.
+- Audio: Volume/Pan ada di state tetapi seksinya dinonaktifkan sementara.
 - Speed hanya saat Transport Clock = Timeline.
 - Transform (Position/Scale/Rotation/Anchor) **disembunyikan dulu**; state-nya sudah
   tersimpan dan UI-nya tinggal diaktifkan kembali saat masuk ke tahap transform.

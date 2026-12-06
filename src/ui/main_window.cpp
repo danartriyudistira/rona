@@ -1690,144 +1690,13 @@ void MainWindow::rebuildInspector() {
                         "local_file", clip.source.value("path", std::string())))
                   : QString();
 
-    auto addClipSlider = [this, &clip, updateClipProps](
-                             QVBoxLayout* target, const QString& label,
-                             const std::string& key, float value, float minimum,
-                             float maximum, float defaultValue, float displayScale,
-                             const QString& suffix,
-                             std::function<void(core::Clip&, float)> setter) {
-        core::ModConfig config;
-        if (const auto it = clip.modulation.find(key); it != clip.modulation.end()) {
-            config = it->second;
-        } else {
-            config.base = value;
-            config.min = minimum;
-            config.max = maximum;
-            config.modMin = minimum;
-            config.modMax = maximum;
-        }
-        auto* slider = new ModSlider(clipBody_);
-        slider->setLabel(label);
-        slider->setRange(minimum, maximum);
-        slider->setDisplay(displayScale, suffix);
-        slider->setDefaultValue(defaultValue);
-        slider->setConfig(config);
-        slider->setOnChange([updateClipProps, key,
-                             setter](const core::ModConfig& changed) {
-            updateClipProps([changed, key, setter](core::Clip& targetClip) {
-                setter(targetClip, changed.base);
-                targetClip.modulation[key] = changed;
-            });
-        });
-        target->addWidget(slider);
-    };
-    // Section order: Clip & Trigger, Audio, Video, Transform, Transport, Autopilot.
-    InspectorSection* headerSection = addSection(QStringLiteral("Clip & Trigger"));
-    InspectorSection* audioSection = addSection(QStringLiteral("Audio"));
+    // Requested order: Transport, Autopilot, Video, then Opacity. The header/trigger and
+    // audio blocks are disabled for now.
+    QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
+    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
     InspectorSection* videoSection =
         addSection(mediaClip ? QStringLiteral("Video") : QStringLiteral("Source"));
-    QVBoxLayout* header = headerSection->body();
-    QVBoxLayout* audio = audioSection->body();
     QVBoxLayout* src = videoSection->body();
-
-    // --- header & trigger (non-slider controls) ---
-    auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), clipBody_);
-    nameEdit->setPlaceholderText(QStringLiteral("Clip name"));
-    connect(nameEdit, &QLineEdit::editingFinished, this, [this, layer, column, nameEdit] {
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            auto& clips = comp_.layers[layer].clips;
-            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column])
-                clips[column]->name = nameEdit->text().toStdString();
-        }
-        refreshGrid();
-    });
-    addRow(header, QStringLiteral("Name"), nameEdit);
-
-    QString metadata = sourceId.isEmpty() ? type : sourceId;
-#if defined(RONA_HAVE_OBS)
-    if (void* live = render::acquireSource(clip.id)) {
-        auto* liveSource = static_cast<obs_source_t*>(live);
-        const int width = static_cast<int>(obs_source_get_width(liveSource));
-        const int height = static_cast<int>(obs_source_get_height(liveSource));
-        const int64_t duration = obs_source_media_get_duration(liveSource);
-        if (width > 0 && height > 0)
-            metadata += QStringLiteral(" | %1x%2").arg(width).arg(height);
-        if (duration > 0)
-            metadata += QStringLiteral(" | %1 s").arg(duration / 1000.0, 0, 'f', 2);
-        obs_source_release(liveSource);
-    }
-#endif
-    auto* metadataLabel = new QLabel(metadata, clipBody_);
-    metadataLabel->setWordWrap(true);
-    metadataLabel->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-    header->addWidget(metadataLabel);
-
-    auto* targetBox = new QComboBox(clipBody_);
-    targetBox->addItem(QStringLiteral("Composition"));
-    targetBox->addItem(QStringLiteral("Active Layer"));
-    targetBox->addItem(QStringLiteral("Own Layer"));
-    targetBox->addItem(QStringLiteral("Free Layer"));
-    targetBox->setCurrentIndex(std::clamp(clip.clip_target, 0, 3));
-    connect(targetBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [updateClipProps](int index) {
-                updateClipProps([index](core::Clip& c) { c.clip_target = index; });
-            });
-    addRow(header, QStringLiteral("Target"), targetBox);
-
-    auto* triggerStyle = new QComboBox(clipBody_);
-    triggerStyle->addItem(QStringLiteral("Normal"));
-    triggerStyle->addItem(QStringLiteral("Toggle"));
-    triggerStyle->setCurrentIndex(clip.trigger == core::TriggerStyle::Toggle ? 1 : 0);
-    connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [updateClipProps](int index) {
-                updateClipProps([index](core::Clip& c) {
-                    c.trigger = index == 1 ? core::TriggerStyle::Toggle
-                                           : core::TriggerStyle::Normal;
-                });
-            });
-    addRow(header, QStringLiteral("Trigger"), triggerStyle);
-
-    auto* beatSnap = new QComboBox(clipBody_);
-    beatSnap->addItem(QStringLiteral("Composition"));
-    beatSnap->addItem(QStringLiteral("1 Beat"));
-    beatSnap->addItem(QStringLiteral("1 Bar"));
-    beatSnap->addItem(QStringLiteral("2 Bars"));
-    beatSnap->addItem(QStringLiteral("4 Bars"));
-    beatSnap->setCurrentIndex(std::clamp(clip.beat_snap, 0, 4));
-    connect(beatSnap, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [updateClipProps](int index) {
-                updateClipProps([index](core::Clip& c) { c.beat_snap = index; });
-            });
-    addRow(header, QStringLiteral("Beat snap"), beatSnap);
-
-    auto* ignoreColumn = new QCheckBox(QStringLiteral("Ignore column trigger"), clipBody_);
-    ignoreColumn->setChecked(clip.ignore_column);
-    connect(ignoreColumn, &QCheckBox::toggled, this, [updateClipProps](bool on) {
-        updateClipProps([on](core::Clip& c) { c.ignore_column = on; });
-    });
-    header->addWidget(ignoreColumn);
-
-    // --- audio (media clips normally have a track; also honour the live source flag) ---
-    bool hasAudio = mediaClip;
-#if defined(RONA_HAVE_OBS)
-    if (void* live = render::acquireSource(clip.id)) {
-        auto* liveSource = static_cast<obs_source_t*>(live);
-        hasAudio = (obs_source_get_output_flags(liveSource) & OBS_SOURCE_AUDIO) != 0;
-        obs_source_release(liveSource);
-    }
-#endif
-    audioSection->setVisible(hasAudio);
-    if (hasAudio) {
-        addClipSlider(audio, QStringLiteral("Volume"), "audio/volume", clip.volume_db,
-                      -60.0f, 12.0f, 0.0f, 1.0f, QStringLiteral(" dB"),
-                      [](core::Clip& c, float value) { c.volume_db = value; });
-        addClipSlider(audio, QStringLiteral("Pan"), "audio/pan", clip.pan, -1.0f, 1.0f,
-                      0.0f, 100.0f, QStringLiteral("%"),
-                      [](core::Clip& c, float value) { c.pan = value; });
-    }
-
-
     // Opacity sits after the Video drawer and outside it, so it stays visible when the
     // drawer is collapsed.
     core::ModConfig opacityConfig;
@@ -1852,9 +1721,6 @@ void MainWindow::rebuildInspector() {
         });
     });
     clipForm_->addWidget(clipOpacitySlider_);
-
-    QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
-    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
 
     auto* resizeMode = new QComboBox(clipBody_);
     resizeMode->addItem(QStringLiteral("Fill"));
