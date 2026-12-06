@@ -48,7 +48,10 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
 - [x] `rona_composition` stub: `video_tick` + `video_render` (warna berubah tiap frame,
       terbukti `rgb(241,49,38)` → `rgb(94,240,246)` dalam 2 detik).
       Bukti: `docs/phase-0-composition.png`.
-- [ ] Harness ISF: glslang → SPIRV-Cross → `.effect`, jalankan pack 345 shader.
+- [x] Harness ISF: glslang → SPIRV-Cross → HLSL. **363/365 (99.4%)** lolos; dua sisanya
+      shader invalid (`vec3(vec2, float, float)`), bukan batas translasi.
+      Catatan: HLSL belum dibungkus jadi `.effect` OBS; itu langkah berikutnya.
+- [ ] Bungkus HLSL → `.effect` dan uji `gs_effect_create` di graphics thread.
 - [ ] Harness HAP: parse + Snappy + upload DXT.
 - [ ] Benchmark 8 layer 1080p HAP.
 - [ ] 50 × start/stop bersih.
@@ -66,14 +69,36 @@ Catatan implementasi:
 
 ## Gate
 
-| Metrik | Ambang | Keputusan jika gagal |
+| Metrik | Ambang | Hasil |
 |---|---|---|
-| 8 × 1080p HAP | ≥ 60 fps | evaluasi ulang engine |
-| ISF coverage | ≥ 70% | fallback backend-native / hentikan |
-| start/stop | 50× tanpa crash | perbaiki `obs_host` sebelum lanjut |
-| source leak | 0 setelah 50 siklus | perbaiki lifecycle |
+| 8 × 1080p HAP | ≥ 60 fps | belum diukur |
+| ISF coverage | ≥ 70% | **363/365 = 99.4%** (GLSL→SPIR-V→HLSL) |
+| start/stop | 50× tanpa crash | belum diuji |
+| source leak | 0 setelah 50 siklus | belum diuji |
 
 Gagal gate = **berhenti**, bukan lanjut sambil berharap.
+
+## Probe ISF
+
+`scripts/isf-probe.ps1` mengukur translasi tanpa OBS: parse header ISF, susun prelude,
+kompilasi dengan `glslang -G --auto-map-locations`, lalu `spirv-cross --hlsl`.
+
+```powershell
+.\scripts\bootstrap-shadertools.ps1        # sekali
+.\scripts\isf-probe.ps1 -Report failures.txt
+```
+
+Hasil pada pack `syntetika-visual/shaders` (365 file):
+
+```
+total=365 spv_ok=363 hlsl_ok=363 fail=2
+```
+
+Yang perlu ditambahkan harness supaya setara: `gl_FragColor`/`texture2D` shim, built-in
+audio (`audioBass`, `audioMid`, `audioHigh`, `audioLevel`, `audioBeat`, `audioBeatPhase`,
+`audioSpectralCentroid`), `sampleFFT`/`sampleWaveform`, sampler untuk `PERSISTENT_BUFFERS`
+dan `PASSES.TARGET`, serta rename keyword (`centroid`, `patch`). Semua sudah ada di probe
+dan harus dibawa ke compiler C++.
 
 ## Catatan teknis
 
