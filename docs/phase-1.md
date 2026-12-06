@@ -172,19 +172,17 @@ autopilot tersebar.
 
 Urutan panel sekarang mengikuti panel Clip Resolume (atas → bawah):
 
-1. **Header** — nama, thumbnail live, tipe, posisi Layer/Column, path, lalu info teknis
-   (Format, Resolution, Duration, FPS bila ada, Clip ID). Resolution/Duration di-refresh
-   tiap 0,5 detik dari sumber OBS yang hidup.
-2. **Trigger & Sync** — Trigger style (Normal/Toggle), Beat snap per clip
+1. **Autopilot** — Off / Next / Previous / Random / First / Last.
+2. **Transport** — Play mode (Loop / Play once & hold / Play once & clear), Speed
+   (0,1–4,0x, live ke `speed_percent`), Trigger (Normal/Toggle), Beat snap per clip
    (Composition / 1 Beat / 1 Bar / 2 Bars / 4 Bars), dan Ignore column trigger.
-3. **Autopilot** — Off / Next / Previous / Random / First / Last.
-4. **Transport** — Play mode (Loop / Play once & hold / Play once & clear) dan Speed
-   (0,1–4,0x) yang dikirim live ke OBS lewat `speed_percent`.
-5. **Transition** — Duration per clip; nilai minimum menampilkan **Layer default**.
-6. **Video** — Opacity (slider live), Width/Height (Auto = fit; keduanya diisi =
-   stretch), Blend Mode (Layer Determined + 9 mode), lalu parameter sumber
-   (patch file, File, Restart, Hardware decode, Close when inactive). Loop/Clear on media
-   end tidak diduplikasi karena sudah diatur Transport.
+3. **Transition** — Duration per clip; nilai minimum menampilkan **Layer default**.
+4. **Video** — Opacity (slider live), Width/Height (Auto = fit; satu axis mengikuti rasio
+   sumber, dua axis = stretch), Blend Mode (Layer Determined + 9 mode), lalu parameter
+   sumber (patch file, File, Restart, Hardware decode, Close when inactive).
+
+Header identitas (nama/thumbnail/info) dan seksi Trigger terpisah sudah dihapus; kontrol
+trigger dipindah ke dalam Transport sesuai permintaan.
 
 State baru pada `core::Clip` dan `.syntetika`:
 - `beat_snap` (0 = ikut komposisi, 1 = 1 beat, 2 = 1 bar, 3 = 2 bars, 4 = 4 bars).
