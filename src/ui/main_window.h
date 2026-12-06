@@ -133,6 +133,9 @@ private:
     ModSlider* clipOpacitySlider_ = nullptr;
     ModSlider* clipSpeedSlider_ = nullptr;
     TrimBar* clipTrimBar_ = nullptr;
+    QDoubleSpinBox* clipInSpin_ = nullptr;
+    QDoubleSpinBox* clipOutSpin_ = nullptr;
+    QLabel* clipPlayheadLabel_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};

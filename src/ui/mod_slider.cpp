@@ -16,7 +16,6 @@
 #include <QPolygonF>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -572,12 +571,6 @@ void ModSlider::setEffective(float value) {
     bar_->setEffective(effective_);
     updateBadge();
     if (!editing_) updateValueText();
-}
-
-void ModSlider::setBands(const std::array<float, 3>& bands) {
-    for (QWidget* widget : findChildren<QWidget*>()) {
-        if (auto* meter = dynamic_cast<BandMeter*>(widget)) meter->setLevels(bands);
-    }
 }
 
 void ModSlider::setBase(float value, bool notify) {

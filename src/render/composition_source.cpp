@@ -1,4 +1,4 @@
-﻿#include "render/composition_source.h"
+#include "render/composition_source.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <algorithm>
@@ -80,7 +80,6 @@ struct CompositionStub {
         bool endedReported = false;
         double lastViewTime = 0.0;
         double lastRandomTime = -1.0;
-        int lastManaged = -1;
 
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
@@ -904,10 +903,8 @@ void drawPreview(CompositionStub* ctx) {
         ctx->previewTransport.lastViewTime = view.time;
         if (media) {
             applyPlayMode(source, *view.clip, managed);
-            ctx->previewTransport.lastManaged = managed ? 1 : 0;
         }
-        ctx->previewShown = source;
-        ctx->previewGen = view.generation;
+        ctx->previewShown = source;        ctx->previewGen = view.generation;
 
         ctx->previewItem = obs_scene_add(ctx->previewScene, source);
         if (ctx->previewItem) {
@@ -943,15 +940,6 @@ void drawPreview(CompositionStub* ctx) {
             }
         }
 
-        const bool managed =
-            view.clip->transport_mode != 0 || view.clip->direction != 0 ||
-            view.clip->beat_loop > 0 || view.clip->play_mode != core::PlayMode::Loop ||
-            view.clip->in_point >= 0.0f || view.clip->out_point > 0.0f;
-        if (ctx->previewTransport.lastManaged != (managed ? 1 : 0)) {
-            // Only remember the mode; do NOT call obs_source_update here. Updating the
-            // media source on every trim edit restarts/pauses playback.
-            ctx->previewTransport.lastManaged = managed ? 1 : 0;
-        }
         enforceTransport(ctx, ctx->previewTransport, *view.clip, source, view.time,
                          view.beat, -1);
     }
@@ -1041,7 +1029,6 @@ void drawMix(CompositionStub* ctx) {
                 slot.endedReported = false;
                 slot.lastViewTime = view.time;
                 slot.lastRandomTime = -1.0;
-                slot.lastManaged = -1;
             };
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -1054,7 +1041,6 @@ void drawMix(CompositionStub* ctx) {
                 if (media) {
                     resetTransport();
                     applyPlayMode(source, *clip, managed);
-                    slot.lastManaged = managed ? 1 : 0;
                     obs_source_media_restart(source);
                 }
                 changed = true;
@@ -1064,7 +1050,6 @@ void drawMix(CompositionStub* ctx) {
                 if (media) {
                     resetTransport();
                     applyPlayMode(source, *clip, managed);
-                    slot.lastManaged = managed ? 1 : 0;
                     obs_source_media_restart(source);
                 }
             }

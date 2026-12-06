@@ -1437,7 +1437,8 @@ void MainWindow::updateClipModulation() {
 }
 
 void MainWindow::updateClipTransport() {
-    if (!clipTrimBar_ || !lastCell_ || clipTrimBar_->isDragging()) return;
+    if (!clipTrimBar_ || !lastCell_) return;
+    const bool dragging = clipTrimBar_->isDragging();
 
     core::Clip clip;
     {
@@ -1471,10 +1472,28 @@ void MainWindow::updateClipTransport() {
         clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
                               : duration;
 
-    clipTrimBar_->setDuration(duration);
-    clipTrimBar_->setRange(trimIn, trimOut);
+    if (!dragging) {
+        clipTrimBar_->setDuration(duration);
+        clipTrimBar_->setRange(trimIn, trimOut);
+        clipTrimBar_->setCuePoints(clip.cue_points);
+
+        if (clipInSpin_ && !clipInSpin_->hasFocus()) {
+            const QSignalBlocker block(clipInSpin_);
+            clipInSpin_->setRange(0.0, duration);
+            clipInSpin_->setValue(trimIn);
+        }
+        if (clipOutSpin_ && !clipOutSpin_->hasFocus()) {
+            const QSignalBlocker block(clipOutSpin_);
+            clipOutSpin_->setRange(0.0, duration);
+            clipOutSpin_->setValue(trimOut);
+        }
+    }
+
+    // Always keep the playhead live, even while a handle is being dragged.
     clipTrimBar_->setPlayhead(playhead);
-    clipTrimBar_->setCuePoints(clip.cue_points);
+    if (clipPlayheadLabel_)
+        clipPlayheadLabel_->setText(
+            QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
 }
 
 void MainWindow::openInteractWindow(int layer, int column) {
@@ -1591,6 +1610,9 @@ void MainWindow::rebuildInspector() {
     clipOpacitySlider_ = nullptr;
     clipSpeedSlider_ = nullptr;
     clipTrimBar_ = nullptr;
+    clipInSpin_ = nullptr;
+    clipOutSpin_ = nullptr;
+    clipPlayheadLabel_ = nullptr;
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
@@ -2095,6 +2117,117 @@ void MainWindow::rebuildInspector() {
             clipBody_);
         trimHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
         transport->addWidget(trimHint);
+
+        auto* trimRow = new QHBoxLayout();
+        trimRow->setSpacing(5);
+
+        auto makeTimeSpin = [this, duration](double value) {
+            auto* spin = new QDoubleSpinBox(clipBody_);
+            spin->setRange(0.0, duration);
+            spin->setDecimals(2);
+            spin->setSingleStep(0.05);
+            spin->setSuffix(QStringLiteral(" s"));
+            spin->setValue(value);
+            return spin;
+        };
+
+        auto* inLabel = new QLabel(QStringLiteral("In"), clipBody_);
+        inLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        trimRow->addWidget(inLabel);
+        clipInSpin_ = makeTimeSpin(trimIn);
+        clipInSpin_->setFixedWidth(84);
+        trimRow->addWidget(clipInSpin_);
+
+        auto* outLabel = new QLabel(QStringLiteral("Out"), clipBody_);
+        outLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        trimRow->addWidget(outLabel);
+        clipOutSpin_ = makeTimeSpin(trimOut);
+        clipOutSpin_->setFixedWidth(84);
+        trimRow->addWidget(clipOutSpin_);
+
+        auto* resetTrim = new QPushButton(QStringLiteral("Reset"), clipBody_);
+        resetTrim->setFixedHeight(22);
+        trimRow->addWidget(resetTrim);
+
+        auto* addCue = new QPushButton(QStringLiteral("Cue"), clipBody_);
+        addCue->setFixedHeight(22);
+        addCue->setToolTip(QStringLiteral("Add a cue at the current playhead"));
+        trimRow->addWidget(addCue);
+
+        trimRow->addStretch();
+        clipPlayheadLabel_ = new QLabel(QStringLiteral("0.00 s"), clipBody_);
+        clipPlayheadLabel_->setStyleSheet(
+            QStringLiteral("color:#4FE6DA;font-size:10px;"));
+        trimRow->addWidget(clipPlayheadLabel_);
+        transport->addLayout(trimRow);
+
+        connect(clipInSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this, updateClipProps](double value) {
+                    const double out = clipOutSpin_ ? clipOutSpin_->value() : value + 0.05;
+                    const double in = std::clamp(value, 0.0, out - 0.05);
+                    if (clipInSpin_ && std::fabs(in - value) > 0.0001) {
+                        const QSignalBlocker block(clipInSpin_);
+                        clipInSpin_->setValue(in);
+                    }
+                    updateClipProps([in](core::Clip& c) {
+                        c.in_point = static_cast<float>(in);
+                    });
+                    if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+                });
+        connect(clipOutSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this, updateClipProps, duration](double value) {
+                    const double in = clipInSpin_ ? clipInSpin_->value() : 0.0;
+                    const double out = std::clamp(value, in + 0.05, duration);
+                    if (clipOutSpin_ && std::fabs(out - value) > 0.0001) {
+                        const QSignalBlocker block(clipOutSpin_);
+                        clipOutSpin_->setValue(out);
+                    }
+                    updateClipProps([out](core::Clip& c) {
+                        c.out_point = static_cast<float>(out);
+                    });
+                    if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+                });
+        connect(resetTrim, &QPushButton::clicked, this, [this, updateClipProps, duration] {
+            updateClipProps([duration](core::Clip& c) {
+                c.in_point = 0.0f;
+                c.out_point = static_cast<float>(duration);
+            });
+            if (clipInSpin_) {
+                const QSignalBlocker block(clipInSpin_);
+                clipInSpin_->setValue(0.0);
+            }
+            if (clipOutSpin_) {
+                const QSignalBlocker block(clipOutSpin_);
+                clipOutSpin_->setValue(duration);
+            }
+            if (clipTrimBar_) clipTrimBar_->setRange(0.0, duration);
+        });
+        connect(addCue, &QPushButton::clicked, this, [this, updateClipProps, trimClipId,
+                                                     layer, column] {
+            double seconds = 0.0;
+#if defined(RONA_HAVE_OBS)
+            if (void* live = render::acquireSource(trimClipId)) {
+                auto* source = static_cast<obs_source_t*>(live);
+                seconds = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+                obs_source_release(source);
+            }
+#endif
+            std::vector<float> cues;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                cues = clips[column]->cue_points;
+            }
+            const bool exists = std::any_of(cues.begin(), cues.end(), [seconds](float cue) {
+                return std::fabs(static_cast<double>(cue) - seconds) < 0.2;
+            });
+            if (!exists) cues.push_back(static_cast<float>(seconds));
+            std::sort(cues.begin(), cues.end());
+            updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
+            if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+        });
 
         auto* transportMode = new QComboBox(clipBody_);
         transportMode->addItem(QStringLiteral("Timeline"));

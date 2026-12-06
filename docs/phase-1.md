@@ -313,9 +313,12 @@ Clip Inspector/state/serialisasi).
 
 - **State Clip** baru: `in_point`, `out_point` (detik, −1 = awal/akhir media), `cue_points`,
   `playhead`, dan `beats` (cycle BPM). Semua tersimpan di `.syntetika`.
-- **UI**: `TrimBar` di atas seksi Transport — track gelap, region trim, dua handle In/Out
-  yang bisa digeser, playhead real-time, dan marker cue (double-click menambah/menghapus,
-  klik marker untuk lompat). Klik/drag track untuk scrub (`obs_source_media_set_time`).
+- **UI**: `TrimBar` di atas seksi Transport — track gelap, region trim, handle **In (cyan)**
+  dan **Out (magenta)** yang bisa digeser, playhead real-time, dan marker cue
+  (double-click menambah/menghapus, klik marker untuk lompat). Di bawahnya ada field
+  numerik **In/Out** (presisi 0,01 s), tombol **Reset**, tombol **Cue**, dan readout
+  playhead `pos / durasi`. Drag handle memperbarui tampilan secara langsung; tick
+  inspector tidak menimpa posisi selama drag.
 - **Renderer**: trim selalu di-clamp ke durasi media dengan jarak minimum 50 ms.
   - Loop: native playback + seek ke `in` saat melewati `out`.
   - Ping-pong, reverse, random, BPM, dan beat loop: playhead dijalankan sendiri (source

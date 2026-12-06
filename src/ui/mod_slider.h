@@ -40,9 +40,6 @@ public:
     void setOnChange(std::function<void(const core::ModConfig&)> callback);
     void setEffective(float value);
 
-    /// Optional live FFT bands (0..1) for the meter in FFT modes.
-    void setBands(const std::array<float, 3>& bands);
-
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
