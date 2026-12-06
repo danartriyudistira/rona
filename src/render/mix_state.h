@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -40,6 +41,13 @@ struct PreviewState {
     uint64_t generation = 0;
 };
 
+/// A control command for the preview transport, sent from the UI to the renderer.
+struct PreviewCommand {
+    enum Kind { PlayPause, Restart, Seek } kind = PlayPause;
+    bool paused = false;
+    double seconds = 0.0;
+};
+
 /// The state the composition source draws each frame. Owned by the UI; the renderer
 /// takes an immutable view under `mutex`.
 struct MixState {
@@ -54,6 +62,14 @@ struct MixState {
     std::vector<MixEvent> events;
     /// Captured thumbnails for the grid, drained by the UI each tick.
     std::vector<ThumbEvent> thumbs;
+    /// Preview transport commands, drained by the renderer each frame.
+    std::vector<PreviewCommand> previewCommands;
+
+    // Preview transport state, reported by the renderer each frame.
+    bool previewHasClip = false;
+    bool previewPlaying = false;
+    int64_t previewTimeMs = 0;
+    int64_t previewDurationMs = 0;
 
     std::recursive_mutex mutex;
 };
@@ -68,6 +84,7 @@ struct LayerView {
     bool solo = false;
     std::optional<core::Clip> clip; ///< active clip, if any
     uint64_t generation = 0;
+    float crossfadeGain = 1.0f;
 };
 
 struct MixView {
@@ -101,6 +118,19 @@ inline MixView takeView(MixState& state) {
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
         view.any_solo = view.any_solo || layer.solo;
+
+        const float position = state.comp->crossfader.position;
+        float towards = 1.0f;
+        if (layer.crossfade == core::CrossfadeSide::A)
+            towards = 1.0f - position;
+        else if (layer.crossfade == core::CrossfadeSide::B)
+            towards = position;
+        if (layer.crossfade != core::CrossfadeSide::None &&
+            state.comp->crossfader.curve == core::CrossfadeCurve::FullCentre) {
+            const float doubled = towards * 2.0f;
+            towards = doubled < 1.0f ? doubled : 1.0f;
+        }
+        lv.crossfadeGain = layer.crossfade == core::CrossfadeSide::None ? 1.0f : towards;
 
         if (i < state.layers.size()) {
             const LayerRuntime& rt = state.layers[i];
@@ -138,6 +168,18 @@ inline std::vector<ThumbEvent> takeThumbs(MixState& state) {
     std::vector<ThumbEvent> thumbs;
     thumbs.swap(state.thumbs);
     return thumbs;
+}
+
+inline std::vector<PreviewCommand> takePreviewCommands(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    std::vector<PreviewCommand> commands;
+    commands.swap(state.previewCommands);
+    return commands;
+}
+
+inline void sendPreviewCommand(MixState& state, PreviewCommand command) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    state.previewCommands.push_back(command);
 }
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.

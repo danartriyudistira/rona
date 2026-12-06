@@ -101,6 +101,9 @@ struct CompositionStub {
     gs_texrender_t* thumbTr = nullptr;
     gs_stagesurf_t* thumbStage = nullptr;
     std::unordered_map<uint64_t, double> captured;
+
+    uint32_t outW = 0;
+    uint32_t outH = 0;
 };
 
 std::string executableDir() {
@@ -481,8 +484,15 @@ void stopPreview(CompositionStub* ctx) {
 void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
     const PreviewView view = takePreview(*g_mix);
+    const auto commands = takePreviewCommands(*g_mix);
+
     if (!view.clip || sourceType(view.clip->source) != "video") {
         stopPreview(ctx);
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        g_mix->previewHasClip = false;
+        g_mix->previewPlaying = false;
+        g_mix->previewTimeMs = 0;
+        g_mix->previewDurationMs = 0;
         return;
     }
 
@@ -498,6 +508,12 @@ void drawPreview(CompositionStub* ctx) {
         ctx->previewSceneSrc = obs_scene_get_source(ctx->previewScene);
         obs_source_inc_showing(ctx->previewSceneSrc);
         obs_source_inc_active(ctx->previewSceneSrc);
+    }
+
+    if (ctx->outW != g_outputW || ctx->outH != g_outputH) {
+        ctx->outW = g_outputW;
+        ctx->outH = g_outputH;
+        if (ctx->previewItem) fitItem(ctx->previewItem);
     }
 
     if (ctx->previewShown != source || ctx->previewGen != view.generation ||
@@ -527,6 +543,29 @@ void drawPreview(CompositionStub* ctx) {
         obs_source_media_restart(source);
     }
 
+    for (const PreviewCommand& command : commands) {
+        switch (command.kind) {
+        case PreviewCommand::PlayPause:
+            obs_source_media_play_pause(source, command.paused);
+            break;
+        case PreviewCommand::Restart:
+            obs_source_media_restart(source);
+            break;
+        case PreviewCommand::Seek:
+            obs_source_media_set_time(source, static_cast<int64_t>(command.seconds * 1000.0));
+            break;
+        }
+    }
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        g_mix->previewHasClip = true;
+        g_mix->previewPlaying =
+            obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        g_mix->previewTimeMs = obs_source_media_get_time(source);
+        g_mix->previewDurationMs = obs_source_media_get_duration(source);
+    }
+
     obs_source_video_render(ctx->previewSceneSrc);
     captureThumb(ctx, view.clip->id, source, ctx->time);
 }
@@ -538,6 +577,15 @@ void drawMix(CompositionStub* ctx) {
     const MixView view = takeView(*mix);
     ensureScene(ctx);
     if (!ctx->scene) return;
+
+    if (ctx->outW != g_outputW || ctx->outH != g_outputH) {
+        ctx->outW = g_outputW;
+        ctx->outH = g_outputH;
+        for (auto& slot : ctx->slots) {
+            if (slot.item) fitItem(slot.item);
+            if (slot.oldItem) fitItem(slot.oldItem);
+        }
+    }
 
     restoreViewport();
 
@@ -553,7 +601,7 @@ void drawMix(CompositionStub* ctx) {
         if (!skipped && layer.clip) clip = &*layer.clip;
 
         const float base =
-            layer.opacity * view.comp_master * view.master;
+            layer.opacity * layer.crossfadeGain * view.comp_master * view.master;
 
         if (!clip) {
             if (slot.item) {
@@ -655,7 +703,8 @@ void drawMix(CompositionStub* ctx) {
     gs_enable_blending(true);
     for (const LayerView& layer : view.layers) {
         if (layer.clip && sourceType(layer.clip->source) != "video") {
-            const float opacity = layer.opacity * view.comp_master * view.master;
+            const float opacity =
+                layer.opacity * layer.crossfadeGain * view.comp_master * view.master;
             vec4 color = clipColor(layer.clip->id, view.time);
             color.w = opacity;
             drawSolid(ctx, color);

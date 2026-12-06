@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -290,25 +291,58 @@ void MainWindow::buildUi() {
     monitorLayout->addWidget(clipPreview_);
 
     auto* transport = new QHBoxLayout();
-    auto* playPause = new QPushButton(QStringLiteral("Play"), monitors);
-    playPause->setEnabled(false);
-    playPause->setToolTip(QStringLiteral("Transport preview menyusul"));
-    auto* cue = new QPushButton(QStringLiteral("Cue"), monitors);
-    cue->setEnabled(false);
-    auto* scrub = new QSlider(Qt::Horizontal, monitors);
-    scrub->setRange(0, 1000);
-    scrub->setEnabled(false);
-    auto* position = new QLabel(QStringLiteral("0.0s / 0.0s"), monitors);
-    position->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-    transport->addWidget(playPause);
-    transport->addWidget(cue);
-    transport->addWidget(scrub, 1);
-    transport->addWidget(position);
+    playPause_ = new QPushButton(QStringLiteral("Play"), monitors);
+    playPause_->setToolTip(QStringLiteral("Play or pause the preview clip"));
+    cueButton_ = new QPushButton(QStringLiteral("Cue"), monitors);
+    cueButton_->setToolTip(QStringLiteral("Restart the preview clip"));
+    scrub_ = new QSlider(Qt::Horizontal, monitors);
+    scrub_->setRange(0, 1000);
+    previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), monitors);
+    previewTime_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
+    liveButton_->setCheckable(true);
+    liveButton_->setChecked(true);
+    liveButton_->setToolTip(QStringLiteral("Preview follows the clip that is triggered"));
+
+    connect(playPause_, &QPushButton::clicked, this, [this] {
+        render::PreviewCommand command;
+        command.kind = render::PreviewCommand::PlayPause;
+        command.paused = previewPlaying_;
+        render::sendPreviewCommand(mix_, command);
+    });
+    connect(cueButton_, &QPushButton::clicked, this, [this] {
+        render::PreviewCommand command;
+        command.kind = render::PreviewCommand::Restart;
+        render::sendPreviewCommand(mix_, command);
+    });
+    connect(scrub_, &QSlider::sliderPressed, this, [this] { scrubbing_ = true; });
+    connect(scrub_, &QSlider::sliderReleased, this, [this] {
+        scrubbing_ = false;
+        int64_t duration = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            duration = mix_.previewDurationMs;
+        }
+        if (duration > 0) {
+            render::PreviewCommand command;
+            command.kind = render::PreviewCommand::Seek;
+            command.seconds = (scrub_->value() / 1000.0) * (duration / 1000.0);
+            render::sendPreviewCommand(mix_, command);
+        }
+    });
+    connect(liveButton_, &QPushButton::toggled, this,
+            [this](bool on) { livePreview_ = on; });
+
+    transport->addWidget(playPause_);
+    transport->addWidget(cueButton_);
+    transport->addWidget(scrub_, 1);
+    transport->addWidget(previewTime_);
+    transport->addWidget(liveButton_);
     monitorLayout->addLayout(transport);
 
-    auto* outputHeader = new QLabel(QStringLiteral("OUTPUT  1280x720"), monitors);
-    outputHeader->setStyleSheet(QStringLiteral("color:#4FE6DA;font-size:10px;letter-spacing:1px;"));
-    monitorLayout->addWidget(outputHeader);
+    outputRes_ = new QLabel(QStringLiteral("OUTPUT  1280x720"), monitors);
+    outputRes_->setStyleSheet(QStringLiteral("color:#4FE6DA;font-size:10px;letter-spacing:1px;"));
+    monitorLayout->addWidget(outputRes_);
 
     preview_ = new PreviewDisplay(monitors);
     preview_->setMinimumHeight(170);
@@ -341,9 +375,13 @@ void MainWindow::buildUi() {
 
     crossfader_ = new QSlider(Qt::Horizontal, monitors);
     crossfader_->setRange(0, 100);
-    crossfader_->setValue(50);
-    crossfader_->setEnabled(false);
-    crossfader_->setToolTip(QStringLiteral("Gain A/B ke renderer menyusul"));
+    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
+    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
+    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
+    });
+    crossfader_->installEventFilter(this);
     monitorLayout->addWidget(crossfader_);
 
     monitorsDock_->setWidget(monitors);
@@ -475,6 +513,14 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == crossfader_ && event->type() == QEvent::MouseButtonDblClick) {
+        crossfader_->setValue(50);
+        return true;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void MainWindow::clearAllLayers() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     for (auto& rt : mix_.layers) {
@@ -509,6 +555,7 @@ void MainWindow::rebuildGrid() {
     headers_.assign(cols, nullptr);
     opacitySliders_.assign(layers, nullptr);
     blendBoxes_.assign(layers, nullptr);
+    sideBoxes_.assign(layers, nullptr);
     layerLabels_.assign(layers, nullptr);
 
     for (int c = 0; c < cols; ++c) {
@@ -584,6 +631,17 @@ void MainWindow::rebuildGrid() {
         auto* clear = new QPushButton(QStringLiteral("X"), strip);
         clear->setToolTip(QStringLiteral("Clear layer"));
         connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
+        auto* side = new QComboBox(strip);
+        side->addItems({QStringLiteral("-"), QStringLiteral("A"), QStringLiteral("B")});
+        side->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
+        side->setFixedWidth(44);
+        side->setToolTip(QStringLiteral("Crossfader side"));
+        connect(side, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.layers[layer].crossfade = static_cast<core::CrossfadeSide>(index);
+        });
+        sideBoxes_[layer] = side;
+
         auto* transition = new QDoubleSpinBox(strip);
         transition->setRange(0.0, 8.0);
         transition->setDecimals(2);
@@ -599,6 +657,7 @@ void MainWindow::rebuildGrid() {
         row2->addWidget(bypass);
         row2->addWidget(solo);
         row2->addWidget(clear);
+        row2->addWidget(side);
         row2->addWidget(transition);
         row2->addStretch();
         v->addLayout(row2);
@@ -682,7 +741,14 @@ void MainWindow::refreshGrid() {
             QSignalBlocker block(blendBoxes_[layer]);
             blendBoxes_[layer]->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
         }
+        if (sideBoxes_[layer]) {
+            QSignalBlocker block(sideBoxes_[layer]);
+            sideBoxes_[layer]->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
+        }
     }
+
+    if (outputRes_)
+        outputRes_->setText(QStringLiteral("OUTPUT  %1x%2").arg(comp_.width).arg(comp_.height));
 }
 void MainWindow::tick() {
     const double now = static_cast<double>(elapsed_.nsecsElapsed()) / 1e9;
@@ -752,6 +818,28 @@ void MainWindow::tick() {
                 thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
             }
             gotThumbs = true;
+        }
+
+        previewPlaying_ = mix_.previewPlaying;
+        if (playPause_)
+            playPause_->setText(previewPlaying_ ? QStringLiteral("Pause")
+                                                : QStringLiteral("Play"));
+        if (scrub_ && previewTime_) {
+            scrub_->setEnabled(mix_.previewHasClip);
+            if (cueButton_) cueButton_->setEnabled(mix_.previewHasClip);
+            if (mix_.previewHasClip) {
+                const double position = static_cast<double>(mix_.previewTimeMs) / 1000.0;
+                const double duration = static_cast<double>(mix_.previewDurationMs) / 1000.0;
+                previewTime_->setText(
+                    QStringLiteral("%1s / %2s").arg(position, 0, 'f', 1).arg(duration, 0, 'f', 1));
+                if (!scrubbing_ && mix_.previewDurationMs > 0) {
+                    QSignalBlocker block(scrub_);
+                    scrub_->setValue(static_cast<int>(1000.0 * mix_.previewTimeMs /
+                                                      mix_.previewDurationMs));
+                }
+            } else {
+                previewTime_->setText(QStringLiteral("0.0s / 0.0s"));
+            }
         }
     }
 
@@ -1015,7 +1103,6 @@ void MainWindow::addVideo(const QString& path) {
 
     refreshGrid();
     trigger(layer, col);
-    setPreview(layer, col);
 }
 
 void MainWindow::addVideosDialog() {
@@ -1047,6 +1134,11 @@ void MainWindow::trigger(int layer, int column) {
         auto& rt = mix_.layers[layer];
         rt.queued = static_cast<size_t>(column);
         rt.queued_beat = core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
+    }
+
+    if (livePreview_ && clips[column]) {
+        setPreview(layer, column);
+        return;
     }
     refreshGrid();
 }

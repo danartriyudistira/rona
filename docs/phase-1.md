@@ -88,6 +88,19 @@ tempo).
 **Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
 save/load (pilar 5).
 
+## Layout L3 (monitor kanan) — selesai
+
+- **Preview transport**: Play/Pause, Cue (restart), scrub + waktu `x.xs / y.ys`, tombol
+  **Live** (preview mengikuti clip yang di-trigger). Perintah dikirim lewat antrean
+  `PreviewCommand`; renderer melaporkan waktu/durasi/state tiap frame.
+- **Output**: label resolusi dinamis dari komposisi.
+- **Master**: fader + persentase.
+- **Crossfader A/B**: slider aktif, gain dihitung per layer di snapshot dan diterapkan ke
+  opacity renderer; double-click mengembalikan ke tengah.
+- **Layer strip**: pilihan sisi crossfader (`-`, `A`, `B`).
+
+Bukti: `docs/phase-1-monitors.png`.
+
 ## Layout L2 (grid) — selesai
 
 - Sel klip `ClipCell` 132×96 dengan dua target terpisah: **thumbnail = Play**,

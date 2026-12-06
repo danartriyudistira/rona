@@ -17,6 +17,7 @@ class QCloseEvent;
 class QDockWidget;
 class QSplitter;
 class QTabWidget;
+class QEvent;
 class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
@@ -52,6 +53,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     void saveLayout();
@@ -105,6 +107,15 @@ private:
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;
+    QPushButton* playPause_ = nullptr;
+    QPushButton* cueButton_ = nullptr;
+    QPushButton* liveButton_ = nullptr;
+    QSlider* scrub_ = nullptr;
+    QLabel* previewTime_ = nullptr;
+    QLabel* outputRes_ = nullptr;
+    bool previewPlaying_ = false;
+    bool scrubbing_ = false;
+    bool livePreview_ = true;
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
     bool layoutRestored_ = false;
@@ -113,6 +124,7 @@ private:
     std::vector<QPushButton*> headers_;
     std::vector<QSlider*> opacitySliders_;
     std::vector<QComboBox*> blendBoxes_;
+    std::vector<QComboBox*> sideBoxes_;
     std::vector<QLabel*> layerLabels_;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
