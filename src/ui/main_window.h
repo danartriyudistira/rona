@@ -2,8 +2,12 @@
 
 #include <QElapsedTimer>
 #include <QMainWindow>
+#include <QPixmap>
 #include <optional>
+#include <unordered_map>
 #include <vector>
+
+#include "ui/clip_cell.h"
 
 #include "core/model.h"
 #include "core/tempo.h"
@@ -104,7 +108,8 @@ private:
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
     bool layoutRestored_ = false;
-    std::vector<QPushButton*> cells_;
+    std::vector<ClipCell*> cells_;
+    std::unordered_map<uint64_t, QPixmap> thumbs_;
     std::vector<QPushButton*> headers_;
     std::vector<QSlider*> opacitySliders_;
     std::vector<QComboBox*> blendBoxes_;

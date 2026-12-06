@@ -26,6 +26,14 @@ struct MixEvent {
     uint64_t clip_id = 0;
 };
 
+/// A captured clip thumbnail, sent from the renderer to the UI.
+struct ThumbEvent {
+    uint64_t clip_id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<uint8_t> rgba;
+};
+
 /// The clip cued in the preview monitor. Never affects the composition output.
 struct PreviewState {
     std::optional<core::Clip> clip;
@@ -44,6 +52,8 @@ struct MixState {
 
     /// Media events reported by the renderer, drained by the UI each tick.
     std::vector<MixEvent> events;
+    /// Captured thumbnails for the grid, drained by the UI each tick.
+    std::vector<ThumbEvent> thumbs;
 
     std::recursive_mutex mutex;
 };
@@ -121,6 +131,13 @@ inline PreviewView takePreview(MixState& state) {
     view.clip = state.preview.clip;
     view.generation = state.preview.generation;
     return view;
+}
+
+inline std::vector<ThumbEvent> takeThumbs(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    std::vector<ThumbEvent> thumbs;
+    thumbs.swap(state.thumbs);
+    return thumbs;
 }
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.

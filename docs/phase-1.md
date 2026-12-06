@@ -88,6 +88,20 @@ tempo).
 **Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
 save/load (pilar 5).
 
+## Layout L2 (grid) — selesai
+
+- Sel klip `ClipCell` 132×96 dengan dua target terpisah: **thumbnail = Play**,
+  **title bar = Preview** (label `PREVIEW` di kanan).
+- Thumbnail diambil dari renderer: scene satu-item 160×90 yang di-fit, di-readback, lalu
+  dikirim ke UI lewat antrean `ThumbEvent` (maks. tiap 2 detik per klip).
+- Badge kind: GEN/IMG/VID/CAM/SYP/RTR dengan warna acuan.
+- Dot playing (cyan), badge `Q` (amber), border status: aktif cyan, queued amber,
+  preview magenta putus-putus, selected putih, error merah.
+- Slot kosong: recessed dengan `+`.
+- Preview monitor memakai scene sendiri dengan `SCALE_INNER`, jadi letterbox benar.
+
+Bukti: `docs/phase-1-grid.png`.
+
 ## Layout L1 (dockable) — selesai
 
 - Shell `QMainWindow` dengan dock: **Monitors** (kanan, 360 px) dan **Panels**

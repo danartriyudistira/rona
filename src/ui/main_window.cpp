@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLabel>
 #include <QLayoutItem>
 #include <QMenu>
@@ -36,6 +37,7 @@
 #include "core/playback.h"
 #include "core/project.h"
 #include "platform/paths.h"
+#include "ui/clip_cell.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
 
@@ -54,39 +56,18 @@ QColor clipColor(uint64_t id) {
     return QColor::fromHsvF(hue, 0.55, 0.50);
 }
 
-QString cellStyle(const QColor& bg, bool active, bool queued, bool preview, bool error) {
-    QString border = QStringLiteral("1px solid #262a31");
-    if (error)
-        border = QStringLiteral("2px solid #ff5a5a");
-    else if (queued)
-        border = QStringLiteral("2px solid #ffc857");
-    else if (preview)
-        border = QStringLiteral("2px dashed #ff9ad5");
-    else if (active)
-        border = QStringLiteral("2px solid #7df9ff");
-
-    return QStringLiteral(
-               "QPushButton{background:%1;color:#eef3ff;border:%2;border-radius:6px;"
-               "padding:4px;text-align:center;font-weight:600;}"
-               "QPushButton:hover{border:1px solid #7ea6ff;}")
-        .arg(bg.name(), border);
+QString kindOf(const core::json& source) {
+    if (!source.is_object()) return QString();
+    const std::string type = source.value("type", std::string());
+    if (type == "video") return QStringLiteral("VID");
+    if (type == "generator") return QStringLiteral("GEN");
+    if (type == "isf") return QStringLiteral("GEN");
+    if (type == "image") return QStringLiteral("IMG");
+    if (type == "camera") return QStringLiteral("CAM");
+    if (type == "syphon") return QStringLiteral("SYP");
+    if (type == "router") return QStringLiteral("RTR");
+    return QString();
 }
-
-QString emptyStyle(bool active, bool queued, bool preview) {
-    QString border = QStringLiteral("1px solid #23272e");
-    if (queued)
-        border = QStringLiteral("2px solid #ffc857");
-    else if (preview)
-        border = QStringLiteral("2px dashed #ff9ad5");
-    else if (active)
-        border = QStringLiteral("2px solid #7df9ff");
-
-    return QStringLiteral(
-               "QPushButton{background:#14171b;border:%1;border-radius:6px;}"
-               "QPushButton:hover{border:1px solid #4a5568;}")
-        .arg(border);
-}
-
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -627,21 +608,20 @@ void MainWindow::rebuildGrid() {
         grid_->addWidget(strip, r + 1, 0);
 
         for (int c = 0; c < cols; ++c) {
-            auto* cell = new QPushButton(gridHost_);
-            cell->setMinimumSize(132, 96);
-            cell->setFixedHeight(96);
-            cell->setContextMenuPolicy(Qt::CustomContextMenu);
-            connect(cell, &QWidget::customContextMenuRequested, this,
-                    [this, layer, c, cell](const QPoint& pos) {
-                        showClipMenu(layer, c, cell->mapToGlobal(pos));
-                    });
-            connect(cell, &QPushButton::clicked, this, [this, layer, c] {
+            auto* cell = new ClipCell(gridHost_);
+            connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
                 if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
                     setPreview(layer, c);
                 else
                     trigger(layer, c);
             });
+            connect(cell, &ClipCell::previewClicked, this, [this, layer, c] {
+                lastCell_ = std::make_pair(layer, c);
+                setPreview(layer, c);
+            });
+            connect(cell, &ClipCell::menuRequested, this,
+                    [this, layer, c](const QPoint& pos) { showClipMenu(layer, c, pos); });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             grid_->addWidget(cell, r + 1, c + 1);
         }
@@ -675,14 +655,20 @@ void MainWindow::refreshGrid() {
                 errorColumn_[layer] && *errorColumn_[layer] == static_cast<size_t>(c);
 
             const auto& slot = comp_.layers[layer].clips[c];
+            const bool selected = lastCell_ &&
+                                  lastCell_->first == static_cast<int>(layer) &&
+                                  lastCell_->second == c;
+            QString name;
+            QString kind;
+            QPixmap thumb;
             if (slot) {
-                cell->setText(QString::fromStdString(slot->name));
-                cell->setStyleSheet(
-                    cellStyle(clipColor(slot->id), active, queued, preview, error));
-            } else {
-                cell->setText(QString());
-                cell->setStyleSheet(emptyStyle(active, queued, preview));
+                name = QString::fromStdString(slot->name);
+                kind = kindOf(slot->source);
+                const auto foundThumb = thumbs_.find(slot->id);
+                if (foundThumb != thumbs_.end()) thumb = foundThumb->second;
             }
+            cell->setClip(static_cast<bool>(slot), name, kind, thumb);
+            cell->setState(active, queued, preview, selected, error);
 
             const bool dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
             cell->setEnabled(!dim);
@@ -708,6 +694,7 @@ void MainWindow::tick() {
     clock_.advance(dt);
 
     bool changed = false;
+    bool gotThumbs = false;
     int activeCount = 0;
     int queuedCount = 0;
 
@@ -755,6 +742,17 @@ void MainWindow::tick() {
         }
         if (masterPct_ && masterSlider_)
             masterPct_->setText(QStringLiteral("%1%").arg(masterSlider_->value()));
+
+        const auto thumbs = render::takeThumbs(mix_);
+        if (!thumbs.empty()) {
+            for (const auto& thumb : thumbs) {
+                if (thumb.width == 0 || thumb.height == 0) continue;
+                QImage image(thumb.rgba.data(), static_cast<int>(thumb.width),
+                             static_cast<int>(thumb.height), QImage::Format_RGBA8888);
+                thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
+            }
+            gotThumbs = true;
+        }
     }
 
     if (time_ >= nextFps_) {
@@ -767,7 +765,7 @@ void MainWindow::tick() {
 #endif
     }
 
-    if (changed) refreshGrid();
+    if (changed || gotThumbs) refreshGrid();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {

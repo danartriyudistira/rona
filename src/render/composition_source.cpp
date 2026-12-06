@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -88,6 +89,18 @@ struct CompositionStub {
     bool isPreview = false;
     obs_source_t* previewShown = nullptr;
     uint64_t previewGen = 0;
+    obs_scene_t* previewScene = nullptr;
+    obs_source_t* previewSceneSrc = nullptr;
+    obs_sceneitem_t* previewItem = nullptr;
+    uint64_t previewItemClipId = 0;
+
+    // Thumbnail capture: an off-screen scene with a single fitted item.
+    obs_scene_t* thumbScene = nullptr;
+    obs_source_t* thumbSceneSrc = nullptr;
+    obs_sceneitem_t* thumbItem = nullptr;
+    gs_texrender_t* thumbTr = nullptr;
+    gs_stagesurf_t* thumbStage = nullptr;
+    std::unordered_map<uint64_t, double> captured;
 };
 
 std::string executableDir() {
@@ -262,6 +275,76 @@ void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
     obs_data_release(settings);
 }
 
+// Captures a 160x90 thumbnail of `source` through a one-item scene, so the frame is
+// fitted rather than cropped. Runs at most once every 2 seconds per clip.
+void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now) {
+    const auto found = ctx->captured.find(clipId);
+    if (found != ctx->captured.end() && now - found->second < 2.0) return;
+    ctx->captured[clipId] = now;
+
+    if (!ctx->thumbScene) {
+        ctx->thumbScene = obs_scene_create_private("Rona Thumbs");
+        if (!ctx->thumbScene) return;
+        ctx->thumbSceneSrc = obs_scene_get_source(ctx->thumbScene);
+        obs_source_inc_showing(ctx->thumbSceneSrc);
+        obs_source_inc_active(ctx->thumbSceneSrc);
+    }
+    if (!ctx->thumbTr) ctx->thumbTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->thumbStage) ctx->thumbStage = gs_stagesurface_create(160, 90, GS_RGBA);
+    if (!ctx->thumbTr || !ctx->thumbStage) return;
+
+    if (ctx->thumbItem) {
+        obs_sceneitem_remove(ctx->thumbItem);
+        ctx->thumbItem = nullptr;
+    }
+    ctx->thumbItem = obs_scene_add(ctx->thumbScene, source);
+    if (!ctx->thumbItem) return;
+
+    vec2 pos;
+    vec2_set(&pos, 80.0f, 45.0f);
+    obs_sceneitem_set_alignment(ctx->thumbItem, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_pos(ctx->thumbItem, &pos);
+    vec2 bounds;
+    vec2_set(&bounds, 160.0f, 90.0f);
+    obs_sceneitem_set_bounds_type(ctx->thumbItem, OBS_BOUNDS_SCALE_INNER);
+    obs_sceneitem_set_bounds_alignment(ctx->thumbItem, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_bounds(ctx->thumbItem, &bounds);
+
+    gs_texrender_reset(ctx->thumbTr);
+    if (!gs_texrender_begin(ctx->thumbTr, 160, 90)) return;
+    vec4 black;
+    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+    obs_source_video_render(ctx->thumbSceneSrc);
+    gs_texrender_end(ctx->thumbTr);
+    restoreViewport();
+
+    gs_texture_t* tex = gs_texrender_get_texture(ctx->thumbTr);
+    if (tex) {
+        gs_stage_texture(ctx->thumbStage, tex);
+        uint8_t* data = nullptr;
+        uint32_t linesize = 0;
+        if (gs_stagesurface_map(ctx->thumbStage, &data, &linesize)) {
+            ThumbEvent event;
+            event.clip_id = clipId;
+            event.width = 160;
+            event.height = 90;
+            event.rgba.resize(160 * 90 * 4);
+            for (uint32_t y = 0; y < 90; ++y)
+                std::memcpy(event.rgba.data() + y * 160 * 4, data + y * linesize, 160 * 4);
+            gs_stagesurface_unmap(ctx->thumbStage);
+
+            if (g_mix) {
+                std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+                g_mix->thumbs.push_back(std::move(event));
+            }
+        }
+    }
+
+    obs_sceneitem_remove(ctx->thumbItem);
+    ctx->thumbItem = nullptr;
+}
+
 void fitItem(obs_sceneitem_t* item) {
     const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
     const float h = static_cast<float>(g_outputH ? g_outputH : 720);
@@ -388,6 +471,11 @@ void stopPreview(CompositionStub* ctx) {
         obs_source_dec_active(ctx->previewShown);
         ctx->previewShown = nullptr;
     }
+    if (ctx->previewItem) {
+        obs_sceneitem_remove(ctx->previewItem);
+        ctx->previewItem = nullptr;
+    }
+    ctx->previewItemClipId = 0;
 }
 
 void drawPreview(CompositionStub* ctx) {
@@ -404,17 +492,43 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
 
-    if (ctx->previewShown != source || ctx->previewGen != view.generation) {
+    if (!ctx->previewScene) {
+        ctx->previewScene = obs_scene_create_private("Rona Preview");
+        if (!ctx->previewScene) return;
+        ctx->previewSceneSrc = obs_scene_get_source(ctx->previewScene);
+        obs_source_inc_showing(ctx->previewSceneSrc);
+        obs_source_inc_active(ctx->previewSceneSrc);
+    }
+
+    if (ctx->previewShown != source || ctx->previewGen != view.generation ||
+        ctx->previewItemClipId != view.clip->id) {
         stopPreview(ctx);
         obs_source_inc_showing(source);
         obs_source_inc_active(source);
         applyPlayMode(source, *view.clip);
         ctx->previewShown = source;
         ctx->previewGen = view.generation;
+
+        ctx->previewItem = obs_scene_add(ctx->previewScene, source);
+        if (ctx->previewItem) {
+            const float w = static_cast<float>(g_outputW ? g_outputW : ctx->width);
+            const float h = static_cast<float>(g_outputH ? g_outputH : ctx->height);
+            vec2 pos;
+            vec2_set(&pos, w * 0.5f, h * 0.5f);
+            obs_sceneitem_set_alignment(ctx->previewItem, OBS_ALIGN_CENTER);
+            obs_sceneitem_set_pos(ctx->previewItem, &pos);
+            vec2 bounds;
+            vec2_set(&bounds, w, h);
+            obs_sceneitem_set_bounds_type(ctx->previewItem, OBS_BOUNDS_SCALE_INNER);
+            obs_sceneitem_set_bounds_alignment(ctx->previewItem, OBS_ALIGN_CENTER);
+            obs_sceneitem_set_bounds(ctx->previewItem, &bounds);
+        }
+        ctx->previewItemClipId = view.clip->id;
         obs_source_media_restart(source);
     }
 
-    obs_source_video_render(source);
+    obs_source_video_render(ctx->previewSceneSrc);
+    captureThumb(ctx, view.clip->id, source, ctx->time);
 }
 
 void drawMix(CompositionStub* ctx) {
@@ -526,6 +640,15 @@ void drawMix(CompositionStub* ctx) {
 
     // Render the scene.
     obs_source_video_render(ctx->sceneSrc);
+
+    // Capture thumbnails for the grid (after rendering, so state changes cannot affect
+    // the output frame).
+    for (const LayerView& layer : view.layers) {
+        if (!layer.clip || sourceType(layer.clip->source) != "video") continue;
+        const auto entry = ctx->videos.find(layer.clip->id);
+        if (entry != ctx->videos.end())
+            captureThumb(ctx, layer.clip->id, entry->second.src, view.time);
+    }
 
     // Solid clips draw on top for now (video-only mixing is the focus).
     gs_blend_state_push();
@@ -660,6 +783,36 @@ void compositionDestroy(void* data) {
         obs_scene_release(ctx->scene);
         ctx->scene = nullptr;
         ctx->sceneSrc = nullptr;
+    }
+
+    if (ctx->thumbItem) {
+        obs_sceneitem_remove(ctx->thumbItem);
+        ctx->thumbItem = nullptr;
+    }
+    if (ctx->thumbTr) gs_texrender_destroy(ctx->thumbTr);
+    if (ctx->thumbStage) gs_stagesurface_destroy(ctx->thumbStage);
+    if (ctx->thumbScene) {
+        if (ctx->thumbSceneSrc) {
+            obs_source_dec_showing(ctx->thumbSceneSrc);
+            obs_source_dec_active(ctx->thumbSceneSrc);
+        }
+        obs_scene_release(ctx->thumbScene);
+        ctx->thumbScene = nullptr;
+        ctx->thumbSceneSrc = nullptr;
+    }
+
+    if (ctx->previewItem) {
+        obs_sceneitem_remove(ctx->previewItem);
+        ctx->previewItem = nullptr;
+    }
+    if (ctx->previewScene) {
+        if (ctx->previewSceneSrc) {
+            obs_source_dec_showing(ctx->previewSceneSrc);
+            obs_source_dec_active(ctx->previewSceneSrc);
+        }
+        obs_scene_release(ctx->previewScene);
+        ctx->previewScene = nullptr;
+        ctx->previewSceneSrc = nullptr;
     }
 
     for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
