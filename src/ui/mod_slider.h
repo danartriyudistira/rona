@@ -14,6 +14,7 @@ class QToolButton;
 class QVBoxLayout;
 class QDoubleSpinBox;
 class QSpinBox;
+class QMenu;
 
 namespace rona::ui {
 
@@ -51,6 +52,8 @@ private:
     void setMode(core::ModMode mode);
     void setDrawerOpen(bool open);
     void rebuildBody();
+    void showModeMenu();
+    void updateModeButton();
     void emitChange();
     void updateValueText();
     void updateBadge();
@@ -64,7 +67,7 @@ private:
     QToolButton* resetButton_ = nullptr;
 
     QWidget* drawer_ = nullptr;
-    QComboBox* modeBox_ = nullptr;
+    QToolButton* modeButton_ = nullptr;
     QToolButton* polarityButton_ = nullptr;
     QVBoxLayout* body_ = nullptr;
 

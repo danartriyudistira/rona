@@ -259,12 +259,15 @@ round-trip `.syntetika` dengan media.
   `LayerSlot` untuk envelope; progress media memakai posisi/durasi OBS.
 - **UI**: `ModSlider` adalah satu baris padat:
   - kiri: tombol `>`/`v` (menyala cyan saat mode aktif),
-  - tengah: bar gelap dengan nama parameter, fill base, **needle effective** real-time dan
-    **handle range modulasi** yang bisa digeser (modMin/modMax),
-  - kanan: readout nilai + satuan (double-click untuk ketik angka) dan tombol reset `R`.
-  Laci modulasi (indent) berisi pemilih mode + tombol polaritas, lalu kontrol kontekstual
-  per mode: depth/start/end/ping-pong, beats/shape/phase, kurva mini envelope + A/D/S/R,
-  band/gain/smoothing + meter 3-band, dial dashboard, atau channel/CC/address.
+  - tengah: bar gelap dengan nama parameter, fill base, **garis live + needle effective**
+    real-time dan **handle range modulasi** yang bisa digeser (modMin/modMax),
+  - kanan: readout nilai + satuan (double-click untuk ketik angka) dan tombol reset `R`;
+    double-click pada bar juga mereset ke default.
+  Laci modulasi (indent) berisi tombol mode ringkas (`Map v`) dengan menu terkelompok
+  (Time / FFT / Global / External) + tombol polaritas, lalu kontrol kontekstual:
+  **depth bipolar (AmountBar)**, start/end/ping-pong, tombol cepat cycle 1/4–4 dan phase
+  0/1/4/1/2/3/4, kurva mini envelope + A/D/S/R + preset length, band/gain/smoothing +
+  meter 3-band, dial dashboard, atau channel/CC/address.
 - **Mode switching**: base dan min/max tidak pernah ditimpa; pindah ke Basic mematikan
   needle dan effective kembali ke base; pindah antar-mode hanya membangun ulang body
   (callback lama dilepas bersama widget, tanpa listener global).

@@ -1,5 +1,6 @@
 #include "ui/mod_slider.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -7,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -51,6 +53,7 @@ public:
 
     std::function<void(float)> onBaseChanged;
     std::function<void(float, float)> onRangeChanged;
+    std::function<void()> onReset;
 
     void setRangeLimits(float minimum, float maximum) {
         minimum_ = minimum;
@@ -142,6 +145,12 @@ protected:
             const double ratio =
                 std::clamp((effective_ - minimum_) / span, 0.0, 1.0);
             const double x = track.left() + track.width() * ratio;
+            // ParamBar-style live line along the bottom, plus the needle.
+            QRectF live(track.left() + 1.0, track.bottom() - 3.0,
+                        (track.width() - 2.0) * ratio, 2.0);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor("#4FE6DA"));
+            painter.drawRect(live);
             painter.setPen(QPen(QColor("#4FE6DA"), 2.0));
             painter.drawLine(QPointF(x, track.top() + 2.0),
                              QPointF(x, track.bottom() - 2.0));
@@ -188,6 +197,10 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent*) override { drag_ = DragNone; }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && onReset) onReset();
+    }
 
 private:
     enum Drag { DragNone, DragBase, DragLow, DragHigh };
@@ -294,6 +307,77 @@ private:
     std::array<float, 3> levels_{0.0f, 0.0f, 0.0f};
 };
 
+/// Bipolar amount bar (-100%..+100%) for modulation depth. Negative amounts invert the
+/// modulation direction. Double-click resets to +100%.
+class AmountBar : public QWidget {
+public:
+    explicit AmountBar(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedHeight(18);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+
+    std::function<void(float)> onChanged;
+
+    void setValue(float value) {
+        value_ = std::clamp(value, -1.0f, 1.0f);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF track(0.0, 0.0, width(), height());
+        painter.setPen(QPen(QColor("#26262A"), 1.0));
+        painter.setBrush(QColor("#101012"));
+        painter.drawRoundedRect(track.adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
+
+        const double center = track.center().x();
+        const double x = center + track.width() * 0.5 * value_;
+        QRectF fill(std::min(center, x), 1.0, std::fabs(x - center),
+                    track.height() - 2.0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(79, 230, 218, 120));
+        painter.drawRect(fill);
+        painter.setPen(QPen(QColor("#8E8E93"), 1.0));
+        painter.drawLine(QPointF(center, 1.0), QPointF(center, track.height() - 1.0));
+
+        painter.setPen(QColor("#D8D8DC"));
+        QFont font = painter.font();
+        font.setPixelSize(9);
+        painter.setFont(font);
+        painter.drawText(track.adjusted(4.0, 0.0, -6.0, 0.0),
+                         Qt::AlignRight | Qt::AlignVCenter,
+                         QStringLiteral("%1%2%")
+                             .arg(value_ > 0.0f ? QStringLiteral("+") : QString())
+                             .arg(std::lround(value_ * 100.0f)));
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) apply(event->position().x());
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (event->buttons() & Qt::LeftButton) apply(event->position().x());
+    }
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) return;
+        value_ = 1.0f;
+        update();
+        if (onChanged) onChanged(value_);
+    }
+
+private:
+    void apply(double x) {
+        value_ = std::clamp(static_cast<float>(
+                                x / std::max(1.0, static_cast<double>(width())) * 2.0 - 1.0),
+                            -1.0f, 1.0f);
+        update();
+        if (onChanged) onChanged(value_);
+    }
+
+    float value_ = 1.0f;
+};
+
 } // namespace
 
 ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
@@ -357,9 +441,12 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
 
     auto* header = new QHBoxLayout();
     header->setSpacing(5);
-    modeBox_ = new QComboBox(drawer_);
-    for (const char* name : kModeLabels) modeBox_->addItem(QString::fromLatin1(name));
-    header->addWidget(modeBox_, 1);
+    modeButton_ = new QToolButton(drawer_);
+    modeButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    modeButton_->setMinimumHeight(22);
+    modeButton_->setCursor(Qt::PointingHandCursor);
+    modeButton_->setText(QStringLiteral("Basic  v"));
+    header->addWidget(modeButton_, 1);
     polarityButton_ = new QToolButton(drawer_);
     polarityButton_->setFixedSize(24, 22);
     polarityButton_->setText(QStringLiteral("+/-"));
@@ -381,10 +468,7 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     connect(resetButton_, &QToolButton::clicked, this, [this] {
         setBase(defaultValue_, true);
     });
-    connect(modeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int index) {
-                if (!updating_) setMode(static_cast<core::ModMode>(index));
-            });
+    connect(modeButton_, &QToolButton::clicked, this, [this] { showModeMenu(); });
     connect(polarityButton_, &QToolButton::clicked, this, [this] {
         config_.polarity = config_.polarity == core::ModPolarity::Bipolar
                                ? core::ModPolarity::Unipolar
@@ -400,6 +484,7 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     bar_->onRangeChanged = [this](float low, float high) {
         if (!updating_) setRangeHandles(low, high);
     };
+    bar_->onReset = [this] { setBase(defaultValue_, true); };
 
     setConfig(config_);
     installWheelGuards();
@@ -455,9 +540,8 @@ void ModSlider::setConfig(const core::ModConfig& config) {
     maximum_ = config_.max;
     config_.base = std::clamp(config_.base, minimum_, maximum_);
 
-    const QSignalBlocker blockMode(modeBox_);
-    modeBox_->setCurrentIndex(static_cast<int>(config_.mode));
     updating_ = false;
+    updateModeButton();
 
     bar_->setRangeLimits(minimum_, maximum_);
     bar_->setRangeHandles(config_.modMin, config_.modMax);
@@ -509,9 +593,50 @@ void ModSlider::setMode(core::ModMode mode) {
     if (fromBasic && mode != core::ModMode::Basic && mode != core::ModMode::BpmSync)
         config_.polarity = core::ModPolarity::Unipolar;
 
+    updateModeButton();
     setEffective(effective_);
     rebuildBody();
     emitChange();
+}
+
+void ModSlider::updateModeButton() {
+    const bool modulated = config_.mode != core::ModMode::Basic;
+    const QString name = QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]);
+    modeButton_->setText(name + QStringLiteral("  v"));
+    const QString color = modulated ? QStringLiteral("#4FE6DA") : QStringLiteral("#8E8E93");
+    const QString background = modulated ? QStringLiteral("#132320") : QStringLiteral("#101012");
+    modeButton_->setStyleSheet(
+        QStringLiteral("QToolButton{border:1px solid %1;border-radius:3px;"
+                       "background:%2;color:%1;font-size:10px;text-align:left;"
+                       "padding:0 6px;}"
+                       "QToolButton:hover{color:#8EF6EC;}")
+            .arg(color, background));
+}
+
+void ModSlider::showModeMenu() {
+    QMenu menu(this);
+    auto add = [&](const char* label, core::ModMode mode) {
+        QAction* action = menu.addAction(QString::fromLatin1(label));
+        action->setCheckable(true);
+        action->setChecked(config_.mode == mode);
+        connect(action, &QAction::triggered, this, [this, mode] { setMode(mode); });
+    };
+
+    add("Basic", core::ModMode::Basic);
+    menu.addSection(QStringLiteral("Time"));
+    add("Timeline", core::ModMode::Timeline);
+    add("BPM Sync", core::ModMode::BpmSync);
+    add("Envelope", core::ModMode::Envelope);
+    menu.addSection(QStringLiteral("FFT"));
+    add("External FFT", core::ModMode::ExternalFft);
+    add("Composition FFT", core::ModMode::CompositionFft);
+    add("Clip FFT", core::ModMode::ClipFft);
+    menu.addSection(QStringLiteral("Global"));
+    add("Dashboard", core::ModMode::Dashboard);
+    menu.addSection(QStringLiteral("External"));
+    add("MIDI / OSC / DMX", core::ModMode::ExternalControl);
+
+    menu.exec(modeButton_->mapToGlobal(QPoint(0, modeButton_->height())));
 }
 
 void ModSlider::setDrawerOpen(bool open) {
@@ -596,6 +721,39 @@ void ModSlider::rebuildBody() {
         body_->addLayout(row);
     };
 
+    auto addPresets = [this](const QString& label,
+                             const std::vector<std::pair<QString, float>>& presets,
+                             float current, std::function<void(float)> apply) {
+        auto* row = new QHBoxLayout();
+        row->setSpacing(2);
+        auto* text = smallLabel(label, this);
+        text->setFixedWidth(56);
+        row->addWidget(text);
+        for (const auto& [name, value] : presets) {
+            auto* button = new QToolButton(this);
+            button->setText(name);
+            button->setFixedHeight(18);
+            button->setMinimumWidth(30);
+            const bool active = std::fabs(current - value) < 0.001f;
+            button->setStyleSheet(
+                active ? QStringLiteral("QToolButton{border:1px solid #4FE6DA;"
+                                        "border-radius:3px;background:#132320;"
+                                        "color:#4FE6DA;font-size:9px;padding:0 3px;}")
+                       : QStringLiteral("QToolButton{border:1px solid #26262A;"
+                                        "border-radius:3px;background:#101012;"
+                                        "color:#8E8E93;font-size:9px;padding:0 3px;}"
+                                        "QToolButton:hover{color:#D8D8DC;}"));
+            connect(button, &QToolButton::clicked, this, [this, value, apply] {
+                apply(value);
+                rebuildBody();
+                emitChange();
+            });
+            row->addWidget(button);
+        }
+        row->addStretch();
+        body_->addLayout(row);
+    };
+
     if (config_.mode == core::ModMode::Basic) {
         auto* note = smallLabel(QStringLiteral("Manual value. Pick a mode to modulate."),
                                 this);
@@ -604,16 +762,12 @@ void ModSlider::rebuildBody() {
         return;
     }
 
-    auto* depth = new QDoubleSpinBox(this);
-    depth->setRange(0.0, 100.0);
-    depth->setDecimals(0);
-    depth->setSuffix(QStringLiteral("%"));
-    depth->setValue(config_.depth * 100.0);
-    connect(depth, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            [this](double value) {
-                config_.depth = static_cast<float>(value / 100.0);
-                emitChange();
-            });
+    auto* depth = new AmountBar(this);
+    depth->setValue(config_.depth);
+    depth->onChanged = [this](float value) {
+        config_.depth = value;
+        emitChange();
+    };
     addRow(QStringLiteral("Depth"), depth);
 
     switch (config_.mode) {
@@ -652,18 +806,13 @@ void ModSlider::rebuildBody() {
         break;
     }
     case core::ModMode::BpmSync: {
-        auto* beats = new QDoubleSpinBox(this);
-        beats->setRange(0.0625, 32.0);
-        beats->setDecimals(3);
-        beats->setSingleStep(0.25);
-        beats->setSuffix(QStringLiteral(" beats"));
-        beats->setValue(config_.beats);
-        connect(beats, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this](double value) {
-                    config_.beats = static_cast<float>(value);
-                    emitChange();
-                });
-        addRow(QStringLiteral("Cycle"), beats);
+        addPresets(QStringLiteral("Cycle"),
+                   {{QStringLiteral("1/4"), 0.25f},
+                    {QStringLiteral("1/2"), 0.5f},
+                    {QStringLiteral("1"), 1.0f},
+                    {QStringLiteral("2"), 2.0f},
+                    {QStringLiteral("4"), 4.0f}},
+                   config_.beats, [this](float value) { config_.beats = value; });
 
         auto* shape = new QComboBox(this);
         for (const char* name : kShapeLabels) shape->addItem(QString::fromLatin1(name));
@@ -674,17 +823,12 @@ void ModSlider::rebuildBody() {
         });
         addRow(QStringLiteral("Shape"), shape);
 
-        auto* phase = new QDoubleSpinBox(this);
-        phase->setRange(0.0, 1.0);
-        phase->setDecimals(2);
-        phase->setSingleStep(0.05);
-        phase->setValue(config_.phase);
-        connect(phase, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this](double value) {
-                    config_.phase = static_cast<float>(value);
-                    emitChange();
-                });
-        addRow(QStringLiteral("Phase"), phase);
+        addPresets(QStringLiteral("Phase"),
+                   {{QStringLiteral("0"), 0.0f},
+                    {QStringLiteral("1/4"), 0.25f},
+                    {QStringLiteral("1/2"), 0.5f},
+                    {QStringLiteral("3/4"), 0.75f}},
+                   config_.phase, [this](float value) { config_.phase = value; });
         break;
     }
     case core::ModMode::Envelope: {
@@ -697,6 +841,19 @@ void ModSlider::rebuildBody() {
             emitChange();
         });
         addRow(QStringLiteral("Shape"), shape);
+
+        addPresets(QStringLiteral("Length"),
+                   {{QStringLiteral("0.25s"), 0.25f},
+                    {QStringLiteral("0.5s"), 0.5f},
+                    {QStringLiteral("1s"), 1.0f},
+                    {QStringLiteral("2s"), 2.0f},
+                    {QStringLiteral("4s"), 4.0f}},
+                   config_.attack + config_.decay + config_.release,
+                   [this](float total) {
+                       config_.attack = total * 0.2f;
+                       config_.decay = total * 0.3f;
+                       config_.release = total * 0.5f;
+                   });
 
         auto* curve = new EnvelopeCurve(this);
         curve->setConfig(config_);
