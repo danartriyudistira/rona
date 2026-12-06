@@ -40,7 +40,7 @@ struct ModConfig {
     float modMin = 0.0f;
     float modMax = 1.0f;
     float depth = 1.0f;
-    ModPolarity polarity = ModPolarity::Bipolar;
+    ModPolarity polarity = ModPolarity::Unipolar;
 
     // Timeline
     float start = 0.0f; ///< 0..1, progress window start

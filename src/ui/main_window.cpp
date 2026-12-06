@@ -1390,7 +1390,7 @@ void MainWindow::syncPreviewInteraction() {
 }
 
 void MainWindow::updateClipModulation() {
-    if (!clipOpacitySlider_ || !lastCell_) return;
+    if ((!clipOpacitySlider_ && !clipSpeedSlider_) || !lastCell_) return;
 
     core::Clip clip;
     std::array<float, 8> dashboard{};
@@ -1415,20 +1415,25 @@ void MainWindow::updateClipModulation() {
         }
     }
 
-    const auto mod = clip.modulation.find("video/opacity");
-    if (mod == clip.modulation.end()) {
-        clipOpacitySlider_->setEffective(clip.opacity);
-        return;
-    }
-
     core::ModContext context;
     context.time = time_;
     context.beat = clock_.beat();
     context.clipProgress = std::clamp(progress, 0.0f, 1.0f);
     context.dashboard = dashboard;
-    context.envelopeElapsed =
-        activeSince >= 0.0 ? time_ - activeSince : -1.0;
-    clipOpacitySlider_->setEffective(core::evaluateModulation(mod->second, context));
+    context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
+
+    if (clipOpacitySlider_) {
+        const auto mod = clip.modulation.find("video/opacity");
+        clipOpacitySlider_->setEffective(mod == clip.modulation.end()
+                                             ? clip.opacity
+                                             : core::evaluateModulation(mod->second, context));
+    }
+    if (clipSpeedSlider_) {
+        const auto mod = clip.modulation.find("transport/speed");
+        clipSpeedSlider_->setEffective(mod == clip.modulation.end()
+                                           ? clip.speed
+                                           : core::evaluateModulation(mod->second, context));
+    }
 }
 
 void MainWindow::updateClipTransport() {
@@ -1584,6 +1589,7 @@ void MainWindow::rebuildInspector() {
         delete item;
     }
     clipOpacitySlider_ = nullptr;
+    clipSpeedSlider_ = nullptr;
     clipTrimBar_ = nullptr;
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
@@ -2044,7 +2050,11 @@ void MainWindow::rebuildInspector() {
                 c.out_point = static_cast<float>(out);
             });
         };
-        clipTrimBar_->onSeek = [trimClipId](double seconds) {
+        clipTrimBar_->onSeek = [this, trimClipId, updateClipProps](double seconds) {
+            if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
+            updateClipProps([seconds](core::Clip& c) {
+                c.playhead = seconds;
+            });
 #if defined(RONA_HAVE_OBS)
             if (void* live = render::acquireSource(trimClipId)) {
                 auto* source = static_cast<obs_source_t*>(live);
@@ -2054,11 +2064,17 @@ void MainWindow::rebuildInspector() {
             }
 #else
             (void)trimClipId;
-            (void)seconds;
 #endif
         };
-        clipTrimBar_->onCueToggled = [this, updateClipProps, clip](double seconds) {
-            std::vector<float> cues = clip.cue_points;
+        clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column](double seconds) {
+            std::vector<float> cues;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                cues = clips[column]->cue_points;
+            }
             bool removed = false;
             for (auto it = cues.begin(); it != cues.end();) {
                 if (std::fabs(static_cast<double>(*it) - seconds) < 0.2) {
@@ -2085,28 +2101,62 @@ void MainWindow::rebuildInspector() {
         transportMode->addItem(QStringLiteral("BPM"));
         transportMode->addItem(QStringLiteral("Slider / Manual"));
         transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
-        connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this, updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
-                    rebuildInspector();
-                });
         addRow(transport, QStringLiteral("Clock"), transportMode);
 
-        if (clip.transport_mode == 1) {
-            auto* cycle = new QDoubleSpinBox(clipBody_);
-            cycle->setRange(0.25, 64.0);
-            cycle->setDecimals(2);
-            cycle->setSingleStep(0.25);
-            cycle->setSuffix(QStringLiteral(" beats"));
-            cycle->setValue(static_cast<double>(clip.beats));
-            connect(cycle, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [updateClipProps](double value) {
-                        updateClipProps([value](core::Clip& c) {
-                            c.beats = static_cast<float>(value);
-                        });
+        auto* cycle = new QDoubleSpinBox(clipBody_);
+        cycle->setRange(0.25, 64.0);
+        cycle->setDecimals(2);
+        cycle->setSingleStep(0.25);
+        cycle->setSuffix(QStringLiteral(" beats"));
+        cycle->setValue(static_cast<double>(clip.beats));
+        connect(cycle, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [updateClipProps](double value) {
+                    updateClipProps([value](core::Clip& c) {
+                        c.beats = static_cast<float>(value);
                     });
-            addRow(transport, QStringLiteral("Cycle"), cycle);
+                });
+        addRow(transport, QStringLiteral("Cycle"), cycle);
+        cycle->setVisible(clip.transport_mode == 1);
+
+        ModSlider* speedSlider = nullptr;
+        if (mediaClip) {
+            core::ModConfig speedConfig;
+            if (const auto it = clip.modulation.find("transport/speed");
+                it != clip.modulation.end()) {
+                speedConfig = it->second;
+            } else {
+                speedConfig.base = clip.speed;
+                speedConfig.min = 0.1f;
+                speedConfig.max = 4.0f;
+                speedConfig.modMin = 0.1f;
+                speedConfig.modMax = 4.0f;
+            }
+            auto* speed = new ModSlider(clipBody_);
+            speed->setLabel(QStringLiteral("Speed"));
+            speed->setRange(0.1f, 4.0f);
+            speed->setDisplay(1.0f, QStringLiteral("x"));
+            speed->setDefaultValue(1.0f);
+            speed->setConfig(speedConfig);
+            speed->setOnChange([updateClipProps, applySetting](const core::ModConfig& config) {
+                updateClipProps([config](core::Clip& c) {
+                    c.speed = config.base;
+                    c.modulation["transport/speed"] = config;
+                });
+                applySetting("speed_percent",
+                             static_cast<int>(std::lround(config.base * 100.0)));
+            });
+            speedSlider = speed;
+            clipSpeedSlider_ = speed;
+            transport->addWidget(speed);
+            speed->setVisible(clip.transport_mode == 0);
         }
+
+        connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps, cycle, speedSlider](int index) {
+                    updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
+                    cycle->setVisible(index == 1);
+                    if (speedSlider) speedSlider->setVisible(index == 0);
+                });
 
         auto* playMode = new QComboBox(clipBody_);
         playMode->addItem(QStringLiteral("Loop"));
@@ -2118,8 +2168,8 @@ void MainWindow::rebuildInspector() {
                                   : clip.play_mode == core::PlayMode::OnceHold ? 2
                                                                                : 3);
         connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClip](int index) {
-                    updateClip([index](core::Clip& c) {
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
                         c.play_mode = index == 0   ? core::PlayMode::Loop
                                       : index == 1 ? core::PlayMode::Bounce
                                       : index == 2 ? core::PlayMode::OnceHold
@@ -2153,36 +2203,6 @@ void MainWindow::rebuildInspector() {
                     updateClipProps([index](core::Clip& c) { c.beat_loop = index; });
                 });
         addRow(transport, QStringLiteral("Beat loop"), beatLoop);
-
-        if (mediaClip && clip.transport_mode == 0) {
-            core::ModConfig speedConfig;
-            if (const auto it = clip.modulation.find("transport/speed");
-                it != clip.modulation.end()) {
-                speedConfig = it->second;
-            } else {
-                speedConfig.base = clip.speed;
-                speedConfig.min = 0.1f;
-                speedConfig.max = 4.0f;
-                speedConfig.modMin = 0.1f;
-                speedConfig.modMax = 4.0f;
-            }
-            auto* speed = new ModSlider(clipBody_);
-            speed->setLabel(QStringLiteral("Speed"));
-            speed->setRange(0.1f, 4.0f);
-            speed->setDisplay(1.0f, QStringLiteral("x"));
-            speed->setDefaultValue(1.0f);
-            speed->setConfig(speedConfig);
-            speed->setOnChange([updateClip, updateClipProps,
-                                applySetting](const core::ModConfig& config) {
-                updateClip([config](core::Clip& c) { c.speed = config.base; });
-                updateClipProps([config](core::Clip& c) {
-                    c.modulation["transport/speed"] = config;
-                });
-                applySetting("speed_percent",
-                             static_cast<int>(std::lround(config.base * 100.0)));
-            });
-            transport->addWidget(speed);
-        }
 
         auto* transitionDuration = new QDoubleSpinBox(clipBody_);
         transitionDuration->setRange(-1.0, 10.0);

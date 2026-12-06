@@ -657,11 +657,17 @@ void enforceTransport(CompositionStub* ctx, CompositionStub::LayerSlot& slot,
         pushEvent(layerIndex, clip.id, MixEventKind::Ended);
     };
 
+    if (clip.direction == 2) {
+        obs_source_media_play_pause(source, true);
+        return;
+    }
+
     if (clip.transport_mode == 1 || clip.beat_loop > 0) {
         obs_source_media_play_pause(source, true);
         double loopBeats = (std::max)(0.001f, clip.beats > 0.0f ? clip.beats : 4.0f);
         if (clip.beat_loop > 0) {
-            static const double divisions[] = {1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125};
+            // 1 = 1/1 beat, 2 = 1/2, ... 5 = 1/16.
+            static const double divisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
             loopBeats *= divisions[std::clamp(clip.beat_loop, 0, 5)];
         }
         double phase = view.beat / loopBeats;

@@ -241,7 +241,7 @@ void from_json(const json& j, ModConfig& config) {
     config.modMin = getOr<float>(j, "mod_min", config.min);
     config.modMax = getOr<float>(j, "mod_max", config.max);
     config.depth = getOr<float>(j, "depth", 1.0f);
-    config.polarity = modPolarityFrom(getOr<std::string>(j, "polarity", "bipolar"));
+    config.polarity = modPolarityFrom(getOr<std::string>(j, "polarity", "unipolar"));
     config.start = getOr<float>(j, "timeline_start", 0.0f);
     config.end = getOr<float>(j, "timeline_end", 1.0f);
     config.pingPong = getOr<bool>(j, "timeline_ping_pong", false);

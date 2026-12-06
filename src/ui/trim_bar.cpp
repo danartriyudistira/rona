@@ -9,7 +9,7 @@
 namespace rona::ui {
 
 TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
-    setMinimumHeight(30);
+    setMinimumHeight(36);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setCursor(Qt::PointingHandCursor);
 }
@@ -66,7 +66,7 @@ void TrimBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF track(1.0, 8.0, width() - 2.0, height() - 16.0);
+    const QRectF track(1.0, 11.0, width() - 2.0, height() - 22.0);
     painter.setPen(QPen(QColor("#26262A"), 1.0));
     painter.setBrush(QColor("#0C0C0E"));
     painter.drawRoundedRect(track, 3.0, 3.0);
@@ -89,8 +89,8 @@ void TrimBar::paintEvent(QPaintEvent*) {
     for (float cue : cues_) {
         const double x = xFor(cue);
         QPolygonF diamond;
-        diamond << QPointF(x, 1.0) << QPointF(x + 4.0, 5.0) << QPointF(x, 9.0)
-                << QPointF(x - 4.0, 5.0);
+        diamond << QPointF(x, 2.0) << QPointF(x + 5.0, 7.0) << QPointF(x, 12.0)
+                << QPointF(x - 5.0, 7.0);
         painter.drawPolygon(diamond);
     }
 

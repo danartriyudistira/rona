@@ -169,8 +169,9 @@ TEST_CASE("modulation modes evaluate deterministically") {
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
     config.base = 0.5f;
 
-    // BPM sync: sine at beat 0 is the mid point, quarter cycle is the peak.
+    // BPM sync: sine at beat 0 is the mid point, quarter cycle is the peak (bipolar).
     config.mode = ModMode::BpmSync;
+    config.polarity = ModPolarity::Bipolar;
     config.beats = 1.0f;
     config.shape = ModShape::Sine;
     context.beat = 0.0;

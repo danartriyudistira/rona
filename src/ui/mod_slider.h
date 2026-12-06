@@ -50,7 +50,7 @@ private:
     void setBase(float value, bool emitChange);
     void setRangeHandles(float low, float high);
     void setMode(core::ModMode mode);
-    void setDrawerOpen(bool open);
+    void setDrawerOpen(bool open, bool notify = false);
     void rebuildBody();
     void showModeMenu();
     void updateModeButton();

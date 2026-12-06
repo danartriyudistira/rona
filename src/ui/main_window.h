@@ -131,6 +131,7 @@ private:
     QLabel* clipSelection_ = nullptr;
     QScrollArea* clipScroll_ = nullptr;
     ModSlider* clipOpacitySlider_ = nullptr;
+    ModSlider* clipSpeedSlider_ = nullptr;
     TrimBar* clipTrimBar_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;

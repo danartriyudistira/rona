@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -464,7 +465,7 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     outer->addWidget(drawer_);
 
     connect(expandButton_, &QToolButton::clicked, this,
-            [this] { setDrawerOpen(!config_.drawer_open); });
+            [this] { setDrawerOpen(!config_.drawer_open, true); });
     connect(resetButton_, &QToolButton::clicked, this, [this] {
         setBase(defaultValue_, true);
     });
@@ -512,7 +513,8 @@ void ModSlider::setRange(float minimum, float maximum) {
         config_.min = minimum;
         config_.max = maximum;
     }
-    if (config_.modMin == 0.0f && config_.modMax == 1.0f) {
+    if (config_.modMin == 0.0f && config_.modMax == 1.0f &&
+        (minimum != 0.0f || maximum != 1.0f)) {
         config_.modMin = minimum;
         config_.modMax = maximum;
     }
@@ -539,6 +541,13 @@ void ModSlider::setConfig(const core::ModConfig& config) {
     minimum_ = config_.min;
     maximum_ = config_.max;
     config_.base = std::clamp(config_.base, minimum_, maximum_);
+    config_.modMin = std::clamp(config_.modMin, minimum_, maximum_);
+    config_.modMax = std::clamp(config_.modMax, minimum_, maximum_);
+    if (config_.modMin > config_.modMax) std::swap(config_.modMin, config_.modMax);
+    if (config_.modMin == config_.modMax) {
+        config_.modMin = minimum_;
+        config_.modMax = maximum_;
+    }
 
     updating_ = false;
     updateModeButton();
@@ -588,11 +597,7 @@ void ModSlider::setRangeHandles(float low, float high) {
 }
 
 void ModSlider::setMode(core::ModMode mode) {
-    const bool fromBasic = config_.mode == core::ModMode::Basic;
     config_.mode = mode;
-    if (fromBasic && mode != core::ModMode::Basic && mode != core::ModMode::BpmSync)
-        config_.polarity = core::ModPolarity::Unipolar;
-
     updateModeButton();
     setEffective(effective_);
     rebuildBody();
@@ -639,11 +644,12 @@ void ModSlider::showModeMenu() {
     menu.exec(modeButton_->mapToGlobal(QPoint(0, modeButton_->height())));
 }
 
-void ModSlider::setDrawerOpen(bool open) {
+void ModSlider::setDrawerOpen(bool open, bool notify) {
     config_.drawer_open = open;
     drawer_->setVisible(open);
     expandButton_->setText(open ? QStringLiteral("v") : QStringLiteral(">"));
     updateBadge();
+    if (notify) emitChange();
 }
 
 void ModSlider::updateBadge() {
@@ -688,6 +694,15 @@ bool ModSlider::eventFilter(QObject* watched, QEvent* event) {
         if (auto* area = qobject_cast<QScrollArea*>(parent))
             QCoreApplication::sendEvent(area->verticalScrollBar(), event);
         return true;
+    }
+    if (watched == valueEdit_ && event->type() == QEvent::KeyPress && editing_) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            editing_ = false;
+            valueEdit_->setReadOnly(true);
+            updateValueText();
+            return true;
+        }
     }
     if (watched == valueEdit_ && event->type() == QEvent::MouseButtonDblClick) {
         editing_ = true;
