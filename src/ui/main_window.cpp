@@ -46,6 +46,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 
@@ -1237,6 +1238,7 @@ void MainWindow::tick() {
     syncPreviewInteraction();
     updateClipModulation();
     updateClipTransport();
+    enforceUiTransport();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -1494,6 +1496,173 @@ void MainWindow::updateClipTransport() {
     if (clipPlayheadLabel_)
         clipPlayheadLabel_->setText(
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
+}
+
+void MainWindow::enforceUiTransport() {
+#if defined(RONA_HAVE_OBS)
+    struct Entry {
+        int layer = -1;
+        bool preview = false;
+        core::Clip clip;
+    };
+    std::vector<Entry> entries;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
+        for (size_t l = 0; l < layers; ++l) {
+            const auto& rt = mix_.layers[l];
+            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
+            const auto& slot = comp_.layers[l].clips[*rt.active];
+            if (slot) entries.push_back({static_cast<int>(l), false, *slot});
+        }
+        if (mix_.preview.clip) entries.push_back({-1, true, *mix_.preview.clip});
+    }
+
+    const double now = time_;
+    double dt = lastTransportTick_ > 0.0 ? now - lastTransportTick_ : 0.033;
+    dt = std::clamp(dt, 0.0, 0.25);
+    lastTransportTick_ = now;
+    const float beat = clock_.beat();
+
+    std::vector<std::pair<int, uint64_t>> ended;
+    for (const Entry& entry : entries) {
+        void* live = render::acquireSource(entry.clip.id, entry.preview);
+        if (!live) continue;
+        auto* source = static_cast<obs_source_t*>(live);
+        const int64_t durationMs = obs_source_media_get_duration(source);
+        if (durationMs <= 0) {
+            obs_source_release(source);
+            continue;
+        }
+        const double duration = static_cast<double>(durationMs) / 1000.0;
+        double in = entry.clip.in_point >= 0.0f
+                        ? std::clamp(static_cast<double>(entry.clip.in_point), 0.0, duration)
+                        : 0.0;
+        double out = entry.clip.out_point > 0.0f
+                         ? std::clamp(static_cast<double>(entry.clip.out_point), 0.0, duration)
+                         : duration;
+        if (out - in < 0.05) out = std::min(duration, in + 0.05);
+
+        const uint64_t key =
+            entry.clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
+        TransportRuntime& state = transportRuntime_[key];
+
+        auto seek = [&](double seconds) {
+            obs_source_media_set_time(source, static_cast<int64_t>(seconds * 1000.0));
+        };
+
+        if (entry.clip.direction == 2) {
+            obs_source_media_play_pause(source, true);
+            obs_source_release(source);
+            continue;
+        }
+
+        if (entry.clip.transport_mode == 1 || entry.clip.beat_loop > 0) {
+            obs_source_media_play_pause(source, true);
+            double loopBeats = std::max(0.001f, entry.clip.beats);
+            if (entry.clip.beat_loop > 0) {
+                static const double divisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
+                loopBeats *= divisions[std::clamp(entry.clip.beat_loop, 0, 5)];
+            }
+            double phase = beat / loopBeats;
+            phase -= std::floor(phase);
+            const double span = out - in;
+            const bool reverse = entry.clip.direction == 1;
+            double target = 0.0;
+            if (entry.clip.play_mode == core::PlayMode::Bounce) {
+                const double triangle = phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
+                target = reverse ? out - triangle * span : in + triangle * span;
+            } else {
+                target = reverse ? out - phase * span : in + phase * span;
+            }
+            seek(target);
+            obs_source_release(source);
+            continue;
+        }
+
+        const bool manual = entry.clip.direction != 0 ||
+                            entry.clip.play_mode == core::PlayMode::Bounce;
+        if (manual) {
+            obs_source_media_play_pause(source, true);
+            const int direction = entry.clip.direction;
+            if (state.manualTime < in || state.manualTime > out)
+                state.manualTime = direction == 1 ? out : in;
+            if (state.dirSign == 0) state.dirSign = direction == 1 ? -1 : 1;
+            if (direction == 3) {
+                const double random = std::fabs(
+                    std::fmod(std::sin(now * 12.9898) * 43758.5453, 1.0));
+                state.manualTime = in + random * (out - in);
+            } else {
+                state.manualTime += state.dirSign *
+                                    std::clamp(dt * static_cast<double>(entry.clip.speed),
+                                               0.0, 0.25);
+            }
+            if (state.manualTime > out) {
+                if (entry.clip.play_mode == core::PlayMode::Bounce) {
+                    state.manualTime = out;
+                    state.dirSign = -1;
+                } else if (entry.clip.play_mode == core::PlayMode::Loop) {
+                    state.manualTime = in;
+                } else {
+                    state.manualTime = out;
+                }
+            } else if (state.manualTime < in) {
+                if (entry.clip.play_mode == core::PlayMode::Bounce) {
+                    state.manualTime = in;
+                    state.dirSign = 1;
+                } else if (entry.clip.play_mode == core::PlayMode::Loop) {
+                    state.manualTime = out;
+                } else {
+                    state.manualTime = in;
+                }
+            }
+            seek(state.manualTime);
+            obs_source_release(source);
+            continue;
+        }
+
+        const double position = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        // libobs' ffmpeg source seeks to the previous keyframe, so a seek to In often
+        // lands earlier. Seek ONCE and let playback run up to In instead of re-seeking
+        // every tick (which restarts decoding and looks chaotic).
+        if (position >= out) {
+            if (entry.clip.play_mode == core::PlayMode::Loop) {
+                if (!state.awaitingIn) {
+                    seek(in);
+                    state.awaitingIn = true;
+                }
+                state.ended = false;
+            } else {
+                obs_source_media_play_pause(source, true);
+                if (!state.ended) {
+                    seek(out);
+                    if (entry.clip.play_mode == core::PlayMode::OnceClear) {
+                        state.ended = true;
+                        if (!entry.preview && entry.layer >= 0)
+                            ended.emplace_back(entry.layer, entry.clip.id);
+                    }
+                }
+            }
+        } else if (position < in - 0.1) {
+            if (!state.awaitingIn) {
+                seek(in);
+                state.awaitingIn = true;
+            }
+        } else {
+            state.awaitingIn = false;
+        }
+        obs_source_release(source);
+    }
+
+    if (!ended.empty()) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& [layer, clipId] : ended)
+                handleEndedLocked(static_cast<size_t>(layer), clipId);
+        }
+        refreshGrid();
+    }
+#endif
 }
 
 void MainWindow::openInteractWindow(int layer, int column) {
@@ -2485,6 +2654,11 @@ bool MainWindow::placeClip(core::Clip clip) {
 
     clip.id = comp_.next_id++;
     comp_.layers[layer].clips[col] = std::move(clip);
+    if (qEnvironmentVariableIntValue("RONA_TEST_TRIM") > 0) {
+        auto& testClip = *comp_.layers[layer].clips[col];
+        testClip.in_point = 3.0f;
+        testClip.out_point = 7.0f;
+    }
     lastCell_ = std::make_pair(layer, col);
     refreshGrid();
     trigger(layer, col);

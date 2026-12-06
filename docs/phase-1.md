@@ -319,14 +319,13 @@ Clip Inspector/state/serialisasi).
   numerik **In/Out** (presisi 0,01 s), tombol **Reset**, tombol **Cue**, dan readout
   playhead `pos / durasi`. Drag handle memperbarui tampilan secara langsung; tick
   inspector tidak menimpa posisi selama drag.
-- **Renderer**: trim selalu di-clamp ke durasi media dengan jarak minimum 50 ms.
-  - Loop: native playback + seek ke `in` saat melewati `out`.
-  - Ping-pong, reverse, random, BPM, dan beat loop: playhead dijalankan sendiri (source
-    dipause lalu `media_set_time` per frame) karena libobs tidak punya reverse/trim API.
-  - Play once & hold berhenti di batas; play once & clear memicu event Ended.
-  - BPM/beat loop memetakan fase beat ke rentang `[in, out]`, mendukung pembagi 1/1…1/16.
-- **Batasan**: mode manual (reverse/ping-pong/BPM) melakukan seek per frame sehingga lebih
-  berat daripada playback native. Preview monitor sekarang juga mengikuti trim.
+- **Renderer/transport**: trim di-clamp ke durasi media. libobs `ffmpeg_source` melakukan
+  seek ke **keyframe sebelumnya**, jadi In yang jatuh di antara keyframe akan mulai dari
+  keyframe itu. Enforcement melakukan **satu seek per batas** lalu membiarkan playback
+  berjalan (seek berulang每 frame membuat decoding restart dan terlihat kacau).
+  Loop/ping-pong/BPM/manual memakai playhead sendiri di UI thread (media dipause + seek)
+  karena libobs tidak punya reverse/trim API. Preview memakai instance sumber output bila
+  clip juga aktif agar trim/scrub tetap sinkron.
 
 Test: **122 assertion / 14 test case** lulus.
 

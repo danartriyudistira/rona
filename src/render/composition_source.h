@@ -9,7 +9,7 @@ void registerSources();
 
 /// Returns the live OBS source for `clipId` with an added reference, or nullptr when the
 /// clip has no source yet (not triggered). The caller must release it with
-/// obs_source_release.
-void* acquireSource(uint64_t clipId);
+/// obs_source_release. Pass preview=true to get the preview monitor's instance.
+void* acquireSource(uint64_t clipId, bool preview = false);
 
 } // namespace rona::render

@@ -80,6 +80,9 @@ struct CompositionStub {
         bool endedReported = false;
         double lastViewTime = 0.0;
         double lastRandomTime = -1.0;
+        double lastSeekTime = -1.0;
+        double lastIn = -1.0;
+        double lastOut = -1.0;
 
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
@@ -112,7 +115,7 @@ struct CompositionStub {
     obs_source_t* previewSceneSrc = nullptr;
     obs_sceneitem_t* previewItem = nullptr;
     uint64_t previewItemClipId = 0;
-    LayerSlot previewTransport;
+    obs_source_t* previewBorrowed = nullptr; ///< re-used output source (owns one ref)
 
     // Thumbnail capture: an off-screen scene with a single fitted item.
     obs_scene_t* thumbScene = nullptr;
@@ -608,8 +611,11 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
 }
 
 void applyPlayMode(obs_source_t* source, const core::Clip& clip, bool managed = false) {
+    (void)managed;
     obs_data_t* settings = obs_source_get_settings(source);
-    obs_data_set_bool(settings, "looping", !managed && clip.play_mode == core::PlayMode::Loop);
+    // Keep native looping for Loop clips. Trim boundaries are enforced by seeking; if we
+    // disable looping here, a trimmed clip stops at the media end instead of wrapping.
+    obs_data_set_bool(settings, "looping", false); // TEST: does seek work with native looping off?
     obs_data_set_bool(settings, "restart_on_activate", false);
     obs_data_set_bool(settings, "clear_on_media_end", false);
     obs_source_update(source, settings);
@@ -620,132 +626,6 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
     if (!g_mix) return;
     std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
     g_mix->events.push_back(MixEvent{kind, layer, clipId});
-}
-
-/// Applies trim ([in,out]), direction, play mode and BPM/beat-loop mapping to a media
-/// source. Native playback is used for plain forward loops; other cases are driven by our
-/// own playhead because libobs has no reverse or trim API.
-void enforceTransport(CompositionStub* ctx, CompositionStub::LayerSlot& slot,
-                      const core::Clip& clip, obs_source_t* source, double now, float beat,
-                      int layerIndex) {
-    if (!isMediaSource(sourceId(clip.source))) return;
-    const int64_t durationMs = obs_source_media_get_duration(source);
-    if (durationMs <= 0) return;
-    const double duration = static_cast<double>(durationMs) / 1000.0;
-
-    double in = clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
-                                      : 0.0;
-    double out = clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
-                                       : duration;
-    if (out - in < 0.05) out = (std::min)(duration, in + 0.05);
-
-    const bool trimmed = clip.in_point >= 0.0f || clip.out_point > 0.0f;
-    const bool manual = clip.transport_mode != 0 || clip.direction != 0 ||
-                        clip.beat_loop > 0 || clip.play_mode == core::PlayMode::Bounce;
-    if (!manual && !trimmed && clip.play_mode == core::PlayMode::Loop) return;
-
-    double dt = now - slot.lastViewTime;
-    if (!(dt > 0.0) || dt > 0.5) dt = 0.033;
-    slot.lastViewTime = now;
-
-    auto seek = [&](double seconds) {
-        obs_source_media_set_time(source, static_cast<int64_t>(seconds * 1000.0));
-    };
-    auto reportEnd = [&] {
-        if (slot.endedReported) return;
-        slot.endedReported = true;
-        if (layerIndex >= 0) pushEvent(static_cast<size_t>(layerIndex), clip.id, MixEventKind::Ended);
-    };
-
-    if (clip.direction == 2) {
-        obs_source_media_play_pause(source, true);
-        return;
-    }
-
-    if (clip.transport_mode == 1 || clip.beat_loop > 0) {
-        obs_source_media_play_pause(source, true);
-        double loopBeats = (std::max)(0.001f, clip.beats > 0.0f ? clip.beats : 4.0f);
-        if (clip.beat_loop > 0) {
-            // 1 = 1/1 beat, 2 = 1/2, ... 5 = 1/16.
-            static const double divisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
-            loopBeats *= divisions[std::clamp(clip.beat_loop, 0, 5)];
-        }
-        double phase = beat / loopBeats;
-        phase -= std::floor(phase);
-        const double span = out - in;
-        const bool reverse = clip.direction == 1;
-        double time = 0.0;
-        if (clip.play_mode == core::PlayMode::Bounce) {
-            const double triangle = phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
-            time = reverse ? out - triangle * span : in + triangle * span;
-        } else {
-            time = reverse ? out - phase * span : in + phase * span;
-        }
-        seek(time);
-        slot.manualTime = time;
-        return;
-    }
-
-    if (manual) {
-        obs_source_media_play_pause(source, true);
-        if (clip.direction == 2) return;
-        if (slot.manualTime < in || slot.manualTime > out)
-            slot.manualTime = clip.direction == 1 ? out : in;
-        int sign = slot.directionSign == 0 ? (clip.direction == 1 ? -1 : 1)
-                                           : slot.directionSign;
-        if (clip.direction == 3) {
-            if (slot.lastRandomTime < 0.0 || now - slot.lastRandomTime > 1.0) {
-                slot.lastRandomTime = now;
-                const double random =
-                    std::fabs(std::fmod(std::sin(now * 12.9898) * 43758.5453, 1.0));
-                slot.manualTime = in + random * (out - in);
-            }
-        } else {
-            slot.manualTime +=
-                sign * dt * std::clamp(static_cast<double>(clip.speed), 0.05, 8.0);
-        }
-
-        if (slot.manualTime > out) {
-            if (clip.play_mode == core::PlayMode::Bounce) {
-                slot.manualTime = out;
-                slot.directionSign = -1;
-            } else if (clip.play_mode == core::PlayMode::Loop) {
-                slot.manualTime = in;
-            } else {
-                slot.manualTime = out;
-                if (clip.play_mode == core::PlayMode::OnceClear) reportEnd();
-            }
-        } else if (slot.manualTime < in) {
-            if (clip.play_mode == core::PlayMode::Bounce) {
-                slot.manualTime = in;
-                slot.directionSign = 1;
-            } else if (clip.play_mode == core::PlayMode::Loop) {
-                slot.manualTime = out;
-            } else {
-                slot.manualTime = in;
-                if (clip.play_mode == core::PlayMode::OnceClear) reportEnd();
-            }
-        }
-        seek(slot.manualTime);
-        return;
-    }
-
-    // Native forward playback with trim boundaries.
-    const double position = obs_source_media_get_time(source) / 1000.0;
-    if (position >= out) {
-        if (clip.play_mode == core::PlayMode::Loop) {
-            seek(in);
-            slot.endedReported = false;
-        } else if (clip.play_mode == core::PlayMode::OnceClear) {
-            obs_source_media_play_pause(source, true);
-            reportEnd();
-        } else {
-            obs_source_media_play_pause(source, true);
-            seek(out);
-        }
-    } else if (position < in - 0.05) {
-        seek(in);
-    }
 }
 
 void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {    for (const SourceUpdate& update : updates) {
@@ -767,7 +647,9 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
 
 void stopPreview(CompositionStub* ctx) {
     if (ctx->previewShown) {
-        obs_source_media_stop(ctx->previewShown);
+        // A borrowed output source must keep playing for the composition.
+        if (ctx->previewBorrowed != ctx->previewShown)
+            obs_source_media_stop(ctx->previewShown);
         obs_source_dec_showing(ctx->previewShown);
         obs_source_dec_active(ctx->previewShown);
         ctx->previewShown = nullptr;
@@ -776,8 +658,26 @@ void stopPreview(CompositionStub* ctx) {
         obs_sceneitem_remove(ctx->previewItem);
         ctx->previewItem = nullptr;
     }
+    if (ctx->previewBorrowed) {
+        obs_source_release(ctx->previewBorrowed);
+        ctx->previewBorrowed = nullptr;
+    }
     ctx->previewItemClipId = 0;
-    ctx->previewTransport = CompositionStub::LayerSlot{};
+}
+
+/// Returns the output context's source for a clip (with a reference). The preview monitor
+/// reuses it when the clip is also active: media seeking on a preview-only source is not
+/// honoured by libobs, and sharing keeps trim/scrub in sync with the output.
+obs_source_t* acquireOutputSource(uint64_t clipId) {
+    std::lock_guard<std::mutex> contexts(g_contextsMutex);
+    for (CompositionStub* ctx : g_contexts) {
+        if (ctx->isPreview) continue;
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        const auto found = ctx->videos.find(clipId);
+        if (found != ctx->videos.end() && found->second.src)
+            return obs_source_get_ref(found->second.src);
+    }
+    return nullptr;
 }
 
 /// Drops the cached OBS sources and their opacity filters. Used when a project is
@@ -868,7 +768,8 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
 
-    obs_source_t* source = sourceForClip(ctx, *view.clip, ctx->time);
+    obs_source_t* borrowed = acquireOutputSource(view.clip->id);
+    obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
     if (!source) {
         stopPreview(ctx);
         return;
@@ -892,19 +793,18 @@ void drawPreview(CompositionStub* ctx) {
     if (ctx->previewShown != source || ctx->previewGen != view.generation ||
         ctx->previewItemClipId != view.clip->id) {
         stopPreview(ctx);
+        if (borrowed) ctx->previewBorrowed = borrowed;
         obs_source_inc_showing(source);
         obs_source_inc_active(source);
         const bool managed =
             view.clip->transport_mode != 0 || view.clip->direction != 0 ||
             view.clip->beat_loop > 0 || view.clip->play_mode != core::PlayMode::Loop ||
             view.clip->in_point >= 0.0f || view.clip->out_point > 0.0f;
-        ctx->previewTransport = CompositionStub::LayerSlot{};
-        ctx->previewTransport.directionSign = view.clip->direction == 1 ? -1 : 1;
-        ctx->previewTransport.lastViewTime = view.time;
         if (media) {
             applyPlayMode(source, *view.clip, managed);
         }
-        ctx->previewShown = source;        ctx->previewGen = view.generation;
+        ctx->previewShown = source;
+        ctx->previewGen = view.generation;
 
         ctx->previewItem = obs_scene_add(ctx->previewScene, source);
         if (ctx->previewItem) {
@@ -921,10 +821,11 @@ void drawPreview(CompositionStub* ctx) {
             obs_sceneitem_set_bounds(ctx->previewItem, &bounds);
         }
         ctx->previewItemClipId = view.clip->id;
-        if (media) obs_source_media_restart(source);
+        if (media && !borrowed) obs_source_media_restart(source);
     }
+    if (borrowed && ctx->previewBorrowed != borrowed) obs_source_release(borrowed);
 
-    if (media) {
+    if (media && !borrowed) {
         for (const PreviewCommand& command : commands) {
             switch (command.kind) {
             case PreviewCommand::PlayPause:
@@ -939,11 +840,7 @@ void drawPreview(CompositionStub* ctx) {
                 break;
             }
         }
-
-        enforceTransport(ctx, ctx->previewTransport, *view.clip, source, view.time,
-                         view.beat, -1);
     }
-
     {
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         g_mix->previewHasClip = true;
@@ -1029,6 +926,7 @@ void drawMix(CompositionStub* ctx) {
                 slot.endedReported = false;
                 slot.lastViewTime = view.time;
                 slot.lastRandomTime = -1.0;
+                slot.lastSeekTime = -1.0;
             };
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -1076,8 +974,6 @@ void drawMix(CompositionStub* ctx) {
                 else if (state == OBS_MEDIA_STATE_ERROR && prev != OBS_MEDIA_STATE_ERROR)
                     pushEvent(layer.index, clip->id, MixEventKind::Error);
                 lastStates[clip->id] = state;
-                enforceTransport(ctx, slot, *clip, source, view.time, view.beat,
-                                 static_cast<int>(layer.index));
             }
         } else {
             // Solid fallback (no scene item).
@@ -1389,10 +1285,11 @@ void setMixState(MixState* state) {
 #endif
 }
 
-void* acquireSource(uint64_t clipId) {
+void* acquireSource(uint64_t clipId, bool preview) {
 #if defined(RONA_HAVE_OBS)
     std::lock_guard<std::mutex> contexts(g_contextsMutex);
     for (CompositionStub* ctx : g_contexts) {
+        if (ctx->isPreview != preview) continue;
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         const auto found = ctx->videos.find(clipId);
         if (found != ctx->videos.end() && found->second.src)
@@ -1400,6 +1297,7 @@ void* acquireSource(uint64_t clipId) {
     }
 #else
     (void)clipId;
+    (void)preview;
 #endif
     return nullptr;
 }

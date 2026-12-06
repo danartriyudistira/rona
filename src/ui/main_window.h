@@ -85,6 +85,7 @@ private:
     void syncPreviewInteraction();
     void updateClipModulation();
     void updateClipTransport();
+    void enforceUiTransport();
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
@@ -162,6 +163,14 @@ private:
     std::vector<QComboBox*> sideBoxes_;
     std::vector<QLabel*> layerLabels_;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
+    struct TransportRuntime {
+        double manualTime = -1.0;
+        int dirSign = 1;
+        bool ended = false;
+        bool awaitingIn = false;
+    };
+    std::unordered_map<uint64_t, TransportRuntime> transportRuntime_;
+    double lastTransportTick_ = 0.0;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
     void* interactionSource_ = nullptr;
