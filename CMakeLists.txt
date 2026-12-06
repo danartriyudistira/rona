@@ -44,6 +44,11 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
                 "${RONA_OBS_ROOT}/stage" "${CMAKE_BINARY_DIR}"
         COMMENT "Staging OBS runtime into the build tree")
 
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:rona>/shaders"
+        COMMENT "Copying Rona shaders next to rona.exe")
+
     if(WIN32)
         get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)
         get_filename_component(_rona_qt_bin "${_rona_qmake}" DIRECTORY)

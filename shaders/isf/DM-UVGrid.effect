@@ -1,0 +1,80 @@
+uniform float4x4 ViewProj;
+uniform float2 RENDERSIZE;
+uniform float grid = 12.0;
+uniform float lineWidth = 0.01;
+uniform float axisBoost = 1.0;
+uniform float TIME;
+uniform float TIMEDELTA;
+uniform int FRAMEINDEX;
+uniform int PASSINDEX;
+uniform float DATE;
+uniform float SECONDS;
+uniform float audioBass;
+uniform float audioMid;
+uniform float audioHigh;
+uniform float audioLevel;
+uniform float audioBeat;
+uniform float audioBeatPhase;
+uniform float audioSpectralCentroid;
+
+
+
+struct SPIRV_Cross_Input
+{
+    float4 gl_FragCoord : SV_Position;
+};
+
+struct SPIRV_Cross_Output
+{
+    float4 fragColor : SV_Target0;
+};
+
+float2 isf_FragNormCoord;
+
+
+
+
+
+struct RonaVertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+RonaVertInOut VSRona(RonaVertInOut vert_in)
+{
+    RonaVertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float4 PSRona(RonaVertInOut vert_in) : TARGET
+{
+    float4 gl_FragCoord = float4(vert_in.uv * RENDERSIZE, 0.0, 1.0);
+    float4 fragColor = float4(0.0, 0.0, 0.0, 1.0);
+
+    float2 uv = gl_FragCoord.xy / RENDERSIZE;
+    float2 c = uv - 0.5f.xx;
+    float3 base = float3(uv.x, uv.y, 0.5f);
+    float2 g = frac(uv * grid);
+    float lx = min(g.x, 1.0f - g.x);
+    float ly = min(g.y, 1.0f - g.y);
+    float _line = 1.0f - smoothstep(lineWidth, lineWidth * 1.60000002384185791015625f, min(lx, ly));
+    float axisX = 1.0f - smoothstep(lineWidth, lineWidth * 1.7999999523162841796875f, abs(c.x));
+    float axisY = 1.0f - smoothstep(lineWidth, lineWidth * 1.7999999523162841796875f, abs(c.y));
+    float3 color = lerp(base, 1.0f.xxx, (_line * 0.60000002384185791015625f).xxx);
+    color = lerp(color, float3(1.0f, 0.20000000298023223876953125f, 0.20000000298023223876953125f), (axisX * axisBoost).xxx);
+    color = lerp(color, float3(0.20000000298023223876953125f, 1.0f, 0.20000000298023223876953125f), (axisY * axisBoost).xxx);
+    fragColor = float4(color, 1.0f);
+
+    return fragColor;
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSRona(vert_in);
+        pixel_shader  = PSRona(vert_in);
+    }
+}

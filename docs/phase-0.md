@@ -51,7 +51,9 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
 - [x] Harness ISF: glslang → SPIRV-Cross → HLSL. **363/365 (99.4%)** lolos; dua sisanya
       shader invalid (`vec3(vec2, float, float)`), bukan batas translasi.
       Catatan: HLSL belum dibungkus jadi `.effect` OBS; itu langkah berikutnya.
-- [ ] Bungkus HLSL → `.effect` dan uji `gs_effect_create` di graphics thread.
+- [x] Bungkus HLSL → `.effect` dan uji render di OBS: `DM-UVGrid.fs` tampil lewat
+      `gs_effect_create` + `gs_draw_sprite` di D3D11. Bukti: `docs/phase-0-isf.png`.
+- [ ] Sampler (`inputImage`), `PERSISTENT_BUFFERS`, dan multi-pass ISF.
 - [ ] Harness HAP: parse + Snappy + upload DXT.
 - [ ] Benchmark 8 layer 1080p HAP.
 - [ ] 50 × start/stop bersih.
@@ -73,6 +75,7 @@ Catatan implementasi:
 |---|---|---|
 | 8 × 1080p HAP | ≥ 60 fps | belum diukur |
 | ISF coverage | ≥ 70% | **363/365 = 99.4%** (GLSL→SPIR-V→HLSL) |
+| ISF render di OBS | satu generator tampil | **lolos** (`DM-UVGrid`, D3D11) |
 | start/stop | 50× tanpa crash | belum diuji |
 | source leak | 0 setelah 50 siklus | belum diuji |
 
@@ -99,6 +102,27 @@ audio (`audioBass`, `audioMid`, `audioHigh`, `audioLevel`, `audioBeat`, `audioBe
 `audioSpectralCentroid`), `sampleFFT`/`sampleWaveform`, sampler untuk `PERSISTENT_BUFFERS`
 dan `PASSES.TARGET`, serta rename keyword (`centroid`, `patch`). Semua sudah ada di probe
 dan harus dibawa ke compiler C++.
+
+## HLSL → `.effect`
+
+`scripts/isf-to-effect.ps1` menghasilkan effect yang bisa dikompilasi libobs. Aturan yang
+ditemukan dan wajib dibawa ke compiler C++:
+
+1. Kompilasi dengan **OpenGL SPIR-V** (`glslang -G --auto-map-locations`); Vulkan GLSL
+   menolak uniform non-block. SPIRV-Cross lalu mengeluarkan `uniform` top-level, yang
+   memang sintaks effect OBS.
+2. Buang `static` pada global — parser OBS menolaknya.
+3. Buang entry `SPIRV_Cross_Output main(...)`; wrapper menyediakan entry sendiri.
+4. **Inline `frag_main`** ke pixel shader. D3D menolak global yang ditulis
+   (`X3025: global variables are implicitly constant`), jadi `gl_FragCoord` dan
+   `fragColor` harus menjadi lokal.
+5. Teruskan nilai `DEFAULT` dari header ISF ke deklarasi HLSL (`uniform float x = 0.5;`).
+6. Wrapper: `ViewProj`, `VSRona` (POSITION + TEXCOORD0), `PSRona` (set `gl_FragCoord`
+   dari UV × `RENDERSIZE`, panggil body, kembalikan `fragColor`), lalu `technique Draw`.
+7. Set `TIME` dan `RENDERSIZE` per frame lewat `gs_effect_set_*`.
+
+Belum tercakup: input `image` (sampler), buffer persisten, dan multi-pass. Ini langkah
+ISF berikutnya.
 
 ## Catatan teknis
 
