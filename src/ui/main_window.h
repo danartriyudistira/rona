@@ -80,6 +80,7 @@ private:
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
     void syncPreviewInteraction();
+    void refreshClipInfo();
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
@@ -125,6 +126,9 @@ private:
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;
     QScrollArea* clipScroll_ = nullptr;
+    QLabel* clipResolutionLabel_ = nullptr;
+    QLabel* clipDurationLabel_ = nullptr;
+    QLabel* clipFormatLabel_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -143,6 +147,7 @@ private:
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
     bool layoutRestored_ = false;
+    double nextClipInfo_ = 0.0;
     std::vector<ClipCell*> cells_;
     std::unordered_map<uint64_t, QPixmap> thumbs_;
     std::vector<QPushButton*> headers_;

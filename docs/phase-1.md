@@ -163,6 +163,42 @@ dilipat) diterapkan ke tab **Clip**:
 
 Bukti: `docs/phase-1-interact.png`.
 
+## Clip Inspector: urutan ala Resolume untuk media/video — selesai
+
+Audit: `core::Clip` sudah menyimpan `play_mode`, `speed`, `sync_*`, `transform`, `effects`,
+`autopilot`, dan `trigger`; renderer baru memakai `play_mode` (looping) dan parameter sumber.
+Inspector lama menaruh Source → Playback → Info, sehingga nama, info teknis, transport, dan
+autopilot tersebar.
+
+Urutan baru (atas → bawah) untuk clip media/video:
+
+1. **Header** — nama, thumbnail live, tipe, posisi Layer/Column, path, lalu info teknis
+   (Format, Resolution, Duration, FPS bila ada, Clip ID). Resolution/Duration di-refresh
+   tiap 0,5 detik dari sumber OBS yang hidup.
+2. **Trigger & Sync** — Trigger style (Normal/Toggle), Beat snap per clip
+   (Composition / 1 Beat / 1 Bar / 2 Bars / 4 Bars), dan Ignore column trigger.
+3. **Video & Source** — patch file sebagai aksi utama, File, Restart on activate,
+   Hardware decode, Close when inactive. Loop/Clear on media end dihapus dari sini karena
+   sekarang diatur oleh Transport (tidak ada dua kontrol yang saling bertabrakan).
+4. **Transport** — Play mode (Loop / Play once & hold / Play once & clear) dan Speed
+   (0,1–4,0x) yang dikirim live ke OBS lewat `speed_percent`.
+5. **Autopilot** — Off / Next / Previous / Random / First / Last.
+
+State baru pada `core::Clip` dan `.syntetika`:
+- `beat_snap` (0 = ikut komposisi, 1 = 1 beat, 2 = 1 bar, 3 = 2 bars, 4 = 4 bars).
+  Dipakai `trigger()` untuk menentukan boundary antrean clip.
+- `ignore_column` — clip dilewati saat column trigger, baik langsung maupun antrean.
+
+Test round-trip `.syntetika` diperluas: beat snap dan ignore column kembali utuh
+(69 assertion / 11 test).
+
+Catatan dukungan engine (tidak ditampilkan karena belum ada binding-nya, bukan kontrol mati):
+audio per clip (sumber masih di-mute untuk v1), resize mode/opacity/transform kanal,
+in/out & cue points, direction, BPM sync media, serta masks/effects stack per clip. Format
+proyek tetap **`.syntetika`**.
+
+Bukti: `docs/phase-1-clip-media.png`, `docs/phase-1-clip-transport.png`.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

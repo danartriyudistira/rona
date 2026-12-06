@@ -106,7 +106,9 @@ void to_json(json& j, const Clip& v) {
              {"effects", v.effects},
              {"macros", v.macros},
              {"autopilot", std::string(to_string(v.autopilot))},
-             {"trigger", std::string(to_string(v.trigger))}};
+             {"trigger", std::string(to_string(v.trigger))},
+             {"beat_snap", v.beat_snap},
+             {"ignore_column", v.ignore_column}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -131,6 +133,8 @@ void from_json(const json& j, Clip& v) {
     if (const auto it = j.find("macros"); it != j.end()) v.macros = *it;
     v.autopilot = autopilot_from(value_or<std::string>(j, "autopilot", "off"));
     v.trigger = trigger_style_from(value_or<std::string>(j, "trigger", "normal"));
+    v.beat_snap = value_or<int>(j, "beat_snap", 0);
+    v.ignore_column = value_or<bool>(j, "ignore_column", false);
 }
 
 // --- Column / Deck --------------------------------------------------------

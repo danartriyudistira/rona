@@ -64,6 +64,11 @@ struct Clip {
     json macros = json::array();
     Autopilot autopilot = Autopilot::Off;
     TriggerStyle trigger = TriggerStyle::Normal;
+    /// Per-clip launch quantisation override: 0 = follow composition, 1 = 1 beat,
+    /// 2 = 1 bar, 3 = 2 bars, 4 = 4 bars.
+    int beat_snap = 0;
+    /// Skip this clip when its column is triggered (Resolume's "ignore column").
+    bool ignore_column = false;
 
     bool operator==(const Clip&) const = default;
 };

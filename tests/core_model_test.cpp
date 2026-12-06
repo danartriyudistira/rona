@@ -71,6 +71,8 @@ TEST_CASE("project save/load round-trips composition and media") {
     clip.source = json{{"type", "video"}, {"path", media.string()}};
     clip.speed = 1.5f;
     clip.sync_beats = 4.0f;
+    clip.beat_snap = 3;
+    clip.ignore_column = true;
     comp.layers[0].clips[0] = clip;
 
     const auto saved = saveProject(project.string(), comp);
@@ -85,6 +87,8 @@ TEST_CASE("project save/load round-trips composition and media") {
     REQUIRE(loaded.layers[0].clips[0]->name == "Clip A");
     REQUIRE(loaded.layers[0].clips[0]->speed == Catch::Approx(1.5f));
     REQUIRE(loaded.layers[0].clips[0]->sync_beats == Catch::Approx(4.0f));
+    REQUIRE(loaded.layers[0].clips[0]->beat_snap == 3);
+    REQUIRE(loaded.layers[0].clips[0]->ignore_column);
 
     const std::string restored =
         loaded.layers[0].clips[0]->source.at("path").get<std::string>();
