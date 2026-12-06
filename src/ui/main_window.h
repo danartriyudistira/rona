@@ -1,0 +1,75 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QMainWindow>
+#include <optional>
+#include <vector>
+
+#include "core/model.h"
+#include "core/tempo.h"
+#include "render/mix_state.h"
+
+class QComboBox;
+class QDoubleSpinBox;
+class QGridLayout;
+class QHBoxLayout;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QTimer;
+class QWidget;
+
+namespace rona {
+class PreviewDisplay;
+}
+
+namespace rona::ui {
+
+/// The first usable Rona window: clip grid, layer strips, transport and a live preview.
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+    render::MixState* mixState() { return &mix_; }
+
+    void addVideo(const QString& path);
+    void trigger(int layer, int column);
+    void launchColumn(int column);
+
+private:
+    void buildUi();
+    void rebuildGrid();
+    void refreshGrid();
+    void addVideosDialog();
+    void tick();
+    void clearLayer(int layer);
+    int firstLayerWithEmptySlot() const;
+    int firstEmptyColumn(int layer) const;
+
+    core::Composition comp_;
+    core::BeatClock clock_;
+    render::MixState mix_;
+    PreviewDisplay* preview_ = nullptr;
+    QWidget* gridHost_ = nullptr;
+    QGridLayout* grid_ = nullptr;
+    QHBoxLayout* rootLayout_ = nullptr;
+    QDoubleSpinBox* bpmBox_ = nullptr;
+    QSlider* masterSlider_ = nullptr;
+    QLabel* status_ = nullptr;
+    QTimer* timer_ = nullptr;
+    QElapsedTimer elapsed_;
+    double time_ = 0.0;
+    double lastTick_ = 0.0;
+
+    std::vector<QPushButton*> cells_;
+    std::vector<QPushButton*> headers_;
+    std::vector<QSlider*> opacitySliders_;
+    std::vector<QComboBox*> blendBoxes_;
+    std::vector<QLabel*> layerLabels_;
+    void* previewSource_ = nullptr;
+};
+
+} // namespace rona::ui

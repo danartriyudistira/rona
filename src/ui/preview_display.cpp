@@ -3,6 +3,8 @@
 #include <QResizeEvent>
 #include <QShowEvent>
 
+#include "render/mix_state.h"
+
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <graphics/graphics.h>
@@ -27,14 +29,17 @@ void PreviewDisplay::setSource(void* source) { source_ = source; }
 void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     ensureDisplay();
+    const qreal dpr = devicePixelRatioF();
+    render::setOutputSize(static_cast<uint32_t>(width() * dpr), static_cast<uint32_t>(height() * dpr));
 }
 
 void PreviewDisplay::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     ensureDisplay();
+    const qreal dpr = devicePixelRatioF();
+    render::setOutputSize(static_cast<uint32_t>(width() * dpr), static_cast<uint32_t>(height() * dpr));
 #if defined(RONA_HAVE_OBS)
     if (display_) {
-        const qreal dpr = devicePixelRatioF();
         obs_display_resize(display_, static_cast<uint32_t>(width() * dpr),
                            static_cast<uint32_t>(height() * dpr));
     }

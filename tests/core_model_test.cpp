@@ -1,8 +1,40 @@
 #include <catch_amalgamated.hpp>
 
 #include "core/model.h"
+#include "core/tempo.h"
 
 using namespace rona::core;
+
+TEST_CASE("beat clock advances at the tempo") {
+    BeatClock clock;
+    clock.set_bpm(120.0f);
+    clock.advance(1.0);
+    REQUIRE(clock.beat() == Catch::Approx(2.0));
+    clock.advance(0.5);
+    REQUIRE(clock.beat() == Catch::Approx(3.0));
+    clock.set_bpm(60.0f);
+    clock.advance(1.0);
+    REQUIRE(clock.beat() == Catch::Approx(4.0));
+}
+
+TEST_CASE("tap tempo converges on steady taps") {
+    BeatClock clock;
+    REQUIRE(clock.tap(0.0) == Catch::Approx(120.0f));
+    REQUIRE(clock.tap(0.5) == Catch::Approx(120.0f));
+    REQUIRE(clock.tap(1.0) == Catch::Approx(120.0f));
+    clock.tap(1.5);
+    clock.tap(2.0);
+    REQUIRE(clock.bpm() > 110.0f);
+    REQUIRE(clock.bpm() < 130.0f);
+}
+
+TEST_CASE("bpm is clamped to a usable range") {
+    BeatClock clock;
+    clock.set_bpm(5.0f);
+    REQUIRE(clock.bpm() == Catch::Approx(20.0f));
+    clock.set_bpm(1000.0f);
+    REQUIRE(clock.bpm() == Catch::Approx(300.0f));
+}
 
 TEST_CASE("enum names follow serde snake_case") {
     REQUIRE(to_string(BlendMode::Overlay) == "overlay");

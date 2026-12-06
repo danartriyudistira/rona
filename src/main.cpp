@@ -6,7 +6,7 @@
 #include "platform/obs_host.h"
 #include "platform/paths.h"
 #include "render/composition_source.h"
-#include "ui/phase0_window.h"
+#include "ui/main_window.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -40,10 +40,8 @@ int main(int argc, char** argv) {
     // Lifecycle stress: repeated startup/shutdown with a source created and destroyed,
     // to prove libobs can be hosted by a standalone app without leaking or crashing.
     if (qEnvironmentVariableIsSet("RONA_SMOKE_CYCLES")) {
-        // The host started above owns OBS right now; release it before cycling.
         host.stop();
-        const int cycles =
-            std::max(1, qEnvironmentVariableIntValue("RONA_SMOKE_CYCLES"));
+        const int cycles = std::max(1, qEnvironmentVariableIntValue("RONA_SMOKE_CYCLES"));
         for (int i = 0; i < cycles; ++i) {
             rona::ObsHost cycleHost;
             if (!cycleHost.start()) {
@@ -69,10 +67,12 @@ int main(int argc, char** argv) {
 
     int rc = 0;
     {
-        rona::Phase0Window window;
-        window.resize(1280, 720);
+        rona::ui::MainWindow window;
+        rona::render::setMixState(window.mixState());
         window.show();
+        if (argc > 1) window.addVideo(QString::fromLocal8Bit(argv[1]));
         rc = app.exec();
+        rona::render::setMixState(nullptr);
     } // The window and its display are destroyed here, before libobs shuts down.
 
     host.stop();

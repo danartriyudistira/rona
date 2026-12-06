@@ -24,13 +24,14 @@ qt_add_executable(rona WIN32
     src/main.cpp
     src/platform/obs_host.cpp
     src/platform/paths.cpp
+    src/render/mix_state.h
     src/render/composition_source.cpp
-    src/ui/phase0_window.cpp
+    src/ui/main_window.cpp
     src/ui/preview_display.cpp
 )
 
 target_include_directories(rona PRIVATE src)
-target_link_libraries(rona PRIVATE Qt6::Widgets)
+target_link_libraries(rona PRIVATE Qt6::Widgets rona-core)
 
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC

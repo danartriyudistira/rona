@@ -9,9 +9,10 @@ Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
 ## Status
 
-Phase 0 — foundation and spike. libobs runs standalone at 1080p60 D3D11 with audio at
-48 kHz, and a native Qt window displays a libobs source (`docs/phase-0-display.png`).
-Not done yet: `rona_composition`, the ISF and HAP spikes, the 8-layer benchmark.
+Phase 1 — core C++ + first usable UI. `rona.exe` opens a 4×8 clip grid with layer strips,
+BPM/TAP/master and a live output; load videos with **Add Videos…** or pass a file on the
+command line. Core model and JSON round-trip are covered by 43 Catch2 assertions
+(`scripts/test.ps1`). Video layering (opacity/blend for video) is the next milestone.
 
 ## Build
 
