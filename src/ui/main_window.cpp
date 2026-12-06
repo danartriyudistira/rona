@@ -55,6 +55,7 @@
 #include "render/composition_source.h"
 #include "ui/clip_cell.h"
 #include "ui/interact_window.h"
+#include "ui/mod_slider.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
 
@@ -1004,6 +1005,7 @@ void MainWindow::applyColumnLocked(int column) {
             rt.active = static_cast<size_t>(column);
             rt.clip_id = clips[column]->id;
             rt.generation++;
+            rt.active_since = time_;
         } else {
             rt.active.reset();
             rt.clip_id = 0;
@@ -1227,6 +1229,7 @@ void MainWindow::tick() {
     // Follow the previewed clip: interactive sources (Browser) become clickable once the
     // renderer has created them, usually one frame after the preview changes.
     syncPreviewInteraction();
+    updateClipModulation();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -1379,6 +1382,48 @@ void MainWindow::syncPreviewInteraction() {
 #endif
 }
 
+void MainWindow::updateClipModulation() {
+    if (!clipOpacitySlider_ || !lastCell_) return;
+
+    core::Clip clip;
+    std::array<float, 8> dashboard{};
+    double activeSince = -1.0;
+    float progress = 0.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clip = *clips[column];
+        dashboard = comp_.dashboard;
+        if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
+            activeSince = mix_.layers[layer].active_since;
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column) &&
+            mix_.previewDurationMs > 0) {
+            progress = static_cast<float>(
+                static_cast<double>(mix_.previewTimeMs) / mix_.previewDurationMs);
+        }
+    }
+
+    const auto mod = clip.modulation.find("video/opacity");
+    if (mod == clip.modulation.end()) {
+        clipOpacitySlider_->setEffective(clip.opacity);
+        return;
+    }
+
+    core::ModContext context;
+    context.time = time_;
+    context.beat = clock_.beat();
+    context.clipProgress = std::clamp(progress, 0.0f, 1.0f);
+    context.dashboard = dashboard;
+    context.envelopeElapsed =
+        activeSince >= 0.0 ? time_ - activeSince : -1.0;
+    clipOpacitySlider_->setEffective(core::evaluateModulation(mod->second, context));
+}
+
 void MainWindow::openInteractWindow(int layer, int column) {
 #if defined(RONA_HAVE_OBS)
     uint64_t clipId = 0;
@@ -1490,6 +1535,7 @@ void MainWindow::rebuildInspector() {
         }
         delete item;
     }
+    clipOpacitySlider_ = nullptr;
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
@@ -1604,28 +1650,6 @@ void MainWindow::rebuildInspector() {
         addRow(target, label, spin);
     };
 
-    auto addPercent = [&](QVBoxLayout* target, const QString& label, float value,
-                          std::function<void(float)> apply) {
-        auto* row = new QHBoxLayout();
-        auto* text = new QLabel(label, clipBody_);
-        text->setFixedWidth(76);
-        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        auto* slider = new QSlider(Qt::Horizontal, clipBody_);
-        slider->setRange(0, 100);
-        slider->setValue(static_cast<int>(std::lround(value * 100.0f)));
-        auto* pct = new QLabel(QStringLiteral("%1%").arg(slider->value()), clipBody_);
-        pct->setFixedWidth(36);
-        pct->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;"));
-        connect(slider, &QSlider::valueChanged, this, [pct, apply](int v) {
-            pct->setText(QStringLiteral("%1%").arg(v));
-            apply(static_cast<float>(v) / 100.0f);
-        });
-        row->addWidget(text);
-        row->addWidget(slider, 1);
-        row->addWidget(pct);
-        target->addLayout(row);
-    };
-
     auto addText = [&](QVBoxLayout* target, const QString& label, const std::string& key,
                        const QString& fallback) {
         auto* edit = new QLineEdit(
@@ -1671,9 +1695,27 @@ void MainWindow::rebuildInspector() {
                                             : QStringLiteral("Source"));
 
     // Video controls (Resolume: opacity, width, height, blend mode).
-    addPercent(src, QStringLiteral("Opacity"), clip.opacity, [updateClipProps](float value) {
-        updateClipProps([value](core::Clip& c) { c.opacity = value; });
+    core::ModConfig opacityConfig;
+    if (const auto it = clip.modulation.find("video/opacity");
+        it != clip.modulation.end()) {
+        opacityConfig = it->second;
+    } else {
+        opacityConfig.base = clip.opacity;
+        opacityConfig.min = 0.0f;
+        opacityConfig.max = 1.0f;
+    }
+    clipOpacitySlider_ = new ModSlider(clipBody_);
+    clipOpacitySlider_->setLabel(QStringLiteral("Opacity"));
+    clipOpacitySlider_->setRange(0.0f, 1.0f);
+    clipOpacitySlider_->setDisplay(100.0f, QStringLiteral("%"));
+    clipOpacitySlider_->setConfig(opacityConfig);
+    clipOpacitySlider_->setOnChange([updateClipProps](const core::ModConfig& config) {
+        updateClipProps([config](core::Clip& c) {
+            c.opacity = config.base;
+            c.modulation["video/opacity"] = config;
+        });
     });
+    src->addWidget(clipOpacitySlider_);
 
     auto* videoWidth = new QSpinBox(clipBody_);
     videoWidth->setRange(0, 7680);
@@ -2049,6 +2091,7 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
         rt.active = *target;
         rt.clip_id = clips[*target] ? clips[*target]->id : 0;
         rt.generation++;
+        rt.active_since = time_;
     }
 }
 void MainWindow::addVideo(const QString& path) {
@@ -2238,6 +2281,7 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
     rt.generation++;
     rt.queued.reset();
     rt.queuedClear = false;
+    rt.active_since = time_;
     mix_.activeColumn = -1;
     mix_.queuedColumn = -1;
     errorColumn_[layer].reset();

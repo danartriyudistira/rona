@@ -29,6 +29,7 @@ qt_add_executable(rona WIN32
     src/ui/clip_cell.cpp
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
+    src/ui/mod_slider.cpp
     src/ui/preview_display.cpp
     src/ui/theme.cpp
 )
@@ -40,6 +41,7 @@ target_link_libraries(rona PRIVATE Qt6::Widgets rona-core)
 add_library(rona-core STATIC
     src/core/types.cpp
     src/core/model.cpp
+    src/core/modulation.cpp
     src/core/playback.cpp
     src/core/project.cpp
     vendor/miniz/miniz.c

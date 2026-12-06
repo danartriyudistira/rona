@@ -18,6 +18,7 @@ struct LayerRuntime {
     std::optional<size_t> queued; ///< column waiting for a quantise boundary
     bool queuedClear = false;     ///< empty column slot: clear this layer at the boundary
     double queued_beat = 0.0;     ///< beat at which the queued launch fires
+    double active_since = 0.0;    ///< time the active clip started (envelope trigger)
 };
 
 enum class MixEventKind { Ended, Error };
@@ -110,6 +111,7 @@ struct MixView {
     float beat = 0.0f;
     bool any_solo = false;
     uint64_t reset_generation = 0;
+    std::array<float, 8> dashboard{};
 };
 
 inline MixView takeView(MixState& state) {
@@ -122,6 +124,7 @@ inline MixView takeView(MixState& state) {
     view.reset_generation = state.resetGeneration;
     if (!state.comp) return view;
     view.comp_master = state.comp->master;
+    view.dashboard = state.comp->dashboard;
 
     const auto& layers = state.comp->layers;
     view.layers.reserve(layers.size());

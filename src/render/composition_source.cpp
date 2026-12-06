@@ -72,6 +72,7 @@ struct CompositionStub {
 
         float lastOpacity = -1.0f;
         float lastOldOpacity = -1.0f;
+        double triggerTime = 0.0; ///< when the current item started (envelope trigger)
 
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
@@ -569,6 +570,7 @@ void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_sour
     slot.clipH = -1;
     slot.lastBlend = blend;
     slot.hasLastBlend = true;
+    slot.triggerTime = now;
 }
 
 void reorderLayers(CompositionStub* ctx) {
@@ -887,6 +889,7 @@ void drawMix(CompositionStub* ctx) {
                 changed = true;
             } else if (slot.generation != layer.generation) {
                 slot.generation = layer.generation;
+                slot.triggerTime = view.time;
                 if (media) {
                     applyPlayMode(source, *clip);
                     obs_source_media_restart(source);
@@ -924,10 +927,32 @@ void drawMix(CompositionStub* ctx) {
             }
         }
 
+        // Effective opacity, optionally driven by the clip's modulation config.
+        float clipOpacity = clip ? std::clamp(clip->opacity, 0.0f, 1.0f) : 1.0f;
+        if (clip) {
+            const auto mod = clip->modulation.find("video/opacity");
+            if (mod != clip->modulation.end()) {
+                core::ModContext context;
+                context.time = view.time;
+                context.beat = view.beat;
+                context.dashboard = view.dashboard;
+                context.envelopeElapsed =
+                    slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
+                if (slot.source && isMediaSource(sourceId(clip->source))) {
+                    const int64_t duration = obs_source_media_get_duration(slot.source);
+                    const int64_t position = obs_source_media_get_time(slot.source);
+                    if (duration > 0) {
+                        context.clipProgress = std::clamp(
+                            static_cast<float>(position) / static_cast<float>(duration),
+                            0.0f, 1.0f);
+                    }
+                }
+                clipOpacity = core::evaluateModulation(mod->second, context);
+            }
+        }
+
         // Fade in the current item.
         if (slot.item && slot.source) {
-            const float clipOpacity =
-                clip ? std::clamp(clip->opacity, 0.0f, 1.0f) : 1.0f;
             const double t = slot.fadeDur > 0.0
                                  ? std::clamp((view.time - slot.fadeStart) / slot.fadeDur, 0.0, 1.0)
                                  : 1.0;

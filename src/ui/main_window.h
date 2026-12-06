@@ -39,6 +39,8 @@ class PreviewDisplay;
 
 namespace rona::ui {
 
+class ModSlider;
+
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -80,6 +82,7 @@ private:
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
     void syncPreviewInteraction();
+    void updateClipModulation();
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
@@ -125,6 +128,7 @@ private:
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;
     QScrollArea* clipScroll_ = nullptr;
+    ModSlider* clipOpacitySlider_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};

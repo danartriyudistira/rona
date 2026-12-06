@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/modulation.h"
 #include "core/types.h"
 
 namespace rona::core {
@@ -80,6 +81,9 @@ struct Clip {
     float transition_secs = -1.0f;
     std::optional<BlendMode> transition_blend;
 
+    /// Per-parameter modulation keyed by parameter path (e.g. "video/opacity").
+    std::map<std::string, ModConfig> modulation;
+
     bool operator==(const Clip&) const = default;
 };
 
@@ -149,6 +153,8 @@ struct Composition {
     Crossfader crossfader{};
     float reactivity = 1.0f;
     LaunchQuantise launch_quantise = LaunchQuantise::Off;
+    /// Eight global dashboard macros, 0..1, usable as modulation sources.
+    std::array<float, 8> dashboard{};
     uint64_t next_id = 1;
 
     bool operator==(const Composition&) const = default;

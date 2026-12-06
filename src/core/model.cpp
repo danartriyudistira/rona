@@ -147,7 +147,8 @@ void to_json(json& j, const Clip& v) {
              {"transition_secs", v.transition_secs},
              {"transition_blend",
               v.transition_blend ? json(std::string(to_string(*v.transition_blend)))
-                                 : json(nullptr)}};
+                                 : json(nullptr)},
+             {"modulation", v.modulation}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -183,6 +184,8 @@ void from_json(const json& j, Clip& v) {
     v.transition_secs = value_or<float>(j, "transition_secs", -1.0f);
     if (const auto it = j.find("transition_blend"); it != j.end() && it->is_string())
         v.transition_blend = blend_mode_from(it->get<std::string>());
+    if (const auto it = j.find("modulation"); it != j.end() && it->is_object())
+        v.modulation = it->get<std::map<std::string, ModConfig>>();
 }
 
 // --- Column / Deck --------------------------------------------------------
@@ -322,6 +325,7 @@ void to_json(json& j, const Composition& v) {
              {"crossfader", v.crossfader},
              {"reactivity", v.reactivity},
              {"launch_quantise", std::string(to_string(v.launch_quantise))},
+             {"dashboard", v.dashboard},
              {"next_id", v.next_id}};
 }
 
@@ -352,6 +356,7 @@ void from_json(const json& j, Composition& v) {
     v.reactivity = value_or<float>(j, "reactivity", 1.0f);
     v.launch_quantise =
         launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));
+    v.dashboard = value_or<std::array<float, 8>>(j, "dashboard", {});
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
 
     // Repair clip ids: must be unique and non-zero because the renderer keys its source

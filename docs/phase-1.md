@@ -234,6 +234,39 @@ Audit clip sebagai fondasi sumber:
 Test: **91 assertion / 12 test case** lulus, termasuk migrasi sumber, ID unik, dan
 round-trip `.syntetika` dengan media.
 
+## Modulasi slider 9 mode — fondasi selesai
+
+`core::ModConfig` menyimpan base/range, depth, polaritas, dan parameter semua mode.
+`core::evaluateModulation()` deterministik dan selalu clamp ke `[min,max]`.
+
+| Mode | Perilaku |
+|---|---|
+| Basic | base manual, tanpa modulasi |
+| Timeline | progress clip 0..1, window start/end, ping-pong |
+| BPM Sync | fase beat / `beats` + phase, shape sine/saw/triangle/square/random |
+| Envelope | AR/ADSR (attack, decay, sustain, release), elapsed sejak clip start |
+| External FFT | band low/mid/high dari input eksternal (adapter; 0 sampai capture ada) |
+| Composition FFT | band dari master komposisi (adapter) |
+| Clip FFT | band dari audio clip (adapter) |
+| Dashboard | 8 macro global di `Composition::dashboard` |
+| MIDI/OSC/DMX | config channel/CC/address/DMX; nilai 0 sampai listener ada |
+
+- **Context adapter**: `ModContext` membawa time, beat, clip progress, envelope elapsed,
+  tiga set FFT, dashboard, dan external control. Semua sumber yang belum tersedia tetap 0,
+  jadi evaluasi tidak acak dan mudah disambungkan nanti.
+- **Renderer**: opacity clip dihitung per frame lewat engine; trigger time disimpan di
+  `LayerSlot` untuk envelope; progress media memakai posisi/durasi OBS.
+- **UI**: `ModSlider` menggantikan slider Opacity — slider tetap mengedit `baseValue`,
+  dropdown mode, depth/polarity, setelan per mode (start/end, beats/shape, A/D/S/R,
+  band/gain/smoothing, dial, channel/CC/address), badge mode aktif, dan angka `eff` yang
+  diperbarui tiap tick.
+- **Persistence**: `Clip::modulation` (map path parameter → `ModConfig`) dan
+  `Composition::dashboard` diserialisasi ke `.syntetika`. Round-trip diuji
+  (**104 assertion / 14 test case**).
+
+Belum aktif: capture FFT nyata, listener MIDI/OSC/DMX, dan panel Dashboard untuk mengubah
+8 dial. Format proyek tetap **`.syntetika`**.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

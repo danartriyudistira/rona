@@ -153,6 +153,78 @@ TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
     REQUIRE(b.source.at("settings").at("file") == "C:/b.png");
     REQUIRE(c.source.at("id") == "dshow_input");
 }
+TEST_CASE("modulation modes evaluate deterministically") {
+    ModConfig config;
+    config.min = 0.0f;
+    config.max = 1.0f;
+    config.base = 0.5f;
+    config.depth = 1.0f;
+
+    ModContext context;
+
+    // Basic returns the base value, clamped.
+    config.mode = ModMode::Basic;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    config.base = 4.0f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+    config.base = 0.5f;
+
+    // BPM sync: sine at beat 0 is the mid point, quarter cycle is the peak.
+    config.mode = ModMode::BpmSync;
+    config.beats = 1.0f;
+    config.shape = ModShape::Sine;
+    context.beat = 0.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    context.beat = 0.25;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+
+    // Timeline ping-pong maps 0.25 -> 0.5, unipolar adds half the range.
+    config.mode = ModMode::Timeline;
+    config.pingPong = true;
+    config.polarity = ModPolarity::Unipolar;
+    context.clipProgress = 0.25f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+
+    // AR envelope: attack 0.1 s, release 0.1 s.
+    config.mode = ModMode::Envelope;
+    config.envelope = EnvelopeShape::Ar;
+    config.attack = 0.1f;
+    config.release = 0.1f;
+    REQUIRE(envelopeValue(config, 0.05) == Catch::Approx(0.5f));
+    REQUIRE(envelopeValue(config, 0.15) == Catch::Approx(0.5f));
+    REQUIRE(envelopeValue(config, 0.25) == Catch::Approx(0.0f));
+    REQUIRE(envelopeValue(config, -1.0) == Catch::Approx(0.0f));
+
+    // FFT uses the selected band and gain.
+    config.mode = ModMode::CompositionFft;
+    config.band = 1;
+    config.gain = 2.0f;
+    config.polarity = ModPolarity::Unipolar;
+    context.compositionFft = {0.1f, 0.2f, 0.3f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.9f));
+}
+
+TEST_CASE("modulation config round-trips through JSON") {
+    ModConfig config;
+    config.mode = ModMode::Envelope;
+    config.base = 0.42f;
+    config.min = 0.0f;
+    config.max = 1.0f;
+    config.depth = 0.8f;
+    config.polarity = ModPolarity::Unipolar;
+    config.envelope = EnvelopeShape::Adsr;
+    config.attack = 0.2f;
+    config.decay = 0.3f;
+    config.sustain = 0.6f;
+    config.release = 0.4f;
+    config.external = ExternalKind::Osc;
+    config.oscAddress = "/rona/test";
+
+    const json encoded = config;
+    const auto back = encoded.get<ModConfig>();
+    REQUIRE(back == config);
+}
+
 TEST_CASE("autopilot picks the expected column") {
     const std::vector<bool> has = {true, false, true, true, false};
 
@@ -212,6 +284,11 @@ TEST_CASE("composition round-trips through JSON") {
     clip.sync_beats = 4.0f;
     clip.effects.push_back(
         Effect{"invert", true, {{"amount", Param{0.5f, {}}}}, Param{1.0f, {}}});
+    ModConfig mod;
+    mod.mode = ModMode::BpmSync;
+    mod.beats = 2.0f;
+    mod.shape = ModShape::Triangle;
+    clip.modulation["video/opacity"] = mod;
     comp.layers[2].clips[5] = clip;
     comp.next_id = 8; // id 7 is in use
     comp.layers[2].blend = BlendMode::Add;
@@ -227,6 +304,10 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->source["kind"] == "plasma");
     REQUIRE(back.layers[2].clips[5]->effects[0].params.at("amount").value ==
             Catch::Approx(0.5f));
+    REQUIRE(back.layers[2].clips[5]->modulation.at("video/opacity").mode ==
+            ModMode::BpmSync);
+    REQUIRE(back.layers[2].clips[5]->modulation.at("video/opacity").beats ==
+            Catch::Approx(2.0f));
 }
 
 TEST_CASE("missing optional fields fall back to defaults") {
