@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -10,6 +11,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygonF>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
@@ -399,6 +402,14 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     };
 
     setConfig(config_);
+    installWheelGuards();
+}
+
+void ModSlider::installWheelGuards() {
+    // Controls created inside the drawer after a mode change are not covered by the
+    // inspector's initial filter pass, so guard them here.
+    for (QWidget* widget : findChildren<QWidget*>())
+        widget->installEventFilter(this);
 }
 
 void ModSlider::setLabel(const QString& text) { bar_->setLabel(text); }
@@ -545,6 +556,14 @@ void ModSlider::updateValueText() {
 }
 
 bool ModSlider::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Wheel) {
+        QWidget* parent = parentWidget();
+        while (parent && !qobject_cast<QScrollArea*>(parent))
+            parent = parent->parentWidget();
+        if (auto* area = qobject_cast<QScrollArea*>(parent))
+            QCoreApplication::sendEvent(area->verticalScrollBar(), event);
+        return true;
+    }
     if (watched == valueEdit_ && event->type() == QEvent::MouseButtonDblClick) {
         editing_ = true;
         valueEdit_->setReadOnly(false);
@@ -835,6 +854,8 @@ void ModSlider::rebuildBody() {
     default:
         break;
     }
+
+    installWheelGuards();
 }
 
 } // namespace rona::ui

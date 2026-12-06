@@ -54,6 +54,7 @@ private:
     void emitChange();
     void updateValueText();
     void updateBadge();
+    void installWheelGuards();
 
     QString formatValue(float value) const;
 

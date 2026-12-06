@@ -701,11 +701,16 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
-    if (event->type() == QEvent::Wheel && qobject_cast<QComboBox*>(watched) != nullptr) {
-        // Scrolling over a combo should scroll the inspector, never change the choice.
-        if (clipScroll_)
-            QCoreApplication::sendEvent(clipScroll_->verticalScrollBar(), event);
-        return true;
+    if (event->type() == QEvent::Wheel) {
+        // Any wheel inside the Clip inspector scrolls the panel; it must never change a
+        // combo box or spin box value while mixing.
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (widget && clipBody_ &&
+            (widget == clipBody_ || clipBody_->isAncestorOf(widget))) {
+            if (clipScroll_)
+                QCoreApplication::sendEvent(clipScroll_->verticalScrollBar(), event);
+            return true;
+        }
     }
     if (watched == crossfader_ && event->type() == QEvent::MouseButtonDblClick) {
         crossfader_->setValue(50);
@@ -2030,9 +2035,10 @@ void MainWindow::rebuildInspector() {
     }
 
     clipForm_->addStretch();
-    // Wheel over an inspector combo must not change its value; let the panel scroll
-    // instead. The filter is installed on the freshly built combos only.
-    for (QComboBox* box : clipBody_->findChildren<QComboBox*>()) box->installEventFilter(this);
+    // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
+    // sliders). Filter every freshly built widget in the panel.
+    for (QWidget* widget : clipBody_->findChildren<QWidget*>())
+        widget->installEventFilter(this);
     if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
     if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
