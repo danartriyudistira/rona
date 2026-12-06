@@ -135,7 +135,7 @@ Riset panel clip VJ (Resolume memakai header thumbnail + nama, lalu kartu seksi 
 dilipat) diterapkan ke tab **Clip**:
 
 - **Header**: thumbnail live 104×58 dari capture renderer, badge tipe (BRO/VID/TXT/...),
-  posisi Layer/Column, ringkasan URL/path, dan aksi cepat **Preview / Trigger / Clear**.
+  posisi Layer/Column, dan ringkasan URL/path.
 - **SOURCE** (kartu bisa dilipat): tombol **Patch file** sebagai aksi utama, lalu parameter
   khusus tipe sumber; Browser mendapat **Open interactive window**.
 - **PLAYBACK**: mode Loop / Once & hold / Once & clear, trigger Normal / Toggle, dan

@@ -1652,57 +1652,6 @@ void MainWindow::rebuildInspector() {
     headerRow->addLayout(meta, 1);
     clipForm_->addLayout(headerRow);
 
-    auto* actions = new QHBoxLayout();
-    actions->setSpacing(5);
-    auto* previewButton = new QPushButton(QStringLiteral("Preview"), clipBody_);
-    previewButton->setToolTip(QStringLiteral("Show this clip in the preview monitor"));
-    auto* triggerButton = new QPushButton(QStringLiteral("Trigger"), clipBody_);
-    triggerButton->setToolTip(QStringLiteral("Play this clip now"));
-    triggerButton->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#132320;border:1px solid #4FE6DA;border-radius:4px;"
-        "color:#4FE6DA;font-weight:600;}QPushButton:hover{background:#17302B;}"));
-    auto* clearButton = new QPushButton(QStringLiteral("Clear"), clipBody_);
-    clearButton->setToolTip(QStringLiteral("Remove this clip from the slot"));
-    clearButton->setStyleSheet(QStringLiteral(
-        "QPushButton{color:#FF7A6E;border:1px solid #FF7A6E55;border-radius:4px;"
-        "background:transparent;}QPushButton:hover{background:#2A1715;}"));
-    for (QPushButton* button : {previewButton, triggerButton, clearButton})
-        button->setMinimumHeight(24);
-    connect(previewButton, &QPushButton::clicked, this,
-            [this, layer, column] { setPreview(layer, column); });
-    connect(triggerButton, &QPushButton::clicked, this,
-            [this, layer, column] { trigger(layer, column); });
-    connect(clearButton, &QPushButton::clicked, this, [this, layer, column] {
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-            auto& clips = comp_.layers[layer].clips;
-            if (column < 0 || column >= static_cast<int>(clips.size())) return;
-            clips[column].reset();
-            if (layer < static_cast<int>(mix_.layers.size())) {
-                auto& rt = mix_.layers[layer];
-                if (rt.active && *rt.active == static_cast<size_t>(column)) {
-                    rt.active.reset();
-                    rt.clip_id = 0;
-                    rt.generation++;
-                }
-                if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
-            }
-            if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
-                previewCell_->second == static_cast<size_t>(column)) {
-                mix_.preview.clip.reset();
-                mix_.preview.generation++;
-                previewCell_.reset();
-            }
-        }
-        refreshGrid();
-        rebuildInspector();
-    });
-    actions->addWidget(previewButton);
-    actions->addWidget(triggerButton);
-    actions->addWidget(clearButton);
-    clipForm_->addLayout(actions);
-
     // --- source: patch file first, then parameters for this source type ---
     QVBoxLayout* src = addSection(QStringLiteral("Source"));
     if (sourceId == QStringLiteral("browser_source")) {
