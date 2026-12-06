@@ -1,0 +1,85 @@
+#include <catch_amalgamated.hpp>
+
+#include "core/model.h"
+
+using namespace rona::core;
+
+TEST_CASE("enum names follow serde snake_case") {
+    REQUIRE(to_string(BlendMode::Overlay) == "overlay");
+    REQUIRE(to_string(PlayMode::OnceClear) == "once_clear");
+    REQUIRE(to_string(Autopilot::Previous) == "previous");
+    REQUIRE(to_string(CrossfadeCurve::FullCentre) == "full_centre");
+    REQUIRE(to_string(ModSource::SmoothRandom) == "smooth_random");
+    REQUIRE(blend_mode_from("darken") == BlendMode::Darken);
+    REQUIRE(blend_mode_from("nope") == BlendMode::Normal);
+}
+
+TEST_CASE("default composition matches the Rust default") {
+    const auto comp = Composition::create_default();
+    REQUIRE(comp.version == 1);
+    REQUIRE(comp.width == 1280);
+    REQUIRE(comp.height == 720);
+    REQUIRE(comp.bpm == Catch::Approx(120.0f));
+    REQUIRE(comp.layers.size() == 4);
+    REQUIRE(comp.columns.size() == 8);
+    REQUIRE(comp.decks.size() == 1);
+    REQUIRE(comp.next_id == 1);
+    REQUIRE(comp.layers[0].clips.size() == 8);
+    REQUIRE(comp.layers[0].transform.kind == "clip_transform");
+    REQUIRE(comp.layers[0].look.kind == "layer_look");
+    REQUIRE(comp.crossfader.position == Catch::Approx(0.5f));
+}
+
+TEST_CASE("composition round-trips through JSON") {
+    auto comp = Composition::create_default();
+    comp.name = "Test";
+
+    Clip clip;
+    clip.id = 7;
+    clip.name = "Plasma";
+    clip.source = json{{"type", "generator"}, {"kind", "plasma"}};
+    clip.params = {0.1f, 0.2f, 0.3f, 0.4f};
+    clip.speed = 1.5f;
+    clip.mods[0].source = ModSource::Bass;
+    clip.play_mode = PlayMode::Bounce;
+    clip.sync_beats = 4.0f;
+    clip.effects.push_back(
+        Effect{"invert", true, {{"amount", Param{0.5f, {}}}}, Param{1.0f, {}}});
+    comp.layers[2].clips[5] = clip;
+    comp.layers[2].blend = BlendMode::Add;
+    comp.crossfader.position = 0.25f;
+    comp.groups.push_back(
+        LayerGroup{"Group", 0.8f, {}, BlendMode::Screen, false, false, {}});
+    comp.layers[2].group = 0;
+
+    const json encoded = comp;
+    const auto back = encoded.get<Composition>();
+
+    REQUIRE(back == comp);
+    REQUIRE(back.layers[2].clips[5]->source["kind"] == "plasma");
+    REQUIRE(back.layers[2].clips[5]->effects[0].params.at("amount").value ==
+            Catch::Approx(0.5f));
+}
+
+TEST_CASE("missing optional fields fall back to defaults") {
+    const json j = {{"name", "Legacy"}, {"width", 1920}, {"height", 1080}};
+    const auto comp = j.get<Composition>();
+    REQUIRE(comp.version == 1);
+    REQUIRE(comp.bpm == Catch::Approx(120.0f));
+    REQUIRE(comp.reactivity == Catch::Approx(1.0f));
+    REQUIRE(comp.current_deck == 0);
+    REQUIRE(comp.master == Catch::Approx(1.0f));
+    REQUIRE(comp.layers.empty());
+}
+
+TEST_CASE("null optionals load as empty") {
+    const Clip clip;
+    const json j = clip;
+    REQUIRE(j["sync_beats"].is_null());
+    REQUIRE(j["media_secs"].is_null());
+
+    const auto back = j.get<Clip>();
+    REQUIRE_FALSE(back.sync_beats.has_value());
+    REQUIRE_FALSE(back.duration.has_value());
+    REQUIRE(back.transform.kind == "clip_transform");
+}

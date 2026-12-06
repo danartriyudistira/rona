@@ -1,0 +1,165 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "core/types.h"
+
+namespace rona::core {
+
+using json = nlohmann::json;
+
+struct Modulation {
+    ModSource source = ModSource::Off;
+    float amount = 1.0f;
+    float beats = 1.0f;
+    float phase = 0.0f;
+    bool restart = false;
+    uint32_t seed = 0;
+
+    bool operator==(const Modulation&) const = default;
+};
+
+struct Param {
+    float value = 0.0f;
+    Modulation modulation{};
+
+    bool operator==(const Param&) const = default;
+};
+
+struct Effect {
+    std::string kind;
+    bool enabled = true;
+    std::map<std::string, Param> params;
+    Param mix{1.0f, {}};
+
+    bool operator==(const Effect&) const = default;
+    bool is_default() const { return enabled && params.empty() && mix.value == 1.0f; }
+};
+
+Effect default_transform();
+Effect default_look();
+
+struct Clip {
+    uint64_t id = 0;
+    std::string name;
+    json source = json::object(); ///< Tagged union, kept verbatim for compatibility.
+    std::array<float, kParamCount> params{};
+    float speed = 1.0f;
+    std::array<Modulation, kParamCount> mods{};
+    PlayMode play_mode = PlayMode::Loop;
+    std::optional<float> sync_beats;
+    std::optional<float> sync_secs;
+    std::optional<float> sync_start;
+    std::optional<float> duration;
+    std::optional<double> media_secs;
+    Effect transform = default_transform();
+    std::vector<Effect> effects;
+    json macros = json::array();
+    Autopilot autopilot = Autopilot::Off;
+    TriggerStyle trigger = TriggerStyle::Normal;
+
+    bool operator==(const Clip&) const = default;
+};
+
+struct Column {
+    std::string name;
+    bool operator==(const Column&) const = default;
+};
+
+struct Deck {
+    std::string name;
+    std::vector<Column> columns;
+    std::vector<std::vector<std::optional<Clip>>> clips;
+    bool operator==(const Deck&) const = default;
+};
+
+struct LayerGroup {
+    std::string name;
+    float opacity = 1.0f;
+    Modulation opacity_mod{};
+    BlendMode blend = BlendMode::Normal;
+    bool bypass = false;
+    bool solo = false;
+    std::vector<Effect> effects;
+    bool operator==(const LayerGroup&) const = default;
+};
+
+struct Crossfader {
+    float position = 0.5f;
+    Modulation position_mod{};
+    CrossfadeCurve curve = CrossfadeCurve::Linear;
+    bool operator==(const Crossfader&) const = default;
+};
+
+struct Layer {
+    std::string name;
+    float opacity = 1.0f;
+    BlendMode blend = BlendMode::Normal;
+    bool bypass = false;
+    bool solo = false;
+    float transition_secs = 0.0f;
+    Modulation opacity_mod{};
+    Effect transform = default_transform();
+    std::vector<Effect> effects;
+    Effect look = default_look();
+    json overlay = nullptr;
+    std::optional<size_t> group;
+    CrossfadeSide crossfade = CrossfadeSide::None;
+    std::vector<std::optional<Clip>> clips;
+    bool operator==(const Layer&) const = default;
+};
+
+struct Composition {
+    uint32_t version = 1;
+    std::string name = "Untitled";
+    uint32_t width = 1280;
+    uint32_t height = 720;
+    float master = 1.0f;
+    Modulation master_mod{};
+    float bpm = 120.0f;
+    std::vector<Column> columns;
+    std::vector<Layer> layers;
+    std::vector<Effect> effects;
+    json midi = json::object();
+    std::vector<Deck> decks;
+    size_t current_deck = 0;
+    std::vector<LayerGroup> groups;
+    Crossfader crossfader{};
+    float reactivity = 1.0f;
+    uint64_t next_id = 1;
+
+    bool operator==(const Composition&) const = default;
+
+    /// The Rust model's `Composition::default()`: 1280x720, 4 layers, 8 columns.
+    static Composition create_default();
+};
+
+void to_json(json& j, const Modulation& v);
+void from_json(const json& j, Modulation& v);
+void to_json(json& j, const Param& v);
+void from_json(const json& j, Param& v);
+void to_json(json& j, const Effect& v);
+void from_json(const json& j, Effect& v);
+void to_json(json& j, const Clip& v);
+void from_json(const json& j, Clip& v);
+void to_json(json& j, const Column& v);
+void from_json(const json& j, Column& v);
+void to_json(json& j, const Deck& v);
+void from_json(const json& j, Deck& v);
+void to_json(json& j, const LayerGroup& v);
+void from_json(const json& j, LayerGroup& v);
+void to_json(json& j, const Crossfader& v);
+void from_json(const json& j, Crossfader& v);
+void to_json(json& j, const Layer& v);
+void from_json(const json& j, Layer& v);
+void to_json(json& j, const Composition& v);
+void from_json(const json& j, Composition& v);
+
+} // namespace rona::core

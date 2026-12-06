@@ -32,6 +32,24 @@ qt_add_executable(rona WIN32
 target_include_directories(rona PRIVATE src)
 target_link_libraries(rona PRIVATE Qt6::Widgets)
 
+# --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
+add_library(rona-core STATIC
+    src/core/types.cpp
+    src/core/model.cpp
+)
+target_include_directories(rona-core PUBLIC src vendor)
+target_compile_features(rona-core PUBLIC cxx_std_20)
+
+add_executable(rona-tests
+    tests/core_model_test.cpp
+    vendor/catch2/catch_amalgamated.cpp
+)
+target_link_libraries(rona-tests PRIVATE rona-core)
+target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
+
+enable_testing()
+add_test(NAME core-tests COMMAND rona-tests)
+
 if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}")
     target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)

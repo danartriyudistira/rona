@@ -1,0 +1,321 @@
+#include "core/model.h"
+
+#include <utility>
+
+namespace rona::core {
+namespace {
+
+template <typename T>
+T value_or(const json& j, const char* key, T fallback) {
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return fallback;
+    return it->get<T>();
+}
+
+std::optional<float> opt_float(const json& j, const char* key) {
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return std::nullopt;
+    return it->get<float>();
+}
+
+std::optional<double> opt_double(const json& j, const char* key) {
+    const auto it = j.find(key);
+    if (it == j.end() || it->is_null()) return std::nullopt;
+    return it->get<double>();
+}
+
+json opt_to_json(const std::optional<float>& v) { return v ? json(*v) : json(nullptr); }
+json opt_to_json(const std::optional<double>& v) { return v ? json(*v) : json(nullptr); }
+
+} // namespace
+
+Effect default_transform() { return Effect{"clip_transform", true, {}, Param{1.0f, {}}}; }
+Effect default_look() { return Effect{"layer_look", true, {}, Param{1.0f, {}}}; }
+
+// --- Modulation -----------------------------------------------------------
+
+void to_json(json& j, const Modulation& v) {
+    j = json{{"source", std::string(to_string(v.source))},
+             {"amount", v.amount},
+             {"beats", v.beats},
+             {"phase", v.phase},
+             {"restart", v.restart},
+             {"seed", v.seed}};
+}
+
+void from_json(const json& j, Modulation& v) {
+    v = Modulation{};
+    if (!j.is_object()) return;
+    v.source = mod_source_from(value_or<std::string>(j, "source", "off"));
+    v.amount = value_or<float>(j, "amount", 1.0f);
+    v.beats = value_or<float>(j, "beats", 1.0f);
+    v.phase = value_or<float>(j, "phase", 0.0f);
+    v.restart = value_or<bool>(j, "restart", false);
+    v.seed = value_or<uint32_t>(j, "seed", 0);
+}
+
+// --- Param ----------------------------------------------------------------
+
+void to_json(json& j, const Param& v) {
+    j = json{{"value", v.value}, {"modulation", v.modulation}};
+}
+
+void from_json(const json& j, Param& v) {
+    v = Param{};
+    if (!j.is_object()) return;
+    v.value = value_or<float>(j, "value", 0.0f);
+    if (const auto it = j.find("modulation"); it != j.end() && it->is_object())
+        v.modulation = it->get<Modulation>();
+}
+
+// --- Effect ---------------------------------------------------------------
+
+void to_json(json& j, const Effect& v) {
+    j = json{{"kind", v.kind}, {"enabled", v.enabled}, {"params", v.params}, {"mix", v.mix}};
+}
+
+void from_json(const json& j, Effect& v) {
+    v = Effect{};
+    if (!j.is_object()) return;
+    v.kind = value_or<std::string>(j, "kind", "");
+    v.enabled = value_or<bool>(j, "enabled", true);
+    if (const auto it = j.find("params"); it != j.end() && it->is_object())
+        v.params = it->get<std::map<std::string, Param>>();
+    if (const auto it = j.find("mix"); it != j.end() && it->is_object())
+        v.mix = it->get<Param>();
+    else
+        v.mix = Param{1.0f, {}};
+}
+
+// --- Clip -----------------------------------------------------------------
+
+void to_json(json& j, const Clip& v) {
+    j = json{{"id", v.id},
+             {"name", v.name},
+             {"source", v.source},
+             {"params", v.params},
+             {"speed", v.speed},
+             {"mods", v.mods},
+             {"play_mode", std::string(to_string(v.play_mode))},
+             {"sync_beats", opt_to_json(v.sync_beats)},
+             {"sync_secs", opt_to_json(v.sync_secs)},
+             {"sync_start", opt_to_json(v.sync_start)},
+             {"duration", opt_to_json(v.duration)},
+             {"media_secs", opt_to_json(v.media_secs)},
+             {"transform", v.transform},
+             {"effects", v.effects},
+             {"macros", v.macros},
+             {"autopilot", std::string(to_string(v.autopilot))},
+             {"trigger", std::string(to_string(v.trigger))}};
+}
+
+void from_json(const json& j, Clip& v) {
+    v = Clip{};
+    if (!j.is_object()) return;
+    v.id = value_or<uint64_t>(j, "id", 0);
+    v.name = value_or<std::string>(j, "name", "");
+    if (const auto it = j.find("source"); it != j.end()) v.source = *it;
+    v.params = value_or<std::array<float, kParamCount>>(j, "params", {});
+    v.speed = value_or<float>(j, "speed", 1.0f);
+    v.mods = value_or<std::array<Modulation, kParamCount>>(j, "mods", {});
+    v.play_mode = play_mode_from(value_or<std::string>(j, "play_mode", "loop"));
+    v.sync_beats = opt_float(j, "sync_beats");
+    v.sync_secs = opt_float(j, "sync_secs");
+    v.sync_start = opt_float(j, "sync_start");
+    v.duration = opt_float(j, "duration");
+    v.media_secs = opt_double(j, "media_secs");
+    if (const auto it = j.find("transform"); it != j.end() && it->is_object())
+        v.transform = it->get<Effect>();
+    if (const auto it = j.find("effects"); it != j.end() && it->is_array())
+        v.effects = it->get<std::vector<Effect>>();
+    if (const auto it = j.find("macros"); it != j.end()) v.macros = *it;
+    v.autopilot = autopilot_from(value_or<std::string>(j, "autopilot", "off"));
+    v.trigger = trigger_style_from(value_or<std::string>(j, "trigger", "normal"));
+}
+
+// --- Column / Deck --------------------------------------------------------
+
+void to_json(json& j, const Column& v) { j = json{{"name", v.name}}; }
+void from_json(const json& j, Column& v) { v.name = value_or<std::string>(j, "name", ""); }
+
+void to_json(json& j, const Deck& v) {
+    json rows = json::array();
+    for (const auto& row : v.clips) {
+        json slots = json::array();
+        for (const auto& slot : row) slots.push_back(slot ? json(*slot) : json(nullptr));
+        rows.push_back(std::move(slots));
+    }
+    j = json{{"name", v.name}, {"columns", v.columns}, {"clips", std::move(rows)}};
+}
+
+void from_json(const json& j, Deck& v) {
+    v = Deck{};
+    v.name = value_or<std::string>(j, "name", "");
+    if (const auto it = j.find("columns"); it != j.end() && it->is_array())
+        v.columns = it->get<std::vector<Column>>();
+    if (const auto it = j.find("clips"); it != j.end() && it->is_array()) {
+        for (const auto& row : *it) {
+            std::vector<std::optional<Clip>> slots;
+            if (row.is_array()) {
+                for (const auto& slot : row)
+                    slots.push_back(slot.is_object() ? std::optional<Clip>(slot.get<Clip>()) : std::nullopt);
+            }
+            v.clips.push_back(std::move(slots));
+        }
+    }
+}
+
+// --- LayerGroup -----------------------------------------------------------
+
+void to_json(json& j, const LayerGroup& v) {
+    j = json{{"name", v.name},      {"opacity", v.opacity}, {"opacity_mod", v.opacity_mod},
+             {"blend", std::string(to_string(v.blend))},     {"bypass", v.bypass},
+             {"solo", v.solo},      {"effects", v.effects}};
+}
+
+void from_json(const json& j, LayerGroup& v) {
+    v = LayerGroup{};
+    v.name = value_or<std::string>(j, "name", "");
+    v.opacity = value_or<float>(j, "opacity", 1.0f);
+    if (const auto it = j.find("opacity_mod"); it != j.end() && it->is_object())
+        v.opacity_mod = it->get<Modulation>();
+    v.blend = blend_mode_from(value_or<std::string>(j, "blend", "normal"));
+    v.bypass = value_or<bool>(j, "bypass", false);
+    v.solo = value_or<bool>(j, "solo", false);
+    if (const auto it = j.find("effects"); it != j.end() && it->is_array())
+        v.effects = it->get<std::vector<Effect>>();
+}
+
+// --- Crossfader -----------------------------------------------------------
+
+void to_json(json& j, const Crossfader& v) {
+    j = json{{"position", v.position},
+             {"position_mod", v.position_mod},
+             {"curve", std::string(to_string(v.curve))}};
+}
+
+void from_json(const json& j, Crossfader& v) {
+    v = Crossfader{};
+    v.position = value_or<float>(j, "position", 0.5f);
+    if (const auto it = j.find("position_mod"); it != j.end() && it->is_object())
+        v.position_mod = it->get<Modulation>();
+    v.curve = crossfade_curve_from(value_or<std::string>(j, "curve", "linear"));
+}
+
+// --- Layer ----------------------------------------------------------------
+
+void to_json(json& j, const Layer& v) {
+    json slots = json::array();
+    for (const auto& slot : v.clips) slots.push_back(slot ? json(*slot) : json(nullptr));
+
+    j = json{{"name", v.name},
+             {"opacity", v.opacity},
+             {"blend", std::string(to_string(v.blend))},
+             {"bypass", v.bypass},
+             {"solo", v.solo},
+             {"transition_secs", v.transition_secs},
+             {"opacity_mod", v.opacity_mod},
+             {"transform", v.transform},
+             {"effects", v.effects},
+             {"look", v.look},
+             {"overlay", v.overlay},
+             {"group", v.group ? json(*v.group) : json(nullptr)},
+             {"crossfade", std::string(to_string(v.crossfade))},
+             {"clips", std::move(slots)}};
+}
+
+void from_json(const json& j, Layer& v) {
+    v = Layer{};
+    v.name = value_or<std::string>(j, "name", "");
+    v.opacity = value_or<float>(j, "opacity", 1.0f);
+    v.blend = blend_mode_from(value_or<std::string>(j, "blend", "normal"));
+    v.bypass = value_or<bool>(j, "bypass", false);
+    v.solo = value_or<bool>(j, "solo", false);
+    v.transition_secs = value_or<float>(j, "transition_secs", 0.0f);
+    if (const auto it = j.find("opacity_mod"); it != j.end() && it->is_object())
+        v.opacity_mod = it->get<Modulation>();
+    if (const auto it = j.find("transform"); it != j.end() && it->is_object())
+        v.transform = it->get<Effect>();
+    if (const auto it = j.find("effects"); it != j.end() && it->is_array())
+        v.effects = it->get<std::vector<Effect>>();
+    if (const auto it = j.find("look"); it != j.end() && it->is_object())
+        v.look = it->get<Effect>();
+    if (const auto it = j.find("overlay"); it != j.end()) v.overlay = *it;
+    if (const auto it = j.find("group"); it != j.end() && !it->is_null())
+        v.group = it->get<size_t>();
+    v.crossfade = crossfade_side_from(value_or<std::string>(j, "crossfade", "none"));
+    if (const auto it = j.find("clips"); it != j.end() && it->is_array()) {
+        for (const auto& slot : *it)
+            v.clips.push_back(slot.is_object() ? std::optional<Clip>(slot.get<Clip>()) : std::nullopt);
+    }
+}
+
+// --- Composition ----------------------------------------------------------
+
+void to_json(json& j, const Composition& v) {
+    j = json{{"version", v.version},
+             {"name", v.name},
+             {"width", v.width},
+             {"height", v.height},
+             {"master", v.master},
+             {"master_mod", v.master_mod},
+             {"bpm", v.bpm},
+             {"columns", v.columns},
+             {"layers", v.layers},
+             {"effects", v.effects},
+             {"midi", v.midi},
+             {"decks", v.decks},
+             {"current_deck", v.current_deck},
+             {"groups", v.groups},
+             {"crossfader", v.crossfader},
+             {"reactivity", v.reactivity},
+             {"next_id", v.next_id}};
+}
+
+void from_json(const json& j, Composition& v) {
+    v = Composition{};
+    v.version = value_or<uint32_t>(j, "version", 1);
+    v.name = value_or<std::string>(j, "name", "Untitled");
+    v.width = value_or<uint32_t>(j, "width", 1280);
+    v.height = value_or<uint32_t>(j, "height", 720);
+    v.master = value_or<float>(j, "master", 1.0f);
+    if (const auto it = j.find("master_mod"); it != j.end() && it->is_object())
+        v.master_mod = it->get<Modulation>();
+    v.bpm = value_or<float>(j, "bpm", 120.0f);
+    if (const auto it = j.find("columns"); it != j.end() && it->is_array())
+        v.columns = it->get<std::vector<Column>>();
+    if (const auto it = j.find("layers"); it != j.end() && it->is_array())
+        v.layers = it->get<std::vector<Layer>>();
+    if (const auto it = j.find("effects"); it != j.end() && it->is_array())
+        v.effects = it->get<std::vector<Effect>>();
+    if (const auto it = j.find("midi"); it != j.end()) v.midi = *it;
+    if (const auto it = j.find("decks"); it != j.end() && it->is_array())
+        v.decks = it->get<std::vector<Deck>>();
+    v.current_deck = value_or<size_t>(j, "current_deck", 0);
+    if (const auto it = j.find("groups"); it != j.end() && it->is_array())
+        v.groups = it->get<std::vector<LayerGroup>>();
+    if (const auto it = j.find("crossfader"); it != j.end() && it->is_object())
+        v.crossfader = it->get<Crossfader>();
+    v.reactivity = value_or<float>(j, "reactivity", 1.0f);
+    v.next_id = value_or<uint64_t>(j, "next_id", 1);
+}
+
+Composition Composition::create_default() {
+    Composition comp;
+    comp.name = "Untitled";
+    comp.width = 1280;
+    comp.height = 720;
+    comp.bpm = 120.0f;
+    comp.decks.push_back(Deck{"Deck 1", {}, {}});
+
+    for (int c = 0; c < 8; ++c) comp.columns.push_back(Column{"Column " + std::to_string(c + 1)});
+    for (int l = 0; l < 4; ++l) {
+        Layer layer;
+        layer.name = "Layer " + std::to_string(l + 1);
+        layer.clips.resize(comp.columns.size());
+        comp.layers.push_back(std::move(layer));
+    }
+    return comp;
+}
+
+} // namespace rona::core
