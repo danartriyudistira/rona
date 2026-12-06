@@ -58,6 +58,7 @@
 #include "ui/mod_slider.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
+#include "ui/trim_bar.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -1235,6 +1236,7 @@ void MainWindow::tick() {
     // renderer has created them, usually one frame after the preview changes.
     syncPreviewInteraction();
     updateClipModulation();
+    updateClipTransport();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -1429,6 +1431,47 @@ void MainWindow::updateClipModulation() {
     clipOpacitySlider_->setEffective(core::evaluateModulation(mod->second, context));
 }
 
+void MainWindow::updateClipTransport() {
+    if (!clipTrimBar_ || !lastCell_) return;
+
+    core::Clip clip;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clip = *clips[column];
+    }
+
+    double duration = clip.media_secs.value_or(0.0);
+    if (duration <= 0.0) duration = clip.duration.value_or(0.0);
+    double playhead = 0.0;
+#if defined(RONA_HAVE_OBS)
+    if (void* live = render::acquireSource(clip.id)) {
+        auto* source = static_cast<obs_source_t*>(live);
+        const int64_t liveDuration = obs_source_media_get_duration(source);
+        if (liveDuration > 0) duration = static_cast<double>(liveDuration) / 1000.0;
+        playhead = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        obs_source_release(source);
+    }
+#endif
+    if (duration <= 0.0) return;
+
+    const double trimIn =
+        clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
+                              : 0.0;
+    const double trimOut =
+        clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
+                              : duration;
+
+    clipTrimBar_->setDuration(duration);
+    clipTrimBar_->setRange(trimIn, trimOut);
+    clipTrimBar_->setPlayhead(playhead);
+    clipTrimBar_->setCuePoints(clip.cue_points);
+}
+
 void MainWindow::openInteractWindow(int layer, int column) {
 #if defined(RONA_HAVE_OBS)
     uint64_t clipId = 0;
@@ -1541,6 +1584,7 @@ void MainWindow::rebuildInspector() {
         delete item;
     }
     clipOpacitySlider_ = nullptr;
+    clipTrimBar_ = nullptr;
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
@@ -1968,6 +2012,74 @@ void MainWindow::rebuildInspector() {
 
     // --- transport: how the clip plays over time ---
     {
+        double duration = clip.media_secs.value_or(0.0);
+        if (duration <= 0.0) duration = clip.duration.value_or(0.0);
+        double playhead = 0.0;
+#if defined(RONA_HAVE_OBS)
+        if (void* live = render::acquireSource(clip.id)) {
+            auto* source = static_cast<obs_source_t*>(live);
+            const int64_t liveDuration = obs_source_media_get_duration(source);
+            if (liveDuration > 0) duration = static_cast<double>(liveDuration) / 1000.0;
+            playhead = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+            obs_source_release(source);
+        }
+#endif
+        if (duration <= 0.0) duration = 1.0;
+        const double trimIn =
+            clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
+                                  : 0.0;
+        const double trimOut =
+            clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
+                                  : duration;
+
+        clipTrimBar_ = new TrimBar(clipBody_);
+        clipTrimBar_->setDuration(duration);
+        clipTrimBar_->setRange(trimIn, trimOut);
+        clipTrimBar_->setPlayhead(playhead);
+        clipTrimBar_->setCuePoints(clip.cue_points);
+        const uint64_t trimClipId = clip.id;
+        clipTrimBar_->onRangeChanged = [updateClipProps](double in, double out) {
+            updateClipProps([in, out](core::Clip& c) {
+                c.in_point = static_cast<float>(in);
+                c.out_point = static_cast<float>(out);
+            });
+        };
+        clipTrimBar_->onSeek = [trimClipId](double seconds) {
+#if defined(RONA_HAVE_OBS)
+            if (void* live = render::acquireSource(trimClipId)) {
+                auto* source = static_cast<obs_source_t*>(live);
+                obs_source_media_set_time(source,
+                                          static_cast<int64_t>(seconds * 1000.0));
+                obs_source_release(source);
+            }
+#else
+            (void)trimClipId;
+            (void)seconds;
+#endif
+        };
+        clipTrimBar_->onCueToggled = [this, updateClipProps, clip](double seconds) {
+            std::vector<float> cues = clip.cue_points;
+            bool removed = false;
+            for (auto it = cues.begin(); it != cues.end();) {
+                if (std::fabs(static_cast<double>(*it) - seconds) < 0.2) {
+                    it = cues.erase(it);
+                    removed = true;
+                } else {
+                    ++it;
+                }
+            }
+            if (!removed) cues.push_back(static_cast<float>(seconds));
+            std::sort(cues.begin(), cues.end());
+            updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
+            if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+        };
+        transport->addWidget(clipTrimBar_);
+        auto* trimHint = new QLabel(
+            QStringLiteral("Drag In/Out · click to scrub · double-click to add or remove cue"),
+            clipBody_);
+        trimHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
+        transport->addWidget(trimHint);
+
         auto* transportMode = new QComboBox(clipBody_);
         transportMode->addItem(QStringLiteral("Timeline"));
         transportMode->addItem(QStringLiteral("BPM"));
@@ -1979,6 +2091,22 @@ void MainWindow::rebuildInspector() {
                     rebuildInspector();
                 });
         addRow(transport, QStringLiteral("Clock"), transportMode);
+
+        if (clip.transport_mode == 1) {
+            auto* cycle = new QDoubleSpinBox(clipBody_);
+            cycle->setRange(0.25, 64.0);
+            cycle->setDecimals(2);
+            cycle->setSingleStep(0.25);
+            cycle->setSuffix(QStringLiteral(" beats"));
+            cycle->setValue(static_cast<double>(clip.beats));
+            connect(cycle, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [updateClipProps](double value) {
+                        updateClipProps([value](core::Clip& c) {
+                            c.beats = static_cast<float>(value);
+                        });
+                    });
+            addRow(transport, QStringLiteral("Cycle"), cycle);
+        }
 
         auto* playMode = new QComboBox(clipBody_);
         playMode->addItem(QStringLiteral("Loop"));

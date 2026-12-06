@@ -313,6 +313,11 @@ TEST_CASE("composition round-trips through JSON") {
     clip.transport_mode = 1;
     clip.direction = 3;
     clip.beat_loop = 4;
+    clip.beats = 8.0f;
+    clip.in_point = 1.5f;
+    clip.out_point = 7.5f;
+    clip.cue_points = {2.0f, 5.0f};
+    clip.playhead = 3.0;
     comp.layers[2].clips[5] = clip;
     comp.next_id = 8; // id 7 is in use
     comp.layers[2].blend = BlendMode::Add;
@@ -343,6 +348,12 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->transport_mode == 1);
     REQUIRE(back.layers[2].clips[5]->direction == 3);
     REQUIRE(back.layers[2].clips[5]->beat_loop == 4);
+    REQUIRE(back.layers[2].clips[5]->beats == Catch::Approx(8.0f));
+    REQUIRE(back.layers[2].clips[5]->in_point == Catch::Approx(1.5f));
+    REQUIRE(back.layers[2].clips[5]->out_point == Catch::Approx(7.5f));
+    REQUIRE(back.layers[2].clips[5]->cue_points.size() == 2);
+    REQUIRE(back.layers[2].clips[5]->cue_points[1] == Catch::Approx(5.0f));
+    REQUIRE(back.layers[2].clips[5]->playhead == Catch::Approx(3.0));
 }
 
 TEST_CASE("missing optional fields fall back to defaults") {

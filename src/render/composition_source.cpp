@@ -1,4 +1,4 @@
-#include "render/composition_source.h"
+﻿#include "render/composition_source.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <algorithm>
@@ -73,6 +73,14 @@ struct CompositionStub {
         float lastOpacity = -1.0f;
         float lastOldOpacity = -1.0f;
         double triggerTime = 0.0; ///< when the current item started (envelope trigger)
+
+        // Trim / transport runtime.
+        double manualTime = -1.0;   ///< seconds, own playhead for manual modes
+        int directionSign = 1;
+        bool endedReported = false;
+        double lastViewTime = 0.0;
+        double lastRandomTime = -1.0;
+        int lastManaged = -1;
 
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
@@ -599,9 +607,9 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     return source;
 }
 
-void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
+void applyPlayMode(obs_source_t* source, const core::Clip& clip, bool managed = false) {
     obs_data_t* settings = obs_source_get_settings(source);
-    obs_data_set_bool(settings, "looping", clip.play_mode == core::PlayMode::Loop);
+    obs_data_set_bool(settings, "looping", !managed && clip.play_mode == core::PlayMode::Loop);
     obs_data_set_bool(settings, "restart_on_activate", false);
     obs_data_set_bool(settings, "clear_on_media_end", false);
     obs_source_update(source, settings);
@@ -614,8 +622,127 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
     g_mix->events.push_back(MixEvent{kind, layer, clipId});
 }
 
-void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {
-    for (const SourceUpdate& update : updates) {
+/// Applies trim ([in,out]), direction, play mode and BPM/beat-loop mapping to a media
+/// source. Native playback is used for plain forward loops; other cases are driven by our
+/// own playhead because libobs has no reverse or trim API.
+void enforceTransport(CompositionStub* ctx, CompositionStub::LayerSlot& slot,
+                      size_t layerIndex, const core::Clip& clip, obs_source_t* source,
+                      const MixView& view) {
+    if (!isMediaSource(sourceId(clip.source))) return;
+    const int64_t durationMs = obs_source_media_get_duration(source);
+    if (durationMs <= 0) return;
+    const double duration = static_cast<double>(durationMs) / 1000.0;
+
+    double in = clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
+                                      : 0.0;
+    double out = clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
+                                       : duration;
+    if (out - in < 0.05) out = (std::min)(duration, in + 0.05);
+
+    const bool trimmed = clip.in_point >= 0.0f || clip.out_point > 0.0f;
+    const bool manual = clip.transport_mode != 0 || clip.direction != 0 ||
+                        clip.beat_loop > 0 || clip.play_mode == core::PlayMode::Bounce;
+    if (!manual && !trimmed && clip.play_mode == core::PlayMode::Loop) return;
+
+    double dt = view.time - slot.lastViewTime;
+    if (!(dt > 0.0) || dt > 0.5) dt = 0.033;
+    slot.lastViewTime = view.time;
+
+    auto seek = [&](double seconds) {
+        obs_source_media_set_time(source, static_cast<int64_t>(seconds * 1000.0));
+    };
+    auto reportEnd = [&] {
+        if (slot.endedReported) return;
+        slot.endedReported = true;
+        pushEvent(layerIndex, clip.id, MixEventKind::Ended);
+    };
+
+    if (clip.transport_mode == 1 || clip.beat_loop > 0) {
+        obs_source_media_play_pause(source, true);
+        double loopBeats = (std::max)(0.001f, clip.beats > 0.0f ? clip.beats : 4.0f);
+        if (clip.beat_loop > 0) {
+            static const double divisions[] = {1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125};
+            loopBeats *= divisions[std::clamp(clip.beat_loop, 0, 5)];
+        }
+        double phase = view.beat / loopBeats;
+        phase -= std::floor(phase);
+        const double span = out - in;
+        const bool reverse = clip.direction == 1;
+        double time = 0.0;
+        if (clip.play_mode == core::PlayMode::Bounce) {
+            const double triangle = phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
+            time = reverse ? out - triangle * span : in + triangle * span;
+        } else {
+            time = reverse ? out - phase * span : in + phase * span;
+        }
+        seek(time);
+        slot.manualTime = time;
+        return;
+    }
+
+    if (manual) {
+        obs_source_media_play_pause(source, true);
+        if (clip.direction == 2) return;
+        if (slot.manualTime < in || slot.manualTime > out)
+            slot.manualTime = clip.direction == 1 ? out : in;
+        int sign = slot.directionSign == 0 ? (clip.direction == 1 ? -1 : 1)
+                                           : slot.directionSign;
+        if (clip.direction == 3) {
+            if (slot.lastRandomTime < 0.0 || view.time - slot.lastRandomTime > 1.0) {
+                slot.lastRandomTime = view.time;
+                const double random =
+                    std::fabs(std::fmod(std::sin(view.time * 12.9898) * 43758.5453, 1.0));
+                slot.manualTime = in + random * (out - in);
+            }
+        } else {
+            slot.manualTime +=
+                sign * dt * std::clamp(static_cast<double>(clip.speed), 0.05, 8.0);
+        }
+
+        if (slot.manualTime > out) {
+            if (clip.play_mode == core::PlayMode::Bounce) {
+                slot.manualTime = out;
+                slot.directionSign = -1;
+            } else if (clip.play_mode == core::PlayMode::Loop) {
+                slot.manualTime = in;
+            } else {
+                slot.manualTime = out;
+                if (clip.play_mode == core::PlayMode::OnceClear) reportEnd();
+            }
+        } else if (slot.manualTime < in) {
+            if (clip.play_mode == core::PlayMode::Bounce) {
+                slot.manualTime = in;
+                slot.directionSign = 1;
+            } else if (clip.play_mode == core::PlayMode::Loop) {
+                slot.manualTime = out;
+            } else {
+                slot.manualTime = in;
+                if (clip.play_mode == core::PlayMode::OnceClear) reportEnd();
+            }
+        }
+        seek(slot.manualTime);
+        return;
+    }
+
+    // Native forward playback with trim boundaries.
+    const double position = obs_source_media_get_time(source) / 1000.0;
+    if (position >= out) {
+        if (clip.play_mode == core::PlayMode::Loop) {
+            seek(in);
+            slot.endedReported = false;
+        } else if (clip.play_mode == core::PlayMode::OnceClear) {
+            obs_source_media_play_pause(source, true);
+            reportEnd();
+        } else {
+            obs_source_media_play_pause(source, true);
+            seek(out);
+        }
+    } else if (position < in - 0.05) {
+        seek(in);
+    }
+}
+
+void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {    for (const SourceUpdate& update : updates) {
         obs_source_t* source = nullptr;
         {
             std::lock_guard<std::mutex> lock(ctx->videosMutex);
@@ -874,6 +1001,18 @@ void drawMix(CompositionStub* ctx) {
 
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id);
+            const bool managed =
+                clip->transport_mode != 0 || clip->direction != 0 || clip->beat_loop > 0 ||
+                clip->play_mode != core::PlayMode::Loop || clip->in_point >= 0.0f ||
+                clip->out_point > 0.0f;
+            auto resetTransport = [&] {
+                slot.manualTime = -1.0;
+                slot.directionSign = clip->direction == 1 ? -1 : 1;
+                slot.endedReported = false;
+                slot.lastViewTime = view.time;
+                slot.lastRandomTime = -1.0;
+                slot.lastManaged = -1;
+            };
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
             const double duration =
@@ -883,7 +1022,9 @@ void drawMix(CompositionStub* ctx) {
             if (slot.source != source) {
                 switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
                 if (media) {
-                    applyPlayMode(source, *clip);
+                    resetTransport();
+                    applyPlayMode(source, *clip, managed);
+                    slot.lastManaged = managed ? 1 : 0;
                     obs_source_media_restart(source);
                 }
                 changed = true;
@@ -891,9 +1032,16 @@ void drawMix(CompositionStub* ctx) {
                 slot.generation = layer.generation;
                 slot.triggerTime = view.time;
                 if (media) {
-                    applyPlayMode(source, *clip);
+                    resetTransport();
+                    applyPlayMode(source, *clip, managed);
+                    slot.lastManaged = managed ? 1 : 0;
                     obs_source_media_restart(source);
                 }
+            }
+
+            if (media && slot.lastManaged != (managed ? 1 : 0)) {
+                applyPlayMode(source, *clip, managed);
+                slot.lastManaged = managed ? 1 : 0;
             }
 
             if (slot.item) {
@@ -918,6 +1066,7 @@ void drawMix(CompositionStub* ctx) {
                 else if (state == OBS_MEDIA_STATE_ERROR && prev != OBS_MEDIA_STATE_ERROR)
                     pushEvent(layer.index, clip->id, MixEventKind::Error);
                 lastStates[clip->id] = state;
+                enforceTransport(ctx, slot, layer.index, *clip, source, view);
             }
         } else {
             // Solid fallback (no scene item).
@@ -1261,3 +1410,4 @@ void registerSources() {
 }
 
 } // namespace rona::render
+

@@ -109,6 +109,13 @@ struct Clip {
     int transport_mode = 0; ///< 0 Timeline, 1 BPM, 2 Manual
     int direction = 0;     ///< 0 Forward, 1 Reverse, 2 Pause, 3 Random
     int beat_loop = 0;     ///< 0 Off .. 5 = 1/16
+    float beats = 4.0f;    ///< BPM transport cycle length
+
+    // --- trim: seconds; negative means "media start/end" ---
+    float in_point = -1.0f;
+    float out_point = -1.0f;
+    std::vector<float> cue_points;
+    double playhead = 0.0;
 
     bool operator==(const Clip&) const = default;
 };

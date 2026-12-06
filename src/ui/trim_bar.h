@@ -1,0 +1,49 @@
+#pragma once
+
+#include <QWidget>
+
+#include <functional>
+#include <vector>
+
+namespace rona::ui {
+
+/// Timeline scrubber for a clip transport: trim In/Out handles, playhead, and cue markers.
+/// Values are seconds within [0, duration]. Click/drag scrubs; double-click toggles a cue.
+class TrimBar : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit TrimBar(QWidget* parent = nullptr);
+
+    void setDuration(double seconds);
+    void setRange(double in_point, double out_point);
+    void setPlayhead(double seconds);
+    void setCuePoints(const std::vector<float>& cues);
+
+    std::function<void(double, double)> onRangeChanged;
+    std::function<void(double)> onSeek;
+    std::function<void(double)> onCueToggled;
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
+
+private:
+    double xFor(double seconds) const;
+    double timeFor(double x) const;
+    int cueNear(double x, double tolerance) const;
+
+    double duration_ = 0.0;
+    double in_ = 0.0;
+    double out_ = 0.0;
+    double playhead_ = 0.0;
+    std::vector<float> cues_;
+
+    enum Drag { DragNone, DragIn, DragOut, DragPlayhead };
+    Drag drag_ = DragNone;
+};
+
+} // namespace rona::ui

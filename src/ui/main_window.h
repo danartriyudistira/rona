@@ -40,6 +40,7 @@ class PreviewDisplay;
 namespace rona::ui {
 
 class ModSlider;
+class TrimBar;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -83,6 +84,7 @@ private:
     void setPreview(int layer, int column);
     void syncPreviewInteraction();
     void updateClipModulation();
+    void updateClipTransport();
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
@@ -129,6 +131,7 @@ private:
     QLabel* clipSelection_ = nullptr;
     QScrollArea* clipScroll_ = nullptr;
     ModSlider* clipOpacitySlider_ = nullptr;
+    TrimBar* clipTrimBar_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};

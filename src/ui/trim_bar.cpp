@@ -1,0 +1,160 @@
+#include "ui/trim_bar.h"
+
+#include <QMouseEvent>
+#include <QPainter>
+
+#include <algorithm>
+#include <cmath>
+
+namespace rona::ui {
+
+TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
+    setMinimumHeight(30);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setCursor(Qt::PointingHandCursor);
+}
+
+void TrimBar::setDuration(double seconds) {
+    duration_ = std::max(0.0, seconds);
+    if (duration_ > 0.0) {
+        in_ = std::clamp(in_, 0.0, duration_);
+        out_ = std::clamp(out_ > 0.0 ? out_ : duration_, 0.0, duration_);
+        if (out_ <= in_) out_ = std::min(duration_, in_ + 0.05);
+    }
+    update();
+}
+
+void TrimBar::setRange(double in_point, double out_point) {
+    in_ = std::max(0.0, in_point);
+    out_ = out_point > 0.0 ? out_point : duration_;
+    if (duration_ > 0.0) {
+        in_ = std::clamp(in_, 0.0, duration_);
+        out_ = std::clamp(out_, 0.0, duration_);
+        if (out_ <= in_) out_ = std::min(duration_, in_ + 0.05);
+    }
+    update();
+}
+
+void TrimBar::setPlayhead(double seconds) {
+    playhead_ = std::max(0.0, seconds);
+    update();
+}
+
+void TrimBar::setCuePoints(const std::vector<float>& cues) {
+    cues_ = cues;
+    update();
+}
+
+double TrimBar::xFor(double seconds) const {
+    if (duration_ <= 0.0) return 0.0;
+    return width() * std::clamp(seconds / duration_, 0.0, 1.0);
+}
+
+double TrimBar::timeFor(double x) const {
+    if (duration_ <= 0.0 || width() <= 0) return 0.0;
+    return std::clamp(x / width(), 0.0, 1.0) * duration_;
+}
+
+int TrimBar::cueNear(double x, double tolerance) const {
+    for (size_t i = 0; i < cues_.size(); ++i) {
+        if (std::fabs(xFor(cues_[i]) - x) <= tolerance) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void TrimBar::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF track(1.0, 8.0, width() - 2.0, height() - 16.0);
+    painter.setPen(QPen(QColor("#26262A"), 1.0));
+    painter.setBrush(QColor("#0C0C0E"));
+    painter.drawRoundedRect(track, 3.0, 3.0);
+
+    if (duration_ <= 0.0) {
+        painter.setPen(QColor("#6E6E73"));
+        painter.drawText(track, Qt::AlignCenter, QStringLiteral("no media"));
+        return;
+    }
+
+    // Trim region.
+    QRectF region(track.left() + track.width() * in_ / duration_, track.top() + 1.0,
+                  track.width() * (out_ - in_) / duration_, track.height() - 2.0);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(79, 230, 218, 40));
+    painter.drawRect(region);
+
+    // Cue markers.
+    painter.setBrush(QColor("#FF9F0A"));
+    for (float cue : cues_) {
+        const double x = xFor(cue);
+        QPolygonF diamond;
+        diamond << QPointF(x, 1.0) << QPointF(x + 4.0, 5.0) << QPointF(x, 9.0)
+                << QPointF(x - 4.0, 5.0);
+        painter.drawPolygon(diamond);
+    }
+
+    // In/out handles.
+    painter.setPen(QPen(QColor("#4FE6DA"), 2.0));
+    painter.drawLine(QPointF(xFor(in_), track.top()), QPointF(xFor(in_), track.bottom()));
+    painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
+    painter.setBrush(QColor("#4FE6DA"));
+    painter.setPen(Qt::NoPen);
+    painter.drawRect(QRectF(xFor(in_) - 2.0, track.top() - 3.0, 4.0, 4.0));
+    painter.drawRect(QRectF(xFor(out_) - 2.0, track.bottom() - 1.0, 4.0, 4.0));
+
+    // Playhead.
+    if (playhead_ >= 0.0) {
+        painter.setPen(QPen(QColor("#F2F2F7"), 1.5));
+        painter.drawLine(QPointF(xFor(playhead_), track.top() - 2.0),
+                         QPointF(xFor(playhead_), track.bottom() + 2.0));
+    }
+}
+
+void TrimBar::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton || duration_ <= 0.0) return;
+    const double x = event->position().x();
+    const double inX = xFor(in_);
+    const double outX = xFor(out_);
+
+    if (std::fabs(x - inX) <= 7.0) {
+        drag_ = DragIn;
+        return;
+    }
+    if (std::fabs(x - outX) <= 7.0) {
+        drag_ = DragOut;
+        return;
+    }
+    const int cue = cueNear(x, 6.0);
+    if (cue >= 0) {
+        if (onSeek) onSeek(cues_[static_cast<size_t>(cue)]);
+        drag_ = DragPlayhead;
+        return;
+    }
+    drag_ = DragPlayhead;
+    if (onSeek) onSeek(timeFor(x));
+}
+
+void TrimBar::mouseMoveEvent(QMouseEvent* event) {
+    if (drag_ == DragNone || duration_ <= 0.0) return;
+    const double time = timeFor(event->position().x());
+    if (drag_ == DragIn) {
+        const double value = std::clamp(time, 0.0, out_ - 0.05);
+        if (onRangeChanged) onRangeChanged(value, out_);
+    } else if (drag_ == DragOut) {
+        const double value = std::clamp(time, in_ + 0.05, duration_);
+        if (onRangeChanged) onRangeChanged(in_, value);
+    } else {
+        if (onSeek) onSeek(time);
+    }
+}
+
+void TrimBar::mouseReleaseEvent(QMouseEvent*) { drag_ = DragNone; }
+
+void TrimBar::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton || duration_ <= 0.0) return;
+    const double time = timeFor(event->position().x());
+    if (onCueToggled) onCueToggled(time);
+}
+
+} // namespace rona::ui

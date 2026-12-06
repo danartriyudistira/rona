@@ -309,6 +309,25 @@ Catatan: binding renderer untuk transform/audio/beat-loop belum ada; pada tahap 
 kontrol menyimpan dan memuat state sesuai batas tugas (tanpa mengubah modul di luar
 Clip Inspector/state/serialisasi).
 
+## Transport trim & playhead — selesai
+
+- **State Clip** baru: `in_point`, `out_point` (detik, −1 = awal/akhir media), `cue_points`,
+  `playhead`, dan `beats` (cycle BPM). Semua tersimpan di `.syntetika`.
+- **UI**: `TrimBar` di atas seksi Transport — track gelap, region trim, dua handle In/Out
+  yang bisa digeser, playhead real-time, dan marker cue (double-click menambah/menghapus,
+  klik marker untuk lompat). Klik/drag track untuk scrub (`obs_source_media_set_time`).
+- **Renderer**: trim selalu di-clamp ke durasi media dengan jarak minimum 50 ms.
+  - Loop: native playback + seek ke `in` saat melewati `out`.
+  - Ping-pong, reverse, random, BPM, dan beat loop: playhead dijalankan sendiri (source
+    dipause lalu `media_set_time` per frame) karena libobs tidak punya reverse/trim API.
+  - Play once & hold berhenti di batas; play once & clear memicu event Ended.
+  - BPM/beat loop memetakan fase beat ke rentang `[in, out]`, mendukung pembagi 1/1…1/16.
+- **Batasan**: preview monitor masih memakai loop native tanpa trim; mode manual
+  (reverse/ping-pong/BPM) melakukan seek per frame sehingga lebih berat daripada playback
+  native.
+
+Test: **122 assertion / 14 test case** lulus.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

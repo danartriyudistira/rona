@@ -168,7 +168,12 @@ void to_json(json& j, const Clip& v) {
              {"clip_target", v.clip_target},
              {"transport_mode", v.transport_mode},
              {"direction", v.direction},
-             {"beat_loop", v.beat_loop}};
+             {"beat_loop", v.beat_loop},
+             {"beats", v.beats},
+             {"in_point", v.in_point},
+             {"out_point", v.out_point},
+             {"cue_points", v.cue_points},
+             {"playhead", v.playhead}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -226,6 +231,11 @@ void from_json(const json& j, Clip& v) {
     v.transport_mode = value_or<int>(j, "transport_mode", 0);
     v.direction = value_or<int>(j, "direction", 0);
     v.beat_loop = value_or<int>(j, "beat_loop", 0);
+    v.beats = value_or<float>(j, "beats", 4.0f);
+    v.in_point = value_or<float>(j, "in_point", -1.0f);
+    v.out_point = value_or<float>(j, "out_point", -1.0f);
+    v.cue_points = value_or<std::vector<float>>(j, "cue_points", {});
+    v.playhead = value_or<double>(j, "playhead", 0.0);
 }
 
 // --- Column / Deck --------------------------------------------------------

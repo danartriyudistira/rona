@@ -32,6 +32,7 @@ qt_add_executable(rona WIN32
     src/ui/mod_slider.cpp
     src/ui/preview_display.cpp
     src/ui/theme.cpp
+    src/ui/trim_bar.cpp
 )
 
 target_include_directories(rona PRIVATE src)
