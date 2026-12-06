@@ -58,10 +58,8 @@ Bukti: `docs/phase-1-ui.png`.
 
 ### Batasan yang diketahui (jujur)
 
-- Video digambar **langsung** ke display, jadi opacity, blend mode, dan komposisi antar
-  layer belum berlaku untuk video. Solid fallback memakai blend, video belum.
-- Jalur texrender per layer sudah ditulis tetapi belum berfungsi di callback display
-  (gambar setelah `gs_texrender_end` tidak muncul); ini pekerjaan berikutnya.
+- Layer video kini dikomposit lewat **scene OBS**: opacity, blend 7 mode, fit/letterbox,
+  dan crossfade bekerja. Efek/transform rantai penuh dan blend Overlay/Difference belum.
 - Preview masih menampilkan output, belum clip yang di-preview (pilar 4).
 - Hanya satu video per layer, belum ada ISF/generator di UI, belum ada audio.
 
@@ -86,8 +84,23 @@ Bukti: `docs/phase-1-ui.png`.
 **Test**: 58 assertion / 10 test case (`next_launch_beat`, `autopilot_column`, model,
 tempo).
 
-**Belum**: speed/reverse/ping-pong (butuh decoder sendiri), opacity/blend video (pilar 3),
-preview clip (pilar 4), save/load (pilar 5).
+**Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
+save/load (pilar 5).
+
+## Compositor layer (pilar 3) — selesai
+
+- Tiap layer adalah `obs_sceneitem` di satu `obs_scene` private; item diurutkan sesuai
+  urutan layer (bawah → atas).
+- **Fit**: `OBS_BOUNDS_SCALE_INNER` + alignment center → video letterbox, bukan crop.
+- **Opacity**: filter `color_filter_v2` per sumber, nilai opacity diperbarui hanya saat
+  berubah.
+- **Blend**: Normal/Add/Screen/Multiply/Lighten/Darken/Subtract dipetakan ke mode OBS.
+- **Crossfade**: saat clip berganti, item lama dipertahankan sebagai "outgoing", opacity
+  item lama 1→0 dan item baru 0→1 selama `layer.transition_secs`.
+- **Bypass/Solo**: layer yang tidak lolos di-fade keluar dan item-nya dilepas.
+- Sumber yang tidak dipakai >30 detik dilepas beserta filternya.
+
+Bukti: `docs/phase-1-scene.png` (video letterbox di output).
 
 ## Berikutnya
 

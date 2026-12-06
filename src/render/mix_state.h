@@ -46,6 +46,7 @@ struct LayerView {
     size_t index = 0;
     float opacity = 1.0f;
     core::BlendMode blend = core::BlendMode::Normal;
+    float transition_secs = 0.0f;
     bool bypass = false;
     bool solo = false;
     std::optional<core::Clip> clip; ///< active clip, if any
@@ -79,6 +80,7 @@ inline MixView takeView(MixState& state) {
         lv.index = i;
         lv.opacity = layer.opacity;
         lv.blend = layer.blend;
+        lv.transition_secs = layer.transition_secs;
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
         view.any_solo = view.any_solo || layer.solo;

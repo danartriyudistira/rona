@@ -1,6 +1,7 @@
 #include "render/composition_source.h"
 
 #if defined(RONA_HAVE_OBS)
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -39,35 +40,49 @@ void restoreViewport() {
 }
 
 struct CompositionStub {
-    uint32_t width = 1920;
-    uint32_t height = 1080;
+    uint32_t width = 1280;
+    uint32_t height = 720;
     double time = 0.0;
+
+    // Benchmark
     bool bench = false;
     std::vector<gs_texture_t*> benchTex;
     std::vector<uint8_t> benchBuf;
     double nextLog = 0.0;
 
-    // Mix rendering
-    gs_effect_t* layerFx = nullptr;
-    gs_effect_t* solidFx = nullptr;
-    std::vector<gs_texrender_t*> targets;
-    std::vector<obs_source_t*> shown; // per layer: the source currently showing
-    std::vector<uint64_t> lastGen;    // per layer: generation last applied
-    std::vector<int> lastState;       // per layer: last media state seen
+    // Scene compositor: one item per layer, plus an outgoing item during a fade.
+    obs_scene_t* scene = nullptr;
+    obs_source_t* sceneSrc = nullptr;
+
+    struct LayerSlot {
+        obs_sceneitem_t* item = nullptr;
+        obs_source_t* source = nullptr;
+        uint64_t generation = 0;
+        double fadeStart = 0.0;
+        double fadeDur = 0.0;
+
+        obs_sceneitem_t* oldItem = nullptr;
+        obs_source_t* oldSource = nullptr;
+        double oldStart = 0.0;
+        double oldDur = 0.0;
+
+        float lastOpacity = -1.0f;
+        float lastOldOpacity = -1.0f;
+    };
+    std::vector<LayerSlot> slots;
 
     struct VideoEntry {
         obs_source_t* src = nullptr;
         double lastUsed = 0.0;
     };
-    std::unordered_map<uint64_t, VideoEntry> videos; // clip id -> ffmpeg source
+    std::unordered_map<uint64_t, VideoEntry> videos;
+    std::unordered_map<obs_source_t*, obs_source_t*> filters; // source -> opacity filter
     double nextEvict = 0.0;
-
-    uint32_t targetW = 0;
-    uint32_t targetH = 0;
 
     // Fallback ISF fixture
     gs_effect_t* effect = nullptr;
     bool effectTried = false;
+    gs_effect_t* solidFx = nullptr;
 };
 
 std::string executableDir() {
@@ -80,46 +95,6 @@ std::string executableDir() {
     return ".";
 #endif
 }
-
-const char* kLayerEffect = R"(
-uniform float4x4 ViewProj;
-uniform texture2d image;
-uniform float opacity;
-
-sampler_state def_sampler {
-    Filter   = Linear;
-    AddressU = Clamp;
-    AddressV = Clamp;
-};
-
-struct VertInOut {
-    float4 pos : POSITION;
-    float2 uv  : TEXCOORD0;
-};
-
-VertInOut VSDefault(VertInOut vert_in)
-{
-    VertInOut vert_out;
-    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
-    vert_out.uv  = vert_in.uv;
-    return vert_out;
-}
-
-float4 PSDraw(VertInOut vert_in) : TARGET
-{
-    float4 c = image.Sample(def_sampler, vert_in.uv);
-    return float4(c.rgb, c.a * opacity);
-}
-
-technique Draw
-{
-    pass
-    {
-        vertex_shader = VSDefault(vert_in);
-        pixel_shader  = PSDraw(vert_in);
-    }
-}
-)";
 
 const char* kSolidEffect = R"(
 uniform float4x4 ViewProj;
@@ -169,7 +144,7 @@ obs_source_t* createVideoSource(const std::string& path, const std::string& name
     obs_data_set_bool(settings, "is_local_file", true);
     obs_data_set_string(settings, "local_file", path.c_str());
     obs_data_set_bool(settings, "looping", true);
-    obs_data_set_bool(settings, "restart_on_activate", true);
+    obs_data_set_bool(settings, "restart_on_activate", false);
     obs_data_set_bool(settings, "clear_on_media_end", false);
     obs_data_set_bool(settings, "hw_decode", true);
     obs_source_t* source = obs_source_create_private("ffmpeg_source", name.c_str(), settings);
@@ -191,32 +166,29 @@ std::string sourceType(const core::json& source) {
     return it->get<std::string>();
 }
 
-void setBlend(core::BlendMode mode) {
+obs_blending_type obsBlend(core::BlendMode mode) {
     using core::BlendMode;
     switch (mode) {
     case BlendMode::Add:
-        gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_ONE);
-        break;
+        return OBS_BLEND_ADDITIVE;
     case BlendMode::Screen:
-        gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR);
-        break;
+        return OBS_BLEND_SCREEN;
     case BlendMode::Multiply:
-        gs_blend_function(GS_BLEND_DSTCOLOR, GS_BLEND_ZERO);
-        break;
+        return OBS_BLEND_MULTIPLY;
     case BlendMode::Lighten:
-        gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR);
-        break;
+        return OBS_BLEND_LIGHTEN;
+    case BlendMode::Darken:
+        return OBS_BLEND_DARKEN;
     case BlendMode::Subtract:
-        gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_ONE);
-        break;
+        return OBS_BLEND_SUBTRACT;
     default:
-        gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
-        break;
+        return OBS_BLEND_NORMAL;
     }
 }
 
 vec4 clipColor(uint64_t id, double t) {
-    const float hue = std::fmod(static_cast<float>(id) * 0.6180339f + static_cast<float>(t) * 0.02f, 1.0f);
+    const float hue =
+        std::fmod(static_cast<float>(id) * 0.6180339f + static_cast<float>(t) * 0.02f, 1.0f);
     const float s = 0.75f;
     const float v = 0.85f;
     const float h = hue * 6.0f;
@@ -237,42 +209,142 @@ vec4 clipColor(uint64_t id, double t) {
     return c;
 }
 
-void ensureTargets(CompositionStub* ctx, uint32_t w, uint32_t h) {
-    if (ctx->targetW == w && ctx->targetH == h && !ctx->targets.empty()) return;
-    for (gs_texrender_t* tr : ctx->targets) gs_texrender_destroy(tr);
-    ctx->targets.clear();
-    ctx->targetW = w;
-    ctx->targetH = h;
-    for (int i = 0; i < 16; ++i) ctx->targets.push_back(gs_texrender_create(GS_RGBA, GS_ZS_NONE));
+void drawSolid(CompositionStub* ctx, const vec4& color) {
+    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
+    if (!ctx->solidFx) return;
+    matrix4 ortho = orthoFor(static_cast<float>(ctx->width), static_cast<float>(ctx->height));
+    gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
+    gs_effect_set_vec4(gs_effect_get_param_by_name(ctx->solidFx, "color"), &color);
+    gs_technique_t* tech = gs_effect_get_technique(ctx->solidFx, "Draw");
+    gs_technique_begin(tech);
+    gs_technique_begin_pass(tech, 0);
+    gs_draw_sprite(nullptr, 0, ctx->width, ctx->height);
+    gs_technique_end_pass(tech);
+    gs_technique_end(tech);
 }
 
-void stopShown(CompositionStub* ctx, size_t layer) {
-    if (layer >= ctx->shown.size()) return;
-    if (ctx->shown[layer]) {
-        obs_source_media_stop(ctx->shown[layer]);
-        obs_source_dec_showing(ctx->shown[layer]);
-        obs_source_dec_active(ctx->shown[layer]);
-        ctx->shown[layer] = nullptr;
-        if (layer < ctx->lastState.size()) ctx->lastState[layer] = -1;
+// --- scene compositor -----------------------------------------------------
+
+void ensureScene(CompositionStub* ctx) {
+    if (ctx->scene) return;
+    ctx->scene = obs_scene_create_private("Rona Mix");
+    if (!ctx->scene) {
+        std::fprintf(stderr, "rona: could not create the mix scene\n");
+        return;
     }
+    ctx->sceneSrc = obs_scene_get_source(ctx->scene);
+    obs_source_inc_showing(ctx->sceneSrc);
+    obs_source_inc_active(ctx->sceneSrc);
 }
 
-/// Applies the clip's play mode to the hosted media source. Looping is the only mode the
-/// OBS media source can honour directly; once modes stop at the end and are handled by the
-/// UI through the Ended event.
-void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
-    obs_data_t* settings = obs_source_get_settings(source);
-    obs_data_set_bool(settings, "looping", clip.play_mode == core::PlayMode::Loop);
-    obs_data_set_bool(settings, "restart_on_activate", false);
-    obs_data_set_bool(settings, "clear_on_media_end", false);
-    obs_source_update(source, settings);
+obs_source_t* ensureFilter(CompositionStub* ctx, obs_source_t* source) {
+    const auto found = ctx->filters.find(source);
+    if (found != ctx->filters.end()) return found->second;
+
+    obs_source_t* filter = obs_source_create_private("color_filter_v2", "Rona Opacity", nullptr);
+    if (!filter) return nullptr;
+    obs_source_filter_add(source, filter);
+    ctx->filters.emplace(source, filter);
+    return filter;
+}
+
+void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
+    obs_source_t* filter = ensureFilter(ctx, source);
+    if (!filter) return;
+    obs_data_t* settings = obs_source_get_settings(filter);
+    obs_data_set_double(settings, "opacity", opacity);
+    obs_source_update(filter, settings);
     obs_data_release(settings);
 }
 
-void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
-    if (!g_mix) return;
-    std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
-    g_mix->events.push_back(MixEvent{kind, layer, clipId});
+void fitItem(obs_sceneitem_t* item) {
+    const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
+    const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+
+    vec2 pos;
+    vec2_set(&pos, w * 0.5f, h * 0.5f);
+    obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_pos(item, &pos);
+
+    vec2 bounds;
+    vec2_set(&bounds, w, h);
+    obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+    obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_bounds(item, &bounds);
+    obs_sceneitem_set_visible(item, true);
+}
+
+void removeSlotItem(CompositionStub::LayerSlot& slot) {
+    if (slot.oldItem) {
+        obs_sceneitem_remove(slot.oldItem);
+        slot.oldItem = nullptr;
+        slot.oldSource = nullptr;
+    }
+    if (slot.item) {
+        obs_sceneitem_remove(slot.item);
+        slot.item = nullptr;
+        slot.source = nullptr;
+    }
+    slot.generation = 0;
+    slot.fadeDur = 0.0;
+    slot.oldDur = 0.0;
+    slot.lastOpacity = -1.0f;
+    slot.lastOldOpacity = -1.0f;
+}
+
+void startFadeOut(CompositionStub* ctx, CompositionStub::LayerSlot& slot, double now,
+                  double duration) {
+    if (!slot.item) return;
+    if (slot.oldItem) {
+        obs_sceneitem_remove(slot.oldItem);
+        slot.oldItem = nullptr;
+        slot.oldSource = nullptr;
+    }
+    slot.oldItem = slot.item;
+    slot.oldSource = slot.source;
+    slot.oldStart = now;
+    slot.oldDur = duration;
+    slot.item = nullptr;
+    slot.source = nullptr;
+    slot.generation = 0;
+    slot.lastOldOpacity = -1.0f;
+}
+
+void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_source_t* source,
+                uint64_t generation, double now, double duration, core::BlendMode blend) {
+    if (slot.oldItem) {
+        obs_sceneitem_remove(slot.oldItem);
+        slot.oldItem = nullptr;
+        slot.oldSource = nullptr;
+    }
+    if (slot.item) {
+        slot.oldItem = slot.item;
+        slot.oldSource = slot.source;
+        slot.oldStart = now;
+        slot.oldDur = duration;
+        slot.item = nullptr;
+        slot.source = nullptr;
+    }
+
+    obs_sceneitem_t* item = obs_scene_add(ctx->scene, source);
+    if (item) {
+        fitItem(item);
+        obs_sceneitem_set_blending_mode(item, obsBlend(blend));
+    }
+
+    slot.item = item;
+    slot.source = source;
+    slot.generation = generation;
+    slot.fadeStart = now;
+    slot.fadeDur = duration;
+    slot.lastOpacity = -1.0f;
+}
+
+void reorderLayers(CompositionStub* ctx) {
+    for (size_t i = 0; i < ctx->slots.size(); ++i) {
+        if (ctx->slots[i].item)
+            obs_sceneitem_set_order_position(ctx->slots[i].item, static_cast<int>(i));
+    }
 }
 
 obs_source_t* videoFor(CompositionStub* ctx, const core::Clip& clip, double now) {
@@ -289,19 +361,19 @@ obs_source_t* videoFor(CompositionStub* ctx, const core::Clip& clip, double now)
     return source;
 }
 
-void drawSolid(CompositionStub* ctx, const vec4& color) {
-    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
-    if (!ctx->solidFx) return;
-    matrix4 ortho = orthoFor(static_cast<float>(ctx->width), static_cast<float>(ctx->height));
-    gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
-    gs_effect_set_vec4(gs_effect_get_param_by_name(ctx->solidFx, "color"), &color);
+void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
+    obs_data_t* settings = obs_source_get_settings(source);
+    obs_data_set_bool(settings, "looping", clip.play_mode == core::PlayMode::Loop);
+    obs_data_set_bool(settings, "restart_on_activate", false);
+    obs_data_set_bool(settings, "clear_on_media_end", false);
+    obs_source_update(source, settings);
+    obs_data_release(settings);
+}
 
-    gs_technique_t* tech = gs_effect_get_technique(ctx->solidFx, "Draw");
-    gs_technique_begin(tech);
-    gs_technique_begin_pass(tech, 0);
-    gs_draw_sprite(nullptr, 0, ctx->width, ctx->height);
-    gs_technique_end_pass(tech);
-    gs_technique_end(tech);
+void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
+    if (!g_mix) return;
+    std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+    g_mix->events.push_back(MixEvent{kind, layer, clipId});
 }
 
 void drawMix(CompositionStub* ctx) {
@@ -309,97 +381,141 @@ void drawMix(CompositionStub* ctx) {
     if (!mix || !mix->comp) return;
 
     const MixView view = takeView(*mix);
+    ensureScene(ctx);
+    if (!ctx->scene) return;
 
-    if (!std::getenv("RONA_NO_VIEWPORT")) restoreViewport();
+    restoreViewport();
 
-    if (ctx->shown.size() < view.layers.size()) {
-        ctx->shown.resize(view.layers.size(), nullptr);
-        ctx->lastGen.resize(view.layers.size(), 0);
-        ctx->lastState.resize(view.layers.size(), -1);
-    }
+    if (ctx->slots.size() < view.layers.size()) ctx->slots.resize(view.layers.size());
 
-    if (!ctx->layerFx && !std::getenv("RONA_NO_TARGETS")) {
-        char* errors = nullptr;
-        ctx->layerFx = gs_effect_create(kLayerEffect, "rona_layer.effect", &errors);
-        if (!ctx->layerFx)
-            std::fprintf(stderr, "rona: layer effect failed: %s\n", errors ? errors : "?");
-        if (errors) bfree(errors);
-    }
-    if (!std::getenv("RONA_NO_TARGETS")) ensureTargets(ctx, ctx->width, ctx->height);
-
-    vec4 clear;
-    vec4_set(&clear, 0.0f, 0.0f, 0.0f, 1.0f);
-    if (!std::getenv("RONA_NO_CLEAR")) gs_clear(GS_CLEAR_COLOR, &clear, 1.0f, 0);
-
-    gs_blend_state_push();
-    gs_enable_blending(true);
+    bool changed = false;
 
     for (const LayerView& layer : view.layers) {
-        const size_t i = layer.index;
+        CompositionStub::LayerSlot& slot = ctx->slots[layer.index];
         const bool skipped = layer.bypass || (view.any_solo && !layer.solo);
-        if (skipped || !layer.clip) {
-            stopShown(ctx, i);
-            continue;
-        }
 
-        const core::Clip& clip = *layer.clip;
-        const float opacity = layer.opacity * view.comp_master * view.master;
-        if (opacity <= 0.001f) {
-            stopShown(ctx, i);
-            continue;
-        }
+        core::Clip const* clip = nullptr;
+        if (!skipped && layer.clip) clip = &*layer.clip;
 
-        if (sourceType(clip.source) == "video") {
-            obs_source_t* source = videoFor(ctx, clip, view.time);
+        const float base =
+            layer.opacity * view.comp_master * view.master;
+
+        if (!clip) {
+            if (slot.item) {
+                startFadeOut(ctx, slot, view.time, layer.transition_secs);
+                changed = true;
+            }
+            slot.generation = 0;
+        } else if (sourceType(clip->source) == "video") {
+            obs_source_t* source = videoFor(ctx, *clip, view.time);
             if (!source) {
-                if (std::getenv("RONA_DEBUG"))
-                    std::fprintf(stderr, "rona: video source missing for '%s'\n",
-                                 clip.name.c_str());
-                stopShown(ctx, i);
+                if (slot.item) {
+                    startFadeOut(ctx, slot, view.time, 0.0);
+                    changed = true;
+                }
                 continue;
             }
 
-            if (ctx->shown[i] != source || ctx->lastGen[i] != layer.generation) {
-                stopShown(ctx, i);
-                obs_source_inc_showing(source);
-                obs_source_inc_active(source);
-                applyPlayMode(source, clip);
-                ctx->shown[i] = source;
-                ctx->lastGen[i] = layer.generation;
-                ctx->lastState[i] = -1;
+            const double duration =
+                layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
+            if (slot.source != source) {
+                switchItem(ctx, slot, source, layer.generation, view.time, duration,
+                           layer.blend);
+                applyPlayMode(source, *clip);
+                obs_source_media_restart(source);
+                changed = true;
+            } else if (slot.generation != layer.generation) {
+                slot.generation = layer.generation;
+                applyPlayMode(source, *clip);
                 obs_source_media_restart(source);
             }
 
-            const int state = static_cast<int>(obs_source_media_get_state(source));
-            if (state == OBS_MEDIA_STATE_ENDED && ctx->lastState[i] != OBS_MEDIA_STATE_ENDED)
-                pushEvent(i, clip.id, MixEventKind::Ended);
-            else if (state == OBS_MEDIA_STATE_ERROR && ctx->lastState[i] != OBS_MEDIA_STATE_ERROR)
-                pushEvent(i, clip.id, MixEventKind::Error);
-            ctx->lastState[i] = state;
+            if (slot.item)
+                obs_sceneitem_set_blending_mode(slot.item, obsBlend(layer.blend));
 
-            obs_source_video_render(source);
+            // Media events.
+            const int state = static_cast<int>(obs_source_media_get_state(source));
+            static thread_local std::unordered_map<uint64_t, int> lastStates;
+            const int prev = lastStates.count(clip->id) ? lastStates[clip->id] : -1;
+            if (state == OBS_MEDIA_STATE_ENDED && prev != OBS_MEDIA_STATE_ENDED)
+                pushEvent(layer.index, clip->id, MixEventKind::Ended);
+            else if (state == OBS_MEDIA_STATE_ERROR && prev != OBS_MEDIA_STATE_ERROR)
+                pushEvent(layer.index, clip->id, MixEventKind::Error);
+            lastStates[clip->id] = state;
         } else {
-            stopShown(ctx, i);
-            vec4 color = clipColor(clip.id, view.time);
-            color.w = opacity;
-            setBlend(layer.blend);
-            drawSolid(ctx, color);
+            // Solid fallback (no scene item).
+            if (slot.item) {
+                startFadeOut(ctx, slot, view.time, 0.0);
+                changed = true;
+            }
+        }
+
+        // Fade in the current item.
+        if (slot.item && slot.source) {
+            const double t = slot.fadeDur > 0.0
+                                 ? std::clamp((view.time - slot.fadeStart) / slot.fadeDur, 0.0, 1.0)
+                                 : 1.0;
+            const float opacity = base * static_cast<float>(t);
+            if (std::fabs(opacity - slot.lastOpacity) > 0.002f) {
+                setOpacity(ctx, slot.source, opacity);
+                slot.lastOpacity = opacity;
+            }
+        }
+
+        // Fade out the outgoing item.
+        if (slot.oldItem && slot.oldSource) {
+            const double t = slot.oldDur > 0.0
+                                 ? std::clamp((view.time - slot.oldStart) / slot.oldDur, 0.0, 1.0)
+                                 : 1.0;
+            const float opacity = base * static_cast<float>(1.0 - t);
+            if (std::fabs(opacity - slot.lastOldOpacity) > 0.002f) {
+                setOpacity(ctx, slot.oldSource, opacity);
+                slot.lastOldOpacity = opacity;
+            }
+            if (t >= 1.0) {
+                obs_sceneitem_remove(slot.oldItem);
+                slot.oldItem = nullptr;
+                slot.oldSource = nullptr;
+                slot.lastOldOpacity = -1.0f;
+            }
         }
     }
 
+    if (changed) reorderLayers(ctx);
+
+    // Render the scene.
+    obs_source_video_render(ctx->sceneSrc);
+
+    // Solid clips draw on top for now (video-only mixing is the focus).
+    gs_blend_state_push();
+    gs_enable_blending(true);
+    for (const LayerView& layer : view.layers) {
+        if (layer.clip && sourceType(layer.clip->source) != "video") {
+            const float opacity = layer.opacity * view.comp_master * view.master;
+            vec4 color = clipColor(layer.clip->id, view.time);
+            color.w = opacity;
+            drawSolid(ctx, color);
+        }
+    }
     gs_blend_state_pop();
 
+    // Evict sources that are neither in the scene nor used recently.
     if (view.time >= ctx->nextEvict) {
         ctx->nextEvict = view.time + 5.0;
+        auto isReferenced = [&](obs_source_t* src) {
+            for (const auto& slot : ctx->slots)
+                if (slot.source == src || slot.oldSource == src) return true;
+            return false;
+        };
         for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
-            bool inUse = false;
-            for (obs_source_t* s : ctx->shown)
-                if (s == it->second.src) {
-                    inUse = true;
-                    break;
+            if (!isReferenced(it->second.src) && view.time - it->second.lastUsed > 30.0) {
+                obs_source_t* src = it->second.src;
+                if (auto f = ctx->filters.find(src); f != ctx->filters.end()) {
+                    obs_source_filter_remove(src, f->second);
+                    obs_source_release(f->second);
+                    ctx->filters.erase(f);
                 }
-            if (!inUse && view.time - it->second.lastUsed > 30.0) {
-                obs_source_release(it->second.src);
+                obs_source_release(src);
                 it = ctx->videos.erase(it);
             } else {
                 ++it;
@@ -407,6 +523,9 @@ void drawMix(CompositionStub* ctx) {
         }
     }
 }
+
+// --- benchmark ------------------------------------------------------------
+
 void drawBench(CompositionStub* ctx) {
     if (ctx->benchTex.empty()) {
         ctx->benchBuf.resize(static_cast<size_t>(ctx->width) * ctx->height * 4);
@@ -437,7 +556,7 @@ void drawBench(CompositionStub* ctx) {
     }
 }
 
-// --- fallback ISF fixture ------------------------------------------------
+// --- fallback ISF fixture -------------------------------------------------
 
 void drawIsf(CompositionStub* ctx) {
     if (gs_eparam_t* p = gs_effect_get_param_by_name(ctx->effect, "TIME"))
@@ -480,18 +599,30 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
 void compositionDestroy(void* data) {
     auto* ctx = static_cast<CompositionStub*>(data);
     obs_enter_graphics();
-    for (obs_source_t* source : ctx->shown) {
-        if (source) {
-            obs_source_dec_showing(source);
-            obs_source_dec_active(source);
-        }
+
+    for (auto& slot : ctx->slots) removeSlotItem(slot);
+
+    for (auto& [source, filter] : ctx->filters) {
+        obs_source_filter_remove(source, filter);
+        obs_source_release(filter);
     }
+    ctx->filters.clear();
+
+    if (ctx->scene) {
+        if (ctx->sceneSrc) {
+            obs_source_dec_showing(ctx->sceneSrc);
+            obs_source_dec_active(ctx->sceneSrc);
+        }
+        obs_scene_release(ctx->scene);
+        ctx->scene = nullptr;
+        ctx->sceneSrc = nullptr;
+    }
+
     for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
-    for (gs_texrender_t* tr : ctx->targets) gs_texrender_destroy(tr);
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
-    if (ctx->layerFx) gs_effect_destroy(ctx->layerFx);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
+
     obs_leave_graphics();
     delete ctx;
 }
@@ -512,12 +643,6 @@ void compositionRender(void* data, gs_effect_t* effect) {
     }
 
     if (g_mix) {
-        if (std::getenv("RONA_PLAIN")) {
-            vec4 red;
-            vec4_set(&red, 1.0f, 0.0f, 0.0f, 1.0f);
-            drawSolid(ctx, red);
-            return;
-        }
         drawMix(ctx);
         return;
     }
