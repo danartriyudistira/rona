@@ -552,6 +552,17 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
     g_mix->events.push_back(MixEvent{kind, layer, clipId});
 }
 
+void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {
+    for (const SourceUpdate& update : updates) {
+        const auto it = ctx->videos.find(update.clip_id);
+        if (it == ctx->videos.end()) continue;
+        obs_data_t* settings = obs_data_create();
+        applyJsonSettings(settings, update.settings);
+        obs_source_update(it->second.src, settings);
+        obs_data_release(settings);
+    }
+}
+
 void stopPreview(CompositionStub* ctx) {
     if (ctx->previewShown) {
         obs_source_media_stop(ctx->previewShown);
@@ -570,6 +581,7 @@ void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
+    applySourceUpdates(ctx, takeSourceUpdates(*g_mix));
 
     if (!view.clip || !isObsClip(view.clip->source)) {
         stopPreview(ctx);
@@ -664,6 +676,7 @@ void drawMix(CompositionStub* ctx) {
     if (!mix || !mix->comp) return;
 
     const MixView view = takeView(*mix);
+    applySourceUpdates(ctx, takeSourceUpdates(*mix));
     ensureScene(ctx);
     if (!ctx->scene) return;
 

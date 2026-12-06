@@ -78,6 +78,7 @@ private:
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
+    void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
     void saveProject(bool saveAs);
@@ -117,6 +118,9 @@ private:
     QDockWidget* monitorsDock_ = nullptr;
     QDockWidget* bottomDock_ = nullptr;
     QTabWidget* propertiesTabs_ = nullptr;
+    QWidget* clipBody_ = nullptr;
+    QVBoxLayout* clipForm_ = nullptr;
+    QLabel* clipSelection_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};

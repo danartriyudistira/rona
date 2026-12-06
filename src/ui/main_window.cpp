@@ -1,6 +1,7 @@
 #include "ui/main_window.h"
 
 #include <QColor>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDockWidget>
@@ -8,6 +9,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -15,20 +17,24 @@
 #include <QImage>
 #include <QLabel>
 #include <QLayoutItem>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -248,7 +254,9 @@ void MainWindow::buildUi() {
         mix_.preview.generation++;
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
+        lastCell_.reset();
         projectPath_.clear();
+        rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
     });
     bar->addWidget(newProject);
@@ -423,7 +431,7 @@ void MainWindow::buildUi() {
 
     bottomSplit_ = new QSplitter(Qt::Horizontal, bottomDock_);
     propertiesTabs_ = new QTabWidget(bottomSplit_);
-    for (const char* name : {"Composition", "Layer", "Clip", "Group"}) {
+    for (const char* name : {"Composition", "Layer"}) {
         auto* page = new QWidget(propertiesTabs_);
         auto* pageLayout = new QVBoxLayout(page);
         auto* placeholder = new QLabel(QString::fromLatin1(name) + QStringLiteral(" controls"), page);
@@ -431,6 +439,33 @@ void MainWindow::buildUi() {
         pageLayout->addWidget(placeholder);
         pageLayout->addStretch();
         propertiesTabs_->addTab(page, QString::fromLatin1(name));
+    }
+
+    auto* clipPage = new QWidget(propertiesTabs_);
+    auto* clipLayout = new QVBoxLayout(clipPage);
+    clipLayout->setContentsMargins(6, 6, 6, 6);
+    clipSelection_ = new QLabel(QStringLiteral("No clip selected"), clipPage);
+    clipSelection_->setStyleSheet(QStringLiteral("color:#8E8E93;"));
+    clipLayout->addWidget(clipSelection_);
+    auto* clipScroll = new QScrollArea(clipPage);
+    clipScroll->setWidgetResizable(true);
+    clipScroll->setFrameShape(QFrame::NoFrame);
+    clipBody_ = new QWidget();
+    clipForm_ = new QVBoxLayout(clipBody_);
+    clipForm_->setContentsMargins(0, 0, 0, 0);
+    clipForm_->setSpacing(5);
+    clipScroll->setWidget(clipBody_);
+    clipLayout->addWidget(clipScroll, 1);
+    propertiesTabs_->addTab(clipPage, QStringLiteral("Clip"));
+
+    {
+        auto* page = new QWidget(propertiesTabs_);
+        auto* pageLayout = new QVBoxLayout(page);
+        auto* placeholder = new QLabel(QStringLiteral("Group controls"), page);
+        placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+        pageLayout->addWidget(placeholder);
+        pageLayout->addStretch();
+        propertiesTabs_->addTab(page, QStringLiteral("Group"));
     }
 
     browserTabs_ = new QTabWidget(bottomSplit_);
@@ -764,6 +799,7 @@ void MainWindow::rebuildGrid() {
             auto* cell = new ClipCell(row);
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
+                rebuildInspector();
                 if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
                     setPreview(layer, c);
                 else
@@ -771,6 +807,7 @@ void MainWindow::rebuildGrid() {
             });
             connect(cell, &ClipCell::previewClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
+                rebuildInspector();
                 setPreview(layer, c);
             });
             connect(cell, &ClipCell::menuRequested, this,
@@ -1090,6 +1127,8 @@ void MainWindow::tick() {
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
+    lastCell_ = std::make_pair(layer, column);
+    rebuildInspector();
     core::PlayMode playMode = core::PlayMode::Loop;
     core::TriggerStyle triggerStyle = core::TriggerStyle::Normal;
     core::Autopilot autopilot = core::Autopilot::Off;
@@ -1218,6 +1257,8 @@ void MainWindow::openProject() {
     projectPath_ = path.toStdString();
     rebuildGrid();
     refreshGrid();
+    lastCell_.reset();
+    rebuildInspector();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     status_->setText(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
 }
@@ -1249,6 +1290,210 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     status_->setText(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::rebuildInspector() {
+    if (!clipForm_ || !clipSelection_) return;
+
+    while (QLayoutItem* item = clipForm_->takeAt(0)) {
+        if (QWidget* widget = item->widget()) widget->deleteLater();
+        delete item;
+    }
+    clipSelection_->setText(QStringLiteral("No clip selected"));
+
+    if (!lastCell_) return;
+    const int layer = lastCell_->first;
+    const int column = lastCell_->second;
+
+    core::Clip clip;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) {
+            clipSelection_->setText(QStringLiteral("Empty slot"));
+            return;
+        }
+        clip = *clips[column];
+    }
+
+    auto addRow = [this](const QString& label, QWidget* widget) {
+        auto* row = new QHBoxLayout();
+        auto* text = new QLabel(label, clipBody_);
+        text->setFixedWidth(74);
+        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        row->addWidget(text);
+        row->addWidget(widget, 1);
+        clipForm_->addLayout(row);
+    };
+
+    const QString sourceId = QString::fromStdString(clip.source.value("id", std::string()));
+    const QString type = QString::fromStdString(clip.source.value("type", std::string()));
+    core::json settings = (clip.source.contains("settings") && clip.source["settings"].is_object())
+                              ? clip.source["settings"]
+                              : core::json::object();
+
+    clipSelection_->setText(QStringLiteral("%1  ·  L%2 / C%3  ·  %4")
+                                .arg(QString::fromStdString(clip.name))
+                                .arg(layer + 1)
+                                .arg(column + 1)
+                                .arg(sourceId.isEmpty() ? type : sourceId));
+
+    auto applySetting = [this, layer, column](const std::string& key, const core::json& value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clips[column]->source["settings"][key] = value;
+        render::SourceUpdate update;
+        update.clip_id = clips[column]->id;
+        update.id = clips[column]->source.value("id", std::string());
+        update.settings = clips[column]->source["settings"];
+        render::sendSourceUpdate(mix_, std::move(update));
+    };
+
+    auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), clipBody_);
+    connect(nameEdit, &QLineEdit::editingFinished, this, [this, layer, column, nameEdit] {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            auto& clips = comp_.layers[layer].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column])
+                clips[column]->name = nameEdit->text().toStdString();
+        }
+        refreshGrid();
+    });
+    addRow(QStringLiteral("Name"), nameEdit);
+
+    if (sourceId == QStringLiteral("browser_source")) {
+        auto* url = new QLineEdit(
+            QString::fromStdString(settings.value("url", std::string())), clipBody_);
+        connect(url, &QLineEdit::editingFinished, this, [applySetting, url] {
+            const QString text = url->text();
+            applySetting("url", text.toStdString());
+            applySetting("local_file", text.startsWith(QStringLiteral("file:")));
+        });
+        addRow(QStringLiteral("URL"), url);
+
+        auto* browse = new QPushButton(QStringLiteral("Load HTML..."), clipBody_);
+        connect(browse, &QPushButton::clicked, this, [this, url, applySetting] {
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("HTML file"), QString(),
+                QStringLiteral("HTML (*.html *.htm);;All files (*)"));
+            if (file.isEmpty()) return;
+            const QString local = QUrl::fromLocalFile(file).toString();
+            url->setText(local);
+            applySetting("local_file", true);
+            applySetting("url", local.toStdString());
+        });
+        addRow(QString(), browse);
+
+        auto* css = new QPlainTextEdit(
+            QString::fromStdString(settings.value("css", std::string())), clipBody_);
+        css->setFixedHeight(60);
+        addRow(QStringLiteral("CSS"), css);
+        auto* applyCss = new QPushButton(QStringLiteral("Apply CSS"), clipBody_);
+        connect(applyCss, &QPushButton::clicked, this, [applySetting, css] {
+            applySetting("css", css->toPlainText().toStdString());
+        });
+        addRow(QString(), applyCss);
+
+        auto* width = new QSpinBox(clipBody_);
+        width->setRange(16, 7680);
+        width->setValue(settings.value("width", 1280));
+        auto* height = new QSpinBox(clipBody_);
+        height->setRange(16, 4320);
+        height->setValue(settings.value("height", 720));
+        connect(width, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [applySetting](int value) { applySetting("width", value); });
+        connect(height, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [applySetting](int value) { applySetting("height", value); });
+        addRow(QStringLiteral("Width"), width);
+        addRow(QStringLiteral("Height"), height);
+
+        auto* restart = new QCheckBox(QStringLiteral("Restart when active"), clipBody_);
+        restart->setChecked(settings.value("restart_when_active", true));
+        connect(restart, &QCheckBox::toggled, this, [applySetting](bool on) {
+            applySetting("restart_when_active", on);
+        });
+        clipForm_->addWidget(restart);
+    } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
+        QString path = QString::fromStdString(
+            settings.value("local_file", clip.source.value("path", std::string())));
+        auto* pathEdit = new QLineEdit(path, clipBody_);
+        connect(pathEdit, &QLineEdit::editingFinished, this, [applySetting, pathEdit] {
+            applySetting("local_file", pathEdit->text().toStdString());
+        });
+        addRow(QStringLiteral("File"), pathEdit);
+        auto* browse = new QPushButton(QStringLiteral("Browse..."), clipBody_);
+        connect(browse, &QPushButton::clicked, this, [this, pathEdit, applySetting] {
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Media file"), QString(),
+                QStringLiteral("Videos (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"));
+            if (file.isEmpty()) return;
+            pathEdit->setText(file);
+            applySetting("local_file", file.toStdString());
+        });
+        addRow(QString(), browse);
+    } else if (sourceId == QStringLiteral("image_source") || type == QStringLiteral("image")) {
+        QString path = QString::fromStdString(
+            settings.value("file", clip.source.value("path", std::string())));
+        auto* pathEdit = new QLineEdit(path, clipBody_);
+        connect(pathEdit, &QLineEdit::editingFinished, this, [applySetting, pathEdit] {
+            applySetting("file", pathEdit->text().toStdString());
+        });
+        addRow(QStringLiteral("File"), pathEdit);
+        auto* browse = new QPushButton(QStringLiteral("Browse..."), clipBody_);
+        connect(browse, &QPushButton::clicked, this, [this, pathEdit, applySetting] {
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Image file"), QString(),
+                QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"));
+            if (file.isEmpty()) return;
+            pathEdit->setText(file);
+            applySetting("file", file.toStdString());
+        });
+        addRow(QString(), browse);
+    } else if (sourceId == QStringLiteral("text_ft2_source_v2")) {
+        auto* text = new QLineEdit(
+            QString::fromStdString(settings.value("text", std::string())), clipBody_);
+        connect(text, &QLineEdit::editingFinished, this, [applySetting, text] {
+            applySetting("text", text->text().toStdString());
+        });
+        addRow(QStringLiteral("Text"), text);
+
+        core::json font = settings.contains("font") ? settings["font"] : core::json::object();
+        auto* size = new QSpinBox(clipBody_);
+        size->setRange(6, 400);
+        size->setValue(font.value("size", 72));
+        connect(size, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [applySetting, font](int value) mutable {
+                    core::json updated = font;
+                    updated["size"] = value;
+                    applySetting("font", updated);
+                });
+        addRow(QStringLiteral("Size"), size);
+    } else if (sourceId == QStringLiteral("color_source")) {
+        const long long packed = settings.value("color", static_cast<long long>(0xFFFFFFFF));
+        QColor color(static_cast<int>(packed & 0xFF), static_cast<int>((packed >> 8) & 0xFF),
+                     static_cast<int>((packed >> 16) & 0xFF),
+                     static_cast<int>((packed >> 24) & 0xFF));
+        auto* colorEdit = new QLineEdit(color.name(), clipBody_);
+        connect(colorEdit, &QLineEdit::editingFinished, this, [applySetting, colorEdit] {
+            QColor chosen(colorEdit->text());
+            if (!chosen.isValid()) return;
+            const long long value = (chosen.alpha() << 24) | (chosen.blue() << 16) |
+                                    (chosen.green() << 8) | chosen.red();
+            applySetting("color", value);
+        });
+        addRow(QStringLiteral("Color"), colorEdit);
+    } else {
+        auto* note = new QLabel(
+            QStringLiteral("No editor yet for %1").arg(sourceId.isEmpty() ? type : sourceId),
+            clipBody_);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+        clipForm_->addWidget(note);
+    }
+
+    clipForm_->addStretch();
+    if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {
@@ -1338,8 +1583,10 @@ bool MainWindow::placeClip(core::Clip clip) {
 
     clip.id = comp_.next_id++;
     comp_.layers[layer].clips[col] = std::move(clip);
+    lastCell_ = std::make_pair(layer, col);
     refreshGrid();
     trigger(layer, col);
+    rebuildInspector();
     return true;
 }
 

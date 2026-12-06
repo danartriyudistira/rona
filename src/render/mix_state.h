@@ -36,6 +36,13 @@ struct ThumbEvent {
     std::vector<uint8_t> rgba;
 };
 
+/// Live settings update for an OBS source, sent from the UI to the renderer.
+struct SourceUpdate {
+    uint64_t clip_id = 0;
+    std::string id;
+    core::json settings;
+};
+
 /// The clip cued in the preview monitor. Never affects the composition output.
 struct PreviewState {
     std::optional<core::Clip> clip;
@@ -68,6 +75,8 @@ struct MixState {
     std::vector<ThumbEvent> thumbs;
     /// Preview transport commands, drained by the renderer each frame.
     std::vector<PreviewCommand> previewCommands;
+    /// Live source settings updates, drained by the renderer each frame.
+    std::vector<SourceUpdate> sourceUpdates;
 
     // Preview transport state, reported by the renderer each frame.
     bool previewHasClip = false;
@@ -184,6 +193,18 @@ inline std::vector<PreviewCommand> takePreviewCommands(MixState& state) {
 inline void sendPreviewCommand(MixState& state, PreviewCommand command) {
     std::lock_guard<std::recursive_mutex> lock(state.mutex);
     state.previewCommands.push_back(command);
+}
+
+inline std::vector<SourceUpdate> takeSourceUpdates(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    std::vector<SourceUpdate> updates;
+    updates.swap(state.sourceUpdates);
+    return updates;
+}
+
+inline void sendSourceUpdate(MixState& state, SourceUpdate update) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    state.sourceUpdates.push_back(std::move(update));
 }
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.
