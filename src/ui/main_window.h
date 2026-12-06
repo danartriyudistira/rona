@@ -155,6 +155,7 @@ private:
     std::vector<QComboBox*> blendBoxes_;
     std::vector<QComboBox*> sideBoxes_;
     std::vector<QLabel*> layerLabels_;
+    std::unordered_map<std::string, bool> inspectorSectionOpen_;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
     void* interactionSource_ = nullptr;

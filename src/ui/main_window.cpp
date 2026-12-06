@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -38,6 +39,7 @@
 #include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include <algorithm>
@@ -142,22 +144,32 @@ public:
         outer->addWidget(body_);
 
         QObject::connect(header_, &QToolButton::clicked, this, [this] {
-            setOpen(!open_);
+            applyOpen(!open_);
+            if (onToggle_) onToggle_(open_);
         });
     }
 
-    void setOpen(bool open) {
-        open_ = open;
-        body_->setVisible(open);
-        header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    /// Programmatic state change; does not notify the toggle callback.
+    void setOpen(bool open) { applyOpen(open); }
+
+    /// Called when the user expands or collapses the section.
+    void setToggleCallback(std::function<void(bool)> callback) {
+        onToggle_ = std::move(callback);
     }
 
     QVBoxLayout* body() const { return bodyLayout_; }
 
 private:
+    void applyOpen(bool open) {
+        open_ = open;
+        body_->setVisible(open);
+        header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    }
+
     QToolButton* header_ = nullptr;
     QWidget* body_ = nullptr;
     QVBoxLayout* bodyLayout_ = nullptr;
+    std::function<void(bool)> onToggle_;
     bool open_ = true;
 };
 
@@ -687,6 +699,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Wheel && qobject_cast<QComboBox*>(watched) != nullptr) {
+        // Scrolling over a combo should scroll the inspector, never change the choice.
+        if (clipScroll_)
+            QCoreApplication::sendEvent(clipScroll_->verticalScrollBar(), event);
+        return true;
+    }
     if (watched == crossfader_ && event->type() == QEvent::MouseButtonDblClick) {
         crossfader_->setValue(50);
         return true;
@@ -1549,11 +1567,14 @@ void MainWindow::rebuildInspector() {
 
     auto addSection = [this](const QString& title) {
         auto* section = new InspectorSection(title, clipBody_);
-        section->setOpen(true);
+        const std::string key = title.toStdString();
+        const auto stored = inspectorSectionOpen_.find(key);
+        section->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
+        section->setToggleCallback(
+            [this, key](bool open) { inspectorSectionOpen_[key] = open; });
         clipForm_->addWidget(section);
         return section->body();
     };
-
     auto addInfo = [this](QVBoxLayout* target, const QString& label, const QString& value) {
         auto* row = new QHBoxLayout();
         auto* text = new QLabel(label, clipBody_);
@@ -2031,6 +2052,9 @@ void MainWindow::rebuildInspector() {
     }
 
     clipForm_->addStretch();
+    // Wheel over an inspector combo must not change its value; let the panel scroll
+    // instead. The filter is installed on the freshly built combos only.
+    for (QComboBox* box : clipBody_->findChildren<QComboBox*>()) box->installEventFilter(this);
     if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
     if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
