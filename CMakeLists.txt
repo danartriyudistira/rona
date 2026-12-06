@@ -81,18 +81,15 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
                 "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
         COMMENT "Copying Rona assets next to rona.exe")
 
-    if(WIN32)
-        get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)
-        get_filename_component(_rona_qt_bin "${_rona_qmake}" DIRECTORY)
-        find_program(RONA_WINDEPLOYQT windeployqt HINTS "${_rona_qt_bin}")
-        if(RONA_WINDEPLOYQT)
-            add_custom_command(TARGET rona POST_BUILD
-                COMMAND "${RONA_WINDEPLOYQT}" --no-translations --no-compiler-runtime
-                        "$<TARGET_FILE:rona>"
-                COMMENT "Deploying Qt runtime")
-        else()
-            message(WARNING "windeployqt not found; copy Qt DLLs next to rona.exe manually")
-        endif()
+    if(WIN32 AND EXISTS "${RONA_OBS_ROOT}/qt/Qt6Core.dll")
+        # obs-browser is built against OBS's Qt (6.11.x). Deploy that runtime so the
+        # plugin's imports resolve; Rona's own Qt 6.8 build is forward compatible.
+        add_custom_command(TARGET rona POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${RONA_OBS_ROOT}/qt" "$<TARGET_FILE_DIR:rona>"
+            COMMENT "Deploying the OBS Qt runtime")
+    elseif(WIN32)
+        message(WARNING "vendor/obs/qt missing; run scripts/bootstrap-obs.ps1")
     endif()
 else()
     message(WARNING "Rona: building UI shell only (run scripts/bootstrap-obs.ps1 first)")

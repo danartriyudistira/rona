@@ -88,6 +88,25 @@ tempo).
 **Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
 save/load (pilar 5).
 
+## OBS sources (fase A–B) — selesai
+
+- Model sumber generik: `{ "type": "obs", "id": "<obs_source_id>", "settings": {...} }`;
+  `video`/`image`/`camera` lama tetap dibaca dan dipetakan ke id OBS.
+- Renderer membuat sumber lewat `obs_source_create` berdasarkan id + settings, mute audio
+  (`obs_source_set_volume(0)`), dan memakai scene fit yang sama.
+- Modul OBS yang dimuat kini termasuk `obs-browser` dan `win-capture`.
+- Deployment Qt: app dibangun dengan Qt 6.8, tetapi **runtime memakai Qt 6.11.1 milik OBS**
+  (forward compatible) karena `obs-browser` diimpor terhadap Qt 6.11. `obs-frontend-api.dll`
+  ikut dibawa. `scripts/bootstrap-obs.ps1` mengekstrak `vendor/obs/qt`; CMake menyalinnya
+  setelah stage.
+- Tab **Sources** menampilkan daftar: Media File, Image, Text, Color, Browser, Camera,
+  Window/Monitor/Game Capture. Dobel-klik menambahkan clip ke layer terpilih.
+- Browser default memakai `data:text/html,...` sehingga langsung tampil.
+- Gate: media, image, text, color, browser semuanya tampil dan tidak gagal modul.
+
+Catatan: audio sumber di-mute untuk v1; property editor penuh menyusul (fase C).
+Env bantu: `RONA_ADD_SOURCE=browser_source` menambahkan sumber saat start.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

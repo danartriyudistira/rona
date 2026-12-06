@@ -49,6 +49,7 @@ public:
     render::MixState* mixState() { return &mix_; }
 
     void addVideo(const QString& path);
+    void addCuratedSource(const QString& id);
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
@@ -64,6 +65,7 @@ private:
     void clearAllLayers();
     void applyColumnLocked(int column);
     void cancelQueuesLocked();
+    bool placeClip(core::Clip clip);
     QWidget* makeLayerStrip(int layer);
     void updateEdgeIndicators();
     void buildUi();

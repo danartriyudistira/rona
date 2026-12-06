@@ -110,7 +110,6 @@ $skipQtDirs = @('imageformats', 'platforms', 'styles', 'iconengines')
 Get-ChildItem (Join-Path $runtimeDir 'bin\64bit') -File | Where-Object {
     $_.Extension -ne '.pdb' -and
     $_.Name -notlike 'Qt6*' -and
-    $_.Name -ne 'obs-frontend-api.dll' -and
     $_.Name -ne 'obs64.exe' -and
     $_.Name -notlike '*-test.exe'
 } | Copy-Item -Destination (Join-Path $stageDir 'bin\64bit') -Force
@@ -118,6 +117,27 @@ Get-ChildItem (Join-Path $runtimeDir 'bin\64bit') -File | Where-Object {
 Copy-Item (Join-Path $runtimeDir 'core\*') (Join-Path $stageDir 'core') -Recurse -Force
 Copy-Item (Join-Path $runtimeDir 'data\*') (Join-Path $stageDir 'data') -Recurse -Force
 Get-ChildItem $stageDir -Recurse -Include *.pdb | Remove-Item -Force
+
+# OBS's Qt runtime (6.11.x) ships with the app: obs-browser imports it.
+$qtDir = Join-Path $obsRoot 'qt'
+if (Test-Path $qtDir) { Remove-Item $qtDir -Recurse -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$z = [System.IO.Compression.ZipFile]::OpenRead($zip)
+foreach ($entry in $z.Entries) {
+    if ($entry.FullName -like 'bin/64bit/*' -and -not $entry.FullName.EndsWith('/')) {
+        $rel = $entry.FullName.Substring('bin/64bit/'.Length)
+        $isQt = $rel -like 'Qt6*.dll' -or $rel -like 'platforms/*' -or $rel -like 'styles/*' -or
+                $rel -like 'imageformats/*' -or $rel -like 'iconengines/*' -or
+                $rel -like 'tls/*' -or $rel -like 'networkinformation/*' -or
+                $rel -eq 'opengl32sw.dll' -or $rel -eq 'd3dcompiler_47.dll'
+        if ($isQt) {
+            $target = Join-Path $qtDir $rel
+            New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+        }
+    }
+}
+$z.Dispose()
 
 $size = (Get-ChildItem $stageDir -Recurse -File | Measure-Object Length -Sum).Sum
 Write-Host ("Prepared vendor/obs: {0} exports, stage {1:N0} MB" -f $names.Count, ($size / 1MB))

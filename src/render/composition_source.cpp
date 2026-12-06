@@ -187,6 +187,92 @@ std::string sourceType(const core::json& source) {
     return it->get<std::string>();
 }
 
+/// The OBS source id behind a clip source, or empty for unsupported kinds.
+std::string sourceId(const core::json& source) {
+    const std::string type = sourceType(source);
+    if (type == "video") return "ffmpeg_source";
+    if (type == "image") return "image_source";
+    if (type == "camera") return "dshow_input";
+    if (type == "obs") {
+        const auto it = source.find("id");
+        if (it != source.end() && it->is_string()) return it->get<std::string>();
+    }
+    return {};
+}
+
+bool isObsClip(const core::json& source) {
+    const std::string type = sourceType(source);
+    return type == "video" || type == "image" || type == "camera" || type == "obs";
+}
+
+bool isMediaSource(const std::string& id) {
+    return id == "ffmpeg_source" || id == "vlc_source";
+}
+
+void applyJsonSettings(obs_data_t* data, const core::json& value) {
+    if (!value.is_object()) return;
+    for (const auto& [key, item] : value.items()) {
+        if (item.is_boolean()) {
+            obs_data_set_bool(data, key.c_str(), item.get<bool>());
+        } else if (item.is_number_integer()) {
+            obs_data_set_int(data, key.c_str(), item.get<long long>());
+        } else if (item.is_number()) {
+            obs_data_set_double(data, key.c_str(), item.get<double>());
+        } else if (item.is_string()) {
+            obs_data_set_string(data, key.c_str(), item.get<std::string>().c_str());
+        } else if (item.is_object()) {
+            obs_data_t* child = obs_data_create();
+            applyJsonSettings(child, item);
+            obs_data_set_obj(data, key.c_str(), child);
+            obs_data_release(child);
+        } else if (item.is_array()) {
+            obs_data_array_t* array = obs_data_array_create();
+            for (const auto& element : item) {
+                if (!element.is_string()) continue;
+                obs_data_t* entry = obs_data_create();
+                obs_data_set_string(entry, "value", element.get<std::string>().c_str());
+                obs_data_array_push_back(array, entry);
+                obs_data_release(entry);
+            }
+            obs_data_set_array(data, key.c_str(), array);
+            obs_data_array_release(array);
+        }
+    }
+}
+
+obs_data_t* buildSourceSettings(const core::json& source) {
+    obs_data_t* settings = obs_data_create();
+    const std::string type = sourceType(source);
+
+    if (type == "video") {
+        obs_data_set_bool(settings, "is_local_file", true);
+        obs_data_set_string(settings, "local_file", sourcePath(source).c_str());
+        obs_data_set_bool(settings, "looping", true);
+        obs_data_set_bool(settings, "restart_on_activate", false);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_data_set_bool(settings, "hw_decode", true);
+    } else if (type == "image") {
+        obs_data_set_string(settings, "file", sourcePath(source).c_str());
+        obs_data_set_bool(settings, "unload", false);
+    } else if (type == "obs") {
+        const auto it = source.find("settings");
+        if (it != source.end()) applyJsonSettings(settings, *it);
+    }
+
+    return settings;
+}
+
+obs_source_t* createClipSource(const core::json& source, const std::string& name) {
+    const std::string id = sourceId(source);
+    if (id.empty()) return nullptr;
+
+    obs_data_t* settings = buildSourceSettings(source);
+    obs_source_t* created = obs_source_create_private(id.c_str(), name.c_str(), settings);
+    obs_data_release(settings);
+    if (created) obs_source_set_volume(created, 0.0f); // no audio routing in v1
+    return created;
+}
+
 obs_blending_type obsBlend(core::BlendMode mode) {
     using core::BlendMode;
     switch (mode) {
@@ -438,16 +524,15 @@ void reorderLayers(CompositionStub* ctx) {
     }
 }
 
-obs_source_t* videoFor(CompositionStub* ctx, const core::Clip& clip, double now) {
+obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
     const auto found = ctx->videos.find(clip.id);
     if (found != ctx->videos.end()) {
         found->second.lastUsed = now;
         return found->second.src;
     }
 
-    const std::string path = sourcePath(clip.source);
-    if (path.empty()) return nullptr;
-    obs_source_t* source = createVideoSource(path, clip.name.empty() ? path : clip.name);
+    obs_source_t* source =
+        createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name);
     if (source) ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
     return source;
 }
@@ -486,7 +571,7 @@ void drawPreview(CompositionStub* ctx) {
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
 
-    if (!view.clip || sourceType(view.clip->source) != "video") {
+    if (!view.clip || !isObsClip(view.clip->source)) {
         stopPreview(ctx);
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         g_mix->previewHasClip = false;
@@ -496,11 +581,12 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
 
-    obs_source_t* source = videoFor(ctx, *view.clip, ctx->time);
+    obs_source_t* source = sourceForClip(ctx, *view.clip, ctx->time);
     if (!source) {
         stopPreview(ctx);
         return;
     }
+    const bool media = isMediaSource(sourceId(view.clip->source));
 
     if (!ctx->previewScene) {
         ctx->previewScene = obs_scene_create_private("Rona Preview");
@@ -521,7 +607,7 @@ void drawPreview(CompositionStub* ctx) {
         stopPreview(ctx);
         obs_source_inc_showing(source);
         obs_source_inc_active(source);
-        applyPlayMode(source, *view.clip);
+        if (media) applyPlayMode(source, *view.clip);
         ctx->previewShown = source;
         ctx->previewGen = view.generation;
 
@@ -540,20 +626,23 @@ void drawPreview(CompositionStub* ctx) {
             obs_sceneitem_set_bounds(ctx->previewItem, &bounds);
         }
         ctx->previewItemClipId = view.clip->id;
-        obs_source_media_restart(source);
+        if (media) obs_source_media_restart(source);
     }
 
-    for (const PreviewCommand& command : commands) {
-        switch (command.kind) {
-        case PreviewCommand::PlayPause:
-            obs_source_media_play_pause(source, command.paused);
-            break;
-        case PreviewCommand::Restart:
-            obs_source_media_restart(source);
-            break;
-        case PreviewCommand::Seek:
-            obs_source_media_set_time(source, static_cast<int64_t>(command.seconds * 1000.0));
-            break;
+    if (media) {
+        for (const PreviewCommand& command : commands) {
+            switch (command.kind) {
+            case PreviewCommand::PlayPause:
+                obs_source_media_play_pause(source, command.paused);
+                break;
+            case PreviewCommand::Restart:
+                obs_source_media_restart(source);
+                break;
+            case PreviewCommand::Seek:
+                obs_source_media_set_time(source,
+                                          static_cast<int64_t>(command.seconds * 1000.0));
+                break;
+            }
         }
     }
 
@@ -561,9 +650,9 @@ void drawPreview(CompositionStub* ctx) {
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         g_mix->previewHasClip = true;
         g_mix->previewPlaying =
-            obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
-        g_mix->previewTimeMs = obs_source_media_get_time(source);
-        g_mix->previewDurationMs = obs_source_media_get_duration(source);
+            media && obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        g_mix->previewTimeMs = media ? obs_source_media_get_time(source) : 0;
+        g_mix->previewDurationMs = media ? obs_source_media_get_duration(source) : 0;
     }
 
     obs_source_video_render(ctx->previewSceneSrc);
@@ -609,8 +698,8 @@ void drawMix(CompositionStub* ctx) {
                 changed = true;
             }
             slot.generation = 0;
-        } else if (sourceType(clip->source) == "video") {
-            obs_source_t* source = videoFor(ctx, *clip, view.time);
+        } else if (isObsClip(clip->source)) {
+            obs_source_t* source = sourceForClip(ctx, *clip, view.time);
             if (!source) {
                 if (slot.item) {
                     startFadeOut(ctx, slot, view.time, 0.0);
@@ -619,32 +708,39 @@ void drawMix(CompositionStub* ctx) {
                 continue;
             }
 
+            const std::string id = sourceId(clip->source);
+            const bool media = isMediaSource(id);
             const double duration =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
             if (slot.source != source) {
                 switchItem(ctx, slot, source, layer.generation, view.time, duration,
                            layer.blend);
-                applyPlayMode(source, *clip);
-                obs_source_media_restart(source);
+                if (media) {
+                    applyPlayMode(source, *clip);
+                    obs_source_media_restart(source);
+                }
                 changed = true;
             } else if (slot.generation != layer.generation) {
                 slot.generation = layer.generation;
-                applyPlayMode(source, *clip);
-                obs_source_media_restart(source);
+                if (media) {
+                    applyPlayMode(source, *clip);
+                    obs_source_media_restart(source);
+                }
             }
 
             if (slot.item)
                 obs_sceneitem_set_blending_mode(slot.item, obsBlend(layer.blend));
 
-            // Media events.
-            const int state = static_cast<int>(obs_source_media_get_state(source));
-            static thread_local std::unordered_map<uint64_t, int> lastStates;
-            const int prev = lastStates.count(clip->id) ? lastStates[clip->id] : -1;
-            if (state == OBS_MEDIA_STATE_ENDED && prev != OBS_MEDIA_STATE_ENDED)
-                pushEvent(layer.index, clip->id, MixEventKind::Ended);
-            else if (state == OBS_MEDIA_STATE_ERROR && prev != OBS_MEDIA_STATE_ERROR)
-                pushEvent(layer.index, clip->id, MixEventKind::Error);
-            lastStates[clip->id] = state;
+            if (media) {
+                const int state = static_cast<int>(obs_source_media_get_state(source));
+                static thread_local std::unordered_map<uint64_t, int> lastStates;
+                const int prev = lastStates.count(clip->id) ? lastStates[clip->id] : -1;
+                if (state == OBS_MEDIA_STATE_ENDED && prev != OBS_MEDIA_STATE_ENDED)
+                    pushEvent(layer.index, clip->id, MixEventKind::Ended);
+                else if (state == OBS_MEDIA_STATE_ERROR && prev != OBS_MEDIA_STATE_ERROR)
+                    pushEvent(layer.index, clip->id, MixEventKind::Error);
+                lastStates[clip->id] = state;
+            }
         } else {
             // Solid fallback (no scene item).
             if (slot.item) {
@@ -692,7 +788,7 @@ void drawMix(CompositionStub* ctx) {
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect
     // the output frame).
     for (const LayerView& layer : view.layers) {
-        if (!layer.clip || sourceType(layer.clip->source) != "video") continue;
+        if (!layer.clip || !isObsClip(layer.clip->source)) continue;
         const auto entry = ctx->videos.find(layer.clip->id);
         if (entry != ctx->videos.end())
             captureThumb(ctx, layer.clip->id, entry->second.src, view.time);
@@ -702,7 +798,7 @@ void drawMix(CompositionStub* ctx) {
     gs_blend_state_push();
     gs_enable_blending(true);
     for (const LayerView& layer : view.layers) {
-        if (layer.clip && sourceType(layer.clip->source) != "video") {
+        if (layer.clip && !isObsClip(layer.clip->source)) {
             const float opacity =
                 layer.opacity * layer.crossfadeGain * view.comp_master * view.master;
             vec4 color = clipColor(layer.clip->id, view.time);

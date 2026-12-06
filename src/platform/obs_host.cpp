@@ -94,7 +94,7 @@ bool ObsHost::start() {
         "win-dshow",       "win-wasapi",    "obs-ffmpeg",   "obs-x264",
         "obs-nvenc",       "obs-qsv11",     "obs-outputs",  "obs-filters",
         "obs-text",        "obs-transitions", "image-source", "text-freetype2",
-        "rtmp-services",
+        "rtmp-services",   "win-capture",   "obs-browser",
     };
 
     const std::string core = coreRoot(exe) + "/";

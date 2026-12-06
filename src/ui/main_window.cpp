@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLayoutItem>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QPushButton>
@@ -69,6 +70,17 @@ QString kindOf(const core::json& source) {
     if (type == "camera") return QStringLiteral("CAM");
     if (type == "syphon") return QStringLiteral("SYP");
     if (type == "router") return QStringLiteral("RTR");
+    if (type == "obs") {
+        const std::string id = source.value("id", std::string());
+        if (id == "ffmpeg_source" || id == "vlc_source") return QStringLiteral("VID");
+        if (id == "image_source") return QStringLiteral("IMG");
+        if (id == "dshow_input") return QStringLiteral("CAM");
+        if (id == "browser_source") return QStringLiteral("BRO");
+        if (id == "text_ft2_source_v2" || id == "text_gdiplus_v3")
+            return QStringLiteral("TXT");
+        if (id.find("capture") != std::string::npos) return QStringLiteral("CAP");
+        return QStringLiteral("OBS");
+    }
     return QString();
 }
 } // namespace
@@ -99,6 +111,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshGrid();
     setWindowTitle(QStringLiteral("Rona"));
     resize(1600, 1000);
+
+    const QString autoSource = qEnvironmentVariable("RONA_ADD_SOURCE");
+    if (!autoSource.isEmpty())
+        QTimer::singleShot(0, this, [this, autoSource] { addCuratedSource(autoSource); });
 
     if (!layoutRestored_) QTimer::singleShot(0, this, &MainWindow::applyDefaultSizes);
 }
@@ -418,15 +434,46 @@ void MainWindow::buildUi() {
     }
 
     browserTabs_ = new QTabWidget(bottomSplit_);
-    for (const char* name : {"Sources", "Effects", "Files"}) {
-        auto* page = new QWidget(browserTabs_);
-        auto* pageLayout = new QVBoxLayout(page);
-        auto* placeholder = new QLabel(QString::fromLatin1(name) + QStringLiteral(" browser"), page);
-        placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
-        pageLayout->addWidget(placeholder);
-        pageLayout->addStretch();
-        browserTabs_->addTab(page, QString::fromLatin1(name));
+
+    auto* sourcesPage = new QWidget(browserTabs_);
+    auto* sourcesLayout = new QVBoxLayout(sourcesPage);
+    sourcesLayout->setContentsMargins(6, 6, 6, 6);
+    auto* sourcesHint = new QLabel(QStringLiteral("Double-click to add a source clip"), sourcesPage);
+    sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    sourcesLayout->addWidget(sourcesHint);
+    auto* sourceList = new QListWidget(sourcesPage);
+    const std::pair<const char*, const char*> curated[] = {
+        {"Media File", "ffmpeg_source"},   {"Image", "image_source"},
+        {"Text", "text_ft2_source_v2"},    {"Color", "color_source"},
+        {"Browser", "browser_source"},     {"Camera", "dshow_input"},
+        {"Window Capture", "window_capture"}, {"Monitor Capture", "monitor_capture"},
+        {"Game Capture", "game_capture"},
+    };
+    for (const auto& [label, sourceIdValue] : curated) {
+        auto* item = new QListWidgetItem(QString::fromLatin1(label), sourceList);
+        item->setData(Qt::UserRole, QString::fromLatin1(sourceIdValue));
     }
+    connect(sourceList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        if (item) addCuratedSource(item->data(Qt::UserRole).toString());
+    });
+    sourcesLayout->addWidget(sourceList, 1);
+    browserTabs_->addTab(sourcesPage, QStringLiteral("Sources"));
+
+    auto* effectsPage = new QWidget(browserTabs_);
+    auto* effectsLayout = new QVBoxLayout(effectsPage);
+    auto* effectsPlaceholder = new QLabel(QStringLiteral("Effects browser"), effectsPage);
+    effectsPlaceholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+    effectsLayout->addWidget(effectsPlaceholder);
+    effectsLayout->addStretch();
+    browserTabs_->addTab(effectsPage, QStringLiteral("Effects"));
+
+    auto* filesPage = new QWidget(browserTabs_);
+    auto* filesLayout = new QVBoxLayout(filesPage);
+    auto* filesPlaceholder = new QLabel(QStringLiteral("Files browser"), filesPage);
+    filesPlaceholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+    filesLayout->addWidget(filesPlaceholder);
+    filesLayout->addStretch();
+    browserTabs_->addTab(filesPage, QStringLiteral("Files"));
 
     bottomSplit_->addWidget(propertiesTabs_);
     bottomSplit_->addWidget(browserTabs_);
@@ -1262,7 +1309,15 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
     }
 }
 void MainWindow::addVideo(const QString& path) {
+    core::Clip clip;
+    clip.name = QFileInfo(path).completeBaseName().toStdString();
+    clip.source = core::json{{"type", "video"}, {"path", path.toStdString()}};
+    placeClip(std::move(clip));
+}
+
+bool MainWindow::placeClip(core::Clip clip) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
 
     int layer = addLayerBox_ ? addLayerBox_->currentIndex() : 0;
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) layer = 0;
@@ -1279,16 +1334,81 @@ void MainWindow::addVideo(const QString& path) {
         }
         col = firstEmptyColumn(layer);
     }
-    if (col < 0) return;
+    if (col < 0) return false;
 
-    core::Clip clip;
     clip.id = comp_.next_id++;
-    clip.name = QFileInfo(path).completeBaseName().toStdString();
-    clip.source = core::json{{"type", "video"}, {"path", path.toStdString()}};
-    comp_.layers[layer].clips[col] = clip;
-
+    comp_.layers[layer].clips[col] = std::move(clip);
     refreshGrid();
     trigger(layer, col);
+    return true;
+}
+
+void MainWindow::addCuratedSource(const QString& id) {
+    core::json source = core::json::object();
+    source["type"] = "obs";
+    source["id"] = id.toStdString();
+    core::json settings = core::json::object();
+    QString name = id;
+
+    if (id == QStringLiteral("ffmpeg_source")) {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Add media"), QString(),
+            QStringLiteral("Videos (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"));
+        if (file.isEmpty()) return;
+        settings["is_local_file"] = true;
+        settings["local_file"] = file.toStdString();
+        settings["looping"] = true;
+        settings["restart_on_activate"] = false;
+        settings["clear_on_media_end"] = false;
+        settings["hw_decode"] = true;
+        name = QFileInfo(file).completeBaseName();
+    } else if (id == QStringLiteral("image_source")) {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Add image"), QString(),
+            QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"));
+        if (file.isEmpty()) return;
+        settings["file"] = file.toStdString();
+        settings["unload"] = false;
+        name = QFileInfo(file).completeBaseName();
+    } else if (id == QStringLiteral("browser_source")) {
+        settings["url"] =
+            "data:text/html,<body style='margin:0;background:%230E0E10;color:%234FE6DA;"
+            "font:48px sans-serif;display:grid;place-items:center'>Rona Browser</body>";
+        settings["width"] = 1280;
+        settings["height"] = 720;
+        settings["fps_custom"] = false;
+        settings["shutdown_when_not_visible"] = true;
+        settings["restart_when_active"] = true;
+        name = QStringLiteral("Browser");
+    } else if (id == QStringLiteral("text_ft2_source_v2")) {
+        settings["text"] = "Rona";
+        settings["font"] = core::json{{"face", "Segoe UI"}, {"size", 72}, {"flags", 0}};
+        settings["color1"] = static_cast<long long>(0xFFFFFFFFull);
+        name = QStringLiteral("Text");
+    } else if (id == QStringLiteral("color_source")) {
+        settings["color"] = static_cast<long long>(0xFF00AAFFull);
+        settings["width"] = 1280;
+        settings["height"] = 720;
+        name = QStringLiteral("Color");
+    } else if (id == QStringLiteral("monitor_capture")) {
+        settings["capture_cursor"] = true;
+        settings["method"] = 0;
+        name = QStringLiteral("Monitor");
+    } else if (id == QStringLiteral("window_capture")) {
+        settings["cursor"] = true;
+        name = QStringLiteral("Window");
+    } else if (id == QStringLiteral("game_capture")) {
+        settings["capture_cursor"] = true;
+        name = QStringLiteral("Game");
+    } else if (id == QStringLiteral("dshow_input")) {
+        name = QStringLiteral("Camera");
+    }
+
+    source["settings"] = settings;
+    core::Clip clip;
+    clip.name = name.toStdString();
+    clip.source = source;
+    placeClip(std::move(clip));
 }
 
 void MainWindow::addVideosDialog() {
