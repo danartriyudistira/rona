@@ -24,15 +24,19 @@ Phase0Window::Phase0Window(QWidget* parent) : QMainWindow(parent) {
 
 #if defined(RONA_HAVE_OBS)
     obs_data_t* settings = obs_data_create();
-    obs_data_set_int(settings, "color", 0xFF00AAFF); // ABGR: orange
     obs_data_set_int(settings, "width", 1920);
     obs_data_set_int(settings, "height", 1080);
-    source_ = obs_source_create_private("color_source", "Phase 0", settings);
+    source_ = obs_source_create_private("rona_composition", "Composition", settings);
     obs_data_release(settings);
+
+    if (!source_) {
+        // The stub should always exist; fall back so the shell still shows something.
+        source_ = obs_source_create_private("color_source", "Phase 0", nullptr);
+    }
     display_->setSource(source_);
 #endif
 
-    statusBar()->showMessage(source_ ? QStringLiteral("libobs: color_source")
+    statusBar()->showMessage(source_ ? QStringLiteral("libobs: rona_composition")
                                      : QStringLiteral("libobs: no source"));
 }
 

@@ -45,7 +45,9 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
       `image-source`, `text-freetype2`, `rtmp-services`.
 - [x] `OBSQTDisplay` setara (`PreviewDisplay`) menggambar `color_source` di window Qt.
       Bukti: `docs/phase-0-display.png`.
-- [ ] `rona_composition` stub: `video_tick` + `video_render` solid color.
+- [x] `rona_composition` stub: `video_tick` + `video_render` (warna berubah tiap frame,
+      terbukti `rgb(241,49,38)` → `rgb(94,240,246)` dalam 2 detik).
+      Bukti: `docs/phase-0-composition.png`.
 - [ ] Harness ISF: glslang → SPIRV-Cross → `.effect`, jalankan pack 345 shader.
 - [ ] Harness HAP: parse + Snappy + upload DXT.
 - [ ] Benchmark 8 layer 1080p HAP.

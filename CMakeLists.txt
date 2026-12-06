@@ -24,6 +24,7 @@ qt_add_executable(rona WIN32
     src/main.cpp
     src/platform/obs_host.cpp
     src/platform/paths.cpp
+    src/render/composition_source.cpp
     src/ui/phase0_window.cpp
     src/ui/preview_display.cpp
 )

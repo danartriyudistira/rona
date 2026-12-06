@@ -4,6 +4,7 @@
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
+#include "render/composition_source.h"
 #include "ui/phase0_window.h"
 
 int main(int argc, char** argv) {
@@ -16,14 +17,17 @@ int main(int argc, char** argv) {
 
     rona::ObsHost host;
     const bool obs = host.start();
+    if (obs) rona::render::registerSources();
 
     // Headless check for CI and for verifying the libobs bootstrap without a window.
     if (qEnvironmentVariableIsSet("RONA_SMOKE")) {
-        std::printf("rona: obs=%d camera=%d audio_in=%d image=%d media=%d\n", obs ? 1 : 0,
-                    rona::ObsHost::hasSource("dshow_input"),
-                    rona::ObsHost::hasSource("wasapi_input_capture"),
-                    rona::ObsHost::hasSource("image_source"),
-                    rona::ObsHost::hasSource("ffmpeg_source"));
+        std::printf(
+            "rona: obs=%d camera=%d audio_in=%d image=%d media=%d composition=%d\n",
+            obs ? 1 : 0, rona::ObsHost::hasSource("dshow_input"),
+            rona::ObsHost::hasSource("wasapi_input_capture"),
+            rona::ObsHost::hasSource("image_source"),
+            rona::ObsHost::hasSource("ffmpeg_source"),
+            rona::ObsHost::hasSource("rona_composition"));
         host.stop();
         return obs ? 0 : 1;
     }
