@@ -16,6 +16,7 @@ struct LayerRuntime {
     uint64_t clip_id = 0;         ///< id of the active clip (0 = none)
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts
     std::optional<size_t> queued; ///< column waiting for a quantise boundary
+    bool queuedClear = false;     ///< empty column slot: clear this layer at the boundary
     double queued_beat = 0.0;     ///< beat at which the queued launch fires
 };
 
@@ -57,6 +58,9 @@ struct MixState {
     float master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
+    int activeColumn = -1;
+    int queuedColumn = -1;
+    double queuedColumnBeat = 0.0;
 
     /// Media events reported by the renderer, drained by the UI each tick.
     std::vector<MixEvent> events;

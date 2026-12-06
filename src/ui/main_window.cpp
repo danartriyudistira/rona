@@ -19,6 +19,8 @@
 #include <QMenuBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
@@ -74,6 +76,15 @@ QString kindOf(const core::json& source) {
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     comp_ = core::Composition::create_default();
     comp_.name = "Rona Set";
+
+    const int extraLayers = qEnvironmentVariableIntValue("RONA_LAYERS");
+    while (extraLayers > 0 && static_cast<int>(comp_.layers.size()) < extraLayers) {
+        core::Layer layer;
+        layer.name = "Layer " + std::to_string(comp_.layers.size() + 1);
+        layer.clips.resize(comp_.columns.size());
+        comp_.layers.push_back(std::move(layer));
+    }
+
     mix_.comp = &comp_;
     mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
     errorColumn_.assign(comp_.layers.size(), std::nullopt);
@@ -249,6 +260,7 @@ void MainWindow::buildUi() {
     // --- central: deck bar + grid ---
     auto* central = new QWidget(this);
     auto* centralLayout = new QVBoxLayout(central);
+    centralLayout_ = centralLayout;
     centralLayout->setContentsMargins(6, 6, 6, 6);
     centralLayout->setSpacing(6);
 
@@ -535,139 +547,174 @@ void MainWindow::clearAllLayers() {
     for (auto& error : errorColumn_) error.reset();
     refreshGrid();
 }
-void MainWindow::rebuildGrid() {
-    if (gridHost_->layout()) {
-        QLayoutItem* item = nullptr;
-        while ((item = gridHost_->layout()->takeAt(0)) != nullptr) {
-            if (item->widget()) item->widget()->deleteLater();
-            delete item;
-        }
-        delete gridHost_->layout();
-    }
+QWidget* MainWindow::makeLayerStrip(int layer) {
+    auto* strip = new QWidget();
+    strip->setFixedSize(220, 96);
+    auto* v = new QVBoxLayout(strip);
+    v->setContentsMargins(6, 4, 6, 4);
+    v->setSpacing(3);
 
-    grid_ = new QGridLayout(gridHost_);
-    grid_->setContentsMargins(0, 0, 0, 0);
-    grid_->setSpacing(5);
+    auto* name = new QLabel(QString::fromStdString(comp_.layers[layer].name), strip);
+    name->setStyleSheet(QStringLiteral("color:#d7e2f0;font-weight:600;"));
+    layerLabels_[layer] = name;
+    v->addWidget(name);
+
+    auto* row1 = new QHBoxLayout();
+    auto* opacity = new QSlider(Qt::Horizontal, strip);
+    opacity->setRange(0, 100);
+    opacity->setValue(static_cast<int>(comp_.layers[layer].opacity * 100.0f));
+    connect(opacity, &QSlider::valueChanged, this, [this, layer](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].opacity = static_cast<float>(value) / 100.0f;
+    });
+    auto* blend = new QComboBox(strip);
+    for (const char* blendName : kBlendNames) blend->addItem(QString::fromLatin1(blendName));
+    blend->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
+    connect(blend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].blend = static_cast<core::BlendMode>(index);
+    });
+    row1->addWidget(opacity, 1);
+    row1->addWidget(blend);
+    v->addLayout(row1);
+
+    auto* row2 = new QHBoxLayout();
+    auto* bypass = new QPushButton(QStringLiteral("B"), strip);
+    bypass->setCheckable(true);
+    bypass->setFixedWidth(26);
+    connect(bypass, &QPushButton::toggled, this, [this, layer](bool on) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].bypass = on;
+        refreshGrid();
+    });
+    auto* solo = new QPushButton(QStringLiteral("S"), strip);
+    solo->setCheckable(true);
+    solo->setFixedWidth(26);
+    connect(solo, &QPushButton::toggled, this, [this, layer](bool on) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].solo = on;
+        refreshGrid();
+    });
+    auto* clear = new QPushButton(QStringLiteral("X"), strip);
+    clear->setFixedWidth(26);
+    clear->setToolTip(QStringLiteral("Clear layer"));
+    connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
+    auto* side = new QComboBox(strip);
+    side->addItems({QStringLiteral("-"), QStringLiteral("A"), QStringLiteral("B")});
+    side->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
+    side->setFixedWidth(44);
+    side->setToolTip(QStringLiteral("Crossfader side"));
+    connect(side, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].crossfade = static_cast<core::CrossfadeSide>(index);
+    });
+    auto* transition = new QDoubleSpinBox(strip);
+    transition->setRange(0.0, 8.0);
+    transition->setDecimals(2);
+    transition->setSingleStep(0.25);
+    transition->setValue(comp_.layers[layer].transition_secs);
+    transition->setSuffix(QStringLiteral("s"));
+    transition->setFixedWidth(62);
+    connect(transition, &QDoubleSpinBox::valueChanged, this, [this, layer](double value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].transition_secs = static_cast<float>(value);
+    });
+
+    row2->addWidget(bypass);
+    row2->addWidget(solo);
+    row2->addWidget(clear);
+    row2->addWidget(side);
+    row2->addWidget(transition);
+    row2->addStretch();
+    v->addLayout(row2);
+
+    opacitySliders_[layer] = opacity;
+    blendBoxes_[layer] = blend;
+    sideBoxes_[layer] = side;
+    return strip;
+}
+
+void MainWindow::rebuildGrid() {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
 
     const int layers = static_cast<int>(comp_.layers.size());
     const int cols = static_cast<int>(comp_.columns.size());
+
+    if (gridHost_) {
+        if (centralLayout_) centralLayout_->removeWidget(gridHost_);
+        gridHost_->deleteLater();
+        gridHost_ = nullptr;
+    }
+
     cells_.assign(static_cast<size_t>(layers) * cols, nullptr);
     headers_.assign(cols, nullptr);
     opacitySliders_.assign(layers, nullptr);
     blendBoxes_.assign(layers, nullptr);
     sideBoxes_.assign(layers, nullptr);
     layerLabels_.assign(layers, nullptr);
+    rowWidgets_.assign(layers, nullptr);
 
-    for (int c = 0; c < cols; ++c) {
-        auto* header = new QPushButton(QStringLiteral("▶ %1").arg(c + 1), gridHost_);
-        header->setToolTip(QStringLiteral("Launch column %1").arg(c + 1));
-        header->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#1d2128;color:#c9d4e3;border:1px solid #2b313a;"
-            "border-radius:6px;padding:4px;font-weight:600;} "
-            "QPushButton:hover{border:1px solid #7ea6ff;}"));
-        connect(header, &QPushButton::clicked, this, [this, c] { launchColumn(c); });
-        headers_[c] = header;
-        grid_->addWidget(header, 0, c + 1);
-    }
-    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL (Esc x2)"), gridHost_);
-    clearAll->setFixedWidth(220);
-    clearAll->setFixedHeight(26);
+    gridHost_ = new QWidget();
+    auto* outer = new QVBoxLayout(gridHost_);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(4);
+
+    const int contentWidth = 220 + cols * 137 + 10;
+
+    // Sticky column header: outside the vertical scroll, horizontally synced.
+    headerScroll_ = new QScrollArea(gridHost_);
+    headerScroll_->setWidgetResizable(true);
+    headerScroll_->setFrameShape(QFrame::NoFrame);
+    headerScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    headerScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    headerScroll_->setFixedHeight(30);
+    headerContent_ = new QWidget();
+    headerContent_->setMinimumWidth(contentWidth);
+    auto* headerLayout = new QHBoxLayout(headerContent_);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(5);
+
+    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL (Esc x2)"), headerContent_);
+    clearAll->setFixedSize(220, 26);
     clearAll->setStyleSheet(QStringLiteral(
         "QPushButton{background:#161618;border:1px solid #353538;color:#8E8E93;"
         "border-radius:4px;font-size:9px;letter-spacing:0.6px;}"));
     connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
-    grid_->addWidget(clearAll, 0, 0);
+    headerLayout->addWidget(clearAll);
+
+    for (int c = 0; c < cols; ++c) {
+        auto* header = new QPushButton(QStringLiteral("> %1").arg(c + 1), headerContent_);
+        header->setFixedSize(132, 26);
+        header->setToolTip(QStringLiteral("Trigger column %1 across all layers").arg(c + 1));
+        connect(header, &QPushButton::clicked, this, [this, c] { launchColumn(c); });
+        headers_[c] = header;
+        headerLayout->addWidget(header);
+    }
+    headerLayout->addStretch();
+    headerScroll_->setWidget(headerContent_);
+    outer->addWidget(headerScroll_);
+
+    // Scrollable layer rows with a fixed height.
+    bodyScroll_ = new QScrollArea(gridHost_);
+    bodyScroll_->setWidgetResizable(true);
+    bodyScroll_->setFrameShape(QFrame::NoFrame);
+    rowContent_ = new QWidget();
+    rowContent_->setMinimumWidth(contentWidth);
+    rowsLayout_ = new QVBoxLayout(rowContent_);
+    rowsLayout_->setContentsMargins(0, 0, 0, 0);
+    rowsLayout_->setSpacing(5);
+
     for (int r = 0; r < layers; ++r) {
-        const int layer = layers - 1 - r; // top layer at the top of the grid
-
-        auto* strip = new QWidget(gridHost_);
-        strip->setFixedWidth(220);
-        strip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Maximum);
-        auto* v = new QVBoxLayout(strip);
-        v->setContentsMargins(6, 4, 6, 4);
-        v->setSpacing(3);
-
-        auto* name = new QLabel(QString::fromStdString(comp_.layers[layer].name), strip);
-        name->setStyleSheet(QStringLiteral("color:#d7e2f0;font-weight:600;"));
-        layerLabels_[layer] = name;
-        v->addWidget(name);
-
-        auto* row1 = new QHBoxLayout();
-        auto* opacity = new QSlider(Qt::Horizontal, strip);
-        opacity->setRange(0, 100);
-        opacity->setValue(static_cast<int>(comp_.layers[layer].opacity * 100.0f));
-        connect(opacity, &QSlider::valueChanged, this, [this, layer](int value) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].opacity = static_cast<float>(value) / 100.0f;
-        });
-        auto* blend = new QComboBox(strip);
-        for (const char* name2 : kBlendNames) blend->addItem(QString::fromLatin1(name2));
-        blend->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
-        connect(blend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].blend = static_cast<core::BlendMode>(index);
-        });
-        row1->addWidget(opacity, 1);
-        row1->addWidget(blend);
-        v->addLayout(row1);
-
-        auto* row2 = new QHBoxLayout();
-        auto* bypass = new QPushButton(QStringLiteral("B"), strip);
-        bypass->setCheckable(true);
-        bypass->setToolTip(QStringLiteral("Bypass layer"));
-        connect(bypass, &QPushButton::toggled, this, [this, layer](bool on) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].bypass = on;
-            refreshGrid();
-        });
-        auto* solo = new QPushButton(QStringLiteral("S"), strip);
-        solo->setCheckable(true);
-        solo->setToolTip(QStringLiteral("Solo layer"));
-        connect(solo, &QPushButton::toggled, this, [this, layer](bool on) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].solo = on;
-            refreshGrid();
-        });
-        auto* clear = new QPushButton(QStringLiteral("X"), strip);
-        clear->setToolTip(QStringLiteral("Clear layer"));
-        connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
-        auto* side = new QComboBox(strip);
-        side->addItems({QStringLiteral("-"), QStringLiteral("A"), QStringLiteral("B")});
-        side->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
-        side->setFixedWidth(44);
-        side->setToolTip(QStringLiteral("Crossfader side"));
-        connect(side, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].crossfade = static_cast<core::CrossfadeSide>(index);
-        });
-        sideBoxes_[layer] = side;
-
-        auto* transition = new QDoubleSpinBox(strip);
-        transition->setRange(0.0, 8.0);
-        transition->setDecimals(2);
-        transition->setSingleStep(0.25);
-        transition->setValue(comp_.layers[layer].transition_secs);
-        transition->setSuffix(QStringLiteral("s"));
-        transition->setFixedWidth(64);
-        transition->setToolTip(QStringLiteral("Crossfade time when this layer changes clip"));
-        connect(transition, &QDoubleSpinBox::valueChanged, this, [this, layer](double value) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].transition_secs = static_cast<float>(value);
-        });
-        row2->addWidget(bypass);
-        row2->addWidget(solo);
-        row2->addWidget(clear);
-        row2->addWidget(side);
-        row2->addWidget(transition);
-        row2->addStretch();
-        v->addLayout(row2);
-
-        opacitySliders_[layer] = opacity;
-        blendBoxes_[layer] = blend;
-        grid_->addWidget(strip, r + 1, 0);
+        const int layer = layers - 1 - r; // top layer first
+        auto* row = new QWidget(rowContent_);
+        row->setFixedHeight(96);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(5);
+        rowLayout->addWidget(makeLayerStrip(layer));
 
         for (int c = 0; c < cols; ++c) {
-            auto* cell = new ClipCell(gridHost_);
+            auto* cell = new ClipCell(row);
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
                 if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
@@ -682,14 +729,118 @@ void MainWindow::rebuildGrid() {
             connect(cell, &ClipCell::menuRequested, this,
                     [this, layer, c](const QPoint& pos) { showClipMenu(layer, c, pos); });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
-            grid_->addWidget(cell, r + 1, c + 1);
+            rowLayout->addWidget(cell);
         }
+        rowLayout->addStretch();
+        rowsLayout_->addWidget(row);
+        rowWidgets_[layer] = row;
     }
 
-    grid_->setRowStretch(layers, 1);
-    grid_->setColumnStretch(cols + 1, 1);
+    auto* empty = new QWidget(rowContent_);
+    empty->setMinimumHeight(64);
+    empty->setStyleSheet(QStringLiteral(
+        "border:1px dashed #28282B;border-radius:6px;background:#0D0D0E;"));
+    auto* emptyLayout = new QVBoxLayout(empty);
+    auto* emptyLabel = new QLabel(QStringLiteral("empty track space"), empty);
+    emptyLabel->setAlignment(Qt::AlignCenter);
+    emptyLabel->setStyleSheet(QStringLiteral("color:#3A3A3D;font-size:10px;border:none;"));
+    emptyLayout->addWidget(emptyLabel);
+    rowsLayout_->addWidget(empty);
+    rowsLayout_->addStretch();
+
+    bodyScroll_->setWidget(rowContent_);
+    outer->addWidget(bodyScroll_, 1);
+
+    // Indicators for active layers scrolled out of view.
+    topIndicator_ = new QLabel(bodyScroll_->viewport());
+    bottomIndicator_ = new QLabel(bodyScroll_->viewport());
+    for (QLabel* label : {topIndicator_, bottomIndicator_}) {
+        label->setStyleSheet(QStringLiteral(
+            "background:rgba(79,230,218,0.18);border:1px solid #4FE6DA;color:#4FE6DA;"
+            "border-radius:3px;padding:1px 6px;font-size:9px;"));
+        label->setAttribute(Qt::WA_TransparentForMouseEvents);
+        label->hide();
+    }
+
+    connect(bodyScroll_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) { updateEdgeIndicators(); });
+    connect(bodyScroll_->horizontalScrollBar(), &QScrollBar::valueChanged,
+            headerScroll_->horizontalScrollBar(), &QScrollBar::setValue);
+    connect(headerScroll_->horizontalScrollBar(), &QScrollBar::valueChanged,
+            bodyScroll_->horizontalScrollBar(), &QScrollBar::setValue);
+
+    if (centralLayout_) centralLayout_->addWidget(gridHost_, 1);
+    QTimer::singleShot(0, this, &MainWindow::updateEdgeIndicators);
 }
 
+void MainWindow::updateEdgeIndicators() {
+    if (!bodyScroll_ || rowWidgets_.empty()) return;
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+
+    const QRect view = bodyScroll_->viewport()->rect();
+    const int top = bodyScroll_->verticalScrollBar()->value();
+    int above = 0;
+    int below = 0;
+    for (size_t layer = 0; layer < rowWidgets_.size(); ++layer) {
+        QWidget* row = rowWidgets_[layer];
+        if (!row) continue;
+        const bool active = layer < mix_.layers.size() && mix_.layers[layer].active.has_value();
+        if (!active) continue;
+        const QRect geometry = row->geometry();
+        if (geometry.bottom() < top)
+            ++above;
+        else if (geometry.top() > top + view.height())
+            ++below;
+    }
+
+    auto place = [&](QLabel* label, int count, bool topEdge) {
+        if (!label) return;
+        if (count <= 0) {
+            label->hide();
+            return;
+        }
+        label->setText(topEdge ? QStringLiteral("^ %1 layer aktif di atas").arg(count)
+                               : QStringLiteral("v %1 layer aktif di bawah").arg(count));
+        label->adjustSize();
+        label->move(qMax(0, (view.width() - label->width()) / 2),
+                    topEdge ? 4 : view.height() - label->height() - 4);
+        label->show();
+        label->raise();
+    };
+    place(topIndicator_, above, true);
+    place(bottomIndicator_, below, false);
+}
+
+void MainWindow::applyColumnLocked(int column) {
+    if (column < 0) return;
+    for (size_t l = 0; l < comp_.layers.size(); ++l) {
+        if (mix_.layers.size() <= l) mix_.layers.resize(l + 1);
+        auto& rt = mix_.layers[l];
+        const auto& clips = comp_.layers[l].clips;
+        if (column < static_cast<int>(clips.size()) && clips[column]) {
+            rt.active = static_cast<size_t>(column);
+            rt.clip_id = clips[column]->id;
+            rt.generation++;
+        } else {
+            rt.active.reset();
+            rt.clip_id = 0;
+            rt.generation++;
+        }
+        rt.queued.reset();
+        rt.queuedClear = false;
+        if (l < errorColumn_.size()) errorColumn_[l].reset();
+    }
+    mix_.activeColumn = column;
+    mix_.queuedColumn = -1;
+}
+
+void MainWindow::cancelQueuesLocked() {
+    for (auto& rt : mix_.layers) {
+        rt.queued.reset();
+        rt.queuedClear = false;
+    }
+    mix_.queuedColumn = -1;
+}
 void MainWindow::refreshGrid() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
 
@@ -749,6 +900,30 @@ void MainWindow::refreshGrid() {
 
     if (outputRes_)
         outputRes_->setText(QStringLiteral("OUTPUT  %1x%2").arg(comp_.width).arg(comp_.height));
+
+    for (int c = 0; c < cols; ++c) {
+        QPushButton* header = headers_[c];
+        if (!header) continue;
+        QString border = QStringLiteral("#353538");
+        QString color = QStringLiteral("#c9d4e3");
+        QString background = QStringLiteral("#1d2128");
+        if (mix_.activeColumn == c) {
+            border = QStringLiteral("#4FE6DA");
+            color = QStringLiteral("#4FE6DA");
+            background = QStringLiteral("rgba(79,230,218,0.14)");
+        } else if (mix_.queuedColumn == c) {
+            border = QStringLiteral("#FF9F0A");
+            color = QStringLiteral("#FF9F0A");
+            background = QStringLiteral("rgba(255,159,10,0.12)");
+        }
+        header->setStyleSheet(
+            QStringLiteral("QPushButton{background:%1;color:%2;border:1px solid %3;"
+                           "border-radius:4px;padding:4px;font-weight:600;}"
+                           "QPushButton:hover{border:1px solid #7ea6ff;}")
+                .arg(background, color, border));
+    }
+
+    updateEdgeIndicators();
 }
 void MainWindow::tick() {
     const double now = static_cast<double>(elapsed_.nsecsElapsed()) / 1e9;
@@ -783,14 +958,25 @@ void MainWindow::tick() {
             }
         }
 
+        if (mix_.queuedColumn >= 0 && clock_.beat() >= mix_.queuedColumnBeat) {
+            applyColumnLocked(mix_.queuedColumn);
+            changed = true;
+        }
+
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             auto& rt = mix_.layers[l];
-            if (rt.queued && clock_.beat() >= rt.queued_beat) {
+            if (rt.queuedClear && clock_.beat() >= rt.queued_beat) {
+                rt.active.reset();
+                rt.clip_id = 0;
+                rt.generation++;
+                rt.queuedClear = false;
+                changed = true;
+            } else if (rt.queued && clock_.beat() >= rt.queued_beat) {
                 applyTriggerLocked(static_cast<int>(l), static_cast<int>(*rt.queued));
                 changed = true;
             }
             activeCount += rt.active ? 1 : 0;
-            queuedCount += rt.queued ? 1 : 0;
+            queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
         }
 
         status_->setText(QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
@@ -1121,12 +1307,16 @@ void MainWindow::trigger(int layer, int column) {
     const auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size())) return;
 
+    cancelQueuesLocked();
+    mix_.activeColumn = -1;
+
     if (!clips[column]) {
         auto& rt = mix_.layers[layer];
         rt.active.reset();
         rt.clip_id = 0;
         rt.generation++;
         rt.queued.reset();
+        rt.queuedClear = false;
         errorColumn_[layer].reset();
     } else if (comp_.launch_quantise == core::LaunchQuantise::Off) {
         applyTriggerLocked(layer, column);
@@ -1166,43 +1356,48 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
     rt.clip_id = clip.id;
     rt.generation++;
     rt.queued.reset();
+    rt.queuedClear = false;
+    mix_.activeColumn = -1;
+    mix_.queuedColumn = -1;
     errorColumn_[layer].reset();
 }
 void MainWindow::launchColumn(int column) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    if (column < 0) return;
+    if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
 
-    const bool quantised = comp_.launch_quantise != core::LaunchQuantise::Off;
-    const double boundary = core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
-
-    for (size_t l = 0; l < comp_.layers.size(); ++l) {
-        auto& rt = mix_.layers[l];
-        const auto& clips = comp_.layers[l].clips;
-        if (column < static_cast<int>(clips.size()) && clips[column]) {
-            if (quantised) {
-                rt.queued = static_cast<size_t>(column);
-                rt.queued_beat = boundary;
-            } else {
-                applyTriggerLocked(static_cast<int>(l), column);
-            }
-        } else {
-            rt.active.reset();
-            rt.clip_id = 0;
-            rt.generation++;
+    if (comp_.launch_quantise == core::LaunchQuantise::Off) {
+        applyColumnLocked(column);
+    } else {
+        const double boundary =
+            core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            auto& rt = mix_.layers[l];
+            const auto& clips = comp_.layers[l].clips;
             rt.queued.reset();
+            rt.queuedClear = false;
+            if (column < static_cast<int>(clips.size()) && clips[column])
+                rt.queued = static_cast<size_t>(column);
+            else
+                rt.queuedClear = true;
+            rt.queued_beat = boundary;
         }
+        mix_.queuedColumn = column;
+        mix_.queuedColumnBeat = boundary;
     }
     refreshGrid();
 }
 void MainWindow::clearLayer(int layer) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    cancelQueuesLocked();
+    mix_.activeColumn = -1;
     if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
         auto& rt = mix_.layers[layer];
         rt.active.reset();
         rt.clip_id = 0;
         rt.generation++;
         rt.queued.reset();
+        rt.queuedClear = false;
         if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
     }
     refreshGrid();

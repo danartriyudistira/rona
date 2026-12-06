@@ -88,6 +88,26 @@ tempo).
 **Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
 save/load (pilar 5).
 
+## Grid column trigger + viewport (Layer × Column) — selesai
+
+**Column trigger**
+- Klik header kolom memicu seluruh layer pada kolom itu secara serentak.
+- Dengan quantise aktif, clip terisi dan **slot kosong** (clear) dijadwalkan pada boundary
+  yang sama; header berubah amber saat queued, cyan saat aktif.
+- Trigger kolom tidak menyentuh Preview Monitor.
+- Klik manual pada clip/layer membatalkan antrean kolom (last click wins), dan
+  `activeColumn`/`queuedColumn` dibersihkan.
+
+**Viewport**
+- Header kolom berada di luar scroll vertikal (sticky), discroll horizontal bersama body.
+- Baris layer tinggi tetap 96 px; tidak ada stretching.
+- Underflow: baris menumpuk dari atas, sisa ruang menjadi area `empty track space`.
+- Overflow: hanya daftar layer yang discroll; header tetap terlihat.
+- Indikator tepi atas/bawah menampilkan jumlah layer aktif yang berada di luar viewport.
+- `RONA_LAYERS=16 rona.exe` membuat komposisi 16 layer untuk menguji overflow.
+
+Bukti: `docs/phase-1-grid-overflow.png`, `docs/phase-1-grid-underflow.png`.
+
 ## Layout L3 (monitor kanan) — selesai
 
 - **Preview transport**: Play/Pause, Cue (restart), scrub + waktu `x.xs / y.ys`, tombol
