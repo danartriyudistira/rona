@@ -298,6 +298,21 @@ TEST_CASE("composition round-trips through JSON") {
     mod.beats = 2.0f;
     mod.shape = ModShape::Triangle;
     clip.modulation["video/opacity"] = mod;
+    clip.pos_x = 120.0f;
+    clip.pos_y = -40.0f;
+    clip.scale_x = 150.0f;
+    clip.scale_y = 75.0f;
+    clip.rotation_z = 30.0f;
+    clip.anchor_x = 12.0f;
+    clip.resize_mode = 2;
+    clip.flip_h = true;
+    clip.channels[0] = false;
+    clip.volume_db = -6.0f;
+    clip.pan = 0.5f;
+    clip.clip_target = 2;
+    clip.transport_mode = 1;
+    clip.direction = 3;
+    clip.beat_loop = 4;
     comp.layers[2].clips[5] = clip;
     comp.next_id = 8; // id 7 is in use
     comp.layers[2].blend = BlendMode::Add;
@@ -317,6 +332,17 @@ TEST_CASE("composition round-trips through JSON") {
             ModMode::BpmSync);
     REQUIRE(back.layers[2].clips[5]->modulation.at("video/opacity").beats ==
             Catch::Approx(2.0f));
+    REQUIRE(back.layers[2].clips[5]->pos_x == Catch::Approx(120.0f));
+    REQUIRE(back.layers[2].clips[5]->scale_y == Catch::Approx(75.0f));
+    REQUIRE(back.layers[2].clips[5]->rotation_z == Catch::Approx(30.0f));
+    REQUIRE(back.layers[2].clips[5]->resize_mode == 2);
+    REQUIRE(back.layers[2].clips[5]->flip_h);
+    REQUIRE_FALSE(back.layers[2].clips[5]->channels[0]);
+    REQUIRE(back.layers[2].clips[5]->volume_db == Catch::Approx(-6.0f));
+    REQUIRE(back.layers[2].clips[5]->clip_target == 2);
+    REQUIRE(back.layers[2].clips[5]->transport_mode == 1);
+    REQUIRE(back.layers[2].clips[5]->direction == 3);
+    REQUIRE(back.layers[2].clips[5]->beat_loop == 4);
 }
 
 TEST_CASE("missing optional fields fall back to defaults") {

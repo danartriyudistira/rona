@@ -277,6 +277,34 @@ round-trip `.syntetika` dengan media.
 Belum aktif: capture FFT nyata, listener MIDI/OSC/DMX, dan panel Dashboard untuk mengubah
 8 dial. Format proyek tetap **`.syntetika`**.
 
+## Clip Inspector: pemisahan Slider vs Non-Slider — selesai
+
+Urutan blok: **Clip & Trigger → Audio → Video → Opacity → Transform → Transport →
+Autopilot**. Efek/mask belum punya engine, jadi belum ditampilkan.
+
+**Slider (ModSlider + laci modulasi):**
+- Opacity (di luar drawer Video, setelah Video).
+- Transform: Position X/Y, Scale X/Y, Rotation X/Y/Z, Anchor X/Y/Z.
+- Audio: Volume (-60..12 dB) dan Pan (-1..1), muncul untuk clip media.
+- Speed hanya saat Transport Clock = Timeline.
+
+**Non-slider:**
+- Header: nama inline, metadata read-only (source/resolusi/durasi), Target, Trigger style,
+  Beat snap, Ignore column.
+- Video: Resize (Fill/Fit/Stretch/Original), Flip H/V, channel R/G/B/A, Width/Height,
+  Blend, serta parameter sumber (patch file, dsb).
+- Transport: Clock (Timeline/BPM/Manual), Play mode (Loop/Ping-Pong/Once Hold/Once Clear),
+  Direction, Beat loop, dan Transition duration.
+
+State baru yang tersimpan di `.syntetika`: seluruh field transform (pos/scale/rotation/
+anchor/flip/resize/channels), audio volume/pan, clip target, transport mode, direction,
+beat loop, plus konfigurasi modulasi per slider. Round-trip diuji
+(**116 assertion / 14 test case**).
+
+Catatan: binding renderer untuk transform/audio/beat-loop belum ada; pada tahap ini
+kontrol menyimpan dan memuat state sesuai batas tugas (tanpa mengubah modul di luar
+Clip Inspector/state/serialisasi).
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

@@ -148,7 +148,27 @@ void to_json(json& j, const Clip& v) {
              {"transition_blend",
               v.transition_blend ? json(std::string(to_string(*v.transition_blend)))
                                  : json(nullptr)},
-             {"modulation", v.modulation}};
+             {"modulation", v.modulation},
+             {"pos_x", v.pos_x},
+             {"pos_y", v.pos_y},
+             {"scale_x", v.scale_x},
+             {"scale_y", v.scale_y},
+             {"rotation_x", v.rotation_x},
+             {"rotation_y", v.rotation_y},
+             {"rotation_z", v.rotation_z},
+             {"anchor_x", v.anchor_x},
+             {"anchor_y", v.anchor_y},
+             {"anchor_z", v.anchor_z},
+             {"flip_h", v.flip_h},
+             {"flip_v", v.flip_v},
+             {"resize_mode", v.resize_mode},
+             {"channels", v.channels},
+             {"volume_db", v.volume_db},
+             {"pan", v.pan},
+             {"clip_target", v.clip_target},
+             {"transport_mode", v.transport_mode},
+             {"direction", v.direction},
+             {"beat_loop", v.beat_loop}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -186,6 +206,26 @@ void from_json(const json& j, Clip& v) {
         v.transition_blend = blend_mode_from(it->get<std::string>());
     if (const auto it = j.find("modulation"); it != j.end() && it->is_object())
         v.modulation = it->get<std::map<std::string, ModConfig>>();
+    v.pos_x = value_or<float>(j, "pos_x", 0.0f);
+    v.pos_y = value_or<float>(j, "pos_y", 0.0f);
+    v.scale_x = value_or<float>(j, "scale_x", 100.0f);
+    v.scale_y = value_or<float>(j, "scale_y", 100.0f);
+    v.rotation_x = value_or<float>(j, "rotation_x", 0.0f);
+    v.rotation_y = value_or<float>(j, "rotation_y", 0.0f);
+    v.rotation_z = value_or<float>(j, "rotation_z", 0.0f);
+    v.anchor_x = value_or<float>(j, "anchor_x", 0.0f);
+    v.anchor_y = value_or<float>(j, "anchor_y", 0.0f);
+    v.anchor_z = value_or<float>(j, "anchor_z", 0.0f);
+    v.flip_h = value_or<bool>(j, "flip_h", false);
+    v.flip_v = value_or<bool>(j, "flip_v", false);
+    v.resize_mode = value_or<int>(j, "resize_mode", 1);
+    v.channels = value_or<std::array<bool, 4>>(j, "channels", {true, true, true, true});
+    v.volume_db = value_or<float>(j, "volume_db", 0.0f);
+    v.pan = value_or<float>(j, "pan", 0.0f);
+    v.clip_target = value_or<int>(j, "clip_target", 0);
+    v.transport_mode = value_or<int>(j, "transport_mode", 0);
+    v.direction = value_or<int>(j, "direction", 0);
+    v.beat_loop = value_or<int>(j, "beat_loop", 0);
 }
 
 // --- Column / Deck --------------------------------------------------------

@@ -84,6 +84,32 @@ struct Clip {
     /// Per-parameter modulation keyed by parameter path (e.g. "video/opacity").
     std::map<std::string, ModConfig> modulation;
 
+    // --- transform / video presentation (2D renderer uses pos/scale/rotationZ) ---
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float scale_x = 100.0f;
+    float scale_y = 100.0f;
+    float rotation_x = 0.0f;
+    float rotation_y = 0.0f;
+    float rotation_z = 0.0f;
+    float anchor_x = 0.0f;
+    float anchor_y = 0.0f;
+    float anchor_z = 0.0f;
+    bool flip_h = false;
+    bool flip_v = false;
+    int resize_mode = 1; ///< 0 Fill, 1 Fit, 2 Stretch, 3 Original
+    std::array<bool, 4> channels{true, true, true, true};
+
+    // --- audio (clip track; muted in v1 until routing lands) ---
+    float volume_db = 0.0f;
+    float pan = 0.0f;
+
+    // --- trigger / transport selectors ---
+    int clip_target = 0;   ///< 0 Composition, 1 Active Layer, 2 Own Layer, 3 Free Layer
+    int transport_mode = 0; ///< 0 Timeline, 1 BPM, 2 Manual
+    int direction = 0;     ///< 0 Forward, 1 Reverse, 2 Pause, 3 Random
+    int beat_loop = 0;     ///< 0 Off .. 5 = 1/16
+
     bool operator==(const Clip&) const = default;
 };
 

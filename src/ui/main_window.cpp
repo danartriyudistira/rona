@@ -1588,7 +1588,7 @@ void MainWindow::rebuildInspector() {
         section->setToggleCallback(
             [this, key](bool open) { inspectorSectionOpen_[key] = open; });
         clipForm_->addWidget(section);
-        return section->body();
+        return section;
     };
     auto addNote = [this](QVBoxLayout* target, const QString& text) {
         auto* note = new QLabel(text, clipBody_);
@@ -1689,14 +1689,147 @@ void MainWindow::rebuildInspector() {
         mediaClip ? QString::fromStdString(settings.value(
                         "local_file", clip.source.value("path", std::string())))
                   : QString();
-    // Section order mirrors Resolume's clip panel: Autopilot, Transport, Transition,
-    // then Video. Layouts are filled below; creation order defines the visual order.
-    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"));
-    QVBoxLayout* transport = addSection(QStringLiteral("Transport"));
-    QVBoxLayout* transitionSection = addSection(QStringLiteral("Transition"));
 
-    // Opacity stays outside the collapsible Video section so it remains visible when the
-    // drawer is closed.
+    auto addClipSlider = [this, &clip, updateClipProps](
+                             QVBoxLayout* target, const QString& label,
+                             const std::string& key, float value, float minimum,
+                             float maximum, float defaultValue, float displayScale,
+                             const QString& suffix,
+                             std::function<void(core::Clip&, float)> setter) {
+        core::ModConfig config;
+        if (const auto it = clip.modulation.find(key); it != clip.modulation.end()) {
+            config = it->second;
+        } else {
+            config.base = value;
+            config.min = minimum;
+            config.max = maximum;
+            config.modMin = minimum;
+            config.modMax = maximum;
+        }
+        auto* slider = new ModSlider(clipBody_);
+        slider->setLabel(label);
+        slider->setRange(minimum, maximum);
+        slider->setDisplay(displayScale, suffix);
+        slider->setDefaultValue(defaultValue);
+        slider->setConfig(config);
+        slider->setOnChange([updateClipProps, key,
+                             setter](const core::ModConfig& changed) {
+            updateClipProps([changed, key, setter](core::Clip& targetClip) {
+                setter(targetClip, changed.base);
+                targetClip.modulation[key] = changed;
+            });
+        });
+        target->addWidget(slider);
+    };
+    // Section order: Clip & Trigger, Audio, Video, Transform, Transport, Autopilot.
+    InspectorSection* headerSection = addSection(QStringLiteral("Clip & Trigger"));
+    InspectorSection* audioSection = addSection(QStringLiteral("Audio"));
+    InspectorSection* videoSection =
+        addSection(mediaClip ? QStringLiteral("Video") : QStringLiteral("Source"));
+    QVBoxLayout* header = headerSection->body();
+    QVBoxLayout* audio = audioSection->body();
+    QVBoxLayout* src = videoSection->body();
+
+    // --- header & trigger (non-slider controls) ---
+    auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), clipBody_);
+    nameEdit->setPlaceholderText(QStringLiteral("Clip name"));
+    connect(nameEdit, &QLineEdit::editingFinished, this, [this, layer, column, nameEdit] {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            auto& clips = comp_.layers[layer].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column])
+                clips[column]->name = nameEdit->text().toStdString();
+        }
+        refreshGrid();
+    });
+    addRow(header, QStringLiteral("Name"), nameEdit);
+
+    QString metadata = sourceId.isEmpty() ? type : sourceId;
+#if defined(RONA_HAVE_OBS)
+    if (void* live = render::acquireSource(clip.id)) {
+        auto* liveSource = static_cast<obs_source_t*>(live);
+        const int width = static_cast<int>(obs_source_get_width(liveSource));
+        const int height = static_cast<int>(obs_source_get_height(liveSource));
+        const int64_t duration = obs_source_media_get_duration(liveSource);
+        if (width > 0 && height > 0)
+            metadata += QStringLiteral(" | %1x%2").arg(width).arg(height);
+        if (duration > 0)
+            metadata += QStringLiteral(" | %1 s").arg(duration / 1000.0, 0, 'f', 2);
+        obs_source_release(liveSource);
+    }
+#endif
+    auto* metadataLabel = new QLabel(metadata, clipBody_);
+    metadataLabel->setWordWrap(true);
+    metadataLabel->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    header->addWidget(metadataLabel);
+
+    auto* targetBox = new QComboBox(clipBody_);
+    targetBox->addItem(QStringLiteral("Composition"));
+    targetBox->addItem(QStringLiteral("Active Layer"));
+    targetBox->addItem(QStringLiteral("Own Layer"));
+    targetBox->addItem(QStringLiteral("Free Layer"));
+    targetBox->setCurrentIndex(std::clamp(clip.clip_target, 0, 3));
+    connect(targetBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateClipProps](int index) {
+                updateClipProps([index](core::Clip& c) { c.clip_target = index; });
+            });
+    addRow(header, QStringLiteral("Target"), targetBox);
+
+    auto* triggerStyle = new QComboBox(clipBody_);
+    triggerStyle->addItem(QStringLiteral("Normal"));
+    triggerStyle->addItem(QStringLiteral("Toggle"));
+    triggerStyle->setCurrentIndex(clip.trigger == core::TriggerStyle::Toggle ? 1 : 0);
+    connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateClipProps](int index) {
+                updateClipProps([index](core::Clip& c) {
+                    c.trigger = index == 1 ? core::TriggerStyle::Toggle
+                                           : core::TriggerStyle::Normal;
+                });
+            });
+    addRow(header, QStringLiteral("Trigger"), triggerStyle);
+
+    auto* beatSnap = new QComboBox(clipBody_);
+    beatSnap->addItem(QStringLiteral("Composition"));
+    beatSnap->addItem(QStringLiteral("1 Beat"));
+    beatSnap->addItem(QStringLiteral("1 Bar"));
+    beatSnap->addItem(QStringLiteral("2 Bars"));
+    beatSnap->addItem(QStringLiteral("4 Bars"));
+    beatSnap->setCurrentIndex(std::clamp(clip.beat_snap, 0, 4));
+    connect(beatSnap, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateClipProps](int index) {
+                updateClipProps([index](core::Clip& c) { c.beat_snap = index; });
+            });
+    addRow(header, QStringLiteral("Beat snap"), beatSnap);
+
+    auto* ignoreColumn = new QCheckBox(QStringLiteral("Ignore column trigger"), clipBody_);
+    ignoreColumn->setChecked(clip.ignore_column);
+    connect(ignoreColumn, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+        updateClipProps([on](core::Clip& c) { c.ignore_column = on; });
+    });
+    header->addWidget(ignoreColumn);
+
+    // --- audio (media clips normally have a track; also honour the live source flag) ---
+    bool hasAudio = mediaClip;
+#if defined(RONA_HAVE_OBS)
+    if (void* live = render::acquireSource(clip.id)) {
+        auto* liveSource = static_cast<obs_source_t*>(live);
+        hasAudio = (obs_source_get_output_flags(liveSource) & OBS_SOURCE_AUDIO) != 0;
+        obs_source_release(liveSource);
+    }
+#endif
+    audioSection->setVisible(hasAudio);
+    if (hasAudio) {
+        addClipSlider(audio, QStringLiteral("Volume"), "audio/volume", clip.volume_db,
+                      -60.0f, 12.0f, 0.0f, 1.0f, QStringLiteral(" dB"),
+                      [](core::Clip& c, float value) { c.volume_db = value; });
+        addClipSlider(audio, QStringLiteral("Pan"), "audio/pan", clip.pan, -1.0f, 1.0f,
+                      0.0f, 100.0f, QStringLiteral("%"),
+                      [](core::Clip& c, float value) { c.pan = value; });
+    }
+
+
+    // Opacity sits after the Video drawer and outside it, so it stays visible when the
+    // drawer is collapsed.
     core::ModConfig opacityConfig;
     if (const auto it = clip.modulation.find("video/opacity");
         it != clip.modulation.end()) {
@@ -1720,9 +1853,83 @@ void MainWindow::rebuildInspector() {
     });
     clipForm_->addWidget(clipOpacitySlider_);
 
-    // --- source: patch file first, then parameters for this source type ---
-    QVBoxLayout* src = addSection(mediaClip ? QStringLiteral("Video")
-                                            : QStringLiteral("Source"));
+    // --- transform (slider controls, outside the Video drawer) ---
+    QVBoxLayout* transform = addSection(QStringLiteral("Transform"))->body();
+    addClipSlider(transform, QStringLiteral("Position X"), "transform/pos_x", clip.pos_x,
+                  -8192.0f, 8192.0f, 0.0f, 1.0f, QStringLiteral(" px"),
+                  [](core::Clip& c, float value) { c.pos_x = value; });
+    addClipSlider(transform, QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y,
+                  -8192.0f, 8192.0f, 0.0f, 1.0f, QStringLiteral(" px"),
+                  [](core::Clip& c, float value) { c.pos_y = value; });
+    addClipSlider(transform, QStringLiteral("Scale X"), "transform/scale_x", clip.scale_x,
+                  0.0f, 1000.0f, 100.0f, 1.0f, QStringLiteral("%"),
+                  [](core::Clip& c, float value) { c.scale_x = value; });
+    addClipSlider(transform, QStringLiteral("Scale Y"), "transform/scale_y", clip.scale_y,
+                  0.0f, 1000.0f, 100.0f, 1.0f, QStringLiteral("%"),
+                  [](core::Clip& c, float value) { c.scale_y = value; });
+    addClipSlider(transform, QStringLiteral("Rotation X"), "transform/rot_x",
+                  clip.rotation_x, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
+                  [](core::Clip& c, float value) { c.rotation_x = value; });
+    addClipSlider(transform, QStringLiteral("Rotation Y"), "transform/rot_y",
+                  clip.rotation_y, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
+                  [](core::Clip& c, float value) { c.rotation_y = value; });
+    addClipSlider(transform, QStringLiteral("Rotation Z"), "transform/rot_z",
+                  clip.rotation_z, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
+                  [](core::Clip& c, float value) { c.rotation_z = value; });
+    addClipSlider(transform, QStringLiteral("Anchor X"), "transform/anchor_x",
+                  clip.anchor_x, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
+                  [](core::Clip& c, float value) { c.anchor_x = value; });
+    addClipSlider(transform, QStringLiteral("Anchor Y"), "transform/anchor_y",
+                  clip.anchor_y, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
+                  [](core::Clip& c, float value) { c.anchor_y = value; });
+    addClipSlider(transform, QStringLiteral("Anchor Z"), "transform/anchor_z",
+                  clip.anchor_z, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
+                  [](core::Clip& c, float value) { c.anchor_z = value; });
+
+    QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
+    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
+
+    auto* resizeMode = new QComboBox(clipBody_);
+    resizeMode->addItem(QStringLiteral("Fill"));
+    resizeMode->addItem(QStringLiteral("Fit"));
+    resizeMode->addItem(QStringLiteral("Stretch"));
+    resizeMode->addItem(QStringLiteral("Original"));
+    resizeMode->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
+    connect(resizeMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateClipProps](int index) {
+                updateClipProps([index](core::Clip& c) { c.resize_mode = index; });
+            });
+    addRow(src, QStringLiteral("Resize"), resizeMode);
+
+    auto* flipRow = new QHBoxLayout();
+    auto* flipH = new QCheckBox(QStringLiteral("Flip H"), clipBody_);
+    flipH->setChecked(clip.flip_h);
+    connect(flipH, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+        updateClipProps([on](core::Clip& c) { c.flip_h = on; });
+    });
+    auto* flipV = new QCheckBox(QStringLiteral("Flip V"), clipBody_);
+    flipV->setChecked(clip.flip_v);
+    connect(flipV, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+        updateClipProps([on](core::Clip& c) { c.flip_v = on; });
+    });
+    flipRow->addWidget(flipH);
+    flipRow->addWidget(flipV);
+    flipRow->addStretch();
+    src->addLayout(flipRow);
+
+    auto* channelRow = new QHBoxLayout();
+    channelRow->setSpacing(4);
+    for (int channel = 0; channel < 4; ++channel) {
+        static const char* names[] = {"R", "G", "B", "A"};
+        auto* toggle = new QCheckBox(QString::fromLatin1(names[channel]), clipBody_);
+        toggle->setChecked(clip.channels[channel]);
+        connect(toggle, &QCheckBox::toggled, this, [updateClipProps, channel](bool on) {
+            updateClipProps([on, channel](core::Clip& c) { c.channels[channel] = on; });
+        });
+        channelRow->addWidget(toggle);
+    }
+    channelRow->addStretch();
+    src->addLayout(channelRow);
 
     auto* videoWidth = new QSpinBox(clipBody_);
     videoWidth->setRange(0, 7680);
@@ -1758,22 +1965,6 @@ void MainWindow::rebuildInspector() {
                 });
             });
     addRow(src, QStringLiteral("Blend"), videoBlend);
-
-    // Transition (Resolume: duration; blend mode stays layer-determined for now).
-    auto* transitionDuration = new QDoubleSpinBox(clipBody_);
-    transitionDuration->setRange(-1.0, 10.0);
-    transitionDuration->setSingleStep(0.05);
-    transitionDuration->setDecimals(2);
-    transitionDuration->setSuffix(QStringLiteral(" s"));
-    transitionDuration->setSpecialValueText(QStringLiteral("Layer default"));
-    transitionDuration->setValue(clip.transition_secs);
-    connect(transitionDuration, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            [updateClipProps](double value) {
-                updateClipProps([value](core::Clip& c) {
-                    c.transition_secs = static_cast<float>(value);
-                });
-            });
-    addRow(transitionSection, QStringLiteral("Duration"), transitionDuration);
 
     if (sourceId == QStringLiteral("browser_source")) {
         addPatch(src, QStringLiteral("Patch HTML file..."),
@@ -1944,76 +2135,108 @@ void MainWindow::rebuildInspector() {
 
     // --- transport: how the clip plays over time ---
     {
+        auto* transportMode = new QComboBox(clipBody_);
+        transportMode->addItem(QStringLiteral("Timeline"));
+        transportMode->addItem(QStringLiteral("BPM"));
+        transportMode->addItem(QStringLiteral("Slider / Manual"));
+        transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
+        connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
+                    rebuildInspector();
+                });
+        addRow(transport, QStringLiteral("Clock"), transportMode);
+
         auto* playMode = new QComboBox(clipBody_);
         playMode->addItem(QStringLiteral("Loop"));
+        playMode->addItem(QStringLiteral("Ping-Pong"));
         playMode->addItem(QStringLiteral("Play once & hold"));
         playMode->addItem(QStringLiteral("Play once & clear"));
         playMode->setCurrentIndex(clip.play_mode == core::PlayMode::Loop       ? 0
-                                  : clip.play_mode == core::PlayMode::OnceHold ? 1
-                                                                               : 2);
+                                  : clip.play_mode == core::PlayMode::Bounce   ? 1
+                                  : clip.play_mode == core::PlayMode::OnceHold ? 2
+                                                                               : 3);
         connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [updateClip](int index) {
                     updateClip([index](core::Clip& c) {
                         c.play_mode = index == 0   ? core::PlayMode::Loop
-                                      : index == 1 ? core::PlayMode::OnceHold
+                                      : index == 1 ? core::PlayMode::Bounce
+                                      : index == 2 ? core::PlayMode::OnceHold
                                                    : core::PlayMode::OnceClear;
                     });
                 });
-        addRow(transport, QStringLiteral("Mode"), playMode);
+        addRow(transport, QStringLiteral("Play mode"), playMode);
 
-        if (mediaClip) {
-            auto* speed = new QDoubleSpinBox(clipBody_);
-            speed->setRange(0.1, 4.0);
-            speed->setSingleStep(0.05);
-            speed->setDecimals(2);
-            speed->setSuffix(QStringLiteral("x"));
-            speed->setValue(static_cast<double>(clip.speed));
-            connect(speed, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [updateClip, applySetting](double value) {
-                        updateClip([value](core::Clip& c) {
-                            c.speed = static_cast<float>(value);
-                        });
-                        applySetting("speed_percent",
-                                     static_cast<int>(std::lround(value * 100.0)));
-                    });
-            addRow(transport, QStringLiteral("Speed"), speed);
+        auto* direction = new QComboBox(clipBody_);
+        direction->addItem(QStringLiteral("Forward"));
+        direction->addItem(QStringLiteral("Reverse"));
+        direction->addItem(QStringLiteral("Pause"));
+        direction->addItem(QStringLiteral("Random"));
+        direction->setCurrentIndex(std::clamp(clip.direction, 0, 3));
+        connect(direction, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) { c.direction = index; });
+                });
+        addRow(transport, QStringLiteral("Direction"), direction);
+
+        auto* beatLoop = new QComboBox(clipBody_);
+        beatLoop->addItem(QStringLiteral("Off"));
+        beatLoop->addItem(QStringLiteral("1/1"));
+        beatLoop->addItem(QStringLiteral("1/2"));
+        beatLoop->addItem(QStringLiteral("1/4"));
+        beatLoop->addItem(QStringLiteral("1/8"));
+        beatLoop->addItem(QStringLiteral("1/16"));
+        beatLoop->setCurrentIndex(std::clamp(clip.beat_loop, 0, 5));
+        connect(beatLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) { c.beat_loop = index; });
+                });
+        addRow(transport, QStringLiteral("Beat loop"), beatLoop);
+
+        if (mediaClip && clip.transport_mode == 0) {
+            core::ModConfig speedConfig;
+            if (const auto it = clip.modulation.find("transport/speed");
+                it != clip.modulation.end()) {
+                speedConfig = it->second;
+            } else {
+                speedConfig.base = clip.speed;
+                speedConfig.min = 0.1f;
+                speedConfig.max = 4.0f;
+                speedConfig.modMin = 0.1f;
+                speedConfig.modMax = 4.0f;
+            }
+            auto* speed = new ModSlider(clipBody_);
+            speed->setLabel(QStringLiteral("Speed"));
+            speed->setRange(0.1f, 4.0f);
+            speed->setDisplay(1.0f, QStringLiteral("x"));
+            speed->setDefaultValue(1.0f);
+            speed->setConfig(speedConfig);
+            speed->setOnChange([updateClip, updateClipProps,
+                                applySetting](const core::ModConfig& config) {
+                updateClip([config](core::Clip& c) { c.speed = config.base; });
+                updateClipProps([config](core::Clip& c) {
+                    c.modulation["transport/speed"] = config;
+                });
+                applySetting("speed_percent",
+                             static_cast<int>(std::lround(config.base * 100.0)));
+            });
+            transport->addWidget(speed);
         }
 
-        // Trigger settings live inside Transport (Resolume groups launch behaviour with
-        // the transport controls).
-        auto* triggerStyle = new QComboBox(clipBody_);
-        triggerStyle->addItem(QStringLiteral("Normal"));
-        triggerStyle->addItem(QStringLiteral("Toggle"));
-        triggerStyle->setCurrentIndex(clip.trigger == core::TriggerStyle::Toggle ? 1 : 0);
-        connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClip](int index) {
-                    updateClip([index](core::Clip& c) {
-                        c.trigger = index == 1 ? core::TriggerStyle::Toggle
-                                               : core::TriggerStyle::Normal;
+        auto* transitionDuration = new QDoubleSpinBox(clipBody_);
+        transitionDuration->setRange(-1.0, 10.0);
+        transitionDuration->setSingleStep(0.05);
+        transitionDuration->setDecimals(2);
+        transitionDuration->setSuffix(QStringLiteral(" s"));
+        transitionDuration->setSpecialValueText(QStringLiteral("Layer default"));
+        transitionDuration->setValue(clip.transition_secs);
+        connect(transitionDuration, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [updateClipProps](double value) {
+                    updateClipProps([value](core::Clip& c) {
+                        c.transition_secs = static_cast<float>(value);
                     });
                 });
-        addRow(transport, QStringLiteral("Trigger"), triggerStyle);
-
-        auto* beatSnap = new QComboBox(clipBody_);
-        beatSnap->addItem(QStringLiteral("Composition"));
-        beatSnap->addItem(QStringLiteral("1 Beat"));
-        beatSnap->addItem(QStringLiteral("1 Bar"));
-        beatSnap->addItem(QStringLiteral("2 Bars"));
-        beatSnap->addItem(QStringLiteral("4 Bars"));
-        beatSnap->setCurrentIndex(std::clamp(clip.beat_snap, 0, 4));
-        connect(beatSnap, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClip](int index) {
-                    updateClip([index](core::Clip& c) { c.beat_snap = index; });
-                });
-        addRow(transport, QStringLiteral("Beat snap"), beatSnap);
-
-        auto* ignoreColumn =
-            new QCheckBox(QStringLiteral("Ignore column trigger"), clipBody_);
-        ignoreColumn->setChecked(clip.ignore_column);
-        connect(ignoreColumn, &QCheckBox::toggled, this, [updateClip](bool on) {
-            updateClip([on](core::Clip& c) { c.ignore_column = on; });
-        });
-        transport->addWidget(ignoreColumn);
+        addRow(transport, QStringLiteral("Transition"), transitionDuration);
     }
 
     // --- autopilot: what plays after this clip ends ---
