@@ -22,7 +22,7 @@ public:
 
     bool isDragging() const { return drag_ != DragNone; }
 
-    std::function<void(double, double)> onRangeChanged;
+    std::function<void(double, double, bool)> onRangeChanged;
     std::function<void(double)> onSeek;
     std::function<void(double)> onCueToggled;
 

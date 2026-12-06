@@ -92,6 +92,7 @@ private:
     void updateClipTransport();
     void enforceUiTransport();
     void scheduleTrimSnap();
+    void setStatusNotice(const QString& text, double seconds = 3.0);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);
     void openInteractWindow(int layer, int column);
@@ -123,6 +124,8 @@ private:
     QComboBox* addLayerBox_ = nullptr;
     QSlider* masterSlider_ = nullptr;
     QLabel* status_ = nullptr;
+    QString statusNotice_;
+    double statusNoticeUntil_ = 0.0;
     QTimer* timer_ = nullptr;
     QElapsedTimer elapsed_;
     double time_ = 0.0;
@@ -176,10 +179,20 @@ private:
         int dirSign = 1;
         bool ended = false;
         bool awaitingIn = false;
+        uint64_t generation = 0;
+        int playMode = -1;
+        int direction = -1;
+        int transportMode = -1;
+        int beatLoop = -1;
+        int speedPercent = 100;
+        int nativeLoop = -1;
     };
     std::unordered_map<uint64_t, TransportRuntime> transportRuntime_;
     double lastTransportTick_ = 0.0;
     int trimSnapToken_ = 0;
+    std::unordered_map<uint64_t, int> speedTokens_;
+    std::unordered_map<uint64_t, double> speedBefore_;
+    uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
     void* interactionSource_ = nullptr;

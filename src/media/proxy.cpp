@@ -7,17 +7,23 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <set>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace rona::media {
 namespace {
 
 namespace fs = std::filesystem;
 
+using ProxyCallback = std::function<void(uint64_t, std::string)>;
+
 std::mutex g_mutex;
-std::set<std::string> g_inFlight;
+/// Every clip waiting on a file's proxy build. Two clips can share the same media file,
+/// so one build must notify all of them when it finishes.
+std::unordered_map<std::string, std::vector<std::pair<uint64_t, ProxyCallback>>> g_waiters;
 
 uint64_t fnv1a(const std::string& text) {
     uint64_t hash = 1469598103934665603ull;
@@ -123,11 +129,13 @@ void ensureProxy(uint64_t clipId, const std::string& source, const std::string& 
     const std::string key = makeKey(source);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_inFlight.count(key)) return;
-        g_inFlight.insert(key);
+        auto& waiters = g_waiters[key];
+        const bool building = !waiters.empty();
+        waiters.emplace_back(clipId, callback);
+        if (building) return; // an existing build will notify this waiter too
     }
 
-    std::thread([clipId, source, output, key, callback] {
+    std::thread([source, output, key] {
         const std::string ffmpeg = ffmpegPath();
         bool ok = false;
         if (!ffmpeg.empty()) {
@@ -141,11 +149,19 @@ void ensureProxy(uint64_t clipId, const std::string& source, const std::string& 
             }
             if (!ok) fs::remove(temporary, ec);
         }
+        std::vector<std::pair<uint64_t, ProxyCallback>> waiters;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
-            g_inFlight.erase(key);
+            const auto found = g_waiters.find(key);
+            if (found != g_waiters.end()) {
+                waiters = std::move(found->second);
+                g_waiters.erase(found);
+            }
         }
-        if (callback) callback(clipId, ok ? output : std::string());
+        for (auto& waiter : waiters) {
+            if (waiter.second)
+                waiter.second(waiter.first, ok ? output : std::string());
+        }
     }).detach();
 }
 

@@ -42,6 +42,7 @@ struct SourceUpdate {
     uint64_t clip_id = 0;
     std::string id;
     core::json settings;
+    uint64_t seq = 0; ///< monotonic id so output and preview can both consume it
 };
 
 /// The clip cued in the preview monitor. Never affects the composition output.
@@ -80,6 +81,7 @@ struct MixState {
     std::vector<PreviewCommand> previewCommands;
     /// Live source settings updates, drained by the renderer each frame.
     std::vector<SourceUpdate> sourceUpdates;
+    uint64_t sourceUpdateSeq = 0;
 
     // Preview transport state, reported by the renderer each frame.
     bool previewHasClip = false;
@@ -208,16 +210,29 @@ inline void sendPreviewCommand(MixState& state, PreviewCommand command) {
     state.previewCommands.push_back(command);
 }
 
-inline std::vector<SourceUpdate> takeSourceUpdates(MixState& state) {
+/// Returns source updates newer than `seen` and advances it. Both the output and the
+/// preview context consume updates independently, so one monitor cannot starve the other.
+inline std::vector<SourceUpdate> takeSourceUpdates(MixState& state, uint64_t& seen) {
     std::lock_guard<std::recursive_mutex> lock(state.mutex);
     std::vector<SourceUpdate> updates;
-    updates.swap(state.sourceUpdates);
+    for (const SourceUpdate& update : state.sourceUpdates) {
+        if (update.seq > seen) updates.push_back(update);
+    }
+    if (!state.sourceUpdates.empty()) seen = state.sourceUpdates.back().seq;
     return updates;
 }
 
 inline void sendSourceUpdate(MixState& state, SourceUpdate update) {
     std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    update.seq = ++state.sourceUpdateSeq;
     state.sourceUpdates.push_back(std::move(update));
+    // Keep the backlog bounded. Updates carry full settings, so the newest one for a
+    // clip always supersedes older ones even if a monitor has not consumed them yet.
+    if (state.sourceUpdates.size() > 2048) {
+        const size_t drop = state.sourceUpdates.size() - 1024;
+        state.sourceUpdates.erase(state.sourceUpdates.begin(),
+                                  state.sourceUpdates.begin() + drop);
+    }
 }
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.

@@ -33,6 +33,9 @@ public:
     void setDisplay(float multiplier, const QString& suffix);
     void setRange(float minimum, float maximum);
     void setDefaultValue(float value);
+    /// Disables the modulation drawer and range/needle display for parameters the engine
+    /// cannot modulate (e.g. media playback speed).
+    void setModulatable(bool enabled);
 
     void setConfig(const core::ModConfig& config);
     core::ModConfig config() const { return config_; }
@@ -77,6 +80,7 @@ private:
     QString suffix_;
     bool editing_ = false;
     bool updating_ = false;
+    bool modulatable_ = true;
     std::function<void(const core::ModConfig&)> onChange_;
 };
 

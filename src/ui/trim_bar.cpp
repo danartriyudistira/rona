@@ -146,11 +146,11 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
     if (drag_ == DragIn) {
         in_ = std::clamp(time, 0.0, out_ - 0.05);
         update();
-        if (onRangeChanged) onRangeChanged(in_, out_);
+        if (onRangeChanged) onRangeChanged(in_, out_, true);
     } else if (drag_ == DragOut) {
         out_ = std::clamp(time, in_ + 0.05, duration_);
         update();
-        if (onRangeChanged) onRangeChanged(in_, out_);
+        if (onRangeChanged) onRangeChanged(in_, out_, false);
     } else {
         playhead_ = time;
         update();

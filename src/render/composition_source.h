@@ -16,4 +16,7 @@ void* acquireSource(uint64_t clipId, bool preview = false);
 /// Registers a keyframe-dense proxy for a clip and switches any live source to it.
 void setProxy(uint64_t clipId, const std::string& path);
 
+/// Drops every registered proxy (used before a project replaces all clips).
+void clearProxies();
+
 } // namespace rona::render

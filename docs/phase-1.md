@@ -470,6 +470,51 @@ Bukti: `docs/phase-1-preview.png`.
 - Implementasi: `MainWindow::placeClipAt`, `addCuratedSourceAt`, `addFilesAt`, dan
   `ClipCell::filesDropped`.
 
+## Audit tab Clip — perbaikan
+
+Semua kontrol yang tampil di tab Clip sekarang benar-benar dipakai oleh renderer.
+
+- **Transport (Loop / Once Hold / Once Clear / Ping-Pong)** — state machine diperbaiki:
+  Loop memakai native looping OBS dan seek sekali di batas Out; Once Hold pause tepat di
+  Out tanpa seek berulang; Once Clear mengosongkan layer sekali; Ping-Pong berbalik arah
+  tanpa lompatan acak. State di-reset saat generasi trigger, play mode, arah, atau clock
+  berubah.
+- **Speed** — sebelumnya tidak berpengaruh karena slider mengirim nilai di luar rentang
+  OBS (maksimum 200%). Sekarang memakai `speed_percent` 10–200%, playhead dikembalikan
+  setelah OBS me-restart decoder, dan kontrol modulasi disembunyikan karena OBS tidak
+  bisa mengubah kecepatan tanpa restart.
+- **Clock** — Timeline memakai playback native; BPM men-scrub fase beat; Slider/Manual
+  menahan frame dan mengikuti playhead trim bar. Trade-off BPM/manual/reverse/ping-pong:
+  libobs hanya bisa seek ke keyframe, jadi gerak halus bergantung pada proxy rapat.
+- **Beat loop** — di Timeline sekarang memotong panjang loop sesuai `beats` × divisi
+  beat; nilai Cycle ditampilkan saat beat loop aktif.
+- **Autopilot** — mengubah action tidak lagi menaikkan generation preview / merestart
+  media. Once Hold yang berakhir juga menjalankan autopilot bila diaktifkan.
+- **Resize / Flip / Channel** — Fill, Fit, Stretch, Original dipetakan ke bounds OBS;
+  Flip H/V memakai tanda scale scene item; tombol R/G/B/A memakai `color_multiply` pada
+  color-correction filter. Preview monitor memakai bounds/flip/opacity yang sama.
+- **Durasi media** — durasi hasil probe disimpan ke `media_secs`, sehingga clip yang belum
+  ditrigger tetap punya trim bar yang benar setelah pertama kali dipreview/diputar.
+- **Seek / Cue** — membaca sumber output atau preview (fallback), tidak lagi selalu 0
+  untuk clip yang hanya dipreview.
+- **In snap** — hanya berjalan setelah In di-set, pause selama probe supaya nilai yang
+  dibaca benar-benar hasil seek, lalu resume. Mengubah Out tidak lagi memicu snap/seek.
+- **Proxy** — beberapa clip yang memakai file sama berbagi satu build dan semuanya diberi
+  proxy; callback basi (file sudah di-patch / project berganti) ditolak lewat token dan
+  pencocokan path; registri proxy tidak lagi dihapus oleh reset renderer setelah Open,
+  dan In di-snap ulang saat proxy siap.
+- **Source update** — output dan preview sekarang sama-sama mengonsumsi update setting
+  (sebelumnya saling berebut); update tidak mengembalikan clip ke file asli saat proxy
+  aktif, dan patch file membersihkan proxy lama lebih dulu.
+- **Status bar** — pesan “Proxy ready”, “In snapped”, “Opened/Saved” tidak lagi langsung
+  tertimpa status BPM tiap frame.
+- **UI** — kontrol timeline (trim, clock, speed, direction, beat loop, play mode) hanya
+  tampil untuk media; Blend hanya menawarkan mode yang didukung libobs; Width/Height
+  clip dinamai Box W/H agar tidak tertukar dengan resolusi source browser/color.
+
+Sisa keterbatasan: proxy video-only (alpha hilang), seek preview-only tidak selalu
+dihormati libobs, dan kecepatan dibatasi 200% oleh media source OBS.
+
 ## Berikutnya
 
 1. `tempo`: beat clock, BPM, tap tempo, konversi beat/detik (dengan test).

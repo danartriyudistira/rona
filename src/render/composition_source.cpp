@@ -79,8 +79,15 @@ struct CompositionStub {
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
         int clipH = -1;
+        int clipResize = -1;
+        bool clipFlipH = false;
+        bool clipFlipV = false;
         core::BlendMode lastBlend = core::BlendMode::Normal;
         bool hasLastBlend = false;
+
+        // Cached colour-channel multipliers for the colour correction filter.
+        std::array<bool, 4> lastChannels{true, true, true, true};
+        bool hasLastChannels = false;
     };
     std::vector<LayerSlot> slots;
 
@@ -93,6 +100,7 @@ struct CompositionStub {
     std::unordered_map<obs_source_t*, obs_source_t*> filters; // source -> opacity filter
     double nextEvict = 0.0;
     uint64_t seenReset = 0;
+    uint64_t seenUpdates = 0;
 
     // Fallback ISF fixture
     gs_effect_t* effect = nullptr;
@@ -108,6 +116,14 @@ struct CompositionStub {
     obs_sceneitem_t* previewItem = nullptr;
     uint64_t previewItemClipId = 0;
     obs_source_t* previewBorrowed = nullptr; ///< re-used output source (owns one ref)
+    std::array<bool, 4> previewChannels{true, true, true, true};
+    bool previewHasChannels = false;
+    float previewLastOpacity = -1.0f;
+    int previewClipW = -1;
+    int previewClipH = -1;
+    int previewClipResize = -1;
+    bool previewFlipH = false;
+    bool previewFlipV = false;
 
     // Thumbnail capture: an off-screen scene with a single fitted item.
     obs_scene_t* thumbScene = nullptr;
@@ -277,11 +293,18 @@ obs_data_t* buildSourceSettings(const core::json& source) {
     return settings;
 }
 
-obs_source_t* createClipSource(const core::json& source, const std::string& name) {
+obs_source_t* createClipSource(const core::json& source, const std::string& name,
+                               const std::string& proxy = {},
+                               int speedPercent = -1) {
     const std::string id = sourceId(source);
     if (id.empty()) return nullptr;
 
     obs_data_t* settings = buildSourceSettings(source);
+    if (!proxy.empty()) {
+        obs_data_set_bool(settings, "is_local_file", true);
+        obs_data_set_string(settings, "local_file", proxy.c_str());
+    }
+    if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     obs_source_t* created = obs_source_create_private(id.c_str(), name.c_str(), settings);
     obs_data_release(settings);
     if (created) obs_source_set_volume(created, 0.0f); // no audio routing in v1
@@ -363,11 +386,34 @@ obs_source_t* ensureFilter(CompositionStub* ctx, obs_source_t* source) {
     const auto found = ctx->filters.find(source);
     if (found != ctx->filters.end()) return found->second;
 
-    obs_source_t* filter = obs_source_create_private("color_filter_v2", "Rona Opacity", nullptr);
+    obs_source_t* filter = obs_source_create_private("color_filter_v2", "Rona Look", nullptr);
     if (!filter) return nullptr;
     obs_source_filter_add(source, filter);
     ctx->filters.emplace(source, filter);
     return filter;
+}
+
+/// Packs channel toggles into the colour-correction filter's multiply colour (ABGR),
+/// so disabling a channel zeroes it instead of just hiding a control.
+uint32_t channelMultiplier(const std::array<bool, 4>& channels) {
+    uint32_t value = 0;
+    if (channels[0]) value |= 0x000000FFu; // R
+    if (channels[1]) value |= 0x0000FF00u; // G
+    if (channels[2]) value |= 0x00FF0000u; // B
+    if (channels[3]) value |= 0xFF000000u; // A
+    return value;
+}
+
+void applySourceLook(CompositionStub* ctx, obs_source_t* source, float opacity,
+                     const std::array<bool, 4>& channels) {
+    obs_source_t* filter = ensureFilter(ctx, source);
+    if (!filter) return;
+    obs_data_t* settings = obs_source_get_settings(filter);
+    obs_data_set_double(settings, "opacity", opacity);
+    obs_data_set_int(settings, "color_multiply",
+                     static_cast<long long>(channelMultiplier(channels)));
+    obs_source_update(filter, settings);
+    obs_data_release(settings);
 }
 
 void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
@@ -466,11 +512,39 @@ void fitItem(obs_sceneitem_t* item) {
     obs_sceneitem_set_visible(item, true);
 }
 
-/// Resolume-style video size: explicit width/height stretch the clip, 0 keeps the fit.
+/// Resolume-style video presentation: explicit width/height stretch the clip; otherwise
+/// the clip's resize mode picks Fill / Fit / Stretch / Original. Flip is applied through
+/// the scene item's scale sign, which OBS honours for every bounds type.
 void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip, obs_source_t* source) {
     if (!item) return;
+
+    const vec2 flipScale{clip.flip_h ? -1.0f : 1.0f, clip.flip_v ? -1.0f : 1.0f};
+
     if (clip.width <= 0 && clip.height <= 0) {
-        fitItem(item);
+        const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
+        const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+
+        vec2 pos;
+        vec2_set(&pos, w * 0.5f, h * 0.5f);
+        obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+        obs_sceneitem_set_pos(item, &pos);
+        obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+
+        const int mode = std::clamp(clip.resize_mode, 0, 3);
+        if (mode == 3) {
+            // Original: 100% of the source, centred (may be cropped by the canvas).
+            obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
+            obs_sceneitem_set_scale(item, &flipScale);
+        } else {
+            vec2 bounds;
+            vec2_set(&bounds, w, h);
+            obs_sceneitem_set_bounds_type(
+                item, mode == 0 ? OBS_BOUNDS_SCALE_OUTER
+                                : mode == 2 ? OBS_BOUNDS_STRETCH : OBS_BOUNDS_SCALE_INNER);
+            obs_sceneitem_set_bounds(item, &bounds);
+            obs_sceneitem_set_scale(item, &flipScale);
+        }
+        obs_sceneitem_set_visible(item, true);
         return;
     }
 
@@ -502,6 +576,7 @@ void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip, obs_source_t
     obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_STRETCH);
     obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
     obs_sceneitem_set_bounds(item, &bounds);
+    obs_sceneitem_set_scale(item, &flipScale);
     obs_sceneitem_set_visible(item, true);
 }
 
@@ -571,6 +646,8 @@ void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_sour
     slot.lastOpacity = -1.0f;
     slot.clipW = -1;
     slot.clipH = -1;
+    slot.clipResize = -1;
+    slot.hasLastChannels = false;
     slot.lastBlend = blend;
     slot.hasLastBlend = true;
     slot.triggerTime = now;
@@ -593,34 +670,35 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         }
     }
 
+    std::string proxy;
+    {
+        std::lock_guard<std::mutex> lock(g_proxiesMutex);
+        const auto it = g_proxies.find(clip.id);
+        if (it != g_proxies.end()) proxy = it->second;
+    }
+    const bool media = isMediaSource(sourceId(clip.source));
+    const int speedPercent = std::clamp(
+        static_cast<int>(std::lround(clip.speed * 100.0f)), 10, 200);
     obs_source_t* source =
-        createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name);
+        createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
+                         media ? speedPercent : -1);
     if (source) {
-        std::string proxy;
-        {
-            std::lock_guard<std::mutex> lock(g_proxiesMutex);
-            const auto it = g_proxies.find(clip.id);
-            if (it != g_proxies.end()) proxy = it->second;
-        }
-        if (!proxy.empty()) {
-            obs_data_t* settings = obs_data_create();
-            obs_data_set_bool(settings, "is_local_file", true);
-            obs_data_set_string(settings, "local_file", proxy.c_str());
-            obs_source_update(source, settings);
-            obs_data_release(settings);
-        }
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
     }
     return source;
 }
 
+/// Applies the transport-owned media settings. Looping is left to OBS only in Loop mode;
+/// the other modes pause at the trim out point. clear_on_media_end stays off so a held
+/// frame does not disappear, and user settings (restart on activate, close when inactive)
+/// are never overridden here.
 void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
     obs_data_t* settings = obs_source_get_settings(source);
-    // Keep native looping for Loop clips. Trim boundaries are enforced by seeking; if we
-    // disable looping here, a trimmed clip stops at the media end instead of wrapping.
-    obs_data_set_bool(settings, "looping", false); // TEST: does seek work with native looping off?
-    obs_data_set_bool(settings, "restart_on_activate", false);
+    obs_data_set_bool(settings, "looping",
+                      clip.play_mode == core::PlayMode::Loop &&
+                          clip.direction == 0 && clip.transport_mode == 0 &&
+                          clip.beat_loop == 0);
     obs_data_set_bool(settings, "clear_on_media_end", false);
     obs_source_update(source, settings);
     obs_data_release(settings);
@@ -641,10 +719,25 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
             source = obs_source_get_ref(it->second.src);
         }
         if (!source) continue;
-        obs_data_t* settings = obs_data_create();
-        applyJsonSettings(settings, update.settings);
-        obs_source_update(source, settings);
-        obs_data_release(settings);
+        core::json settings = update.settings;
+        if (settings.is_object()) {
+            std::string proxy;
+            {
+                std::lock_guard<std::mutex> lock(g_proxiesMutex);
+                const auto it = g_proxies.find(update.clip_id);
+                if (it != g_proxies.end()) proxy = it->second;
+            }
+            // Never let a settings update swap a proxied clip back to the original file:
+            // that would silently lose the dense keyframes used for trim precision.
+            if (!proxy.empty()) {
+                settings["is_local_file"] = true;
+                settings["local_file"] = proxy;
+            }
+        }
+        obs_data_t* data = obs_source_get_settings(source);
+        applyJsonSettings(data, settings);
+        obs_source_update(source, data);
+        obs_data_release(data);
         obs_source_release(source);
     }
 }
@@ -712,8 +805,6 @@ void resetContext(CompositionStub* ctx) {
     ctx->captured.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
-    std::lock_guard<std::mutex> lock(g_proxiesMutex);
-    g_proxies.clear();
 }
 
 /// Releases sources that are not in any scene and have been idle for a while. Keeps
@@ -756,7 +847,7 @@ void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
-    applySourceUpdates(ctx, takeSourceUpdates(*g_mix));
+    applySourceUpdates(ctx, takeSourceUpdates(*g_mix, ctx->seenUpdates));
 
     ctx->time = view.time;
     if (ctx->seenReset != view.reset_generation) {
@@ -793,7 +884,11 @@ void drawPreview(CompositionStub* ctx) {
     if (ctx->outW != g_outputW || ctx->outH != g_outputH) {
         ctx->outW = g_outputW;
         ctx->outH = g_outputH;
-        if (ctx->previewItem) fitItem(ctx->previewItem);
+        if (ctx->previewItem) {
+            ctx->previewClipW = -1;
+            ctx->previewClipH = -1;
+            ctx->previewClipResize = -1;
+        }
     }
 
     if (ctx->previewShown != source || ctx->previewGen != view.generation ||
@@ -808,23 +903,35 @@ void drawPreview(CompositionStub* ctx) {
         }
         ctx->previewShown = source;
         ctx->previewGen = view.generation;
+        ctx->previewHasChannels = false;
+        ctx->previewLastOpacity = -1.0f;
 
         ctx->previewItem = obs_scene_add(ctx->previewScene, source);
         if (ctx->previewItem) {
-            const float w = static_cast<float>(g_outputW ? g_outputW : ctx->width);
-            const float h = static_cast<float>(g_outputH ? g_outputH : ctx->height);
-            vec2 pos;
-            vec2_set(&pos, w * 0.5f, h * 0.5f);
-            obs_sceneitem_set_alignment(ctx->previewItem, OBS_ALIGN_CENTER);
-            obs_sceneitem_set_pos(ctx->previewItem, &pos);
-            vec2 bounds;
-            vec2_set(&bounds, w, h);
-            obs_sceneitem_set_bounds_type(ctx->previewItem, OBS_BOUNDS_SCALE_INNER);
-            obs_sceneitem_set_bounds_alignment(ctx->previewItem, OBS_ALIGN_CENTER);
-            obs_sceneitem_set_bounds(ctx->previewItem, &bounds);
+            applyClipBounds(ctx->previewItem, *view.clip, source);
+            ctx->previewClipW = view.clip->width;
+            ctx->previewClipH = view.clip->height;
+            ctx->previewClipResize = view.clip->resize_mode;
+            ctx->previewFlipH = view.clip->flip_h;
+            ctx->previewFlipV = view.clip->flip_v;
         }
         ctx->previewItemClipId = view.clip->id;
         if (media && !borrowed) obs_source_media_restart(source);
+    }
+
+    // Follow clip size/resize/flip changes while the preview is open.
+    if (ctx->previewItem &&
+        (ctx->previewClipW != view.clip->width ||
+         ctx->previewClipH != view.clip->height ||
+         ctx->previewClipResize != view.clip->resize_mode ||
+         ctx->previewFlipH != view.clip->flip_h ||
+         ctx->previewFlipV != view.clip->flip_v)) {
+        applyClipBounds(ctx->previewItem, *view.clip, source);
+        ctx->previewClipW = view.clip->width;
+        ctx->previewClipH = view.clip->height;
+        ctx->previewClipResize = view.clip->resize_mode;
+        ctx->previewFlipH = view.clip->flip_h;
+        ctx->previewFlipV = view.clip->flip_v;
     }
     if (borrowed && ctx->previewBorrowed != borrowed) obs_source_release(borrowed);
 
@@ -853,6 +960,35 @@ void drawPreview(CompositionStub* ctx) {
         g_mix->previewDurationMs = media ? obs_source_media_get_duration(source) : 0;
     }
 
+    // The preview monitor shows the clip's own look. A borrowed output source already
+    // carries the output's layer/fade opacity, so leave it alone.
+    if (!borrowed) {
+        float clipOpacity = std::clamp(view.clip->opacity, 0.0f, 1.0f);
+        if (const auto mod = view.clip->modulation.find("video/opacity");
+            mod != view.clip->modulation.end()) {
+            core::ModContext modContext;
+            modContext.time = view.time;
+            modContext.beat = view.beat;
+            if (media) {
+                const int64_t duration = obs_source_media_get_duration(source);
+                const int64_t position = obs_source_media_get_time(source);
+                if (duration > 0)
+                    modContext.clipProgress = std::clamp(
+                        static_cast<float>(position) / static_cast<float>(duration), 0.0f,
+                        1.0f);
+            }
+            clipOpacity = core::evaluateModulation(mod->second, modContext);
+        }
+        const auto& channels = view.clip->channels;
+        if (!ctx->previewHasChannels || channels != ctx->previewChannels ||
+            std::fabs(clipOpacity - ctx->previewLastOpacity) > 0.002f) {
+            applySourceLook(ctx, source, clipOpacity, channels);
+            ctx->previewChannels = channels;
+            ctx->previewHasChannels = true;
+            ctx->previewLastOpacity = clipOpacity;
+        }
+    }
+
     obs_source_video_render(ctx->previewSceneSrc);
     captureThumb(ctx, view.clip->id, source, ctx->time);
     evictSources(ctx, view.time);
@@ -863,7 +999,7 @@ void drawMix(CompositionStub* ctx) {
     if (!mix || !mix->comp) return;
 
     const MixView view = takeView(*mix);
-    applySourceUpdates(ctx, takeSourceUpdates(*mix));
+    applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
 
     ctx->time = view.time;
     if (ctx->seenReset != view.reset_generation) {
@@ -948,10 +1084,15 @@ void drawMix(CompositionStub* ctx) {
                     slot.lastBlend = clipBlend;
                     slot.hasLastBlend = true;
                 }
-                if (slot.clipW != clip->width || slot.clipH != clip->height) {
+                if (slot.clipW != clip->width || slot.clipH != clip->height ||
+                    slot.clipResize != clip->resize_mode || slot.clipFlipH != clip->flip_h ||
+                    slot.clipFlipV != clip->flip_v) {
                     applyClipBounds(slot.item, *clip, source);
                     slot.clipW = clip->width;
                     slot.clipH = clip->height;
+                    slot.clipResize = clip->resize_mode;
+                    slot.clipFlipH = clip->flip_h;
+                    slot.clipFlipV = clip->flip_v;
                 }
             }
 
@@ -1003,9 +1144,15 @@ void drawMix(CompositionStub* ctx) {
                                  ? std::clamp((view.time - slot.fadeStart) / slot.fadeDur, 0.0, 1.0)
                                  : 1.0;
             const float opacity = base * clipOpacity * static_cast<float>(t);
-            if (std::fabs(opacity - slot.lastOpacity) > 0.002f) {
-                setOpacity(ctx, slot.source, opacity);
+            const std::array<bool, 4> channels =
+                clip ? clip->channels : std::array<bool, 4>{true, true, true, true};
+            const bool channelsChanged =
+                !slot.hasLastChannels || channels != slot.lastChannels;
+            if (channelsChanged || std::fabs(opacity - slot.lastOpacity) > 0.002f) {
+                applySourceLook(ctx, slot.source, opacity, channels);
                 slot.lastOpacity = opacity;
+                slot.lastChannels = channels;
+                slot.hasLastChannels = true;
             }
         }
 
@@ -1297,7 +1444,7 @@ void setProxy(uint64_t clipId, const std::string& path) {
         }
     }
     for (obs_source_t* source : sources) {
-        obs_data_t* settings = obs_data_create();
+        obs_data_t* settings = obs_source_get_settings(source);
         obs_data_set_bool(settings, "is_local_file", true);
         obs_data_set_string(settings, "local_file", path.c_str());
         obs_source_update(source, settings);
@@ -1307,6 +1454,13 @@ void setProxy(uint64_t clipId, const std::string& path) {
 #else
     (void)clipId;
     (void)path;
+#endif
+}
+
+void clearProxies() {
+#if defined(RONA_HAVE_OBS)
+    std::lock_guard<std::mutex> lock(g_proxiesMutex);
+    g_proxies.clear();
 #endif
 }
 

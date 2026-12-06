@@ -526,6 +526,18 @@ void ModSlider::setDefaultValue(float value) {
     defaultValue_ = std::clamp(value, minimum_, maximum_);
 }
 
+void ModSlider::setModulatable(bool enabled) {
+    modulatable_ = enabled;
+    expandButton_->setVisible(enabled);
+    if (!enabled) {
+        config_.drawer_open = false;
+        drawer_->hide();
+        bar_->setShowRange(false);
+        bar_->setShowNeedle(false);
+    }
+    updateBadge();
+}
+
 void ModSlider::setConfig(const core::ModConfig& config) {
     updating_ = true;
     config_ = config;
@@ -565,7 +577,7 @@ void ModSlider::setOnChange(std::function<void(const core::ModConfig&)> callback
 
 void ModSlider::setEffective(float value) {
     effective_ = std::clamp(value, minimum_, maximum_);
-    const bool modulated = config_.mode != core::ModMode::Basic;
+    const bool modulated = modulatable_ && config_.mode != core::ModMode::Basic;
     bar_->setShowRange(modulated);
     bar_->setShowNeedle(modulated);
     bar_->setEffective(effective_);
@@ -612,6 +624,7 @@ void ModSlider::updateModeButton() {
 }
 
 void ModSlider::showModeMenu() {
+    if (!modulatable_) return;
     QMenu menu(this);
     auto add = [&](const char* label, core::ModMode mode) {
         QAction* action = menu.addAction(QString::fromLatin1(label));
@@ -638,6 +651,7 @@ void ModSlider::showModeMenu() {
 }
 
 void ModSlider::setDrawerOpen(bool open, bool notify) {
+    if (!modulatable_) open = false;
     config_.drawer_open = open;
     drawer_->setVisible(open);
     expandButton_->setText(open ? QStringLiteral("v") : QStringLiteral(">"));

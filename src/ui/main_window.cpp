@@ -25,6 +25,7 @@
 #include <QMenuBar>
 #include <QMetaObject>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
@@ -115,6 +116,56 @@ double clipSnapBoundary(double beat, int snap, double beatsPerBar = 4.0) {
     default:
         return beat;
     }
+}
+
+/// Live media helpers. The output source is preferred; a preview-only clip uses the
+/// preview monitor's source so the transport UI still reads/seek the frame being shown.
+double clipMediaPosition(uint64_t clipId) {
+    double position = 0.0;
+#if defined(RONA_HAVE_OBS)
+    void* live = render::acquireSource(clipId, false);
+    if (!live) live = render::acquireSource(clipId, true);
+    if (live) {
+        auto* source = static_cast<obs_source_t*>(live);
+        position = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        obs_source_release(source);
+    }
+#else
+    (void)clipId;
+#endif
+    return position;
+}
+
+double clipMediaDuration(uint64_t clipId) {
+    double duration = 0.0;
+#if defined(RONA_HAVE_OBS)
+    void* live = render::acquireSource(clipId, false);
+    if (!live) live = render::acquireSource(clipId, true);
+    if (live) {
+        auto* source = static_cast<obs_source_t*>(live);
+        const int64_t ms = obs_source_media_get_duration(source);
+        if (ms > 0) duration = static_cast<double>(ms) / 1000.0;
+        obs_source_release(source);
+    }
+#else
+    (void)clipId;
+#endif
+    return duration;
+}
+
+void seekClipMedia(uint64_t clipId, double seconds) {
+#if defined(RONA_HAVE_OBS)
+    void* live = render::acquireSource(clipId, false);
+    if (!live) live = render::acquireSource(clipId, true);
+    if (!live) return;
+    auto* source = static_cast<obs_source_t*>(live);
+    obs_source_media_set_time(source, static_cast<int64_t>(
+                                        std::llround(seconds * 1000.0)));
+    obs_source_release(source);
+#else
+    (void)clipId;
+    (void)seconds;
+#endif
 }
 
 /// Source types offered by the Sources browser and by a cell's "Add source" menu.
@@ -400,6 +451,9 @@ void MainWindow::buildUi() {
         previewCell_.reset();
         lastCell_.reset();
         projectPath_.clear();
+        ++proxyToken_;
+        transportRuntime_.clear();
+        render::clearProxies();
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
     });
@@ -1219,11 +1273,16 @@ void MainWindow::tick() {
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
         }
 
-        status_->setText(QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
-                             .arg(clock_.bpm(), 0, 'f', 1)
-                             .arg(clock_.beat(), 0, 'f', 1)
-                             .arg(activeCount)
-                             .arg(queuedCount));
+        const QString bpmStatus =
+            QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
+                .arg(clock_.bpm(), 0, 'f', 1)
+                .arg(clock_.beat(), 0, 'f', 1)
+                .arg(activeCount)
+                .arg(queuedCount);
+        if (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
+            status_->setText(statusNotice_);
+        else
+            status_->setText(bpmStatus);
 
         if (beatDots_[0]) {
             const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
@@ -1507,11 +1566,14 @@ void MainWindow::updateClipModulation() {
                                              : core::evaluateModulation(mod->second, context));
     }
     if (clipSpeedSlider_) {
-        const auto mod = clip.modulation.find("transport/speed");
-        clipSpeedSlider_->setEffective(mod == clip.modulation.end()
-                                           ? clip.speed
-                                           : core::evaluateModulation(mod->second, context));
+        clipSpeedSlider_->setEffective(clip.speed);
     }
+}
+
+void MainWindow::setStatusNotice(const QString& text, double seconds) {
+    statusNotice_ = text;
+    statusNoticeUntil_ = time_ + seconds;
+    if (status_) status_->setText(text);
 }
 
 void MainWindow::updateClipTransport() {
@@ -1531,16 +1593,27 @@ void MainWindow::updateClipTransport() {
 
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
+    const double liveDuration = clipMediaDuration(clip.id);
     double playhead = 0.0;
-#if defined(RONA_HAVE_OBS)
-    if (void* live = render::acquireSource(clip.id)) {
-        auto* source = static_cast<obs_source_t*>(live);
-        const int64_t liveDuration = obs_source_media_get_duration(source);
-        if (liveDuration > 0) duration = static_cast<double>(liveDuration) / 1000.0;
-        playhead = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-        obs_source_release(source);
+    if (liveDuration > 0.0) {
+        duration = liveDuration;
+        playhead = clipMediaPosition(clip.id);
+        // Remember the probed duration so an untriggered clip still shows a usable trim.
+        const bool changed = !clip.media_secs ||
+                             std::fabs(*clip.media_secs - liveDuration) > 0.05;
+        if (changed) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            auto& clips = comp_.layers[layer].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                clips[column]->media_secs = liveDuration;
+                if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+                    previewCell_->second == static_cast<size_t>(column))
+                    mix_.preview.clip = *clips[column];
+            }
+        }
     }
-#endif
     if (duration <= 0.0) return;
 
     const double trimIn =
@@ -1579,19 +1652,28 @@ void MainWindow::enforceUiTransport() {
     struct Entry {
         int layer = -1;
         bool preview = false;
+        uint64_t generation = 0;
         core::Clip clip;
     };
     std::vector<Entry> entries;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
+        std::vector<uint64_t> outputIds;
         for (size_t l = 0; l < layers; ++l) {
             const auto& rt = mix_.layers[l];
             if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
             const auto& slot = comp_.layers[l].clips[*rt.active];
-            if (slot) entries.push_back({static_cast<int>(l), false, *slot});
+            if (!slot) continue;
+            entries.push_back({static_cast<int>(l), false, rt.generation, *slot});
+            outputIds.push_back(slot->id);
         }
-        if (mix_.preview.clip) entries.push_back({-1, true, *mix_.preview.clip});
+        if (mix_.preview.clip) {
+            const uint64_t previewId = mix_.preview.clip->id;
+            if (std::find(outputIds.begin(), outputIds.end(), previewId) ==
+                outputIds.end())
+                entries.push_back({-1, true, mix_.preview.generation, *mix_.preview.clip});
+        }
     }
 
     const double now = time_;
@@ -1599,6 +1681,16 @@ void MainWindow::enforceUiTransport() {
     dt = std::clamp(dt, 0.0, 0.25);
     lastTransportTick_ = now;
     const float beat = clock_.beat();
+    const double bpm = std::max(1.0, static_cast<double>(clock_.bpm()));
+    static const double kBeatDivisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
+
+    auto beatLoopSpan = [&](const core::Clip& clip) {
+        if (clip.beat_loop <= 0) return 0.0;
+        const double loopBeats =
+            std::max(0.001f, clip.beats) *
+            kBeatDivisions[std::clamp(clip.beat_loop, 0, 5)];
+        return loopBeats * 60.0 / bpm;
+    };
 
     std::vector<std::pair<int, uint64_t>> ended;
     for (const Entry& entry : entries) {
@@ -1611,9 +1703,10 @@ void MainWindow::enforceUiTransport() {
             continue;
         }
         const double duration = static_cast<double>(durationMs) / 1000.0;
-        double in = entry.clip.in_point >= 0.0f
-                        ? std::clamp(static_cast<double>(entry.clip.in_point), 0.0, duration)
-                        : 0.0;
+        const double in =
+            entry.clip.in_point >= 0.0f
+                ? std::clamp(static_cast<double>(entry.clip.in_point), 0.0, duration)
+                : 0.0;
         double out = entry.clip.out_point > 0.0f
                          ? std::clamp(static_cast<double>(entry.clip.out_point), 0.0, duration)
                          : duration;
@@ -1623,109 +1716,211 @@ void MainWindow::enforceUiTransport() {
             entry.clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
         TransportRuntime& state = transportRuntime_[key];
 
-        auto seek = [&](double seconds) {
-            obs_source_media_set_time(source, static_cast<int64_t>(seconds * 1000.0));
-        };
+        if (state.generation != entry.generation) {
+            state.generation = entry.generation;
+            state.manualTime = -1.0;
+            state.dirSign = 0;
+            state.ended = false;
+            state.awaitingIn = false;
+        }
+        if (state.playMode != static_cast<int>(entry.clip.play_mode)) {
+            state.playMode = static_cast<int>(entry.clip.play_mode);
+            state.manualTime = -1.0;
+            state.dirSign = 0;
+            state.ended = false;
+            state.awaitingIn = false;
+        }
+        if (state.direction != entry.clip.direction) {
+            state.direction = entry.clip.direction;
+            state.manualTime = -1.0;
+            state.dirSign = 0;
+            state.ended = false;
+            state.awaitingIn = false;
+        }
+        if (state.transportMode != entry.clip.transport_mode) {
+            state.transportMode = entry.clip.transport_mode;
+            state.ended = false;
+            state.awaitingIn = false;
+        }
+        if (state.beatLoop != entry.clip.beat_loop) {
+            state.beatLoop = entry.clip.beat_loop;
+            state.ended = false;
+            state.awaitingIn = false;
+        }
+
+        // Only a plain forward timeline loop can use OBS' native looping. Every other
+        // mode is driven by our own seek/pause logic.
+        const bool nativeLoop = entry.clip.play_mode == core::PlayMode::Loop &&
+                                entry.clip.direction == 0 &&
+                                entry.clip.transport_mode == 0 &&
+                                entry.clip.beat_loop == 0;
+        if (state.nativeLoop < 0 ||
+            state.nativeLoop != static_cast<int>(nativeLoop)) {
+            state.nativeLoop = nativeLoop ? 1 : 0;
+            const std::string id = entry.clip.source.value("id", std::string());
+            const std::string type = entry.clip.source.value("type", std::string());
+            if (id == "ffmpeg_source" || type == "video") {
+                core::json settings = core::json::object();
+                if (entry.clip.source.contains("settings") &&
+                    entry.clip.source["settings"].is_object())
+                    settings = entry.clip.source["settings"];
+                if (settings.empty()) {
+                    settings["is_local_file"] = true;
+                    settings["local_file"] =
+                        entry.clip.source.value("path", std::string());
+                    settings["hw_decode"] = true;
+                    settings["restart_on_activate"] = false;
+                }
+                settings["looping"] = nativeLoop;
+                settings["clear_on_media_end"] = false;
+                settings["speed_percent"] = std::clamp(
+                    static_cast<int>(std::lround(entry.clip.speed * 100.0f)), 10, 200);
+                render::SourceUpdate update;
+                update.clip_id = entry.clip.id;
+                update.id = "ffmpeg_source";
+                update.settings = std::move(settings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            }
+        }
 
         if (entry.clip.direction == 2) {
             obs_source_media_play_pause(source, true);
+            state.awaitingIn = false;
+            state.ended = false;
             obs_source_release(source);
             continue;
         }
 
-        if (entry.clip.transport_mode == 1 || entry.clip.beat_loop > 0) {
+        // Manual clock: hold the current frame and let the trim bar scrub it.
+        if (entry.clip.transport_mode == 2) {
+            obs_source_media_play_pause(source, true);
+            const double position =
+                static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+            if (position < in || position > out) {
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(in * 1000.0)));
+            }
+            obs_source_release(source);
+            continue;
+        }
+
+        // BPM clock: scrub the playhead to the beat phase. The decoder pauses so the
+        // frame shown is exactly the phase position (keyframe-limited by the media).
+        if (entry.clip.transport_mode == 1) {
             obs_source_media_play_pause(source, true);
             double loopBeats = std::max(0.001f, entry.clip.beats);
-            if (entry.clip.beat_loop > 0) {
-                static const double divisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
-                loopBeats *= divisions[std::clamp(entry.clip.beat_loop, 0, 5)];
-            }
+            if (entry.clip.beat_loop > 0)
+                loopBeats *=
+                    kBeatDivisions[std::clamp(entry.clip.beat_loop, 0, 5)];
             double phase = beat / loopBeats;
             phase -= std::floor(phase);
             const double span = out - in;
             const bool reverse = entry.clip.direction == 1;
             double target = 0.0;
             if (entry.clip.play_mode == core::PlayMode::Bounce) {
-                const double triangle = phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
+                const double triangle =
+                    phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
                 target = reverse ? out - triangle * span : in + triangle * span;
             } else {
                 target = reverse ? out - phase * span : in + phase * span;
             }
-            seek(target);
+            obs_source_media_set_time(
+                source, static_cast<int64_t>(std::llround(target * 1000.0)));
             obs_source_release(source);
             continue;
         }
 
-        const bool manual = entry.clip.direction != 0 ||
-                            entry.clip.play_mode == core::PlayMode::Bounce;
+        double effOut = out;
+        if (const double span = beatLoopSpan(entry.clip); span > 0.0)
+            effOut = std::clamp(in + span, in + 0.05, out);
+
+        const bool manual =
+            entry.clip.direction != 0 || entry.clip.play_mode == core::PlayMode::Bounce;
         if (manual) {
             obs_source_media_play_pause(source, true);
-            const int direction = entry.clip.direction;
-            if (state.manualTime < in || state.manualTime > out)
-                state.manualTime = direction == 1 ? out : in;
-            if (state.dirSign == 0) state.dirSign = direction == 1 ? -1 : 1;
-            if (direction == 3) {
-                const double random = std::fabs(
-                    std::fmod(std::sin(now * 12.9898) * 43758.5453, 1.0));
-                state.manualTime = in + random * (out - in);
-            } else {
-                state.manualTime += state.dirSign *
-                                    std::clamp(dt * static_cast<double>(entry.clip.speed),
-                                               0.0, 0.25);
-            }
-            if (state.manualTime > out) {
+            const double speed =
+                std::clamp(static_cast<double>(entry.clip.speed), 0.05, 2.0);
+            if (state.manualTime < in - 0.001 || state.manualTime > effOut + 0.001)
+                state.manualTime = entry.clip.direction == 1 ? effOut : in;
+            if (state.dirSign == 0)
+                state.dirSign =
+                    entry.clip.direction == 1
+                        ? -1
+                        : (entry.clip.direction == 3 && (std::rand() & 1)) ? -1 : 1;
+
+            state.manualTime += state.dirSign * dt * speed;
+            if (state.manualTime > effOut) {
                 if (entry.clip.play_mode == core::PlayMode::Bounce) {
-                    state.manualTime = out;
+                    state.manualTime = effOut;
                     state.dirSign = -1;
                 } else if (entry.clip.play_mode == core::PlayMode::Loop) {
                     state.manualTime = in;
+                    if (entry.clip.direction == 3)
+                        state.dirSign = (std::rand() & 1) ? -1 : 1;
                 } else {
-                    state.manualTime = out;
+                    state.manualTime = effOut;
+                    if (!state.ended) {
+                        state.ended = true;
+                        if (!entry.preview && entry.layer >= 0)
+                            ended.emplace_back(entry.layer, entry.clip.id);
+                    }
                 }
             } else if (state.manualTime < in) {
                 if (entry.clip.play_mode == core::PlayMode::Bounce) {
                     state.manualTime = in;
                     state.dirSign = 1;
                 } else if (entry.clip.play_mode == core::PlayMode::Loop) {
-                    state.manualTime = out;
+                    state.manualTime = effOut;
+                    if (entry.clip.direction == 3)
+                        state.dirSign = (std::rand() & 1) ? -1 : 1;
                 } else {
                     state.manualTime = in;
                 }
             }
-            seek(state.manualTime);
+            obs_source_media_set_time(
+                source,
+                static_cast<int64_t>(std::llround(state.manualTime * 1000.0)));
             obs_source_release(source);
             continue;
         }
 
-        const double position = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-        // libobs' ffmpeg source seeks to the previous keyframe, so a seek to In often
-        // lands earlier. Seek ONCE and let playback run up to In instead of re-seeking
-        // every tick (which restarts decoding and looks chaotic).
-        if (position >= out) {
+        const int mediaState =
+            static_cast<int>(obs_source_media_get_state(source));
+        if (!state.ended && (mediaState == OBS_MEDIA_STATE_PAUSED ||
+                             mediaState == OBS_MEDIA_STATE_STOPPED)) {
+            obs_source_media_play_pause(source, false);
+        }
+
+        const double position =
+            static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        // Seek once at the boundary; re-seeking every tick restarts decoding and looks
+        // chaotic because libobs only seeks to the previous keyframe.
+        if (position >= effOut - 0.02) {
             if (entry.clip.play_mode == core::PlayMode::Loop) {
-                if (!state.awaitingIn) {
-                    seek(in);
-                    state.awaitingIn = true;
-                }
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(in * 1000.0)));
+                state.awaitingIn = true;
                 state.ended = false;
-            } else {
+                const int after =
+                    static_cast<int>(obs_source_media_get_state(source));
+                if (after == OBS_MEDIA_STATE_ENDED ||
+                    after == OBS_MEDIA_STATE_STOPPED)
+                    obs_source_media_play_pause(source, false);
+            } else if (!state.ended) {
                 obs_source_media_play_pause(source, true);
-                if (!state.ended) {
-                    seek(out);
-                    if (entry.clip.play_mode == core::PlayMode::OnceClear) {
-                        state.ended = true;
-                        if (!entry.preview && entry.layer >= 0)
-                            ended.emplace_back(entry.layer, entry.clip.id);
-                    }
-                }
+                state.ended = true;
+                if (!entry.preview && entry.layer >= 0)
+                    ended.emplace_back(entry.layer, entry.clip.id);
             }
         } else if (position < in - 0.1) {
             if (!state.awaitingIn) {
-                seek(in);
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(in * 1000.0)));
                 state.awaitingIn = true;
             }
         } else {
             state.awaitingIn = false;
+            if (state.ended && position < effOut - 0.2) state.ended = false;
         }
         obs_source_release(source);
     }
@@ -1740,7 +1935,6 @@ void MainWindow::enforceUiTransport() {
     }
 #endif
 }
-
 void MainWindow::scheduleTrimSnap() {
 #if defined(RONA_HAVE_OBS)
     if (!lastCell_) return;
@@ -1758,7 +1952,10 @@ void MainWindow::scheduleTrimSnap() {
                 return;
             clip = *clips[column];
         }
+        // Nothing to snap until the user has actually set an In point.
+        if (clip.in_point < 0.0f) return;
         void* live = render::acquireSource(clip.id, false);
+        if (!live) live = render::acquireSource(clip.id, true);
         if (!live) return;
         auto* source = static_cast<obs_source_t*>(live);
         const int64_t durationMs = obs_source_media_get_duration(source);
@@ -1766,20 +1963,26 @@ void MainWindow::scheduleTrimSnap() {
             obs_source_release(source);
             return;
         }
-        const double requested =
-            clip.in_point >= 0.0f ? static_cast<double>(clip.in_point) : 0.0;
+        const double requested = static_cast<double>(clip.in_point);
+        const bool wasPlaying =
+            obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        // Pause while probing so the reported time is the seek result, not playback drift.
+        if (wasPlaying) obs_source_media_play_pause(source, true);
         obs_source_media_set_time(source, static_cast<int64_t>(requested * 1000.0));
         obs_source_release(source);
 
-        QTimer::singleShot(220, this, [this, token, clipId = clip.id, requested,
+        QTimer::singleShot(320, this, [this, token, clipId = clip.id, requested,
+                                      wasPlaying,
                                       duration = static_cast<double>(durationMs) / 1000.0] {
-            if (token != trimSnapToken_ || !lastCell_) return;
             void* again = render::acquireSource(clipId, false);
+            if (!again) again = render::acquireSource(clipId, true);
             if (!again) return;
             auto* source = static_cast<obs_source_t*>(again);
             const double landed =
                 static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+            if (wasPlaying) obs_source_media_play_pause(source, false);
             obs_source_release(source);
+            if (token != trimSnapToken_ || !lastCell_) return;
             if (std::fabs(landed - requested) < 0.03) return;
 
             {
@@ -1810,8 +2013,9 @@ void MainWindow::scheduleTrimSnap() {
                 clipTrimBar_->setRange(landed, out);
             }
             if (status_)
-                status_->setText(QStringLiteral("In snapped to %1 s (nearest seekable keyframe)")
-                                     .arg(landed, 0, 'f', 2));
+                setStatusNotice(
+                    QStringLiteral("In snapped to %1 s (nearest seekable keyframe)")
+                        .arg(landed, 0, 'f', 2));
         });
     });
 #endif
@@ -1819,17 +2023,74 @@ void MainWindow::scheduleTrimSnap() {
 
 void MainWindow::ensureProxyForClip(uint64_t clipId, const std::string& path) {
     if (clipId == 0 || path.empty()) return;
-    if (status_) status_->setText(QStringLiteral("Building proxy for clip %1...").arg(clipId));
+    if (status_) setStatusNotice(QStringLiteral("Building proxy for clip %1...").arg(clipId), 2.0);
+    const QPointer<MainWindow> guard(this);
+    const uint64_t token = proxyToken_;
     media::ensureProxy(clipId, path, Paths::cacheDir().toStdString(),
-                       [this, clipId](uint64_t id, std::string proxy) {
-                           if (proxy.empty()) return;
+                       [this, guard, clipId, token](uint64_t id, std::string proxy) {
+                           if (proxy.empty() || !guard) return;
                            QMetaObject::invokeMethod(
-                               this,
-                               [this, id, proxy] {
+                               guard.data(),
+                               [this, guard, id, proxy, token] {
+                                   if (!guard || token != proxyToken_) return;
+                                   // The clip may have been patched while the proxy was
+                                   // building; only accept a proxy for its current file.
+                                   std::string currentFile;
+                                   {
+                                       std::lock_guard<std::recursive_mutex> lock(
+                                           mix_.mutex);
+                                       for (const auto& layer : comp_.layers) {
+                                           for (const auto& slot : layer.clips) {
+                                               if (!slot || slot->id != id) continue;
+                                               const std::string sid = slot->source.value(
+                                                   "id", std::string());
+                                               const std::string type = slot->source.value(
+                                                   "type", std::string());
+                                               if (sid != "ffmpeg_source" &&
+                                                   sid != "vlc_source" && type != "video")
+                                                   continue;
+                                               if (slot->source.contains("settings") &&
+                                                   slot->source["settings"].is_object())
+                                                   currentFile =
+                                                       slot->source["settings"].value(
+                                                           "local_file", std::string());
+                                               if (currentFile.empty())
+                                                   currentFile = slot->source.value(
+                                                       "path", std::string());
+                                           }
+                                       }
+                                   }
+                                   if (currentFile.empty()) return;
+                                   if (proxy != media::proxyPathFor(
+                                                    currentFile,
+                                                    Paths::cacheDir().toStdString()))
+                                       return;
                                    render::setProxy(id, proxy);
                                    if (status_)
-                                       status_->setText(QStringLiteral(
-                                           "Proxy ready for clip %1").arg(id));
+                                       setStatusNotice(
+                                           QStringLiteral("Proxy ready for clip %1")
+                                               .arg(id));
+                                   // Re-snap In: it may have been snapped to a coarse
+                                   // keyframe before the dense proxy existed.
+                                   if (lastCell_) {
+                                       const int layer = lastCell_->first;
+                                       const int column = lastCell_->second;
+                                       uint64_t current = 0;
+                                       {
+                                           std::lock_guard<std::recursive_mutex> lock(
+                                               mix_.mutex);
+                                           if (layer >= 0 && layer < static_cast<int>(
+                                                                     comp_.layers.size())) {
+                                               const auto& clips =
+                                                   comp_.layers[layer].clips;
+                                               if (column >= 0 && column < static_cast<int>(
+                                                                           clips.size()) &&
+                                                   clips[column])
+                                                   current = clips[column]->id;
+                                           }
+                                       }
+                                       if (current == id) scheduleTrimSnap();
+                                   }
                                },
                                Qt::QueuedConnection);
                        });
@@ -1865,13 +2126,13 @@ void MainWindow::openInteractWindow(int layer, int column) {
 
     void* source = render::acquireSource(clipId);
     if (!source) {
-        status_->setText(QStringLiteral("Preview or trigger the clip first"));
+        setStatusNotice(QStringLiteral("Preview or trigger the clip first"));
         return;
     }
     if (!(obs_source_get_output_flags(static_cast<obs_source_t*>(source)) &
           OBS_SOURCE_INTERACTION)) {
         obs_source_release(static_cast<obs_source_t*>(source));
-        status_->setText(QStringLiteral("This source is not interactive"));
+        setStatusNotice(QStringLiteral("This source is not interactive"));
         return;
     }
 
@@ -1894,8 +2155,9 @@ void MainWindow::openProject() {
     core::Composition loaded;
     const auto result = core::loadProject(path.toStdString(), loaded);
     if (!result.ok) {
-        status_->setText(QStringLiteral("Open failed: %1")
-                             .arg(QString::fromStdString(result.error)));
+        setStatusNotice(QStringLiteral("Open failed: %1")
+                            .arg(QString::fromStdString(result.error)),
+                        6.0);
         return;
     }
 
@@ -1911,31 +2173,38 @@ void MainWindow::openProject() {
         lastCell_.reset();
     }
 
+    ++proxyToken_;
+    transportRuntime_.clear();
+    render::clearProxies();
     projectPath_ = path.toStdString();
     rebuildGrid();
     refreshGrid();
     lastCell_.reset();
     rebuildInspector();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
-    status_->setText(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
+    setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
 
     // Rebuild/attach proxies for media clips from the loaded project.
+    std::vector<std::pair<uint64_t, std::string>> media;
     {
-        std::vector<std::pair<uint64_t, std::string>> media;
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         for (const auto& layer : comp_.layers) {
             for (const auto& slot : layer.clips) {
                 if (!slot) continue;
                 const std::string id = slot->source.value("id", std::string());
-                if (id != "ffmpeg_source" && id != "vlc_source") continue;
-                if (!slot->source.contains("settings")) continue;
-                const std::string file = slot->source["settings"].value(
-                    "local_file", std::string());
+                const std::string type = slot->source.value("type", std::string());
+                if (id != "ffmpeg_source" && id != "vlc_source" && type != "video")
+                    continue;
+                std::string file;
+                if (slot->source.contains("settings") &&
+                    slot->source["settings"].is_object())
+                    file = slot->source["settings"].value("local_file", std::string());
+                if (file.empty()) file = slot->source.value("path", std::string());
                 if (!file.empty()) media.emplace_back(slot->id, file);
             }
         }
-        for (const auto& [id, file] : media) ensureProxyForClip(id, file);
     }
+    for (const auto& [id, file] : media) ensureProxyForClip(id, file);
 }
 
 void MainWindow::saveProject(bool saveAs) {
@@ -1957,14 +2226,15 @@ void MainWindow::saveProject(bool saveAs) {
 
     const auto result = core::saveProject(path.toStdString(), snapshot);
     if (!result.ok) {
-        status_->setText(QStringLiteral("Save failed: %1")
-                             .arg(QString::fromStdString(result.error)));
+        setStatusNotice(QStringLiteral("Save failed: %1")
+                            .arg(QString::fromStdString(result.error)),
+                        6.0);
         return;
     }
 
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
-    status_->setText(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+    setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
 }
 
 void MainWindow::rebuildInspector() {
@@ -2045,24 +2315,42 @@ void MainWindow::rebuildInspector() {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        clips[column]->source["settings"][key] = value;
-        render::SourceUpdate update;
-        update.clip_id = clips[column]->id;
-        update.id = clips[column]->source.value("id", std::string());
-        update.settings = clips[column]->source["settings"];
-        render::sendSourceUpdate(mix_, std::move(update));
-    };
+        core::Clip& clip = *clips[column];
+        if (!clip.source.contains("settings") || !clip.source["settings"].is_object())
+            clip.source["settings"] = core::json::object();
+        core::json& settings = clip.source["settings"];
+        const std::string id = clip.source.value("id", std::string());
+        const std::string type = clip.source.value("type", std::string());
+        const bool media = id == "ffmpeg_source" || id == "vlc_source" || type == "video";
 
-    auto updateClip = [this, layer, column](const std::function<void(core::Clip&)>& change) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        change(*clips[column]);
-        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
-            previewCell_->second == static_cast<size_t>(column)) {
-            mix_.preview.clip = *clips[column];
-            mix_.preview.generation++;
+        if (media && settings.empty()) {
+            settings["is_local_file"] = true;
+            settings["local_file"] = clip.source.value("path", std::string());
+            settings["hw_decode"] = true;
+            settings["restart_on_activate"] = false;
+        } else if (type == "image" && settings.empty()) {
+            settings["file"] = clip.source.value("path", std::string());
+            settings["unload"] = false;
         }
+        settings[key] = value;
+        if (media) {
+            // Keep the stored transport flags in sync with the clip's play mode so a
+            // later settings update cannot silently re-enable looping or clear the frame.
+            settings["looping"] = clip.play_mode == core::PlayMode::Loop &&
+                                  clip.direction == 0 && clip.transport_mode == 0 &&
+                                  clip.beat_loop == 0;
+            settings["clear_on_media_end"] = false;
+            if (id == "ffmpeg_source" || type == "video") {
+                settings["is_local_file"] = true;
+                settings["speed_percent"] = std::clamp(
+                    static_cast<int>(std::lround(clip.speed * 100.0f)), 10, 200);
+            }
+        }
+        render::SourceUpdate update;
+        update.clip_id = clip.id;
+        update.id = id;
+        update.settings = settings;
+        render::sendSourceUpdate(mix_, std::move(update));
     };
 
     /// Property edits (opacity, size, blend, transition) must not restart media or bump
@@ -2141,6 +2429,18 @@ void MainWindow::rebuildInspector() {
     InspectorSection* videoSection =
         addSection(mediaClip ? QStringLiteral("Video") : QStringLiteral("Source"));
     QVBoxLayout* src = videoSection->body();
+    // Timeline controls only make sense for media. They live in a container that is
+    // hidden for images, text, browser and solid sources.
+    auto* mediaBox = new QWidget(clipBody_);
+    auto* mediaLayout = new QVBoxLayout(mediaBox);
+    mediaLayout->setContentsMargins(0, 0, 0, 0);
+    mediaLayout->setSpacing(3);
+    transport->addWidget(mediaBox);
+    mediaBox->setVisible(mediaClip);
+    if (!mediaClip)
+        addNote(transport, QStringLiteral(
+                              "This source has no timeline. Play mode and transition "
+                              "still apply; trim, clock, speed and beat loop are for media."));
     // Opacity sits after the Video drawer and outside it, so it stays visible when the
     // drawer is collapsed.
     core::ModConfig opacityConfig;
@@ -2211,34 +2511,53 @@ void MainWindow::rebuildInspector() {
     auto* videoWidth = new QSpinBox(clipBody_);
     videoWidth->setRange(0, 7680);
     videoWidth->setSpecialValueText(QStringLiteral("Auto"));
+    videoWidth->setToolTip(QStringLiteral("Scene-item width on the output; Auto fits the frame"));
     videoWidth->setValue(clip.width);
     connect(videoWidth, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [updateClipProps](int value) {
                 updateClipProps([value](core::Clip& c) { c.width = value; });
             });
-    addRow(src, QStringLiteral("Width"), videoWidth);
+    addRow(src, QStringLiteral("Box W"), videoWidth);
 
     auto* videoHeight = new QSpinBox(clipBody_);
     videoHeight->setRange(0, 4320);
     videoHeight->setSpecialValueText(QStringLiteral("Auto"));
+    videoHeight->setToolTip(QStringLiteral("Scene-item height on the output; Auto fits the frame"));
     videoHeight->setValue(clip.height);
     connect(videoHeight, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [updateClipProps](int value) {
                 updateClipProps([value](core::Clip& c) { c.height = value; });
             });
-    addRow(src, QStringLiteral("Height"), videoHeight);
+    addRow(src, QStringLiteral("Box H"), videoHeight);
 
+    // Only list modes libobs can actually composite. Overlay/Difference remain in the
+    // project model for future shader compositing but cannot be selected here.
+    static const struct {
+        const char* label;
+        core::BlendMode mode;
+    } kClipBlends[] = {
+        {"Normal", core::BlendMode::Normal},     {"Add", core::BlendMode::Add},
+        {"Screen", core::BlendMode::Screen},     {"Multiply", core::BlendMode::Multiply},
+        {"Lighten", core::BlendMode::Lighten},   {"Darken", core::BlendMode::Darken},
+        {"Subtract", core::BlendMode::Subtract},
+    };
+    constexpr int kClipBlendCount =
+        static_cast<int>(sizeof(kClipBlends) / sizeof(kClipBlends[0]));
     auto* videoBlend = new QComboBox(clipBody_);
     videoBlend->addItem(QStringLiteral("Layer Determined"));
-    for (const char* name : kBlendNames) videoBlend->addItem(QString::fromLatin1(name));
-    videoBlend->setCurrentIndex(clip.blend ? static_cast<int>(*clip.blend) + 1 : 0);
+    int blendIndex = 0;
+    for (int i = 0; i < kClipBlendCount; ++i) {
+        videoBlend->addItem(QString::fromLatin1(kClipBlends[i].label));
+        if (clip.blend && *clip.blend == kClipBlends[i].mode) blendIndex = i + 1;
+    }
+    videoBlend->setCurrentIndex(blendIndex);
     connect(videoBlend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [updateClipProps](int index) {
                 updateClipProps([index](core::Clip& c) {
-                    if (index == 0)
+                    if (index <= 0)
                         c.blend.reset();
                     else
-                        c.blend = static_cast<core::BlendMode>(index - 1);
+                        c.blend = kClipBlends[std::min(index - 1, kClipBlendCount - 1)].mode;
                 });
             });
     addRow(src, QStringLiteral("Blend"), videoBlend);
@@ -2276,6 +2595,8 @@ void MainWindow::rebuildInspector() {
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
                                clipId = clip.id](const QString& file) {
+            if (file.trimmed().isEmpty()) return;
+            render::setProxy(clipId, std::string());
             applySetting("is_local_file", true);
             applySetting("local_file", file.toStdString());
             {
@@ -2291,15 +2612,18 @@ void MainWindow::rebuildInspector() {
                  QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"),
                  applyMediaPath);
         auto* fileEdit = new QLineEdit(mediaPath, clipBody_);
-        connect(fileEdit, &QLineEdit::editingFinished, this, [applyMediaPath, fileEdit] {
-            applyMediaPath(fileEdit->text());
-        });
+        connect(fileEdit, &QLineEdit::editingFinished, this,
+                [applyMediaPath, fileEdit, mediaPath] {
+                    if (fileEdit->text() == mediaPath) return;
+                    applyMediaPath(fileEdit->text());
+                });
         addRow(src, QStringLiteral("File"), fileEdit);
         addBool(src, QStringLiteral("Restart on activate"), "restart_on_activate", false);
         addBool(src, QStringLiteral("Hardware decode"), "hw_decode", true);
         addBool(src, QStringLiteral("Close when inactive"), "close_when_inactive", false);
     } else if (sourceId == QStringLiteral("image_source") || type == QStringLiteral("image")) {
         auto applyImagePath = [this, layer, column, applySetting](const QString& file) {
+            if (file.trimmed().isEmpty()) return;
             applySetting("file", file.toStdString());
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2312,12 +2636,14 @@ void MainWindow::rebuildInspector() {
         addPatch(src, QStringLiteral("Patch image file..."),
                  QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"),
                  applyImagePath);
-        auto* imageEdit = new QLineEdit(
-            QString::fromStdString(settings.value("file", clip.source.value("path", std::string()))),
-            clipBody_);
-        connect(imageEdit, &QLineEdit::editingFinished, this, [applyImagePath, imageEdit] {
-            applyImagePath(imageEdit->text());
-        });
+        const QString imagePath = QString::fromStdString(
+            settings.value("file", clip.source.value("path", std::string())));
+        auto* imageEdit = new QLineEdit(imagePath, clipBody_);
+        connect(imageEdit, &QLineEdit::editingFinished, this,
+                [applyImagePath, imageEdit, imagePath] {
+                    if (imageEdit->text() == imagePath) return;
+                    applyImagePath(imageEdit->text());
+                });
         addRow(src, QStringLiteral("File"), imageEdit);
         addBool(src, QStringLiteral("Unload when hidden"), "unload", false);
     } else if (sourceId == QStringLiteral("text_ft2_source_v2")) {
@@ -2406,7 +2732,6 @@ void MainWindow::rebuildInspector() {
                      applySetting("local_file", file.toStdString());
                  });
         addText(src, QStringLiteral("File"), "local_file", QString());
-        addBool(src, QStringLiteral("Loop"), "looping", true);
     } else {
         addNote(src, QStringLiteral("No editor yet for %1")
                          .arg(sourceId.isEmpty() ? type : sourceId));
@@ -2416,16 +2741,12 @@ void MainWindow::rebuildInspector() {
     {
         double duration = clip.media_secs.value_or(0.0);
         if (duration <= 0.0) duration = clip.duration.value_or(0.0);
+        const double liveDuration = clipMediaDuration(clip.id);
         double playhead = 0.0;
-#if defined(RONA_HAVE_OBS)
-        if (void* live = render::acquireSource(clip.id)) {
-            auto* source = static_cast<obs_source_t*>(live);
-            const int64_t liveDuration = obs_source_media_get_duration(source);
-            if (liveDuration > 0) duration = static_cast<double>(liveDuration) / 1000.0;
-            playhead = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-            obs_source_release(source);
+        if (liveDuration > 0.0) {
+            duration = liveDuration;
+            playhead = clipMediaPosition(clip.id);
         }
-#endif
         if (duration <= 0.0) duration = 1.0;
         const double trimIn =
             clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
@@ -2440,28 +2761,20 @@ void MainWindow::rebuildInspector() {
         clipTrimBar_->setPlayhead(playhead);
         clipTrimBar_->setCuePoints(clip.cue_points);
         const uint64_t trimClipId = clip.id;
-        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
+                                                              bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
             });
-            scheduleTrimSnap();
+            if (inChanged) scheduleTrimSnap();
         };
         clipTrimBar_->onSeek = [this, trimClipId, updateClipProps](double seconds) {
             if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
             updateClipProps([seconds](core::Clip& c) {
                 c.playhead = seconds;
             });
-#if defined(RONA_HAVE_OBS)
-            if (void* live = render::acquireSource(trimClipId)) {
-                auto* source = static_cast<obs_source_t*>(live);
-                obs_source_media_set_time(source,
-                                          static_cast<int64_t>(seconds * 1000.0));
-                obs_source_release(source);
-            }
-#else
-            (void)trimClipId;
-#endif
+            seekClipMedia(trimClipId, seconds);
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column](double seconds) {
             std::vector<float> cues;
@@ -2486,13 +2799,13 @@ void MainWindow::rebuildInspector() {
             updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
             if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
         };
-        transport->addWidget(clipTrimBar_);
+        mediaLayout->addWidget(clipTrimBar_);
         auto* trimHint = new QLabel(
             QStringLiteral("Drag In/Out or type values · click to scrub · double-click for cue\n"
                            "In snaps to the nearest keyframe the decoder can seek to"),
             clipBody_);
         trimHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
-        transport->addWidget(trimHint);
+        mediaLayout->addWidget(trimHint);
 
         auto* trimRow = new QHBoxLayout();
         trimRow->setSpacing(5);
@@ -2535,7 +2848,7 @@ void MainWindow::rebuildInspector() {
         clipPlayheadLabel_->setStyleSheet(
             QStringLiteral("color:#4FE6DA;font-size:10px;"));
         trimRow->addWidget(clipPlayheadLabel_);
-        transport->addLayout(trimRow);
+        mediaLayout->addLayout(trimRow);
 
         connect(clipInSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this, updateClipProps](double value) {
@@ -2581,14 +2894,7 @@ void MainWindow::rebuildInspector() {
         });
         connect(addCue, &QPushButton::clicked, this, [this, updateClipProps, trimClipId,
                                                      layer, column] {
-            double seconds = 0.0;
-#if defined(RONA_HAVE_OBS)
-            if (void* live = render::acquireSource(trimClipId)) {
-                auto* source = static_cast<obs_source_t*>(live);
-                seconds = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-                obs_source_release(source);
-            }
-#endif
+            double seconds = clipMediaPosition(trimClipId);
             std::vector<float> cues;
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2611,7 +2917,7 @@ void MainWindow::rebuildInspector() {
         transportMode->addItem(QStringLiteral("BPM"));
         transportMode->addItem(QStringLiteral("Slider / Manual"));
         transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
-        addRow(transport, QStringLiteral("Clock"), transportMode);
+        addRow(mediaLayout, QStringLiteral("Clock"), transportMode);
 
         auto* cycle = new QDoubleSpinBox(clipBody_);
         cycle->setRange(0.25, 64.0);
@@ -2634,46 +2940,74 @@ void MainWindow::rebuildInspector() {
         cycleLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
         cycleLayout->addWidget(cycleLabel);
         cycleLayout->addWidget(cycle, 1);
-        transport->addWidget(cycleRow);
-        cycleRow->setVisible(clip.transport_mode == 1);
+        mediaLayout->addWidget(cycleRow);
+        cycleRow->setVisible(clip.transport_mode == 1 || clip.beat_loop > 0);
 
         ModSlider* speedSlider = nullptr;
         if (mediaClip) {
             core::ModConfig speedConfig;
-            if (const auto it = clip.modulation.find("transport/speed");
-                it != clip.modulation.end()) {
-                speedConfig = it->second;
-            } else {
-                speedConfig.base = clip.speed;
-                speedConfig.min = 0.1f;
-                speedConfig.max = 4.0f;
-                speedConfig.modMin = 0.1f;
-                speedConfig.modMax = 4.0f;
-            }
+            speedConfig.base = std::clamp(clip.speed, 0.1f, 2.0f);
+            speedConfig.min = 0.1f;
+            speedConfig.max = 2.0f;
+            speedConfig.modMin = 0.1f;
+            speedConfig.modMax = 2.0f;
             auto* speed = new ModSlider(clipBody_);
             speed->setLabel(QStringLiteral("Speed"));
-            speed->setRange(0.1f, 4.0f);
+            speed->setRange(0.1f, 2.0f);
             speed->setDisplay(1.0f, QStringLiteral("x"));
             speed->setDefaultValue(1.0f);
             speed->setConfig(speedConfig);
-            speed->setOnChange([updateClipProps, applySetting](const core::ModConfig& config) {
-                updateClipProps([config](core::Clip& c) {
-                    c.speed = config.base;
-                    c.modulation["transport/speed"] = config;
+            // OBS media speed is a source setting (10-200%) and cannot be modulated
+            // without restarting the decoder every frame. Keep the slider honest.
+            speed->setModulatable(false);
+            speed->setOnChange(
+                [this, updateClipProps, applySetting, clipId = clip.id,
+                 transportMode = clip.transport_mode, direction = clip.direction,
+                 playMode = clip.play_mode](const core::ModConfig& config) {
+                    const float value = std::clamp(config.base, 0.1f, 2.0f);
+                    const int percent =
+                        std::clamp(static_cast<int>(std::lround(value * 100.0f)), 10, 200);
+                    const bool restore =
+                        transportMode == 0 && direction == 0 &&
+                        playMode != core::PlayMode::Bounce;
+                    const int token = ++speedTokens_[clipId];
+                    speedBefore_[clipId] =
+                        restore ? clipMediaPosition(clipId) : 0.0;
+                    updateClipProps([value](core::Clip& c) { c.speed = value; });
+                    // Debounce the source update: OBS restarts the decoder whenever
+                    // speed_percent changes, so applying every drag step would stutter.
+                    QTimer::singleShot(
+                        180, this,
+                        [this, applySetting, clipId, percent, restore, token] {
+                            const auto active = speedTokens_.find(clipId);
+                            if (active == speedTokens_.end() || active->second != token)
+                                return;
+                            const double before = speedBefore_[clipId];
+                            applySetting("speed_percent", percent);
+                            if (!restore || before <= 0.02) return;
+                            // OBS restarted the media; put the playhead back.
+                            QTimer::singleShot(220, this, [this, clipId, before, token] {
+                                const auto now = speedTokens_.find(clipId);
+                                if (now == speedTokens_.end() || now->second != token)
+                                    return;
+                                seekClipMedia(clipId, before);
+                            });
+                        });
                 });
-                applySetting("speed_percent",
-                             static_cast<int>(std::lround(config.base * 100.0)));
-            });
             speedSlider = speed;
             clipSpeedSlider_ = speed;
-            transport->addWidget(speed);
+            mediaLayout->addWidget(speed);
             speed->setVisible(clip.transport_mode == 0);
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, cycleRow, speedSlider](int index) {
+                [this, updateClipProps, cycleRow, speedSlider](int index) {
                     updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
-                    cycleRow->setVisible(index == 1);
+                    auto* loop = clipBody_
+                                     ? clipBody_->findChild<QComboBox*>(
+                                           QStringLiteral("transportBeatLoop"))
+                                     : nullptr;
+                    cycleRow->setVisible(index == 1 || (loop && loop->currentIndex() > 0));
                     if (speedSlider) speedSlider->setVisible(index == 0);
                 });
 
@@ -2695,7 +3029,7 @@ void MainWindow::rebuildInspector() {
                                                    : core::PlayMode::OnceClear;
                     });
                 });
-        addRow(transport, QStringLiteral("Play mode"), playMode);
+        if (mediaClip) addRow(transport, QStringLiteral("Play mode"), playMode);
 
         auto* direction = new QComboBox(clipBody_);
         direction->addItem(QStringLiteral("Forward"));
@@ -2707,9 +3041,10 @@ void MainWindow::rebuildInspector() {
                 [updateClipProps](int index) {
                     updateClipProps([index](core::Clip& c) { c.direction = index; });
                 });
-        addRow(transport, QStringLiteral("Direction"), direction);
+        addRow(mediaLayout, QStringLiteral("Direction"), direction);
 
         auto* beatLoop = new QComboBox(clipBody_);
+        beatLoop->setObjectName(QStringLiteral("transportBeatLoop"));
         beatLoop->addItem(QStringLiteral("Off"));
         beatLoop->addItem(QStringLiteral("1/1"));
         beatLoop->addItem(QStringLiteral("1/2"));
@@ -2718,10 +3053,11 @@ void MainWindow::rebuildInspector() {
         beatLoop->addItem(QStringLiteral("1/16"));
         beatLoop->setCurrentIndex(std::clamp(clip.beat_loop, 0, 5));
         connect(beatLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
+                [updateClipProps, cycleRow, transportMode](int index) {
                     updateClipProps([index](core::Clip& c) { c.beat_loop = index; });
+                    cycleRow->setVisible(index > 0 || transportMode->currentIndex() == 1);
                 });
-        addRow(transport, QStringLiteral("Beat loop"), beatLoop);
+        addRow(mediaLayout, QStringLiteral("Beat loop"), beatLoop);
 
         auto* transitionDuration = new QDoubleSpinBox(clipBody_);
         transitionDuration->setRange(-1.0, 10.0);
@@ -2750,12 +3086,16 @@ void MainWindow::rebuildInspector() {
         autopilot->addItem(QStringLiteral("Last clip"));
         autopilot->setCurrentIndex(static_cast<int>(clip.autopilot));
         connect(autopilot, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClip](int index) {
-                    updateClip([index](core::Clip& c) {
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
                         c.autopilot = static_cast<core::Autopilot>(index);
                     });
                 });
-        addRow(autopilotSection, QStringLiteral("Action"), autopilot);
+        if (mediaClip)
+            addRow(autopilotSection, QStringLiteral("Action"), autopilot);
+        else
+            addNote(autopilotSection,
+                    QStringLiteral("Autopilot advances when a media clip ends."));
     }
 
     clipForm_->addStretch();
