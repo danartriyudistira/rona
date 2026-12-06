@@ -2,22 +2,26 @@
 
 #include <QWidget>
 
+#include <array>
 #include <functional>
 
 #include "core/modulation.h"
 
 class QComboBox;
 class QLabel;
-class QSlider;
+class QLineEdit;
+class QToolButton;
 class QVBoxLayout;
 class QDoubleSpinBox;
 class QSpinBox;
 
 namespace rona::ui {
 
-/// A parameter slider with a Resolume-style modulation mode dropdown, mode settings and
-/// an effective-value indicator. The slider always edits `baseValue`; the renderer applies
-/// the modulation. The widget reports the full config through `onChange`.
+class ParamSliderBar;
+
+/// A parameter slider with a Resolume-style compact row and collapsible modulation
+/// drawer. The bar edits `baseValue`; the drawer configures the active mode. The actual
+/// effective value is pushed in by the host each tick.
 class ModSlider : public QWidget {
     Q_OBJECT
 
@@ -26,40 +30,51 @@ public:
 
     void setLabel(const QString& text);
     void setDisplay(float multiplier, const QString& suffix);
-
-    /// Range used by the slider; values are in config units (e.g. 0..1 for opacity).
     void setRange(float minimum, float maximum);
+    void setDefaultValue(float value);
 
-    /// Applies a config without emitting change signals.
     void setConfig(const core::ModConfig& config);
     core::ModConfig config() const { return config_; }
 
     void setOnChange(std::function<void(const core::ModConfig&)> callback);
-
-    /// Live effective value from the modulation engine, for the badge.
     void setEffective(float value);
 
-private:
-    void rebuildSettings();
-    void emitChange();
-    void updateValueLabels();
-    void applyBaseFromSlider(int sliderValue);
-    void setMode(core::ModMode mode);
+    /// Optional live FFT bands (0..1) for the meter in FFT modes.
+    void setBands(const std::array<float, 3>& bands);
 
-    QLabel* label_ = nullptr;
-    QSlider* slider_ = nullptr;
-    QLabel* valueLabel_ = nullptr;
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void setBase(float value, bool emitChange);
+    void setRangeHandles(float low, float high);
+    void setMode(core::ModMode mode);
+    void setDrawerOpen(bool open);
+    void rebuildBody();
+    void emitChange();
+    void updateValueText();
+    void updateBadge();
+
+    QString formatValue(float value) const;
+
+    ParamSliderBar* bar_ = nullptr;
+    QToolButton* expandButton_ = nullptr;
+    QLineEdit* valueEdit_ = nullptr;
+    QToolButton* resetButton_ = nullptr;
+
+    QWidget* drawer_ = nullptr;
     QComboBox* modeBox_ = nullptr;
-    QLabel* badge_ = nullptr;
-    QLabel* effectiveLabel_ = nullptr;
-    QVBoxLayout* settings_ = nullptr;
+    QToolButton* polarityButton_ = nullptr;
+    QVBoxLayout* body_ = nullptr;
 
     core::ModConfig config_{};
     float minimum_ = 0.0f;
     float maximum_ = 1.0f;
     float displayScale_ = 1.0f;
-    QString suffix_;
+    float defaultValue_ = 0.0f;
     float effective_ = 0.0f;
+    QString suffix_;
+    bool editing_ = false;
     bool updating_ = false;
     std::function<void(const core::ModConfig&)> onChange_;
 };

@@ -185,6 +185,12 @@ TEST_CASE("modulation modes evaluate deterministically") {
     context.clipProgress = 0.25f;
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
 
+    // Modulation range handles clamp the result.
+    config.modMin = 0.0f;
+    config.modMax = 0.7f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.7f));
+    config.modMax = 1.0f;
+
     // AR envelope: attack 0.1 s, release 0.1 s.
     config.mode = ModMode::Envelope;
     config.envelope = EnvelopeShape::Ar;
@@ -219,6 +225,9 @@ TEST_CASE("modulation config round-trips through JSON") {
     config.release = 0.4f;
     config.external = ExternalKind::Osc;
     config.oscAddress = "/rona/test";
+    config.modMin = 0.1f;
+    config.modMax = 0.9f;
+    config.drawer_open = true;
 
     const json encoded = config;
     const auto back = encoded.get<ModConfig>();

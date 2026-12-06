@@ -194,7 +194,8 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     } else {
         value += config.depth * (config.max - config.min) * signal;
     }
-    return clampRange(value, config.min, config.max);
+    value = clampRange(value, config.min, config.max);
+    return clampRange(value, config.modMin, config.modMax);
 }
 
 void to_json(json& j, const ModConfig& config) {
@@ -202,6 +203,8 @@ void to_json(json& j, const ModConfig& config) {
              {"base", config.base},
              {"min", config.min},
              {"max", config.max},
+             {"mod_min", config.modMin},
+             {"mod_max", config.modMax},
              {"depth", config.depth},
              {"polarity", toString(config.polarity)},
              {"timeline_start", config.start},
@@ -224,7 +227,8 @@ void to_json(json& j, const ModConfig& config) {
              {"midi_channel", config.midiChannel},
              {"midi_cc", config.midiCc},
              {"osc_address", config.oscAddress},
-             {"dmx_channel", config.dmxChannel}};
+             {"dmx_channel", config.dmxChannel},
+             {"drawer_open", config.drawer_open}};
 }
 
 void from_json(const json& j, ModConfig& config) {
@@ -234,6 +238,8 @@ void from_json(const json& j, ModConfig& config) {
     config.base = getOr<float>(j, "base", 0.0f);
     config.min = getOr<float>(j, "min", 0.0f);
     config.max = getOr<float>(j, "max", 1.0f);
+    config.modMin = getOr<float>(j, "mod_min", config.min);
+    config.modMax = getOr<float>(j, "mod_max", config.max);
     config.depth = getOr<float>(j, "depth", 1.0f);
     config.polarity = modPolarityFrom(getOr<std::string>(j, "polarity", "bipolar"));
     config.start = getOr<float>(j, "timeline_start", 0.0f);
@@ -257,6 +263,7 @@ void from_json(const json& j, ModConfig& config) {
     config.midiCc = getOr<int>(j, "midi_cc", 0);
     config.oscAddress = getOr<std::string>(j, "osc_address", "/rona/slider");
     config.dmxChannel = getOr<int>(j, "dmx_channel", 1);
+    config.drawer_open = getOr<bool>(j, "drawer_open", false);
 }
 
 } // namespace rona::core

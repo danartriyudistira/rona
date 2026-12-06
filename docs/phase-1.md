@@ -256,13 +256,22 @@ round-trip `.syntetika` dengan media.
   jadi evaluasi tidak acak dan mudah disambungkan nanti.
 - **Renderer**: opacity clip dihitung per frame lewat engine; trigger time disimpan di
   `LayerSlot` untuk envelope; progress media memakai posisi/durasi OBS.
-- **UI**: `ModSlider` menggantikan slider Opacity — slider tetap mengedit `baseValue`,
-  dropdown mode, depth/polarity, setelan per mode (start/end, beats/shape, A/D/S/R,
-  band/gain/smoothing, dial, channel/CC/address), badge mode aktif, dan angka `eff` yang
-  diperbarui tiap tick.
+- **UI**: `ModSlider` adalah satu baris padat:
+  - kiri: tombol `>`/`v` (menyala cyan saat mode aktif),
+  - tengah: bar gelap dengan nama parameter, fill base, **needle effective** real-time dan
+    **handle range modulasi** yang bisa digeser (modMin/modMax),
+  - kanan: readout nilai + satuan (double-click untuk ketik angka) dan tombol reset `R`.
+  Laci modulasi (indent) berisi pemilih mode + tombol polaritas, lalu kontrol kontekstual
+  per mode: depth/start/end/ping-pong, beats/shape/phase, kurva mini envelope + A/D/S/R,
+  band/gain/smoothing + meter 3-band, dial dashboard, atau channel/CC/address.
+- **Mode switching**: base dan min/max tidak pernah ditimpa; pindah ke Basic mematikan
+  needle dan effective kembali ke base; pindah antar-mode hanya membangun ulang body
+  (callback lama dilepas bersama widget, tanpa listener global).
+- **Persistence**: state laci (`drawer_open`), modMin/modMax, dan seluruh setelan mode
+  tersimpan di `Clip::modulation` → `.syntetika`.
 - **Persistence**: `Clip::modulation` (map path parameter → `ModConfig`) dan
   `Composition::dashboard` diserialisasi ke `.syntetika`. Round-trip diuji
-  (**104 assertion / 14 test case**).
+  (**105 assertion / 14 test case**).
 
 Belum aktif: capture FFT nyata, listener MIDI/OSC/DMX, dan panel Dashboard untuk mengubah
 8 dial. Format proyek tetap **`.syntetika`**.

@@ -36,6 +36,9 @@ struct ModConfig {
     float base = 0.0f;
     float min = 0.0f;
     float max = 1.0f;
+    /// Modulation destination range (the draggable handles); defaults to [min, max].
+    float modMin = 0.0f;
+    float modMax = 1.0f;
     float depth = 1.0f;
     ModPolarity polarity = ModPolarity::Bipolar;
 
@@ -71,6 +74,9 @@ struct ModConfig {
     int midiCc = 0;
     std::string oscAddress = "/rona/slider";
     int dmxChannel = 1;
+
+    /// UI state: modulation drawer expanded.
+    bool drawer_open = false;
 
     bool operator==(const ModConfig&) const = default;
 };

@@ -1708,6 +1708,7 @@ void MainWindow::rebuildInspector() {
     clipOpacitySlider_->setLabel(QStringLiteral("Opacity"));
     clipOpacitySlider_->setRange(0.0f, 1.0f);
     clipOpacitySlider_->setDisplay(100.0f, QStringLiteral("%"));
+    clipOpacitySlider_->setDefaultValue(1.0f);
     clipOpacitySlider_->setConfig(opacityConfig);
     clipOpacitySlider_->setOnChange([updateClipProps](const core::ModConfig& config) {
         updateClipProps([config](core::Clip& c) {

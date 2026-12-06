@@ -6,9 +6,13 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QSignalBlocker>
-#include <QSlider>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -17,9 +21,9 @@
 namespace rona::ui {
 namespace {
 
-const char* kModeLabels[] = {"Basic",       "Timeline",      "BPM Sync",
-                             "Envelope",    "External FFT",  "Composition FFT",
-                             "Clip FFT",    "Dashboard",     "MIDI / OSC / DMX"};
+const char* kModeLabels[] = {"Basic",       "Timeline",     "BPM Sync",
+                             "Envelope",    "External FFT", "Composition FFT",
+                             "Clip FFT",    "Dashboard",    "MIDI / OSC / DMX"};
 
 const char* kShapeLabels[] = {"Sine", "Saw", "Triangle", "Square", "Random"};
 const char* kEnvelopeLabels[] = {"AR", "ADSR"};
@@ -33,69 +37,376 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
 
 } // namespace
 
+/// The compact slider bar: dark track, fill up to base, draggable range handles and a
+/// real-time needle for the effective value.
+class ParamSliderBar : public QWidget {
+public:
+    explicit ParamSliderBar(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumHeight(24);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+
+    std::function<void(float)> onBaseChanged;
+    std::function<void(float, float)> onRangeChanged;
+
+    void setRangeLimits(float minimum, float maximum) {
+        minimum_ = minimum;
+        maximum_ = maximum;
+        update();
+    }
+    void setBase(float value) {
+        base_ = value;
+        update();
+    }
+    void setEffective(float value) {
+        effective_ = value;
+        update();
+    }
+    void setRangeHandles(float low, float high) {
+        handleLow_ = std::clamp(low, minimum_, maximum_);
+        handleHigh_ = std::clamp(high, minimum_, maximum_);
+        if (handleLow_ > handleHigh_) std::swap(handleLow_, handleHigh_);
+        update();
+    }
+    void setShowRange(bool show) {
+        showRange_ = show;
+        update();
+    }
+    void setShowNeedle(bool show) {
+        showNeedle_ = show;
+        update();
+    }
+    void setLabel(const QString& label) {
+        label_ = label;
+        update();
+    }
+    float handleLow() const { return handleLow_; }
+    float handleHigh() const { return handleHigh_; }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const QRectF track(1.0, 1.0, width() - 2.0, height() - 2.0);
+        painter.setPen(QPen(QColor("#26262A"), 1.0));
+        painter.setBrush(QColor("#101012"));
+        painter.drawRoundedRect(track, 4.0, 4.0);
+
+        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
+        const double baseRatio =
+            std::clamp((base_ - minimum_) / span, 0.0, 1.0);
+        QRectF fill = track.adjusted(1.0, 1.0, -1.0, -1.0);
+        fill.setWidth((track.width() - 2.0) * baseRatio);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(79, 230, 218, 62));
+        painter.drawRoundedRect(fill, 3.0, 3.0);
+
+        if (!label_.isEmpty()) {
+            painter.setPen(QColor("#D8D8DC"));
+            QFont font = painter.font();
+            font.setPixelSize(10);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.drawText(track.adjusted(8.0, 0.0, -8.0, 0.0),
+                             Qt::AlignLeft | Qt::AlignVCenter, label_);
+        }
+
+        if (showRange_) {
+            const double lowX = track.left() + track.width() * (handleLow_ - minimum_) / span;
+            const double highX =
+                track.left() + track.width() * (handleHigh_ - minimum_) / span;
+            painter.setPen(QPen(QColor("#8E8E93"), 1.0));
+            painter.drawLine(QPointF(lowX, track.top() + 2.0),
+                             QPointF(lowX, track.bottom() - 2.0));
+            painter.drawLine(QPointF(highX, track.top() + 2.0),
+                             QPointF(highX, track.bottom() - 2.0));
+            painter.setBrush(QColor("#8E8E93"));
+            painter.setPen(Qt::NoPen);
+            QPolygonF lowHandle;
+            lowHandle << QPointF(lowX - 3.0, track.top() + 1.0)
+                      << QPointF(lowX + 3.0, track.top() + 1.0)
+                      << QPointF(lowX, track.top() + 6.0);
+            painter.drawPolygon(lowHandle);
+            QPolygonF highHandle;
+            highHandle << QPointF(highX - 3.0, track.bottom() - 1.0)
+                       << QPointF(highX + 3.0, track.bottom() - 1.0)
+                       << QPointF(highX, track.bottom() - 6.0);
+            painter.drawPolygon(highHandle);
+        }
+
+        if (showNeedle_) {
+            const double ratio =
+                std::clamp((effective_ - minimum_) / span, 0.0, 1.0);
+            const double x = track.left() + track.width() * ratio;
+            painter.setPen(QPen(QColor("#4FE6DA"), 2.0));
+            painter.drawLine(QPointF(x, track.top() + 2.0),
+                             QPointF(x, track.bottom() - 2.0));
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) return;
+        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
+        const double lowX = width() * (handleLow_ - minimum_) / span;
+        const double highX = width() * (handleHigh_ - minimum_) / span;
+        const double x = event->position().x();
+
+        if (showRange_ && std::fabs(x - lowX) < 7.0 && handleLow_ < handleHigh_) {
+            drag_ = DragLow;
+        } else if (showRange_ && std::fabs(x - highX) < 7.0 &&
+                   handleLow_ < handleHigh_) {
+            drag_ = DragHigh;
+        } else {
+            drag_ = DragBase;
+            applyBase(x);
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (drag_ == DragNone) return;
+        const double x = event->position().x();
+        if (drag_ == DragBase) {
+            applyBase(x);
+            return;
+        }
+        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
+        const double ratio = std::clamp(x / std::max(1.0, static_cast<double>(width())),
+                                        0.0, 1.0);
+        float value = minimum_ + static_cast<float>(span * ratio);
+        if (drag_ == DragLow) {
+            handleLow_ = std::min(value, handleHigh_);
+            if (onRangeChanged) onRangeChanged(handleLow_, handleHigh_);
+        } else {
+            handleHigh_ = std::max(value, handleLow_);
+            if (onRangeChanged) onRangeChanged(handleLow_, handleHigh_);
+        }
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent*) override { drag_ = DragNone; }
+
+private:
+    enum Drag { DragNone, DragBase, DragLow, DragHigh };
+
+    void applyBase(double x) {
+        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
+        const double ratio = std::clamp(x / std::max(1.0, static_cast<double>(width())),
+                                        0.0, 1.0);
+        base_ = minimum_ + static_cast<float>(span * ratio);
+        if (onBaseChanged) onBaseChanged(base_);
+        update();
+    }
+
+    float minimum_ = 0.0f;
+    float maximum_ = 1.0f;
+    float base_ = 0.0f;
+    float effective_ = 0.0f;
+    float handleLow_ = 0.0f;
+    float handleHigh_ = 1.0f;
+    bool showRange_ = false;
+    bool showNeedle_ = false;
+    int drag_ = DragNone;
+    QString label_;
+};
+
+namespace {
+
+/// Small envelope preview used inside the modulation drawer.
+class EnvelopeCurve : public QWidget {
+public:
+    explicit EnvelopeCurve(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedHeight(38);
+        setMinimumWidth(120);
+    }
+
+    void setConfig(const core::ModConfig& config) {
+        config_ = config;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        QRectF area = rect().adjusted(1, 1, -1, -1);
+        painter.setPen(QPen(QColor("#26262A"), 1.0));
+        painter.setBrush(QColor("#0C0C0E"));
+        painter.drawRoundedRect(area, 3.0, 3.0);
+
+        const double total = std::max(0.01, static_cast<double>(config_.attack) +
+                                                 config_.decay + config_.release);
+        QPainterPath path;
+        const int steps = 80;
+        for (int i = 0; i <= steps; ++i) {
+            const double t = total * i / steps;
+            const double value = core::envelopeValue(config_, t);
+            const QPointF point(area.left() + area.width() * i / steps,
+                                area.bottom() - area.height() * value);
+            if (i == 0)
+                path.moveTo(point);
+            else
+                path.lineTo(point);
+        }
+        painter.setPen(QPen(QColor("#4FE6DA"), 1.5));
+        painter.drawPath(path);
+    }
+
+private:
+    core::ModConfig config_{};
+};
+
+/// Three-band level display for FFT modes. Values are supplied by the host once an FFT
+/// source is wired; until then it shows an idle frame.
+class BandMeter : public QWidget {
+public:
+    explicit BandMeter(QWidget* parent = nullptr) : QWidget(parent) { setFixedHeight(16); }
+
+    void setLevels(const std::array<float, 3>& levels) {
+        levels_ = levels;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const int gap = 3;
+        const double barWidth = (width() - gap * 2.0) / 3.0;
+        for (int i = 0; i < 3; ++i) {
+            const QRectF bar(i * (barWidth + gap), 1.0, barWidth, height() - 2.0);
+            painter.setPen(QPen(QColor("#26262A"), 1.0));
+            painter.setBrush(QColor("#101012"));
+            painter.drawRoundedRect(bar, 2.0, 2.0);
+            const double level = std::clamp(static_cast<double>(levels_[i]), 0.0, 1.0);
+            QRectF fill = bar.adjusted(1, 1, -1, -1);
+            fill.setWidth(fill.width() * level);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor("#4FE6DA"));
+            painter.drawRoundedRect(fill, 2.0, 2.0);
+        }
+    }
+
+private:
+    std::array<float, 3> levels_{0.0f, 0.0f, 0.0f};
+};
+
+} // namespace
+
 ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(3);
+    outer->setSpacing(2);
 
-    auto* top = new QHBoxLayout();
-    top->setSpacing(6);
-    label_ = smallLabel(QStringLiteral("Value"), this);
-    label_->setFixedWidth(76);
-    slider_ = new QSlider(Qt::Horizontal, this);
-    slider_->setRange(0, 1000);
-    valueLabel_ = new QLabel(this);
-    valueLabel_->setFixedWidth(48);
-    valueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    valueLabel_->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;"));
-    top->addWidget(label_);
-    top->addWidget(slider_, 1);
-    top->addWidget(valueLabel_);
-    outer->addLayout(top);
+    auto* row = new QHBoxLayout();
+    row->setSpacing(5);
 
-    auto* modeRow = new QHBoxLayout();
-    modeRow->setSpacing(6);
-    auto* modeLabel = smallLabel(QStringLiteral("Mode"), this);
-    modeLabel->setFixedWidth(76);
-    modeBox_ = new QComboBox(this);
+    expandButton_ = new QToolButton(this);
+    expandButton_->setFixedSize(18, 22);
+    expandButton_->setText(QStringLiteral(">"));
+    expandButton_->setToolTip(QStringLiteral("Show modulation"));
+    expandButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
+        "QToolButton:hover{color:#4FE6DA;}"));
+    row->addWidget(expandButton_);
+
+    bar_ = new ParamSliderBar(this);
+    row->addWidget(bar_, 1);
+
+    valueEdit_ = new QLineEdit(this);
+    valueEdit_->setReadOnly(true);
+    valueEdit_->setFixedWidth(66);
+    valueEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    valueEdit_->setStyleSheet(QStringLiteral(
+        "QLineEdit{border:1px solid #232326;border-radius:3px;background:#101012;"
+        "color:#D8D8DC;font-size:10px;padding:0 4px;}"));
+    valueEdit_->setToolTip(QStringLiteral("Double-click to type a value"));
+    valueEdit_->installEventFilter(this);
+    connect(valueEdit_, &QLineEdit::editingFinished, this, [this] {
+        if (!editing_) return;
+        editing_ = false;
+        valueEdit_->setReadOnly(true);
+        QString text = valueEdit_->text();
+        if (!suffix_.isEmpty()) text.remove(suffix_);
+        text = text.trimmed();
+        bool ok = false;
+        const double parsed = text.toDouble(&ok);
+        if (ok) setBase(static_cast<float>(parsed / displayScale_), true);
+        updateValueText();
+    });
+    row->addWidget(valueEdit_);
+
+    resetButton_ = new QToolButton(this);
+    resetButton_->setFixedSize(18, 22);
+    resetButton_->setText(QStringLiteral("R"));
+    resetButton_->setToolTip(QStringLiteral("Reset to default"));
+    resetButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
+        "QToolButton:hover{color:#4FE6DA;}"));
+    row->addWidget(resetButton_);
+
+    outer->addLayout(row);
+
+    drawer_ = new QWidget(this);
+    auto* drawerLayout = new QVBoxLayout(drawer_);
+    drawerLayout->setContentsMargins(24, 4, 0, 6);
+    drawerLayout->setSpacing(4);
+
+    auto* header = new QHBoxLayout();
+    header->setSpacing(5);
+    modeBox_ = new QComboBox(drawer_);
     for (const char* name : kModeLabels) modeBox_->addItem(QString::fromLatin1(name));
-    badge_ = new QLabel(this);
-    badge_->setStyleSheet(QStringLiteral(
-        "color:#4FE6DA;border:1px solid #4FE6DA55;border-radius:3px;"
-        "font-size:9px;letter-spacing:1px;padding:0 4px;"));
-    badge_->hide();
-    effectiveLabel_ = new QLabel(this);
-    effectiveLabel_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-    modeRow->addWidget(modeLabel);
-    modeRow->addWidget(modeBox_, 1);
-    modeRow->addWidget(badge_);
-    modeRow->addWidget(effectiveLabel_);
-    outer->addLayout(modeRow);
+    header->addWidget(modeBox_, 1);
+    polarityButton_ = new QToolButton(drawer_);
+    polarityButton_->setFixedSize(24, 22);
+    polarityButton_->setText(QStringLiteral("+/-"));
+    polarityButton_->setToolTip(QStringLiteral("Bipolar / unipolar"));
+    polarityButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+        "color:#D8D8DC;font-size:11px;}QToolButton:hover{color:#4FE6DA;}"));
+    header->addWidget(polarityButton_);
+    drawerLayout->addLayout(header);
 
-    settings_ = new QVBoxLayout();
-    settings_->setContentsMargins(76, 0, 0, 0);
-    settings_->setSpacing(3);
-    outer->addLayout(settings_);
+    body_ = new QVBoxLayout();
+    body_->setContentsMargins(0, 0, 0, 0);
+    body_->setSpacing(3);
+    drawerLayout->addLayout(body_);
+    outer->addWidget(drawer_);
 
-    connect(slider_, &QSlider::valueChanged, this, [this](int value) {
-        if (updating_) return;
-        applyBaseFromSlider(value);
+    connect(expandButton_, &QToolButton::clicked, this,
+            [this] { setDrawerOpen(!config_.drawer_open); });
+    connect(resetButton_, &QToolButton::clicked, this, [this] {
+        setBase(defaultValue_, true);
     });
     connect(modeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
-                if (updating_) return;
-                setMode(static_cast<core::ModMode>(index));
+                if (!updating_) setMode(static_cast<core::ModMode>(index));
             });
+    connect(polarityButton_, &QToolButton::clicked, this, [this] {
+        config_.polarity = config_.polarity == core::ModPolarity::Bipolar
+                               ? core::ModPolarity::Unipolar
+                               : core::ModPolarity::Bipolar;
+        polarityButton_->setText(config_.polarity == core::ModPolarity::Bipolar
+                                     ? QStringLiteral("+/-")
+                                     : QStringLiteral("+"));
+        emitChange();
+    });
+    bar_->onBaseChanged = [this](float value) {
+        if (!updating_) setBase(value, true);
+    };
+    bar_->onRangeChanged = [this](float low, float high) {
+        if (!updating_) setRangeHandles(low, high);
+    };
 
     setConfig(config_);
 }
 
-void ModSlider::setLabel(const QString& text) { label_->setText(text); }
+void ModSlider::setLabel(const QString& text) { bar_->setLabel(text); }
 
 void ModSlider::setDisplay(float multiplier, const QString& suffix) {
     displayScale_ = multiplier <= 0.0f ? 1.0f : multiplier;
     suffix_ = suffix;
-    updateValueLabels();
+    updateValueText();
 }
 
 void ModSlider::setRange(float minimum, float maximum) {
@@ -105,29 +416,43 @@ void ModSlider::setRange(float minimum, float maximum) {
         config_.min = minimum;
         config_.max = maximum;
     }
-    updateValueLabels();
+    if (config_.modMin == 0.0f && config_.modMax == 1.0f) {
+        config_.modMin = minimum;
+        config_.modMax = maximum;
+    }
+    bar_->setRangeLimits(minimum_, maximum_);
+    bar_->setRangeHandles(config_.modMin, config_.modMax);
+    updateValueText();
+}
+
+void ModSlider::setDefaultValue(float value) {
+    defaultValue_ = std::clamp(value, minimum_, maximum_);
 }
 
 void ModSlider::setConfig(const core::ModConfig& config) {
     updating_ = true;
     config_ = config;
-    if (minimum_ != maximum_ && config_.min == config_.max) {
+    if (config_.min == config_.max) {
         config_.min = minimum_;
         config_.max = maximum_;
     }
+    if (config_.modMin == config_.modMax) {
+        config_.modMin = config_.min;
+        config_.modMax = config_.max;
+    }
     minimum_ = config_.min;
     maximum_ = config_.max;
+    config_.base = std::clamp(config_.base, minimum_, maximum_);
 
-    const QSignalBlocker blockSlider(slider_);
     const QSignalBlocker blockMode(modeBox_);
-    const float span = maximum_ - minimum_;
-    const float normalized = span != 0.0f ? (config_.base - minimum_) / span : 0.0f;
-    slider_->setValue(static_cast<int>(std::lround(normalized * 1000.0f)));
     modeBox_->setCurrentIndex(static_cast<int>(config_.mode));
     updating_ = false;
 
-    rebuildSettings();
-    updateValueLabels();
+    bar_->setRangeLimits(minimum_, maximum_);
+    bar_->setRangeHandles(config_.modMin, config_.modMax);
+    bar_->setBase(config_.base);
+    setDrawerOpen(config_.drawer_open);
+    rebuildBody();
     setEffective(config_.base);
 }
 
@@ -136,65 +461,129 @@ void ModSlider::setOnChange(std::function<void(const core::ModConfig&)> callback
 }
 
 void ModSlider::setEffective(float value) {
-    effective_ = value;
+    effective_ = std::clamp(value, minimum_, maximum_);
     const bool modulated = config_.mode != core::ModMode::Basic;
-    badge_->setVisible(modulated);
-    badge_->setText(QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]).toUpper());
-    effectiveLabel_->setText(modulated ? QStringLiteral("eff %1%2")
-                                            .arg(static_cast<double>(value) * displayScale_, 0, 'f',
-                                                 displayScale_ > 1.0f ? 0 : 2)
-                                            .arg(suffix_)
-                                      : QString());
+    bar_->setShowRange(modulated);
+    bar_->setShowNeedle(modulated);
+    bar_->setEffective(effective_);
+    updateBadge();
+    if (!editing_) updateValueText();
 }
 
-void ModSlider::applyBaseFromSlider(int sliderValue) {
-    const float span = maximum_ - minimum_;
-    config_.base = minimum_ + span * static_cast<float>(sliderValue) / 1000.0f;
-    updateValueLabels();
-    if (config_.mode == core::ModMode::Basic) setEffective(config_.base);
+void ModSlider::setBands(const std::array<float, 3>& bands) {
+    for (QWidget* widget : findChildren<QWidget*>()) {
+        if (auto* meter = dynamic_cast<BandMeter*>(widget)) meter->setLevels(bands);
+    }
+}
+
+void ModSlider::setBase(float value, bool notify) {
+    config_.base = std::clamp(value, minimum_, maximum_);
+    bar_->setBase(config_.base);
+    if (config_.mode == core::ModMode::Basic) effective_ = config_.base;
+    updateValueText();
+    if (notify) emitChange();
+}
+
+void ModSlider::setRangeHandles(float low, float high) {
+    config_.modMin = std::clamp(low, minimum_, maximum_);
+    config_.modMax = std::clamp(high, minimum_, maximum_);
+    if (config_.modMin > config_.modMax) std::swap(config_.modMin, config_.modMax);
+    bar_->setRangeHandles(config_.modMin, config_.modMax);
     emitChange();
-}
-
-void ModSlider::updateValueLabels() {
-    const double shown = static_cast<double>(config_.base) * displayScale_;
-    valueLabel_->setText(QStringLiteral("%1%2")
-                             .arg(shown, 0, 'f', displayScale_ > 1.0f ? 0 : 2)
-                             .arg(suffix_));
 }
 
 void ModSlider::setMode(core::ModMode mode) {
     const bool fromBasic = config_.mode == core::ModMode::Basic;
     config_.mode = mode;
-    if (fromBasic && mode != core::ModMode::BpmSync) {
-        // Timeline/Envelope/FFT/Dashboard/External look natural starting at the base.
+    if (fromBasic && mode != core::ModMode::Basic && mode != core::ModMode::BpmSync)
         config_.polarity = core::ModPolarity::Unipolar;
-    }
-    rebuildSettings();
+
     setEffective(effective_);
+    rebuildBody();
     emitChange();
+}
+
+void ModSlider::setDrawerOpen(bool open) {
+    config_.drawer_open = open;
+    drawer_->setVisible(open);
+    expandButton_->setText(open ? QStringLiteral("v") : QStringLiteral(">"));
+    updateBadge();
+}
+
+void ModSlider::updateBadge() {
+    const bool modulated = config_.mode != core::ModMode::Basic;
+    expandButton_->setStyleSheet(
+        modulated ? QStringLiteral("QToolButton{border:none;background:transparent;"
+                                   "color:#4FE6DA;font-size:12px;}"
+                                   "QToolButton:hover{color:#8EF6EC;}")
+                  : QStringLiteral("QToolButton{border:none;background:transparent;"
+                                   "color:#6E6E73;font-size:12px;}"
+                                   "QToolButton:hover{color:#4FE6DA;}"));
+    expandButton_->setToolTip(
+        modulated ? QStringLiteral("Modulated (%1)").arg(
+                        QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]))
+                  : QStringLiteral("Show modulation"));
+}
+
+QString ModSlider::formatValue(float value) const {
+    const bool percent = displayScale_ > 1.0f;
+    return QStringLiteral("%1%2")
+        .arg(static_cast<double>(value) * displayScale_, 0, 'f', percent ? 0 : 2)
+        .arg(suffix_);
+}
+
+void ModSlider::updateValueText() {
+    if (editing_) return;
+    valueEdit_->setText(formatValue(config_.mode == core::ModMode::Basic
+                                       ? config_.base
+                                       : effective_));
+    valueEdit_->setToolTip(
+        config_.mode == core::ModMode::Basic
+            ? QStringLiteral("Double-click to type a value")
+            : QStringLiteral("Base %1 · double-click to edit base")
+                  .arg(formatValue(config_.base)));
+}
+
+bool ModSlider::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == valueEdit_ && event->type() == QEvent::MouseButtonDblClick) {
+        editing_ = true;
+        valueEdit_->setReadOnly(false);
+        valueEdit_->selectAll();
+        valueEdit_->setText(QString::number(
+            static_cast<double>(config_.base) * displayScale_, 'f',
+            displayScale_ > 1.0f ? 0 : 2));
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ModSlider::emitChange() {
     if (onChange_) onChange_(config_);
 }
 
-void ModSlider::rebuildSettings() {
-    while (QLayoutItem* item = settings_->takeAt(0)) {
+void ModSlider::rebuildBody() {
+    while (QLayoutItem* item = body_->takeAt(0)) {
         if (QWidget* widget = item->widget()) widget->deleteLater();
         delete item;
     }
 
     auto addRow = [this](const QString& label, QWidget* widget) {
         auto* row = new QHBoxLayout();
-        row->setSpacing(6);
+        row->setSpacing(5);
         auto* text = smallLabel(label, this);
-        text->setFixedWidth(54);
+        text->setFixedWidth(56);
         row->addWidget(text);
         row->addWidget(widget, 1);
-        settings_->addLayout(row);
+        body_->addLayout(row);
     };
 
-    if (config_.mode == core::ModMode::Basic) return;
+    if (config_.mode == core::ModMode::Basic) {
+        auto* note = smallLabel(QStringLiteral("Manual value. Pick a mode to modulate."),
+                                this);
+        note->setWordWrap(true);
+        body_->addWidget(note);
+        return;
+    }
 
     auto* depth = new QDoubleSpinBox(this);
     depth->setRange(0.0, 100.0);
@@ -207,32 +596,6 @@ void ModSlider::rebuildSettings() {
                 emitChange();
             });
     addRow(QStringLiteral("Depth"), depth);
-
-    auto* polarity = new QComboBox(this);
-    polarity->addItem(QStringLiteral("Bipolar"));
-    polarity->addItem(QStringLiteral("Unipolar"));
-    polarity->setCurrentIndex(config_.polarity == core::ModPolarity::Unipolar ? 1 : 0);
-    connect(polarity, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
-        config_.polarity = i == 1 ? core::ModPolarity::Unipolar : core::ModPolarity::Bipolar;
-        emitChange();
-    });
-    addRow(QStringLiteral("Polarity"), polarity);
-
-    auto addSeconds = [this, &addRow](const QString& label, float& field) {
-        auto* spin = new QDoubleSpinBox(this);
-        spin->setRange(0.0, 30.0);
-        spin->setDecimals(2);
-        spin->setSingleStep(0.01);
-        spin->setSuffix(QStringLiteral(" s"));
-        spin->setValue(field);
-        float* target = &field;
-        connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this, target](double value) {
-                    *target = static_cast<float>(value);
-                    emitChange();
-                });
-        addRow(label, spin);
-    };
 
     switch (config_.mode) {
     case core::ModMode::Timeline: {
@@ -266,7 +629,7 @@ void ModSlider::rebuildSettings() {
             config_.pingPong = on;
             emitChange();
         });
-        addRow(QStringLiteral("Shape"), pingPong);
+        addRow(QStringLiteral("Direction"), pingPong);
         break;
     }
     case core::ModMode::BpmSync: {
@@ -291,6 +654,18 @@ void ModSlider::rebuildSettings() {
             emitChange();
         });
         addRow(QStringLiteral("Shape"), shape);
+
+        auto* phase = new QDoubleSpinBox(this);
+        phase->setRange(0.0, 1.0);
+        phase->setDecimals(2);
+        phase->setSingleStep(0.05);
+        phase->setValue(config_.phase);
+        connect(phase, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double value) {
+                    config_.phase = static_cast<float>(value);
+                    emitChange();
+                });
+        addRow(QStringLiteral("Phase"), phase);
         break;
     }
     case core::ModMode::Envelope: {
@@ -299,9 +674,30 @@ void ModSlider::rebuildSettings() {
         shape->setCurrentIndex(static_cast<int>(config_.envelope));
         connect(shape, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
             config_.envelope = static_cast<core::EnvelopeShape>(i);
+            rebuildBody();
             emitChange();
         });
         addRow(QStringLiteral("Shape"), shape);
+
+        auto* curve = new EnvelopeCurve(this);
+        curve->setConfig(config_);
+        body_->addWidget(curve);
+
+        auto addSeconds = [this, &addRow](const QString& label, float& field) {
+            auto* spin = new QDoubleSpinBox(this);
+            spin->setRange(0.0, 30.0);
+            spin->setDecimals(2);
+            spin->setSingleStep(0.01);
+            spin->setSuffix(QStringLiteral(" s"));
+            spin->setValue(field);
+            float* target = &field;
+            connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this, target](double value) {
+                        *target = static_cast<float>(value);
+                        emitChange();
+                    });
+            addRow(label, spin);
+        };
 
         addSeconds(QStringLiteral("Attack"), config_.attack);
         addSeconds(QStringLiteral("Decay"), config_.decay);
@@ -365,7 +761,10 @@ void ModSlider::rebuildSettings() {
                     config_.smoothing = static_cast<float>(value);
                     emitChange();
                 });
-        addRow(QStringLiteral("Smooth"), smoothing);
+        addRow(QStringLiteral("Smoothing"), smoothing);
+
+        auto* meter = new BandMeter(this);
+        body_->addWidget(meter);
         break;
     }
     case core::ModMode::Dashboard: {
@@ -377,6 +776,12 @@ void ModSlider::rebuildSettings() {
             emitChange();
         });
         addRow(QStringLiteral("Dial"), index);
+
+        auto* note = smallLabel(QStringLiteral("Maps the dashboard dial 0..1 across the "
+                                               "slider range."),
+                                this);
+        note->setWordWrap(true);
+        body_->addWidget(note);
         break;
     }
     case core::ModMode::ExternalControl: {
@@ -385,7 +790,7 @@ void ModSlider::rebuildSettings() {
         kind->setCurrentIndex(static_cast<int>(config_.external));
         connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int i) {
             config_.external = static_cast<core::ExternalKind>(i);
-            rebuildSettings();
+            rebuildBody();
             emitChange();
         });
         addRow(QStringLiteral("Source"), kind);
