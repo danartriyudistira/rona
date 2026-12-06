@@ -35,6 +35,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -43,12 +44,15 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 
 #include "core/playback.h"
 #include "core/project.h"
 #include "platform/paths.h"
+#include "render/composition_source.h"
 #include "ui/clip_cell.h"
+#include "ui/interact_window.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
 
@@ -92,6 +96,56 @@ QString kindOf(const core::json& source) {
 }
 } // namespace
 
+/// A collapsible card inside the Clip inspector, with a section header like Resolume's
+/// clip panel sections.
+class InspectorSection : public QWidget {
+public:
+    explicit InspectorSection(const QString& title, QWidget* parent = nullptr)
+        : QWidget(parent) {
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->setSpacing(2);
+
+        header_ = new QToolButton(this);
+        header_->setText(title.toUpper());
+        header_->setCheckable(true);
+        header_->setChecked(true);
+        header_->setArrowType(Qt::DownArrow);
+        header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        header_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        header_->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;border-bottom:1px solid #232326;background:transparent;"
+            "color:#8E8E93;font-size:10px;font-weight:600;letter-spacing:1px;padding:3px 0;}"
+            "QToolButton:hover{color:#4FE6DA;}"));
+        outer->addWidget(header_);
+
+        body_ = new QWidget(this);
+        bodyLayout_ = new QVBoxLayout(body_);
+        bodyLayout_->setContentsMargins(2, 4, 0, 8);
+        bodyLayout_->setSpacing(5);
+        outer->addWidget(body_);
+
+        QObject::connect(header_, &QToolButton::toggled, this, [this](bool open) {
+            body_->setVisible(open);
+            header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+        });
+    }
+
+    void setOpen(bool open) {
+        header_->setChecked(open);
+        body_->setVisible(open);
+        header_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    }
+
+    QVBoxLayout* body() const { return bodyLayout_; }
+
+private:
+    QToolButton* header_ = nullptr;
+    QWidget* body_ = nullptr;
+    QVBoxLayout* bodyLayout_ = nullptr;
+};
+
+
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     comp_ = core::Composition::create_default();
     comp_.name = "Rona Set";
@@ -128,6 +182,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
     if (timer_) timer_->stop();
+#if defined(RONA_HAVE_OBS)
+    if (interactionSource_) {
+        if (clipPreview_) clipPreview_->setInteractionSource(nullptr);
+        obs_source_release(static_cast<obs_source_t*>(interactionSource_));
+        interactionSource_ = nullptr;
+    }
+#endif
     delete clipPreview_;
     clipPreview_ = nullptr;
     delete preview_;
@@ -449,6 +510,7 @@ void MainWindow::buildUi() {
     clipSelection_->setStyleSheet(QStringLiteral("color:#8E8E93;"));
     clipLayout->addWidget(clipSelection_);
     auto* clipScroll = new QScrollArea(clipPage);
+    clipScroll_ = clipScroll;
     clipScroll->setWidgetResizable(true);
     clipScroll->setFrameShape(QFrame::NoFrame);
     clipBody_ = new QWidget();
@@ -1125,6 +1187,10 @@ void MainWindow::tick() {
     }
 
     if (changed || gotThumbs) refreshGrid();
+
+    // Follow the previewed clip: interactive sources (Browser) become clickable once the
+    // renderer has created them, usually one frame after the preview changes.
+    syncPreviewInteraction();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -1228,6 +1294,88 @@ void MainWindow::setPreview(int layer, int column) {
         previewCell_ = std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
     }
     refreshGrid();
+    syncPreviewInteraction();
+}
+
+void MainWindow::syncPreviewInteraction() {
+#if defined(RONA_HAVE_OBS)
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (previewCell_) {
+            const auto [layer, column] = *previewCell_;
+            if (layer < comp_.layers.size()) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < clips.size() && clips[column]) clipId = clips[column]->id;
+            }
+        }
+    }
+
+    if (clipId == interactionClipId_) return;
+
+    if (interactionSource_) {
+        if (clipPreview_) clipPreview_->setInteractionSource(nullptr);
+        obs_source_release(static_cast<obs_source_t*>(interactionSource_));
+        interactionSource_ = nullptr;
+    }
+    interactionClipId_ = clipId;
+    if (clipId == 0) return;
+
+    // The renderer creates the source on its first frame after a preview change, so a
+    // miss simply means "try again on the next tick".
+    void* source = render::acquireSource(clipId);
+    if (!source) {
+        interactionClipId_ = 0;
+        return;
+    }
+
+    const uint32_t flags = obs_source_get_output_flags(static_cast<obs_source_t*>(source));
+    if (!(flags & OBS_SOURCE_INTERACTION)) {
+        obs_source_release(static_cast<obs_source_t*>(source));
+        return;
+    }
+
+    interactionSource_ = source;
+    if (clipPreview_) {
+        clipPreview_->setInteractionFitted(true);
+        clipPreview_->setInteractionSource(source);
+    }
+#endif
+}
+
+void MainWindow::openInteractWindow(int layer, int column) {
+#if defined(RONA_HAVE_OBS)
+    uint64_t clipId = 0;
+    QString name = QStringLiteral("Interact");
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clipId = clips[column]->id;
+        name = QString::fromStdString(clips[column]->name);
+    }
+
+    void* source = render::acquireSource(clipId);
+    if (!source) {
+        status_->setText(QStringLiteral("Preview or trigger the clip first"));
+        return;
+    }
+    if (!(obs_source_get_output_flags(static_cast<obs_source_t*>(source)) &
+          OBS_SOURCE_INTERACTION)) {
+        obs_source_release(static_cast<obs_source_t*>(source));
+        status_->setText(QStringLiteral("This source is not interactive"));
+        return;
+    }
+
+    auto* window = new InteractWindow(this, source, name.isEmpty() ? QStringLiteral("Interact")
+                                                                  : name);
+    window->show();
+    window->raise();
+#else
+    (void)layer;
+    (void)column;
+#endif
 }
 
 void MainWindow::openProject() {
@@ -1300,6 +1448,7 @@ void MainWindow::rebuildInspector() {
         if (QWidget* widget = item->widget()) widget->deleteLater();
         delete item;
     }
+    clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
     if (!lastCell_) return;
@@ -1312,33 +1461,57 @@ void MainWindow::rebuildInspector() {
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) {
-            clipSelection_->setText(QStringLiteral("Empty slot"));
+            clipSelection_->setText(
+                QStringLiteral("Empty slot. Double-click a source to fill it."));
             return;
         }
         clip = *clips[column];
     }
 
-    auto addRow = [this](const QString& label, QWidget* widget) {
-        auto* row = new QHBoxLayout();
-        auto* text = new QLabel(label, clipBody_);
-        text->setFixedWidth(74);
-        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        row->addWidget(text);
-        row->addWidget(widget, 1);
-        clipForm_->addLayout(row);
-    };
-
     const QString sourceId = QString::fromStdString(clip.source.value("id", std::string()));
     const QString type = QString::fromStdString(clip.source.value("type", std::string()));
+    const QString kind = kindOf(clip.source);
     core::json settings = (clip.source.contains("settings") && clip.source["settings"].is_object())
                               ? clip.source["settings"]
                               : core::json::object();
 
-    clipSelection_->setText(QStringLiteral("%1  ·  L%2 / C%3  ·  %4")
-                                .arg(QString::fromStdString(clip.name))
-                                .arg(layer + 1)
-                                .arg(column + 1)
-                                .arg(sourceId.isEmpty() ? type : sourceId));
+    clipSelection_->setVisible(false);
+
+    auto addRow = [this](QVBoxLayout* target, const QString& label, QWidget* widget) {
+        auto* row = new QHBoxLayout();
+        auto* text = new QLabel(label, clipBody_);
+        text->setFixedWidth(64);
+        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        row->addWidget(text);
+        row->addWidget(widget, 1);
+        target->addLayout(row);
+    };
+
+    auto addSection = [this](const QString& title) {
+        auto* section = new InspectorSection(title, clipBody_);
+        clipForm_->addWidget(section);
+        return section->body();
+    };
+
+    auto addInfo = [this](QVBoxLayout* target, const QString& label, const QString& value) {
+        auto* row = new QHBoxLayout();
+        auto* text = new QLabel(label, clipBody_);
+        text->setFixedWidth(64);
+        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        row->addWidget(text);
+        auto* data = new QLabel(value, clipBody_);
+        data->setWordWrap(true);
+        data->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;"));
+        row->addWidget(data, 1);
+        target->addLayout(row);
+    };
+
+    auto addNote = [this](QVBoxLayout* target, const QString& text) {
+        auto* note = new QLabel(text, clipBody_);
+        note->setWordWrap(true);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        target->addWidget(note);
+    };
 
     auto applySetting = [this, layer, column](const std::string& key, const core::json& value) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -1352,50 +1525,68 @@ void MainWindow::rebuildInspector() {
         render::sendSourceUpdate(mix_, std::move(update));
     };
 
-    auto addBool = [&](const QString& label, const std::string& key, bool fallback) {
+    auto updateClip = [this, layer, column](const std::function<void(core::Clip&)>& change) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        change(*clips[column]);
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column)) {
+            mix_.preview.clip = *clips[column];
+            mix_.preview.generation++;
+        }
+    };
+
+    auto addBool = [&](QVBoxLayout* target, const QString& label, const std::string& key,
+                       bool fallback) {
         auto* box = new QCheckBox(label, clipBody_);
         box->setChecked(settings.value(key, fallback));
         connect(box, &QCheckBox::toggled, this, [applySetting, key](bool on) {
             applySetting(key, on);
         });
-        clipForm_->addWidget(box);
+        target->addWidget(box);
     };
 
-    auto addInt = [&](const QString& label, const std::string& key, int fallback, int min,
-                      int max) {
+    auto addInt = [&](QVBoxLayout* target, const QString& label, const std::string& key,
+                      int fallback, int min, int max) {
         auto* spin = new QSpinBox(clipBody_);
         spin->setRange(min, max);
         spin->setValue(settings.value(key, fallback));
         connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this,
                 [applySetting, key](int value) { applySetting(key, value); });
-        addRow(label, spin);
+        addRow(target, label, spin);
     };
 
-    auto addText = [&](const QString& label, const std::string& key, const QString& fallback) {
+    auto addText = [&](QVBoxLayout* target, const QString& label, const std::string& key,
+                       const QString& fallback) {
         auto* edit = new QLineEdit(
             QString::fromStdString(settings.value(key, fallback.toStdString())), clipBody_);
         connect(edit, &QLineEdit::editingFinished, this, [applySetting, key, edit] {
             applySetting(key, edit->text().toStdString());
         });
-        addRow(label, edit);
+        addRow(target, label, edit);
     };
 
-    auto addPatch = [&](const QString& label, const QString& filter, auto apply) {
+    auto addPatch = [&](QVBoxLayout* target, const QString& label, const QString& filter,
+                        auto apply) {
         auto* button = new QPushButton(label, clipBody_);
-        button->setMinimumHeight(26);
+        button->setMinimumHeight(27);
         button->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#1A1A1C;border:1px solid #4FE6DA55;border-radius:4px;"
-            "color:#4FE6DA;} QPushButton:hover{background:#232326;}"));
+            "QPushButton{background:#132320;border:1px solid #4FE6DA;border-radius:4px;"
+            "color:#4FE6DA;font-weight:600;}"
+            "QPushButton:hover{background:#17302B;}"));
         connect(button, &QPushButton::clicked, this, [this, filter, apply] {
             const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Patch file"),
                                                               QString(), filter);
             if (!file.isEmpty()) apply(file);
         });
-        clipForm_->addWidget(button);
+        target->addWidget(button);
         return button;
     };
 
+    // --- header: live thumbnail, name, position, quick actions ---
     auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), clipBody_);
+    nameEdit->setPlaceholderText(QStringLiteral("Clip name"));
     connect(nameEdit, &QLineEdit::editingFinished, this, [this, layer, column, nameEdit] {
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -1405,55 +1596,168 @@ void MainWindow::rebuildInspector() {
         }
         refreshGrid();
     });
-    addRow(QStringLiteral("Name"), nameEdit);
+    clipForm_->addWidget(nameEdit);
 
+    QString detail;
+    if (sourceId == QStringLiteral("browser_source"))
+        detail = QString::fromStdString(settings.value("url", std::string()));
+    else if (sourceId == QStringLiteral("ffmpeg_source"))
+        detail = QString::fromStdString(settings.value(
+            "local_file", clip.source.value("path", std::string())));
+    else if (sourceId == QStringLiteral("image_source"))
+        detail = QString::fromStdString(
+            settings.value("file", clip.source.value("path", std::string())));
+    else if (sourceId == QStringLiteral("text_ft2_source_v2"))
+        detail = QString::fromStdString(settings.value("text", std::string()));
+    if (detail.isEmpty()) detail = sourceId.isEmpty() ? type : sourceId;
+
+    auto* headerRow = new QHBoxLayout();
+    auto* thumb = new QLabel(clipBody_);
+    thumb->setFixedSize(104, 58);
+    thumb->setAlignment(Qt::AlignCenter);
+    thumb->setStyleSheet(QStringLiteral(
+        "background:#0C0C0E;border:1px solid #232326;border-radius:4px;"
+        "color:#4A4A4F;font-size:9px;letter-spacing:1px;"));
+    const auto found = thumbs_.find(clip.id);
+    if (found != thumbs_.end() && !found->second.isNull()) {
+        thumb->setPixmap(found->second.scaled(102, 56, Qt::KeepAspectRatio,
+                                              Qt::SmoothTransformation));
+    } else {
+        thumb->setText(kind.isEmpty() ? QStringLiteral("CLIP") : kind);
+    }
+    headerRow->addWidget(thumb, 0, Qt::AlignTop);
+
+    auto* meta = new QVBoxLayout();
+    meta->setSpacing(3);
+    auto* badgeRow = new QHBoxLayout();
+    auto* badge = new QLabel(kind.isEmpty() ? QStringLiteral("OBS") : kind, clipBody_);
+    badge->setStyleSheet(QStringLiteral(
+        "background:#1A1A1C;border:1px solid #4FE6DA55;border-radius:3px;"
+        "color:#4FE6DA;font-size:9px;letter-spacing:1px;padding:1px 6px;"));
+    badge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    badgeRow->addWidget(badge);
+    badgeRow->addStretch();
+    meta->addLayout(badgeRow);
+
+    auto* position = new QLabel(
+        QStringLiteral("Layer %1  |  Column %2").arg(layer + 1).arg(column + 1), clipBody_);
+    position->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    meta->addWidget(position);
+
+    auto* detailLabel = new QLabel(detail, clipBody_);
+    detailLabel->setWordWrap(true);
+    detailLabel->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
+    meta->addWidget(detailLabel);
+    meta->addStretch();
+    headerRow->addLayout(meta, 1);
+    clipForm_->addLayout(headerRow);
+
+    auto* actions = new QHBoxLayout();
+    actions->setSpacing(5);
+    auto* previewButton = new QPushButton(QStringLiteral("Preview"), clipBody_);
+    previewButton->setToolTip(QStringLiteral("Show this clip in the preview monitor"));
+    auto* triggerButton = new QPushButton(QStringLiteral("Trigger"), clipBody_);
+    triggerButton->setToolTip(QStringLiteral("Play this clip now"));
+    triggerButton->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#132320;border:1px solid #4FE6DA;border-radius:4px;"
+        "color:#4FE6DA;font-weight:600;}QPushButton:hover{background:#17302B;}"));
+    auto* clearButton = new QPushButton(QStringLiteral("Clear"), clipBody_);
+    clearButton->setToolTip(QStringLiteral("Remove this clip from the slot"));
+    clearButton->setStyleSheet(QStringLiteral(
+        "QPushButton{color:#FF7A6E;border:1px solid #FF7A6E55;border-radius:4px;"
+        "background:transparent;}QPushButton:hover{background:#2A1715;}"));
+    for (QPushButton* button : {previewButton, triggerButton, clearButton})
+        button->setMinimumHeight(24);
+    connect(previewButton, &QPushButton::clicked, this,
+            [this, layer, column] { setPreview(layer, column); });
+    connect(triggerButton, &QPushButton::clicked, this,
+            [this, layer, column] { trigger(layer, column); });
+    connect(clearButton, &QPushButton::clicked, this, [this, layer, column] {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size())) return;
+            clips[column].reset();
+            if (layer < static_cast<int>(mix_.layers.size())) {
+                auto& rt = mix_.layers[layer];
+                if (rt.active && *rt.active == static_cast<size_t>(column)) {
+                    rt.active.reset();
+                    rt.clip_id = 0;
+                    rt.generation++;
+                }
+                if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
+            }
+            if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+                previewCell_->second == static_cast<size_t>(column)) {
+                mix_.preview.clip.reset();
+                mix_.preview.generation++;
+                previewCell_.reset();
+            }
+        }
+        refreshGrid();
+        rebuildInspector();
+    });
+    actions->addWidget(previewButton);
+    actions->addWidget(triggerButton);
+    actions->addWidget(clearButton);
+    clipForm_->addLayout(actions);
+
+    // --- source: patch file first, then parameters for this source type ---
+    QVBoxLayout* src = addSection(QStringLiteral("Source"));
     if (sourceId == QStringLiteral("browser_source")) {
-        addPatch(QStringLiteral("Patch HTML file..."),
+        addPatch(src, QStringLiteral("Patch HTML file..."),
                  QStringLiteral("HTML (*.html *.htm);;All files (*)"),
                  [applySetting](const QString& file) {
                      const QString local = QUrl::fromLocalFile(file).toString();
                      applySetting("local_file", true);
                      applySetting("url", local.toStdString());
                  });
-        addText(QStringLiteral("URL"), "url", QString());
+        auto* openInteract = new QPushButton(QStringLiteral("Open interactive window"), clipBody_);
+        openInteract->setMinimumHeight(26);
+        connect(openInteract, &QPushButton::clicked, this, [this, layer, column] {
+            openInteractWindow(layer, column);
+        });
+        src->addWidget(openInteract);
+        addText(src, QStringLiteral("URL"), "url", QString());
         auto* css = new QPlainTextEdit(
             QString::fromStdString(settings.value("css", std::string())), clipBody_);
-        css->setFixedHeight(56);
-        addRow(QStringLiteral("CSS"), css);
+        css->setFixedHeight(52);
+        addRow(src, QStringLiteral("CSS"), css);
         auto* applyCss = new QPushButton(QStringLiteral("Apply CSS"), clipBody_);
         connect(applyCss, &QPushButton::clicked, this, [applySetting, css] {
             applySetting("css", css->toPlainText().toStdString());
         });
-        addRow(QString(), applyCss);
-        addInt(QStringLiteral("Width"), "width", 1280, 16, 7680);
-        addInt(QStringLiteral("Height"), "height", 720, 16, 4320);
-        addInt(QStringLiteral("FPS"), "fps", 30, 1, 120);
-        addBool(QStringLiteral("Custom FPS"), "fps_custom", false);
-        addBool(QStringLiteral("Restart when active"), "restart_when_active", true);
-        addBool(QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
+        addRow(src, QString(), applyCss);
+        addInt(src, QStringLiteral("Width"), "width", 1280, 16, 7680);
+        addInt(src, QStringLiteral("Height"), "height", 720, 16, 4320);
+        addInt(src, QStringLiteral("FPS"), "fps", 30, 1, 120);
+        addBool(src, QStringLiteral("Custom FPS"), "fps_custom", false);
+        addBool(src, QStringLiteral("Restart when active"), "restart_when_active", true);
+        addBool(src, QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
-        addPatch(QStringLiteral("Patch media file..."),
+        addPatch(src, QStringLiteral("Patch media file..."),
                  QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"),
                  [applySetting](const QString& file) {
                      applySetting("is_local_file", true);
                      applySetting("local_file", file.toStdString());
                  });
-        addText(QStringLiteral("File"), "local_file", QString());
-        addBool(QStringLiteral("Loop"), "looping", true);
-        addBool(QStringLiteral("Restart on activate"), "restart_on_activate", false);
-        addBool(QStringLiteral("Hardware decode"), "hw_decode", true);
-        addBool(QStringLiteral("Clear on media end"), "clear_on_media_end", false);
-        addBool(QStringLiteral("Close when inactive"), "close_when_inactive", false);
+        addText(src, QStringLiteral("File"), "local_file", QString());
+        addBool(src, QStringLiteral("Loop"), "looping", true);
+        addBool(src, QStringLiteral("Restart on activate"), "restart_on_activate", false);
+        addBool(src, QStringLiteral("Hardware decode"), "hw_decode", true);
+        addBool(src, QStringLiteral("Clear on media end"), "clear_on_media_end", false);
+        addBool(src, QStringLiteral("Close when inactive"), "close_when_inactive", false);
     } else if (sourceId == QStringLiteral("image_source") || type == QStringLiteral("image")) {
-        addPatch(QStringLiteral("Patch image file..."),
+        addPatch(src, QStringLiteral("Patch image file..."),
                  QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"),
                  [applySetting](const QString& file) {
                      applySetting("file", file.toStdString());
                  });
-        addText(QStringLiteral("File"), "file", QString());
-        addBool(QStringLiteral("Unload when hidden"), "unload", false);
+        addText(src, QStringLiteral("File"), "file", QString());
+        addBool(src, QStringLiteral("Unload when hidden"), "unload", false);
     } else if (sourceId == QStringLiteral("text_ft2_source_v2")) {
-        addPatch(QStringLiteral("Patch font file..."),
+        addPatch(src, QStringLiteral("Patch font file..."),
                  QStringLiteral("Fonts (*.ttf *.otf);;All files (*)"),
                  [applySetting, settings](const QString& file) {
                      const int id = QFontDatabase::addApplicationFont(file);
@@ -1465,7 +1769,7 @@ void MainWindow::rebuildInspector() {
                      font["face"] = families.first().toStdString();
                      applySetting("font", font);
                  });
-        addText(QStringLiteral("Text"), "text", QString());
+        addText(src, QStringLiteral("Text"), "text", QString());
         core::json font = settings.contains("font") ? settings["font"] : core::json::object();
         auto* face = new QLineEdit(QString::fromStdString(font.value("face", std::string())),
                                    clipBody_);
@@ -1474,7 +1778,7 @@ void MainWindow::rebuildInspector() {
             updated["face"] = face->text().toStdString();
             applySetting("font", updated);
         });
-        addRow(QStringLiteral("Font"), face);
+        addRow(src, QStringLiteral("Font"), face);
         auto* size = new QSpinBox(clipBody_);
         size->setRange(6, 400);
         size->setValue(font.value("size", 72));
@@ -1484,7 +1788,7 @@ void MainWindow::rebuildInspector() {
                     updated["size"] = value;
                     applySetting("font", updated);
                 });
-        addRow(QStringLiteral("Size"), size);
+        addRow(src, QStringLiteral("Size"), size);
         const long long packed = settings.value("color1", static_cast<long long>(0xFFFFFFFF));
         QColor textColor(static_cast<int>(packed & 0xFF), static_cast<int>((packed >> 8) & 0xFF),
                          static_cast<int>((packed >> 16) & 0xFF),
@@ -1497,7 +1801,7 @@ void MainWindow::rebuildInspector() {
                                     (chosen.green() << 8) | chosen.red();
             applySetting("color1", value);
         });
-        addRow(QStringLiteral("Color"), colorEdit);
+        addRow(src, QStringLiteral("Color"), colorEdit);
     } else if (sourceId == QStringLiteral("color_source")) {
         const long long packed = settings.value("color", static_cast<long long>(0xFFFFFFFF));
         QColor color(static_cast<int>(packed & 0xFF), static_cast<int>((packed >> 8) & 0xFF),
@@ -1511,49 +1815,123 @@ void MainWindow::rebuildInspector() {
                                     (chosen.green() << 8) | chosen.red();
             applySetting("color", value);
         });
-        addRow(QStringLiteral("Color"), colorEdit);
-        addInt(QStringLiteral("Width"), "width", 1280, 16, 7680);
-        addInt(QStringLiteral("Height"), "height", 720, 16, 4320);
+        addRow(src, QStringLiteral("Color"), colorEdit);
+        addInt(src, QStringLiteral("Width"), "width", 1280, 16, 7680);
+        addInt(src, QStringLiteral("Height"), "height", 720, 16, 4320);
     } else if (sourceId == QStringLiteral("dshow_input")) {
-        addText(QStringLiteral("Device ID"), "video_device_id", QString());
-        auto* note = new QLabel(
-            QStringLiteral("Pemilih device kamera (list) menyusul; isi Device ID dari OBS."),
-            clipBody_);
-        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        note->setWordWrap(true);
-        clipForm_->addWidget(note);
+        addText(src, QStringLiteral("Device ID"), "video_device_id", QString());
+        addNote(src, QStringLiteral(
+                        "Camera device picker (list) comes next; paste the OBS device id here "
+                        "for now."));
     } else if (sourceId == QStringLiteral("window_capture")) {
-        addText(QStringLiteral("Window"), "window", QString());
-        auto* note = new QLabel(
-            QStringLiteral("Pemilih jendela (list) menyusul; isi Window id dari OBS."),
-            clipBody_);
-        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        note->setWordWrap(true);
-        clipForm_->addWidget(note);
+        addText(src, QStringLiteral("Window"), "window", QString());
+        addNote(src, QStringLiteral(
+                        "Window picker (list) comes next; paste the OBS window id here for "
+                        "now."));
     } else if (sourceId == QStringLiteral("monitor_capture")) {
-        addInt(QStringLiteral("Monitor ID"), "monitor_id", 0, 0, 64);
-        addBool(QStringLiteral("Capture cursor"), "capture_cursor", true);
+        addInt(src, QStringLiteral("Monitor ID"), "monitor_id", 0, 0, 64);
+        addBool(src, QStringLiteral("Capture cursor"), "capture_cursor", true);
     } else if (sourceId == QStringLiteral("game_capture")) {
-        auto* note = new QLabel(
-            QStringLiteral("Game Capture memakai properti OBS (pilih window/game) yang menyusul."),
-            clipBody_);
-        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        note->setWordWrap(true);
-        clipForm_->addWidget(note);
+        addNote(src, QStringLiteral(
+                        "Game Capture uses OBS properties (window/game picker) that come "
+                        "next."));
     } else if (sourceId == QStringLiteral("vlc_source")) {
-        addText(QStringLiteral("File"), "local_file", QString());
-        addBool(QStringLiteral("Loop"), "looping", true);
+        addPatch(src, QStringLiteral("Patch media file..."),
+                 QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi);;All files (*)"),
+                 [applySetting](const QString& file) {
+                     applySetting("local_file", file.toStdString());
+                 });
+        addText(src, QStringLiteral("File"), "local_file", QString());
+        addBool(src, QStringLiteral("Loop"), "looping", true);
     } else {
-        auto* note = new QLabel(
-            QStringLiteral("No editor yet for %1").arg(sourceId.isEmpty() ? type : sourceId),
-            clipBody_);
-        note->setStyleSheet(QStringLiteral("color:#6E6E73;"));
-        clipForm_->addWidget(note);
+        addNote(src, QStringLiteral("No editor yet for %1")
+                         .arg(sourceId.isEmpty() ? type : sourceId));
     }
 
+    // --- playback: Resolume-style clip transport ---
+    QVBoxLayout* playback = addSection(QStringLiteral("Playback"));
+    {
+        auto* playMode = new QComboBox(clipBody_);
+        playMode->addItem(QStringLiteral("Loop"));
+        playMode->addItem(QStringLiteral("Once & hold"));
+        playMode->addItem(QStringLiteral("Once & clear"));
+        playMode->setCurrentIndex(clip.play_mode == core::PlayMode::Loop          ? 0
+                                  : clip.play_mode == core::PlayMode::OnceHold    ? 1
+                                                                                  : 2);
+        connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClip](int index) {
+                    updateClip([index](core::Clip& c) {
+                        c.play_mode = index == 0   ? core::PlayMode::Loop
+                                      : index == 1 ? core::PlayMode::OnceHold
+                                                   : core::PlayMode::OnceClear;
+                    });
+                });
+        addRow(playback, QStringLiteral("Mode"), playMode);
+
+        auto* triggerStyle = new QComboBox(clipBody_);
+        triggerStyle->addItem(QStringLiteral("Normal"));
+        triggerStyle->addItem(QStringLiteral("Toggle"));
+        triggerStyle->setCurrentIndex(clip.trigger == core::TriggerStyle::Toggle ? 1 : 0);
+        connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClip](int index) {
+                    updateClip([index](core::Clip& c) {
+                        c.trigger = index == 1 ? core::TriggerStyle::Toggle
+                                               : core::TriggerStyle::Normal;
+                    });
+                });
+        addRow(playback, QStringLiteral("Trigger"), triggerStyle);
+
+        auto* autopilot = new QComboBox(clipBody_);
+        autopilot->addItem(QStringLiteral("Off"));
+        autopilot->addItem(QStringLiteral("Next clip"));
+        autopilot->addItem(QStringLiteral("Previous clip"));
+        autopilot->addItem(QStringLiteral("Random clip"));
+        autopilot->addItem(QStringLiteral("First clip"));
+        autopilot->addItem(QStringLiteral("Last clip"));
+        autopilot->setCurrentIndex(static_cast<int>(clip.autopilot));
+        connect(autopilot, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClip](int index) {
+                    updateClip([index](core::Clip& c) {
+                        c.autopilot = static_cast<core::Autopilot>(index);
+                    });
+                });
+        addRow(playback, QStringLiteral("Autopilot"), autopilot);
+    }
+
+    // --- info: what the renderer currently knows about this source ---
+    QVBoxLayout* info = addSection(QStringLiteral("Info"));
+    int liveWidth = 0;
+    int liveHeight = 0;
+    double liveSeconds = 0.0;
+#if defined(RONA_HAVE_OBS)
+    if (void* live = render::acquireSource(clip.id)) {
+        auto* source = static_cast<obs_source_t*>(live);
+        liveWidth = static_cast<int>(obs_source_get_width(source));
+        liveHeight = static_cast<int>(obs_source_get_height(source));
+        const int64_t duration = obs_source_media_get_duration(source);
+        if (duration > 0) liveSeconds = static_cast<double>(duration) / 1000.0;
+        obs_source_release(source);
+    }
+#endif
+    if (liveWidth <= 0) liveWidth = settings.value("width", 0);
+    if (liveHeight <= 0) liveHeight = settings.value("height", 0);
+    addInfo(info, QStringLiteral("Source"), sourceId.isEmpty() ? type : sourceId);
+    addInfo(info, QStringLiteral("Resolution"),
+            liveWidth > 0 && liveHeight > 0
+                ? QStringLiteral("%1 x %2").arg(liveWidth).arg(liveHeight)
+                : QStringLiteral("n/a (not playing)"));
+    if (liveSeconds > 0.0)
+        addInfo(info, QStringLiteral("Duration"),
+                QStringLiteral("%1 s").arg(liveSeconds, 0, 'f', 2));
+    addInfo(info, QStringLiteral("Position"),
+            QStringLiteral("Layer %1 / Column %2").arg(layer + 1).arg(column + 1));
+    addInfo(info, QStringLiteral("Clip ID"), QString::number(clip.id));
+
     clipForm_->addStretch();
+    if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
     if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
+
 void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {
         setPreview(lastCell_->first, lastCell_->second);
         return;
@@ -1679,6 +2057,12 @@ void MainWindow::addCuratedSource(const QString& id) {
         settings["url"] =
             "data:text/html,<body style='margin:0;background:%230E0E10;color:%234FE6DA;"
             "font:48px sans-serif;display:grid;place-items:center'>Rona Browser</body>";
+        const QString testUrl = qEnvironmentVariable("RONA_BROWSER_URL");
+        if (!testUrl.isEmpty()) {
+            settings["url"] = testUrl.toStdString();
+            settings["local_file"] = testUrl.startsWith(QStringLiteral("file:"),
+                                                        Qt::CaseInsensitive);
+        }
         settings["width"] = 1280;
         settings["height"] = 720;
         settings["fps_custom"] = false;

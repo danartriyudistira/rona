@@ -36,6 +36,9 @@ MixState* g_mix = nullptr;
 uint32_t g_outputW = 0;
 uint32_t g_outputH = 0;
 
+std::vector<struct CompositionStub*> g_contexts;
+std::mutex g_contextsMutex;
+
 void restoreViewport() {
     if (g_outputW && g_outputH) gs_set_viewport(0, 0, g_outputW, g_outputH);
 }
@@ -77,6 +80,7 @@ struct CompositionStub {
         double lastUsed = 0.0;
     };
     std::unordered_map<uint64_t, VideoEntry> videos;
+    std::mutex videosMutex;
     std::unordered_map<obs_source_t*, obs_source_t*> filters; // source -> opacity filter
     double nextEvict = 0.0;
 
@@ -525,15 +529,21 @@ void reorderLayers(CompositionStub* ctx) {
 }
 
 obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
-    const auto found = ctx->videos.find(clip.id);
-    if (found != ctx->videos.end()) {
-        found->second.lastUsed = now;
-        return found->second.src;
+    {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        const auto found = ctx->videos.find(clip.id);
+        if (found != ctx->videos.end()) {
+            found->second.lastUsed = now;
+            return found->second.src;
+        }
     }
 
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name);
-    if (source) ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
+    if (source) {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
+    }
     return source;
 }
 
@@ -554,12 +564,19 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
 
 void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {
     for (const SourceUpdate& update : updates) {
-        const auto it = ctx->videos.find(update.clip_id);
-        if (it == ctx->videos.end()) continue;
+        obs_source_t* source = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            const auto it = ctx->videos.find(update.clip_id);
+            if (it == ctx->videos.end()) continue;
+            source = obs_source_get_ref(it->second.src);
+        }
+        if (!source) continue;
         obs_data_t* settings = obs_data_create();
         applyJsonSettings(settings, update.settings);
-        obs_source_update(it->second.src, settings);
+        obs_source_update(source, settings);
         obs_data_release(settings);
+        obs_source_release(source);
     }
 }
 
@@ -802,9 +819,15 @@ void drawMix(CompositionStub* ctx) {
     // the output frame).
     for (const LayerView& layer : view.layers) {
         if (!layer.clip || !isObsClip(layer.clip->source)) continue;
-        const auto entry = ctx->videos.find(layer.clip->id);
-        if (entry != ctx->videos.end())
-            captureThumb(ctx, layer.clip->id, entry->second.src, view.time);
+        obs_source_t* source = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            const auto entry = ctx->videos.find(layer.clip->id);
+            if (entry != ctx->videos.end()) source = obs_source_get_ref(entry->second.src);
+        }
+        if (!source) continue;
+        captureThumb(ctx, layer.clip->id, source, view.time);
+        obs_source_release(source);
     }
 
     // Solid clips draw on top for now (video-only mixing is the focus).
@@ -829,19 +852,25 @@ void drawMix(CompositionStub* ctx) {
                 if (slot.source == src || slot.oldSource == src) return true;
             return false;
         };
-        for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
-            if (!isReferenced(it->second.src) && view.time - it->second.lastUsed > 30.0) {
-                obs_source_t* src = it->second.src;
-                if (auto f = ctx->filters.find(src); f != ctx->filters.end()) {
-                    obs_source_filter_remove(src, f->second);
-                    obs_source_release(f->second);
-                    ctx->filters.erase(f);
+        std::vector<obs_source_t*> evicted;
+        {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
+                if (!isReferenced(it->second.src) && view.time - it->second.lastUsed > 30.0) {
+                    evicted.push_back(it->second.src);
+                    it = ctx->videos.erase(it);
+                } else {
+                    ++it;
                 }
-                obs_source_release(src);
-                it = ctx->videos.erase(it);
-            } else {
-                ++it;
             }
+        }
+        for (obs_source_t* src : evicted) {
+            if (auto f = ctx->filters.find(src); f != ctx->filters.end()) {
+                obs_source_filter_remove(src, f->second);
+                obs_source_release(f->second);
+                ctx->filters.erase(f);
+            }
+            obs_source_release(src);
         }
     }
 }
@@ -916,11 +945,20 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
     if (w > 0) ctx->width = static_cast<uint32_t>(w);
     if (h > 0) ctx->height = static_cast<uint32_t>(h);
     ctx->isPreview = obs_data_get_bool(settings, "preview");
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        g_contexts.push_back(ctx);
+    }
     return ctx;
 }
 
 void compositionDestroy(void* data) {
     auto* ctx = static_cast<CompositionStub*>(data);
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        g_contexts.erase(std::remove(g_contexts.begin(), g_contexts.end(), ctx),
+                         g_contexts.end());
+    }
     obs_enter_graphics();
 
     stopPreview(ctx);
@@ -1044,6 +1082,21 @@ void setMixState(MixState* state) {
 #else
     (void)state;
 #endif
+}
+
+void* acquireSource(uint64_t clipId) {
+#if defined(RONA_HAVE_OBS)
+    std::lock_guard<std::mutex> contexts(g_contextsMutex);
+    for (CompositionStub* ctx : g_contexts) {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        const auto found = ctx->videos.find(clipId);
+        if (found != ctx->videos.end() && found->second.src)
+            return obs_source_get_ref(found->second.src);
+    }
+#else
+    (void)clipId;
+#endif
+    return nullptr;
 }
 
 void setOutputSize(uint32_t width, uint32_t height) {

@@ -1,11 +1,15 @@
 #pragma once
 
+#include <cstdint>
+
 namespace rona::render {
 
 /// Registers Rona's own libobs source types. Call once, after ObsHost::start().
-///
-/// Phase 0 only has `rona_composition`, a stub that clears to a time-varying colour so
-/// the tick/render path can be verified before the real mixer exists.
 void registerSources();
+
+/// Returns the live OBS source for `clipId` with an added reference, or nullptr when the
+/// clip has no source yet (not triggered). The caller must release it with
+/// obs_source_release.
+void* acquireSource(uint64_t clipId);
 
 } // namespace rona::render

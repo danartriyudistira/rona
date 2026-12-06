@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPixmap>
+#include <cstdint>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -78,6 +79,8 @@ private:
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
+    void syncPreviewInteraction();
+    void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
@@ -121,6 +124,7 @@ private:
     QWidget* clipBody_ = nullptr;
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;
+    QScrollArea* clipScroll_ = nullptr;
     QTabWidget* browserTabs_ = nullptr;
     QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
@@ -148,6 +152,8 @@ private:
     std::vector<QLabel*> layerLabels_;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
+    void* interactionSource_ = nullptr;
+    uint64_t interactionClipId_ = 0;
 };
 
 } // namespace rona::ui

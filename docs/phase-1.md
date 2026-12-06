@@ -129,6 +129,40 @@ secara live. Font yang di-patch didaftarkan ke `QFontDatabase` lalu keluarganya 
 
 Bukti: `docs/phase-1-clip-tab.png`.
 
+## Clip tab: layout ala Resolume — selesai
+
+Riset panel clip VJ (Resolume memakai header thumbnail + nama, lalu kartu seksi yang bisa
+dilipat) diterapkan ke tab **Clip**:
+
+- **Header**: thumbnail live 104×58 dari capture renderer, badge tipe (BRO/VID/TXT/...),
+  posisi Layer/Column, ringkasan URL/path, dan aksi cepat **Preview / Trigger / Clear**.
+- **SOURCE** (kartu bisa dilipat): tombol **Patch file** sebagai aksi utama, lalu parameter
+  khusus tipe sumber; Browser mendapat **Open interactive window**.
+- **PLAYBACK**: mode Loop / Once & hold / Once & clear, trigger Normal / Toggle, dan
+  Autopilot (Off, Next, Previous, Random, First, Last) — nilainya tersimpan di
+  `.syntetika` dan dipakai playback saat clip ditrigger.
+- **INFO**: source id, resolusi live, durasi live (media), posisi, dan clip id.
+- Tab Clip otomatis terbuka saat clip dipilih; scroll selalu kembali ke atas.
+- Env bantu: `RONA_BROWSER_URL=file:///...` memuat halaman uji saat start.
+
+## Preview interaktif (Browser) — selesai
+
+- `PreviewDisplay` meneruskan mouse press/release/move, wheel, keyboard, dan focus ke sumber
+  OBS lewat `obs_source_send_mouse_*` / `obs_source_send_key_click` / `obs_source_send_focus`.
+- Sumber interaktif dipilih otomatis dari clip yang sedang di-preview; referensinya diambil
+  lewat `render::acquireSource` (registry context komposisi), dan source harus punya flag
+  `OBS_SOURCE_INTERACTION`.
+- Koordinat dipetakan dengan memperhitungkan letterbox `SCALE_INNER`, sehingga klik jatuh
+  tepat di area video.
+- Klik pada preview memberi fokus Qt, lalu mengirim fokus ke OBS; mengetik langsung masuk ke
+  halaman.
+- Popup **Open interactive window** (1280×720) memakai widget yang sama untuk interaksi
+  besar tanpa mengubah layout.
+- Verifikasi: halaman uji berubah menjadi **CLICKED 1** dan input berisi **Rona VJ** setelah
+  klik dan ketik pada preview.
+
+Bukti: `docs/phase-1-interact.png`.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

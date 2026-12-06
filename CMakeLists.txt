@@ -27,6 +27,7 @@ qt_add_executable(rona WIN32
     src/render/mix_state.h
     src/render/composition_source.cpp
     src/ui/clip_cell.cpp
+    src/ui/interact_window.cpp
     src/ui/main_window.cpp
     src/ui/preview_display.cpp
     src/ui/theme.cpp
