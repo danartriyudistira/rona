@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace rona::render {
 
@@ -11,5 +12,8 @@ void registerSources();
 /// clip has no source yet (not triggered). The caller must release it with
 /// obs_source_release. Pass preview=true to get the preview monitor's instance.
 void* acquireSource(uint64_t clipId, bool preview = false);
+
+/// Registers a keyframe-dense proxy for a clip and switches any live source to it.
+void setProxy(uint64_t clipId, const std::string& path);
 
 } // namespace rona::render

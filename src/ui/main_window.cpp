@@ -23,6 +23,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
@@ -51,6 +52,7 @@
 
 #include "core/playback.h"
 #include "core/project.h"
+#include "media/proxy.h"
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "ui/clip_cell.h"
@@ -113,6 +115,55 @@ double clipSnapBoundary(double beat, int snap, double beatsPerBar = 4.0) {
     default:
         return beat;
     }
+}
+
+/// Source types offered by the Sources browser and by a cell's "Add source" menu.
+struct CuratedSource {
+    const char* label;
+    const char* id;
+};
+
+constexpr CuratedSource kCuratedSources[] = {
+    {"Media File", "ffmpeg_source"},         {"Image", "image_source"},
+    {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
+    {"Browser", "browser_source"},           {"Camera", "dshow_input"},
+    {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
+    {"Game Capture", "game_capture"},
+};
+
+bool isVideoFile(const QString& path) {
+    static const QStringList suffixes = {"mov", "mp4", "m4v", "mkv",
+                                         "webm", "avi", "mxf"};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+bool isImageFile(const QString& path) {
+    static const QStringList suffixes = {"png", "jpg", "jpeg", "gif", "webp", "bmp"};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+core::Clip makeVideoClip(const QString& path) {
+    core::Clip clip;
+    clip.name = QFileInfo(path).completeBaseName().toStdString();
+    core::json settings{{"is_local_file", true},
+                        {"local_file", path.toStdString()},
+                        {"looping", true},
+                        {"restart_on_activate", false},
+                        {"clear_on_media_end", false},
+                        {"hw_decode", true}};
+    clip.source = core::json{
+        {"type", "obs"}, {"id", "ffmpeg_source"}, {"settings", std::move(settings)}};
+    return clip;
+}
+
+core::Clip makeImageClip(const QString& path) {
+    core::Clip clip;
+    clip.name = QFileInfo(path).completeBaseName().toStdString();
+    clip.source = core::json{
+        {"type", "obs"},
+        {"id", "image_source"},
+        {"settings", {{"file", path.toStdString()}, {"unload", false}}}};
+    return clip;
 }
 } // namespace
 
@@ -571,16 +622,9 @@ void MainWindow::buildUi() {
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);
     auto* sourceList = new QListWidget(sourcesPage);
-    const std::pair<const char*, const char*> curated[] = {
-        {"Media File", "ffmpeg_source"},   {"Image", "image_source"},
-        {"Text", "text_ft2_source_v2"},    {"Color", "color_source"},
-        {"Browser", "browser_source"},     {"Camera", "dshow_input"},
-        {"Window Capture", "window_capture"}, {"Monitor Capture", "monitor_capture"},
-        {"Game Capture", "game_capture"},
-    };
-    for (const auto& [label, sourceIdValue] : curated) {
-        auto* item = new QListWidgetItem(QString::fromLatin1(label), sourceList);
-        item->setData(Qt::UserRole, QString::fromLatin1(sourceIdValue));
+    for (const auto& entry : kCuratedSources) {
+        auto* item = new QListWidgetItem(QString::fromLatin1(entry.label), sourceList);
+        item->setData(Qt::UserRole, QString::fromLatin1(entry.id));
     }
     connect(sourceList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
         if (item) addCuratedSource(item->data(Qt::UserRole).toString());
@@ -614,7 +658,8 @@ void MainWindow::buildUi() {
     status_ = new QLabel(QStringLiteral("Ready"), this);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
-        QStringLiteral("1-9 columns  ·  click plays  ·  Shift+click previews  ·  Esc clears preview"),
+        QStringLiteral("1-9 columns  ·  click plays  ·  Shift+click previews  ·  right-click "
+                       "empty cell to add a source  ·  drop files on a cell"),
         this);
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -917,6 +962,10 @@ void MainWindow::rebuildGrid() {
             });
             connect(cell, &ClipCell::menuRequested, this,
                     [this, layer, c](const QPoint& pos) { showClipMenu(layer, c, pos); });
+            connect(cell, &ClipCell::filesDropped, this,
+                    [this, layer, c](const QStringList& paths) {
+                        addFilesAt(paths, layer, c);
+                    });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             rowLayout->addWidget(cell);
         }
@@ -1246,18 +1295,46 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     core::PlayMode playMode = core::PlayMode::Loop;
     core::TriggerStyle triggerStyle = core::TriggerStyle::Normal;
     core::Autopilot autopilot = core::Autopilot::Off;
+    bool empty = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        playMode = clips[column]->play_mode;
-        triggerStyle = clips[column]->trigger;
-        autopilot = clips[column]->autopilot;
+        if (column < 0 || column >= static_cast<int>(clips.size())) return;
+        if (!clips[column]) {
+            empty = true;
+        } else {
+            playMode = clips[column]->play_mode;
+            triggerStyle = clips[column]->trigger;
+            autopilot = clips[column]->autopilot;
+        }
     }
 
     QMenu menu(this);
+
+    if (empty) {
+        // Empty slot: offer the same source types as the Sources browser, loaded straight
+        // into this cell instead of the first free slot of the selected layer.
+        QMenu* add = menu.addMenu(QStringLiteral("Add source"));
+        for (const auto& entry : kCuratedSources) {
+            QAction* action = add->addAction(QString::fromLatin1(entry.label));
+            action->setData(QString::fromLatin1(entry.id));
+        }
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Clear layer"))->setObjectName(QStringLiteral("clear"));
+
+        const QAction* chosen = menu.exec(globalPos);
+        if (!chosen) return;
+        if (chosen->objectName() == QStringLiteral("clear")) {
+            clearLayer(layer);
+            return;
+        }
+        if (chosen->data().isValid())
+            addCuratedSourceAt(chosen->data().toString(), layer, column);
+        return;
+    }
+
     menu.addAction(QStringLiteral("Preview clip"))
         ->setObjectName(QStringLiteral("preview"));
     menu.addAction(QStringLiteral("Trigger now"))->setObjectName(QStringLiteral("trigger"));
@@ -1740,6 +1817,39 @@ void MainWindow::scheduleTrimSnap() {
 #endif
 }
 
+void MainWindow::ensureProxyForClip(uint64_t clipId, const std::string& path) {
+    if (clipId == 0 || path.empty()) return;
+    if (status_) status_->setText(QStringLiteral("Building proxy for clip %1...").arg(clipId));
+    media::ensureProxy(clipId, path, Paths::cacheDir().toStdString(),
+                       [this, clipId](uint64_t id, std::string proxy) {
+                           if (proxy.empty()) return;
+                           QMetaObject::invokeMethod(
+                               this,
+                               [this, id, proxy] {
+                                   render::setProxy(id, proxy);
+                                   if (status_)
+                                       status_->setText(QStringLiteral(
+                                           "Proxy ready for clip %1").arg(id));
+                               },
+                               Qt::QueuedConnection);
+                       });
+}
+
+void MainWindow::ensureProxyForLastClip(const std::string& path) {
+    if (!lastCell_) return;
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clipId = clips[column]->id;
+    }
+    ensureProxyForClip(clipId, path);
+}
+
 void MainWindow::openInteractWindow(int layer, int column) {
 #if defined(RONA_HAVE_OBS)
     uint64_t clipId = 0;
@@ -1808,6 +1918,24 @@ void MainWindow::openProject() {
     rebuildInspector();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     status_->setText(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
+
+    // Rebuild/attach proxies for media clips from the loaded project.
+    {
+        std::vector<std::pair<uint64_t, std::string>> media;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (const auto& layer : comp_.layers) {
+            for (const auto& slot : layer.clips) {
+                if (!slot) continue;
+                const std::string id = slot->source.value("id", std::string());
+                if (id != "ffmpeg_source" && id != "vlc_source") continue;
+                if (!slot->source.contains("settings")) continue;
+                const std::string file = slot->source["settings"].value(
+                    "local_file", std::string());
+                if (!file.empty()) media.emplace_back(slot->id, file);
+            }
+        }
+        for (const auto& [id, file] : media) ensureProxyForClip(id, file);
+    }
 }
 
 void MainWindow::saveProject(bool saveAs) {
@@ -2146,7 +2274,8 @@ void MainWindow::rebuildInspector() {
         addBool(src, QStringLiteral("Restart when active"), "restart_when_active", true);
         addBool(src, QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
-        auto applyMediaPath = [this, layer, column, applySetting](const QString& file) {
+        auto applyMediaPath = [this, layer, column, applySetting,
+                               clipId = clip.id](const QString& file) {
             applySetting("is_local_file", true);
             applySetting("local_file", file.toStdString());
             {
@@ -2156,6 +2285,7 @@ void MainWindow::rebuildInspector() {
                     clips[column]->source.value("type", std::string()) == "video")
                     clips[column]->source["path"] = file.toStdString();
             }
+            ensureProxyForClip(clipId, file.toStdString());
         };
         addPatch(src, QStringLiteral("Patch media file..."),
                  QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"),
@@ -2696,17 +2826,7 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
     }
 }
 void MainWindow::addVideo(const QString& path) {
-    core::Clip clip;
-    clip.name = QFileInfo(path).completeBaseName().toStdString();
-    core::json settings{{"is_local_file", true},
-                        {"local_file", path.toStdString()},
-                        {"looping", true},
-                        {"restart_on_activate", false},
-                        {"clear_on_media_end", false},
-                        {"hw_decode", true}};
-    clip.source = core::json{
-        {"type", "obs"}, {"id", "ffmpeg_source"}, {"settings", std::move(settings)}};
-    placeClip(std::move(clip));
+    if (placeClip(makeVideoClip(path))) ensureProxyForLastClip(path.toStdString());
 }
 
 bool MainWindow::placeClip(core::Clip clip) {
@@ -2739,7 +2859,26 @@ bool MainWindow::placeClip(core::Clip clip) {
     return true;
 }
 
-void MainWindow::addCuratedSource(const QString& id) {
+bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+
+    auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size())) return false;
+    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+
+    clip.id = comp_.next_id++;
+    clips[column] = std::move(clip);
+    lastCell_ = std::make_pair(layer, column);
+    refreshGrid();
+    if (fire) trigger(layer, column);
+    rebuildInspector();
+    return true;
+}
+
+void MainWindow::addCuratedSource(const QString& id) { addCuratedSourceAt(id, -1, -1); }
+
+void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     core::json source = core::json::object();
     source["type"] = "obs";
     source["id"] = id.toStdString();
@@ -2810,7 +2949,43 @@ void MainWindow::addCuratedSource(const QString& id) {
     core::Clip clip;
     clip.name = name.toStdString();
     clip.source = source;
-    placeClip(std::move(clip));
+    const bool mediaSource =
+        id == QStringLiteral("ffmpeg_source") || id == QStringLiteral("vlc_source");
+    const std::string localFile = settings.value("local_file", std::string());
+
+    const bool placed = layer >= 0 && column >= 0
+                            ? placeClipAt(layer, column, std::move(clip))
+                            : placeClip(std::move(clip));
+    if (placed && mediaSource && !localFile.empty()) ensureProxyForLastClip(localFile);
+}
+
+void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
+    if (paths.isEmpty() || layer < 0 || column < 0) return;
+    if (layer >= static_cast<int>(comp_.layers.size())) return;
+
+    int slot = column;
+    int first = -1;
+    bool firstFile = true;
+    for (const QString& path : paths) {
+        const bool video = isVideoFile(path);
+        if (!video && !isImageFile(path)) continue;
+
+        if (!firstFile) {
+            // Extra files fill the next free cells; never overwrite other clips.
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const auto& clips = comp_.layers[layer].clips;
+            while (slot < static_cast<int>(clips.size()) && clips[slot]) ++slot;
+            if (slot >= static_cast<int>(clips.size())) break;
+        }
+
+        core::Clip clip = video ? makeVideoClip(path) : makeImageClip(path);
+        if (!placeClipAt(layer, slot, std::move(clip), false)) break;
+        if (first < 0) first = slot;
+        if (video) ensureProxyForLastClip(path.toStdString());
+        firstFile = false;
+        ++slot;
+    }
+    if (first >= 0) trigger(layer, first);
 }
 
 void MainWindow::addVideosDialog() {

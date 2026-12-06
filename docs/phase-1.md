@@ -329,6 +329,24 @@ Clip Inspector/state/serialisasi).
 
 Test: **122 assertion / 14 test case** lulus.
 
+## Proxy trim presisi (keyframe-dense) — selesai
+
+`ffmpeg_source` hanya bisa seek ke keyframe, jadi In tidak presisi. Sekarang tiap media
+clip membuat **proxy H.264 dengan keyframe tiap 250 ms**:
+
+- `src/media/proxy.*` menjalankan `ffmpeg.exe` (di samping `rona.exe`) secara background:
+  `-an -c:v libx264 -preset ultrafast -crf 20 -force_key_frames expr:gte(t,n_forced*0.25)`.
+- Cache: `%LOCALAPPDATA%\Rona\Cache\Proxies\<hash>.mp4` (hash path + mtime + size).
+- `render::setProxy(clipId, path)` menyimpan path dan mengganti `local_file` sumber yang
+  hidup; clip yang dibuat setelahnya langsung memakai proxy.
+- UI menampilkan status “Building proxy…” / “Proxy ready”, lalu In di-snap ke keyframe
+  proxy (~0.25 s) sehingga jauh lebih presisi.
+- `scripts/fetch-ffmpeg.ps1` mengunduh `ffmpeg.exe` ke `vendor/ffmpeg` sekali; CMake
+  menyalinnya ke folder build. Tanpa ffmpeg, aplikasi tetap berjalan dengan sumber asli.
+
+Catatan: proxy video-only (audio tetap di-mute), dan pembuatan proxy untuk file panjang
+memakan waktu/disk pada pemakaian pertama.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**
@@ -438,6 +456,19 @@ Bukti: `docs/phase-1-preview.png`.
 - Semua parameter clip (play mode, trigger, autopilot, speed, sync, transform, effects)
   ikut tersimpan. State runtime (aktif/preview/antre) tidak disimpan.
 - Test round-trip dengan media: **67 assertion / 11 test case** lulus.
+
+## Load source per kotak clip — selesai
+
+- **Klik kanan sel kosong → Add source** menampilkan tipe yang sama dengan tab Sources;
+  file dialog menaruh clip langsung di sel itu, bukan di kolom kosong pertama layer aktif.
+- **Drag & drop** file dari Explorer ke sel mana pun: video
+  (`mov/mp4/m4v/mkv/webm/avi/mxf`) menjadi `ffmpeg_source`, gambar
+  (`png/jpg/jpeg/gif/webp/bmp`) menjadi `image_source`. File tambahan mengisi sel kosong
+  berikutnya, tidak menimpa clip lain.
+- Sel diberi border cyan putus-putus saat file diseret di atasnya; clip yang dijatuhkan
+  langsung ditrigger dan video tetap membangun proxy seperti **Add Videos**.
+- Implementasi: `MainWindow::placeClipAt`, `addCuratedSourceAt`, `addFilesAt`, dan
+  `ClipCell::filesDropped`.
 
 ## Berikutnya
 

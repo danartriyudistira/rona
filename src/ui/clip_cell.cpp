@@ -1,15 +1,40 @@
 #include "ui/clip_cell.h"
 
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QIcon>
 #include <QLabel>
+#include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace rona::ui {
 namespace {
+
+QStringList localFiles(const QMimeData* mime) {
+    QStringList files;
+    if (!mime || !mime->hasUrls()) return files;
+    for (const QUrl& url : mime->urls()) {
+        if (!url.isLocalFile()) continue;
+        const QString path = url.toLocalFile();
+        if (QFileInfo(path).isFile()) files.append(path);
+    }
+    return files;
+}
+
+bool acceptsFiles(const QMimeData* mime) {
+    if (!mime || !mime->hasUrls()) return false;
+    for (const QUrl& url : mime->urls())
+        if (url.isLocalFile()) return true;
+    return false;
+}
 
 QColor kindColor(const QString& kind) {
     if (kind == QStringLiteral("GEN")) return QColor("#BF5AF2");
@@ -31,6 +56,7 @@ QString clipNameText(const QPushButton* title, const QString& name) {
 ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
     setFixedSize(132, 96);
     setAttribute(Qt::WA_Hover, true);
+    setAcceptDrops(true);
 
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(2, 2, 2, 2);
@@ -159,7 +185,11 @@ void ClipCell::paintEvent(QPaintEvent*) {
     QColor border("#353538");
     qreal width = 1.0;
     Qt::PenStyle style = Qt::SolidLine;
-    if (error_) {
+    if (dropActive_) {
+        border = QColor("#4FE6DA");
+        width = 2.0;
+        style = Qt::DashLine;
+    } else if (error_) {
         border = QColor("#FF453A");
         width = 2.0;
     } else if (queued_) {
@@ -180,8 +210,44 @@ void ClipCell::paintEvent(QPaintEvent*) {
     QPen pen(border, width);
     pen.setStyle(style);
     painter.setPen(pen);
-    painter.setBrush(QColor("#161618"));
+    painter.setBrush(dropActive_ ? QColor("#10201E") : QColor("#161618"));
     painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
+}
+
+void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
+    if (!acceptsFiles(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+    dropActive_ = true;
+    update();
+    event->acceptProposedAction();
+}
+
+void ClipCell::dragMoveEvent(QDragMoveEvent* event) {
+    if (!acceptsFiles(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+}
+
+void ClipCell::dragLeaveEvent(QDragLeaveEvent* event) {
+    dropActive_ = false;
+    update();
+    event->accept();
+}
+
+void ClipCell::dropEvent(QDropEvent* event) {
+    const QStringList files = localFiles(event->mimeData());
+    dropActive_ = false;
+    update();
+    if (files.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    emit filesDropped(files);
 }
 
 void ClipCell::resizeEvent(QResizeEvent* event) {

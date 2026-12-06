@@ -3,8 +3,13 @@
 #include <QPoint>
 #include <QPixmap>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QLabel;
 class QPushButton;
 
@@ -26,10 +31,16 @@ signals:
     void playClicked();
     void previewClicked();
     void menuRequested(const QPoint& globalPos);
+    /// Local files dropped onto this cell.
+    void filesDropped(const QStringList& paths);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     void applyStyle();
@@ -47,6 +58,7 @@ private:
     bool preview_ = false;
     bool selected_ = false;
     bool error_ = false;
+    bool dropActive_ = false;
     QString kind_;
 };
 

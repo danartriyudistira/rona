@@ -38,6 +38,8 @@ uint32_t g_outputH = 0;
 
 std::vector<struct CompositionStub*> g_contexts;
 std::mutex g_contextsMutex;
+std::unordered_map<uint64_t, std::string> g_proxies;
+std::mutex g_proxiesMutex;
 
 void restoreViewport() {
     if (g_outputW && g_outputH) gs_set_viewport(0, 0, g_outputW, g_outputH);
@@ -594,6 +596,19 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name);
     if (source) {
+        std::string proxy;
+        {
+            std::lock_guard<std::mutex> lock(g_proxiesMutex);
+            const auto it = g_proxies.find(clip.id);
+            if (it != g_proxies.end()) proxy = it->second;
+        }
+        if (!proxy.empty()) {
+            obs_data_t* settings = obs_data_create();
+            obs_data_set_bool(settings, "is_local_file", true);
+            obs_data_set_string(settings, "local_file", proxy.c_str());
+            obs_source_update(source, settings);
+            obs_data_release(settings);
+        }
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
     }
@@ -697,6 +712,8 @@ void resetContext(CompositionStub* ctx) {
     ctx->captured.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
+    std::lock_guard<std::mutex> lock(g_proxiesMutex);
+    g_proxies.clear();
 }
 
 /// Releases sources that are not in any scene and have been idle for a while. Keeps
@@ -1255,6 +1272,41 @@ void setMixState(MixState* state) {
     g_mix = state;
 #else
     (void)state;
+#endif
+}
+
+void setProxy(uint64_t clipId, const std::string& path) {
+#if defined(RONA_HAVE_OBS)
+    {
+        std::lock_guard<std::mutex> lock(g_proxiesMutex);
+        if (path.empty())
+            g_proxies.erase(clipId);
+        else
+            g_proxies[clipId] = path;
+    }
+    if (path.empty()) return;
+
+    std::vector<obs_source_t*> sources;
+    {
+        std::lock_guard<std::mutex> contexts(g_contextsMutex);
+        for (CompositionStub* ctx : g_contexts) {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            const auto found = ctx->videos.find(clipId);
+            if (found != ctx->videos.end() && found->second.src)
+                sources.push_back(obs_source_get_ref(found->second.src));
+        }
+    }
+    for (obs_source_t* source : sources) {
+        obs_data_t* settings = obs_data_create();
+        obs_data_set_bool(settings, "is_local_file", true);
+        obs_data_set_string(settings, "local_file", path.c_str());
+        obs_source_update(source, settings);
+        obs_data_release(settings);
+        obs_source_release(source);
+    }
+#else
+    (void)clipId;
+    (void)path;
 #endif
 }
 

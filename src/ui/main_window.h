@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QStringList>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -54,6 +55,9 @@ public:
 
     void addVideo(const QString& path);
     void addCuratedSource(const QString& id);
+    /// Load a source straight into an explicit grid cell (menu / drag and drop).
+    void addCuratedSourceAt(const QString& id, int layer, int column);
+    void addFilesAt(const QStringList& paths, int layer, int column);
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
@@ -70,6 +74,7 @@ private:
     void applyColumnLocked(int column);
     void cancelQueuesLocked();
     bool placeClip(core::Clip clip);
+    bool placeClipAt(int layer, int column, core::Clip clip, bool fire = true);
     QWidget* makeLayerStrip(int layer);
     void updateEdgeIndicators();
     void buildUi();
@@ -87,6 +92,8 @@ private:
     void updateClipTransport();
     void enforceUiTransport();
     void scheduleTrimSnap();
+    void ensureProxyForClip(uint64_t clipId, const std::string& path);
+    void ensureProxyForLastClip(const std::string& path);
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;

@@ -26,6 +26,7 @@ qt_add_executable(rona WIN32
     src/platform/paths.cpp
     src/render/mix_state.h
     src/render/composition_source.cpp
+    src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
@@ -84,6 +85,13 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
         COMMENT "Copying Rona assets next to rona.exe")
+    if(EXISTS "${CMAKE_SOURCE_DIR}/vendor/ffmpeg/ffmpeg.exe")
+        add_custom_command(TARGET rona POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_SOURCE_DIR}/vendor/ffmpeg/ffmpeg.exe"
+                    "$<TARGET_FILE_DIR:rona>/ffmpeg.exe"
+            COMMENT "Copying ffmpeg next to rona.exe (proxy builder)")
+    endif()
 
     if(WIN32 AND EXISTS "${RONA_OBS_ROOT}/qt/Qt6Core.dll")
         # obs-browser is built against OBS's Qt (6.11.x). Deploy that runtime so the
