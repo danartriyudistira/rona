@@ -9,10 +9,10 @@ Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
 ## Status
 
-Phase 1 — core C++ + first usable UI. `rona.exe` opens a 4×8 clip grid with layer strips,
-BPM/TAP/master and a live output; load videos with **Add Videos…** or pass a file on the
-command line. Core model and JSON round-trip are covered by 43 Catch2 assertions
-(`scripts/test.ps1`). Video layering (opacity/blend for video) is the next milestone.
+Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
+modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
+`.syntetika` project save/load with media. Core tests: 67 assertions in 11 cases
+(`scripts/test.ps1`). Next: clip inspector, effects, audio reactivity.
 
 ## Build
 

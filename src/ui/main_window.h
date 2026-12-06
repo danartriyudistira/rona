@@ -53,6 +53,8 @@ private:
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
     void keyPressEvent(QKeyEvent* event) override;
+    void openProject();
+    void saveProject(bool saveAs);
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -76,6 +78,7 @@ private:
     std::vector<std::optional<size_t>> errorColumn_;
     std::optional<std::pair<size_t, size_t>> previewCell_;
     std::optional<std::pair<int, int>> lastCell_;
+    std::string projectPath_;
 
     std::vector<QPushButton*> cells_;
     std::vector<QPushButton*> headers_;

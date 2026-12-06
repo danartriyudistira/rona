@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLayoutItem>
 #include <QMenu>
+#include <QMenuBar>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -26,6 +27,7 @@
 #include <mutex>
 
 #include "core/playback.h"
+#include "core/project.h"
 #include "ui/preview_display.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -116,6 +118,17 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::buildUi() {
+    QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("File"));
+    auto* open = fileMenu->addAction(QStringLiteral("Open…"));
+    open->setShortcut(QKeySequence::Open);
+    connect(open, &QAction::triggered, this, &MainWindow::openProject);
+    auto* save = fileMenu->addAction(QStringLiteral("Save"));
+    save->setShortcut(QKeySequence::Save);
+    connect(save, &QAction::triggered, this, [this] { saveProject(false); });
+    auto* saveAs = fileMenu->addAction(QStringLiteral("Save As…"));
+    saveAs->setShortcut(QKeySequence::SaveAs);
+    connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+
     auto* bar = addToolBar(QStringLiteral("Transport"));
     bar->setMovable(false);
 
@@ -562,8 +575,68 @@ void MainWindow::setPreview(int layer, int column) {
     refreshGrid();
 }
 
-void MainWindow::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_P && lastCell_) {
+void MainWindow::openProject() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Open project"), QString(),
+        QStringLiteral("Syntetika project (*.syntetika);;All files (*)"));
+    if (path.isEmpty()) return;
+
+    core::Composition loaded;
+    const auto result = core::loadProject(path.toStdString(), loaded);
+    if (!result.ok) {
+        status_->setText(QStringLiteral("Open failed: %1")
+                             .arg(QString::fromStdString(result.error)));
+        return;
+    }
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_ = std::move(loaded);
+        mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+        errorColumn_.assign(comp_.layers.size(), std::nullopt);
+        previewCell_.reset();
+        lastCell_.reset();
+    }
+
+    projectPath_ = path.toStdString();
+    rebuildGrid();
+    refreshGrid();
+    setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
+    status_->setText(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::saveProject(bool saveAs) {
+    QString path = QString::fromStdString(projectPath_);
+    if (saveAs || path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save project"), QStringLiteral("Untitled.syntetika"),
+            QStringLiteral("Syntetika project (*.syntetika)"));
+        if (path.isEmpty()) return;
+        if (!path.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
+            path += QStringLiteral(".syntetika");
+    }
+
+    core::Composition snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        snapshot = comp_;
+    }
+
+    const auto result = core::saveProject(path.toStdString(), snapshot);
+    if (!result.ok) {
+        status_->setText(QStringLiteral("Save failed: %1")
+                             .arg(QString::fromStdString(result.error)));
+        return;
+    }
+
+    projectPath_ = path.toStdString();
+    setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
+    status_->setText(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {
         setPreview(lastCell_->first, lastCell_->second);
         return;
     }

@@ -1,0 +1,280 @@
+#include "core/project.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <miniz.h>
+#include <nlohmann/json.hpp>
+
+#include "core/model.h"
+
+namespace rona::core {
+namespace {
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+constexpr const char* kManifest = ".package/manifest.json";
+constexpr const char* kComposition = "visuals/composition.json";
+constexpr const char* kMediaPrefix = "visuals/media/";
+
+std::string isoNow() {
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &now);
+#else
+    gmtime_r(&now, &tm);
+#endif
+    char buf[32]{};
+    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return buf;
+}
+
+std::string randomId() {
+    std::random_device rd;
+    std::mt19937_64 gen(rd());
+    std::uniform_int_distribution<uint64_t> dist;
+    char buf[33]{};
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx",
+                  static_cast<unsigned long long>(dist(gen)),
+                  static_cast<unsigned long long>(dist(gen)));
+    return buf;
+}
+
+std::string cacheRoot() {
+    const char* local = std::getenv("LOCALAPPDATA");
+    fs::path base = local ? fs::path(local) : fs::temp_directory_path();
+    return (base / "Rona" / "Cache" / "Projects").string();
+}
+
+bool readFile(const std::string& path, std::vector<char>& out) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    file.seekg(0, std::ios::end);
+    const auto size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(size));
+    file.read(out.data(), size);
+    return file.good() || file.eof();
+}
+
+// Walks every clip source in the composition JSON and rewrites its "path".
+void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& mapping) {
+    if (value.is_array()) {
+        for (auto& item : value) rewriteSourcePaths(item, mapping);
+        return;
+    }
+    if (!value.is_object()) return;
+
+    if (auto source = value.find("source"); source != value.end() && source->is_object()) {
+        auto path = source->find("path");
+        if (path != source->end() && path->is_string()) {
+            const auto found = mapping.find(path->get<std::string>());
+            if (found != mapping.end()) *path = found->second;
+        }
+    }
+    for (auto& [key, child] : value.items()) {
+        (void)key;
+        rewriteSourcePaths(child, mapping);
+    }
+}
+
+std::string baseName(const std::string& path) { return fs::path(path).filename().string(); }
+
+std::vector<std::string> collectMediaPaths(const json& value) {
+    std::vector<std::string> paths;
+    std::function<void(const json&)> walk = [&](const json& node) {
+        if (node.is_array()) {
+            for (const auto& item : node) walk(item);
+            return;
+        }
+        if (!node.is_object()) return;
+        if (auto source = node.find("source"); source != node.end() && source->is_object()) {
+            auto path = source->find("path");
+            if (path != source->end() && path->is_string())
+                paths.push_back(path->get<std::string>());
+        }
+        for (const auto& [key, child] : node.items()) {
+            (void)key;
+            walk(child);
+        }
+    };
+    walk(value);
+    return paths;
+}
+
+bool zipAdd(mz_zip_archive& zip, const std::string& name, const void* data, size_t size,
+            mz_uint level) {
+    return mz_zip_writer_add_mem(&zip, name.c_str(), data, size, level) == MZ_TRUE;
+}
+
+} // namespace
+
+ProjectResult saveProject(const std::string& path, const Composition& comp) {
+    ProjectResult result;
+
+    json composition = comp;
+    std::map<std::string, std::string> rewrite;
+    std::vector<std::pair<std::string, std::string>> media; // entry name -> source path
+
+    const std::vector<std::string> paths = collectMediaPaths(composition);
+    int counter = 0;
+    for (const std::string& original : paths) {
+        if (original.empty() || rewrite.count(original)) continue;
+        std::error_code ec;
+        if (!fs::is_regular_file(original, ec)) continue;
+
+        std::string name = baseName(original);
+        std::string entry = std::string(kMediaPrefix) + name;
+        while (std::any_of(media.begin(), media.end(),
+                           [&](const auto& m) { return m.first == entry; })) {
+            name = std::to_string(++counter) + "-" + baseName(original);
+            entry = std::string(kMediaPrefix) + name;
+        }
+        rewrite.emplace(original, name);
+        media.emplace_back(entry, original);
+    }
+    rewriteSourcePaths(composition, rewrite);
+
+    const json manifest = {
+        {"format", "syntetika-project"},
+        {"formatVersion", 2},
+        {"kind", "visual"},
+        {"createdBy", {{"app", "rona"}, {"version", "0.1.0"}}},
+        {"savedAt", isoNow()},
+        {"ids", {{"visual", randomId()}}},
+        {"compatibility", {{"minReader", 2}}},
+    };
+
+    const std::string manifestText = manifest.dump(2);
+    const std::string compositionText = composition.dump(2);
+
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_file(&zip, path.c_str(), 0)) {
+        result.error = "could not create " + path;
+        return result;
+    }
+
+    bool ok = zipAdd(zip, kManifest, manifestText.data(), manifestText.size(),
+                     MZ_DEFAULT_COMPRESSION) &&
+              zipAdd(zip, kComposition, compositionText.data(), compositionText.size(),
+                     MZ_DEFAULT_COMPRESSION);
+
+    for (const auto& [entry, source] : media) {
+        if (!ok) break;
+        std::vector<char> bytes;
+        if (!readFile(source, bytes)) {
+            ok = false;
+            result.error = "could not read media " + source;
+            break;
+        }
+        ok = zipAdd(zip, entry, bytes.data(), bytes.size(), MZ_NO_COMPRESSION);
+        if (!ok) result.error = "could not add " + entry + " to the project";
+    }
+
+    if (ok) {
+        ok = mz_zip_writer_finalize_archive(&zip) == MZ_TRUE;
+        if (!ok) result.error = "could not finalize the project archive";
+    }
+    mz_zip_writer_end(&zip);
+
+    result.ok = ok;
+    return result;
+}
+
+ProjectResult loadProject(const std::string& path, Composition& comp) {
+    ProjectResult result;
+
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, path.c_str(), 0)) {
+        result.error = "not a .syntetika archive: " + path;
+        return result;
+    }
+
+    auto readEntry = [&](const char* name, std::string& out) -> bool {
+        const int index = mz_zip_reader_locate_file(&zip, name, nullptr, 0);
+        if (index < 0) return false;
+        size_t size = 0;
+        void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index), &size, 0);
+        if (!data) return false;
+        out.assign(static_cast<char*>(data), size);
+        mz_free(data);
+        return true;
+    };
+
+    std::string manifestText;
+    if (!readEntry(kManifest, manifestText)) {
+        result.error = "the project has no .package/manifest.json";
+        mz_zip_reader_end(&zip);
+        return result;
+    }
+
+    std::string compositionText;
+    if (!readEntry(kComposition, compositionText)) {
+        result.error = "the project has no visuals/composition.json";
+        mz_zip_reader_end(&zip);
+        return result;
+    }
+
+    // Extract media next to the cache folder so the clips can play from it.
+    fs::path mediaDir = fs::path(cacheRoot()) / baseName(path);
+    std::error_code ec;
+    fs::remove_all(mediaDir, ec);
+    fs::create_directories(mediaDir, ec);
+
+    std::map<std::string, std::string> extracted; // entry name (and basename) -> cache path
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        char name[512]{};
+        if (mz_zip_reader_get_filename(&zip, i, name, sizeof(name)) == 0) continue;
+        const std::string entry(name);
+        if (entry.rfind(kMediaPrefix, 0) != 0) continue;
+
+        size_t size = 0;
+        void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
+        if (!data) continue;
+
+        const std::string file = baseName(entry);
+        const fs::path target = mediaDir / file;
+        std::ofstream out(target, std::ios::binary);
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        out.close();
+        mz_free(data);
+
+        extracted[file] = target.string();
+        extracted[entry] = target.string();
+    }
+
+    json composition = json::parse(compositionText, nullptr, false);
+    if (composition.is_discarded()) {
+        result.error = "bad composition JSON";
+        mz_zip_reader_end(&zip);
+        return result;
+    }
+    rewriteSourcePaths(composition, extracted);
+
+    try {
+        comp = composition.get<Composition>();
+    } catch (const std::exception& e) {
+        result.error = std::string("bad composition: ") + e.what();
+        mz_zip_reader_end(&zip);
+        return result;
+    }
+
+    mz_zip_reader_end(&zip);
+    result.ok = true;
+    return result;
+}
+
+} // namespace rona::core

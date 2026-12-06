@@ -117,6 +117,19 @@ Bukti: `docs/phase-1-scene.png` (video letterbox di output).
 
 Bukti: `docs/phase-1-preview.png`.
 
+## Project `.syntetika` (pilar 5) — selesai
+
+- Container ZIP: `.package/manifest.json`, `visuals/composition.json`, dan salinan media
+  di `visuals/media/` (format v2, sama seperti app lama).
+- **File → Open / Save / Save As** (`Ctrl+O`, `Ctrl+S`, `Ctrl+Shift+S`).
+- Saat save: media yang direferensikan disalin ke dalam project; path di JSON diubah ke
+  nama file di `visuals/media/`.
+- Saat open: media diekstrak ke `%LOCALAPPDATA%\Rona\Cache\Projects\<nama-project>` dan
+  path clip ditulis ulang ke lokasi cache.
+- Semua parameter clip (play mode, trigger, autopilot, speed, sync, transform, effects)
+  ikut tersimpan. State runtime (aktif/preview/antre) tidak disimpan.
+- Test round-trip dengan media: **67 assertion / 11 test case** lulus.
+
 ## Berikutnya
 
 1. `tempo`: beat clock, BPM, tap tempo, konversi beat/detik (dengan test).

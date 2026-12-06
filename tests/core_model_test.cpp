@@ -1,7 +1,11 @@
 #include <catch_amalgamated.hpp>
 
+#include <filesystem>
+#include <fstream>
+
 #include "core/model.h"
 #include "core/playback.h"
+#include "core/project.h"
 #include "core/tempo.h"
 
 using namespace rona::core;
@@ -46,6 +50,48 @@ TEST_CASE("launch quantise snaps to the next boundary") {
     REQUIRE(next_launch_beat(3.0, LaunchQuantise::Bar, 3.0) == Catch::Approx(6.0));
 }
 
+TEST_CASE("project save/load round-trips composition and media") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-project-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    const fs::path media = dir / "clip.mov";
+    {
+        std::ofstream file(media, std::ios::binary);
+        file << "fake video bytes";
+    }
+    const fs::path project = dir / "test.syntetika";
+
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 42;
+    clip.name = "Clip A";
+    clip.source = json{{"type", "video"}, {"path", media.string()}};
+    clip.speed = 1.5f;
+    clip.sync_beats = 4.0f;
+    comp.layers[0].clips[0] = clip;
+
+    const auto saved = saveProject(project.string(), comp);
+    REQUIRE(saved.ok);
+    REQUIRE(fs::exists(project));
+
+    Composition loaded;
+    const auto result = loadProject(project.string(), loaded);
+    REQUIRE(result.ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    REQUIRE(loaded.layers[0].clips[0]->id == 42);
+    REQUIRE(loaded.layers[0].clips[0]->name == "Clip A");
+    REQUIRE(loaded.layers[0].clips[0]->speed == Catch::Approx(1.5f));
+    REQUIRE(loaded.layers[0].clips[0]->sync_beats == Catch::Approx(4.0f));
+
+    const std::string restored =
+        loaded.layers[0].clips[0]->source.at("path").get<std::string>();
+    REQUIRE(fs::exists(restored));
+
+    fs::remove_all(dir, ec);
+}
 TEST_CASE("autopilot picks the expected column") {
     const std::vector<bool> has = {true, false, true, true, false};
 
