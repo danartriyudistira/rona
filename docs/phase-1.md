@@ -320,9 +320,9 @@ Clip Inspector/state/serialisasi).
   playhead `pos / durasi`. Drag handle memperbarui tampilan secara langsung; tick
   inspector tidak menimpa posisi selama drag.
 - **Renderer/transport**: trim di-clamp ke durasi media. libobs `ffmpeg_source` melakukan
-  seek ke **keyframe sebelumnya**, jadi In yang jatuh di antara keyframe akan mulai dari
-  keyframe itu. Enforcement melakukan **satu seek per batas** lalu membiarkan playback
-  berjalan (seek berulang每 frame membuat decoding restart dan terlihat kacau).
+  seek ke **keyframe sebelumnya**. UI melakukan **snap In ke posisi keyframe aktual**
+  setelah seek (nilai In di field/trim bar berubah ke posisi yang benar-benar diputar),
+  lalu playback berjalan mulus. Seek hanya dilakukan sekali per batas.
   Loop/ping-pong/BPM/manual memakai playhead sendiri di UI thread (media dipause + seek)
   karena libobs tidak punya reverse/trim API. Preview memakai instance sumber output bila
   clip juga aktif agar trim/scrub tetap sinkron.

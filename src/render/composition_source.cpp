@@ -74,16 +74,6 @@ struct CompositionStub {
         float lastOldOpacity = -1.0f;
         double triggerTime = 0.0; ///< when the current item started (envelope trigger)
 
-        // Trim / transport runtime.
-        double manualTime = -1.0;   ///< seconds, own playhead for manual modes
-        int directionSign = 1;
-        bool endedReported = false;
-        double lastViewTime = 0.0;
-        double lastRandomTime = -1.0;
-        double lastSeekTime = -1.0;
-        double lastIn = -1.0;
-        double lastOut = -1.0;
-
         // Cached clip video properties so scene items are only touched on change.
         int clipW = -1;
         int clipH = -1;
@@ -610,8 +600,7 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     return source;
 }
 
-void applyPlayMode(obs_source_t* source, const core::Clip& clip, bool managed = false) {
-    (void)managed;
+void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
     obs_data_t* settings = obs_source_get_settings(source);
     // Keep native looping for Loop clips. Trim boundaries are enforced by seeking; if we
     // disable looping here, a trimmed clip stops at the media end instead of wrapping.
@@ -796,12 +785,9 @@ void drawPreview(CompositionStub* ctx) {
         if (borrowed) ctx->previewBorrowed = borrowed;
         obs_source_inc_showing(source);
         obs_source_inc_active(source);
-        const bool managed =
-            view.clip->transport_mode != 0 || view.clip->direction != 0 ||
-            view.clip->beat_loop > 0 || view.clip->play_mode != core::PlayMode::Loop ||
-            view.clip->in_point >= 0.0f || view.clip->out_point > 0.0f;
+
         if (media) {
-            applyPlayMode(source, *view.clip, managed);
+            applyPlayMode(source, *view.clip);
         }
         ctx->previewShown = source;
         ctx->previewGen = view.generation;
@@ -916,18 +902,7 @@ void drawMix(CompositionStub* ctx) {
 
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id);
-            const bool managed =
-                clip->transport_mode != 0 || clip->direction != 0 || clip->beat_loop > 0 ||
-                clip->play_mode != core::PlayMode::Loop || clip->in_point >= 0.0f ||
-                clip->out_point > 0.0f;
-            auto resetTransport = [&] {
-                slot.manualTime = -1.0;
-                slot.directionSign = clip->direction == 1 ? -1 : 1;
-                slot.endedReported = false;
-                slot.lastViewTime = view.time;
-                slot.lastRandomTime = -1.0;
-                slot.lastSeekTime = -1.0;
-            };
+
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
             const double duration =
@@ -937,8 +912,7 @@ void drawMix(CompositionStub* ctx) {
             if (slot.source != source) {
                 switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
                 if (media) {
-                    resetTransport();
-                    applyPlayMode(source, *clip, managed);
+                    applyPlayMode(source, *clip);
                     obs_source_media_restart(source);
                 }
                 changed = true;
@@ -946,8 +920,7 @@ void drawMix(CompositionStub* ctx) {
                 slot.generation = layer.generation;
                 slot.triggerTime = view.time;
                 if (media) {
-                    resetTransport();
-                    applyPlayMode(source, *clip, managed);
+                    applyPlayMode(source, *clip);
                     obs_source_media_restart(source);
                 }
             }

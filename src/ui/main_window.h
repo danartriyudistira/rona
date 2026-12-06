@@ -86,6 +86,7 @@ private:
     void updateClipModulation();
     void updateClipTransport();
     void enforceUiTransport();
+    void scheduleTrimSnap();
     void openInteractWindow(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
@@ -171,6 +172,7 @@ private:
     };
     std::unordered_map<uint64_t, TransportRuntime> transportRuntime_;
     double lastTransportTick_ = 0.0;
+    int trimSnapToken_ = 0;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
     void* interactionSource_ = nullptr;

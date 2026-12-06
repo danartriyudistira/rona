@@ -46,7 +46,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <mutex>
 
@@ -1665,6 +1664,79 @@ void MainWindow::enforceUiTransport() {
 #endif
 }
 
+void MainWindow::scheduleTrimSnap() {
+#if defined(RONA_HAVE_OBS)
+    if (!lastCell_) return;
+    const int token = ++trimSnapToken_;
+    QTimer::singleShot(350, this, [this, token] {
+        if (token != trimSnapToken_ || !lastCell_) return;
+        core::Clip clip;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            const auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                return;
+            clip = *clips[column];
+        }
+        void* live = render::acquireSource(clip.id, false);
+        if (!live) return;
+        auto* source = static_cast<obs_source_t*>(live);
+        const int64_t durationMs = obs_source_media_get_duration(source);
+        if (durationMs <= 0) {
+            obs_source_release(source);
+            return;
+        }
+        const double requested =
+            clip.in_point >= 0.0f ? static_cast<double>(clip.in_point) : 0.0;
+        obs_source_media_set_time(source, static_cast<int64_t>(requested * 1000.0));
+        obs_source_release(source);
+
+        QTimer::singleShot(220, this, [this, token, clipId = clip.id, requested,
+                                      duration = static_cast<double>(durationMs) / 1000.0] {
+            if (token != trimSnapToken_ || !lastCell_) return;
+            void* again = render::acquireSource(clipId, false);
+            if (!again) return;
+            auto* source = static_cast<obs_source_t*>(again);
+            const double landed =
+                static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+            obs_source_release(source);
+            if (std::fabs(landed - requested) < 0.03) return;
+
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const int layer = lastCell_->first;
+                const int column = lastCell_->second;
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                auto& target = *clips[column];
+                target.in_point = static_cast<float>(std::clamp(landed, 0.0, duration));
+                if (target.out_point > 0.0f &&
+                    target.out_point <= target.in_point + 0.05f) {
+                    target.out_point =
+                        static_cast<float>(std::min(duration, target.in_point + 0.05));
+                }
+                if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+                    previewCell_->second == static_cast<size_t>(column))
+                    mix_.preview.clip = target;
+            }
+            if (clipInSpin_) {
+                const QSignalBlocker block(clipInSpin_);
+                clipInSpin_->setValue(landed);
+            }
+            if (clipTrimBar_) {
+                const double out = clipOutSpin_ ? clipOutSpin_->value() : duration;
+                clipTrimBar_->setRange(landed, out);
+            }
+        });
+    });
+#endif
+}
+
 void MainWindow::openInteractWindow(int layer, int column) {
 #if defined(RONA_HAVE_OBS)
     uint64_t clipId = 0;
@@ -2235,11 +2307,12 @@ void MainWindow::rebuildInspector() {
         clipTrimBar_->setPlayhead(playhead);
         clipTrimBar_->setCuePoints(clip.cue_points);
         const uint64_t trimClipId = clip.id;
-        clipTrimBar_->onRangeChanged = [updateClipProps](double in, double out) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
             });
+            scheduleTrimSnap();
         };
         clipTrimBar_->onSeek = [this, trimClipId, updateClipProps](double seconds) {
             if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
@@ -2282,7 +2355,8 @@ void MainWindow::rebuildInspector() {
         };
         transport->addWidget(clipTrimBar_);
         auto* trimHint = new QLabel(
-            QStringLiteral("Drag In/Out · click to scrub · double-click to add or remove cue"),
+            QStringLiteral("Drag In/Out or type values · click to scrub · double-click for cue\n"
+                           "In snaps to the nearest keyframe the decoder can seek to"),
             clipBody_);
         trimHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
         transport->addWidget(trimHint);
@@ -2342,6 +2416,7 @@ void MainWindow::rebuildInspector() {
                         c.in_point = static_cast<float>(in);
                     });
                     if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+                    scheduleTrimSnap();
                 });
         connect(clipOutSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this, updateClipProps, duration](double value) {
@@ -2654,11 +2729,6 @@ bool MainWindow::placeClip(core::Clip clip) {
 
     clip.id = comp_.next_id++;
     comp_.layers[layer].clips[col] = std::move(clip);
-    if (qEnvironmentVariableIntValue("RONA_TEST_TRIM") > 0) {
-        auto& testClip = *comp_.layers[layer].clips[col];
-        testClip.in_point = 3.0f;
-        testClip.out_point = 7.0f;
-    }
     lastCell_ = std::make_pair(layer, col);
     refreshGrid();
     trigger(layer, col);
