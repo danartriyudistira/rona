@@ -1853,39 +1853,6 @@ void MainWindow::rebuildInspector() {
     });
     clipForm_->addWidget(clipOpacitySlider_);
 
-    // --- transform (slider controls, outside the Video drawer) ---
-    QVBoxLayout* transform = addSection(QStringLiteral("Transform"))->body();
-    addClipSlider(transform, QStringLiteral("Position X"), "transform/pos_x", clip.pos_x,
-                  -8192.0f, 8192.0f, 0.0f, 1.0f, QStringLiteral(" px"),
-                  [](core::Clip& c, float value) { c.pos_x = value; });
-    addClipSlider(transform, QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y,
-                  -8192.0f, 8192.0f, 0.0f, 1.0f, QStringLiteral(" px"),
-                  [](core::Clip& c, float value) { c.pos_y = value; });
-    addClipSlider(transform, QStringLiteral("Scale X"), "transform/scale_x", clip.scale_x,
-                  0.0f, 1000.0f, 100.0f, 1.0f, QStringLiteral("%"),
-                  [](core::Clip& c, float value) { c.scale_x = value; });
-    addClipSlider(transform, QStringLiteral("Scale Y"), "transform/scale_y", clip.scale_y,
-                  0.0f, 1000.0f, 100.0f, 1.0f, QStringLiteral("%"),
-                  [](core::Clip& c, float value) { c.scale_y = value; });
-    addClipSlider(transform, QStringLiteral("Rotation X"), "transform/rot_x",
-                  clip.rotation_x, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
-                  [](core::Clip& c, float value) { c.rotation_x = value; });
-    addClipSlider(transform, QStringLiteral("Rotation Y"), "transform/rot_y",
-                  clip.rotation_y, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
-                  [](core::Clip& c, float value) { c.rotation_y = value; });
-    addClipSlider(transform, QStringLiteral("Rotation Z"), "transform/rot_z",
-                  clip.rotation_z, -180.0f, 180.0f, 0.0f, 1.0f, QStringLiteral(" deg"),
-                  [](core::Clip& c, float value) { c.rotation_z = value; });
-    addClipSlider(transform, QStringLiteral("Anchor X"), "transform/anchor_x",
-                  clip.anchor_x, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
-                  [](core::Clip& c, float value) { c.anchor_x = value; });
-    addClipSlider(transform, QStringLiteral("Anchor Y"), "transform/anchor_y",
-                  clip.anchor_y, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
-                  [](core::Clip& c, float value) { c.anchor_y = value; });
-    addClipSlider(transform, QStringLiteral("Anchor Z"), "transform/anchor_z",
-                  clip.anchor_z, -4096.0f, 4096.0f, 0.0f, 1.0f, QStringLiteral(" px"),
-                  [](core::Clip& c, float value) { c.anchor_z = value; });
-
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
 

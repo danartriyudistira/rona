@@ -284,9 +284,10 @@ Autopilot**. Efek/mask belum punya engine, jadi belum ditampilkan.
 
 **Slider (ModSlider + laci modulasi):**
 - Opacity (di luar drawer Video, setelah Video).
-- Transform: Position X/Y, Scale X/Y, Rotation X/Y/Z, Anchor X/Y/Z.
 - Audio: Volume (-60..12 dB) dan Pan (-1..1), muncul untuk clip media.
 - Speed hanya saat Transport Clock = Timeline.
+- Transform (Position/Scale/Rotation/Anchor) **disembunyikan dulu**; state-nya sudah
+  tersimpan dan UI-nya tinggal diaktifkan kembali saat masuk ke tahap transform.
 
 **Non-slider:**
 - Header: nama inline, metadata read-only (source/resolusi/durasi), Target, Trigger style,
