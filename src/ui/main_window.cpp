@@ -1695,11 +1695,8 @@ void MainWindow::rebuildInspector() {
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"));
     QVBoxLayout* transitionSection = addSection(QStringLiteral("Transition"));
 
-    // --- source: patch file first, then parameters for this source type ---
-    QVBoxLayout* src = addSection(mediaClip ? QStringLiteral("Video")
-                                            : QStringLiteral("Source"));
-
-    // Video controls (Resolume: opacity, width, height, blend mode).
+    // Opacity stays outside the collapsible Video section so it remains visible when the
+    // drawer is closed.
     core::ModConfig opacityConfig;
     if (const auto it = clip.modulation.find("video/opacity");
         it != clip.modulation.end()) {
@@ -1721,7 +1718,11 @@ void MainWindow::rebuildInspector() {
             c.modulation["video/opacity"] = config;
         });
     });
-    src->addWidget(clipOpacitySlider_);
+    clipForm_->addWidget(clipOpacitySlider_);
+
+    // --- source: patch file first, then parameters for this source type ---
+    QVBoxLayout* src = addSection(mediaClip ? QStringLiteral("Video")
+                                            : QStringLiteral("Source"));
 
     auto* videoWidth = new QSpinBox(clipBody_);
     videoWidth->setRange(0, 7680);

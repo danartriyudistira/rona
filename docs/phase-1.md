@@ -177,9 +177,10 @@ Urutan panel sekarang mengikuti panel Clip Resolume (atas → bawah):
    (0,1–4,0x, live ke `speed_percent`), Trigger (Normal/Toggle), Beat snap per clip
    (Composition / 1 Beat / 1 Bar / 2 Bars / 4 Bars), dan Ignore column trigger.
 3. **Transition** — Duration per clip; nilai minimum menampilkan **Layer default**.
-4. **Video** — Opacity (slider live), Width/Height (Auto = fit; satu axis mengikuti rasio
-   sumber, dua axis = stretch), Blend Mode (Layer Determined + 9 mode), lalu parameter
-   sumber (patch file, File, Restart, Hardware decode, Close when inactive).
+4. **Video** — Opacity (slider live) berada **di luar** drawer Video sehingga tetap terlihat
+   saat seksi ditutup; di dalam drawer: Width/Height (Auto = fit; satu axis mengikuti
+   rasio sumber, dua axis = stretch), Blend Mode (Layer Determined + 9 mode), lalu
+   parameter sumber (patch file, File, Restart, Hardware decode, Close when inactive).
 
 Header identitas (nama/thumbnail/info) dan seksi Trigger terpisah sudah dihapus; kontrol
 trigger dipindah ke dalam Transport sesuai permintaan.
