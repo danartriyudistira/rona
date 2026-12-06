@@ -60,7 +60,8 @@ Bukti: `docs/phase-1-ui.png`.
 
 - Layer video kini dikomposit lewat **scene OBS**: opacity, blend 7 mode, fit/letterbox,
   dan crossfade bekerja. Efek/transform rantai penuh dan blend Overlay/Difference belum.
-- Preview masih menampilkan output, belum clip yang di-preview (pilar 4).
+- Preview menampilkan clip yang di-cue secara terpisah (sumber libobs kedua), tetapi masih
+  render langsung tanpa efek/transform layer.
 - Hanya satu video per layer, belum ada ISF/generator di UI, belum ada audio.
 
 ## Pondasi playback (pilar 1–2) — selesai
@@ -101,6 +102,20 @@ save/load (pilar 5).
 - Sumber yang tidak dipakai >30 detik dilepas beserta filternya.
 
 Bukti: `docs/phase-1-scene.png` (video letterbox di output).
+
+## Preview vs Play (pilar 4) — selesai
+
+- Monitor **Preview** kedua memakai instance `rona_composition` terpisah dengan setting
+  `preview=true`; hanya menggambar clip yang di-cue, tidak pernah menyentuh output.
+- Interaksi: **Shift+klik** sel, menu klik-kanan **Preview clip**, atau tombol **P**
+  (clip terakhir yang diklik). **Esc** mengosongkan preview.
+- Grid membedakan: aktif (cyan), queued (kuning), preview (magenta putus-putus),
+  error (merah).
+- Menambah video lewat **Add Videos** langsung mem-preview clip tersebut (tanpa
+  mengubah apa pun selain preview).
+- Preview memakai decoder sendiri, jadi bisa restart/berhenti independen dari output.
+
+Bukti: `docs/phase-1-preview.png`.
 
 ## Berikutnya
 

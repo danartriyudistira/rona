@@ -83,6 +83,11 @@ struct CompositionStub {
     gs_effect_t* effect = nullptr;
     bool effectTried = false;
     gs_effect_t* solidFx = nullptr;
+
+    // Preview monitor context (a second instance of this source).
+    bool isPreview = false;
+    obs_source_t* previewShown = nullptr;
+    uint64_t previewGen = 0;
 };
 
 std::string executableDir() {
@@ -376,6 +381,42 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
     g_mix->events.push_back(MixEvent{kind, layer, clipId});
 }
 
+void stopPreview(CompositionStub* ctx) {
+    if (ctx->previewShown) {
+        obs_source_media_stop(ctx->previewShown);
+        obs_source_dec_showing(ctx->previewShown);
+        obs_source_dec_active(ctx->previewShown);
+        ctx->previewShown = nullptr;
+    }
+}
+
+void drawPreview(CompositionStub* ctx) {
+    if (!g_mix) return;
+    const PreviewView view = takePreview(*g_mix);
+    if (!view.clip || sourceType(view.clip->source) != "video") {
+        stopPreview(ctx);
+        return;
+    }
+
+    obs_source_t* source = videoFor(ctx, *view.clip, ctx->time);
+    if (!source) {
+        stopPreview(ctx);
+        return;
+    }
+
+    if (ctx->previewShown != source || ctx->previewGen != view.generation) {
+        stopPreview(ctx);
+        obs_source_inc_showing(source);
+        obs_source_inc_active(source);
+        applyPlayMode(source, *view.clip);
+        ctx->previewShown = source;
+        ctx->previewGen = view.generation;
+        obs_source_media_restart(source);
+    }
+
+    obs_source_video_render(source);
+}
+
 void drawMix(CompositionStub* ctx) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return;
@@ -593,12 +634,15 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
     const long long h = obs_data_get_int(settings, "height");
     if (w > 0) ctx->width = static_cast<uint32_t>(w);
     if (h > 0) ctx->height = static_cast<uint32_t>(h);
+    ctx->isPreview = obs_data_get_bool(settings, "preview");
     return ctx;
 }
 
 void compositionDestroy(void* data) {
     auto* ctx = static_cast<CompositionStub*>(data);
     obs_enter_graphics();
+
+    stopPreview(ctx);
 
     for (auto& slot : ctx->slots) removeSlotItem(slot);
 
@@ -639,6 +683,11 @@ void compositionRender(void* data, gs_effect_t* effect) {
     if (!ctx->bench && std::getenv("RONA_BENCH")) ctx->bench = true;
     if (ctx->bench) {
         drawBench(ctx);
+        return;
+    }
+
+    if (ctx->isPreview) {
+        drawPreview(ctx);
         return;
     }
 

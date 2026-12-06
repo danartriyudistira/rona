@@ -26,11 +26,18 @@ struct MixEvent {
     uint64_t clip_id = 0;
 };
 
+/// The clip cued in the preview monitor. Never affects the composition output.
+struct PreviewState {
+    std::optional<core::Clip> clip;
+    uint64_t generation = 0;
+};
+
 /// The state the composition source draws each frame. Owned by the UI; the renderer
 /// takes an immutable view under `mutex`.
 struct MixState {
     const core::Composition* comp = nullptr;
     std::vector<LayerRuntime> layers;
+    PreviewState preview;
     float master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
@@ -101,6 +108,19 @@ inline std::vector<MixEvent> takeEvents(MixState& state) {
     std::vector<MixEvent> events;
     events.swap(state.events);
     return events;
+}
+
+struct PreviewView {
+    std::optional<core::Clip> clip;
+    uint64_t generation = 0;
+};
+
+inline PreviewView takePreview(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    PreviewView view;
+    view.clip = state.preview.clip;
+    view.generation = state.preview.generation;
+    return view;
 }
 
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.

@@ -5,7 +5,8 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGridLayout>
+#include <QGuiApplication>
+#include <QKeyEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayoutItem>
@@ -42,12 +43,14 @@ QColor clipColor(uint64_t id) {
     return QColor::fromHsvF(hue, 0.55, 0.50);
 }
 
-QString cellStyle(const QColor& bg, bool active, bool queued, bool error) {
+QString cellStyle(const QColor& bg, bool active, bool queued, bool preview, bool error) {
     QString border = QStringLiteral("1px solid #262a31");
     if (error)
         border = QStringLiteral("2px solid #ff5a5a");
     else if (queued)
         border = QStringLiteral("2px solid #ffc857");
+    else if (preview)
+        border = QStringLiteral("2px dashed #ff9ad5");
     else if (active)
         border = QStringLiteral("2px solid #7df9ff");
 
@@ -58,10 +61,12 @@ QString cellStyle(const QColor& bg, bool active, bool queued, bool error) {
         .arg(bg.name(), border);
 }
 
-QString emptyStyle(bool active, bool queued) {
+QString emptyStyle(bool active, bool queued, bool preview) {
     QString border = QStringLiteral("1px solid #23272e");
     if (queued)
         border = QStringLiteral("2px solid #ffc857");
+    else if (preview)
+        border = QStringLiteral("2px dashed #ff9ad5");
     else if (active)
         border = QStringLiteral("2px solid #7df9ff");
 
@@ -94,9 +99,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
     if (timer_) timer_->stop();
+    delete clipPreview_;
+    clipPreview_ = nullptr;
     delete preview_;
     preview_ = nullptr;
 #if defined(RONA_HAVE_OBS)
+    if (previewSource2_) {
+        obs_source_release(static_cast<obs_source_t*>(previewSource2_));
+        previewSource2_ = nullptr;
+    }
     if (previewSource_) {
         obs_source_release(static_cast<obs_source_t*>(previewSource_));
         previewSource_ = nullptr;
@@ -172,9 +183,17 @@ void MainWindow::buildUi() {
     auto* right = new QWidget(central);
     auto* rightLayout = new QVBoxLayout(right);
     rightLayout->setContentsMargins(0, 0, 0, 0);
-    auto* previewLabel = new QLabel(QStringLiteral("Output"), right);
+    auto* previewLabel = new QLabel(QStringLiteral("Preview"), right);
     previewLabel->setStyleSheet(QStringLiteral("color:#9aa6b2;font-weight:600;"));
     rightLayout->addWidget(previewLabel);
+    clipPreview_ = new PreviewDisplay(right);
+    clipPreview_->setMinimumHeight(200);
+    clipPreview_->setMaximumHeight(280);
+    rightLayout->addWidget(clipPreview_);
+
+    auto* outputLabel = new QLabel(QStringLiteral("Output"), right);
+    outputLabel->setStyleSheet(QStringLiteral("color:#9aa6b2;font-weight:600;"));
+    rightLayout->addWidget(outputLabel);
     preview_ = new PreviewDisplay(right);
     preview_->setMinimumSize(480, 270);
     rightLayout->addWidget(preview_, 1);
@@ -192,6 +211,15 @@ void MainWindow::buildUi() {
     previewSource_ = obs_source_create_private("rona_composition", "Composition", settings);
     obs_data_release(settings);
     preview_->setSource(previewSource_);
+
+    obs_data_t* previewSettings = obs_data_create();
+    obs_data_set_int(previewSettings, "width", comp_.width);
+    obs_data_set_int(previewSettings, "height", comp_.height);
+    obs_data_set_bool(previewSettings, "preview", true);
+    previewSource2_ =
+        obs_source_create_private("rona_composition", "Clip Preview", previewSettings);
+    obs_data_release(previewSettings);
+    clipPreview_->setSource(previewSource2_);
 #endif
 
     rebuildGrid();
@@ -318,7 +346,13 @@ void MainWindow::rebuildGrid() {
                     [this, layer, c, cell](const QPoint& pos) {
                         showClipMenu(layer, c, cell->mapToGlobal(pos));
                     });
-            connect(cell, &QPushButton::clicked, this, [this, layer, c] { trigger(layer, c); });
+            connect(cell, &QPushButton::clicked, this, [this, layer, c] {
+                lastCell_ = std::make_pair(layer, c);
+                if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+                    setPreview(layer, c);
+                else
+                    trigger(layer, c);
+            });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             grid_->addWidget(cell, r + 1, c + 1);
         }
@@ -346,16 +380,19 @@ void MainWindow::refreshGrid() {
 
             const bool active = rt.active == static_cast<size_t>(c);
             const bool queued = rt.queued == static_cast<size_t>(c);
+            const bool preview = previewCell_ && previewCell_->first == layer &&
+                                 previewCell_->second == static_cast<size_t>(c);
             const bool error =
                 errorColumn_[layer] && *errorColumn_[layer] == static_cast<size_t>(c);
 
             const auto& slot = comp_.layers[layer].clips[c];
             if (slot) {
                 cell->setText(QString::fromStdString(slot->name));
-                cell->setStyleSheet(cellStyle(clipColor(slot->id), active, queued, error));
+                cell->setStyleSheet(
+                    cellStyle(clipColor(slot->id), active, queued, preview, error));
             } else {
                 cell->setText(QString());
-                cell->setStyleSheet(emptyStyle(active, queued));
+                cell->setStyleSheet(emptyStyle(active, queued, preview));
             }
 
             const bool dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
@@ -440,8 +477,9 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     }
 
     QMenu menu(this);
-    menu.addAction(QStringLiteral("Trigger now"))
-        ->setObjectName(QStringLiteral("trigger"));
+    menu.addAction(QStringLiteral("Preview clip"))
+        ->setObjectName(QStringLiteral("preview"));
+    menu.addAction(QStringLiteral("Trigger now"))->setObjectName(QStringLiteral("trigger"));
 
     QMenu* play = menu.addMenu(QStringLiteral("Play mode"));
     const std::pair<const char*, core::PlayMode> modes[] = {
@@ -501,7 +539,44 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     connect(clear, &QAction::triggered, this, [this, layer] { clearLayer(layer); });
 
     const QAction* chosen = menu.exec(globalPos);
-    if (chosen && chosen->objectName() == QStringLiteral("trigger")) trigger(layer, column);
+    if (chosen && chosen->objectName() == QStringLiteral("trigger"))
+        trigger(layer, column);
+    else if (chosen && chosen->objectName() == QStringLiteral("preview"))
+        setPreview(layer, column);
+}
+
+void MainWindow::setPreview(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    const auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size())) return;
+
+    if (!clips[column]) {
+        mix_.preview.clip.reset();
+        previewCell_.reset();
+    } else {
+        mix_.preview.clip = *clips[column];
+        mix_.preview.generation++;
+        previewCell_ = std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
+    }
+    refreshGrid();
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_P && lastCell_) {
+        setPreview(lastCell_->first, lastCell_->second);
+        return;
+    }
+    if (event->key() == Qt::Key_Escape) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            mix_.preview.clip.reset();
+            previewCell_.reset();
+        }
+        refreshGrid();
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
 }
 
 void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
@@ -559,6 +634,7 @@ void MainWindow::addVideo(const QString& path) {
 
     refreshGrid();
     trigger(layer, col);
+    setPreview(layer, col);
 }
 
 void MainWindow::addVideosDialog() {

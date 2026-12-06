@@ -15,6 +15,7 @@ class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 class QPoint;
+class QKeyEvent;
 class QPushButton;
 class QSlider;
 class QTimer;
@@ -50,6 +51,8 @@ private:
     void applyTriggerLocked(int layer, int column);
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
+    void setPreview(int layer, int column);
+    void keyPressEvent(QKeyEvent* event) override;
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -57,6 +60,7 @@ private:
     core::BeatClock clock_;
     render::MixState mix_;
     PreviewDisplay* preview_ = nullptr;
+    PreviewDisplay* clipPreview_ = nullptr;
     QWidget* gridHost_ = nullptr;
     QGridLayout* grid_ = nullptr;
     QHBoxLayout* rootLayout_ = nullptr;
@@ -70,6 +74,8 @@ private:
     double time_ = 0.0;
     double lastTick_ = 0.0;
     std::vector<std::optional<size_t>> errorColumn_;
+    std::optional<std::pair<size_t, size_t>> previewCell_;
+    std::optional<std::pair<int, int>> lastCell_;
 
     std::vector<QPushButton*> cells_;
     std::vector<QPushButton*> headers_;
@@ -77,6 +83,7 @@ private:
     std::vector<QComboBox*> blendBoxes_;
     std::vector<QLabel*> layerLabels_;
     void* previewSource_ = nullptr;
+    void* previewSource2_ = nullptr;
 };
 
 } // namespace rona::ui
