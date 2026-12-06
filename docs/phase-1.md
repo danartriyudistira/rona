@@ -205,6 +205,35 @@ direction, BPM sync media, transition blend, dan transform kanal. Format proyek 
 Bukti: `docs/phase-1-clip-media.png`, `docs/phase-1-clip-transport.png`,
 `docs/phase-1-clip-video.png`.
 
+## Clip foundation: schema, ids, cache, resource — selesai
+
+Audit clip sebagai fondasi sumber:
+
+- **Satu skema sumber.** Sumber lama `{type:"video"|"image"|"camera", path}` dimigrasi saat
+  load ke `{type:"obs", id, settings}` (ffmpeg/image/dshow). Clip baru dari **Add Videos**
+  langsung memakai skema OBS. Renderer dan Clip panel tidak lagi bergantung pada format lama.
+- **Packaging media ikut schema baru.** `collectMediaPaths` / `rewriteSourcePaths` sekarang
+  membaca `settings.local_file` dan `settings.file`, bukan hanya `source.path`. Sebelumnya
+  clip OBS tidak akan ikut tersimpan ke `.syntetika`.
+- **ID clip diperbaiki saat load.** ID 0 atau duplikat diberi ID baru; `next_id` dinaikkan
+  melewati ID tertinggi. Cache sumber renderer memakai ID, jadi ini mencegah dua clip
+  berbagi sumber yang sama.
+- **Cache sumber di-reset saat project diganti.** `MixState::resetGeneration` dinaikkan pada
+  Open/New; renderer menjatuhkan semua sumber, filter, dan item sehingga tidak ada tabrakan
+  ID antar-project (dulu clip baru bisa memakai sumber project lama).
+- **Preview tidak lagi menumpuk sumber.** Konteks preview sekarang ikut menjalankan eviction
+  (30 detik idle), sama seperti output. Sebelumnya setiap clip yang pernah di-preview
+  tertahan di memori.
+- **Waktu renderer diperbaiki.** `ctx->time` sebelumnya selalu 0; sekarang diisi dari
+  `MixView`/`PreviewView`. Thumbnail di-throttle 5 detik dan cache `captured` dibersihkan
+  saat reset.
+- **Update GPU hanya saat berubah.** Ukuran dan blend clip di-cache di `LayerSlot`
+  (`clipW/clipH/lastBlend`) dan hanya dipanggil ke OBS jika nilainya berubah; opacity sudah
+  memakai cache `lastOpacity`.
+
+Test: **91 assertion / 12 test case** lulus, termasuk migrasi sumber, ID unik, dan
+round-trip `.syntetika` dengan media.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**

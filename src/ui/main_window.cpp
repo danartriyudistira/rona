@@ -342,6 +342,7 @@ void MainWindow::buildUi() {
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
+        mix_.resetGeneration++;
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
         lastCell_.reset();
@@ -1433,6 +1434,7 @@ void MainWindow::openProject() {
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
+        mix_.resetGeneration++;
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
         lastCell_.reset();
@@ -2052,7 +2054,14 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
 void MainWindow::addVideo(const QString& path) {
     core::Clip clip;
     clip.name = QFileInfo(path).completeBaseName().toStdString();
-    clip.source = core::json{{"type", "video"}, {"path", path.toStdString()}};
+    core::json settings{{"is_local_file", true},
+                        {"local_file", path.toStdString()},
+                        {"looping", true},
+                        {"restart_on_activate", false},
+                        {"clear_on_media_end", false},
+                        {"hw_decode", true}};
+    clip.source = core::json{
+        {"type", "obs"}, {"id", "ffmpeg_source"}, {"settings", std::move(settings)}};
     placeClip(std::move(clip));
 }
 

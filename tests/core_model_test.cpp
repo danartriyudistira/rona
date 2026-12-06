@@ -102,11 +102,56 @@ TEST_CASE("project save/load round-trips composition and media") {
     REQUIRE(loaded.layers[0].clips[0]->transition_secs == Catch::Approx(0.75f));
     REQUIRE(loaded.layers[0].clips[0]->transition_blend == BlendMode::Screen);
 
-    const std::string restored =
-        loaded.layers[0].clips[0]->source.at("path").get<std::string>();
+    // Legacy `{type:"video", path}` is migrated to the OBS-backed schema on load, and
+    // the packaged media path is rewritten into settings.local_file.
+    REQUIRE(loaded.layers[0].clips[0]->source.value("type", std::string()) == "obs");
+    REQUIRE(loaded.layers[0].clips[0]->source.value("id", std::string()) == "ffmpeg_source");
+    const std::string restored = loaded.layers[0].clips[0]->source.at("settings")
+                                     .at("local_file")
+                                     .get<std::string>();
     REQUIRE(fs::exists(restored));
 
     fs::remove_all(dir, ec);
+}
+TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
+    const json doc = {
+        {"next_id", 1},
+        {"layers",
+         json::array({json{{"name", "L1"},
+                           {"clips", json::array({json{{"id", 0},
+                                                      {"name", "A"},
+                                                      {"source", {{"type", "video"},
+                                                                  {"path", "C:/a.mov"}}}},
+                                                     json{{"id", 5},
+                                                          {"name", "B"},
+                                                          {"source", {{"type", "image"},
+                                                                      {"path", "C:/b.png"}}}}})}},
+                      json{{"name", "L2"},
+                           {"clips", json::array({json{{"id", 5},
+                                                       {"name", "C"},
+                                                       {"source", {{"type", "camera"},
+                                                                   {"path", ""}}}}})}}})}};
+
+    const Composition comp = doc.get<Composition>();
+    REQUIRE(comp.layers.size() == 2);
+    const auto& a = *comp.layers[0].clips[0];
+    const auto& b = *comp.layers[0].clips[1];
+    const auto& c = *comp.layers[1].clips[0];
+
+    REQUIRE(a.id != 0);
+    REQUIRE(b.id != 0);
+    REQUIRE(c.id != 0);
+    REQUIRE(a.id != b.id);
+    REQUIRE(b.id != c.id);
+    REQUIRE(a.id != c.id);
+    REQUIRE(comp.next_id > std::max({a.id, b.id, c.id}));
+
+    REQUIRE(a.source.at("type") == "obs");
+    REQUIRE(a.source.at("id") == "ffmpeg_source");
+    REQUIRE(a.source.at("settings").at("local_file") == "C:/a.mov");
+    REQUIRE(b.source.at("id") == "image_source");
+    REQUIRE(b.source.at("settings").at("file") == "C:/b.png");
+    REQUIRE(c.source.at("id") == "dshow_input");
 }
 TEST_CASE("autopilot picks the expected column") {
     const std::vector<bool> has = {true, false, true, true, false};
@@ -168,6 +213,7 @@ TEST_CASE("composition round-trips through JSON") {
     clip.effects.push_back(
         Effect{"invert", true, {{"amount", Param{0.5f, {}}}}, Param{1.0f, {}}});
     comp.layers[2].clips[5] = clip;
+    comp.next_id = 8; // id 7 is in use
     comp.layers[2].blend = BlendMode::Add;
     comp.crossfader.position = 0.25f;
     comp.groups.push_back(

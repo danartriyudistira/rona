@@ -68,6 +68,8 @@ struct MixState {
     int activeColumn = -1;
     int queuedColumn = -1;
     double queuedColumnBeat = 0.0;
+    /// Bumped when the whole project is replaced so renderers drop cached sources.
+    uint64_t resetGeneration = 0;
 
     /// Media events reported by the renderer, drained by the UI each tick.
     std::vector<MixEvent> events;
@@ -107,6 +109,7 @@ struct MixView {
     double time = 0.0;
     float beat = 0.0f;
     bool any_solo = false;
+    uint64_t reset_generation = 0;
 };
 
 inline MixView takeView(MixState& state) {
@@ -116,6 +119,7 @@ inline MixView takeView(MixState& state) {
     view.master = state.master;
     view.time = state.time;
     view.beat = state.beat;
+    view.reset_generation = state.resetGeneration;
     if (!state.comp) return view;
     view.comp_master = state.comp->master;
 
@@ -166,6 +170,8 @@ inline std::vector<MixEvent> takeEvents(MixState& state) {
 struct PreviewView {
     std::optional<core::Clip> clip;
     uint64_t generation = 0;
+    double time = 0.0;
+    uint64_t reset_generation = 0;
 };
 
 inline PreviewView takePreview(MixState& state) {
@@ -173,6 +179,8 @@ inline PreviewView takePreview(MixState& state) {
     PreviewView view;
     view.clip = state.preview.clip;
     view.generation = state.preview.generation;
+    view.time = state.time;
+    view.reset_generation = state.resetGeneration;
     return view;
 }
 

@@ -69,7 +69,8 @@ bool readFile(const std::string& path, std::vector<char>& out) {
     return file.good() || file.eof();
 }
 
-// Walks every clip source in the composition JSON and rewrites its "path".
+// Walks every clip source in the composition JSON and rewrites media paths (legacy
+// "path" plus OBS settings "local_file"/"file").
 void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& mapping) {
     if (value.is_array()) {
         for (auto& item : value) rewriteSourcePaths(item, mapping);
@@ -82,6 +83,15 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
         if (path != source->end() && path->is_string()) {
             const auto found = mapping.find(path->get<std::string>());
             if (found != mapping.end()) *path = found->second;
+        }
+        auto settings = source->find("settings");
+        if (settings != source->end() && settings->is_object()) {
+            for (const char* key : {"local_file", "file"}) {
+                auto item = settings->find(key);
+                if (item == settings->end() || !item->is_string()) continue;
+                const auto found = mapping.find(item->get<std::string>());
+                if (found != mapping.end()) *item = found->second;
+            }
         }
     }
     for (auto& [key, child] : value.items()) {
@@ -104,6 +114,14 @@ std::vector<std::string> collectMediaPaths(const json& value) {
             auto path = source->find("path");
             if (path != source->end() && path->is_string())
                 paths.push_back(path->get<std::string>());
+            auto settings = source->find("settings");
+            if (settings != source->end() && settings->is_object()) {
+                for (const char* key : {"local_file", "file"}) {
+                    auto item = settings->find(key);
+                    if (item != settings->end() && item->is_string())
+                        paths.push_back(item->get<std::string>());
+                }
+            }
         }
         for (const auto& [key, child] : node.items()) {
             (void)key;

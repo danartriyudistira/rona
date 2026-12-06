@@ -1,5 +1,6 @@
 #include "core/model.h"
 
+#include <unordered_set>
 #include <utility>
 
 namespace rona::core {
@@ -26,6 +27,36 @@ std::optional<double> opt_double(const json& j, const char* key) {
 
 json opt_to_json(const std::optional<float>& v) { return v ? json(*v) : json(nullptr); }
 json opt_to_json(const std::optional<double>& v) { return v ? json(*v) : json(nullptr); }
+
+/// Legacy `.syntetika` sources used `{type:"video"|"image"|"camera", path}`.
+/// Normalise them to the single OBS-backed schema so the renderer and Clip panel
+/// only deal with one shape.
+void migrateSource(json& source) {
+    if (!source.is_object()) return;
+    const std::string type = source.value("type", std::string());
+    if (type != "video" && type != "image" && type != "camera") return;
+
+    json settings = (source.contains("settings") && source["settings"].is_object())
+                        ? source["settings"]
+                        : json::object();
+    const std::string path = source.value("path", std::string());
+
+    json migrated = json{{"type", "obs"}};
+    if (type == "video") {
+        migrated["id"] = "ffmpeg_source";
+        settings["is_local_file"] = true;
+        settings["local_file"] = path;
+        if (!settings.contains("looping")) settings["looping"] = true;
+        if (!settings.contains("hw_decode")) settings["hw_decode"] = true;
+    } else if (type == "image") {
+        migrated["id"] = "image_source";
+        settings["file"] = path;
+    } else {
+        migrated["id"] = "dshow_input";
+    }
+    migrated["settings"] = settings;
+    source = std::move(migrated);
+}
 
 } // namespace
 
@@ -125,6 +156,7 @@ void from_json(const json& j, Clip& v) {
     v.id = value_or<uint64_t>(j, "id", 0);
     v.name = value_or<std::string>(j, "name", "");
     if (const auto it = j.find("source"); it != j.end()) v.source = *it;
+    migrateSource(v.source);
     v.params = value_or<std::array<float, kParamCount>>(j, "params", {});
     v.speed = value_or<float>(j, "speed", 1.0f);
     v.mods = value_or<std::array<Modulation, kParamCount>>(j, "mods", {});
@@ -321,6 +353,34 @@ void from_json(const json& j, Composition& v) {
     v.launch_quantise =
         launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
+
+    // Repair clip ids: must be unique and non-zero because the renderer keys its source
+    // cache by clip id.
+    uint64_t maxId = v.next_id > 0 ? v.next_id - 1 : 0;
+    auto bump = [&](const Clip& clip) {
+        if (clip.id > maxId) maxId = clip.id;
+    };
+    for (const auto& layer : v.layers)
+        for (const auto& slot : layer.clips)
+            if (slot) bump(*slot);
+    for (const auto& deck : v.decks)
+        for (const auto& row : deck.clips)
+            for (const auto& slot : row)
+                if (slot) bump(*slot);
+
+    std::unordered_set<uint64_t> seen;
+    auto repair = [&](Clip& clip) {
+        if (clip.id == 0 || !seen.insert(clip.id).second) clip.id = ++maxId;
+        seen.insert(clip.id);
+    };
+    for (auto& layer : v.layers)
+        for (auto& slot : layer.clips)
+            if (slot) repair(*slot);
+    for (auto& deck : v.decks)
+        for (auto& row : deck.clips)
+            for (auto& slot : row)
+                if (slot) repair(*slot);
+    v.next_id = maxId + 1;
 }
 
 Composition Composition::create_default() {

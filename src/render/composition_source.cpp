@@ -72,6 +72,12 @@ struct CompositionStub {
 
         float lastOpacity = -1.0f;
         float lastOldOpacity = -1.0f;
+
+        // Cached clip video properties so scene items are only touched on change.
+        int clipW = -1;
+        int clipH = -1;
+        core::BlendMode lastBlend = core::BlendMode::Normal;
+        bool hasLastBlend = false;
     };
     std::vector<LayerSlot> slots;
 
@@ -83,6 +89,7 @@ struct CompositionStub {
     std::mutex videosMutex;
     std::unordered_map<obs_source_t*, obs_source_t*> filters; // source -> opacity filter
     double nextEvict = 0.0;
+    uint64_t seenReset = 0;
 
     // Fallback ISF fixture
     gs_effect_t* effect = nullptr;
@@ -372,7 +379,7 @@ void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
 // fitted rather than cropped. Runs at most once every 2 seconds per clip.
 void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now) {
     const auto found = ctx->captured.find(clipId);
-    if (found != ctx->captured.end() && now - found->second < 2.0) return;
+    if (found != ctx->captured.end() && now - found->second < 5.0) return;
     ctx->captured[clipId] = now;
 
     if (!ctx->thumbScene) {
@@ -558,6 +565,10 @@ void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_sour
     slot.fadeStart = now;
     slot.fadeDur = duration;
     slot.lastOpacity = -1.0f;
+    slot.clipW = -1;
+    slot.clipH = -1;
+    slot.lastBlend = blend;
+    slot.hasLastBlend = true;
 }
 
 void reorderLayers(CompositionStub* ctx) {
@@ -633,11 +644,83 @@ void stopPreview(CompositionStub* ctx) {
     ctx->previewItemClipId = 0;
 }
 
+/// Drops the cached OBS sources and their opacity filters. Used when a project is
+/// replaced so ids from the new project can never hit stale sources.
+void releaseVideoSources(CompositionStub* ctx) {
+    std::vector<obs_source_t*> sources;
+    {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        sources.reserve(ctx->videos.size());
+        for (const auto& entry : ctx->videos)
+            if (entry.second.src) sources.push_back(entry.second.src);
+        ctx->videos.clear();
+    }
+    for (obs_source_t* source : sources) {
+        if (auto filter = ctx->filters.find(source); filter != ctx->filters.end()) {
+            obs_source_filter_remove(source, filter->second);
+            obs_source_release(filter->second);
+            ctx->filters.erase(filter);
+        }
+        obs_source_release(source);
+    }
+}
+
+void resetContext(CompositionStub* ctx) {
+    stopPreview(ctx);
+    for (auto& slot : ctx->slots) removeSlotItem(slot);
+    ctx->slots.clear();
+    ctx->captured.clear();
+    ctx->nextEvict = 0.0;
+    releaseVideoSources(ctx);
+}
+
+/// Releases sources that are not in any scene and have been idle for a while. Keeps
+/// decoder/CEF usage proportional to what is actually on screen.
+void evictSources(CompositionStub* ctx, double now) {
+    if (now < ctx->nextEvict) return;
+    ctx->nextEvict = now + 5.0;
+
+    auto referenced = [&](obs_source_t* source) {
+        if (ctx->previewShown == source) return true;
+        for (const auto& slot : ctx->slots)
+            if (slot.source == source || slot.oldSource == source) return true;
+        return false;
+    };
+
+    std::vector<obs_source_t*> evicted;
+    {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
+            if (!referenced(it->second.src) && now - it->second.lastUsed > 30.0) {
+                evicted.push_back(it->second.src);
+                it = ctx->videos.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    for (obs_source_t* source : evicted) {
+        if (auto filter = ctx->filters.find(source); filter != ctx->filters.end()) {
+            obs_source_filter_remove(source, filter->second);
+            obs_source_release(filter->second);
+            ctx->filters.erase(filter);
+        }
+        obs_source_release(source);
+    }
+}
+
 void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
     applySourceUpdates(ctx, takeSourceUpdates(*g_mix));
+
+    ctx->time = view.time;
+    if (ctx->seenReset != view.reset_generation) {
+        ctx->seenReset = view.reset_generation;
+        resetContext(ctx);
+    }
 
     if (!view.clip || !isObsClip(view.clip->source)) {
         stopPreview(ctx);
@@ -725,6 +808,7 @@ void drawPreview(CompositionStub* ctx) {
 
     obs_source_video_render(ctx->previewSceneSrc);
     captureThumb(ctx, view.clip->id, source, ctx->time);
+    evictSources(ctx, view.time);
 }
 
 void drawMix(CompositionStub* ctx) {
@@ -733,6 +817,13 @@ void drawMix(CompositionStub* ctx) {
 
     const MixView view = takeView(*mix);
     applySourceUpdates(ctx, takeSourceUpdates(*mix));
+
+    ctx->time = view.time;
+    if (ctx->seenReset != view.reset_generation) {
+        ctx->seenReset = view.reset_generation;
+        resetContext(ctx);
+    }
+
     ensureScene(ctx);
     if (!ctx->scene) return;
 
@@ -742,6 +833,8 @@ void drawMix(CompositionStub* ctx) {
         for (auto& slot : ctx->slots) {
             if (slot.item) fitItem(slot.item);
             if (slot.oldItem) fitItem(slot.oldItem);
+            slot.clipW = -1;
+            slot.clipH = -1;
         }
     }
 
@@ -801,8 +894,16 @@ void drawMix(CompositionStub* ctx) {
             }
 
             if (slot.item) {
-                obs_sceneitem_set_blending_mode(slot.item, obsBlend(clipBlend));
-                applyClipBounds(slot.item, *clip, source);
+                if (!slot.hasLastBlend || slot.lastBlend != clipBlend) {
+                    obs_sceneitem_set_blending_mode(slot.item, obsBlend(clipBlend));
+                    slot.lastBlend = clipBlend;
+                    slot.hasLastBlend = true;
+                }
+                if (slot.clipW != clip->width || slot.clipH != clip->height) {
+                    applyClipBounds(slot.item, *clip, source);
+                    slot.clipW = clip->width;
+                    slot.clipH = clip->height;
+                }
             }
 
             if (media) {
@@ -891,35 +992,7 @@ void drawMix(CompositionStub* ctx) {
     }
     gs_blend_state_pop();
 
-    // Evict sources that are neither in the scene nor used recently.
-    if (view.time >= ctx->nextEvict) {
-        ctx->nextEvict = view.time + 5.0;
-        auto isReferenced = [&](obs_source_t* src) {
-            for (const auto& slot : ctx->slots)
-                if (slot.source == src || slot.oldSource == src) return true;
-            return false;
-        };
-        std::vector<obs_source_t*> evicted;
-        {
-            std::lock_guard<std::mutex> lock(ctx->videosMutex);
-            for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
-                if (!isReferenced(it->second.src) && view.time - it->second.lastUsed > 30.0) {
-                    evicted.push_back(it->second.src);
-                    it = ctx->videos.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
-        for (obs_source_t* src : evicted) {
-            if (auto f = ctx->filters.find(src); f != ctx->filters.end()) {
-                obs_source_filter_remove(src, f->second);
-                obs_source_release(f->second);
-                ctx->filters.erase(f);
-            }
-            obs_source_release(src);
-        }
-    }
+    evictSources(ctx, view.time);
 }
 
 // --- benchmark ------------------------------------------------------------
