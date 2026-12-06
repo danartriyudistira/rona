@@ -1,11 +1,10 @@
 #include <QApplication>
-#include <QLabel>
-#include <QMainWindow>
-#include <QVBoxLayout>
-#include <QWidget>
+
+#include <cstdio>
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
+#include "ui/phase0_window.h"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -18,21 +17,25 @@ int main(int argc, char** argv) {
     rona::ObsHost host;
     const bool obs = host.start();
 
-    QMainWindow window;
-    window.setWindowTitle(QStringLiteral("Rona"));
+    // Headless check for CI and for verifying the libobs bootstrap without a window.
+    if (qEnvironmentVariableIsSet("RONA_SMOKE")) {
+        std::printf("rona: obs=%d camera=%d audio_in=%d image=%d media=%d\n", obs ? 1 : 0,
+                    rona::ObsHost::hasSource("dshow_input"),
+                    rona::ObsHost::hasSource("wasapi_input_capture"),
+                    rona::ObsHost::hasSource("image_source"),
+                    rona::ObsHost::hasSource("ffmpeg_source"));
+        host.stop();
+        return obs ? 0 : 1;
+    }
 
-    auto* central = new QWidget(&window);
-    auto* layout = new QVBoxLayout(central);
-    auto* status = new QLabel(central);
-    status->setAlignment(Qt::AlignCenter);
-    status->setText(obs ? QStringLiteral("Rona — libobs running")
-                        : QStringLiteral("Rona — UI shell (libobs not linked)"));
-    layout->addWidget(status);
-    window.setCentralWidget(central);
-    window.resize(1280, 720);
-    window.show();
+    int rc = 0;
+    {
+        rona::Phase0Window window;
+        window.resize(1280, 720);
+        window.show();
+        rc = app.exec();
+    } // The window and its display are destroyed here, before libobs shuts down.
 
-    const int rc = app.exec();
     host.stop();
     return rc;
 }

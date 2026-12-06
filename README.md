@@ -9,8 +9,9 @@ Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
 ## Status
 
-Phase 0 — foundation and spike. The UI shell opens; libobs is not linked until
-`vendor/obs` is prepared (see `docs/phase-0.md`).
+Phase 0 — foundation and spike. libobs runs standalone at 1080p60 D3D11 with audio at
+48 kHz, and a native Qt window displays a libobs source (`docs/phase-0-display.png`).
+Not done yet: `rona_composition`, the ISF and HAP spikes, the 8-layer benchmark.
 
 ## Build
 

@@ -36,17 +36,31 @@ Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
 
 ## Urutan kerja
 
-- [ ] `bootstrap-obs.ps1` sukses, `vendor/obs/lib/obs.lib` ada.
-- [ ] `bootstrap-qt.ps1` sukses, `vendor/qt/6.8.3/msvc2022_64` ada.
-- [ ] Shell Qt tampil (tanpa OBS) — verifikasi UI path lebih dulu.
-- [ ] `ObsHost::start()` sukses: `obs_startup`, video 1080p60 D3D11, audio 48 kHz.
-- [ ] Modul termuat: `win-dshow`, `win-wasapi`, `obs-ffmpeg`, `obs-x264`, `obs-nvenc`.
-- [ ] `OBSQTDisplay` menampilkan color source.
+- [x] `bootstrap-obs.ps1` sukses, `vendor/obs/lib/obs.lib` ada (1781 export).
+- [x] `bootstrap-qt.ps1` sukses, `vendor/qt/6.8.3/msvc2022_64` ada.
+- [x] Shell Qt tampil.
+- [x] `ObsHost::start()` sukses: `obs_startup`, video 1080p60 D3D11, audio 48 kHz.
+- [x] Modul termuat: `win-dshow`, `win-wasapi`, `obs-ffmpeg`, `obs-x264`, `obs-nvenc`,
+      `obs-qsv11`, `obs-outputs`, `obs-filters`, `obs-text`, `obs-transitions`,
+      `image-source`, `text-freetype2`, `rtmp-services`.
+- [x] `OBSQTDisplay` setara (`PreviewDisplay`) menggambar `color_source` di window Qt.
+      Bukti: `docs/phase-0-display.png`.
 - [ ] `rona_composition` stub: `video_tick` + `video_render` solid color.
 - [ ] Harness ISF: glslang → SPIRV-Cross → `.effect`, jalankan pack 345 shader.
 - [ ] Harness HAP: parse + Snappy + upload DXT.
 - [ ] Benchmark 8 layer 1080p HAP.
 - [ ] 50 × start/stop bersih.
+
+Catatan implementasi:
+
+- `obs_load_all_modules()` no-op di OBS 33. Modul dimuat eksplisit lewat
+  `obs_load_plugins()` dengan daftar tetap di `obs_host.cpp`, supaya plugin UI
+  (browser, frontend-tools, AJA/DeckLink output) tidak ikut dicoba.
+- `obs_load_plugins()` butuh path **direktori** dan separator `/`; `os_glob` gagal
+  dengan `\`.
+- `obs_load_core_modules()` tidak dipakai karena daftarnya di dalam `obs.dll` dan
+  berhenti pada modul pertama yang gagal.
+- Smoke test: `RONA_SMOKE=1 rona.exe` (tanpa window) mencetak status host + source.
 
 ## Gate
 

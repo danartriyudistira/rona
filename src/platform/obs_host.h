@@ -23,6 +23,10 @@ public:
 
     bool running() const { return running_; }
 
+    /// True if a source with this id is registered, e.g. "dshow_input". Used by the
+    /// smoke test to prove a module actually loaded.
+    static bool hasSource(const char* id);
+
 private:
     bool running_ = false;
 };

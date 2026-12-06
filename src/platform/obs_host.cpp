@@ -25,6 +25,15 @@ std::string executableDir() {
 #endif
 }
 
+// OBS installs core modules either next to the exe (flat layout) or two levels above
+// it (bin/64bit/rona.exe + core/ at the install root). Probe both.
+std::string coreRoot(const std::string& exe) {
+    std::filesystem::path flat = std::filesystem::path(exe) / "core";
+    if (std::filesystem::exists(flat)) return flat.generic_string();
+    std::filesystem::path root = std::filesystem::path(exe).parent_path().parent_path() / "core";
+    return root.generic_string();
+}
+
 } // namespace
 
 ObsHost::~ObsHost() { stop(); }
@@ -33,6 +42,15 @@ bool ObsHost::start() {
     if (running_) return true;
 
 #if defined(RONA_HAVE_OBS)
+    // OBS resolves its graphics module and core modules relative to the working
+    // directory (../../core/<module>). Pin it to the exe before anything loads.
+    const std::string exe = executableDir();
+#if defined(_WIN32)
+    if (!SetCurrentDirectoryW(std::filesystem::path(exe).wstring().c_str())) {
+        std::fprintf(stderr, "rona: could not enter the executable directory\n");
+    }
+#endif
+
     if (!obs_startup("en-US", nullptr, nullptr)) {
         std::fprintf(stderr, "rona: obs_startup failed\n");
         return false;
@@ -69,15 +87,33 @@ bool ObsHost::start() {
         return false;
     }
 
-    // TODO(phase 0): switch to obs_load_all_modules2() with a failure callback so a
-    // missing module is reported instead of silently skipped.
-    // Modules live next to rona.exe: \obs-plugins\64bit and \data\obs-plugins.
-    const std::string exe = executableDir();
-    const std::string moduleBin = exe + "\\obs-plugins\\64bit";
-    const std::string moduleData = exe + "\\data\\obs-plugins";
-    obs_add_module_path(moduleBin.c_str(), moduleData.c_str());
+    // Load only the modules Rona uses. The full OBS core list also contains UI plugins
+    // (browser, frontend-tools, AJA/DeckLink outputs) that need Qt or the frontend API,
+    // which a standalone host deliberately does not ship.
+    static const char* const kCoreModules[] = {
+        "win-dshow",       "win-wasapi",    "obs-ffmpeg",   "obs-x264",
+        "obs-nvenc",       "obs-qsv11",     "obs-outputs",  "obs-filters",
+        "obs-text",        "obs-transitions", "image-source", "text-freetype2",
+        "rtmp-services",
+    };
 
-    obs_load_all_modules();
+    const std::string core = coreRoot(exe) + "/";
+    for (const char* name : kCoreModules) {
+        const std::string dir = core + name;
+        const std::string data = dir + "/data";
+        obs_runtime_module_info info{};
+        info.path_info.binary = dir.c_str();
+        info.path_info.data = data.c_str();
+        info.type = OBS_MODULE_TYPE_CORE;
+        info.name = name;
+
+        obs_module_failure_info failure{};
+        obs_load_plugins(&info, &failure);
+        if (failure.count > 0) {
+            std::fprintf(stderr, "rona: module '%s' failed to load\n", name);
+        }
+        obs_module_failure_info_free(&failure);
+    }
     obs_post_load_modules();
 
     running_ = true;
@@ -96,6 +132,15 @@ void ObsHost::stop() {
 #endif
 
     running_ = false;
+}
+
+bool ObsHost::hasSource(const char* id) {
+#if defined(RONA_HAVE_OBS)
+    return obs_source_get_display_name(id) != nullptr;
+#else
+    (void)id;
+    return false;
+#endif
 }
 
 } // namespace rona
