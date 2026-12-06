@@ -2115,8 +2115,17 @@ void MainWindow::rebuildInspector() {
                         c.beats = static_cast<float>(value);
                     });
                 });
-        addRow(transport, QStringLiteral("Cycle"), cycle);
-        cycle->setVisible(clip.transport_mode == 1);
+        auto* cycleRow = new QWidget(clipBody_);
+        auto* cycleLayout = new QHBoxLayout(cycleRow);
+        cycleLayout->setContentsMargins(0, 0, 0, 0);
+        cycleLayout->setSpacing(5);
+        auto* cycleLabel = new QLabel(QStringLiteral("Cycle"), cycleRow);
+        cycleLabel->setFixedWidth(56);
+        cycleLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        cycleLayout->addWidget(cycleLabel);
+        cycleLayout->addWidget(cycle, 1);
+        transport->addWidget(cycleRow);
+        cycleRow->setVisible(clip.transport_mode == 1);
 
         ModSlider* speedSlider = nullptr;
         if (mediaClip) {
@@ -2152,9 +2161,9 @@ void MainWindow::rebuildInspector() {
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, cycle, speedSlider](int index) {
+                [updateClipProps, cycleRow, speedSlider](int index) {
                     updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
-                    cycle->setVisible(index == 1);
+                    cycleRow->setVisible(index == 1);
                     if (speedSlider) speedSlider->setVisible(index == 0);
                 });
 

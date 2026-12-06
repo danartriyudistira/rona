@@ -174,6 +174,7 @@ struct PreviewView {
     std::optional<core::Clip> clip;
     uint64_t generation = 0;
     double time = 0.0;
+    float beat = 0.0f;
     uint64_t reset_generation = 0;
 };
 
@@ -183,6 +184,7 @@ inline PreviewView takePreview(MixState& state) {
     view.clip = state.preview.clip;
     view.generation = state.preview.generation;
     view.time = state.time;
+    view.beat = state.beat;
     view.reset_generation = state.resetGeneration;
     return view;
 }

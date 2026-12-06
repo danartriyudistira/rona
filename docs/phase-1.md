@@ -322,9 +322,8 @@ Clip Inspector/state/serialisasi).
     dipause lalu `media_set_time` per frame) karena libobs tidak punya reverse/trim API.
   - Play once & hold berhenti di batas; play once & clear memicu event Ended.
   - BPM/beat loop memetakan fase beat ke rentang `[in, out]`, mendukung pembagi 1/1…1/16.
-- **Batasan**: preview monitor masih memakai loop native tanpa trim; mode manual
-  (reverse/ping-pong/BPM) melakukan seek per frame sehingga lebih berat daripada playback
-  native.
+- **Batasan**: mode manual (reverse/ping-pong/BPM) melakukan seek per frame sehingga lebih
+  berat daripada playback native. Preview monitor sekarang juga mengikuti trim.
 
 Test: **122 assertion / 14 test case** lulus.
 

@@ -95,13 +95,13 @@ void TrimBar::paintEvent(QPaintEvent*) {
     }
 
     // In/out handles.
-    painter.setPen(QPen(QColor("#4FE6DA"), 2.0));
+    painter.setPen(QPen(QColor("#4FE6DA"), 3.0));
     painter.drawLine(QPointF(xFor(in_), track.top()), QPointF(xFor(in_), track.bottom()));
     painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
     painter.setBrush(QColor("#4FE6DA"));
     painter.setPen(Qt::NoPen);
-    painter.drawRect(QRectF(xFor(in_) - 2.0, track.top() - 3.0, 4.0, 4.0));
-    painter.drawRect(QRectF(xFor(out_) - 2.0, track.bottom() - 1.0, 4.0, 4.0));
+    painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 4.0, 6.0, 5.0));
+    painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 1.0, 6.0, 5.0));
 
     // Playhead.
     if (playhead_ >= 0.0) {
@@ -117,15 +117,15 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
     const double inX = xFor(in_);
     const double outX = xFor(out_);
 
-    if (std::fabs(x - inX) <= 7.0) {
+    if (std::fabs(x - inX) <= 10.0) {
         drag_ = DragIn;
         return;
     }
-    if (std::fabs(x - outX) <= 7.0) {
+    if (std::fabs(x - outX) <= 10.0) {
         drag_ = DragOut;
         return;
     }
-    const int cue = cueNear(x, 6.0);
+    const int cue = cueNear(x, 7.0);
     if (cue >= 0) {
         if (onSeek) onSeek(cues_[static_cast<size_t>(cue)]);
         drag_ = DragPlayhead;
