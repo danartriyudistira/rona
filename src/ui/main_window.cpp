@@ -9,6 +9,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -1351,6 +1352,49 @@ void MainWindow::rebuildInspector() {
         render::sendSourceUpdate(mix_, std::move(update));
     };
 
+    auto addBool = [&](const QString& label, const std::string& key, bool fallback) {
+        auto* box = new QCheckBox(label, clipBody_);
+        box->setChecked(settings.value(key, fallback));
+        connect(box, &QCheckBox::toggled, this, [applySetting, key](bool on) {
+            applySetting(key, on);
+        });
+        clipForm_->addWidget(box);
+    };
+
+    auto addInt = [&](const QString& label, const std::string& key, int fallback, int min,
+                      int max) {
+        auto* spin = new QSpinBox(clipBody_);
+        spin->setRange(min, max);
+        spin->setValue(settings.value(key, fallback));
+        connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [applySetting, key](int value) { applySetting(key, value); });
+        addRow(label, spin);
+    };
+
+    auto addText = [&](const QString& label, const std::string& key, const QString& fallback) {
+        auto* edit = new QLineEdit(
+            QString::fromStdString(settings.value(key, fallback.toStdString())), clipBody_);
+        connect(edit, &QLineEdit::editingFinished, this, [applySetting, key, edit] {
+            applySetting(key, edit->text().toStdString());
+        });
+        addRow(label, edit);
+    };
+
+    auto addPatch = [&](const QString& label, const QString& filter, auto apply) {
+        auto* button = new QPushButton(label, clipBody_);
+        button->setMinimumHeight(26);
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#1A1A1C;border:1px solid #4FE6DA55;border-radius:4px;"
+            "color:#4FE6DA;} QPushButton:hover{background:#232326;}"));
+        connect(button, &QPushButton::clicked, this, [this, filter, apply] {
+            const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Patch file"),
+                                                              QString(), filter);
+            if (!file.isEmpty()) apply(file);
+        });
+        clipForm_->addWidget(button);
+        return button;
+    };
+
     auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), clipBody_);
     connect(nameEdit, &QLineEdit::editingFinished, this, [this, layer, column, nameEdit] {
         {
@@ -1364,102 +1408,73 @@ void MainWindow::rebuildInspector() {
     addRow(QStringLiteral("Name"), nameEdit);
 
     if (sourceId == QStringLiteral("browser_source")) {
-        auto* url = new QLineEdit(
-            QString::fromStdString(settings.value("url", std::string())), clipBody_);
-        connect(url, &QLineEdit::editingFinished, this, [applySetting, url] {
-            const QString text = url->text();
-            applySetting("url", text.toStdString());
-            applySetting("local_file", text.startsWith(QStringLiteral("file:")));
-        });
-        addRow(QStringLiteral("URL"), url);
-
-        auto* browse = new QPushButton(QStringLiteral("Load HTML..."), clipBody_);
-        connect(browse, &QPushButton::clicked, this, [this, url, applySetting] {
-            const QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("HTML file"), QString(),
-                QStringLiteral("HTML (*.html *.htm);;All files (*)"));
-            if (file.isEmpty()) return;
-            const QString local = QUrl::fromLocalFile(file).toString();
-            url->setText(local);
-            applySetting("local_file", true);
-            applySetting("url", local.toStdString());
-        });
-        addRow(QString(), browse);
-
+        addPatch(QStringLiteral("Patch HTML file..."),
+                 QStringLiteral("HTML (*.html *.htm);;All files (*)"),
+                 [applySetting](const QString& file) {
+                     const QString local = QUrl::fromLocalFile(file).toString();
+                     applySetting("local_file", true);
+                     applySetting("url", local.toStdString());
+                 });
+        addText(QStringLiteral("URL"), "url", QString());
         auto* css = new QPlainTextEdit(
             QString::fromStdString(settings.value("css", std::string())), clipBody_);
-        css->setFixedHeight(60);
+        css->setFixedHeight(56);
         addRow(QStringLiteral("CSS"), css);
         auto* applyCss = new QPushButton(QStringLiteral("Apply CSS"), clipBody_);
         connect(applyCss, &QPushButton::clicked, this, [applySetting, css] {
             applySetting("css", css->toPlainText().toStdString());
         });
         addRow(QString(), applyCss);
-
-        auto* width = new QSpinBox(clipBody_);
-        width->setRange(16, 7680);
-        width->setValue(settings.value("width", 1280));
-        auto* height = new QSpinBox(clipBody_);
-        height->setRange(16, 4320);
-        height->setValue(settings.value("height", 720));
-        connect(width, QOverload<int>::of(&QSpinBox::valueChanged), this,
-                [applySetting](int value) { applySetting("width", value); });
-        connect(height, QOverload<int>::of(&QSpinBox::valueChanged), this,
-                [applySetting](int value) { applySetting("height", value); });
-        addRow(QStringLiteral("Width"), width);
-        addRow(QStringLiteral("Height"), height);
-
-        auto* restart = new QCheckBox(QStringLiteral("Restart when active"), clipBody_);
-        restart->setChecked(settings.value("restart_when_active", true));
-        connect(restart, &QCheckBox::toggled, this, [applySetting](bool on) {
-            applySetting("restart_when_active", on);
-        });
-        clipForm_->addWidget(restart);
+        addInt(QStringLiteral("Width"), "width", 1280, 16, 7680);
+        addInt(QStringLiteral("Height"), "height", 720, 16, 4320);
+        addInt(QStringLiteral("FPS"), "fps", 30, 1, 120);
+        addBool(QStringLiteral("Custom FPS"), "fps_custom", false);
+        addBool(QStringLiteral("Restart when active"), "restart_when_active", true);
+        addBool(QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
-        QString path = QString::fromStdString(
-            settings.value("local_file", clip.source.value("path", std::string())));
-        auto* pathEdit = new QLineEdit(path, clipBody_);
-        connect(pathEdit, &QLineEdit::editingFinished, this, [applySetting, pathEdit] {
-            applySetting("local_file", pathEdit->text().toStdString());
-        });
-        addRow(QStringLiteral("File"), pathEdit);
-        auto* browse = new QPushButton(QStringLiteral("Browse..."), clipBody_);
-        connect(browse, &QPushButton::clicked, this, [this, pathEdit, applySetting] {
-            const QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Media file"), QString(),
-                QStringLiteral("Videos (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"));
-            if (file.isEmpty()) return;
-            pathEdit->setText(file);
-            applySetting("local_file", file.toStdString());
-        });
-        addRow(QString(), browse);
+        addPatch(QStringLiteral("Patch media file..."),
+                 QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"),
+                 [applySetting](const QString& file) {
+                     applySetting("is_local_file", true);
+                     applySetting("local_file", file.toStdString());
+                 });
+        addText(QStringLiteral("File"), "local_file", QString());
+        addBool(QStringLiteral("Loop"), "looping", true);
+        addBool(QStringLiteral("Restart on activate"), "restart_on_activate", false);
+        addBool(QStringLiteral("Hardware decode"), "hw_decode", true);
+        addBool(QStringLiteral("Clear on media end"), "clear_on_media_end", false);
+        addBool(QStringLiteral("Close when inactive"), "close_when_inactive", false);
     } else if (sourceId == QStringLiteral("image_source") || type == QStringLiteral("image")) {
-        QString path = QString::fromStdString(
-            settings.value("file", clip.source.value("path", std::string())));
-        auto* pathEdit = new QLineEdit(path, clipBody_);
-        connect(pathEdit, &QLineEdit::editingFinished, this, [applySetting, pathEdit] {
-            applySetting("file", pathEdit->text().toStdString());
-        });
-        addRow(QStringLiteral("File"), pathEdit);
-        auto* browse = new QPushButton(QStringLiteral("Browse..."), clipBody_);
-        connect(browse, &QPushButton::clicked, this, [this, pathEdit, applySetting] {
-            const QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Image file"), QString(),
-                QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"));
-            if (file.isEmpty()) return;
-            pathEdit->setText(file);
-            applySetting("file", file.toStdString());
-        });
-        addRow(QString(), browse);
+        addPatch(QStringLiteral("Patch image file..."),
+                 QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;All files (*)"),
+                 [applySetting](const QString& file) {
+                     applySetting("file", file.toStdString());
+                 });
+        addText(QStringLiteral("File"), "file", QString());
+        addBool(QStringLiteral("Unload when hidden"), "unload", false);
     } else if (sourceId == QStringLiteral("text_ft2_source_v2")) {
-        auto* text = new QLineEdit(
-            QString::fromStdString(settings.value("text", std::string())), clipBody_);
-        connect(text, &QLineEdit::editingFinished, this, [applySetting, text] {
-            applySetting("text", text->text().toStdString());
-        });
-        addRow(QStringLiteral("Text"), text);
-
+        addPatch(QStringLiteral("Patch font file..."),
+                 QStringLiteral("Fonts (*.ttf *.otf);;All files (*)"),
+                 [applySetting, settings](const QString& file) {
+                     const int id = QFontDatabase::addApplicationFont(file);
+                     if (id < 0) return;
+                     const QStringList families = QFontDatabase::applicationFontFamilies(id);
+                     if (families.isEmpty()) return;
+                     core::json font = settings.contains("font") ? settings["font"]
+                                                                 : core::json::object();
+                     font["face"] = families.first().toStdString();
+                     applySetting("font", font);
+                 });
+        addText(QStringLiteral("Text"), "text", QString());
         core::json font = settings.contains("font") ? settings["font"] : core::json::object();
+        auto* face = new QLineEdit(QString::fromStdString(font.value("face", std::string())),
+                                   clipBody_);
+        connect(face, &QLineEdit::editingFinished, this, [applySetting, font, face]() mutable {
+            core::json updated = font;
+            updated["face"] = face->text().toStdString();
+            applySetting("font", updated);
+        });
+        addRow(QStringLiteral("Font"), face);
         auto* size = new QSpinBox(clipBody_);
         size->setRange(6, 400);
         size->setValue(font.value("size", 72));
@@ -1470,6 +1485,19 @@ void MainWindow::rebuildInspector() {
                     applySetting("font", updated);
                 });
         addRow(QStringLiteral("Size"), size);
+        const long long packed = settings.value("color1", static_cast<long long>(0xFFFFFFFF));
+        QColor textColor(static_cast<int>(packed & 0xFF), static_cast<int>((packed >> 8) & 0xFF),
+                         static_cast<int>((packed >> 16) & 0xFF),
+                         static_cast<int>((packed >> 24) & 0xFF));
+        auto* colorEdit = new QLineEdit(textColor.name(), clipBody_);
+        connect(colorEdit, &QLineEdit::editingFinished, this, [applySetting, colorEdit] {
+            QColor chosen(colorEdit->text());
+            if (!chosen.isValid()) return;
+            const long long value = (chosen.alpha() << 24) | (chosen.blue() << 16) |
+                                    (chosen.green() << 8) | chosen.red();
+            applySetting("color1", value);
+        });
+        addRow(QStringLiteral("Color"), colorEdit);
     } else if (sourceId == QStringLiteral("color_source")) {
         const long long packed = settings.value("color", static_cast<long long>(0xFFFFFFFF));
         QColor color(static_cast<int>(packed & 0xFF), static_cast<int>((packed >> 8) & 0xFF),
@@ -1484,6 +1512,37 @@ void MainWindow::rebuildInspector() {
             applySetting("color", value);
         });
         addRow(QStringLiteral("Color"), colorEdit);
+        addInt(QStringLiteral("Width"), "width", 1280, 16, 7680);
+        addInt(QStringLiteral("Height"), "height", 720, 16, 4320);
+    } else if (sourceId == QStringLiteral("dshow_input")) {
+        addText(QStringLiteral("Device ID"), "video_device_id", QString());
+        auto* note = new QLabel(
+            QStringLiteral("Pemilih device kamera (list) menyusul; isi Device ID dari OBS."),
+            clipBody_);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        note->setWordWrap(true);
+        clipForm_->addWidget(note);
+    } else if (sourceId == QStringLiteral("window_capture")) {
+        addText(QStringLiteral("Window"), "window", QString());
+        auto* note = new QLabel(
+            QStringLiteral("Pemilih jendela (list) menyusul; isi Window id dari OBS."),
+            clipBody_);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        note->setWordWrap(true);
+        clipForm_->addWidget(note);
+    } else if (sourceId == QStringLiteral("monitor_capture")) {
+        addInt(QStringLiteral("Monitor ID"), "monitor_id", 0, 0, 64);
+        addBool(QStringLiteral("Capture cursor"), "capture_cursor", true);
+    } else if (sourceId == QStringLiteral("game_capture")) {
+        auto* note = new QLabel(
+            QStringLiteral("Game Capture memakai properti OBS (pilih window/game) yang menyusul."),
+            clipBody_);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        note->setWordWrap(true);
+        clipForm_->addWidget(note);
+    } else if (sourceId == QStringLiteral("vlc_source")) {
+        addText(QStringLiteral("File"), "local_file", QString());
+        addBool(QStringLiteral("Loop"), "looping", true);
     } else {
         auto* note = new QLabel(
             QStringLiteral("No editor yet for %1").arg(sourceId.isEmpty() ? type : sourceId),
@@ -1495,7 +1554,6 @@ void MainWindow::rebuildInspector() {
     clipForm_->addStretch();
     if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
-
 void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {
         setPreview(lastCell_->first, lastCell_->second);
         return;

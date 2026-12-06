@@ -107,6 +107,28 @@ save/load (pilar 5).
 Catatan: audio sumber di-mute untuk v1; property editor penuh menyusul (fase C).
 Env bantu: `RONA_ADD_SOURCE=browser_source` menambahkan sumber saat start.
 
+## Clip tab: patch file + parameter per tipe — selesai
+
+Tab **Clip** menampilkan editor sesuai `id` sumber OBS, dengan tombol **Patch file**
+sebagai aksi utama:
+
+| Sumber | Patch file | Parameter |
+|---|---|---|
+| Browser | HTML | URL, CSS, width/height, FPS, custom FPS, restart, shutdown |
+| Media | video | path, loop, restart, hardware decode, clear on end, close when inactive |
+| Image | gambar | path, unload |
+| Text | font (TTF/OTF) | teks, font face, ukuran, warna |
+| Color | — | warna, width/height |
+| Camera | — | device id (stopgap) |
+| Window capture | — | window id (stopgap) |
+| Monitor capture | — | monitor id, capture cursor |
+| VLC | — | path, loop |
+
+Semua perubahan dikirim lewat `SourceUpdate` dan diterapkan dengan `obs_source_update`
+secara live. Font yang di-patch didaftarkan ke `QFontDatabase` lalu keluarganya dipakai.
+
+Bukti: `docs/phase-1-clip-tab.png`.
+
 ## Grid column trigger + viewport (Layer × Column) — selesai
 
 **Column trigger**
