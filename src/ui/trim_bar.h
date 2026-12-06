@@ -20,6 +20,8 @@ public:
     void setPlayhead(double seconds);
     void setCuePoints(const std::vector<float>& cues);
 
+    bool isDragging() const { return drag_ != DragNone; }
+
     std::function<void(double, double)> onRangeChanged;
     std::function<void(double)> onSeek;
     std::function<void(double)> onCueToggled;

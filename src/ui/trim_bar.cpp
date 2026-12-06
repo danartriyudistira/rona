@@ -117,11 +117,13 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
     const double inX = xFor(in_);
     const double outX = xFor(out_);
 
-    if (std::fabs(x - inX) <= 10.0) {
+    // Extra grab margin at the very ends of the track so In=0 / Out=duration are easy
+    // to pick up.
+    if (x <= 8.0 || std::fabs(x - inX) <= 10.0) {
         drag_ = DragIn;
         return;
     }
-    if (std::fabs(x - outX) <= 10.0) {
+    if (x >= width() - 8.0 || std::fabs(x - outX) <= 10.0) {
         drag_ = DragOut;
         return;
     }
@@ -139,12 +141,16 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
     if (drag_ == DragNone || duration_ <= 0.0) return;
     const double time = timeFor(event->position().x());
     if (drag_ == DragIn) {
-        const double value = std::clamp(time, 0.0, out_ - 0.05);
-        if (onRangeChanged) onRangeChanged(value, out_);
+        in_ = std::clamp(time, 0.0, out_ - 0.05);
+        update();
+        if (onRangeChanged) onRangeChanged(in_, out_);
     } else if (drag_ == DragOut) {
-        const double value = std::clamp(time, in_ + 0.05, duration_);
-        if (onRangeChanged) onRangeChanged(in_, value);
+        out_ = std::clamp(time, in_ + 0.05, duration_);
+        update();
+        if (onRangeChanged) onRangeChanged(in_, out_);
     } else {
+        playhead_ = time;
+        update();
         if (onSeek) onSeek(time);
     }
 }

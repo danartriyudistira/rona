@@ -1437,7 +1437,7 @@ void MainWindow::updateClipModulation() {
 }
 
 void MainWindow::updateClipTransport() {
-    if (!clipTrimBar_ || !lastCell_) return;
+    if (!clipTrimBar_ || !lastCell_ || clipTrimBar_->isDragging()) return;
 
     core::Clip clip;
     {
