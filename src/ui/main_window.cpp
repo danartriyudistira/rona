@@ -1,10 +1,13 @@
 #include "ui/main_window.h"
 
 #include <QColor>
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QHBoxLayout>
@@ -13,9 +16,12 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSplitter>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -24,11 +30,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <mutex>
 
 #include "core/playback.h"
 #include "core/project.h"
+#include "platform/paths.h"
 #include "ui/preview_display.h"
+#include "ui/theme.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -96,7 +105,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     refreshGrid();
     setWindowTitle(QStringLiteral("Rona"));
-    resize(1460, 840);
+    resize(1600, 1000);
+
+    if (!layoutRestored_) QTimer::singleShot(0, this, &MainWindow::applyDefaultSizes);
 }
 
 MainWindow::~MainWindow() {
@@ -118,29 +129,64 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::buildUi() {
+    // --- menus ---
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("File"));
-    auto* open = fileMenu->addAction(QStringLiteral("Open…"));
+    auto* open = fileMenu->addAction(QStringLiteral("Open..."));
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, &MainWindow::openProject);
     auto* save = fileMenu->addAction(QStringLiteral("Save"));
     save->setShortcut(QKeySequence::Save);
     connect(save, &QAction::triggered, this, [this] { saveProject(false); });
-    auto* saveAs = fileMenu->addAction(QStringLiteral("Save As…"));
+    auto* saveAs = fileMenu->addAction(QStringLiteral("Save As..."));
     saveAs->setShortcut(QKeySequence::SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+    QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
-    auto* bar = addToolBar(QStringLiteral("Transport"));
+    // --- toolbar ---
+    auto* bar = addToolBar(QStringLiteral("Main"));
     bar->setMovable(false);
 
-    bar->addWidget(new QLabel(QStringLiteral(" BPM ")));
+    auto* brand = new QLabel(QStringLiteral("Rona"), this);
+    brand->setFont(ui::brandFont(18));
+    brand->setStyleSheet(QStringLiteral("color:#4FE6DA;padding:0 4px;"));
+    bar->addWidget(brand);
+
+    auto* alpha = new QLabel(QStringLiteral("alpha"), this);
+    alpha->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;padding-right:6px;"));
+    bar->addWidget(alpha);
+
+    auto* compName = new QLabel(QString::fromStdString(comp_.name), this);
+    compName->setStyleSheet(QStringLiteral("color:#8E8E93;padding-right:8px;"));
+    bar->addWidget(compName);
+
+    bar->addSeparator();
+    for (const char* name : {"AUDIO", "MIDI", "MAP", "LINK", "CLOCK"}) {
+        auto* button = new QPushButton(QString::fromLatin1(name), this);
+        button->setCheckable(true);
+        button->setEnabled(false);
+        button->setToolTip(QStringLiteral("Belum aktif di build ini"));
+        button->setStyleSheet(QStringLiteral("QPushButton{padding:2px 6px;font-size:9px;}"));
+        bar->addWidget(button);
+    }
+
+    bar->addSeparator();
+    auto* bpmDown = new QPushButton(QStringLiteral("-"), this);
+    bpmDown->setFixedWidth(24);
+    connect(bpmDown, &QPushButton::clicked, this, [this] { bpmBox_->setValue(bpmBox_->value() - 1.0); });
+    bar->addWidget(bpmDown);
+
     bpmBox_ = new QDoubleSpinBox(this);
     bpmBox_->setRange(20.0, 300.0);
     bpmBox_->setDecimals(1);
     bpmBox_->setValue(clock_.bpm());
-    bpmBox_->setFixedWidth(80);
-    connect(bpmBox_, &QDoubleSpinBox::valueChanged, this,
-            [this](double v) { clock_.set_bpm(static_cast<float>(v)); });
+    bpmBox_->setFixedWidth(72);
+    connect(bpmBox_, &QDoubleSpinBox::valueChanged, this, [this](double v) { clock_.set_bpm(static_cast<float>(v)); });
     bar->addWidget(bpmBox_);
+
+    auto* bpmUp = new QPushButton(QStringLiteral("+"), this);
+    bpmUp->setFixedWidth(24);
+    connect(bpmUp, &QPushButton::clicked, this, [this] { bpmBox_->setValue(bpmBox_->value() + 1.0); });
+    bar->addWidget(bpmUp);
 
     auto* tap = new QPushButton(QStringLiteral("TAP"), this);
     connect(tap, &QPushButton::clicked, this, [this] {
@@ -149,74 +195,227 @@ void MainWindow::buildUi() {
     });
     bar->addWidget(tap);
 
-    bar->addSeparator();
-    bar->addWidget(new QLabel(QStringLiteral(" Master ")));
-    masterSlider_ = new QSlider(Qt::Horizontal, this);
-    masterSlider_->setRange(0, 100);
-    masterSlider_->setValue(100);
-    masterSlider_->setFixedWidth(160);
-    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
-        mix_.master = static_cast<float>(v) / 100.0f;
-    });
-    bar->addWidget(masterSlider_);
+    for (int i = 0; i < 4; ++i) {
+        auto* dot = new QLabel(this);
+        dot->setFixedSize(8, 8);
+        dot->setStyleSheet(QStringLiteral("background:#353538;border-radius:4px;"));
+        beatDots_[i] = dot;
+        bar->addWidget(dot);
+    }
 
     bar->addSeparator();
-    bar->addWidget(new QLabel(QStringLiteral(" Quantise ")));
+    bar->addWidget(new QLabel(QStringLiteral(" Quantise "), this));
     quantiseBox_ = new QComboBox(this);
     quantiseBox_->addItems({QStringLiteral("Off"), QStringLiteral("Beat"), QStringLiteral("Bar")});
     quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
-    quantiseBox_->setToolTip(QStringLiteral("Launch clips on the next beat or bar"));
     connect(quantiseBox_, &QComboBox::currentIndexChanged, this, [this](int index) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.launch_quantise = static_cast<core::LaunchQuantise>(index);
     });
     bar->addWidget(quantiseBox_);
 
-    bar->addSeparator();
-    bar->addSeparator();
-    bar->addWidget(new QLabel(QStringLiteral(" Layer ")));
+    bar->addWidget(new QLabel(QStringLiteral(" Layer "), this));
     addLayerBox_ = new QComboBox(this);
     for (size_t i = 0; i < comp_.layers.size(); ++i)
         addLayerBox_->addItem(QStringLiteral("Layer %1").arg(i + 1));
     addLayerBox_->setToolTip(QStringLiteral("Layer that Add Videos puts clips on"));
     bar->addWidget(addLayerBox_);
 
-    auto* add = new QPushButton(QStringLiteral("Add Videos…"), this);
+    auto* add = new QPushButton(QStringLiteral("Add Videos..."), this);
     connect(add, &QPushButton::clicked, this, &MainWindow::addVideosDialog);
     bar->addWidget(add);
 
+    auto* spacer = new QWidget(this);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    bar->addWidget(spacer);
+
+    auto* newProject = new QPushButton(QStringLiteral("New"), this);
+    newProject->setToolTip(QStringLiteral("Reset to an empty set"));
+    connect(newProject, &QPushButton::clicked, this, [this] {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_ = core::Composition::create_default();
+        mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+        errorColumn_.assign(comp_.layers.size(), std::nullopt);
+        previewCell_.reset();
+        projectPath_.clear();
+        setWindowTitle(QStringLiteral("Rona"));
+    });
+    bar->addWidget(newProject);
+
+    auto* openButton = new QPushButton(QStringLiteral("Open..."), this);
+    connect(openButton, &QPushButton::clicked, this, &MainWindow::openProject);
+    bar->addWidget(openButton);
+
+    auto* saveButton = new QPushButton(QStringLiteral("Save"), this);
+    connect(saveButton, &QPushButton::clicked, this, [this] { saveProject(false); });
+    bar->addWidget(saveButton);
+
+    auto* saveAsButton = new QPushButton(QStringLiteral("Save As..."), this);
+    connect(saveAsButton, &QPushButton::clicked, this, [this] { saveProject(true); });
+    bar->addWidget(saveAsButton);
+
+    bar->addSeparator();
+    for (const char* name : {"Output", "Fullscreen", "Mapping", "Settings"}) {
+        auto* button = new QPushButton(QString::fromLatin1(name), this);
+        button->setEnabled(false);
+        button->setToolTip(QStringLiteral("Belum aktif di build ini"));
+        bar->addWidget(button);
+    }
+
+    // --- central: deck bar + grid ---
     auto* central = new QWidget(this);
-    rootLayout_ = new QHBoxLayout(central);
-    rootLayout_->setContentsMargins(8, 8, 8, 8);
-    rootLayout_->setSpacing(10);
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(6, 6, 6, 6);
+    centralLayout->setSpacing(6);
+
+    auto* deckBar = new QHBoxLayout();
+    auto* deck1 = new QPushButton(QStringLiteral("Deck 1"), central);
+    deck1->setCheckable(true);
+    deck1->setChecked(true);
+    deck1->setStyleSheet(QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid #4FE6DA;color:#4FE6DA;border-radius:4px;padding:3px 12px;}"));
+    deckBar->addWidget(deck1);
+    auto* addDeck = new QPushButton(QStringLiteral("+"), central);
+    addDeck->setEnabled(false);
+    addDeck->setToolTip(QStringLiteral("Deck tambahan menyusul"));
+    addDeck->setFixedWidth(28);
+    deckBar->addWidget(addDeck);
+    deckBar->addStretch();
+    centralLayout->addLayout(deckBar);
 
     gridHost_ = new QWidget(central);
-    rootLayout_->addWidget(gridHost_, 3);
-
-    auto* right = new QWidget(central);
-    auto* rightLayout = new QVBoxLayout(right);
-    rightLayout->setContentsMargins(0, 0, 0, 0);
-    auto* previewLabel = new QLabel(QStringLiteral("Preview"), right);
-    previewLabel->setStyleSheet(QStringLiteral("color:#9aa6b2;font-weight:600;"));
-    rightLayout->addWidget(previewLabel);
-    clipPreview_ = new PreviewDisplay(right);
-    clipPreview_->setMinimumHeight(200);
-    clipPreview_->setMaximumHeight(280);
-    rightLayout->addWidget(clipPreview_);
-
-    auto* outputLabel = new QLabel(QStringLiteral("Output"), right);
-    outputLabel->setStyleSheet(QStringLiteral("color:#9aa6b2;font-weight:600;"));
-    rightLayout->addWidget(outputLabel);
-    preview_ = new PreviewDisplay(right);
-    preview_->setMinimumSize(480, 270);
-    rightLayout->addWidget(preview_, 1);
-    rootLayout_->addWidget(right, 2);
-
+    centralLayout->addWidget(gridHost_, 1);
     setCentralWidget(central);
 
-    status_ = new QLabel(QStringLiteral("Add videos to start"), this);
-    statusBar()->addWidget(status_, 1);
+    // --- right monitors dock ---
+    monitorsDock_ = new QDockWidget(QStringLiteral("Monitors"), this);
+    monitorsDock_->setObjectName(QStringLiteral("monitorsDock"));
+    monitorsDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+    monitorsDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
 
+    auto* monitors = new QWidget(monitorsDock_);
+    auto* monitorLayout = new QVBoxLayout(monitors);
+    monitorLayout->setContentsMargins(8, 6, 8, 6);
+    monitorLayout->setSpacing(5);
+
+    auto* previewHeader = new QLabel(QStringLiteral("PREVIEW"), monitors);
+    previewHeader->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    monitorLayout->addWidget(previewHeader);
+
+    clipPreview_ = new PreviewDisplay(monitors);
+    clipPreview_->setMinimumHeight(170);
+    clipPreview_->setMaximumHeight(210);
+    monitorLayout->addWidget(clipPreview_);
+
+    auto* transport = new QHBoxLayout();
+    auto* playPause = new QPushButton(QStringLiteral("Play"), monitors);
+    playPause->setEnabled(false);
+    playPause->setToolTip(QStringLiteral("Transport preview menyusul"));
+    auto* cue = new QPushButton(QStringLiteral("Cue"), monitors);
+    cue->setEnabled(false);
+    auto* scrub = new QSlider(Qt::Horizontal, monitors);
+    scrub->setRange(0, 1000);
+    scrub->setEnabled(false);
+    auto* position = new QLabel(QStringLiteral("0.0s / 0.0s"), monitors);
+    position->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    transport->addWidget(playPause);
+    transport->addWidget(cue);
+    transport->addWidget(scrub, 1);
+    transport->addWidget(position);
+    monitorLayout->addLayout(transport);
+
+    auto* outputHeader = new QLabel(QStringLiteral("OUTPUT  1280x720"), monitors);
+    outputHeader->setStyleSheet(QStringLiteral("color:#4FE6DA;font-size:10px;letter-spacing:1px;"));
+    monitorLayout->addWidget(outputHeader);
+
+    preview_ = new PreviewDisplay(monitors);
+    preview_->setMinimumHeight(170);
+    preview_->setMaximumHeight(210);
+    monitorLayout->addWidget(preview_);
+
+    monitorLayout->addSpacing(4);
+    auto* masterRow = new QHBoxLayout();
+    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), monitors);
+    masterLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    masterPct_ = new QLabel(QStringLiteral("100%"), monitors);
+    masterPct_->setStyleSheet(QStringLiteral("color:#F2F2F7;font-size:10px;"));
+    masterRow->addWidget(masterLabel);
+    masterRow->addStretch();
+    masterRow->addWidget(masterPct_);
+    monitorLayout->addLayout(masterRow);
+
+    masterSlider_ = new QSlider(Qt::Horizontal, monitors);
+    masterSlider_->setRange(0, 100);
+    masterSlider_->setValue(100);
+    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
+        mix_.master = static_cast<float>(v) / 100.0f;
+        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
+    });
+    monitorLayout->addWidget(masterSlider_);
+
+    auto* crossLabel = new QLabel(QStringLiteral("A  CROSSFADER  B"), monitors);
+    crossLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    monitorLayout->addWidget(crossLabel);
+
+    crossfader_ = new QSlider(Qt::Horizontal, monitors);
+    crossfader_->setRange(0, 100);
+    crossfader_->setValue(50);
+    crossfader_->setEnabled(false);
+    crossfader_->setToolTip(QStringLiteral("Gain A/B ke renderer menyusul"));
+    monitorLayout->addWidget(crossfader_);
+
+    monitorsDock_->setWidget(monitors);
+    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
+
+    // --- bottom dock: properties | browser ---
+    bottomDock_ = new QDockWidget(QStringLiteral("Panels"), this);
+    bottomDock_->setObjectName(QStringLiteral("bottomDock"));
+    bottomDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+    bottomDock_->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
+
+    bottomSplit_ = new QSplitter(Qt::Horizontal, bottomDock_);
+    propertiesTabs_ = new QTabWidget(bottomSplit_);
+    for (const char* name : {"Composition", "Layer", "Clip", "Group"}) {
+        auto* page = new QWidget(propertiesTabs_);
+        auto* pageLayout = new QVBoxLayout(page);
+        auto* placeholder = new QLabel(QString::fromLatin1(name) + QStringLiteral(" controls"), page);
+        placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+        pageLayout->addWidget(placeholder);
+        pageLayout->addStretch();
+        propertiesTabs_->addTab(page, QString::fromLatin1(name));
+    }
+
+    browserTabs_ = new QTabWidget(bottomSplit_);
+    for (const char* name : {"Sources", "Effects", "Files"}) {
+        auto* page = new QWidget(browserTabs_);
+        auto* pageLayout = new QVBoxLayout(page);
+        auto* placeholder = new QLabel(QString::fromLatin1(name) + QStringLiteral(" browser"), page);
+        placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
+        pageLayout->addWidget(placeholder);
+        pageLayout->addStretch();
+        browserTabs_->addTab(page, QString::fromLatin1(name));
+    }
+
+    bottomSplit_->addWidget(propertiesTabs_);
+    bottomSplit_->addWidget(browserTabs_);
+    bottomSplit_->setSizes({900, 480});
+    bottomDock_->setWidget(bottomSplit_);
+    addDockWidget(Qt::BottomDockWidgetArea, bottomDock_);
+
+    // --- status bar ---
+    status_ = new QLabel(QStringLiteral("Ready"), this);
+    statusBar()->addWidget(status_, 1);
+    auto* hints = new QLabel(
+        QStringLiteral("1-9 columns  ·  click plays  ·  Shift+click previews  ·  Esc clears preview"),
+        this);
+    hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    statusBar()->addPermanentWidget(hints);
+    fpsLabel_ = new QLabel(QStringLiteral("- fps"), this);
+    fpsLabel_->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    statusBar()->addPermanentWidget(fpsLabel_);
+
+    // --- preview/output sources ---
 #if defined(RONA_HAVE_OBS)
     obs_data_t* settings = obs_data_create();
     obs_data_set_int(settings, "width", comp_.width);
@@ -229,15 +428,86 @@ void MainWindow::buildUi() {
     obs_data_set_int(previewSettings, "width", comp_.width);
     obs_data_set_int(previewSettings, "height", comp_.height);
     obs_data_set_bool(previewSettings, "preview", true);
-    previewSource2_ =
-        obs_source_create_private("rona_composition", "Clip Preview", previewSettings);
+    previewSource2_ = obs_source_create_private("rona_composition", "Clip Preview", previewSettings);
     obs_data_release(previewSettings);
     clipPreview_->setSource(previewSource2_);
 #endif
 
+    // --- View menu and layout defaults ---
+    viewMenu->addAction(monitorsDock_->toggleViewAction());
+    viewMenu->addAction(bottomDock_->toggleViewAction());
+    viewMenu->addSeparator();
+    auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
+    connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
+
     rebuildGrid();
+    applyDefaultSizes();
+    restoreLayout();
 }
 
+void MainWindow::applyDefaultSizes() {
+    resizeDocks({monitorsDock_}, {360}, Qt::Horizontal);
+    resizeDocks({bottomDock_}, {318}, Qt::Vertical);
+    if (bottomSplit_) bottomSplit_->setSizes({900, 480});
+    resize(1600, 1000);
+}
+
+void MainWindow::saveLayout() {
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                            "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("state"), saveState());
+}
+
+void MainWindow::restoreLayout() {
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                            "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    if (settings.contains(QStringLiteral("geometry")))
+        restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
+    if (settings.contains(QStringLiteral("state"))) {
+        restoreState(settings.value(QStringLiteral("state")).toByteArray());
+        layoutRestored_ = true;
+    }
+}
+
+void MainWindow::resetLayout() {
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                            "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    settings.remove(QStringLiteral("geometry"));
+    settings.remove(QStringLiteral("state"));
+    applyDefaultSizes();
+    if (monitorsDock_) monitorsDock_->show();
+    if (bottomDock_) bottomDock_->show();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    saveLayout();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::clearAllLayers() {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    for (auto& rt : mix_.layers) {
+        rt.active.reset();
+        rt.clip_id = 0;
+        rt.generation++;
+        rt.queued.reset();
+    }
+    mix_.preview.clip.reset();
+    mix_.preview.generation++;
+    previewCell_.reset();
+    for (auto& error : errorColumn_) error.reset();
+    refreshGrid();
+}
 void MainWindow::rebuildGrid() {
     if (gridHost_->layout()) {
         QLayoutItem* item = nullptr;
@@ -271,13 +541,19 @@ void MainWindow::rebuildGrid() {
         headers_[c] = header;
         grid_->addWidget(header, 0, c + 1);
     }
-    grid_->addWidget(new QLabel(QString(), gridHost_), 0, 0);
-
+    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL (Esc x2)"), gridHost_);
+    clearAll->setFixedWidth(220);
+    clearAll->setFixedHeight(26);
+    clearAll->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#161618;border:1px solid #353538;color:#8E8E93;"
+        "border-radius:4px;font-size:9px;letter-spacing:0.6px;}"));
+    connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
+    grid_->addWidget(clearAll, 0, 0);
     for (int r = 0; r < layers; ++r) {
         const int layer = layers - 1 - r; // top layer at the top of the grid
 
         auto* strip = new QWidget(gridHost_);
-        strip->setFixedWidth(210);
+        strip->setFixedWidth(220);
         strip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Maximum);
         auto* v = new QVBoxLayout(strip);
         v->setContentsMargins(6, 4, 6, 4);
@@ -352,8 +628,8 @@ void MainWindow::rebuildGrid() {
 
         for (int c = 0; c < cols; ++c) {
             auto* cell = new QPushButton(gridHost_);
-            cell->setMinimumSize(112, 66);
-            cell->setFixedHeight(66);
+            cell->setMinimumSize(132, 96);
+            cell->setFixedHeight(96);
             cell->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(cell, &QWidget::customContextMenuRequested, this,
                     [this, layer, c, cell](const QPoint& pos) {
@@ -469,6 +745,26 @@ void MainWindow::tick() {
                              .arg(clock_.beat(), 0, 'f', 1)
                              .arg(activeCount)
                              .arg(queuedCount));
+
+        if (beatDots_[0]) {
+            const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
+            for (int i = 0; i < 4; ++i)
+                beatDots_[i]->setStyleSheet(
+                    i == lit ? QStringLiteral("background:#4FE6DA;border-radius:4px;")
+                             : QStringLiteral("background:#353538;border-radius:4px;"));
+        }
+        if (masterPct_ && masterSlider_)
+            masterPct_->setText(QStringLiteral("%1%").arg(masterSlider_->value()));
+    }
+
+    if (time_ >= nextFps_) {
+        nextFps_ = time_ + 1.0;
+#if defined(RONA_HAVE_OBS)
+        const uint64_t avg = obs_get_average_frame_time_ns();
+        if (fpsLabel_)
+            fpsLabel_->setText(QStringLiteral("%1 fps")
+                                   .arg(avg ? 1e9 / static_cast<double>(avg) : 0.0, 0, 'f', 0));
+#endif
     }
 
     if (changed) refreshGrid();
@@ -641,12 +937,26 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Ke
         return;
     }
     if (event->key() == Qt::Key_Escape) {
+        bool hadPreview = false;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            mix_.preview.clip.reset();
-            previewCell_.reset();
+            hadPreview = mix_.preview.clip.has_value();
+            if (hadPreview) {
+                mix_.preview.clip.reset();
+                previewCell_.reset();
+            }
         }
-        refreshGrid();
+        if (hadPreview) {
+            lastEsc_ = -1.0;
+            refreshGrid();
+            return;
+        }
+        if (lastEsc_ >= 0.0 && time_ - lastEsc_ < 0.8) {
+            clearAllLayers();
+            lastEsc_ = -1.0;
+        } else {
+            lastEsc_ = time_;
+        }
         return;
     }
     QMainWindow::keyPressEvent(event);

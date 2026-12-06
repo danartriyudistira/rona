@@ -28,6 +28,7 @@ qt_add_executable(rona WIN32
     src/render/composition_source.cpp
     src/ui/main_window.cpp
     src/ui/preview_display.cpp
+    src/ui/theme.cpp
 )
 
 target_include_directories(rona PRIVATE src)
@@ -73,6 +74,11 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:rona>/shaders"
         COMMENT "Copying Rona shaders next to rona.exe")
+
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
+        COMMENT "Copying Rona assets next to rona.exe")
 
     if(WIN32)
         get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)

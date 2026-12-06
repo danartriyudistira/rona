@@ -7,6 +7,7 @@
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "ui/main_window.h"
+#include "ui/theme.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -18,6 +19,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationDisplayName(QStringLiteral("Rona"));
     QApplication::setOrganizationName(QStringLiteral("Rona"));
 
+    rona::ui::applyTheme(app);
     rona::Paths::ensure();
 
     rona::ObsHost host;

@@ -9,6 +9,10 @@
 #include "core/tempo.h"
 #include "render/mix_state.h"
 
+class QCloseEvent;
+class QDockWidget;
+class QSplitter;
+class QTabWidget;
 class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
@@ -40,8 +44,16 @@ public:
     void addVideo(const QString& path);
     void trigger(int layer, int column);
     void launchColumn(int column);
+    void resetLayout();
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
 
 private:
+    void saveLayout();
+    void restoreLayout();
+    void applyDefaultSizes();
+    void clearAllLayers();
     void buildUi();
     void rebuildGrid();
     void refreshGrid();
@@ -80,6 +92,18 @@ private:
     std::optional<std::pair<int, int>> lastCell_;
     std::string projectPath_;
 
+    QDockWidget* monitorsDock_ = nullptr;
+    QDockWidget* bottomDock_ = nullptr;
+    QTabWidget* propertiesTabs_ = nullptr;
+    QTabWidget* browserTabs_ = nullptr;
+    QSplitter* bottomSplit_ = nullptr;
+    QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
+    QLabel* fpsLabel_ = nullptr;
+    QLabel* masterPct_ = nullptr;
+    QSlider* crossfader_ = nullptr;
+    double lastEsc_ = -1.0;
+    double nextFps_ = 0.0;
+    bool layoutRestored_ = false;
     std::vector<QPushButton*> cells_;
     std::vector<QPushButton*> headers_;
     std::vector<QSlider*> opacitySliders_;

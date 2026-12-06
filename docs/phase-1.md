@@ -88,6 +88,27 @@ tempo).
 **Belum**: speed/reverse/ping-pong (butuh decoder sendiri), preview clip (pilar 4),
 save/load (pilar 5).
 
+## Layout L1 (dockable) — selesai
+
+- Shell `QMainWindow` dengan dock: **Monitors** (kanan, 360 px) dan **Panels**
+  (bawah, 318 px: Properties | Browser dengan splitter 480 px).
+- Dock bisa dipindah, ditab, di-float; ukuran diatur dengan drag.
+- Default persis: jendela 1600×1000, monitor 360, bawah 318, browser 480.
+- `View → Reset layout` mengembalikan default; layout disimpan di
+  `%APPDATA%\Rona\layout.ini` dan dipulihkan saat start.
+- Toolbar sesuai acuan: brand **Rona** (Zen Dots), alpha, nama komposisi, toggle
+  AUDIO/MIDI/MAP/LINK/CLOCK (placeholder), BPM −/+, TAP, 4 beat dot, quantise, layer,
+  Add Videos, New/Open/Save/Save As, Output/Fullscreen/Mapping/Settings (placeholder).
+- Monitor kanan: PREVIEW + transport (placeholder), OUTPUT + resolusi, MASTER + %,
+  CROSSFADER (placeholder).
+- Status bar: pesan, hint shortcut, fps dari `obs_get_average_frame_time_ns()`.
+- Grid: tombol CLEAR ALL (Esc×2), header kolom, strip layer 220 px, sel 132×96,
+  indikator aktif/queued/preview/error.
+- Font: Inter (tabular `tnum`) + Zen Dots, dimuat dari `assets/fonts`; fallback Segoe UI.
+- Tema: token warna acuan (bg #0E0E10, panel #1A1A1C, cyan #4FE6DA, amber #FF9F0A).
+
+Bukti: `docs/phase-1-layout.png`.
+
 ## Compositor layer (pilar 3) — selesai
 
 - Tiap layer adalah `obs_sceneitem` di satu `obs_scene` private; item diurutkan sesuai
