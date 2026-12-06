@@ -1732,6 +1732,9 @@ void MainWindow::scheduleTrimSnap() {
                 const double out = clipOutSpin_ ? clipOutSpin_->value() : duration;
                 clipTrimBar_->setRange(landed, out);
             }
+            if (status_)
+                status_->setText(QStringLiteral("In snapped to %1 s (nearest seekable keyframe)")
+                                     .arg(landed, 0, 'f', 2));
         });
     });
 #endif
