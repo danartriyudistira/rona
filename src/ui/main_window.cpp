@@ -1520,7 +1520,12 @@ void MainWindow::rebuildInspector() {
     if (!clipForm_ || !clipSelection_) return;
 
     while (QLayoutItem* item = clipForm_->takeAt(0)) {
-        if (QWidget* widget = item->widget()) widget->deleteLater();
+        if (QWidget* widget = item->widget()) {
+            // Hidden immediately so an empty slot never shows the previous clip while
+            // deleteLater drains.
+            widget->hide();
+            widget->deleteLater();
+        }
         delete item;
     }
     clipResolutionLabel_ = nullptr;

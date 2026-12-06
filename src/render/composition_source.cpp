@@ -456,9 +456,24 @@ void fitItem(obs_sceneitem_t* item) {
 }
 
 /// Resolume-style video size: explicit width/height stretch the clip, 0 keeps the fit.
-void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip) {
+void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip, obs_source_t* source) {
     if (!item) return;
-    if (clip.width <= 0 || clip.height <= 0) {
+    if (clip.width <= 0 && clip.height <= 0) {
+        fitItem(item);
+        return;
+    }
+
+    float width = static_cast<float>(clip.width);
+    float height = static_cast<float>(clip.height);
+    if (source) {
+        const float sourceW = static_cast<float>(obs_source_get_width(source));
+        const float sourceH = static_cast<float>(obs_source_get_height(source));
+        if (sourceW > 0.0f && sourceH > 0.0f) {
+            if (width <= 0.0f) width = height * sourceW / sourceH;
+            else if (height <= 0.0f) height = width * sourceH / sourceW;
+        }
+    }
+    if (width <= 0.0f || height <= 0.0f) {
         fitItem(item);
         return;
     }
@@ -472,7 +487,7 @@ void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip) {
     obs_sceneitem_set_pos(item, &pos);
 
     vec2 bounds;
-    vec2_set(&bounds, static_cast<float>(clip.width), static_cast<float>(clip.height));
+    vec2_set(&bounds, width, height);
     obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_STRETCH);
     obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
     obs_sceneitem_set_bounds(item, &bounds);
@@ -787,7 +802,7 @@ void drawMix(CompositionStub* ctx) {
 
             if (slot.item) {
                 obs_sceneitem_set_blending_mode(slot.item, obsBlend(clipBlend));
-                applyClipBounds(slot.item, *clip);
+                applyClipBounds(slot.item, *clip, source);
             }
 
             if (media) {
@@ -866,8 +881,9 @@ void drawMix(CompositionStub* ctx) {
     gs_enable_blending(true);
     for (const LayerView& layer : view.layers) {
         if (layer.clip && !isObsClip(layer.clip->source)) {
-            const float opacity =
-                layer.opacity * layer.crossfadeGain * view.comp_master * view.master;
+            const float opacity = layer.opacity * layer.crossfadeGain * view.comp_master *
+                                  view.master *
+                                  std::clamp(layer.clip->opacity, 0.0f, 1.0f);
             vec4 color = clipColor(layer.clip->id, view.time);
             color.w = opacity;
             drawSolid(ctx, color);
