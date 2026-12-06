@@ -18,3 +18,4 @@ CMakeUserPresets.json
 # Local scratch
 scratch/
 *.log
+aqtinstall.log
