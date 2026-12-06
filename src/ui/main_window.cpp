@@ -1620,6 +1620,20 @@ void MainWindow::rebuildInspector() {
         }
     };
 
+    /// Property edits (opacity, size, blend, transition) must not restart media or bump
+    /// the preview generation; the renderer reads them every frame.
+    auto updateClipProps = [this, layer,
+                            column](const std::function<void(core::Clip&)>& change) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        change(*clips[column]);
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column)) {
+            mix_.preview.clip = *clips[column];
+        }
+    };
+
     auto addBool = [&](QVBoxLayout* target, const QString& label, const std::string& key,
                        bool fallback) {
         auto* box = new QCheckBox(label, clipBody_);
@@ -1638,6 +1652,28 @@ void MainWindow::rebuildInspector() {
         connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this,
                 [applySetting, key](int value) { applySetting(key, value); });
         addRow(target, label, spin);
+    };
+
+    auto addPercent = [&](QVBoxLayout* target, const QString& label, float value,
+                          std::function<void(float)> apply) {
+        auto* row = new QHBoxLayout();
+        auto* text = new QLabel(label, clipBody_);
+        text->setFixedWidth(76);
+        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto* slider = new QSlider(Qt::Horizontal, clipBody_);
+        slider->setRange(0, 100);
+        slider->setValue(static_cast<int>(std::lround(value * 100.0f)));
+        auto* pct = new QLabel(QStringLiteral("%1%").arg(slider->value()), clipBody_);
+        pct->setFixedWidth(36);
+        pct->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;"));
+        connect(slider, &QSlider::valueChanged, this, [pct, apply](int v) {
+            pct->setText(QStringLiteral("%1%").arg(v));
+            apply(static_cast<float>(v) / 100.0f);
+        });
+        row->addWidget(text);
+        row->addWidget(slider, 1);
+        row->addWidget(pct);
+        target->addLayout(row);
     };
 
     auto addText = [&](QVBoxLayout* target, const QString& label, const std::string& key,
@@ -1822,9 +1858,72 @@ void MainWindow::rebuildInspector() {
         triggerSection->addWidget(ignoreColumn);
     }
 
+    // Section order mirrors Resolume's clip panel: Autopilot, Transport, Transition,
+    // then Video. Layouts are filled below; creation order defines the visual order.
+    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"));
+    QVBoxLayout* transport = addSection(QStringLiteral("Transport"));
+    QVBoxLayout* transitionSection = addSection(QStringLiteral("Transition"));
+
     // --- source: patch file first, then parameters for this source type ---
-    QVBoxLayout* src = addSection(mediaClip ? QStringLiteral("Video & Source")
+    QVBoxLayout* src = addSection(mediaClip ? QStringLiteral("Video")
                                             : QStringLiteral("Source"));
+
+    // Video controls (Resolume: opacity, width, height, blend mode).
+    addPercent(src, QStringLiteral("Opacity"), clip.opacity, [updateClipProps](float value) {
+        updateClipProps([value](core::Clip& c) { c.opacity = value; });
+    });
+
+    auto* videoWidth = new QSpinBox(clipBody_);
+    videoWidth->setRange(0, 7680);
+    videoWidth->setSpecialValueText(QStringLiteral("Auto"));
+    videoWidth->setValue(clip.width);
+    connect(videoWidth, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [updateClipProps](int value) {
+                updateClipProps([value](core::Clip& c) { c.width = value; });
+            });
+    addRow(src, QStringLiteral("Width"), videoWidth);
+
+    auto* videoHeight = new QSpinBox(clipBody_);
+    videoHeight->setRange(0, 4320);
+    videoHeight->setSpecialValueText(QStringLiteral("Auto"));
+    videoHeight->setValue(clip.height);
+    connect(videoHeight, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [updateClipProps](int value) {
+                updateClipProps([value](core::Clip& c) { c.height = value; });
+            });
+    addRow(src, QStringLiteral("Height"), videoHeight);
+
+    auto* videoBlend = new QComboBox(clipBody_);
+    videoBlend->addItem(QStringLiteral("Layer Determined"));
+    for (const char* name : kBlendNames) videoBlend->addItem(QString::fromLatin1(name));
+    videoBlend->setCurrentIndex(clip.blend ? static_cast<int>(*clip.blend) + 1 : 0);
+    connect(videoBlend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateClipProps](int index) {
+                updateClipProps([index](core::Clip& c) {
+                    if (index == 0)
+                        c.blend.reset();
+                    else
+                        c.blend = static_cast<core::BlendMode>(index - 1);
+                });
+            });
+    addRow(src, QStringLiteral("Blend"), videoBlend);
+
+    // Transition (Resolume: duration; blend mode stays layer-determined for now).
+    auto* transitionDuration = new QDoubleSpinBox(clipBody_);
+    transitionDuration->setRange(-1.0, 10.0);
+    transitionDuration->setSingleStep(0.05);
+    transitionDuration->setDecimals(2);
+    transitionDuration->setSuffix(QStringLiteral(" s"));
+    transitionDuration->setSpecialValueText(QStringLiteral("Layer default"));
+    transitionDuration->setValue(clip.transition_secs);
+    connect(transitionDuration, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [updateClipProps](double value) {
+                updateClipProps([value](core::Clip& c) {
+                    c.transition_secs = static_cast<float>(value);
+                });
+            });
+    addRow(transitionSection, QStringLiteral("Duration"), transitionDuration);
+
     if (sourceId == QStringLiteral("browser_source")) {
         addPatch(src, QStringLiteral("Patch HTML file..."),
                  QStringLiteral("HTML (*.html *.htm);;All files (*)"),
@@ -1993,7 +2092,6 @@ void MainWindow::rebuildInspector() {
     }
 
     // --- transport: how the clip plays over time ---
-    QVBoxLayout* transport = addSection(QStringLiteral("Transport"));
     {
         auto* playMode = new QComboBox(clipBody_);
         playMode->addItem(QStringLiteral("Loop"));
@@ -2032,7 +2130,6 @@ void MainWindow::rebuildInspector() {
     }
 
     // --- autopilot: what plays after this clip ends ---
-    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"));
     {
         auto* autopilot = new QComboBox(clipBody_);
         autopilot->addItem(QStringLiteral("Off"));

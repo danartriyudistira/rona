@@ -455,6 +455,30 @@ void fitItem(obs_sceneitem_t* item) {
     obs_sceneitem_set_visible(item, true);
 }
 
+/// Resolume-style video size: explicit width/height stretch the clip, 0 keeps the fit.
+void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip) {
+    if (!item) return;
+    if (clip.width <= 0 || clip.height <= 0) {
+        fitItem(item);
+        return;
+    }
+
+    const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
+    const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+
+    vec2 pos;
+    vec2_set(&pos, w * 0.5f, h * 0.5f);
+    obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_pos(item, &pos);
+
+    vec2 bounds;
+    vec2_set(&bounds, static_cast<float>(clip.width), static_cast<float>(clip.height));
+    obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_STRETCH);
+    obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
+    obs_sceneitem_set_bounds(item, &bounds);
+    obs_sceneitem_set_visible(item, true);
+}
+
 void removeSlotItem(CompositionStub::LayerSlot& slot) {
     if (slot.oldItem) {
         obs_sceneitem_remove(slot.oldItem);
@@ -740,11 +764,14 @@ void drawMix(CompositionStub* ctx) {
 
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id);
-            const double duration =
+            const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
+            const double duration =
+                clip->transition_secs >= 0.0f ? static_cast<double>(clip->transition_secs)
+                                              : layerTransition;
+            const core::BlendMode clipBlend = clip->blend.value_or(layer.blend);
             if (slot.source != source) {
-                switchItem(ctx, slot, source, layer.generation, view.time, duration,
-                           layer.blend);
+                switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
                 if (media) {
                     applyPlayMode(source, *clip);
                     obs_source_media_restart(source);
@@ -758,8 +785,10 @@ void drawMix(CompositionStub* ctx) {
                 }
             }
 
-            if (slot.item)
-                obs_sceneitem_set_blending_mode(slot.item, obsBlend(layer.blend));
+            if (slot.item) {
+                obs_sceneitem_set_blending_mode(slot.item, obsBlend(clipBlend));
+                applyClipBounds(slot.item, *clip);
+            }
 
             if (media) {
                 const int state = static_cast<int>(obs_source_media_get_state(source));
@@ -781,10 +810,12 @@ void drawMix(CompositionStub* ctx) {
 
         // Fade in the current item.
         if (slot.item && slot.source) {
+            const float clipOpacity =
+                clip ? std::clamp(clip->opacity, 0.0f, 1.0f) : 1.0f;
             const double t = slot.fadeDur > 0.0
                                  ? std::clamp((view.time - slot.fadeStart) / slot.fadeDur, 0.0, 1.0)
                                  : 1.0;
-            const float opacity = base * static_cast<float>(t);
+            const float opacity = base * clipOpacity * static_cast<float>(t);
             if (std::fabs(opacity - slot.lastOpacity) > 0.002f) {
                 setOpacity(ctx, slot.source, opacity);
                 slot.lastOpacity = opacity;

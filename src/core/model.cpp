@@ -108,7 +108,15 @@ void to_json(json& j, const Clip& v) {
              {"autopilot", std::string(to_string(v.autopilot))},
              {"trigger", std::string(to_string(v.trigger))},
              {"beat_snap", v.beat_snap},
-             {"ignore_column", v.ignore_column}};
+             {"ignore_column", v.ignore_column},
+             {"opacity", v.opacity},
+             {"width", v.width},
+             {"height", v.height},
+             {"blend", v.blend ? json(std::string(to_string(*v.blend))) : json(nullptr)},
+             {"transition_secs", v.transition_secs},
+             {"transition_blend",
+              v.transition_blend ? json(std::string(to_string(*v.transition_blend)))
+                                 : json(nullptr)}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -135,6 +143,14 @@ void from_json(const json& j, Clip& v) {
     v.trigger = trigger_style_from(value_or<std::string>(j, "trigger", "normal"));
     v.beat_snap = value_or<int>(j, "beat_snap", 0);
     v.ignore_column = value_or<bool>(j, "ignore_column", false);
+    v.opacity = value_or<float>(j, "opacity", 1.0f);
+    v.width = value_or<int>(j, "width", 0);
+    v.height = value_or<int>(j, "height", 0);
+    if (const auto it = j.find("blend"); it != j.end() && it->is_string())
+        v.blend = blend_mode_from(it->get<std::string>());
+    v.transition_secs = value_or<float>(j, "transition_secs", -1.0f);
+    if (const auto it = j.find("transition_blend"); it != j.end() && it->is_string())
+        v.transition_blend = blend_mode_from(it->get<std::string>());
 }
 
 // --- Column / Deck --------------------------------------------------------

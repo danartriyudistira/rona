@@ -70,6 +70,16 @@ struct Clip {
     /// Skip this clip when its column is triggered (Resolume's "ignore column").
     bool ignore_column = false;
 
+    // --- video (Resolume clip panel "Video") ---
+    float opacity = 1.0f;            ///< clip video opacity, 0..1
+    int width = 0;                   ///< 0 = fit to output
+    int height = 0;                  ///< 0 = fit to output
+    std::optional<BlendMode> blend;  ///< nullopt = layer determined
+
+    // --- transition ("Layer default" when negative / nullopt) ---
+    float transition_secs = -1.0f;
+    std::optional<BlendMode> transition_blend;
+
     bool operator==(const Clip&) const = default;
 };
 

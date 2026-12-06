@@ -73,6 +73,12 @@ TEST_CASE("project save/load round-trips composition and media") {
     clip.sync_beats = 4.0f;
     clip.beat_snap = 3;
     clip.ignore_column = true;
+    clip.opacity = 0.5f;
+    clip.width = 640;
+    clip.height = 360;
+    clip.blend = BlendMode::Add;
+    clip.transition_secs = 0.75f;
+    clip.transition_blend = BlendMode::Screen;
     comp.layers[0].clips[0] = clip;
 
     const auto saved = saveProject(project.string(), comp);
@@ -89,6 +95,12 @@ TEST_CASE("project save/load round-trips composition and media") {
     REQUIRE(loaded.layers[0].clips[0]->sync_beats == Catch::Approx(4.0f));
     REQUIRE(loaded.layers[0].clips[0]->beat_snap == 3);
     REQUIRE(loaded.layers[0].clips[0]->ignore_column);
+    REQUIRE(loaded.layers[0].clips[0]->opacity == Catch::Approx(0.5f));
+    REQUIRE(loaded.layers[0].clips[0]->width == 640);
+    REQUIRE(loaded.layers[0].clips[0]->height == 360);
+    REQUIRE(loaded.layers[0].clips[0]->blend == BlendMode::Add);
+    REQUIRE(loaded.layers[0].clips[0]->transition_secs == Catch::Approx(0.75f));
+    REQUIRE(loaded.layers[0].clips[0]->transition_blend == BlendMode::Screen);
 
     const std::string restored =
         loaded.layers[0].clips[0]->source.at("path").get<std::string>();
