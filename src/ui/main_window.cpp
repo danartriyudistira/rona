@@ -149,6 +149,14 @@ void MainWindow::buildUi() {
     bar->addWidget(quantiseBox_);
 
     bar->addSeparator();
+    bar->addSeparator();
+    bar->addWidget(new QLabel(QStringLiteral(" Layer ")));
+    addLayerBox_ = new QComboBox(this);
+    for (size_t i = 0; i < comp_.layers.size(); ++i)
+        addLayerBox_->addItem(QStringLiteral("Layer %1").arg(i + 1));
+    addLayerBox_->setToolTip(QStringLiteral("Layer that Add Videos puts clips on"));
+    bar->addWidget(addLayerBox_);
+
     auto* add = new QPushButton(QStringLiteral("Add Videos…"), this);
     connect(add, &QPushButton::clicked, this, &MainWindow::addVideosDialog);
     bar->addWidget(add);
@@ -278,9 +286,22 @@ void MainWindow::rebuildGrid() {
         auto* clear = new QPushButton(QStringLiteral("X"), strip);
         clear->setToolTip(QStringLiteral("Clear layer"));
         connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
+        auto* transition = new QDoubleSpinBox(strip);
+        transition->setRange(0.0, 8.0);
+        transition->setDecimals(2);
+        transition->setSingleStep(0.25);
+        transition->setValue(comp_.layers[layer].transition_secs);
+        transition->setSuffix(QStringLiteral("s"));
+        transition->setFixedWidth(64);
+        transition->setToolTip(QStringLiteral("Crossfade time when this layer changes clip"));
+        connect(transition, &QDoubleSpinBox::valueChanged, this, [this, layer](double value) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.layers[layer].transition_secs = static_cast<float>(value);
+        });
         row2->addWidget(bypass);
         row2->addWidget(solo);
         row2->addWidget(clear);
+        row2->addWidget(transition);
         row2->addStretch();
         v->addLayout(row2);
 
@@ -512,16 +533,22 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
 }
 void MainWindow::addVideo(const QString& path) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    int layer = firstLayerWithEmptySlot();
-    if (layer < 0) {
-        // Everything is full: add a column.
-        comp_.columns.push_back(core::Column{"Column " + std::to_string(comp_.columns.size() + 1)});
-        for (auto& l : comp_.layers) l.clips.push_back(std::nullopt);
-        layer = 0;
-        rebuildGrid();
-    }
 
-    const int col = firstEmptyColumn(layer);
+    int layer = addLayerBox_ ? addLayerBox_->currentIndex() : 0;
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) layer = 0;
+
+    int col = firstEmptyColumn(layer);
+    if (col < 0) {
+        layer = firstLayerWithEmptySlot();
+        if (layer < 0) {
+            comp_.columns.push_back(
+                core::Column{"Column " + std::to_string(comp_.columns.size() + 1)});
+            for (auto& l : comp_.layers) l.clips.push_back(std::nullopt);
+            layer = 0;
+            rebuildGrid();
+        }
+        col = firstEmptyColumn(layer);
+    }
     if (col < 0) return;
 
     core::Clip clip;

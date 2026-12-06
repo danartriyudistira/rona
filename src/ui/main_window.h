@@ -62,6 +62,7 @@ private:
     QHBoxLayout* rootLayout_ = nullptr;
     QDoubleSpinBox* bpmBox_ = nullptr;
     QComboBox* quantiseBox_ = nullptr;
+    QComboBox* addLayerBox_ = nullptr;
     QSlider* masterSlider_ = nullptr;
     QLabel* status_ = nullptr;
     QTimer* timer_ = nullptr;
