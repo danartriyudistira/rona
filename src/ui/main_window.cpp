@@ -1979,13 +1979,16 @@ void MainWindow::syncAudioEngine() {
 
     const float master = masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
                                        : 1.0f;
+    const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
 
     if (qEnvironmentVariableIsSet("RONA_AUDIO_LOG")) {
         static double nextLog = 0.0;
         if (time_ >= nextLog) {
             nextLog = time_ + 1.0;
-            std::fprintf(stderr, "rona-audio voices=%d peak=%.3f drift=%.0fms\n",
+            std::fprintf(stderr,
+                         "rona-audio need=%d specs=%d voices=%d peak=%.3f drift=%.0fms\n",
+                         static_cast<int>(pending.size()), specCount,
                          engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
         }
     }
@@ -2044,10 +2047,17 @@ void MainWindow::enforceUiTransport() {
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
         // it here on the UI thread rather than in the render thread that creates sources.
         if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
-            // When the stretcher owns this clip's audio, the native source has to stay
-            // silent or the two paths would play on top of each other.
-            const bool stretched = render::AudioEngine::instance().ownsAudio(entry.clip.id);
-            if (obs_source_muted(source) != stretched) obs_source_set_muted(source, stretched);
+            // When the stretcher owns (or is about to own) this clip's audio, the native
+            // source has to stay silent or the two paths would play on top of each other.
+            const bool stretched =
+                render::AudioEngine::instance().nativeShouldBeMuted(entry.clip.id);
+            if (obs_source_muted(source) != stretched) {
+                obs_source_set_muted(source, stretched);
+                if (qEnvironmentVariableIsSet("RONA_AUDIO_LOG"))
+                    std::fprintf(stderr, "rona-audio clip=%llu native muted=%d\n",
+                                 static_cast<unsigned long long>(entry.clip.id),
+                                 stretched ? 1 : 0);
+            }
             if (!stretched) {
                 if (!obs_source_get_monitoring_enabled(source))
                     obs_source_set_monitoring_enabled(source, true);
@@ -2522,7 +2532,10 @@ void MainWindow::openProject() {
         this, QStringLiteral("Open project"), QString(),
         QStringLiteral("Syntetika project (*.syntetika);;All files (*)"));
     if (path.isEmpty()) return;
+    openProjectPath(path);
+}
 
+void MainWindow::openProjectPath(const QString& path) {
     core::Composition loaded;
     const auto result = core::loadProject(path.toStdString(), loaded);
     if (!result.ok) {

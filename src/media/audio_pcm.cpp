@@ -164,38 +164,47 @@ void PcmClip::read(int channel, int64_t startFrame, int count, float* out) const
     }
 }
 
-std::string decodeAudioCache(const std::string& mediaPath, const std::string& cacheDir) {
+std::string decodeAudioCache(const std::string& mediaPath, const std::string& cacheDir,
+                             std::string* reason) {
+    const auto fail = [reason](const char* why) {
+        if (reason) *reason = why;
+        return std::string();
+    };
 #if defined(_WIN32)
-    if (mediaPath.empty() || cacheDir.empty()) return {};
+    if (mediaPath.empty() || cacheDir.empty()) return fail("no path");
     std::error_code ec;
-    if (!fs::is_regular_file(mediaPath, ec)) return {};
+    if (!fs::is_regular_file(mediaPath, ec)) return fail("media file missing");
 
     const std::string output = audioCachePathFor(mediaPath, cacheDir);
-    if (output.empty()) return {};
-    if (fs::is_regular_file(output, ec) && fs::file_size(output, ec) > 1024) return output;
+    if (output.empty()) return fail("no cache path");
+    if (fs::is_regular_file(output, ec) && fs::file_size(output, ec) > 1024) {
+        if (reason) reason->clear();
+        return output;
+    }
 
     fs::create_directories(fs::path(output).parent_path(), ec);
     const std::string ffmpeg = ffmpegPath();
-    if (ffmpeg.empty()) return {};
+    if (ffmpeg.empty()) return fail("ffmpeg.exe missing next to rona.exe");
 
     const std::string temporary = output + ".part";
     fs::remove(temporary, ec);
     if (!runFfmpeg(ffmpeg, mediaPath, temporary)) {
         fs::remove(temporary, ec);
-        return {};
+        return fail("ffmpeg decode failed");
     }
     if (!fs::is_regular_file(temporary, ec) || fs::file_size(temporary, ec) < 1024) {
         fs::remove(temporary, ec);
-        return {}; // no audio track
+        return fail("no audio track");
     }
     fs::remove(output, ec);
     fs::rename(temporary, output, ec);
-    if (ec) return {};
+    if (ec) return fail("could not move the cache into place");
+    if (reason) reason->clear();
     return output;
 #else
     (void)mediaPath;
     (void)cacheDir;
-    return {};
+    return fail("audio decode is not implemented on this platform yet");
 #endif
 }
 

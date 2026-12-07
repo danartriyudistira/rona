@@ -50,8 +50,9 @@ private:
 
 /// Decodes the first audio stream of `mediaPath` to a 48 kHz stereo float cache inside
 /// `cacheDir`. Blocking; call from a worker thread. Returns the cache path, or empty when
-/// the file has no audio or decoding failed.
-std::string decodeAudioCache(const std::string& mediaPath, const std::string& cacheDir);
+/// the file has no audio or decoding failed. `reason`, when given, explains a failure.
+std::string decodeAudioCache(const std::string& mediaPath, const std::string& cacheDir,
+                             std::string* reason = nullptr);
 
 /// Cache file a decode would produce for this media file (keyed by path, size and mtime).
 std::string audioCachePathFor(const std::string& mediaPath, const std::string& cacheDir);

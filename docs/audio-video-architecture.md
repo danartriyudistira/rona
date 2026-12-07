@@ -65,8 +65,11 @@ Dependensi (di-fetch `scripts/bootstrap-audio.ps1`, tidak di-commit):
 - `MainWindow::syncAudioEngine()` mengirim daftar clip yang **butuh** stretch
   (`core::clipNeedsStretch`: rate != 1 atau pitch != 1, atau `stretch_mode == 2`).
   Rate 1 + pitch 1 + mode auto = jalur OBS native, engine tidak menyentuh apa pun.
+- Begitu sebuah clip butuh stretch, source native langsung di-mute, termasuk selama
+  decode. Jadi tidak ada bagian audio yang terdengar dengan pitch bergeser; paling lama
+  hanya senyap singkat sampai cache PCM siap.
 - Clip pertama kali muncul -> `AudioEngine` meminta decode ke worker thread. Sampai PCM
-  siap, voice belum dibuat dan source OBS tetap berbunyi (tidak ada gap audio).
+  siap, voice belum dibuat dan engine melaporkan `pending`.
 - PCM siap -> voice dibuat di **audio thread** (decoder handle, Bungee stretcher, clock).
 - Clip hilang dari scene -> voice dihancurkan di audio thread pada blok berikutnya.
   Tidak ada buffer atau state yang tersisa.
@@ -131,6 +134,23 @@ bandpass pada dump (rate 0.5, sumber 440 Hz):
 Pitch terjaga end-to-end. Beban CPU engine berada di bawah noise renderer: 30 detik
 runtime ~15.3 s CPU dengan engine vs ~16.2 s tanpa engine (satu voice aktif, 1080p60).
 
+### Membaca log
+
+`RONA_AUDIO_LOG=1` mencetak satu baris per detik dan setiap perubahan handover:
+
+```
+rona-audio bus ready monitoring=1              # 0 = tidak ada device output
+rona-audio decode <file> -> ok                 # atau: no audio track / ffmpeg.exe missing
+rona-audio clip=1 native muted=1               # source native diambil alih engine
+rona-audio need=1 specs=1 voices=1 peak=0.071   # clip butuh stretch, voice berbunyi
+```
+
+Kalau `need=1` tetapi `voices=0` terus dan tidak ada `decode ... -> ok`, penyebabnya
+decode (ffmpeg tidak ada di samping exe, atau audio tidak terbaca). Kalau `need=0`,
+clip memang tidak memakai stretch (rate 1 + pitch 1 + mode auto).
+
+Proyek bisa dibuka dari command line: `rona.exe project.syntetika`.
+
 ## Batas yang masih ada (jujur)
 
 - **Video masih dikendalikan OBS** (`ffmpeg_source`), jadi hybrid: audio mengikuti
@@ -139,7 +159,9 @@ runtime ~15.3 s CPU dengan engine vs ~16.2 s tanpa engine (satu voice aktif, 108
   sehingga ada kemungkinan klik halus di batas loop. Solusi penuh menunggu custom clip
   media source yang memilih frame dari playhead.
 - Decode adalah **pra-pass** (ffmpeg menulis cache `.f32`), bukan streaming: clip pertama
-  kali butuh ~1 detik sebelum audio stretched tersedia.
+  kali butuh ~1 detik sebelum audio stretched tersedia, dan selama itu clip senyap
+  (native di-mute supaya pitch tidak sempat bergeser). File sangat panjang memperbesar
+  jendela ini.
 - Voice dibuat di audio thread; alokasi Bungee bisa menimbulkan jitter beberapa ms pada
   trigger pertama. Pooling voice adalah optimisasi berikutnya.
 - Belum ada UI untuk `pitch`, `stretch_mode`, `av_offset_ms`. Nilainya bisa diatur lewat

@@ -72,7 +72,13 @@ int main(int argc, char** argv) {
         rona::ui::MainWindow window;
         rona::render::setMixState(window.mixState());
         window.show();
-        if (argc > 1) window.addVideo(QString::fromLocal8Bit(argv[1]));
+        if (argc > 1) {
+            const QString argument = QString::fromLocal8Bit(argv[1]);
+            if (argument.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
+                window.openProjectPath(argument);
+            else
+                window.addVideo(argument);
+        }
         rc = app.exec();
         rona::render::setMixState(nullptr);
     } // The window and its display are destroyed here, before libobs shuts down.

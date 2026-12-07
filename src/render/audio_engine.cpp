@@ -118,16 +118,26 @@ public:
             if (!clip.path.empty()) paths.push_back(clip.path);
         {
             std::lock_guard<std::mutex> lock(sceneMutex_);
-            scene_ = std::move(scene);
+            scene_ = scene;
         }
         // Warm the cache from the caller's thread: a decode never blocks the mixer.
         for (const std::string& path : paths) requestDecode(path);
+        publishIntents(*scene);
     }
 
     bool ownsAudio(uint64_t clipId) const {
         std::lock_guard<std::mutex> lock(statusMutex_);
         const auto it = status_.find(clipId);
         return it != status_.end() && it->second.decoded && it->second.playing;
+    }
+
+    bool nativeShouldBeMuted(uint64_t clipId) const {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        const auto it = status_.find(clipId);
+        if (it == status_.end()) return false;
+        // Mute as soon as the engine intends to own the clip: decoding or decoded. That
+        // leaves a short silence instead of a pitch-shifted passage before handover.
+        return it->second.decoded || it->second.pending;
     }
 
     AudioClipStatus status(uint64_t clipId) const {
@@ -182,9 +192,16 @@ private:
             queue_.pop_front();
             lock.unlock();
 
-            const std::string cache = media::decodeAudioCache(path, cacheDir);
+            std::string reason;
+            const std::string cache = media::decodeAudioCache(path, cacheDir, &reason);
             std::shared_ptr<const media::PcmClip> pcm =
                 cache.empty() ? nullptr : media::PcmClip::open(cache);
+            if (std::getenv("RONA_AUDIO_LOG")) {
+                std::fprintf(stderr, "rona-audio decode %.60s -> %s\n", path.c_str(),
+                             pcm ? "ok"
+                                 : (reason.empty() ? "could not map the cache"
+                                                   : reason.c_str()));
+            }
 
             lock.lock();
             decoding_.erase(path);
@@ -405,12 +422,46 @@ private:
                 status.playing =
                     it->second->lastProduced > 0.0 && now - it->second->lastProduced < 0.5;
                 status.peak = it->second->lastPeak;
+            } else {
+                std::lock_guard<std::mutex> lock(decodeMutex_);
+                status.decoded = decoded_.count(spec.path) > 0;
+                // "Pending" means: not ready yet and not known to have no audio track.
+                status.pending = !status.decoded && empty_.count(spec.path) == 0;
             }
             status.generation = spec.generation;
             next[spec.clipId] = status;
         }
         std::lock_guard<std::mutex> lock(statusMutex_);
         status_.swap(next);
+    }
+
+    /// Publishes, right when the UI asks for a stretch, whether each clip is still
+    /// decoding. Without this the native source keeps playing until the first status
+    /// tick and a pitch-shifted passage leaks through.
+    void publishIntents(const Scene& scene) {
+        std::unordered_map<uint64_t, AudioClipStatus> intents;
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            for (const AudioClipSpec& spec : scene.clips) {
+                AudioClipStatus status;
+                status.generation = spec.generation;
+                status.decoded = decoded_.count(spec.path) > 0;
+                status.pending = !status.decoded && empty_.count(spec.path) == 0;
+                intents[spec.clipId] = status;
+            }
+        }
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        std::unordered_map<uint64_t, AudioClipStatus> merged;
+        for (const auto& [clipId, intent] : intents) {
+            AudioClipStatus status = intent;
+            const auto existing = status_.find(clipId);
+            if (existing != status_.end()) {
+                status.playing = existing->second.playing;
+                status.peak = existing->second.peak;
+            }
+            merged[clipId] = status;
+        }
+        status_.swap(merged);
     }
 
     // --- state ------------------------------------------------------------
@@ -497,6 +548,15 @@ void AudioEngine::setScene(std::vector<AudioClipSpec> clips, float master) {
 bool AudioEngine::ownsAudio(uint64_t clipId) const {
 #if defined(RONA_HAVE_OBS)
     return engine().ownsAudio(clipId);
+#else
+    (void)clipId;
+    return false;
+#endif
+}
+
+bool AudioEngine::nativeShouldBeMuted(uint64_t clipId) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().nativeShouldBeMuted(clipId);
 #else
     (void)clipId;
     return false;

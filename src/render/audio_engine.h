@@ -30,6 +30,7 @@ struct AudioClipSpec {
 
 struct AudioClipStatus {
     bool decoded = false; ///< PCM cache ready
+    bool pending = false; ///< decode queued or running
     bool playing = false; ///< producing samples for this clip
     uint64_t generation = 0;
     float peak = 0.0f;
@@ -59,6 +60,11 @@ public:
     /// True when the engine has taken this clip's audio over, so the native source has to
     /// stay muted (otherwise the two paths would double up).
     bool ownsAudio(uint64_t clipId) const;
+
+    /// True while the native source must stay silent because the stretcher is about to
+    /// own the clip: decoding counts, so a rate change never leaks a pitch-shifted
+    /// passage before the stretched audio is ready.
+    bool nativeShouldBeMuted(uint64_t clipId) const;
 
     AudioClipStatus status(uint64_t clipId) const;
     float peak() const;
