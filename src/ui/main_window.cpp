@@ -3227,7 +3227,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
 
     auto* dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(QStringLiteral("HTML settings"));
+    dialog->setWindowTitle(QStringLiteral("HTML Settings"));
     dialog->resize(430, 680);
     auto* outer = new QVBoxLayout(dialog);
     outer->setContentsMargins(0, 0, 0, 8);
@@ -3351,87 +3351,6 @@ void MainWindow::openHtmlSettings(int layer, int column) {
               [](core::Clip& c, int v) { c.width = v; });
     boxNumber(QStringLiteral("Box H"), clip.height, 4320,
               [](core::Clip& c, int v) { c.height = v; });
-
-    group(QStringLiteral("Virtual Input"));
-    note(QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan bisa "
-                        "dianimasikan lewat mode modulasi (Timeline, BPM, Envelope, FFT, ...). "
-                        "Scroll 50% = berhenti."));
-    auto addVirtual = [this, host, body, change, clip](const QString& label,
-                                                       const std::string& key, float fallback,
-                                                       float displayScale, const QString& suffix) {
-        core::ModConfig config;
-        if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
-            config = it->second;
-        else {
-            config.base = fallback;
-            config.min = 0.0f;
-            config.max = 1.0f;
-        }
-        auto* slider = new ModSlider(host);
-        slider->setLabel(label);
-        slider->setRange(0.0f, 1.0f);
-        slider->setDisplay(displayScale, suffix);
-        slider->setDefaultValue(fallback);
-        slider->setConfig(config);
-        slider->setOnChange([change, key](const core::ModConfig& c) {
-            change([key, c](core::Clip& target) { target.modulation[key] = c; });
-        });
-        body->addWidget(slider);
-    };
-    addVirtual(QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f, QStringLiteral("%"));
-    addVirtual(QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f, QStringLiteral("%"));
-    addVirtual(QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f, QStringLiteral("%"));
-    addVirtual(QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
-               QStringLiteral("%"));
-    addVirtual(QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
-               QStringLiteral("%"));
-    addVirtual(QStringLiteral("Click tengah"), "input/click_middle", 0.0f, 100.0f,
-               QStringLiteral("%"));
-
-    // Recorded take: replayed as a looping performance.
-    const core::json recording =
-        clip.input_recording.is_object() ? clip.input_recording : core::json::object();
-    int recorded = 0;
-    double recordedSecs = 0.0;
-    if (recording.contains("events") && recording["events"].is_array()) {
-        const auto& events = recording["events"];
-        recorded = static_cast<int>(events.size());
-        if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
-    }
-    auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), host);
-    playRecording->setChecked(recording.value("enabled", false));
-    playRecording->setEnabled(recorded > 0);
-    auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), host);
-    loopRecording->setChecked(recording.value("loop", true));
-    loopRecording->setEnabled(recorded > 0);
-    QObject::connect(playRecording, &QCheckBox::toggled, host, [change](bool on) {
-        change([on](core::Clip& target) {
-            if (!target.input_recording.is_object())
-                target.input_recording = core::json::object();
-            target.input_recording["enabled"] = on;
-        });
-    });
-    QObject::connect(loopRecording, &QCheckBox::toggled, host, [change](bool on) {
-        change([on](core::Clip& target) {
-            if (!target.input_recording.is_object())
-                target.input_recording = core::json::object();
-            target.input_recording["loop"] = on;
-        });
-    });
-    body->addWidget(playRecording);
-    body->addWidget(loopRecording);
-    auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), host);
-    recordButton->setMinimumHeight(26);
-    QObject::connect(recordButton, &QPushButton::clicked, host,
-                     [this, layer, column, dialog] {
-                         dialog->close();
-                         openInteractWindow(layer, column, true);
-                     });
-    body->addWidget(recordButton);
-    note(recorded > 0 ? QStringLiteral("%1 gerakan terekam · %2 s")
-                            .arg(recorded)
-                            .arg(recordedSecs, 0, 'f', 2)
-                      : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
 
     auto* close = new QPushButton(QStringLiteral("Close"), dialog);
     QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::close);
@@ -3858,7 +3777,7 @@ void MainWindow::rebuildInspector() {
             applyHtmlPath(pathEdit->text());
         });
 
-        auto* openInteract = new QPushButton(QStringLiteral("Interaktif"), clipBody_);
+        auto* openInteract = new QPushButton(QStringLiteral("Interactive"), clipBody_);
         openInteract->setMinimumHeight(27);
         connect(openInteract, &QPushButton::clicked, this, [this, layer, column] {
             openInteractWindow(layer, column);
@@ -3871,12 +3790,103 @@ void MainWindow::rebuildInspector() {
 
         // Everything else the HTML source can do lives in this popup, so the panel above
         // stays a short, ordered list.
-        auto* settingsButton = new QPushButton(QStringLiteral("Settings…"), clipBody_);
+        auto* settingsButton = new QPushButton(QStringLiteral("HTML Settings…"), clipBody_);
         settingsButton->setMinimumHeight(27);
         src->addWidget(settingsButton);
         connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
             openHtmlSettings(layer, column);
         });
+        // --- virtual mouse: sliders (and a recorded take) instead of a real pointer ---
+        QVBoxLayout* virtualInput = addSection(QStringLiteral("Virtual Input"))->body();
+        addNote(virtualInput,
+                QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan "
+                               "bisa dianimasikan lewat mode modulasi (Timeline, BPM, "
+                               "Envelope, FFT, ...). Scroll 50% = berhenti."));
+        auto addVirtual = [this, clip, updateClipProps](QVBoxLayout* target,
+                                                       const QString& label,
+                                                       const std::string& key, float fallback,
+                                                       float displayScale,
+                                                       const QString& suffix) {
+            core::ModConfig config;
+            if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
+                config = it->second;
+            else {
+                config.base = fallback;
+                config.min = 0.0f;
+                config.max = 1.0f;
+            }
+            auto* slider = new ModSlider(clipBody_);
+            slider->setLabel(label);
+            slider->setRange(0.0f, 1.0f);
+            slider->setDisplay(displayScale, suffix);
+            slider->setDefaultValue(fallback);
+            slider->setConfig(config);
+            slider->setOnChange([updateClipProps, key](const core::ModConfig& c) {
+                updateClipProps([key, c](core::Clip& target) {
+                    target.modulation[key] = c;
+                });
+            });
+            target->addWidget(slider);
+        };
+        addVirtual(virtualInput, QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(virtualInput, QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(virtualInput, QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(virtualInput, QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(virtualInput, QStringLiteral("Click tengah"), "input/click_middle", 0.0f,
+                   100.0f, QStringLiteral("%"));
+
+        // --- recorded take ---
+        const core::json recording =
+            clip.input_recording.is_object() ? clip.input_recording : core::json::object();
+        int recorded = 0;
+        double recordedSecs = 0.0;
+        if (recording.contains("events") && recording["events"].is_array()) {
+            const auto& events = recording["events"];
+            recorded = static_cast<int>(events.size());
+            if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
+        }
+        auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), clipBody_);
+        playRecording->setChecked(recording.value("enabled", false));
+        playRecording->setEnabled(recorded > 0);
+        auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), clipBody_);
+        loopRecording->setChecked(recording.value("loop", true));
+        loopRecording->setEnabled(recorded > 0);
+        connect(playRecording, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& target) {
+                if (!target.input_recording.is_object())
+                    target.input_recording = core::json::object();
+                target.input_recording["enabled"] = on;
+            });
+        });
+        connect(loopRecording, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& target) {
+                if (!target.input_recording.is_object())
+                    target.input_recording = core::json::object();
+                target.input_recording["loop"] = on;
+            });
+        });
+        auto* recordRow = new QHBoxLayout();
+        auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), clipBody_);
+        recordButton->setMinimumHeight(26);
+        connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
+            openInteractWindow(layer, column, true);
+        });
+        recordRow->addWidget(recordButton);
+        virtualInput->addWidget(playRecording);
+        virtualInput->addWidget(loopRecording);
+        virtualInput->addLayout(recordRow);
+        addNote(virtualInput,
+                recorded > 0
+                    ? QStringLiteral("%1 gerakan terekam · %2 s")
+                          .arg(recorded)
+                          .arg(recordedSecs, 0, 'f', 2)
+                    : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
                                clipId = clip.id](const QString& file) {
