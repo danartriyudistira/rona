@@ -1929,7 +1929,8 @@ void MainWindow::syncAudioEngine() {
         core::Clip clip;
         uint64_t generation = 0;
     };
-    std::vector<Pending> pending;
+    std::vector<Pending> pending;   // clips that need stretching
+    std::vector<Pending> active;    // every active output clip, for the diagnostic log
     // Diagnostic switch: force every clip through the stretcher so the audio path can be
     // validated without changing the project's speed.
     const bool forceStretch = qEnvironmentVariableIsSet("RONA_AUDIO_STRETCH");
@@ -1941,8 +1942,9 @@ void MainWindow::syncAudioEngine() {
             if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
             const auto& slot = comp_.layers[l].clips[*rt.active];
             if (!slot) continue;
-            if (!forceStretch && !core::clipNeedsStretch(*slot)) continue;
-            pending.push_back({*slot, rt.generation});
+            active.push_back({*slot, rt.generation});
+            if (forceStretch || core::clipNeedsStretch(*slot))
+                pending.push_back({*slot, rt.generation});
         }
     }
 
@@ -1959,6 +1961,19 @@ void MainWindow::syncAudioEngine() {
         // The transport playhead stays the master: the engine extrapolates from this
         // observation and corrects itself on the next one.
         spec.position = clipMediaPosition(item.clip.id);
+        // Right after a speed change OBS restarts its decoder and its media time dips.
+        // Keep the engine on the position captured before the change so the audio does
+        // not jump backwards and then forwards again.
+        if (const auto changedAt = speedChangedAt_.find(item.clip.id);
+            changedAt != speedChangedAt_.end() && time_ - changedAt->second < 0.8) {
+            const auto before = speedBefore_.find(item.clip.id);
+            if (before != speedBefore_.end() && before->second > 0.02) {
+                // Predict where the audio should be now, so the engine does not pull
+                // backwards when the stale observation arrives.
+                spec.position =
+                    before->second + (time_ - changedAt->second) * spec.rate;
+            }
+        }
         spec.observedAt = observedAt;
         spec.in = item.clip.in_point >= 0.0f ? item.clip.in_point : 0.0;
         spec.out = item.clip.out_point > 0.0f ? item.clip.out_point : 0.0;
@@ -1990,6 +2005,36 @@ void MainWindow::syncAudioEngine() {
                          "rona-audio need=%d specs=%d voices=%d peak=%.3f drift=%.0fms\n",
                          static_cast<int>(pending.size()), specCount,
                          engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
+            // One line per active clip: enough to see why a clip does or does not take
+            // the stretcher (speed/transport mode/direction are the whole decision).
+            for (const Pending& item : active) {
+                const core::Clip& clip = item.clip;
+                std::fprintf(
+                    stderr,
+                    "rona-audio out clip=%llu speed=%.2f mode=%d dir=%d need=%d muted=%d\n",
+                    static_cast<unsigned long long>(clip.id), clip.speed,
+                    clip.transport_mode, clip.direction,
+                    core::clipNeedsStretch(clip) ? 1 : 0,
+                    engine.nativeShouldBeMuted(clip.id) ? 1 : 0);
+            }
+            // A preview clip that is not also active plays its own native audio, which the
+            // engine does not stretch. Log it so that case is visible.
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (mix_.preview.clip) {
+                const bool alsoActive =
+                    std::any_of(active.begin(), active.end(), [&](const Pending& item) {
+                        return item.clip.id == mix_.preview.clip->id;
+                    });
+                if (!alsoActive) {
+                    const core::Clip& clip = *mix_.preview.clip;
+                    std::fprintf(stderr,
+                                 "rona-audio preview clip=%llu speed=%.2f mode=%d "
+                                 "need=%d (native audio, not stretched)\n",
+                                 static_cast<unsigned long long>(clip.id), clip.speed,
+                                 clip.transport_mode,
+                                 core::clipNeedsStretch(clip) ? 1 : 0);
+                }
+            }
         }
     }
 #endif
@@ -3577,6 +3622,8 @@ void MainWindow::rebuildInspector() {
         auto applyRateUpdate = [this, applySetting, trimClipId] {
             const double before = clipMediaPosition(trimClipId);
             const int token = ++speedTokens_[trimClipId];
+            speedBefore_[trimClipId] = before;
+            speedChangedAt_[trimClipId] = time_;
             applySetting("speed_percent", 0);
             if (before <= 0.02) return;
             QTimer::singleShot(220, this, [this, trimClipId, before, token] {
@@ -3703,6 +3750,7 @@ void MainWindow::rebuildInspector() {
                     const int token = ++speedTokens_[clipId];
                     speedBefore_[clipId] =
                         restore ? clipMediaPosition(clipId) : 0.0;
+                    speedChangedAt_[clipId] = time_;
                     updateClipProps([value](core::Clip& c) { c.speed = value; });
                     // Debounce the source update: OBS restarts the decoder whenever
                     // speed_percent changes, so applying every drag step would stutter.

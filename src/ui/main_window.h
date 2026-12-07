@@ -212,6 +212,10 @@ private:
     int trimSnapToken_ = 0;
     std::unordered_map<uint64_t, int> speedTokens_;
     std::unordered_map<uint64_t, double> speedBefore_;
+    /// When the speed of a clip last changed. OBS restarts its decoder for a new
+    /// speed_percent, so the media time dips for a moment; the audio engine keeps playing
+    /// from the captured position until this window closes.
+    std::unordered_map<uint64_t, double> speedChangedAt_;
     uint64_t scrubClipId_ = 0;
     bool uiScrubActive_ = false;
     bool scrubWasPlaying_ = false;
