@@ -2231,7 +2231,12 @@ QString MainWindow::audioStatusText() {
 void MainWindow::syncAudioEngine() {
 #if defined(RONA_HAVE_OBS)
     auto& engine = render::AudioEngine::instance();
-    if (!engine.running()) return;
+    if (!engine.running()) {
+        // No engine, no authoritative playhead: the sources run their own clock instead of
+        // freezing on a stale position from a previous session.
+        render::clearExternalPlayheads();
+        return;
+    }
 
     struct Pending {
         core::Clip clip;
@@ -2251,8 +2256,25 @@ void MainWindow::syncAudioEngine() {
             const auto& slot = comp_.layers[l].clips[*rt.active];
             if (!slot) continue;
             active.push_back({*slot, rt.generation});
-            if (forceStretch || core::clipNeedsStretch(*slot))
+            // Native clips always get an engine voice: the engine owns the playhead, so
+            // video, audio and every monitor share one clock, pausing works, and a clip at
+            // 1x is not silent (the source never renders its own audio).
+            const bool nativeMedia =
+                slot->source.value("id", std::string()) == "rona_media";
+            if (nativeMedia || forceStretch || core::clipNeedsStretch(*slot))
                 pending.push_back({*slot, rt.generation});
+        }
+        // The clip preview is a second composition with its own source instance. Without
+        // a voice it decodes on its own clock and visibly drifts away from the program
+        // monitor, which reads like the two displays are out of sync.
+        if (mix_.preview.clip &&
+            mix_.preview.clip->source.value("id", std::string()) == "rona_media") {
+            const bool alsoActive = std::any_of(active.begin(), active.end(),
+                                                [&](const Pending& item) {
+                                                    return item.clip.id == mix_.preview.clip->id;
+                                                });
+            if (!alsoActive)
+                pending.push_back({*mix_.preview.clip, mix_.preview.generation});
         }
     }
 
@@ -2274,11 +2296,18 @@ void MainWindow::syncAudioEngine() {
         // The transport playhead stays the master: the engine extrapolates from this
         // observation and corrects itself on the next one.
         spec.position = clipMediaPosition(item.clip.id);
+        if (spec.nativeClipId != 0) {
+            // A native source has no OBS media time; it follows the engine instead. The
+            // observation only matters when a voice is (re)seated, and that happens on
+            // trigger, where the clip starts at its in point.
+            spec.position = item.clip.in_point > 0.0f ? item.clip.in_point : 0.0;
+        }
         // Right after a speed change OBS restarts its decoder and its media time dips.
         // Keep the engine on the position captured before the change so the audio does
         // not jump backwards and then forwards again.
         if (const auto changedAt = speedChangedAt_.find(item.clip.id);
-            changedAt != speedChangedAt_.end() && time_ - changedAt->second < 0.8) {
+            spec.nativeClipId == 0 && changedAt != speedChangedAt_.end() &&
+            time_ - changedAt->second < 0.8) {
             const auto before = speedBefore_.find(item.clip.id);
             if (before != speedBefore_.end() && before->second > 0.02) {
                 // Predict where the audio should be now, so the engine does not pull
@@ -2309,14 +2338,6 @@ void MainWindow::syncAudioEngine() {
                                        : 1.0f;
     const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
-
-    // Rona's own decoder follows the engine clock; publishing it here is what makes the
-    // native source frame-accurate instead of keyframe-based.
-    for (const Pending& item : active) {
-        if (item.clip.source.value("id", std::string()) != "rona_media") continue;
-        const auto head = engine.playhead(item.clip.id);
-        if (head.valid) render::setExternalPlayhead(item.clip.id, head.seconds);
-    }
 
     {
         static double nextLog = 0.0;

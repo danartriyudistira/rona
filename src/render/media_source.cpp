@@ -79,6 +79,7 @@ struct MediaSource {
     // Clock: owned here until the audio engine publishes a playhead for this clip.
     core::TransportClock clock;
     bool primed = false;
+    std::chrono::steady_clock::time_point lastTick = std::chrono::steady_clock::now();
     double rate = 1.0;
     double inPoint = 0.0;
     double outPoint = 0.0;
@@ -86,6 +87,8 @@ struct MediaSource {
 
     // Render state (graphics thread only).
     gs_texture_t* texture = nullptr;
+    uint32_t texWidth = 0;
+    uint32_t texHeight = 0;
     uint64_t uploadedSerial = 0;
     DecodedFrame current;
     bool hasCurrent = false;
@@ -97,6 +100,17 @@ struct MediaSource {
     double duration = 0.0;
     std::shared_ptr<media::AudioCache> audio;
     std::atomic<int> decodeError{0};
+
+    // Diagnostics (RONA_MEDIA_STATS): is the picture starving or thrashing?
+    std::atomic<int64_t> decodedFrames{0};
+    std::atomic<int64_t> presentedFrames{0};
+    std::atomic<int64_t> seekCount{0};
+    std::atomic<int64_t> droppedFrames{0};
+    std::atomic<int64_t> tickCount{0};
+    double statTimer = 0.0;
+    double maxGapMs = 0.0;
+    double maxJumpMs = 0.0;
+    double lastPublished = -1.0;
 };
 
 int64_t toNs(int64_t pts, AVRational timeBase) {
@@ -153,6 +167,7 @@ void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational ti
         });
         if (!self->running.load()) return;
         decoded.serial = self->nextSerial++;
+        self->decodedFrames.fetch_add(1);
         self->queue.push_back(std::move(decoded));
     }
     self->queueCv.notify_all();
@@ -413,6 +428,8 @@ uint32_t mediaHeight(void* data) {
 void mediaTick(void* data, float seconds) {
     auto* self = static_cast<MediaSource*>(data);
     if (!self || !self->running.load()) return;
+    self->tickCount.fetch_add(1);
+    if (seconds > 0.0f) self->maxGapMs = std::max(self->maxGapMs, seconds * 1000.0);
 
     const double mediaEnd = self->duration > 0.0 ? self->duration : self->outPoint;
     const double in = std::clamp(self->inPoint, 0.0, std::max(0.0, mediaEnd));
@@ -427,7 +444,11 @@ void mediaTick(void* data, float seconds) {
     double published = 0.0;
     const bool followsEngine = externalPlayhead(self->clipId, published);
     if (followsEngine) {
-        if (!self->primed || std::fabs(published - self->clock.position) > 0.20) {
+        // The engine's clock is the truth: it advances with the audio blocks it has already
+        // mixed, so copying it keeps video, audio and every monitor instance on the same
+        // playhead. Advancing locally instead accumulates a speed error (the video tick is
+        // not the wall clock) and makes the monitors drift apart.
+        if (!self->primed || std::fabs(published - self->clock.position) > 0.25) {
             self->clock.seek(published);
             self->primed = true;
         } else {
@@ -437,10 +458,21 @@ void mediaTick(void* data, float seconds) {
         if (!self->primed) {
             self->clock.seek(in);
             self->primed = true;
-        } else {
-            self->clock.advance(seconds);
+        } else if (self->rate > 0.0) {
+            // No engine voice: advance by measured wall time, not by the nominal tick
+            // length (summing tick seconds drifts by a few percent per minute).
+            const auto now = std::chrono::steady_clock::now();
+            const double dt = std::clamp(
+                std::chrono::duration<double>(now - self->lastTick).count(), 0.0, 0.25);
+            self->clock.advance(dt);
         }
     }
+    self->lastTick = std::chrono::steady_clock::now();
+
+    if (self->lastPublished >= 0.0)
+        self->maxJumpMs = std::max(self->maxJumpMs,
+                                   std::fabs(self->clock.position - self->lastPublished) * 1000.0);
+    self->lastPublished = self->clock.position;
 
     const int64_t targetNs = static_cast<int64_t>(self->clock.position * 1e9);
 
@@ -454,6 +486,7 @@ void mediaTick(void* data, float seconds) {
         while (!self->queue.empty() && self->queue.front().ptsNs <= targetNs) {
             taken = std::move(self->queue.front());
             self->queue.pop_front();
+            if (gotFrame) self->droppedFrames.fetch_add(1);
             gotFrame = true;
         }
     }
@@ -463,6 +496,7 @@ void mediaTick(void* data, float seconds) {
         self->current = std::move(taken);
         self->hasCurrent = true;
         self->lastPtsNs = self->current.ptsNs;
+        self->presentedFrames.fetch_add(1);
     }
 
     // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub).
@@ -477,6 +511,33 @@ void mediaTick(void* data, float seconds) {
             self->lastPtsNs = kNoSeek;
         }
     }
+
+    if (std::getenv("RONA_MEDIA_STATS")) {
+        self->statTimer += seconds;
+        if (self->statTimer >= 1.0) {
+            size_t queued = 0;
+            {
+                std::lock_guard<std::mutex> lock(self->queueMutex);
+                queued = self->queue.size();
+            }
+            std::fprintf(stderr,
+                         "media clip=%llu src=%p ticks=%lld decoded=%lld presented=%lld "
+                         "dropped=%lld seeks=%lld queued=%zu pos=%.3f published=%.3f err=%.3f "
+                         "engine=%d paused=%d gapmax=%.1fms jumpmax=%.1fms\n",
+                         static_cast<unsigned long long>(self->clipId), static_cast<void*>(self),
+                         static_cast<long long>(self->tickCount.exchange(0)),
+                         static_cast<long long>(self->decodedFrames.exchange(0)),
+                         static_cast<long long>(self->presentedFrames.exchange(0)),
+                         static_cast<long long>(self->droppedFrames.exchange(0)),
+                         static_cast<long long>(self->seekCount.exchange(0)), queued,
+                         self->clock.position, published,
+                         published - self->clock.position, followsEngine ? 1 : 0,
+                         self->clock.velocity() == 0.0 ? 1 : 0, self->maxGapMs, self->maxJumpMs);
+            self->statTimer = 0.0;
+            self->maxGapMs = 0.0;
+            self->maxJumpMs = 0.0;
+        }
+    }
 }
 
 void mediaRender(void* data, gs_effect_t* effect) {
@@ -485,14 +546,18 @@ void mediaRender(void* data, gs_effect_t* effect) {
     if (!self || !self->hasCurrent) return;
 
     if (self->uploadedSerial != self->current.serial) {
-        if (self->texture) {
-            gs_texture_destroy(self->texture);
-            self->texture = nullptr;
-        }
+        const uint32_t width = static_cast<uint32_t>(self->current.width);
+        const uint32_t height = static_cast<uint32_t>(self->current.height);
         const uint8_t* planes[1] = {self->current.bgra.data()};
-        self->texture = gs_texture_create(static_cast<uint32_t>(self->current.width),
-                                          static_cast<uint32_t>(self->current.height),
-                                          GS_BGRA, 1, planes, 0);
+        if (!self->texture || self->texWidth != width || self->texHeight != height) {
+            if (self->texture) gs_texture_destroy(self->texture);
+            self->texture = gs_texture_create(width, height, GS_BGRA, 1, planes, 0);
+            self->texWidth = width;
+            self->texHeight = height;
+        } else {
+            // Re-uploading into the same texture avoids churning GPU allocations every frame.
+            gs_texture_set_image(self->texture, self->current.bgra.data(), width * 4, false);
+        }
         self->uploadedSerial = self->current.serial;
     }
 
@@ -528,9 +593,9 @@ bool registerMediaSource() {
     return true;
 }
 
-void setExternalPlayhead(uint64_t clipId, double seconds) {
+void replaceExternalPlayheads(const std::unordered_map<uint64_t, double>& seconds) {
     std::lock_guard<std::mutex> lock(g_playheadMutex);
-    g_playheads[clipId] = seconds;
+    g_playheads = seconds;
 }
 
 void clearExternalPlayheads() {
@@ -545,7 +610,7 @@ void clearExternalPlayheads() {
 namespace rona::render {
 
 bool registerMediaSource() { return false; }
-void setExternalPlayhead(uint64_t, double) {}
+void replaceExternalPlayheads(const std::unordered_map<uint64_t, double>&) {}
 void clearExternalPlayheads() {}
 
 } // namespace rona::render

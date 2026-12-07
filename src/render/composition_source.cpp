@@ -1058,6 +1058,9 @@ void drawMix(CompositionStub* ctx) {
     if (!ctx->scene) return;
 
     if (ctx->outW != ctx->targetW || ctx->outH != ctx->targetH) {
+        if (std::getenv("RONA_RESIZE_DEBUG"))
+            std::fprintf(stderr, "rona-resize %ux%u -> %ux%u\n", ctx->outW, ctx->outH,
+                         ctx->targetW, ctx->targetH);
         ctx->outW = ctx->targetW;
         ctx->outH = ctx->targetH;
         for (auto& slot : ctx->slots) {

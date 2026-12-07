@@ -20,6 +20,7 @@
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
 #include "render/native_audio.h"
+#include "render/media_source.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -54,6 +55,7 @@ struct Voice {
     uint64_t generation = 0;
     std::string path;
     uint64_t nativeClipId = 0;
+    const media::AudioCache* nativeCache = nullptr; ///< which cache the reader points at
     std::shared_ptr<const media::PcmReader> pcm;
     std::unique_ptr<media::StretchVoice> stretch;
 
@@ -362,6 +364,14 @@ private:
             if (!voice) continue;
 
             updateClock(*voice, spec, blockSeconds);
+
+            // A paused/frozen playhead must be silent: at rate 0 the granular stretcher
+            // would repeat one grain forever, which sounds like a continuous tone.
+            if (voice->clock.velocity() == 0.0) {
+                voice->lastProduced = 0.0;
+                continue;
+            }
+
             const int produced =
                 voice->stretch->render(voiceL, voiceR, frames);
             if (produced <= 0) continue;
@@ -390,7 +400,7 @@ private:
             else
                 ++it;
         }
-        publishPlayheads();
+        publishPlayheads(scene);
 
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
@@ -409,10 +419,18 @@ private:
 
     Voice* ensureVoice(const AudioClipSpec& spec) {
         auto it = voices_.find(spec.clipId);
+        std::shared_ptr<media::AudioCache> native;
+        if (spec.nativeClipId != 0) native = nativeAudio(spec.nativeClipId);
         if (it != voices_.end()) {
-            if (it->second->path == spec.path &&
-                it->second->nativeClipId == spec.nativeClipId)
-                return it->second.get();
+            // A replaced source publishes a new cache: the voice must be rebuilt, or the
+            // clip would keep playing the audio of the file it used to hold.
+            const bool sameSource =
+                it->second->path == spec.path &&
+                (spec.nativeClipId == 0
+                     ? it->second->nativeClipId == 0
+                     : it->second->nativeClipId == spec.nativeClipId &&
+                           it->second->nativeCache == native.get());
+            if (sameSource) return it->second.get();
             voices_.erase(it); // media changed: rebuild from scratch
         }
 
@@ -425,9 +443,8 @@ private:
             }
         } else if (spec.nativeClipId != 0) {
             // Audio straight from the clip's own media source: no file cache, no subprocess.
-            auto cache = nativeAudio(spec.nativeClipId);
-            if (!cache || cache->durationSeconds() <= 0.0) return nullptr;
-            pcm = std::make_shared<media::NativePcmReader>(cache);
+            if (!native || native->durationSeconds() <= 0.0) return nullptr;
+            pcm = std::make_shared<media::NativePcmReader>(native);
         }
         if (!pcm || pcm->frames() <= 0) return nullptr;
 
@@ -435,6 +452,7 @@ private:
         voice->clipId = spec.clipId;
         voice->path = spec.path;
         voice->nativeClipId = spec.nativeClipId;
+        voice->nativeCache = native.get();
         voice->pcm = pcm;
         voice->stretch = std::make_unique<media::StretchVoice>(pcm);
         Voice* raw = voice.get();
@@ -497,7 +515,7 @@ private:
         return true;
     }
 
-    void publishPlayheads() {
+    void publishPlayheads(const Scene& scene) {
         std::unordered_map<uint64_t, Playhead> next;
         next.reserve(voices_.size());
         for (const auto& [clipId, voice] : voices_) {
@@ -507,8 +525,27 @@ private:
             head.valid = true;
             next[clipId] = head;
         }
+        // A native clip whose cache is not ready yet still owns the playhead: holding it
+        // at the start point is what keeps the video from running ahead and then jumping
+        // backwards when the first audio block arrives.
+        for (const AudioClipSpec& spec : scene.clips) {
+            if (spec.nativeClipId == 0 || voices_.count(spec.clipId)) continue;
+            Playhead head;
+            head.seconds = spec.position;
+            head.velocity = 0.0;
+            head.valid = true;
+            next[spec.clipId] = head;
+        }
         std::lock_guard<std::mutex> lock(playheadMutex_);
         playheads_.swap(next);
+        // Hand the same playheads to the media sources straight from the audio thread.
+        // Routing them through the UI timer adds a second of jitter in the worst case,
+        // and any tick that sees a stale value skips a video frame.
+        std::unordered_map<uint64_t, double> seconds;
+        seconds.reserve(next.size());
+        for (const auto& [clipId, head] : next)
+            if (head.valid) seconds[clipId] = head.seconds;
+        replaceExternalPlayheads(seconds);
     }
 
     void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp) {
