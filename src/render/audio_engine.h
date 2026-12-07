@@ -36,6 +36,15 @@ struct AudioClipStatus {
     float peak = 0.0f;
 };
 
+/// What libobs is doing with the audio the engine pushes.
+struct BusDiagnostics {
+    uint64_t pushedNs = 0; ///< timestamp of the last block we handed to libobs
+    uint64_t sourceNs = 0; ///< timestamp libobs currently reports for the bus source
+    bool pending = false;  ///< true when libobs is not consuming our blocks
+    /// Device libobs sends monitoring audio to (empty when unknown).
+    std::string device;
+};
+
 /// Optional, lazy audio path for clips that need time-stretching with locked pitch.
 ///
 /// One background thread mixes every stretched clip and pushes the result into a single
@@ -67,6 +76,10 @@ public:
     bool nativeShouldBeMuted(uint64_t clipId) const;
 
     AudioClipStatus status(uint64_t clipId) const;
+    /// Whether libobs consumes the bus audio (diagnostics for "no sound" reports).
+    BusDiagnostics busDiagnostics() const;
+    /// The OBS source the engine pushes audio into, or nullptr before start().
+    void* busSource() const;
     float peak() const;
     int activeVoices() const;
 

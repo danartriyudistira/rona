@@ -2089,6 +2089,13 @@ void MainWindow::syncAudioEngine() {
             audioLog("need=%d specs=%d voices=%d peak=%.3f offset=%.0fms",
                      static_cast<int>(pending.size()), specCount,
                      engine.activeVoices(), engine.peak(), engine.takeMaxOffsetMs());
+            const auto bus = engine.busDiagnostics();
+            audioLog("bus device=%s pending=%d pushed=%llums source=%llums lag=%lldms",
+                     bus.device.empty() ? "?" : bus.device.c_str(), bus.pending ? 1 : 0,
+                     static_cast<unsigned long long>(bus.pushedNs / 1000000ull),
+                     static_cast<unsigned long long>(bus.sourceNs / 1000000ull),
+                     static_cast<long long>(bus.sourceNs / 1000000ull) -
+                         static_cast<long long>(bus.pushedNs / 1000000ull));
             // One line per active clip: enough to see why a clip does or does not take
             // the stretcher (speed/transport mode/direction are the whole decision).
             for (const Pending& item : active) {

@@ -21,6 +21,7 @@
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
+#include <util/platform.h>
 
 #include "platform/paths.h"
 
@@ -70,8 +71,35 @@ public:
         if (!bus_) return false;
         // Monitoring is created on the calling thread's COM apartment (WASAPI needs it),
         // so the engine is started from the Qt main thread.
+        // RONA_MONITOR_DEVICE=<substring> routes monitoring to a specific device; used to
+        // send it into a virtual cable that can be recorded.
+        if (const char* want = std::getenv("RONA_MONITOR_DEVICE")) {
+            struct Match {
+                const char* want;
+                const char* picked;
+            } match{want, nullptr};
+            obs_enum_audio_monitoring_devices(
+                [](void* data, const char* name, const char* id) -> bool {
+                    auto* m = static_cast<Match*>(data);
+                    if (name && std::strstr(name, m->want) && id) {
+                        m->picked = name;
+                        obs_set_audio_monitoring_device(name, id);
+                        return false;
+                    }
+                    return true;
+                },
+                &match);
+            std::fprintf(stderr, "rona-audio monitor device: %s\n",
+                         match.picked ? match.picked : "not found, using default");
+        }
         obs_source_set_monitoring_enabled(bus_, true);
         obs_source_set_volume(bus_, 1.0f);
+        {
+            const char* monitorName = nullptr;
+            const char* monitorId = nullptr;
+            obs_get_audio_monitoring_device(&monitorName, &monitorId);
+            if (monitorName) monitorDevice_ = monitorName;
+        }
         // Field diagnostic: monitoring needs an audio output device. When this prints 0
         // the engine is running but nothing can be heard.
         std::fprintf(stderr, "rona-audio bus ready monitoring=%d\n",
@@ -132,6 +160,10 @@ public:
     }
 
     bool nativeShouldBeMuted(uint64_t clipId) const {
+        // If libobs never consumes the bus (broken monitoring on this machine), muting the
+        // native source would leave the user with silence. Fall back to native playback
+        // after a grace period instead of guessing.
+        if (nowSecondsImpl() - lastConsumed_.load() > 2.0) return false;
         std::lock_guard<std::mutex> lock(statusMutex_);
         const auto it = status_.find(clipId);
         if (it == status_.end()) return false;
@@ -149,6 +181,23 @@ public:
     float peak() const { return peak_.load(); }
     int activeVoices() const { return active_.load(); }
     double takeMaxOffsetMs() { return offsetMs_.exchange(0.0); }
+
+    /// Audio-only bus source, so the composition scene can hold it (that is what makes
+    /// libobs treat it as an active source and mix it into monitoring).
+    void* busSource() const { return bus_; }
+
+    /// What libobs actually does with the audio we push: `pending` true means the mixer
+    /// is not consuming our blocks (silence), and `sourceNs` is the timestamp it holds.
+    BusDiagnostics busDiagnostics() {
+        BusDiagnostics diagnostics;
+        diagnostics.pushedNs = pushedTs_.load();
+        diagnostics.device = monitorDevice_;
+        if (bus_) {
+            diagnostics.sourceNs = obs_source_get_audio_timestamp(bus_);
+            diagnostics.pending = obs_source_audio_pending(bus_);
+        }
+        return diagnostics;
+    }
 
     void clearCache() {
         std::lock_guard<std::mutex> lock(decodeMutex_);
@@ -243,7 +292,9 @@ private:
         std::vector<float> mixR(kBlockFrames);
         std::vector<float> voiceL(kBlockFrames);
         std::vector<float> voiceR(kBlockFrames);
-        uint64_t timestamp = static_cast<uint64_t>(nowSecondsImpl() * 1e9);
+        // libobs audio timestamps are on the os_gettime_ns() clock; steady_clock has a
+        // different epoch, and a mismatch makes OBS discard every block (silence).
+        uint64_t timestamp = os_gettime_ns();
 
         auto next = std::chrono::steady_clock::now();
         while (running_.load()) {
@@ -430,7 +481,11 @@ private:
         audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
         audio.samples_per_sec = kSampleRate;
         audio.timestamp = timestamp;
+        pushedTs_.store(timestamp);
         obs_source_output_audio(bus_, &audio);
+        // A consumed block has audio_pending cleared; that is the only signal libobs gives
+        // that our audio actually entered the mixer.
+        if (!obs_source_audio_pending(bus_)) lastConsumed_.store(nowSecondsImpl());
     }
 
     void publishStatus(const Scene& scene, double now) {
@@ -503,6 +558,9 @@ private:
     std::atomic<float> peak_{0.0f};
     std::atomic<int> active_{0};
     std::atomic<double> offsetMs_{0.0};
+    std::atomic<uint64_t> pushedTs_{0};
+    mutable std::atomic<double> lastConsumed_{0.0};
+    std::string monitorDevice_;
 
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
@@ -590,6 +648,22 @@ AudioClipStatus AudioEngine::status(uint64_t clipId) const {
 #else
     (void)clipId;
     return {};
+#endif
+}
+
+BusDiagnostics AudioEngine::busDiagnostics() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().busDiagnostics();
+#else
+    return {};
+#endif
+}
+
+void* AudioEngine::busSource() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().busSource();
+#else
+    return nullptr;
 #endif
 }
 

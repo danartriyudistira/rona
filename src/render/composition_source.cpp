@@ -382,6 +382,16 @@ void ensureScene(CompositionStub* ctx) {
     ctx->sceneSrc = obs_scene_get_source(ctx->scene);
     obs_source_inc_showing(ctx->sceneSrc);
     obs_source_inc_active(ctx->sceneSrc);
+
+    // Put the audio bus in the scene too. A private source that is not part of an active
+    // scene is not mixed the same way as a clip source, which made the stretched audio
+    // silence on some machines even though the engine was pushing blocks.
+    if (auto* bus = static_cast<obs_source_t*>(
+            AudioEngine::instance().busSource())) {
+        if (obs_scene_add(ctx->scene, bus)) {
+            obs_source_set_monitoring_type(bus, OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
+        }
+    }
 }
 
 obs_source_t* ensureFilter(CompositionStub* ctx, obs_source_t* source) {
