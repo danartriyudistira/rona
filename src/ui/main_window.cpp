@@ -2843,10 +2843,19 @@ void MainWindow::openProjectPath(const QString& path) {
                 const auto& clips = comp_.layers[l].clips;
                 for (size_t c = 0; c < clips.size(); ++c) {
                     if (!clips[c]) continue;
+                    lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
                     trigger(static_cast<int>(l), static_cast<int>(c));
                     return;
                 }
             }
+        });
+    }
+    // Test hook: open the interact window for the first clip, to check that a second
+    // display does not change the preview or the output.
+    if (qEnvironmentVariableIsSet("RONA_OPEN_INTERACT")) {
+        QTimer::singleShot(1500, this, [this] {
+            if (!lastCell_) return;
+            openInteractWindow(lastCell_->first, lastCell_->second);
         });
     }
 

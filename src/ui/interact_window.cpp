@@ -21,6 +21,8 @@ InteractWindow::InteractWindow(QWidget* parent, void* source, const QString& tit
     view_ = new PreviewDisplay(this);
     view_->setSource(source);
     view_->setInteractionSource(source);
+    // A second window showing the same source must not change the composition viewport.
+    view_->setDrivesOutputSize(false);
     layout->addWidget(view_);
     view_->setFocus();
 }

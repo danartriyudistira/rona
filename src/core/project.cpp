@@ -53,6 +53,12 @@ std::string randomId() {
 }
 
 std::string cacheRoot() {
+    // Honour the same override the app uses, so extracted project media also stays inside
+    // the project folder when it is launched through run-rona.cmd.
+    if (const char* explicitDir = std::getenv("RONA_CACHE_DIR")) {
+        if (explicitDir && *explicitDir)
+            return (fs::path(explicitDir) / "Projects").string();
+    }
     const char* local = std::getenv("LOCALAPPDATA");
     fs::path base = local ? fs::path(local) : fs::temp_directory_path();
     return (base / "Rona" / "Cache" / "Projects").string();
@@ -71,6 +77,60 @@ bool readFile(const std::string& path, std::vector<char>& out) {
 
 // Walks every clip source in the composition JSON and rewrites media paths (legacy
 // "path" plus OBS settings "local_file"/"file").
+// --- file:// URLs (browser sources store their page as a URL) ---------------
+
+bool isFileUrl(const std::string& url) { return url.rfind("file:", 0) == 0; }
+
+std::string percentDecode(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '%' && i + 2 < text.size()) {
+            const auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex(text[i + 1]);
+            const int lo = hex(text[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
+std::string fileUrlToPath(const std::string& url) {
+    std::string rest = url.substr(5); // after "file:"
+    if (rest.rfind("///", 0) == 0)
+        rest = rest.substr(3);
+    else if (rest.rfind("//", 0) == 0)
+        rest = rest.substr(2);
+    return percentDecode(rest);
+}
+
+std::string pathToFileUrl(const std::string& path) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out = "file:///";
+    for (unsigned char c : path) {
+        if (c == '\\') {
+            out.push_back('/');
+        } else if (c >= 0x80 || c == ' ' || c == '%' || c == '#' || c == '?') {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0F]);
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& mapping) {
     if (value.is_array()) {
         for (auto& item : value) rewriteSourcePaths(item, mapping);
@@ -91,6 +151,16 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
                 if (item == settings->end() || !item->is_string()) continue;
                 const auto found = mapping.find(item->get<std::string>());
                 if (found != mapping.end()) *item = found->second;
+            }
+            // A browser source keeps its page in `url`, which is a file:// URL when the
+            // page is local. Rewrite it so a packaged project carries its HTML with it.
+            auto url = settings->find("url");
+            if (url != settings->end() && url->is_string()) {
+                const std::string current = url->get<std::string>();
+                if (isFileUrl(current)) {
+                    const auto found = mapping.find(fileUrlToPath(current));
+                    if (found != mapping.end()) *url = pathToFileUrl(found->second);
+                }
             }
         }
     }
@@ -120,6 +190,11 @@ std::vector<std::string> collectMediaPaths(const json& value) {
                     auto item = settings->find(key);
                     if (item != settings->end() && item->is_string())
                         paths.push_back(item->get<std::string>());
+                }
+                auto url = settings->find("url");
+                if (url != settings->end() && url->is_string()) {
+                    const std::string current = url->get<std::string>();
+                    if (isFileUrl(current)) paths.push_back(fileUrlToPath(current));
                 }
             }
         }

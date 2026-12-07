@@ -423,3 +423,80 @@ TEST_CASE("null optionals load as empty") {
     REQUIRE_FALSE(back.duration.has_value());
     REQUIRE(back.transform.kind == "clip_transform");
 }
+
+// --- HTML / browser sources in a packaged project -------------------------
+
+TEST_CASE("project packages a local html page for browser clips") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-html-package-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    const fs::path page = dir / "page with space.html";
+    {
+        std::ofstream out(page);
+        out << "<html><body>Rona</body></html>";
+    }
+
+    // Minimal encoder/decoder so the test does not depend on Qt's QUrl.
+    auto encode = [](const std::string& path) {
+        std::string url = "file:///";
+        for (unsigned char c : path) {
+            if (c == '\\') url += '/';
+            else if (c == ' ') url += "%20";
+            else url += static_cast<char>(c);
+        }
+        return url;
+    };
+    auto decode = [](const std::string& url) {
+        std::string text = url.rfind("file:///", 0) == 0 ? url.substr(8) : url;
+        std::string out;
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '%' && i + 2 < text.size()) {
+                out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+                i += 2;
+            } else {
+                out += text[i];
+            }
+        }
+        return out;
+    };
+
+    Composition comp;
+    comp.columns.push_back(Column{"Column 1"});
+    Layer layer;
+    layer.name = "Layer 1";
+    Clip clip;
+    clip.id = 1;
+    clip.name = "HTML";
+    clip.source = json{{"type", "obs"},
+                       {"id", "browser_source"},
+                       {"settings", json{{"url", encode(page.string())},
+                                         {"local_file", true},
+                                         {"width", 1280},
+                                         {"height", 720}}}};
+    layer.clips.push_back(clip);
+    comp.layers.push_back(layer);
+
+    const fs::path project = dir / "html.syntetika";
+    const auto saved = saveProject(project.string(), comp);
+    REQUIRE(saved.ok);
+
+    Composition loaded;
+    const auto result = loadProject(project.string(), loaded);
+    REQUIRE(result.ok);
+    REQUIRE(loaded.layers.size() == 1);
+    REQUIRE(loaded.layers[0].clips.size() == 1);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+
+    const json& settings = loaded.layers[0].clips[0]->source["settings"];
+    const std::string url = settings.value("url", std::string());
+    INFO("url after load: " << url);
+    REQUIRE(url.rfind("file:///", 0) == 0);
+    const std::string path = decode(url);
+    REQUIRE(fs::is_regular_file(path, ec));
+    REQUIRE(fs::path(path).filename() == "page with space.html");
+
+    fs::remove_all(dir, ec);
+}

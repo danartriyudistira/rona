@@ -30,6 +30,11 @@ public:
     /// inside this widget, so pointer coordinates are mapped inside the drawn area.
     void setInteractionFitted(bool fitted) { interactionFitted_ = fitted; }
 
+    /// Only the monitors that own the composition viewport should report their size.
+    /// Secondary windows (the interact window) must not: they would change how every
+    /// other display fits the composition.
+    void setDrivesOutputSize(bool drives) { drivesOutputSize_ = drives; }
+
 protected:
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -57,6 +62,7 @@ private:
     void* source_ = nullptr;
     void* interaction_ = nullptr;
     bool interactionFitted_ = true;
+    bool drivesOutputSize_ = true;
     bool pointerInside_ = false;
 };
 
