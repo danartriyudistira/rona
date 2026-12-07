@@ -714,3 +714,30 @@ menunjukkan `3` lalu `5` setelah 4 detik dinding - tepat 2 detik media pada 0.5x
 speed dan pemilihan frame mengikuti clock.
 
 Belum: audio dari decoder yang sama, uji scrub/loop berat, dan jalur YUV/hwaccel.
+
+### P1 langkah 3: audio dari decoder yang sama - jalan
+
+- `media::AudioCache`: cache PCM 48 kHz stereo float berbasis chunk 0,5 detik (LRU 80 detik),
+  aman dipakai lintas thread. Pembacaan rentang yang belum ter-decode menghasilkan senyap
+  dan mencatat chunk yang ditunggu (`wantedFrame`) untuk pengisian berikutnya.
+- `media::NativePcmReader` membungkus cache itu sebagai `PcmReader`, jadi stretcher Bungee
+  memakai jalur yang sama tanpa perubahan.
+- `rona_media` sekarang membuka stream audio dari demuxer yang sama, men-decode dengan
+  decoder audio sendiri, dan mengisi cache lewat `swr` (48 kHz, stereo, float).
+- `render::publishNativeAudio` menjembatani source ke engine per clip id. Engine memakai
+  `NativePcmReader` dan **tidak** memanggil ffmpeg.exe untuk clip ini.
+- Seek video juga mem-flush decoder audio, jadi keduanya tetap sejalur.
+
+Verifikasi (`native-clock-full.syntetika`, speed 0.5, 12 detik):
+
+```
+ffmpeg processes: 0
+out clip=1 speed=0.50 ... need=1 muted=1 pos=3.46 vel=0.50 out=10.00
+rekaman output engine: 440 Hz -24.4 dB, 220/880 -46 dB
+```
+
+Jadi audio keluar dari decoder milik Rona, pitch tetap, tanpa subprocess dan tanpa cache
+file. Unit test cache: **196 assertion / 26 test case**.
+
+Belum: prioritas pengisian cache berdasarkan `wantedFrame` (sekarang mengandalkan decode
+berurutan yang tetap di depan playhead), dan audio untuk clip yang di-scrub jauh.

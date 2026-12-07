@@ -43,6 +43,7 @@ target_link_libraries(rona-bungee PRIVATE rona-pffft)
 add_library(rona-audio STATIC
     src/media/audio_pcm.cpp
     src/media/audio_stretch.cpp
+    src/media/audio_cache.cpp
 )
 target_include_directories(rona-audio PUBLIC src)
 target_link_libraries(rona-audio PUBLIC rona-bungee)
@@ -62,6 +63,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/audio_engine.h
     src/render/media_source.cpp
     src/render/media_source.h
+    src/render/native_audio.cpp
+    src/render/native_audio.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/file_browser.cpp
@@ -81,7 +84,7 @@ if(RONA_HAVE_FFMPEG)
     target_compile_definitions(rona PRIVATE RONA_HAVE_FFMPEG=1)
     target_include_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/include")
     target_link_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/lib")
-    target_link_libraries(rona PRIVATE avformat avcodec avutil swscale)
+    target_link_libraries(rona PRIVATE avformat avcodec avutil swscale swresample)
 endif()
 if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.

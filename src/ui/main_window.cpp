@@ -2264,7 +2264,12 @@ void MainWindow::syncAudioEngine() {
         spec.clipId = item.clip.id;
         spec.generation = item.generation;
         spec.path = clipMediaFile(item.clip);
-        if (spec.path.empty()) continue;
+        if (item.clip.source.value("id", std::string()) == "rona_media") {
+            // Decoded by the source itself; the engine must not spawn ffmpeg for it.
+            spec.nativeClipId = item.clip.id;
+            spec.path.clear();
+        }
+        if (spec.path.empty() && spec.nativeClipId == 0) continue;
 
         // The transport playhead stays the master: the engine extrapolates from this
         // observation and corrects itself on the next one.

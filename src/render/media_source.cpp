@@ -22,10 +22,13 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/imgutils.h>
+#include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
 
 #include "core/transport_clock.h"
+#include "media/audio_cache.h"
+#include "render/native_audio.h"
 
 namespace rona::render {
 namespace {
@@ -70,7 +73,7 @@ struct MediaSource {
     std::mutex queueMutex;
     std::condition_variable queueCv;
     std::deque<DecodedFrame> queue;
-    static constexpr size_t kMaxQueued = 8;
+    static constexpr size_t kMaxQueued = 16;
     uint64_t nextSerial = 1;
 
     // Clock: owned here until the audio engine publishes a playhead for this clip.
@@ -92,6 +95,7 @@ struct MediaSource {
     int height = 0;
     double fps = 30.0;
     double duration = 0.0;
+    std::shared_ptr<media::AudioCache> audio;
     std::atomic<int> decodeError{0};
 };
 
@@ -154,6 +158,58 @@ void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational ti
     self->queueCv.notify_all();
 }
 
+// --- audio ---------------------------------------------------------------
+
+/// Resamples a decoded audio frame to 48 kHz stereo float and stores it in the cache.
+void pushAudioFrame(MediaSource* self, AVFrame* frame, SwrContext*& resampler,
+                    const AVChannelLayout& outLayout, AVRational timeBase) {
+    if (!self->audio || frame->nb_samples <= 0) return;
+
+    if (!resampler) {
+        AVChannelLayout inLayout{};
+        if (frame->ch_layout.nb_channels > 0)
+            av_channel_layout_copy(&inLayout, &frame->ch_layout);
+        else
+            av_channel_layout_default(&inLayout, 2);
+
+        if (swr_alloc_set_opts2(&resampler, &outLayout, AV_SAMPLE_FMT_FLT,
+                                media::AudioCache::kSampleRate, &inLayout,
+                                static_cast<AVSampleFormat>(frame->format),
+                                frame->sample_rate, 0, nullptr) < 0 ||
+            swr_init(resampler) < 0) {
+            if (resampler) swr_free(&resampler);
+            av_channel_layout_uninit(&inLayout);
+            return;
+        }
+        av_channel_layout_uninit(&inLayout);
+    }
+
+    const int capacity = static_cast<int>(av_rescale_rnd(
+        swr_get_delay(resampler, frame->sample_rate) + frame->nb_samples,
+        media::AudioCache::kSampleRate, frame->sample_rate, AV_ROUND_UP));
+    std::vector<float> interleaved(static_cast<size_t>(capacity) * 2 + 64, 0.0f);
+    uint8_t* out[1] = {reinterpret_cast<uint8_t*>(interleaved.data())};
+    const int produced = swr_convert(resampler, out, capacity,
+                                     const_cast<const uint8_t**>(frame->data),
+                                     frame->nb_samples);
+    if (produced <= 0) return;
+
+    const int64_t pts = frame->best_effort_timestamp != AV_NOPTS_VALUE
+                            ? frame->best_effort_timestamp
+                            : frame->pts;
+    const int64_t startFrame =
+        pts == AV_NOPTS_VALUE
+            ? 0
+            : av_rescale_q(pts, timeBase, AVRational{1, media::AudioCache::kSampleRate});
+
+    std::vector<float> left(produced), right(produced);
+    for (int i = 0; i < produced; ++i) {
+        left[i] = interleaved[static_cast<size_t>(i) * 2];
+        right[i] = interleaved[static_cast<size_t>(i) * 2 + 1];
+    }
+    self->audio->write(startFrame, left.data(), right.data(), produced);
+}
+
 void decodeLoop(MediaSource* self) {
     AVFormatContext* format = nullptr;
     if (avformat_open_input(&format, self->path.c_str(), nullptr, nullptr) != 0) {
@@ -197,6 +253,7 @@ void decodeLoop(MediaSource* self) {
     self->height = context->height;
     self->duration = format->duration > 0 ? format->duration / static_cast<double>(AV_TIME_BASE)
                                           : 0.0;
+    if (self->audio) self->audio->setDurationSeconds(self->duration);
     if (stream->avg_frame_rate.den > 0) self->fps = av_q2d(stream->avg_frame_rate);
     if (self->fps <= 1.0 || self->fps > 240.0) self->fps = 30.0;
 
@@ -206,6 +263,28 @@ void decodeLoop(MediaSource* self) {
     int64_t dropBeforeNs = kNoSeek;
     bool eof = false;
 
+    // Audio: same demuxer, own decoder, resampled straight into the cache.
+    AVStream* audioStream =
+        av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0
+            ? format->streams[av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0)]
+            : nullptr;
+    AVCodecContext* audioContext = nullptr;
+    SwrContext* resampler = nullptr;
+    AVChannelLayout outLayout{};
+    av_channel_layout_default(&outLayout, media::AudioCache::kChannels);
+    if (audioStream) {
+        const AVCodec* audioCodec = avcodec_find_decoder(audioStream->codecpar->codec_id);
+        if (audioCodec) {
+            audioContext = avcodec_alloc_context3(audioCodec);
+            avcodec_parameters_to_context(audioContext, audioStream->codecpar);
+            audioContext->thread_count = 0;
+            if (avcodec_open2(audioContext, audioCodec, nullptr) < 0) {
+                avcodec_free_context(&audioContext);
+                audioContext = nullptr;
+            }
+        }
+    }
+
     while (self->running.load()) {
         const int64_t request = self->seekRequestNs.exchange(kNoSeek);
         if (request != kNoSeek) {
@@ -213,6 +292,7 @@ void decodeLoop(MediaSource* self) {
                 av_rescale_q(request, AVRational{1, 1000000000}, stream->time_base);
             av_seek_frame(format, streamIndex, target, AVSEEK_FLAG_BACKWARD);
             avcodec_flush_buffers(context);
+            if (audioContext) avcodec_flush_buffers(audioContext);
             dropBeforeNs = request;
             eof = false;
             {
@@ -236,6 +316,15 @@ void decodeLoop(MediaSource* self) {
         }
         if (read < 0) break;
 
+        if (audioContext && audioStream && packet->stream_index == audioStream->index) {
+            if (avcodec_send_packet(audioContext, packet) == 0) {
+                while (avcodec_receive_frame(audioContext, frame) == 0) {
+                    pushAudioFrame(self, frame, resampler, outLayout, audioStream->time_base);
+                    av_frame_unref(frame);
+                }
+            }
+        }
+
         if (packet->stream_index == streamIndex) {
             if (avcodec_send_packet(context, packet) == 0) {
                 while (avcodec_receive_frame(context, frame) == 0) {
@@ -247,6 +336,9 @@ void decodeLoop(MediaSource* self) {
         av_packet_unref(packet);
     }
 
+    if (resampler) swr_free(&resampler);
+    if (audioContext) avcodec_free_context(&audioContext);
+    av_channel_layout_uninit(&outLayout);
     if (sws.ctx) sws_freeContext(sws.ctx);
     av_frame_free(&frame);
     av_packet_free(&packet);
@@ -281,6 +373,8 @@ void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
         return self;
     }
 
+    self->audio = std::make_shared<media::AudioCache>();
+    publishNativeAudio(self->clipId, self->audio);
     self->running.store(true);
     self->decoder = std::thread([self] { decodeLoop(self); });
     return self;
@@ -293,6 +387,7 @@ void mediaUpdate(void* data, obs_data_t* settings) {
 
 void mediaDestroy(void* data) {
     auto* self = static_cast<MediaSource*>(data);
+    unpublishNativeAudio(self->clipId);
     self->running.store(false);
     self->queueCv.notify_all();
     if (self->decoder.joinable()) self->decoder.join();

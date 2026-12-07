@@ -18,6 +18,8 @@
 #include "core/transport_clock.h"
 #include "media/audio_pcm.h"
 #include "media/audio_stretch.h"
+#include "media/audio_cache.h"
+#include "render/native_audio.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -51,7 +53,8 @@ struct Voice {
     uint64_t clipId = 0;
     uint64_t generation = 0;
     std::string path;
-    std::shared_ptr<const media::PcmClip> pcm;
+    uint64_t nativeClipId = 0;
+    std::shared_ptr<const media::PcmReader> pcm;
     std::unique_ptr<media::StretchVoice> stretch;
 
     core::TransportClock clock;
@@ -352,7 +355,7 @@ private:
         int active = 0;
 
         for (const AudioClipSpec& spec : scene.clips) {
-            if (spec.path.empty()) continue;
+            if (spec.path.empty() && spec.nativeClipId == 0) continue;
             seen.insert(spec.clipId);
 
             Voice* voice = ensureVoice(spec);
@@ -407,20 +410,31 @@ private:
     Voice* ensureVoice(const AudioClipSpec& spec) {
         auto it = voices_.find(spec.clipId);
         if (it != voices_.end()) {
-            if (it->second->path == spec.path) return it->second.get();
+            if (it->second->path == spec.path &&
+                it->second->nativeClipId == spec.nativeClipId)
+                return it->second.get();
             voices_.erase(it); // media changed: rebuild from scratch
         }
 
-        auto pcm = lookupPcm(spec.path);
-        if (!pcm) {
-            requestDecode(spec.path);
-            return nullptr;
+        std::shared_ptr<const media::PcmReader> pcm;
+        if (!spec.path.empty()) {
+            pcm = lookupPcm(spec.path);
+            if (!pcm) {
+                requestDecode(spec.path);
+                return nullptr;
+            }
+        } else if (spec.nativeClipId != 0) {
+            // Audio straight from the clip's own media source: no file cache, no subprocess.
+            auto cache = nativeAudio(spec.nativeClipId);
+            if (!cache || cache->durationSeconds() <= 0.0) return nullptr;
+            pcm = std::make_shared<media::NativePcmReader>(cache);
         }
-        if (pcm->frames() <= 0) return nullptr;
+        if (!pcm || pcm->frames() <= 0) return nullptr;
 
         auto voice = std::make_unique<Voice>();
         voice->clipId = spec.clipId;
         voice->path = spec.path;
+        voice->nativeClipId = spec.nativeClipId;
         voice->pcm = pcm;
         voice->stretch = std::make_unique<media::StretchVoice>(pcm);
         Voice* raw = voice.get();
@@ -535,10 +549,13 @@ private:
                     it->second->lastProduced > 0.0 && now - it->second->lastProduced < 0.5;
                 status.ended = it->second->endedReported;
                 status.peak = it->second->lastPeak;
-            } else {
+            } else if (!spec.path.empty()) {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
-                status.decoded = decoded_.count(spec.path) > 0;
-                status.pending = decodePendingLocked(spec.path);
+                status.decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
+                status.pending = spec.path.empty() || decodePendingLocked(spec.path);
+            } else {
+                // Native clip: the source decodes into its own cache; wait for a voice.
+                status.pending = true;
             }
             status.generation = spec.generation;
             next[spec.clipId] = status;
@@ -557,8 +574,8 @@ private:
             for (const AudioClipSpec& spec : scene.clips) {
                 AudioClipStatus status;
                 status.generation = spec.generation;
-                status.decoded = decoded_.count(spec.path) > 0;
-                status.pending = decodePendingLocked(spec.path);
+                status.decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
+                status.pending = spec.path.empty() || decodePendingLocked(spec.path);
                 intents[spec.clipId] = status;
             }
         }

@@ -7,6 +7,7 @@
 #include "core/playback.h"
 #include "core/project.h"
 #include "core/tempo.h"
+#include "media/audio_cache.h"
 
 using namespace rona::core;
 
@@ -513,4 +514,33 @@ TEST_CASE("clip virtual input recording round-trips") {
     const auto back = j.get<Clip>();
     REQUIRE(back.input_recording == clip.input_recording);
     REQUIRE(back.input_recording["events"].size() == 2);
+}
+
+TEST_CASE("audio cache serves decoded chunks and reports gaps") {
+    using rona::media::AudioCache;
+    AudioCache cache;
+    cache.setDurationSeconds(1.0);
+    REQUIRE(cache.durationSeconds() == Catch::Approx(1.0));
+
+    std::vector<float> left(AudioCache::kChunkFrames, 0.25f);
+    std::vector<float> right(AudioCache::kChunkFrames, -0.5f);
+    cache.write(0, left.data(), right.data(), AudioCache::kChunkFrames);
+
+    std::vector<float> out(AudioCache::kChunkFrames, 9.0f);
+    cache.read(0, 0, 1000, out.data());
+    REQUIRE(out[0] == Catch::Approx(0.25f));
+    REQUIRE(out[999] == Catch::Approx(0.25f));
+    REQUIRE(cache.wantedFrame() == -1);
+
+    cache.read(1, 0, 1000, out.data());
+    REQUIRE(out[0] == Catch::Approx(-0.5f));
+
+    // A range that was never decoded reads as silence and names the missing chunk.
+    cache.read(0, AudioCache::kChunkFrames * 3, 100, out.data());
+    REQUIRE(out[0] == Catch::Approx(0.0f));
+    REQUIRE(cache.wantedFrame() == AudioCache::kChunkFrames * 3);
+
+    // Filling it clears the request.
+    cache.write(AudioCache::kChunkFrames * 3, left.data(), right.data(), 100);
+    REQUIRE(cache.wantedFrame() == -1);
 }

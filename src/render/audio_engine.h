@@ -15,6 +15,9 @@ struct AudioClipSpec {
     uint64_t clipId = 0;
     uint64_t generation = 0;
     std::string path;        ///< media file; decoded lazily to a 48 kHz stereo cache
+    /// When non-zero, audio comes from that clip's own media source (AudioCache) instead
+    /// of a decoded file cache, so no FFmpeg subprocess is involved.
+    uint64_t nativeClipId = 0;
     double position = 0.0;   ///< media seconds at `observedAt`
     double observedAt = 0.0; ///< AudioEngine::nowSeconds() when `position` was read
     double in = 0.0;
