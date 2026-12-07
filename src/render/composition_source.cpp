@@ -25,6 +25,7 @@
 
 #include "core/model.h"
 #include "render/audio_engine.h"
+#include "render/media_source.h"
 #include "render/mix_state.h"
 #endif
 
@@ -1543,6 +1544,7 @@ void registerSources() {
 #if defined(RONA_HAVE_OBS)
     obs_register_source(&kCompositionInfo);
     obs_register_source(&kAudioBusInfo);
+    registerMediaSource();
 #endif
 }
 

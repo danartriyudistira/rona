@@ -678,3 +678,22 @@ extern "C" {
 Langkah P1 berikutnya: source `rona_media` dengan decode thread, `FrameRing`
 ber-timestamp, pemilihan frame dari `TransportClock`, dan audio dari `PcmRing`
 yang sama (satu decoder untuk video + audio).
+
+### P1 langkah 1: source `rona_media` (skeleton) - jalan
+
+Source OBS baru `rona_media` men-decode video sendiri dengan FFmpeg:
+
+- thread decoder sendiri (open, find stream, decode, konversi BGRA via sws),
+- antrean frame ber-timestamp (maks 8) supaya render tidak pernah menunggu disk,
+- `video_tick` mengambil frame terbaru yang <= clock, `video_render` upload tekstur BGRA
+  dan menggambar lewat `obs_source_draw`,
+- loop otomatis di EOF (sementara),
+- terdaftar di Sources sebagai **Media (native)** dan dikenali sebagai clip video (`VID`).
+
+Verifikasi: project `artifacts/test-media/native-media.syntetika` (test-440.mp4) tampil
+di output dan thumbnail; nomor frame pada pola uji berubah antar screenshot, jadi frame
+benar-benar maju.
+
+Belum: clock belum `TransportClock` (masih dari tick OBS), belum ada seek/trim/loop point,
+belum ada audio dari decoder yang sama, belum ada jalur YUV/hwaccel (sekarang konversi
+BGRA di CPU).

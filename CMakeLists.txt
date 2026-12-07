@@ -47,14 +47,21 @@ add_library(rona-audio STATIC
 target_include_directories(rona-audio PUBLIC src)
 target_link_libraries(rona-audio PUBLIC rona-bungee)
 
-qt_add_executable(rona WIN32
-    src/main.cpp
+# --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
+set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")
+if(EXISTS "${RONA_FFMPEG_DEV}/lib/avcodec.lib")
+    set(RONA_HAVE_FFMPEG ON)
+endif()
+
+qt_add_executable(rona WIN32    src/main.cpp
     src/platform/obs_host.cpp
     src/platform/paths.cpp
     src/render/mix_state.h
     src/render/composition_source.cpp
     src/render/audio_engine.cpp
     src/render/audio_engine.h
+    src/render/media_source.cpp
+    src/render/media_source.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/file_browser.cpp
@@ -69,6 +76,13 @@ qt_add_executable(rona WIN32
 
 target_include_directories(rona PRIVATE src)
 target_link_libraries(rona PRIVATE Qt6::Widgets rona-core rona-audio)
+if(RONA_HAVE_FFMPEG)
+    # Link against the import libs, but run against the libav* DLLs OBS already ships.
+    target_compile_definitions(rona PRIVATE RONA_HAVE_FFMPEG=1)
+    target_include_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/include")
+    target_link_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/lib")
+    target_link_libraries(rona PRIVATE avformat avcodec avutil swscale)
+endif()
 if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
     target_link_libraries(rona PRIVATE winmm)

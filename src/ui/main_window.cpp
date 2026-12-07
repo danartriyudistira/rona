@@ -154,6 +154,7 @@ QString kindOf(const core::json& source) {
             if (isAudioFile(QString::fromStdString(file))) return QStringLiteral("AUD");
             return QStringLiteral("VID");
         }
+        if (id == "rona_media") return QStringLiteral("VID");
         if (id == "image_source") return QStringLiteral("IMG");
         if (id == "dshow_input") return QStringLiteral("CAM");
         if (id == "browser_source") return QStringLiteral("HTML");
@@ -277,7 +278,7 @@ struct CuratedSource {
 };
 
 constexpr CuratedSource kCuratedSources[] = {
-    {"Media File", "ffmpeg_source"},         {"Image", "image_source"},
+    {"Media File", "ffmpeg_source"},       {"Media (native)", "rona_media"},         {"Image", "image_source"},
     {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
     {"HTML", "browser_source"},           {"Camera", "dshow_input"},
     {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
@@ -4759,6 +4760,13 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["restart_on_activate"] = false;
         settings["clear_on_media_end"] = false;
         settings["hw_decode"] = true;
+        name = QFileInfo(file).completeBaseName();
+    } else if (id == QStringLiteral("rona_media")) {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Add media (native decoder)"), QString(),
+            QStringLiteral("Media (*.mov *.mp4 *.mkv *.webm *.avi);;All files (*)"));
+        if (file.isEmpty()) return;
+        settings["local_file"] = file.toStdString();
         name = QFileInfo(file).completeBaseName();
     } else if (id == QStringLiteral("image_source")) {
         const QString file = QFileDialog::getOpenFileName(
