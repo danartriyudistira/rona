@@ -67,17 +67,20 @@ std::string makeKey(const std::string& source) {
     const auto size = fs::file_size(path, ec);
     const auto stamp = fs::last_write_time(path, ec);
     const auto ticks = stamp.time_since_epoch().count();
+    // Version tag: bump when the proxy recipe changes so stale cache files are rebuilt.
     return source + "|" + std::to_string(static_cast<long long>(size)) + "|" +
-           std::to_string(static_cast<long long>(ticks));
+           std::to_string(static_cast<long long>(ticks)) + "|p2audio";
 }
 
 bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
                const std::string& output) {
     std::wstring command = L"\"" + widen(ffmpeg) + L"\" -y -hide_banner -loglevel error " +
-                           L"-i \"" + widen(source) + L"\" -an " +
+                           L"-i \"" + widen(source) + L"\" " +
                            L"-c:v libx264 -preset ultrafast -crf 20 " +
                            L"-force_key_frames \"expr:gte(t,n_forced*0.25)\" " +
-                           L"-sc_threshold 0 -movflags +faststart " +
+                           L"-sc_threshold 0 " +
+                           L"-c:a aac -b:a 192k -ac 2 " +
+                           L"-movflags +faststart " +
                            L"\"" + widen(output) + L"\"";
 
     STARTUPINFOW startup{};

@@ -15,6 +15,9 @@ class QPushButton;
 
 namespace rona::ui {
 
+/// MIME type used when dragging an entry from the Sources browser onto a clip cell.
+inline constexpr char kSourceMimeType[] = "application/x-rona-source";
+
 /// One clip cell: a thumbnail hit target (play) above a title bar hit target (preview),
 /// with a kind badge, playing dot and queued badge.
 class ClipCell : public QWidget {
@@ -33,6 +36,8 @@ signals:
     void menuRequested(const QPoint& globalPos);
     /// Local files dropped onto this cell.
     void filesDropped(const QStringList& paths);
+    /// A source type dragged from the Sources browser and dropped on this (empty) cell.
+    void sourceDropped(const QString& id);
 
 protected:
     void paintEvent(QPaintEvent* event) override;

@@ -36,6 +36,10 @@ bool acceptsFiles(const QMimeData* mime) {
     return false;
 }
 
+bool hasSourceMime(const QMimeData* mime) {
+    return mime && mime->hasFormat(QLatin1String(kSourceMimeType));
+}
+
 QColor kindColor(const QString& kind) {
     if (kind == QStringLiteral("GEN")) return QColor("#BF5AF2");
     if (kind == QStringLiteral("IMG")) return QColor("#FF375F");
@@ -215,7 +219,10 @@ void ClipCell::paintEvent(QPaintEvent*) {
 }
 
 void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
-    if (!acceptsFiles(event->mimeData())) {
+    const bool source = hasSourceMime(event->mimeData());
+    // A dragged source only lands on an empty cell; files may replace a clip.
+    const bool accepted = source ? !hasClip_ : acceptsFiles(event->mimeData());
+    if (!accepted) {
         event->ignore();
         return;
     }
@@ -225,7 +232,9 @@ void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
 }
 
 void ClipCell::dragMoveEvent(QDragMoveEvent* event) {
-    if (!acceptsFiles(event->mimeData())) {
+    const bool source = hasSourceMime(event->mimeData());
+    const bool accepted = source ? !hasClip_ : acceptsFiles(event->mimeData());
+    if (!accepted) {
         event->ignore();
         return;
     }
@@ -239,9 +248,22 @@ void ClipCell::dragLeaveEvent(QDragLeaveEvent* event) {
 }
 
 void ClipCell::dropEvent(QDropEvent* event) {
-    const QStringList files = localFiles(event->mimeData());
     dropActive_ = false;
     update();
+
+    const QString sourceId =
+        QString::fromUtf8(event->mimeData()->data(QLatin1String(kSourceMimeType)));
+    if (!sourceId.isEmpty()) {
+        if (hasClip_) {
+            event->ignore();
+            return;
+        }
+        event->acceptProposedAction();
+        emit sourceDropped(sourceId);
+        return;
+    }
+
+    const QStringList files = localFiles(event->mimeData());
     if (files.isEmpty()) {
         event->ignore();
         return;

@@ -307,7 +307,8 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     obs_source_t* created = obs_source_create_private(id.c_str(), name.c_str(), settings);
     obs_data_release(settings);
-    if (created) obs_source_set_volume(created, 0.0f); // no audio routing in v1
+    // Audio monitoring is enabled from the UI thread (see enforceUiTransport): the
+    // render thread does not own a COM apartment, which WASAPI monitoring requires.
     return created;
 }
 

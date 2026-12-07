@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -78,6 +79,12 @@ QColor clipColor(uint64_t id) {
     return QColor::fromHsvF(hue, 0.55, 0.50);
 }
 
+bool isAudioFile(const QString& path) {
+    static const QStringList suffixes = {"mp3", "wav", "ogg", "aac",
+                                         "flac", "m4a", "opus"};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
 QString kindOf(const core::json& source) {
     if (!source.is_object()) return QString();
     const std::string type = source.value("type", std::string());
@@ -90,7 +97,14 @@ QString kindOf(const core::json& source) {
     if (type == "router") return QStringLiteral("RTR");
     if (type == "obs") {
         const std::string id = source.value("id", std::string());
-        if (id == "ffmpeg_source" || id == "vlc_source") return QStringLiteral("VID");
+        if (id == "ffmpeg_source" || id == "vlc_source") {
+            std::string file;
+            if (source.contains("settings") && source["settings"].is_object())
+                file = source["settings"].value("local_file", std::string());
+            if (file.empty()) file = source.value("path", std::string());
+            if (isAudioFile(QString::fromStdString(file))) return QStringLiteral("AUD");
+            return QStringLiteral("VID");
+        }
         if (id == "image_source") return QStringLiteral("IMG");
         if (id == "dshow_input") return QStringLiteral("CAM");
         if (id == "browser_source") return QStringLiteral("BRO");
@@ -182,9 +196,28 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Game Capture", "game_capture"},
 };
 
-bool isVideoFile(const QString& path) {
-    static const QStringList suffixes = {"mov", "mp4", "m4v", "mkv",
-                                         "webm", "avi", "mxf"};
+/// Sources browser list whose entries can be dragged onto an empty clip cell. The drag
+/// payload is just the OBS source id so the grid does not need the list model.
+class SourceListWidget : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+
+protected:
+    QMimeData* mimeData(const QList<QListWidgetItem*>& items) const override {
+        if (items.isEmpty()) return nullptr;
+        const QString id = items.first()->data(Qt::UserRole).toString();
+        if (id.isEmpty()) return nullptr;
+        auto* mime = new QMimeData;
+        mime->setData(QLatin1String(kSourceMimeType), id.toUtf8());
+        mime->setText(id);
+        return mime;
+    }
+};
+
+bool isMediaFile(const QString& path) {
+    static const QStringList suffixes = {"mov", "mp4", "m4v", "mkv", "webm",
+                                         "avi", "mxf", "mp3", "wav", "ogg",
+                                         "aac", "flac", "m4a", "opus"};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
@@ -427,10 +460,10 @@ void MainWindow::buildUi() {
     addLayerBox_ = new QComboBox(this);
     for (size_t i = 0; i < comp_.layers.size(); ++i)
         addLayerBox_->addItem(QStringLiteral("Layer %1").arg(i + 1));
-    addLayerBox_->setToolTip(QStringLiteral("Layer that Add Videos puts clips on"));
+    addLayerBox_->setToolTip(QStringLiteral("Layer that Add Media puts clips on"));
     bar->addWidget(addLayerBox_);
 
-    auto* add = new QPushButton(QStringLiteral("Add Videos..."), this);
+    auto* add = new QPushButton(QStringLiteral("Add Media..."), this);
     connect(add, &QPushButton::clicked, this, &MainWindow::addVideosDialog);
     bar->addWidget(add);
 
@@ -672,10 +705,16 @@ void MainWindow::buildUi() {
     auto* sourcesPage = new QWidget(browserTabs_);
     auto* sourcesLayout = new QVBoxLayout(sourcesPage);
     sourcesLayout->setContentsMargins(6, 6, 6, 6);
-    auto* sourcesHint = new QLabel(QStringLiteral("Double-click to add a source clip"), sourcesPage);
+    auto* sourcesHint =
+        new QLabel(QStringLiteral("Double-click to add a source clip · drag one onto an empty cell"),
+                   sourcesPage);
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);
-    auto* sourceList = new QListWidget(sourcesPage);
+    auto* sourceList = new SourceListWidget(sourcesPage);
+    sourceList->setDragEnabled(true);
+    sourceList->setDragDropMode(QAbstractItemView::DragOnly);
+    sourceList->setDefaultDropAction(Qt::CopyAction);
+    sourceList->setDragDropOverwriteMode(false);
     for (const auto& entry : kCuratedSources) {
         auto* item = new QListWidgetItem(QString::fromLatin1(entry.label), sourceList);
         item->setData(Qt::UserRole, QString::fromLatin1(entry.id));
@@ -1019,6 +1058,13 @@ void MainWindow::rebuildGrid() {
             connect(cell, &ClipCell::filesDropped, this,
                     [this, layer, c](const QStringList& paths) {
                         addFilesAt(paths, layer, c);
+                    });
+            connect(cell, &ClipCell::sourceDropped, this,
+                    [this, layer, c](const QString& id) {
+                        // Defer: the drag manager must finish before a file dialog opens.
+                        QTimer::singleShot(0, this, [this, id, layer, c] {
+                            addCuratedSourceAt(id, layer, c);
+                        });
                     });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             rowLayout->addWidget(cell);
@@ -1697,6 +1743,17 @@ void MainWindow::enforceUiTransport() {
         void* live = render::acquireSource(entry.clip.id, entry.preview);
         if (!live) continue;
         auto* source = static_cast<obs_source_t*>(live);
+        // WASAPI monitoring is created on the calling thread's COM apartment, so enable
+        // it here on the UI thread rather than in the render thread that creates sources.
+        if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+            if (!obs_source_get_monitoring_enabled(source))
+                obs_source_set_monitoring_enabled(source, true);
+            const float gain =
+                masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
+                              : 1.0f;
+            if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
+                obs_source_set_volume(source, gain);
+        }
         const int64_t durationMs = obs_source_media_get_duration(source);
         if (durationMs <= 0) {
             obs_source_release(source);
@@ -2023,6 +2080,7 @@ void MainWindow::scheduleTrimSnap() {
 
 void MainWindow::ensureProxyForClip(uint64_t clipId, const std::string& path) {
     if (clipId == 0 || path.empty()) return;
+    if (isAudioFile(QString::fromStdString(path))) return;
     if (status_) setStatusNotice(QStringLiteral("Building proxy for clip %1...").arg(clipId), 2.0);
     const QPointer<MainWindow> guard(this);
     const uint64_t token = proxyToken_;
@@ -2421,13 +2479,15 @@ void MainWindow::rebuildInspector() {
         mediaClip ? QString::fromStdString(settings.value(
                         "local_file", clip.source.value("path", std::string())))
                   : QString();
+    const bool audioOnly = mediaClip && isAudioFile(mediaPath);
 
     // Requested order: Transport, Autopilot, Video, then Opacity. The header/trigger and
     // audio blocks are disabled for now.
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
-    InspectorSection* videoSection =
-        addSection(mediaClip ? QStringLiteral("Video") : QStringLiteral("Source"));
+    InspectorSection* videoSection = addSection(
+        mediaClip ? (isAudioFile(mediaPath) ? QStringLiteral("Audio") : QStringLiteral("Video"))
+                  : QStringLiteral("Source"));
     QVBoxLayout* src = videoSection->body();
     // Timeline controls only make sense for media. They live in a container that is
     // hidden for images, text, browser and solid sources.
@@ -2443,124 +2503,131 @@ void MainWindow::rebuildInspector() {
                               "still apply; trim, clock, speed and beat loop are for media."));
     // Opacity sits after the Video drawer and outside it, so it stays visible when the
     // drawer is collapsed.
-    core::ModConfig opacityConfig;
-    if (const auto it = clip.modulation.find("video/opacity");
-        it != clip.modulation.end()) {
-        opacityConfig = it->second;
+    if (!audioOnly) {
+        core::ModConfig opacityConfig;
+        if (const auto it = clip.modulation.find("video/opacity");
+            it != clip.modulation.end()) {
+            opacityConfig = it->second;
+        } else {
+            opacityConfig.base = clip.opacity;
+            opacityConfig.min = 0.0f;
+            opacityConfig.max = 1.0f;
+        }
+        clipOpacitySlider_ = new ModSlider(clipBody_);
+        clipOpacitySlider_->setLabel(QStringLiteral("Opacity"));
+        clipOpacitySlider_->setRange(0.0f, 1.0f);
+        clipOpacitySlider_->setDisplay(100.0f, QStringLiteral("%"));
+        clipOpacitySlider_->setDefaultValue(1.0f);
+        clipOpacitySlider_->setConfig(opacityConfig);
+        clipOpacitySlider_->setOnChange([updateClipProps](const core::ModConfig& config) {
+            updateClipProps([config](core::Clip& c) {
+                c.opacity = config.base;
+                c.modulation["video/opacity"] = config;
+            });
+        });
+        clipForm_->addWidget(clipOpacitySlider_);
+    }
+
+    if (audioOnly) {
+        addNote(src, QStringLiteral("Audio-only media. Video controls are hidden; use "
+                                    "Transport for trim, loop and beat sync."));
     } else {
-        opacityConfig.base = clip.opacity;
-        opacityConfig.min = 0.0f;
-        opacityConfig.max = 1.0f;
-    }
-    clipOpacitySlider_ = new ModSlider(clipBody_);
-    clipOpacitySlider_->setLabel(QStringLiteral("Opacity"));
-    clipOpacitySlider_->setRange(0.0f, 1.0f);
-    clipOpacitySlider_->setDisplay(100.0f, QStringLiteral("%"));
-    clipOpacitySlider_->setDefaultValue(1.0f);
-    clipOpacitySlider_->setConfig(opacityConfig);
-    clipOpacitySlider_->setOnChange([updateClipProps](const core::ModConfig& config) {
-        updateClipProps([config](core::Clip& c) {
-            c.opacity = config.base;
-            c.modulation["video/opacity"] = config;
-        });
-    });
-    clipForm_->addWidget(clipOpacitySlider_);
-
-    auto* resizeMode = new QComboBox(clipBody_);
-    resizeMode->addItem(QStringLiteral("Fill"));
-    resizeMode->addItem(QStringLiteral("Fit"));
-    resizeMode->addItem(QStringLiteral("Stretch"));
-    resizeMode->addItem(QStringLiteral("Original"));
-    resizeMode->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
-    connect(resizeMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [updateClipProps](int index) {
-                updateClipProps([index](core::Clip& c) { c.resize_mode = index; });
-            });
-    addRow(src, QStringLiteral("Resize"), resizeMode);
-
-    auto* flipRow = new QHBoxLayout();
-    auto* flipH = new QCheckBox(QStringLiteral("Flip H"), clipBody_);
-    flipH->setChecked(clip.flip_h);
-    connect(flipH, &QCheckBox::toggled, this, [updateClipProps](bool on) {
-        updateClipProps([on](core::Clip& c) { c.flip_h = on; });
-    });
-    auto* flipV = new QCheckBox(QStringLiteral("Flip V"), clipBody_);
-    flipV->setChecked(clip.flip_v);
-    connect(flipV, &QCheckBox::toggled, this, [updateClipProps](bool on) {
-        updateClipProps([on](core::Clip& c) { c.flip_v = on; });
-    });
-    flipRow->addWidget(flipH);
-    flipRow->addWidget(flipV);
-    flipRow->addStretch();
-    src->addLayout(flipRow);
-
-    auto* channelRow = new QHBoxLayout();
-    channelRow->setSpacing(4);
-    for (int channel = 0; channel < 4; ++channel) {
-        static const char* names[] = {"R", "G", "B", "A"};
-        auto* toggle = new QCheckBox(QString::fromLatin1(names[channel]), clipBody_);
-        toggle->setChecked(clip.channels[channel]);
-        connect(toggle, &QCheckBox::toggled, this, [updateClipProps, channel](bool on) {
-            updateClipProps([on, channel](core::Clip& c) { c.channels[channel] = on; });
-        });
-        channelRow->addWidget(toggle);
-    }
-    channelRow->addStretch();
-    src->addLayout(channelRow);
-
-    auto* videoWidth = new QSpinBox(clipBody_);
-    videoWidth->setRange(0, 7680);
-    videoWidth->setSpecialValueText(QStringLiteral("Auto"));
-    videoWidth->setToolTip(QStringLiteral("Scene-item width on the output; Auto fits the frame"));
-    videoWidth->setValue(clip.width);
-    connect(videoWidth, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            [updateClipProps](int value) {
-                updateClipProps([value](core::Clip& c) { c.width = value; });
-            });
-    addRow(src, QStringLiteral("Box W"), videoWidth);
-
-    auto* videoHeight = new QSpinBox(clipBody_);
-    videoHeight->setRange(0, 4320);
-    videoHeight->setSpecialValueText(QStringLiteral("Auto"));
-    videoHeight->setToolTip(QStringLiteral("Scene-item height on the output; Auto fits the frame"));
-    videoHeight->setValue(clip.height);
-    connect(videoHeight, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            [updateClipProps](int value) {
-                updateClipProps([value](core::Clip& c) { c.height = value; });
-            });
-    addRow(src, QStringLiteral("Box H"), videoHeight);
-
-    // Only list modes libobs can actually composite. Overlay/Difference remain in the
-    // project model for future shader compositing but cannot be selected here.
-    static const struct {
-        const char* label;
-        core::BlendMode mode;
-    } kClipBlends[] = {
-        {"Normal", core::BlendMode::Normal},     {"Add", core::BlendMode::Add},
-        {"Screen", core::BlendMode::Screen},     {"Multiply", core::BlendMode::Multiply},
-        {"Lighten", core::BlendMode::Lighten},   {"Darken", core::BlendMode::Darken},
-        {"Subtract", core::BlendMode::Subtract},
-    };
-    constexpr int kClipBlendCount =
-        static_cast<int>(sizeof(kClipBlends) / sizeof(kClipBlends[0]));
-    auto* videoBlend = new QComboBox(clipBody_);
-    videoBlend->addItem(QStringLiteral("Layer Determined"));
-    int blendIndex = 0;
-    for (int i = 0; i < kClipBlendCount; ++i) {
-        videoBlend->addItem(QString::fromLatin1(kClipBlends[i].label));
-        if (clip.blend && *clip.blend == kClipBlends[i].mode) blendIndex = i + 1;
-    }
-    videoBlend->setCurrentIndex(blendIndex);
-    connect(videoBlend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [updateClipProps](int index) {
-                updateClipProps([index](core::Clip& c) {
-                    if (index <= 0)
-                        c.blend.reset();
-                    else
-                        c.blend = kClipBlends[std::min(index - 1, kClipBlendCount - 1)].mode;
+        auto* resizeMode = new QComboBox(clipBody_);
+        resizeMode->addItem(QStringLiteral("Fill"));
+        resizeMode->addItem(QStringLiteral("Fit"));
+        resizeMode->addItem(QStringLiteral("Stretch"));
+        resizeMode->addItem(QStringLiteral("Original"));
+        resizeMode->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
+        connect(resizeMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) { c.resize_mode = index; });
                 });
+        addRow(src, QStringLiteral("Resize"), resizeMode);
+
+        auto* flipRow = new QHBoxLayout();
+        auto* flipH = new QCheckBox(QStringLiteral("Flip H"), clipBody_);
+        flipH->setChecked(clip.flip_h);
+        connect(flipH, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.flip_h = on; });
+        });
+        auto* flipV = new QCheckBox(QStringLiteral("Flip V"), clipBody_);
+        flipV->setChecked(clip.flip_v);
+        connect(flipV, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.flip_v = on; });
+        });
+        flipRow->addWidget(flipH);
+        flipRow->addWidget(flipV);
+        flipRow->addStretch();
+        src->addLayout(flipRow);
+
+        auto* channelRow = new QHBoxLayout();
+        channelRow->setSpacing(4);
+        for (int channel = 0; channel < 4; ++channel) {
+            static const char* names[] = {"R", "G", "B", "A"};
+            auto* toggle = new QCheckBox(QString::fromLatin1(names[channel]), clipBody_);
+            toggle->setChecked(clip.channels[channel]);
+            connect(toggle, &QCheckBox::toggled, this, [updateClipProps, channel](bool on) {
+                updateClipProps([on, channel](core::Clip& c) { c.channels[channel] = on; });
             });
-    addRow(src, QStringLiteral("Blend"), videoBlend);
+            channelRow->addWidget(toggle);
+        }
+        channelRow->addStretch();
+        src->addLayout(channelRow);
+
+        auto* videoWidth = new QSpinBox(clipBody_);
+        videoWidth->setRange(0, 7680);
+        videoWidth->setSpecialValueText(QStringLiteral("Auto"));
+        videoWidth->setToolTip(QStringLiteral("Scene-item width on the output; Auto fits the frame"));
+        videoWidth->setValue(clip.width);
+        connect(videoWidth, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [updateClipProps](int value) {
+                    updateClipProps([value](core::Clip& c) { c.width = value; });
+                });
+        addRow(src, QStringLiteral("Box W"), videoWidth);
+
+        auto* videoHeight = new QSpinBox(clipBody_);
+        videoHeight->setRange(0, 4320);
+        videoHeight->setSpecialValueText(QStringLiteral("Auto"));
+        videoHeight->setToolTip(QStringLiteral("Scene-item height on the output; Auto fits the frame"));
+        videoHeight->setValue(clip.height);
+        connect(videoHeight, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                [updateClipProps](int value) {
+                    updateClipProps([value](core::Clip& c) { c.height = value; });
+                });
+        addRow(src, QStringLiteral("Box H"), videoHeight);
+
+        // Only list modes libobs can actually composite. Overlay/Difference remain in the
+        // project model for future shader compositing but cannot be selected here.
+        static const struct {
+            const char* label;
+            core::BlendMode mode;
+        } kClipBlends[] = {
+            {"Normal", core::BlendMode::Normal},     {"Add", core::BlendMode::Add},
+            {"Screen", core::BlendMode::Screen},     {"Multiply", core::BlendMode::Multiply},
+            {"Lighten", core::BlendMode::Lighten},   {"Darken", core::BlendMode::Darken},
+            {"Subtract", core::BlendMode::Subtract},
+        };
+        constexpr int kClipBlendCount =
+            static_cast<int>(sizeof(kClipBlends) / sizeof(kClipBlends[0]));
+        auto* videoBlend = new QComboBox(clipBody_);
+        videoBlend->addItem(QStringLiteral("Layer Determined"));
+        int blendIndex = 0;
+        for (int i = 0; i < kClipBlendCount; ++i) {
+            videoBlend->addItem(QString::fromLatin1(kClipBlends[i].label));
+            if (clip.blend && *clip.blend == kClipBlends[i].mode) blendIndex = i + 1;
+        }
+        videoBlend->setCurrentIndex(blendIndex);
+        connect(videoBlend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
+                        if (index <= 0)
+                            c.blend.reset();
+                        else
+                            c.blend = kClipBlends[std::min(index - 1, kClipBlendCount - 1)].mode;
+                    });
+                });
+        addRow(src, QStringLiteral("Blend"), videoBlend);
+    }
 
     if (sourceId == QStringLiteral("browser_source")) {
         addPatch(src, QStringLiteral("Patch HTML file..."),
@@ -2609,7 +2676,8 @@ void MainWindow::rebuildInspector() {
             ensureProxyForClip(clipId, file.toStdString());
         };
         addPatch(src, QStringLiteral("Patch media file..."),
-                 QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"),
+                 QStringLiteral("Media (*.mov *.mp4 *.mkv *.webm *.avi *.mxf *.mp3 "
+                                "*.wav *.ogg *.aac *.flac *.m4a);;All files (*)"),
                  applyMediaPath);
         auto* fileEdit = new QLineEdit(mediaPath, clipBody_);
         connect(fileEdit, &QLineEdit::editingFinished, this,
@@ -2619,7 +2687,8 @@ void MainWindow::rebuildInspector() {
                 });
         addRow(src, QStringLiteral("File"), fileEdit);
         addBool(src, QStringLiteral("Restart on activate"), "restart_on_activate", false);
-        addBool(src, QStringLiteral("Hardware decode"), "hw_decode", true);
+        if (!audioOnly)
+            addBool(src, QStringLiteral("Hardware decode"), "hw_decode", true);
         addBool(src, QStringLiteral("Close when inactive"), "close_when_inactive", false);
     } else if (sourceId == QStringLiteral("image_source") || type == QStringLiteral("image")) {
         auto applyImagePath = [this, layer, column, applySetting](const QString& file) {
@@ -2727,7 +2796,8 @@ void MainWindow::rebuildInspector() {
                         "next."));
     } else if (sourceId == QStringLiteral("vlc_source")) {
         addPatch(src, QStringLiteral("Patch media file..."),
-                 QStringLiteral("Video (*.mov *.mp4 *.mkv *.webm *.avi);;All files (*)"),
+                 QStringLiteral("Media (*.mov *.mp4 *.mkv *.webm *.avi *.mp3 *.wav "
+                                "*.ogg *.aac *.flac *.m4a);;All files (*)"),
                  [applySetting](const QString& file) {
                      applySetting("local_file", file.toStdString());
                  });
@@ -3228,7 +3298,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     if (id == QStringLiteral("ffmpeg_source")) {
         const QString file = QFileDialog::getOpenFileName(
             this, QStringLiteral("Add media"), QString(),
-            QStringLiteral("Videos (*.mov *.mp4 *.mkv *.webm *.avi *.mxf);;All files (*)"));
+            QStringLiteral("Media (*.mov *.mp4 *.mkv *.webm *.avi *.mxf *.mp3 *.wav "
+                           "*.ogg *.aac *.flac *.m4a);;All files (*)"));
         if (file.isEmpty()) return;
         settings["is_local_file"] = true;
         settings["local_file"] = file.toStdString();
@@ -3307,8 +3378,8 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     int first = -1;
     bool firstFile = true;
     for (const QString& path : paths) {
-        const bool video = isVideoFile(path);
-        if (!video && !isImageFile(path)) continue;
+        const bool media = isMediaFile(path);
+        if (!media && !isImageFile(path)) continue;
 
         if (!firstFile) {
             // Extra files fill the next free cells; never overwrite other clips.
@@ -3318,10 +3389,10 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             if (slot >= static_cast<int>(clips.size())) break;
         }
 
-        core::Clip clip = video ? makeVideoClip(path) : makeImageClip(path);
+        core::Clip clip = media ? makeVideoClip(path) : makeImageClip(path);
         if (!placeClipAt(layer, slot, std::move(clip), false)) break;
         if (first < 0) first = slot;
-        if (video) ensureProxyForLastClip(path.toStdString());
+        if (media) ensureProxyForLastClip(path.toStdString());
         firstFile = false;
         ++slot;
     }
@@ -3330,9 +3401,9 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
 
 void MainWindow::addVideosDialog() {
     const QStringList files = QFileDialog::getOpenFileNames(
-        this, QStringLiteral("Add videos"),
-        QStringLiteral("%USERPROFILE%/Videos"),
-        QStringLiteral("Videos (*.mov *.mp4 *.m4v *.mkv *.webm *.avi *.mxf);;All files (*)"));
+        this, QStringLiteral("Add media"), QStringLiteral("%USERPROFILE%/Videos"),
+        QStringLiteral("Media (*.mov *.mp4 *.m4v *.mkv *.webm *.avi *.mxf *.mp3 *.wav "
+                       "*.ogg *.aac *.flac *.m4a);;All files (*)"));
     for (const QString& file : files) addVideo(file);
 }
 

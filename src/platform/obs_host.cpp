@@ -1,11 +1,13 @@
 #include "platform/obs_host.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
+#include <util/base.h>
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -13,6 +15,21 @@
 
 namespace rona {
 namespace {
+
+#if defined(RONA_HAVE_OBS)
+/// Optional diagnostic log: set RONA_OBS_LOG=<path> to append libobs warnings/errors.
+void ronaObsLog(int level, const char* msg, va_list args, void* param) {
+    (void)param;
+    if (level > LOG_WARNING) return;
+    const char* path = std::getenv("RONA_OBS_LOG");
+    if (!path) return;
+    std::FILE* file = std::fopen(path, "a");
+    if (!file) return;
+    std::vfprintf(file, msg, args);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
+#endif
 
 std::string executableDir() {
 #if defined(_WIN32)
@@ -51,6 +68,8 @@ bool ObsHost::start() {
     }
 #endif
 
+    if (std::getenv("RONA_OBS_LOG"))
+        base_set_log_handler(ronaObsLog, nullptr);
     if (!obs_startup("en-US", nullptr, nullptr)) {
         std::fprintf(stderr, "rona: obs_startup failed\n");
         return false;

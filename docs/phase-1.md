@@ -461,6 +461,10 @@ Bukti: `docs/phase-1-preview.png`.
 
 - **Klik kanan sel kosong → Add source** menampilkan tipe yang sama dengan tab Sources;
   file dialog menaruh clip langsung di sel itu, bukan di kolom kosong pertama layer aktif.
+- **Drag dari tab Sources** ke sel kosong: item daftar membawa MIME
+  `application/x-rona-source` berisi id OBS; sel kosong menerimanya dan memanggil
+  `addCuratedSourceAt` (Media File tetap membuka dialog file). Sel yang sudah terisi
+  menolak drop source agar tidak menimpa clip.
 - **Drag & drop** file dari Explorer ke sel mana pun: video
   (`mov/mp4/m4v/mkv/webm/avi/mxf`) menjadi `ffmpeg_source`, gambar
   (`png/jpg/jpeg/gif/webp/bmp`) menjadi `image_source`. File tambahan mengisi sel kosong
@@ -514,6 +518,25 @@ Semua kontrol yang tampil di tab Clip sekarang benar-benar dipakai oleh renderer
 
 Sisa keterbatasan: proxy video-only (alpha hilang), seek preview-only tidak selalu
 dihormati libobs, dan kecepatan dibatasi 200% oleh media source OBS.
+
+## Audio — playback dari video/audio file
+
+- Sumber media tidak lagi di-mute. Audio video (dan file audio) diputar lewat **audio
+  monitoring libobs** ke device default Windows (WASAPI).
+- Monitoring diaktifkan dari **UI thread**, bukan render thread, karena WASAPI butuh COM
+  apartment; render thread hanya membuat source.
+- Fader **Master** sekarang memengaruhi gain audio semua source yang aktif.
+- Picker media, drag & drop, dan dialog patch menerima file audio
+  (`mp3/wav/ogg/aac/flac/m4a/opus`); sel menampilkan badge **AUD** dan tab Clip memakai
+  seksi **Audio** (kontrol video/opacity disembunyikan).
+- Proxy sekarang menyertakan audio (**AAC 192k stereo**) supaya video ber-proxy tetap
+  bersuara. Versi cache dinaikkan sehingga proxy lama (video-only) dibangun ulang.
+- File audio tidak dibuatkan proxy. Trim/loop/beat sync tetap berlaku; playback manual
+  dan BPM menahan audio karena sumber di-pause.
+- Diagnostik: set `RONA_OBS_LOG=<path>` untuk menulis warning/error libobs (mis. WASAPI
+  atau codec) ke file.
+- Belum ada mixer audio per clip/layer, mute/solo audio, atau routing output terpisah;
+  source yang aktif diputar bersamaan pada volume master.
 
 ## Berikutnya
 
