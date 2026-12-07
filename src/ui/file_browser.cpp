@@ -32,7 +32,7 @@ bool isSupportedFile(const QString& path) {
     static const QStringList suffixes = {
         "mov", "mp4",  "m4v",  "mkv",  "webm", "avi",  "mxf",  "mp3", "wav",
         "ogg", "aac",  "flac", "m4a",  "opus", "png",  "jpg",  "jpeg", "gif",
-        "webp", "bmp"};
+        "webp", "bmp",  "html", "htm"};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 

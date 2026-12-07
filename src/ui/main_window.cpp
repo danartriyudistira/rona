@@ -26,6 +26,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QMimeData>
 #include <QPlainTextEdit>
@@ -93,11 +94,19 @@ bool isAudioFile(const QString& path) {
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
+/// Reads a string setting without throwing when the key holds another type. Browser
+/// sources store `local_file` as a bool, so a plain value<string>() would throw.
+std::string stringSetting(const core::json& object, const char* key) {
+    if (!object.is_object()) return {};
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_string()) return {};
+    return it->get<std::string>();
+}
 /// File behind a clip's media source, or empty for generators/ISF/cameras.
 std::string clipMediaFile(const core::Clip& clip) {
     std::string file;
     if (clip.source.contains("settings") && clip.source["settings"].is_object())
-        file = clip.source["settings"].value("local_file", std::string());
+        file = stringSetting(clip.source["settings"], "local_file");
     if (file.empty()) file = clip.source.value("path", std::string());
     return file;
 }
@@ -140,14 +149,14 @@ QString kindOf(const core::json& source) {
         if (id == "ffmpeg_source" || id == "vlc_source") {
             std::string file;
             if (source.contains("settings") && source["settings"].is_object())
-                file = source["settings"].value("local_file", std::string());
+                file = stringSetting(source["settings"], "local_file");
             if (file.empty()) file = source.value("path", std::string());
             if (isAudioFile(QString::fromStdString(file))) return QStringLiteral("AUD");
             return QStringLiteral("VID");
         }
         if (id == "image_source") return QStringLiteral("IMG");
         if (id == "dshow_input") return QStringLiteral("CAM");
-        if (id == "browser_source") return QStringLiteral("BRO");
+        if (id == "browser_source") return QStringLiteral("HTML");
         if (id == "text_ft2_source_v2" || id == "text_gdiplus_v3")
             return QStringLiteral("TXT");
         if (id.find("capture") != std::string::npos) return QStringLiteral("CAP");
@@ -270,7 +279,7 @@ struct CuratedSource {
 constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"},         {"Image", "image_source"},
     {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
-    {"Browser", "browser_source"},           {"Camera", "dshow_input"},
+    {"HTML", "browser_source"},           {"Camera", "dshow_input"},
     {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
     {"Game Capture", "game_capture"},
 };
@@ -305,6 +314,22 @@ bool isImageFile(const QString& path) {
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
+bool isHtmlFile(const QString& path) {
+    static const QStringList suffixes = {"html", "htm"};
+    return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+/// Blank page used when an HTML source is created without a file or URL.
+QString blankHtmlPage() {
+    return QStringLiteral(
+        "data:text/html,<body style='margin:0;background:%230E0E10;color:%234FE6DA;"
+        "font:48px sans-serif;display:grid;place-items:center'>Rona HTML</body>");
+}
+
+std::string fileUrl(const QString& path) {
+    return QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString().toStdString();
+}
+
 core::Clip makeVideoClip(const QString& path) {
     core::Clip clip;
     clip.name = QFileInfo(path).completeBaseName().toStdString();
@@ -326,6 +351,24 @@ core::Clip makeImageClip(const QString& path) {
         {"type", "obs"},
         {"id", "image_source"},
         {"settings", {{"file", path.toStdString()}, {"unload", false}}}};
+    return clip;
+}
+
+/// Local .html file dropped on a cell: a browser clip pointing at that file.
+core::Clip makeBrowserClip(const QString& path) {
+    core::Clip clip;
+    clip.name = QFileInfo(path).completeBaseName().toStdString();
+    core::json settings{{"url", fileUrl(path)},
+                        {"local_file", true},
+                        {"width", 1280},
+                        {"height", 720},
+                        {"fps_custom", false},
+                        {"fps", 30},
+                        {"shutdown_when_not_visible", true},
+                        {"restart_when_active", true},
+                        {"reroute_audio", false}};
+    clip.source = core::json{
+        {"type", "obs"}, {"id", "browser_source"}, {"settings", std::move(settings)}};
     return clip;
 }
 } // namespace
@@ -1597,7 +1640,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             colorTag = clips[column]->color;
             if (clips[column]->source.contains("settings") &&
                 clips[column]->source["settings"].is_object())
-                localFile = clips[column]->source["settings"].value("local_file", std::string());
+                localFile = stringSetting(clips[column]->source["settings"], "local_file");
             if (localFile.empty())
                 localFile = clips[column]->source.value("path", std::string());
         }
@@ -1990,7 +2033,8 @@ QString MainWindow::audioStatusText() {
     QString state;
     const bool hasFile = !clipMediaFile(clip).empty();
     if (!hasFile) {
-        state = QStringLiteral("native (tanpa file media)");
+        // Browser/generator/camera clips have no PCM we can stretch: OBS handles them.
+        state = QStringLiteral("native");
     } else if (!core::clipNeedsStretch(clip)) {
         state = QStringLiteral("native (speed %1, clock %2)")
                     .arg(rate, 0, 'f', 2)
@@ -2820,7 +2864,7 @@ void MainWindow::openProjectPath(const QString& path) {
                 std::string file;
                 if (slot->source.contains("settings") &&
                     slot->source["settings"].is_object())
-                    file = slot->source["settings"].value("local_file", std::string());
+                    file = stringSetting(slot->source["settings"], "local_file");
                 if (file.empty()) file = slot->source.value("path", std::string());
                 if (!file.empty()) media.emplace_back(slot->id, file);
             }
@@ -4411,7 +4455,6 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     source["id"] = id.toStdString();
     core::json settings = core::json::object();
     QString name = id;
-
     if (id == QStringLiteral("ffmpeg_source")) {
         const QString file = QFileDialog::getOpenFileName(
             this, QStringLiteral("Add media"), QString(),
@@ -4434,21 +4477,50 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["unload"] = false;
         name = QFileInfo(file).completeBaseName();
     } else if (id == QStringLiteral("browser_source")) {
-        settings["url"] =
-            "data:text/html,<body style='margin:0;background:%230E0E10;color:%234FE6DA;"
-            "font:48px sans-serif;display:grid;place-items:center'>Rona Browser</body>";
+        QString target = blankHtmlPage();
+        bool local = false;
         const QString testUrl = qEnvironmentVariable("RONA_BROWSER_URL");
         if (!testUrl.isEmpty()) {
-            settings["url"] = testUrl.toStdString();
-            settings["local_file"] = testUrl.startsWith(QStringLiteral("file:"),
-                                                        Qt::CaseInsensitive);
+            target = testUrl;
+            local = testUrl.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive);
+        } else {
+            QMessageBox box(this);
+            box.setWindowTitle(QStringLiteral("HTML source"));
+            box.setText(QStringLiteral("Tambahkan HTML dari mana?"));
+            QPushButton* fromFile =
+                box.addButton(QStringLiteral("File .html…"), QMessageBox::AcceptRole);
+            QPushButton* fromUrl =
+                box.addButton(QStringLiteral("URL…"), QMessageBox::ActionRole);
+            box.addButton(QStringLiteral("Halaman kosong"), QMessageBox::RejectRole);
+            box.exec();
+            if (box.clickedButton() == fromFile) {
+                const QString file = QFileDialog::getOpenFileName(
+                    this, QStringLiteral("Pilih HTML"), QString(),
+                    QStringLiteral("HTML (*.html *.htm);;All files (*)"));
+                if (file.isEmpty()) return;
+                target = QString::fromStdString(fileUrl(file));
+                local = true;
+                name = QFileInfo(file).completeBaseName();
+            } else if (box.clickedButton() == fromUrl) {
+                bool ok = false;
+                const QString url = QInputDialog::getText(
+                    this, QStringLiteral("URL HTML"), QStringLiteral("URL"),
+                    QLineEdit::Normal, QStringLiteral("https://"), &ok);
+                if (!ok || url.trimmed().isEmpty()) return;
+                target = url.trimmed();
+                name = QStringLiteral("HTML");
+            }
         }
+        settings["url"] = target.toStdString();
+        settings["local_file"] = local;
         settings["width"] = 1280;
         settings["height"] = 720;
         settings["fps_custom"] = false;
+        settings["fps"] = 30;
         settings["shutdown_when_not_visible"] = true;
         settings["restart_when_active"] = true;
-        name = QStringLiteral("Browser");
+        settings["reroute_audio"] = false;
+        if (name == id) name = QStringLiteral("HTML");
     } else if (id == QStringLiteral("text_ft2_source_v2")) {
         settings["text"] = "Rona";
         settings["font"] = core::json{{"face", "Segoe UI"}, {"size", 72}, {"flags", 0}};
@@ -4479,7 +4551,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     clip.source = source;
     const bool mediaSource =
         id == QStringLiteral("ffmpeg_source") || id == QStringLiteral("vlc_source");
-    const std::string localFile = settings.value("local_file", std::string());
+    const std::string localFile = stringSetting(settings, "local_file");
 
     const bool placed = layer >= 0 && column >= 0
                             ? placeClipAt(layer, column, std::move(clip))
@@ -4496,7 +4568,8 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     bool firstFile = true;
     for (const QString& path : paths) {
         const bool media = isMediaFile(path);
-        if (!media && !isImageFile(path)) continue;
+        const bool html = isHtmlFile(path);
+        if (!media && !isImageFile(path) && !html) continue;
 
         if (!firstFile) {
             // Extra files fill the next free cells; never overwrite other clips.
@@ -4506,7 +4579,8 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             if (slot >= static_cast<int>(clips.size())) break;
         }
 
-        core::Clip clip = media ? makeVideoClip(path) : makeImageClip(path);
+        core::Clip clip = html ? makeBrowserClip(path)
+                               : media ? makeVideoClip(path) : makeImageClip(path);
         if (!placeClipAt(layer, slot, std::move(clip), false)) break;
         if (first < 0) first = slot;
         if (media) ensureProxyForLastClip(path.toStdString());
@@ -4707,7 +4781,7 @@ void MainWindow::pasteClip(int layer, int column) {
     lastCell_ = std::make_pair(layer, column);
     std::string file;
     if (pasted.source.contains("settings") && pasted.source["settings"].is_object())
-        file = pasted.source["settings"].value("local_file", std::string());
+        file = stringSetting(pasted.source["settings"], "local_file");
     if (file.empty()) file = pasted.source.value("path", std::string());
     if (!file.empty() && isMediaFile(QString::fromStdString(file)))
         ensureProxyForClip(pasted.id, file);
@@ -4742,7 +4816,7 @@ void MainWindow::duplicateClip(int layer, int column) {
     lastCell_ = std::make_pair(layer, target);
     std::string file;
     if (copy.source.contains("settings") && copy.source["settings"].is_object())
-        file = copy.source["settings"].value("local_file", std::string());
+        file = stringSetting(copy.source["settings"], "local_file");
     if (file.empty()) file = copy.source.value("path", std::string());
     if (!file.empty() && isMediaFile(QString::fromStdString(file)))
         ensureProxyForClip(copy.id, file);
