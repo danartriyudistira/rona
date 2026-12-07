@@ -741,3 +741,52 @@ file. Unit test cache: **196 assertion / 26 test case**.
 
 Belum: prioritas pengisian cache berdasarkan `wantedFrame` (sekarang mengandalkan decode
 berurutan yang tetap di depan playhead), dan audio untuk clip yang di-scrub jauh.
+
+### P1 langkah 4: satu playhead untuk video, audio dan semua monitor
+
+Dua keluhan nyata setelah langkah 3, keduanya sudah diperbaiki:
+
+**1. Bunyi "teeeet" saat pause.** Granular stretcher pada rate 0 membekukan satu grain dan
+mengulangnya tanpa henti, jadi terdengar seperti nada panjang. Sekarang blok audio yang
+clock-nya berhenti (`velocity() == 0`) dilewati, bukan dirender. Rekaman output saat pause:
+`Peak level dB: -inf`.
+
+**2. Video "patah-patah" dan monitor/preview tidak sync.** Tiga sebab, semuanya timing:
+
+- Clip native hanya mendapat voice engine kalau perlu stretch, jadi pada 1x video berjalan
+  dari clock-nya sendiri. Clock itu menjumlahkan delta tick OBS, bukan waktu dinding:
+  terukur melaju ~2% lebih cepat, dan setiap instance monitor (komposisi utama + clip
+  preview) punya galat sendiri, jadi keduanya berpisah.
+- Playhead engine dikirim ke source lewat timer UI. Timer itu kadang tertinggal sampai
+  tiga tick, sehingga satu tick melihat playhead melompat 53 ms. Lompatan 53 ms melewati
+  dua frame 25 fps sekaligus, dan frame yang terlewati itu dibuang: **4 frame/detik hilang**
+  walau aplikasi render 61 fps.
+- Saat clip berhenti di-mix, playhead lamanya tetap tersimpan, jadi source berhenti di
+  posisi beku alih-alih kembali ke clock-nya sendiri.
+
+Perbaikan:
+
+- Semua clip `rona_media` selalu mendapat voice engine, termasuk pada 1x dan termasuk clip
+  yang sedang di-preview. Engine adalah satu-satunya pemilik playhead; video mengikuti
+  persis. Efek samping: clip native kini **berbunyi pada 1x** (sebelumnya senyap), dan
+  pause benar-benar menghentikan gambar.
+- Playhead dipublikasikan dari **thread audio** setiap blok 10,7 ms, bukan dari timer UI.
+  Seluruh peta diganti sekali jalan (`replaceExternalPlayheads`), jadi clip yang berhenti
+  otomatis kembali ke clock sendiri.
+- Voice native diikat ke cache audio miliknya; kalau source diganti, cache baru berarti
+  voice dibangun ulang (tidak ada audio file lama yang tertinggal).
+
+Verifikasi (`RONA_MEDIA_STATS=1`):
+
+```
+1x    ticks=61 decoded=25 presented=25 dropped=0 seeks=0 jumpmax=21.3ms err=0.000
+0.5x  ticks=61 decoded=13 presented=13 dropped=0 seeks=0 jumpmax=10.7ms err=0.000
+pause rekaman output: -inf dB
+audio 1x: 440 Hz RMS -24.4 dB (sebelumnya senyap)
+audio 0.5x: 440 Hz RMS -24.7 dB
+Media File (ffmpeg_source) 0.5x: 440 Hz RMS -24.5 dB (tidak berubah)
+```
+
+`presented == decoded` dan `dropped=0` berarti setiap frame yang di-decode benar-benar
+tampil; `jumpmax` 21 ms di bawah interval frame 40 ms, jadi tidak ada frame yang bisa
+terlewati oleh tick.
