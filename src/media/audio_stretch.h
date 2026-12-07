@@ -54,8 +54,6 @@ public:
     /// Media position at the end of the audio rendered so far.
     double outputPosition() const { return outputPos_; }
 
-    /// Moves the read head so outputPosition() becomes `seconds` (drift correction).
-    void alignTo(double seconds);
 
     int sampleRate() const;
 

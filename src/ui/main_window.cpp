@@ -1982,19 +1982,21 @@ QString MainWindow::audioStatusText() {
 
 #if defined(RONA_HAVE_OBS)
     const auto status = render::AudioEngine::instance().status(clipId);
+    const double rate = static_cast<double>(core::clipPlaybackRate(clip));
     QString state;
     const bool hasFile = !clipMediaFile(clip).empty();
     if (!hasFile) {
         state = QStringLiteral("native (tanpa file media)");
     } else if (!core::clipNeedsStretch(clip)) {
-        state = QStringLiteral("native");
+        state = QStringLiteral("native (speed %1, clock %2)")
+                    .arg(rate, 0, 'f', 2)
+                    .arg(clip.transport_mode);
     } else if (status.playing) {
-        state = QStringLiteral("stretch %1x")
-                    .arg(static_cast<double>(core::clipPlaybackRate(clip)), 0, 'f', 2);
+        state = QStringLiteral("stretch %1x").arg(rate, 0, 'f', 2);
     } else if (status.pending) {
-        state = QStringLiteral("decode…");
+        state = QStringLiteral("decode… (speed %1)").arg(rate, 0, 'f', 2);
     } else {
-        state = QStringLiteral("GAGAL, native");
+        state = QStringLiteral("GAGAL decode, native (speed %1)").arg(rate, 0, 'f', 2);
     }
     return QStringLiteral("  •  audio: ") + state;
 #else
@@ -2083,9 +2085,9 @@ void MainWindow::syncAudioEngine() {
         static double nextLog = 0.0;
         if (time_ >= nextLog) {
             nextLog = time_ + 1.0;
-            audioLog("need=%d specs=%d voices=%d peak=%.3f drift=%.0fms",
+            audioLog("need=%d specs=%d voices=%d peak=%.3f offset=%.0fms",
                      static_cast<int>(pending.size()), specCount,
-                     engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
+                     engine.activeVoices(), engine.peak(), engine.takeMaxOffsetMs());
             // One line per active clip: enough to see why a clip does or does not take
             // the stretcher (speed/transport mode/direction are the whole decision).
             for (const Pending& item : active) {

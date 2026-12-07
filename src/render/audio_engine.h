@@ -70,9 +70,10 @@ public:
     float peak() const;
     int activeVoices() const;
 
-    /// Largest correction the engine had to apply since the last call, in milliseconds.
-    /// This is the drift between the transport playhead and the stretcher read head.
-    double takeMaxDriftMs();
+    /// Largest offset seen since the last call, in milliseconds, between the transport
+    /// observation and the engine playhead. It is a measurement (OBS reports media time in
+    /// frame steps), not a correction: the engine free-runs instead of yanking the read head.
+    double takeMaxOffsetMs();
 
     /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
     void clearCache();

@@ -71,16 +71,6 @@ void StretchVoice::seek(double seconds) {
     impl_->primed = true;
 }
 
-void StretchVoice::alignTo(double seconds) {
-    if (!impl_->stretcher || !impl_->primed) {
-        seek(seconds);
-        return;
-    }
-    const double delta = seconds - outputPos_;
-    impl_->request.position += delta * impl_->pcm->sampleRate();
-    outputPos_ = seconds;
-}
-
 int StretchVoice::render(float* left, float* right, int frames) {
     if (frames <= 0) return 0;
     if (!impl_->stretcher || !impl_->pcm || impl_->pcm->frames() <= 0) {

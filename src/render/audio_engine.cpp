@@ -148,7 +148,7 @@ public:
 
     float peak() const { return peak_.load(); }
     int activeVoices() const { return active_.load(); }
-    double takeMaxDriftMs() { return driftMs_.exchange(0.0); }
+    double takeMaxOffsetMs() { return offsetMs_.exchange(0.0); }
 
     void clearCache() {
         std::lock_guard<std::mutex> lock(decodeMutex_);
@@ -394,18 +394,19 @@ private:
         voice.stretch->setRate(voice.clock.velocity());
         voice.stretch->setPitch(spec.pitch);
 
-        // Free-run between observations, then correct toward the transport playhead.
+        // Free-run from the last observation. Do NOT pull the read head towards the
+        // observed position every block: OBS reports media time in decoded-frame steps
+        // (40 ms at 25 fps), so "correcting" each block would yank the stretcher back and
+        // forth constantly and make clean audio sound warped. Only a real discontinuity
+        // (loop point, scrub, trim) is worth a hard seek.
         voice.clock.advance(blockSeconds);
         const double error = target - voice.clock.position;
-        const double driftMs = std::fabs(error) * 1000.0;
-        if (driftMs > driftMs_.load()) driftMs_.store(driftMs);
+        const double offsetMs = std::fabs(error) * 1000.0;
+        if (offsetMs > offsetMs_.load()) offsetMs_.store(offsetMs);
 
         if (std::fabs(error) > 0.25) {
             voice.clock.seek(target);
-            voice.stretch->seek(target); // a real jump: loop point, scrub or new trim
-        } else if (std::fabs(error) > 0.002) {
-            voice.clock.position += error * 0.35; // gentle, inaudible pull
-            voice.stretch->alignTo(voice.clock.position);
+            voice.stretch->seek(target);
         }
     }
 
@@ -501,7 +502,7 @@ private:
 
     std::atomic<float> peak_{0.0f};
     std::atomic<int> active_{0};
-    std::atomic<double> driftMs_{0.0};
+    std::atomic<double> offsetMs_{0.0};
 
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
@@ -608,9 +609,9 @@ int AudioEngine::activeVoices() const {
 #endif
 }
 
-double AudioEngine::takeMaxDriftMs() {
+double AudioEngine::takeMaxOffsetMs() {
 #if defined(RONA_HAVE_OBS)
-    return engine().takeMaxDriftMs();
+    return engine().takeMaxOffsetMs();
 #else
     return 0.0;
 #endif
