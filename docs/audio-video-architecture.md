@@ -103,6 +103,28 @@ Field baru di `core::Clip` (tersimpan di project):
 `clipNeedsStretch()` dan `clipPlaybackRate()` adalah satu-satunya tempat aturan ini
 didefinisikan, dipakai UI dan engine.
 
+## Syarat source bus (jangan diubah tanpa alasan)
+
+Tiga hal ini pernah membuat audio engine senyap padahal ia menghasilkan sampel:
+
+1. **Timestamp wajib dari `os_gettime_ns()`.** `std::chrono::steady_clock` punya titik nol
+   berbeda dari jam audio libobs, sehingga blok audio dianggap di masa depan/lalu dan
+   dibuang. Akibatnya: senyap total.
+2. **Bus harus ada di scene aktif**, sama seperti source clip. Source privat yang tidak
+   menjadi bagian dari scene tidak selalu ikut dimix/monitor.
+3. **Ada fallback**: kalau libobs tidak pernah mengonsumsi bus (`obs_source_audio_pending`
+   tetap true > 2 s), source native tidak dimute, supaya pengguna tidak ditinggal senyap.
+
+Diagnostik di `cache/logs/audio.log`:
+
+```
+bus device=Default pending=0 pushed=...ms source=...ms lag=-10ms
+```
+
+`pending=0` berarti libobs memakai audio kita; `device=` menunjukkan device tujuan
+monitoring. `RONA_MONITOR_DEVICE="<potongan nama device>"` memaksa device tertentu
+(berguna untuk mengirim ke virtual cable yang bisa direkam).
+
 ## Verifikasi
 
 Unit test (`rona-tests`, 178 assertion / 23 test case):
