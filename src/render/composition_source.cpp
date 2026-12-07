@@ -34,17 +34,11 @@ namespace rona::render {
 namespace {
 
 MixState* g_mix = nullptr;
-uint32_t g_outputW = 0;
-uint32_t g_outputH = 0;
 
 std::vector<struct CompositionStub*> g_contexts;
 std::mutex g_contextsMutex;
 std::unordered_map<uint64_t, std::string> g_proxies;
 std::mutex g_proxiesMutex;
-
-void restoreViewport() {
-    if (g_outputW && g_outputH) gs_set_viewport(0, 0, g_outputW, g_outputH);
-}
 
 struct CompositionStub {
     uint32_t width = 1280;
@@ -136,6 +130,10 @@ struct CompositionStub {
 
     uint32_t outW = 0;
     uint32_t outH = 0;
+    /// Pixel size of the display this context is drawing into, read from the viewport at
+    /// the start of each frame. Per context, so a second window cannot change the fit.
+    uint32_t targetW = 0;
+    uint32_t targetH = 0;
 };
 
 std::string executableDir() {
@@ -473,14 +471,17 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     obs_sceneitem_set_bounds(ctx->thumbItem, &bounds);
 
     gs_texrender_reset(ctx->thumbTr);
-    if (!gs_texrender_begin(ctx->thumbTr, 160, 90)) return;
+    // Save the display viewport before the offscreen target changes it.
+    gs_viewport_push();
+    if (!gs_texrender_begin(ctx->thumbTr, 160, 90)) {
+        gs_viewport_pop();
+        return;
+    }
     vec4 black;
     vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
     gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
     obs_source_video_render(ctx->thumbSceneSrc);
     gs_texrender_end(ctx->thumbTr);
-    restoreViewport();
-
     gs_texture_t* tex = gs_texrender_get_texture(ctx->thumbTr);
     if (tex) {
         gs_stage_texture(ctx->thumbStage, tex);
@@ -507,9 +508,9 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     ctx->thumbItem = nullptr;
 }
 
-void fitItem(obs_sceneitem_t* item) {
-    const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
-    const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+void fitItem(CompositionStub* ctx, obs_sceneitem_t* item) {
+    const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
+    const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
 
     vec2 pos;
     vec2_set(&pos, w * 0.5f, h * 0.5f);
@@ -527,14 +528,15 @@ void fitItem(obs_sceneitem_t* item) {
 /// Resolume-style video presentation: explicit width/height stretch the clip; otherwise
 /// the clip's resize mode picks Fill / Fit / Stretch / Original. Flip is applied through
 /// the scene item's scale sign, which OBS honours for every bounds type.
-void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip, obs_source_t* source) {
+void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Clip& clip,
+                     obs_source_t* source) {
     if (!item) return;
 
     const vec2 flipScale{clip.flip_h ? -1.0f : 1.0f, clip.flip_v ? -1.0f : 1.0f};
 
     if (clip.width <= 0 && clip.height <= 0) {
-        const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
-        const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+        const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
+        const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
 
         vec2 pos;
         vec2_set(&pos, w * 0.5f, h * 0.5f);
@@ -571,12 +573,12 @@ void applyClipBounds(obs_sceneitem_t* item, const core::Clip& clip, obs_source_t
         }
     }
     if (width <= 0.0f || height <= 0.0f) {
-        fitItem(item);
+        fitItem(ctx, item);
         return;
     }
 
-    const float w = static_cast<float>(g_outputW ? g_outputW : 1280);
-    const float h = static_cast<float>(g_outputH ? g_outputH : 720);
+    const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
+    const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
 
     vec2 pos;
     vec2_set(&pos, w * 0.5f, h * 0.5f);
@@ -646,7 +648,7 @@ void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_sour
 
     obs_sceneitem_t* item = obs_scene_add(ctx->scene, source);
     if (item) {
-        fitItem(item);
+        fitItem(ctx, item);
         obs_sceneitem_set_blending_mode(item, obsBlend(blend));
     }
 
@@ -857,6 +859,12 @@ void evictSources(CompositionStub* ctx, double now) {
 
 void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
+    {
+        gs_rect viewport{};
+        gs_get_viewport(&viewport);
+        ctx->targetW = static_cast<uint32_t>(std::max<int>(1, viewport.cx));
+        ctx->targetH = static_cast<uint32_t>(std::max<int>(1, viewport.cy));
+    }
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
     applySourceUpdates(ctx, takeSourceUpdates(*g_mix, ctx->seenUpdates));
@@ -893,9 +901,9 @@ void drawPreview(CompositionStub* ctx) {
         obs_source_inc_active(ctx->previewSceneSrc);
     }
 
-    if (ctx->outW != g_outputW || ctx->outH != g_outputH) {
-        ctx->outW = g_outputW;
-        ctx->outH = g_outputH;
+    if (ctx->outW != ctx->targetW || ctx->outH != ctx->targetH) {
+        ctx->outW = ctx->targetW;
+        ctx->outH = ctx->targetH;
         if (ctx->previewItem) {
             ctx->previewClipW = -1;
             ctx->previewClipH = -1;
@@ -920,7 +928,7 @@ void drawPreview(CompositionStub* ctx) {
 
         ctx->previewItem = obs_scene_add(ctx->previewScene, source);
         if (ctx->previewItem) {
-            applyClipBounds(ctx->previewItem, *view.clip, source);
+            applyClipBounds(ctx, ctx->previewItem, *view.clip, source);
             ctx->previewClipW = view.clip->width;
             ctx->previewClipH = view.clip->height;
             ctx->previewClipResize = view.clip->resize_mode;
@@ -938,7 +946,7 @@ void drawPreview(CompositionStub* ctx) {
          ctx->previewClipResize != view.clip->resize_mode ||
          ctx->previewFlipH != view.clip->flip_h ||
          ctx->previewFlipV != view.clip->flip_v)) {
-        applyClipBounds(ctx->previewItem, *view.clip, source);
+        applyClipBounds(ctx, ctx->previewItem, *view.clip, source);
         ctx->previewClipW = view.clip->width;
         ctx->previewClipH = view.clip->height;
         ctx->previewClipResize = view.clip->resize_mode;
@@ -1020,6 +1028,12 @@ void drawPreview(CompositionStub* ctx) {
 void drawMix(CompositionStub* ctx) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return;
+    {
+        gs_rect viewport{};
+        gs_get_viewport(&viewport);
+        ctx->targetW = static_cast<uint32_t>(std::max<int>(1, viewport.cx));
+        ctx->targetH = static_cast<uint32_t>(std::max<int>(1, viewport.cy));
+    }
 
     const MixView view = takeView(*mix);
     applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
@@ -1033,18 +1047,16 @@ void drawMix(CompositionStub* ctx) {
     ensureScene(ctx);
     if (!ctx->scene) return;
 
-    if (ctx->outW != g_outputW || ctx->outH != g_outputH) {
-        ctx->outW = g_outputW;
-        ctx->outH = g_outputH;
+    if (ctx->outW != ctx->targetW || ctx->outH != ctx->targetH) {
+        ctx->outW = ctx->targetW;
+        ctx->outH = ctx->targetH;
         for (auto& slot : ctx->slots) {
-            if (slot.item) fitItem(slot.item);
-            if (slot.oldItem) fitItem(slot.oldItem);
+            if (slot.item) fitItem(ctx, slot.item);
+            if (slot.oldItem) fitItem(ctx, slot.oldItem);
             slot.clipW = -1;
             slot.clipH = -1;
         }
     }
-
-    restoreViewport();
 
     if (ctx->slots.size() < view.layers.size()) ctx->slots.resize(view.layers.size());
 
@@ -1113,7 +1125,7 @@ void drawMix(CompositionStub* ctx) {
                 if (slot.clipW != clip->width || slot.clipH != clip->height ||
                     slot.clipResize != clip->resize_mode || slot.clipFlipH != clip->flip_h ||
                     slot.clipFlipV != clip->flip_v) {
-                    applyClipBounds(slot.item, *clip, source);
+                    applyClipBounds(ctx, slot.item, *clip, source);
                     slot.clipW = clip->width;
                     slot.clipH = clip->height;
                     slot.clipResize = clip->resize_mode;
@@ -1525,16 +1537,6 @@ void* acquireSource(uint64_t clipId, bool preview) {
     (void)preview;
 #endif
     return nullptr;
-}
-
-void setOutputSize(uint32_t width, uint32_t height) {
-#if defined(RONA_HAVE_OBS)
-    g_outputW = width;
-    g_outputH = height;
-#else
-    (void)width;
-    (void)height;
-#endif
 }
 
 void registerSources() {

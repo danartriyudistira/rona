@@ -64,18 +64,12 @@ void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     ensureDisplay();
     const qreal dpr = devicePixelRatioF();
-    if (drivesOutputSize_)
-        render::setOutputSize(static_cast<uint32_t>(width() * dpr),
-                              static_cast<uint32_t>(height() * dpr));
 }
 
 void PreviewDisplay::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     ensureDisplay();
     const qreal dpr = devicePixelRatioF();
-    if (drivesOutputSize_)
-        render::setOutputSize(static_cast<uint32_t>(width() * dpr),
-                              static_cast<uint32_t>(height() * dpr));
 #if defined(RONA_HAVE_OBS)
     if (display_) {
         obs_display_resize(display_, static_cast<uint32_t>(width() * dpr),

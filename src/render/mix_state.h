@@ -238,8 +238,4 @@ inline void sendSourceUpdate(MixState& state, SourceUpdate update) {
 /// Sets the state the composition source renders. Pass nullptr to stop drawing it.
 void setMixState(MixState* state);
 
-/// The pixel size of the window the composition is displayed in. The renderer restores
-/// the viewport to this after rendering into offscreen targets.
-void setOutputSize(uint32_t width, uint32_t height);
-
 } // namespace rona::render

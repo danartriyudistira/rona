@@ -31,11 +31,6 @@ public:
     /// inside this widget, so pointer coordinates are mapped inside the drawn area.
     void setInteractionFitted(bool fitted) { interactionFitted_ = fitted; }
 
-    /// Only the monitors that own the composition viewport should report their size.
-    /// Secondary windows (the interact window) must not: they would change how every
-    /// other display fits the composition.
-    void setDrivesOutputSize(bool drives) { drivesOutputSize_ = drives; }
-
     /// Called for every input event this widget forwards, with coordinates already
     /// mapped into the source. Used by the interact window to record a take.
     using InputRecorder = std::function<void(const char* type, int x, int y, int button,
@@ -69,7 +64,6 @@ private:
     void* source_ = nullptr;
     void* interaction_ = nullptr;
     bool interactionFitted_ = true;
-    bool drivesOutputSize_ = true;
     InputRecorder recorder_;
     bool pointerInside_ = false;
 };
