@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -52,9 +54,13 @@ struct Clip {
     std::string name;
     json source = json::object(); ///< Tagged union, kept verbatim for compatibility.
     std::array<float, kParamCount> params{};
+    /// Timeline playback rate (0.01–2.0 for OBS).
     float speed = 1.0f;
+    /// BPM Sync multiplier: 0 = freeze, 0.0625 … 2.0 (OBS limit). 1 = normal.
+    float bpm_multiplier = 1.0f;
     std::array<Modulation, kParamCount> mods{};
     PlayMode play_mode = PlayMode::Loop;
+    PlayModeAway play_mode_away = PlayModeAway::Restart;
     std::optional<float> sync_beats;
     std::optional<float> sync_secs;
     std::optional<float> sync_start;
@@ -64,12 +70,21 @@ struct Clip {
     std::vector<Effect> effects;
     json macros = json::array();
     Autopilot autopilot = Autopilot::Off;
+    AutopilotDuration autopilot_duration_type = AutopilotDuration::OnEnd;
+    float autopilot_duration = 4.0f; ///< beats or seconds, per duration type
+    AutopilotRandom autopilot_random = AutopilotRandom::Any;
+    bool autopilot_loop = false;
     TriggerStyle trigger = TriggerStyle::Normal;
     /// Per-clip launch quantisation override: 0 = follow composition, 1 = 1 beat,
-    /// 2 = 1 bar, 3 = 2 bars, 4 = 4 bars.
+    /// 2 = 1 bar, 3 = 2 bars, 4 = 4 bars, 5 = 1/2 bar, 6 = 1/4 bar, 7 = 8 bars,
+    /// -1 = no quantise.
     int beat_snap = 0;
     /// Skip this clip when its column is triggered (Resolume's "ignore column").
     bool ignore_column = false;
+    /// 0 = layer determined, 1 = on, 2 = off.
+    int fader_start = 0;
+    /// 0 = no tag, 1..8 = color tag.
+    int color = 0;
 
     // --- video (Resolume clip panel "Video") ---
     float opacity = 1.0f;            ///< clip video opacity, 0..1
@@ -119,6 +134,23 @@ struct Clip {
 
     bool operator==(const Clip&) const = default;
 };
+
+/// Rate sent to the media source. BPM Sync uses the multiplier; Timeline uses speed.
+/// Zero means freeze (handled by pausing the source).
+inline float clipPlaybackRate(const Clip& clip) {
+    if (clip.transport_mode == 1) {
+        if (clip.bpm_multiplier <= 0.0f) return 0.0f;
+        return std::clamp(clip.bpm_multiplier, 0.01f, 2.0f);
+    }
+    return std::clamp(clip.speed, 0.01f, 2.0f);
+}
+
+/// OBS media source speed_percent. A freeze (rate 0) uses 100% and is paused by the UI.
+inline int clipSpeedPercent(const Clip& clip) {
+    const float rate = clipPlaybackRate(clip);
+    if (rate <= 0.0f) return 100;
+    return std::clamp(static_cast<int>(std::lround(rate * 100.0f)), 1, 200);
+}
 
 struct Column {
     std::string name;

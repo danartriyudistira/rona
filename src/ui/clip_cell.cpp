@@ -15,6 +15,8 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace rona::ui {
 namespace {
 
@@ -75,6 +77,8 @@ ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
         "font-size:18px;} QPushButton:hover{background:#141416;}"));
     thumb_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(thumb_, &QPushButton::clicked, this, &ClipCell::playClicked);
+    connect(thumb_, &QPushButton::pressed, this, &ClipCell::triggerPressed);
+    connect(thumb_, &QPushButton::released, this, &ClipCell::triggerReleased);
     connect(thumb_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         emit menuRequested(thumb_->mapToGlobal(pos));
     });
@@ -88,6 +92,8 @@ ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
         "font-size:9px;text-align:left;padding:0 4px;} QPushButton:hover{background:#232326;}"));
     title_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(title_, &QPushButton::clicked, this, &ClipCell::playClicked);
+    connect(title_, &QPushButton::pressed, this, &ClipCell::triggerPressed);
+    connect(title_, &QPushButton::released, this, &ClipCell::triggerReleased);
     connect(title_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         emit menuRequested(title_->mapToGlobal(pos));
     });
@@ -166,6 +172,12 @@ void ClipCell::setState(bool active, bool queued, bool preview, bool selected, b
     applyStyle();
 }
 
+void ClipCell::setColorTag(int color) {
+    if (colorTag_ == color) return;
+    colorTag_ = color;
+    update();
+}
+
 void ClipCell::applyStyle() {
     QString titleColor = QStringLiteral("#F2F2F7");
     QString titleBackground = QStringLiteral("#161618");
@@ -216,6 +228,15 @@ void ClipCell::paintEvent(QPaintEvent*) {
     painter.setPen(pen);
     painter.setBrush(dropActive_ ? QColor("#10201E") : QColor("#161618"));
     painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
+
+    if (colorTag_ > 0) {
+        static const char* kTagColors[] = {"#FF453A", "#FF9F0A", "#FFD60A", "#30D158",
+                                           "#4FE6DA", "#0A84FF", "#BF5AF2", "#FF375F"};
+        const int index = std::clamp(colorTag_ - 1, 0, 7);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(kTagColors[index]));
+        painter.drawRoundedRect(QRectF(4.0, 3.0, rect().width() - 8.0, 3.0), 1.5, 1.5);
+    }
 }
 
 void ClipCell::dragEnterEvent(QDragEnterEvent* event) {

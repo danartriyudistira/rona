@@ -25,12 +25,22 @@ constexpr std::pair<std::string_view, PlayMode> kPlay[] = {
     {"loop", PlayMode::Loop},       {"bounce", PlayMode::Bounce},
     {"random", PlayMode::Random},   {"once_clear", PlayMode::OnceClear},
     {"once_hold", PlayMode::OnceHold}};
+constexpr std::pair<std::string_view, PlayModeAway> kPlayAway[] = {
+    {"restart", PlayModeAway::Restart}, {"continue", PlayModeAway::Continue},
+    {"relative", PlayModeAway::Relative}};
 constexpr std::pair<std::string_view, LaunchQuantise> kQuantise[] = {
     {"off", LaunchQuantise::Off}, {"beat", LaunchQuantise::Beat}, {"bar", LaunchQuantise::Bar}};
 constexpr std::pair<std::string_view, Autopilot> kAuto[] = {
     {"off", Autopilot::Off},         {"next", Autopilot::Next},
     {"previous", Autopilot::Previous}, {"random", Autopilot::Random},
     {"first", Autopilot::First},     {"last", Autopilot::Last}};
+constexpr std::pair<std::string_view, AutopilotDuration> kAutoDuration[] = {
+    {"on_end", AutopilotDuration::OnEnd},   {"beats", AutopilotDuration::Beats},
+    {"seconds", AutopilotDuration::Seconds},
+    {"transport_loops", AutopilotDuration::TransportLoops}};
+constexpr std::pair<std::string_view, AutopilotRandom> kAutoRandom[] = {
+    {"any", AutopilotRandom::Any}, {"other", AutopilotRandom::Other},
+    {"bag", AutopilotRandom::Bag}};
 constexpr std::pair<std::string_view, TriggerStyle> kTrigger[] = {
     {"normal", TriggerStyle::Normal}, {"toggle", TriggerStyle::Toggle}, {"piano", TriggerStyle::Piano}};
 constexpr std::pair<std::string_view, GeneratorKind> kGenerator[] = {
@@ -73,6 +83,11 @@ std::string_view to_string(PlayMode v) {
         if (value == v) return name;
     return "loop";
 }
+std::string_view to_string(PlayModeAway v) {
+    for (const auto& [name, value] : kPlayAway)
+        if (value == v) return name;
+    return "restart";
+}
 std::string_view to_string(LaunchQuantise v) {
     for (const auto& [name, value] : kQuantise)
         if (value == v) return name;
@@ -82,6 +97,16 @@ std::string_view to_string(Autopilot v) {
     for (const auto& [name, value] : kAuto)
         if (value == v) return name;
     return "off";
+}
+std::string_view to_string(AutopilotDuration v) {
+    for (const auto& [name, value] : kAutoDuration)
+        if (value == v) return name;
+    return "on_end";
+}
+std::string_view to_string(AutopilotRandom v) {
+    for (const auto& [name, value] : kAutoRandom)
+        if (value == v) return name;
+    return "any";
 }
 std::string_view to_string(TriggerStyle v) {
     for (const auto& [name, value] : kTrigger)
@@ -103,8 +128,18 @@ BlendMode blend_mode_from(std::string_view s, BlendMode fallback) { return from_
 CrossfadeSide crossfade_side_from(std::string_view s, CrossfadeSide fallback) { return from_name(s, kSide, fallback); }
 CrossfadeCurve crossfade_curve_from(std::string_view s, CrossfadeCurve fallback) { return from_name(s, kCurve, fallback); }
 PlayMode play_mode_from(std::string_view s, PlayMode fallback) { return from_name(s, kPlay, fallback); }
+PlayModeAway play_mode_away_from(std::string_view s, PlayModeAway fallback) {
+    return from_name(s, kPlayAway, fallback);
+}
 LaunchQuantise launch_quantise_from(std::string_view s, LaunchQuantise fallback) { return from_name(s, kQuantise, fallback); }
 Autopilot autopilot_from(std::string_view s, Autopilot fallback) { return from_name(s, kAuto, fallback); }
+AutopilotDuration autopilot_duration_from(std::string_view s,
+                                           AutopilotDuration fallback) {
+    return from_name(s, kAutoDuration, fallback);
+}
+AutopilotRandom autopilot_random_from(std::string_view s, AutopilotRandom fallback) {
+    return from_name(s, kAutoRandom, fallback);
+}
 TriggerStyle trigger_style_from(std::string_view s, TriggerStyle fallback) { return from_name(s, kTrigger, fallback); }
 GeneratorKind generator_kind_from(std::string_view s, GeneratorKind fallback) { return from_name(s, kGenerator, fallback); }
 ModSource mod_source_from(std::string_view s, ModSource fallback) { return from_name(s, kMod, fallback); }

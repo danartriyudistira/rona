@@ -678,8 +678,7 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         if (it != g_proxies.end()) proxy = it->second;
     }
     const bool media = isMediaSource(sourceId(clip.source));
-    const int speedPercent = std::clamp(
-        static_cast<int>(std::lround(clip.speed * 100.0f)), 10, 200);
+    const int speedPercent = core::clipSpeedPercent(clip);
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
                          media ? speedPercent : -1);
@@ -1087,7 +1086,10 @@ void drawMix(CompositionStub* ctx) {
                 slot.triggerTime = view.time;
                 if (media) {
                     applyPlayMode(source, *clip);
-                    obs_source_media_restart(source);
+                    const bool keepPlaying =
+                        clip->play_mode_away != core::PlayModeAway::Restart &&
+                        obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+                    if (!keepPlaying) obs_source_media_restart(source);
                 }
             }
 

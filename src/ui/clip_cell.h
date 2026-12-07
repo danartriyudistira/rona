@@ -29,11 +29,15 @@ public:
     void setClip(bool hasClip, const QString& name, const QString& kind,
                  const QPixmap& thumbnail);
     void setState(bool active, bool queued, bool preview, bool selected, bool error);
+    void setColorTag(int color);
 
 signals:
     void playClicked();
     void previewClicked();
     void menuRequested(const QPoint& globalPos);
+    /// Piano trigger style: press starts, release stops.
+    void triggerPressed();
+    void triggerReleased();
     /// Local files dropped onto this cell.
     void filesDropped(const QStringList& paths);
     /// A source type dragged from the Sources browser and dropped on this (empty) cell.
@@ -64,6 +68,7 @@ private:
     bool selected_ = false;
     bool error_ = false;
     bool dropActive_ = false;
+    int colorTag_ = 0;
     QString kind_;
 };
 

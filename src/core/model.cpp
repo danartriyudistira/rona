@@ -126,8 +126,10 @@ void to_json(json& j, const Clip& v) {
              {"source", v.source},
              {"params", v.params},
              {"speed", v.speed},
+             {"bpm_multiplier", v.bpm_multiplier},
              {"mods", v.mods},
              {"play_mode", std::string(to_string(v.play_mode))},
+             {"play_mode_away", std::string(to_string(v.play_mode_away))},
              {"sync_beats", opt_to_json(v.sync_beats)},
              {"sync_secs", opt_to_json(v.sync_secs)},
              {"sync_start", opt_to_json(v.sync_start)},
@@ -137,9 +139,15 @@ void to_json(json& j, const Clip& v) {
              {"effects", v.effects},
              {"macros", v.macros},
              {"autopilot", std::string(to_string(v.autopilot))},
+             {"autopilot_duration_type", std::string(to_string(v.autopilot_duration_type))},
+             {"autopilot_duration", v.autopilot_duration},
+             {"autopilot_random", std::string(to_string(v.autopilot_random))},
+             {"autopilot_loop", v.autopilot_loop},
              {"trigger", std::string(to_string(v.trigger))},
              {"beat_snap", v.beat_snap},
              {"ignore_column", v.ignore_column},
+             {"fader_start", v.fader_start},
+             {"color", v.color},
              {"opacity", v.opacity},
              {"width", v.width},
              {"height", v.height},
@@ -185,8 +193,12 @@ void from_json(const json& j, Clip& v) {
     migrateSource(v.source);
     v.params = value_or<std::array<float, kParamCount>>(j, "params", {});
     v.speed = value_or<float>(j, "speed", 1.0f);
+    v.bpm_multiplier =
+        std::clamp(value_or<float>(j, "bpm_multiplier", 1.0f), 0.0f, 2.0f);
     v.mods = value_or<std::array<Modulation, kParamCount>>(j, "mods", {});
     v.play_mode = play_mode_from(value_or<std::string>(j, "play_mode", "loop"));
+    v.play_mode_away =
+        play_mode_away_from(value_or<std::string>(j, "play_mode_away", "restart"));
     v.sync_beats = opt_float(j, "sync_beats");
     v.sync_secs = opt_float(j, "sync_secs");
     v.sync_start = opt_float(j, "sync_start");
@@ -198,9 +210,17 @@ void from_json(const json& j, Clip& v) {
         v.effects = it->get<std::vector<Effect>>();
     if (const auto it = j.find("macros"); it != j.end()) v.macros = *it;
     v.autopilot = autopilot_from(value_or<std::string>(j, "autopilot", "off"));
+    v.autopilot_duration_type = autopilot_duration_from(
+        value_or<std::string>(j, "autopilot_duration_type", "on_end"));
+    v.autopilot_duration = value_or<float>(j, "autopilot_duration", 4.0f);
+    v.autopilot_random =
+        autopilot_random_from(value_or<std::string>(j, "autopilot_random", "any"));
+    v.autopilot_loop = value_or<bool>(j, "autopilot_loop", false);
     v.trigger = trigger_style_from(value_or<std::string>(j, "trigger", "normal"));
     v.beat_snap = value_or<int>(j, "beat_snap", 0);
     v.ignore_column = value_or<bool>(j, "ignore_column", false);
+    v.fader_start = value_or<int>(j, "fader_start", 0);
+    v.color = value_or<int>(j, "color", 0);
     v.opacity = value_or<float>(j, "opacity", 1.0f);
     v.width = value_or<int>(j, "width", 0);
     v.height = value_or<int>(j, "height", 0);

@@ -289,6 +289,14 @@ TEST_CASE("composition round-trips through JSON") {
     clip.source = json{{"type", "generator"}, {"kind", "plasma"}};
     clip.params = {0.1f, 0.2f, 0.3f, 0.4f};
     clip.speed = 1.5f;
+    clip.bpm_multiplier = 0.5f;
+    clip.play_mode_away = PlayModeAway::Continue;
+    clip.autopilot_duration_type = AutopilotDuration::Beats;
+    clip.autopilot_duration = 8.0f;
+    clip.autopilot_random = AutopilotRandom::Other;
+    clip.autopilot_loop = true;
+    clip.color = 5;
+    clip.fader_start = 1;
     clip.mods[0].source = ModSource::Bass;
     clip.play_mode = PlayMode::Bounce;
     clip.sync_beats = 4.0f;
@@ -346,6 +354,14 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE_FALSE(back.layers[2].clips[5]->channels[0]);
     REQUIRE(back.layers[2].clips[5]->volume_db == Catch::Approx(-6.0f));
     REQUIRE(back.layers[2].clips[5]->clip_target == 2);
+    REQUIRE(back.layers[2].clips[5]->bpm_multiplier == Catch::Approx(0.5f));
+    REQUIRE(back.layers[2].clips[5]->play_mode_away == PlayModeAway::Continue);
+    REQUIRE(back.layers[2].clips[5]->autopilot_duration_type == AutopilotDuration::Beats);
+    REQUIRE(back.layers[2].clips[5]->autopilot_duration == Catch::Approx(8.0f));
+    REQUIRE(back.layers[2].clips[5]->autopilot_random == AutopilotRandom::Other);
+    REQUIRE(back.layers[2].clips[5]->autopilot_loop);
+    REQUIRE(back.layers[2].clips[5]->color == 5);
+    REQUIRE(back.layers[2].clips[5]->fader_start == 1);
     REQUIRE(back.layers[2].clips[5]->transport_mode == 1);
     REQUIRE(back.layers[2].clips[5]->direction == 3);
     REQUIRE(back.layers[2].clips[5]->beat_loop == 4);
@@ -366,6 +382,28 @@ TEST_CASE("missing optional fields fall back to defaults") {
     REQUIRE(comp.current_deck == 0);
     REQUIRE(comp.master == Catch::Approx(1.0f));
     REQUIRE(comp.layers.empty());
+}
+
+TEST_CASE("clip playback rate follows timeline speed or bpm multiplier") {
+    Clip clip;
+    clip.transport_mode = 0;
+    clip.speed = 1.5f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(1.5f));
+    clip.speed = 5.0f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(2.0f));
+
+    clip.transport_mode = 1;
+    clip.bpm_multiplier = 0.0625f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(0.0625f));
+    REQUIRE(clipSpeedPercent(clip) == 6);
+    clip.bpm_multiplier = 0.0f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(0.0f));
+    REQUIRE(clipSpeedPercent(clip) == 100);
+    clip.bpm_multiplier = 8.0f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(2.0f));
+    REQUIRE(clipSpeedPercent(clip) == 200);
+    clip.bpm_multiplier = 0.5f;
+    REQUIRE(clipSpeedPercent(clip) == 50);
 }
 
 TEST_CASE("null optionals load as empty") {

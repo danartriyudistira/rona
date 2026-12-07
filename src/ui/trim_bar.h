@@ -19,6 +19,7 @@ public:
     void setRange(double in_point, double out_point);
     void setPlayhead(double seconds);
     void setCuePoints(const std::vector<float>& cues);
+    double duration() const { return duration_; }
 
     bool isDragging() const { return drag_ != DragNone; }
     bool isScrubbing() const { return drag_ == DragPlayhead; }

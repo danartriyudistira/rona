@@ -556,6 +556,31 @@ dihormati libobs, dan kecepatan dibatasi 200% oleh media source OBS.
 - Hanya file yang didukung yang ditampilkan saat “Media only” aktif; file lain tetap bisa
   dilihat dengan mematikan filter, tetapi tidak bisa dijatuhkan ke cell.
 
+## P0 transport parity (Resolume) — implemented
+
+- **Transport buttons**: reverse, pause, forward, restart-from-In di Clip panel.
+- **Position slider** terpisah dari handle trim; drag = seek (pause saat drag, lanjut setelah
+  release), sinkron dengan TrimBar dan label waktu.
+- **BPM Sync multiplier**: Freeze, 1/16, 1/8, 1/4, 1/2, 1, 2x; 4x/8x/16x ditampilkan
+  disabled karena batas OBS (1–200%). Ada **Resync** dan **Nudge BPM -/+ 0.1**.
+- **Play mode**: Loop, Ping-Pong, Random, Once & Hold, Once & Clear.
+- **Play mode away**: Restart / Continue / Relative (Continue/Relative mempertahankan posisi
+  saat clip ditrigger ulang).
+- **Cue list**: combo cue + prev/next + remove, selain marker dan double-click di timeline.
+- **Trigger section**: style Normal / Toggle / **Piano** (tekan main, lepas stop), beat snap
+  (Composition, None, 1 Beat, 1/4–8 Bars), ignore column trigger. Target dan fader start
+  masih memakai layer sendiri (belum ada routing antar-layer).
+- **Autopilot**: action, duration On clip end / Beats / Seconds, length, random mode
+  Any / Other / Bag, dan loop. Timer beats/detik berjalan dari saat clip start.
+- **Context menu clip**: Eject layer, Clear clip, Copy/Paste/Duplicate, Rename, Color tag,
+  Reset speed/position, Show in File Explorer; Play mode dan Trigger style diperluas.
+- **Model**: field baru `play_mode_away`, `bpm_multiplier`, `autopilot_duration_type`,
+  `autopilot_duration`, `autopilot_random`, `autopilot_loop`, `fader_start`, `color`,
+  lengkap dengan serialisasi. Test model round-trip: **139 assertion / 15 test case**.
+
+Sisa batas P0: multiplier >2x dan transport loops belum didukung engine OBS; target/fader
+start antar-layer belum diimplementasikan.
+
 ## Berikutnya
 
 1. `tempo`: beat clock, BPM, tap tempo, konversi beat/detik (dengan test).

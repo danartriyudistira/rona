@@ -5,6 +5,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -17,6 +18,7 @@
 #include <QKeyEvent>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLayoutItem>
 #include <QLineEdit>
@@ -34,6 +36,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -128,6 +131,12 @@ double clipSnapBoundary(double beat, int snap, double beatsPerBar = 4.0) {
         return (std::floor(beat / (beatsPerBar * 2.0)) + 1.0) * beatsPerBar * 2.0;
     case 4:
         return (std::floor(beat / (beatsPerBar * 4.0)) + 1.0) * beatsPerBar * 4.0;
+    case 5:
+        return (std::floor(beat / (beatsPerBar * 0.5)) + 1.0) * beatsPerBar * 0.5;
+    case 6:
+        return (std::floor(beat / (beatsPerBar * 0.25)) + 1.0) * beatsPerBar * 0.25;
+    case 7:
+        return (std::floor(beat / (beatsPerBar * 8.0)) + 1.0) * beatsPerBar * 8.0;
     default:
         return beat;
     }
@@ -517,6 +526,8 @@ void MainWindow::buildUi() {
         projectPath_.clear();
         ++proxyToken_;
         transportRuntime_.clear();
+        autopilotBags_.clear();
+        clipboard_.reset();
         render::clearProxies();
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
@@ -1109,10 +1120,47 @@ void MainWindow::rebuildGrid() {
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
                 rebuildInspector();
+                core::TriggerStyle style = core::TriggerStyle::Normal;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    const auto& clips = comp_.layers[layer].clips;
+                    if (c >= 0 && c < static_cast<int>(clips.size()) && clips[c])
+                        style = clips[c]->trigger;
+                }
+                if (style == core::TriggerStyle::Piano) return;
                 if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
                     setPreview(layer, c);
                 else
                     trigger(layer, c);
+            });
+            connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
+                core::TriggerStyle style = core::TriggerStyle::Normal;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    const auto& clips = comp_.layers[layer].clips;
+                    if (c >= 0 && c < static_cast<int>(clips.size()) && clips[c])
+                        style = clips[c]->trigger;
+                }
+                if (style != core::TriggerStyle::Piano) return;
+                lastCell_ = std::make_pair(layer, c);
+                rebuildInspector();
+                trigger(layer, c);
+            });
+            connect(cell, &ClipCell::triggerReleased, this, [this, layer, c] {
+                core::TriggerStyle style = core::TriggerStyle::Normal;
+                bool activeHere = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    const auto& clips = comp_.layers[layer].clips;
+                    if (c >= 0 && c < static_cast<int>(clips.size()) && clips[c])
+                        style = clips[c]->trigger;
+                    if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
+                        const auto& rt = mix_.layers[layer];
+                        activeHere =
+                            rt.active && *rt.active == static_cast<size_t>(c);
+                    }
+                }
+                if (style == core::TriggerStyle::Piano && activeHere) ejectLayer(layer);
             });
             connect(cell, &ClipCell::previewClicked, this, [this, layer, c] {
                 lastCell_ = std::make_pair(layer, c);
@@ -1285,6 +1333,7 @@ void MainWindow::refreshGrid() {
             }
             cell->setClip(static_cast<bool>(slot), name, kind, thumb);
             cell->setState(active, queued, preview, selected, error);
+            cell->setColorTag(slot ? slot->color : 0);
 
             const bool dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
             cell->setEnabled(!dim);
@@ -1385,6 +1434,26 @@ void MainWindow::tick() {
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
         }
 
+        // Clip autopilot duration for looping clips (beats or wall-clock seconds).
+        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+            auto& rt = mix_.layers[l];
+            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
+            const auto& clip = comp_.layers[l].clips[*rt.active];
+            if (!clip || clip->autopilot == core::Autopilot::Off) continue;
+            const auto type = clip->autopilot_duration_type;
+            if (type != core::AutopilotDuration::Beats &&
+                type != core::AutopilotDuration::Seconds)
+                continue;
+            const double bpm = std::max(20.0, static_cast<double>(clock_.bpm()));
+            const double length = type == core::AutopilotDuration::Beats
+                                      ? static_cast<double>(clip->autopilot_duration) * 60.0 / bpm
+                                      : static_cast<double>(clip->autopilot_duration);
+            if (length > 0.05 && time_ - rt.active_since >= length) {
+                advanceAutopilotLocked(l, *clip);
+                changed = true;
+            }
+        }
+
         const QString bpmStatus =
             QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
                 .arg(clock_.bpm(), 0, 'f', 1)
@@ -1469,6 +1538,8 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     core::PlayMode playMode = core::PlayMode::Loop;
     core::TriggerStyle triggerStyle = core::TriggerStyle::Normal;
     core::Autopilot autopilot = core::Autopilot::Off;
+    int colorTag = 0;
+    std::string localFile;
     bool empty = false;
 
     {
@@ -1482,6 +1553,12 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             playMode = clips[column]->play_mode;
             triggerStyle = clips[column]->trigger;
             autopilot = clips[column]->autopilot;
+            colorTag = clips[column]->color;
+            if (clips[column]->source.contains("settings") &&
+                clips[column]->source["settings"].is_object())
+                localFile = clips[column]->source["settings"].value("local_file", std::string());
+            if (localFile.empty())
+                localFile = clips[column]->source.value("path", std::string());
         }
     }
 
@@ -1496,14 +1573,16 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             action->setData(QString::fromLatin1(entry.id));
         }
         menu.addSeparator();
-        menu.addAction(QStringLiteral("Clear layer"))->setObjectName(QStringLiteral("clear"));
+        if (clipboard_) {
+            QAction* paste = menu.addAction(QStringLiteral("Paste clip"));
+            connect(paste, &QAction::triggered, this,
+                    [this, layer, column] { pasteClip(layer, column); });
+        }
+        QAction* eject = menu.addAction(QStringLiteral("Eject layer"));
+        connect(eject, &QAction::triggered, this, [this, layer] { ejectLayer(layer); });
 
         const QAction* chosen = menu.exec(globalPos);
         if (!chosen) return;
-        if (chosen->objectName() == QStringLiteral("clear")) {
-            clearLayer(layer);
-            return;
-        }
         if (chosen->data().isValid())
             addCuratedSourceAt(chosen->data().toString(), layer, column);
         return;
@@ -1513,9 +1592,73 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         ->setObjectName(QStringLiteral("preview"));
     menu.addAction(QStringLiteral("Trigger now"))->setObjectName(QStringLiteral("trigger"));
 
+    menu.addSeparator();
+    QAction* eject = menu.addAction(QStringLiteral("Eject layer"));
+    connect(eject, &QAction::triggered, this, [this, layer] { ejectLayer(layer); });
+    QAction* clearClipAction = menu.addAction(QStringLiteral("Clear clip"));
+    connect(clearClipAction, &QAction::triggered, this,
+            [this, layer, column] { this->clearClip(layer, column); });
+    QAction* copy = menu.addAction(QStringLiteral("Copy clip"));
+    connect(copy, &QAction::triggered, this, [this, layer, column] { copyClip(layer, column); });
+    QAction* paste = menu.addAction(QStringLiteral("Paste clip"));
+    paste->setEnabled(clipboard_.has_value());
+    connect(paste, &QAction::triggered, this,
+            [this, layer, column] { pasteClip(layer, column); });
+    QAction* duplicate = menu.addAction(QStringLiteral("Duplicate clip"));
+    connect(duplicate, &QAction::triggered, this,
+            [this, layer, column] { duplicateClip(layer, column); });
+    QAction* rename = menu.addAction(QStringLiteral("Rename..."));
+    connect(rename, &QAction::triggered, this,
+            [this, layer, column] { renameClip(layer, column); });
+
+    QMenu* colorMenu = menu.addMenu(QStringLiteral("Color"));
+    const char* colorNames[] = {"None", "Red", "Orange", "Yellow", "Green",
+                                "Teal", "Blue", "Purple", "Pink"};
+    for (int i = 0; i < 9; ++i) {
+        QAction* action = colorMenu->addAction(QString::fromLatin1(colorNames[i]));
+        action->setCheckable(true);
+        action->setChecked(colorTag == i);
+        connect(action, &QAction::triggered, this, [this, layer, column, i] {
+            setClipColor(layer, column, i);
+        });
+    }
+
+    menu.addSeparator();
+    QAction* resetSpeed = menu.addAction(QStringLiteral("Reset speed"));
+    connect(resetSpeed, &QAction::triggered, this,
+            [this, layer, column] { resetClipSpeed(layer, column); });
+    QAction* resetPosition = menu.addAction(QStringLiteral("Reset position"));
+    connect(resetPosition, &QAction::triggered, this, [this, layer, column] {
+        uint64_t id = 0;
+        float inPoint = 0.0f;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            const auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                return;
+            id = clips[column]->id;
+            inPoint = clips[column]->in_point >= 0.0f ? clips[column]->in_point : 0.0f;
+        }
+        seekClipMedia(id, inPoint);
+    });
+    QAction* showFile = menu.addAction(QStringLiteral("Show in File Explorer"));
+    showFile->setEnabled(!localFile.empty());
+    if (!localFile.empty()) {
+        connect(showFile, &QAction::triggered, this, [localFile] {
+            QDesktopServices::openUrl(
+                QUrl::fromLocalFile(QFileInfo(QString::fromStdString(localFile))
+                                        .absolutePath()));
+        });
+    }
+
+    menu.addSeparator();
+
     QMenu* play = menu.addMenu(QStringLiteral("Play mode"));
     const std::pair<const char*, core::PlayMode> modes[] = {
         {"Loop", core::PlayMode::Loop},
+        {"Ping-Pong", core::PlayMode::Bounce},
+        {"Random", core::PlayMode::Random},
         {"Once & hold", core::PlayMode::OnceHold},
         {"Once & clear", core::PlayMode::OnceClear},
     };
@@ -1535,6 +1678,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     const std::pair<const char*, core::TriggerStyle> triggers[] = {
         {"Normal", core::TriggerStyle::Normal},
         {"Toggle", core::TriggerStyle::Toggle},
+        {"Piano", core::TriggerStyle::Piano},
     };
     for (const auto& [name, style] : triggers) {
         auto* action = triggerMenu->addAction(QString::fromLatin1(name));
@@ -1565,10 +1709,6 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                 clips[column]->autopilot = mode;
         });
     }
-
-    menu.addSeparator();
-    auto* clear = menu.addAction(QStringLiteral("Clear layer"));
-    connect(clear, &QAction::triggered, this, [this, layer] { clearLayer(layer); });
 
     const QAction* chosen = menu.exec(globalPos);
     if (chosen && chosen->objectName() == QStringLiteral("trigger"))
@@ -1758,6 +1898,11 @@ void MainWindow::updateClipTransport() {
     // Always keep the playhead live, even while an In/Out handle is being dragged, but
     // never pull it away from the mouse during a playhead scrub.
     if (!uiScrubActive_) clipTrimBar_->setPlayhead(playhead);
+    if (clipPositionSlider_ && !uiScrubActive_ && duration > 0.0) {
+        const QSignalBlocker block(clipPositionSlider_);
+        clipPositionSlider_->setValue(static_cast<int>(
+            std::clamp(playhead / duration * 1000.0, 0.0, 1000.0)));
+    }
     if (!uiScrubActive_ && clipPlayheadLabel_)
         clipPlayheadLabel_->setText(
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
@@ -1906,8 +2051,7 @@ void MainWindow::enforceUiTransport() {
                 }
                 settings["looping"] = nativeLoop;
                 settings["clear_on_media_end"] = false;
-                settings["speed_percent"] = std::clamp(
-                    static_cast<int>(std::lround(entry.clip.speed * 100.0f)), 10, 200);
+                settings["speed_percent"] = core::clipSpeedPercent(entry.clip);
                 render::SourceUpdate update;
                 update.clip_id = entry.clip.id;
                 update.id = "ffmpeg_source";
@@ -1940,6 +2084,13 @@ void MainWindow::enforceUiTransport() {
         // BPM clock no longer scrubs. The clip keeps its original duration and tempo;
         // BPM only sizes the beat-loop segment below.
 
+        // Multiplier 0 freezes the clip at its current frame.
+        if (entry.clip.transport_mode == 1 && entry.clip.bpm_multiplier <= 0.0f) {
+            obs_source_media_play_pause(source, true);
+            obs_source_release(source);
+            continue;
+        }
+
         double effOut = out;
         if (const double span = beatLoopSpan(entry.clip); span > 0.0)
             effOut = std::clamp(in + span, in + 0.05, out);
@@ -1948,8 +2099,8 @@ void MainWindow::enforceUiTransport() {
             entry.clip.direction != 0 || entry.clip.play_mode == core::PlayMode::Bounce;
         if (manual) {
             obs_source_media_play_pause(source, true);
-            const double speed =
-                std::clamp(static_cast<double>(entry.clip.speed), 0.05, 2.0);
+            const double speed = std::clamp(
+                static_cast<double>(core::clipPlaybackRate(entry.clip)), 0.0, 2.0);
             if (state.manualTime < in - 0.001 || state.manualTime > effOut + 0.001)
                 state.manualTime = entry.clip.direction == 1 ? effOut : in;
             if (state.dirSign == 0)
@@ -1965,6 +2116,12 @@ void MainWindow::enforceUiTransport() {
                     state.dirSign = -1;
                 } else if (entry.clip.play_mode == core::PlayMode::Loop) {
                     state.manualTime = in;
+                    if (entry.clip.direction == 3)
+                        state.dirSign = (std::rand() & 1) ? -1 : 1;
+                } else if (entry.clip.play_mode == core::PlayMode::Random) {
+                    const double r =
+                        static_cast<double>(std::rand() % 1000) / 1000.0;
+                    state.manualTime = in + r * (effOut - in);
                     if (entry.clip.direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
                 } else {
@@ -2009,6 +2166,19 @@ void MainWindow::enforceUiTransport() {
             if (entry.clip.play_mode == core::PlayMode::Loop) {
                 obs_source_media_set_time(
                     source, static_cast<int64_t>(std::llround(in * 1000.0)));
+                state.awaitingIn = true;
+                state.ended = false;
+                const int after =
+                    static_cast<int>(obs_source_media_get_state(source));
+                if (after == OBS_MEDIA_STATE_ENDED ||
+                    after == OBS_MEDIA_STATE_STOPPED)
+                    obs_source_media_play_pause(source, false);
+            } else if (entry.clip.play_mode == core::PlayMode::Random) {
+                const double r =
+                    static_cast<double>(std::rand() % 1000) / 1000.0;
+                const double target = in + r * std::max(0.0, effOut - in);
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(target * 1000.0)));
                 state.awaitingIn = true;
                 state.ended = false;
                 const int after =
@@ -2286,6 +2456,8 @@ void MainWindow::openProject() {
 
     ++proxyToken_;
     transportRuntime_.clear();
+    autopilotBags_.clear();
+    clipboard_.reset();
     render::clearProxies();
     projectPath_ = path.toStdString();
     rebuildGrid();
@@ -2366,6 +2538,9 @@ void MainWindow::rebuildInspector() {
     clipInSpin_ = nullptr;
     clipOutSpin_ = nullptr;
     clipPlayheadLabel_ = nullptr;
+    clipMultiplierCombo_ = nullptr;
+    clipPositionSlider_ = nullptr;
+    clipCueCombo_ = nullptr;
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
@@ -2454,8 +2629,7 @@ void MainWindow::rebuildInspector() {
             settings["clear_on_media_end"] = false;
             if (id == "ffmpeg_source" || type == "video") {
                 settings["is_local_file"] = true;
-                settings["speed_percent"] = std::clamp(
-                    static_cast<int>(std::lround(clip.speed * 100.0f)), 10, 200);
+                settings["speed_percent"] = core::clipSpeedPercent(clip);
             }
         }
         render::SourceUpdate update;
@@ -2538,6 +2712,7 @@ void MainWindow::rebuildInspector() {
     // Requested order: Transport, Autopilot, Video, then Opacity. The header/trigger and
     // audio blocks are disabled for now.
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
+    InspectorSection* triggerSection = addSection(QStringLiteral("Trigger"));
     QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
     InspectorSection* videoSection = addSection(
         mediaClip ? (isAudioFile(mediaPath) ? QStringLiteral("Audio") : QStringLiteral("Video"))
@@ -2879,47 +3054,51 @@ void MainWindow::rebuildInspector() {
             clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
                                   : duration;
 
+        clipCueCombo_ = new QComboBox(clipBody_);
+        clipCueCombo_->setToolTip(QStringLiteral("Jump to a cue point"));
+        auto refreshCues = [this](const std::vector<float>& cues) {
+            if (!clipCueCombo_) return;
+            const QSignalBlocker block(clipCueCombo_);
+            clipCueCombo_->clear();
+            for (float cue : cues) {
+                clipCueCombo_->addItem(QStringLiteral("%1 s").arg(cue, 0, 'f', 2),
+                                       static_cast<double>(cue));
+            }
+            if (clipCueCombo_->count() == 0)
+                clipCueCombo_->addItem(QStringLiteral("No cues"));
+        };
+        refreshCues(clip.cue_points);
+
         clipTrimBar_ = new TrimBar(clipBody_);
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
         clipTrimBar_->setPlayhead(playhead);
         clipTrimBar_->setCuePoints(clip.cue_points);
         const uint64_t trimClipId = clip.id;
-        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
-                                                              bool inChanged) {
-            updateClipProps([in, out](core::Clip& c) {
-                c.in_point = static_cast<float>(in);
-                c.out_point = static_cast<float>(out);
-            });
-            if (inChanged) scheduleTrimSnap();
+        auto beginScrub = [this, trimClipId] {
+            scrubClipId_ = trimClipId;
+            uiScrubActive_ = true;
+            scrubWasPlaying_ = clipMediaPlaying(trimClipId);
+            scrubPending_ = -1.0;
+            scrubLastSeek_ = -1.0;
+            if (scrubWasPlaying_) setClipMediaPaused(trimClipId, true);
         };
-        clipTrimBar_->onScrub = [this, trimClipId](bool active) {
-            if (active) {
-                scrubClipId_ = trimClipId;
-                uiScrubActive_ = true;
-                scrubWasPlaying_ = clipMediaPlaying(trimClipId);
-                scrubPending_ = -1.0;
-                scrubLastSeek_ = -1.0;
-                if (scrubWasPlaying_) setClipMediaPaused(trimClipId, true);
-            } else {
-                if (scrubClipId_ == trimClipId && scrubPending_ >= 0.0)
-                    seekClipMedia(trimClipId, scrubPending_);
-                uiScrubActive_ = false;
-                scrubClipId_ = 0;
-                scrubWasPlaying_ = false;
-                scrubPending_ = -1.0;
-                scrubLastSeek_ = -1.0;
-            }
+        auto endScrub = [this, trimClipId] {
+            if (scrubClipId_ == trimClipId && scrubPending_ >= 0.0)
+                seekClipMedia(trimClipId, scrubPending_);
+            uiScrubActive_ = false;
+            scrubClipId_ = 0;
+            scrubWasPlaying_ = false;
+            scrubPending_ = -1.0;
+            scrubLastSeek_ = -1.0;
         };
-        clipTrimBar_->onSeek = [this, trimClipId, updateClipProps,
-                                duration](double seconds) {
+        auto scrubSeek = [this, trimClipId, updateClipProps,
+                          duration](double seconds) {
             if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
             if (clipPlayheadLabel_)
                 clipPlayheadLabel_->setText(
                     QStringLiteral("%1 / %2 s").arg(seconds, 0, 'f', 2).arg(duration, 0, 'f', 2));
-            updateClipProps([seconds](core::Clip& c) {
-                c.playhead = seconds;
-            });
+            updateClipProps([seconds](core::Clip& c) { c.playhead = seconds; });
             if (uiScrubActive_ && scrubClipId_ == trimClipId) {
                 scrubPending_ = seconds;
                 const double now = time_;
@@ -2931,7 +3110,23 @@ void MainWindow::rebuildInspector() {
             }
             seekClipMedia(trimClipId, seconds);
         };
-        clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column](double seconds) {
+        clipTrimBar_->onScrub = [beginScrub, endScrub](bool active) {
+            if (active)
+                beginScrub();
+            else
+                endScrub();
+        };
+        clipTrimBar_->onSeek = scrubSeek;
+        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
+                                                              bool inChanged) {
+            updateClipProps([in, out](core::Clip& c) {
+                c.in_point = static_cast<float>(in);
+                c.out_point = static_cast<float>(out);
+            });
+            if (inChanged) scheduleTrimSnap();
+        };
+        clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column,
+                                      refreshCues](double seconds) {
             std::vector<float> cues;
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2953,7 +3148,92 @@ void MainWindow::rebuildInspector() {
             std::sort(cues.begin(), cues.end());
             updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
             if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+            refreshCues(cues);
         };
+        auto* playbackRow = new QHBoxLayout();
+        playbackRow->setSpacing(4);
+        const QString playbackStyle = QStringLiteral(
+            "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+            "color:#D8D8DC;font-size:11px;min-width:28px;padding:2px 6px;}"
+            "QToolButton:hover{color:#4FE6DA;border-color:#4FE6DA;}");
+        auto* reverseButton = new QToolButton(clipBody_);
+        reverseButton->setText(QStringLiteral("\u25c0"));
+        reverseButton->setToolTip(QStringLiteral("Play reverse"));
+        reverseButton->setStyleSheet(playbackStyle);
+        auto* pauseButton = new QToolButton(clipBody_);
+        pauseButton->setText(QStringLiteral("II"));
+        pauseButton->setToolTip(QStringLiteral("Pause"));
+        pauseButton->setStyleSheet(playbackStyle);
+        auto* playButton = new QToolButton(clipBody_);
+        playButton->setText(QStringLiteral("\u25b6"));
+        playButton->setToolTip(QStringLiteral("Play forward"));
+        playButton->setStyleSheet(playbackStyle);
+        auto* restartButton = new QToolButton(clipBody_);
+        restartButton->setText(QStringLiteral("\u21ba"));
+        restartButton->setToolTip(QStringLiteral("Restart from In"));
+        restartButton->setStyleSheet(playbackStyle);
+
+        auto setDirection = [this, updateClipProps, trimClipId](int direction) {
+            updateClipProps([direction](core::Clip& c) { c.direction = direction; });
+            if (auto* combo = clipBody_->findChild<QComboBox*>(
+                    QStringLiteral("transportDirection"))) {
+                const QSignalBlocker block(combo);
+                combo->setCurrentIndex(direction);
+            }
+        };
+        connect(reverseButton, &QToolButton::clicked, this, [setDirection] {
+            setDirection(1);
+        });
+        connect(pauseButton, &QToolButton::clicked, this, [setDirection, trimClipId] {
+            setDirection(2);
+            setClipMediaPaused(trimClipId, true);
+        });
+        connect(playButton, &QToolButton::clicked, this, [setDirection, trimClipId] {
+            setDirection(0);
+            setClipMediaPaused(trimClipId, false);
+        });
+        connect(restartButton, &QToolButton::clicked, this,
+                [setDirection, trimClipId, trimIn] {
+                    setDirection(0);
+                    seekClipMedia(trimClipId, trimIn);
+                    setClipMediaPaused(trimClipId, false);
+                });
+        playbackRow->addWidget(reverseButton);
+        playbackRow->addWidget(pauseButton);
+        playbackRow->addWidget(playButton);
+        playbackRow->addWidget(restartButton);
+        playbackRow->addStretch();
+        mediaLayout->addLayout(playbackRow);
+
+        auto* positionRow = new QHBoxLayout();
+        positionRow->setSpacing(6);
+        auto* positionLabel = new QLabel(QStringLiteral("Position"), clipBody_);
+        positionLabel->setFixedWidth(56);
+        positionLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        clipPositionSlider_ = new QSlider(Qt::Horizontal, clipBody_);
+        clipPositionSlider_->setRange(0, 1000);
+        clipPositionSlider_->setValue(
+            static_cast<int>(duration > 0.0 ? playhead / duration * 1000.0 : 0.0));
+        clipPlayheadLabel_ = new QLabel(
+            QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2),
+            clipBody_);
+        clipPlayheadLabel_->setStyleSheet(
+            QStringLiteral("color:#4FE6DA;font-size:10px;"));
+        connect(clipPositionSlider_, &QSlider::sliderPressed, this, beginScrub);
+        connect(clipPositionSlider_, &QSlider::sliderMoved, this,
+                [scrubSeek, duration](int value) {
+                    scrubSeek((value / 1000.0) * duration);
+                });
+        connect(clipPositionSlider_, &QSlider::sliderReleased, this,
+                [this, scrubSeek, endScrub, duration] {
+                    scrubSeek((clipPositionSlider_->value() / 1000.0) * duration);
+                    endScrub();
+                });
+        positionRow->addWidget(positionLabel);
+        positionRow->addWidget(clipPositionSlider_, 1);
+        positionRow->addWidget(clipPlayheadLabel_);
+        mediaLayout->addLayout(positionRow);
+
         mediaLayout->addWidget(clipTrimBar_);
         auto* trimHint = new QLabel(
             QStringLiteral("Drag the white playhead to seek · drag In/Out to trim · "
@@ -3000,11 +3280,98 @@ void MainWindow::rebuildInspector() {
         trimRow->addWidget(addCue);
 
         trimRow->addStretch();
-        clipPlayheadLabel_ = new QLabel(QStringLiteral("0.00 s"), clipBody_);
-        clipPlayheadLabel_->setStyleSheet(
-            QStringLiteral("color:#4FE6DA;font-size:10px;"));
-        trimRow->addWidget(clipPlayheadLabel_);
         mediaLayout->addLayout(trimRow);
+
+        auto* cueRow = new QHBoxLayout();
+        cueRow->setSpacing(4);
+        auto* cuePrev = new QToolButton(clipBody_);
+        cuePrev->setText(QStringLiteral("|<"));
+        cuePrev->setToolTip(QStringLiteral("Previous cue"));
+        cuePrev->setStyleSheet(playbackStyle);
+        auto* cueNext = new QToolButton(clipBody_);
+        cueNext->setText(QStringLiteral(">|"));
+        cueNext->setToolTip(QStringLiteral("Next cue"));
+        cueNext->setStyleSheet(playbackStyle);
+        auto* cueLabel = new QLabel(QStringLiteral("Cues"), clipBody_);
+        cueLabel->setFixedWidth(32);
+        cueLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto* cueRemove = new QToolButton(clipBody_);
+        cueRemove->setText(QStringLiteral("\u2212"));
+        cueRemove->setToolTip(QStringLiteral("Remove selected cue"));
+        cueRemove->setStyleSheet(playbackStyle);
+        cueRow->addWidget(cuePrev);
+        cueRow->addWidget(cueNext);
+        cueRow->addWidget(cueLabel);
+        cueRow->addWidget(clipCueCombo_, 1);
+        cueRow->addWidget(cueRemove);
+        mediaLayout->addLayout(cueRow);
+
+        auto jumpCue = [this, trimClipId](int direction) {
+            core::Clip current;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const int layer = lastCell_ ? lastCell_->first : -1;
+                const int column = lastCell_ ? lastCell_->second : -1;
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                current = *clips[column];
+            }
+            if (current.cue_points.empty()) return;
+            const double position = clipMediaPosition(trimClipId);
+            double target = -1.0;
+            if (direction < 0) {
+                for (float cue : current.cue_points)
+                    if (static_cast<double>(cue) < position - 0.05) target = cue;
+            } else {
+                for (float cue : current.cue_points)
+                    if (static_cast<double>(cue) > position + 0.05) {
+                        target = cue;
+                        break;
+                    }
+            }
+            if (target < 0.0) return;
+            seekClipMedia(trimClipId, target);
+            if (clipTrimBar_) clipTrimBar_->setPlayhead(target);
+            if (clipPlayheadLabel_)
+                clipPlayheadLabel_->setText(
+                    QStringLiteral("%1 / %2 s").arg(target, 0, 'f', 2).arg(
+                        clipTrimBar_ ? clipTrimBar_->duration() : 0.0, 0, 'f', 2));
+        };
+        connect(cuePrev, &QToolButton::clicked, this, [jumpCue] { jumpCue(-1); });
+        connect(cueNext, &QToolButton::clicked, this, [jumpCue] { jumpCue(1); });
+        connect(clipCueCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, trimClipId](int index) {
+                    if (!clipCueCombo_ || index < 0) return;
+                    const double target = clipCueCombo_->itemData(index).toDouble();
+                    seekClipMedia(trimClipId, target);
+                    if (clipTrimBar_) clipTrimBar_->setPlayhead(target);
+                });
+        connect(cueRemove, &QToolButton::clicked, this,
+                [this, updateClipProps, refreshCues, layer, column] {
+                    if (!clipCueCombo_ || clipCueCombo_->count() == 0) return;
+                    const double target =
+                        clipCueCombo_->currentData().toDouble();
+                    std::vector<float> cues;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                        const auto& clips = comp_.layers[layer].clips;
+                        if (column < 0 || column >= static_cast<int>(clips.size()) ||
+                            !clips[column])
+                            return;
+                        cues = clips[column]->cue_points;
+                    }
+                    cues.erase(std::remove_if(cues.begin(), cues.end(),
+                                              [target](float cue) {
+                                                  return std::fabs(static_cast<double>(cue) -
+                                                                   target) < 0.2;
+                                              }),
+                               cues.end());
+                    updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
+                    if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+                    refreshCues(cues);
+                });
 
         connect(clipInSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this, updateClipProps](double value) {
@@ -3049,7 +3416,7 @@ void MainWindow::rebuildInspector() {
             if (clipTrimBar_) clipTrimBar_->setRange(0.0, duration);
         });
         connect(addCue, &QPushButton::clicked, this, [this, updateClipProps, trimClipId,
-                                                     layer, column] {
+                                                     layer, column, refreshCues] {
             double seconds = clipMediaPosition(trimClipId);
             std::vector<float> cues;
             {
@@ -3066,6 +3433,7 @@ void MainWindow::rebuildInspector() {
             std::sort(cues.begin(), cues.end());
             updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
             if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+            refreshCues(cues);
         });
 
         auto* transportMode = new QComboBox(clipBody_);
@@ -3073,8 +3441,8 @@ void MainWindow::rebuildInspector() {
         transportMode->addItem(QStringLiteral("BPM"));
         transportMode->addItem(QStringLiteral("Slider / Manual"));
         transportMode->setToolTip(QStringLiteral(
-            "Timeline/BPM play at the clip's native tempo. BPM only sizes the beat "
-            "loop. Manual holds the frame for scrubbing."));
+            "Timeline uses Speed. BPM uses the multiplier and beat loop, with playback "
+            "at the clip's native tempo. Manual holds the frame for scrubbing."));
         transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
         addRow(mediaLayout, QStringLiteral("Clock"), transportMode);
 
@@ -3101,6 +3469,105 @@ void MainWindow::rebuildInspector() {
         cycleLayout->addWidget(cycle, 1);
         mediaLayout->addWidget(cycleRow);
         cycleRow->setVisible(clip.transport_mode == 1 || clip.beat_loop > 0);
+
+        auto applyRateUpdate = [this, applySetting, trimClipId] {
+            const double before = clipMediaPosition(trimClipId);
+            const int token = ++speedTokens_[trimClipId];
+            applySetting("speed_percent", 0);
+            if (before <= 0.02) return;
+            QTimer::singleShot(220, this, [this, trimClipId, before, token] {
+                const auto active = speedTokens_.find(trimClipId);
+                if (active == speedTokens_.end() || active->second != token) return;
+                seekClipMedia(trimClipId, before);
+            });
+        };
+
+        auto* bpmRow = new QWidget(clipBody_);
+        auto* bpmLayout = new QHBoxLayout(bpmRow);
+        bpmLayout->setContentsMargins(0, 0, 0, 0);
+        bpmLayout->setSpacing(5);
+        auto* bpmLabel = new QLabel(QStringLiteral("Multiplier"), bpmRow);
+        bpmLabel->setFixedWidth(56);
+        bpmLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto* multiplier = new QComboBox(bpmRow);
+        const struct {
+            const char* label;
+            double value;
+        } kMultipliers[] = {
+            {"Freeze", 0.0}, {"1/16", 0.0625}, {"1/8", 0.125}, {"1/4", 0.25},
+            {"1/2", 0.5},    {"1", 1.0},        {"2", 2.0},     {"4", 4.0},
+            {"8", 8.0},      {"16", 16.0},
+        };
+        for (const auto& entry : kMultipliers)
+            multiplier->addItem(QString::fromLatin1(entry.label), entry.value);
+        if (auto* itemModel = qobject_cast<QStandardItemModel*>(multiplier->model())) {
+            for (int i = 0; i < multiplier->count(); ++i) {
+                const double value = multiplier->itemData(i).toDouble();
+                if (value > 2.0) {
+                    if (QStandardItem* item = itemModel->item(i)) {
+                        item->setEnabled(false);
+                        item->setToolTip(QStringLiteral(
+                            "OBS media source is limited to 2x; higher multipliers need "
+                            "a custom decoder."));
+                    }
+                }
+            }
+        }
+        multiplier->setToolTip(QStringLiteral(
+            "BPM Sync multiplier. OBS media playback supports 0.01x–2x; 4x+ is "
+            "reserved for a future custom decoder."));
+        int multiplierIndex = multiplier->findData(static_cast<double>(clip.bpm_multiplier));
+        if (multiplierIndex < 0) multiplierIndex = multiplier->findData(1.0);
+        multiplier->setCurrentIndex(multiplierIndex);
+        auto* resync = new QPushButton(QStringLiteral("Resync"), bpmRow);
+        resync->setFixedHeight(22);
+        resync->setToolTip(QStringLiteral("Jump back to In and restart this clip's beat phase"));
+        resync->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#101012;border:1px solid #232326;border-radius:3px;"
+            "color:#D8D8DC;font-size:10px;padding:0 6px;}"
+            "QPushButton:hover{color:#4FE6DA;border-color:#4FE6DA;}"));
+        auto* nudgeDown = new QToolButton(bpmRow);
+        nudgeDown->setText(QStringLiteral("\u2212"));
+        nudgeDown->setToolTip(QStringLiteral("Nudge BPM down 0.1"));
+        nudgeDown->setStyleSheet(playbackStyle);
+        auto* nudgeUp = new QToolButton(bpmRow);
+        nudgeUp->setText(QStringLiteral("+"));
+        nudgeUp->setToolTip(QStringLiteral("Nudge BPM up 0.1"));
+        nudgeUp->setStyleSheet(playbackStyle);
+        auto nudgeBpm = [this](float delta) {
+            clock_.set_bpm(clock_.bpm() + delta);
+            if (bpmBox_) {
+                const QSignalBlocker block(bpmBox_);
+                bpmBox_->setValue(clock_.bpm());
+            }
+        };
+        connect(nudgeDown, &QToolButton::clicked, this, [nudgeBpm] { nudgeBpm(-0.1f); });
+        connect(nudgeUp, &QToolButton::clicked, this, [nudgeBpm] { nudgeBpm(0.1f); });
+        bpmLayout->addWidget(bpmLabel);
+        bpmLayout->addWidget(multiplier, 1);
+        bpmLayout->addWidget(resync);
+        bpmLayout->addWidget(nudgeDown);
+        bpmLayout->addWidget(nudgeUp);
+        mediaLayout->addWidget(bpmRow);
+        clipMultiplierCombo_ = multiplier;
+        bpmRow->setVisible(clip.transport_mode == 1);
+
+        connect(multiplier, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, updateClipProps, applyRateUpdate, trimClipId](int index) {
+                    const double value = clipMultiplierCombo_
+                                             ? clipMultiplierCombo_->itemData(index).toDouble()
+                                             : 1.0;
+                    updateClipProps([value](core::Clip& c) { c.bpm_multiplier = value; });
+                    if (value <= 0.0) setClipMediaPaused(trimClipId, true);
+                    applyRateUpdate();
+                });
+        connect(resync, &QPushButton::clicked, this,
+                [this, updateClipProps, trimClipId, trimIn, multiplier] {
+                    updateClipProps([](core::Clip& c) { c.direction = 0; });
+                    seekClipMedia(trimClipId, trimIn);
+                    setClipMediaPaused(trimClipId,
+                                       multiplier->currentData().toDouble() <= 0.0);
+                });
 
         ModSlider* speedSlider = nullptr;
         if (mediaClip) {
@@ -3156,41 +3623,69 @@ void MainWindow::rebuildInspector() {
             speedSlider = speed;
             clipSpeedSlider_ = speed;
             mediaLayout->addWidget(speed);
-            speed->setVisible(clip.transport_mode != 2);
+            speed->setVisible(clip.transport_mode == 0);
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this, updateClipProps, cycleRow, speedSlider](int index) {
+                [this, updateClipProps, cycleRow, speedSlider, bpmRow,
+                 applyRateUpdate](int index) {
                     updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
                     auto* loop = clipBody_
                                      ? clipBody_->findChild<QComboBox*>(
                                            QStringLiteral("transportBeatLoop"))
                                      : nullptr;
                     cycleRow->setVisible(index == 1 || (loop && loop->currentIndex() > 0));
-                    if (speedSlider) speedSlider->setVisible(index != 2);
+                    bpmRow->setVisible(index == 1);
+                    if (speedSlider) speedSlider->setVisible(index == 0);
+                    if (index == 0 || index == 1) applyRateUpdate();
                 });
 
         auto* playMode = new QComboBox(clipBody_);
         playMode->addItem(QStringLiteral("Loop"));
         playMode->addItem(QStringLiteral("Ping-Pong"));
+        playMode->addItem(QStringLiteral("Random"));
         playMode->addItem(QStringLiteral("Play once & hold"));
         playMode->addItem(QStringLiteral("Play once & clear"));
-        playMode->setCurrentIndex(clip.play_mode == core::PlayMode::Loop       ? 0
-                                  : clip.play_mode == core::PlayMode::Bounce   ? 1
-                                  : clip.play_mode == core::PlayMode::OnceHold ? 2
-                                                                               : 3);
+        playMode->setCurrentIndex(
+            clip.play_mode == core::PlayMode::Loop       ? 0
+            : clip.play_mode == core::PlayMode::Bounce   ? 1
+            : clip.play_mode == core::PlayMode::Random   ? 2
+            : clip.play_mode == core::PlayMode::OnceHold ? 3
+                                                         : 4);
         connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [updateClipProps](int index) {
                     updateClipProps([index](core::Clip& c) {
                         c.play_mode = index == 0   ? core::PlayMode::Loop
                                       : index == 1 ? core::PlayMode::Bounce
-                                      : index == 2 ? core::PlayMode::OnceHold
+                                      : index == 2 ? core::PlayMode::Random
+                                      : index == 3 ? core::PlayMode::OnceHold
                                                    : core::PlayMode::OnceClear;
                     });
                 });
         if (mediaClip) addRow(transport, QStringLiteral("Play mode"), playMode);
 
+        auto* playAway = new QComboBox(clipBody_);
+        playAway->addItem(QStringLiteral("Restart"));
+        playAway->addItem(QStringLiteral("Continue"));
+        playAway->addItem(QStringLiteral("Relative"));
+        playAway->setCurrentIndex(
+            clip.play_mode_away == core::PlayModeAway::Restart   ? 0
+            : clip.play_mode_away == core::PlayModeAway::Continue ? 1
+                                                                  : 2);
+        playAway->setToolTip(QStringLiteral(
+            "What happens when this clip is triggered again while active."));
+        connect(playAway, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
+                        c.play_mode_away = index == 0   ? core::PlayModeAway::Restart
+                                           : index == 1 ? core::PlayModeAway::Continue
+                                                        : core::PlayModeAway::Relative;
+                    });
+                });
+        if (mediaClip) addRow(transport, QStringLiteral("Away"), playAway);
+
         auto* direction = new QComboBox(clipBody_);
+        direction->setObjectName(QStringLiteral("transportDirection"));
         direction->addItem(QStringLiteral("Forward"));
         direction->addItem(QStringLiteral("Reverse"));
         direction->addItem(QStringLiteral("Pause"));
@@ -3234,6 +3729,62 @@ void MainWindow::rebuildInspector() {
         addRow(transport, QStringLiteral("Transition"), transitionDuration);
     }
 
+    // --- trigger: how a clip responds to a trigger ---
+    {
+        auto* triggerStyle = new QComboBox(clipBody_);
+        triggerStyle->addItem(QStringLiteral("Normal"));
+        triggerStyle->addItem(QStringLiteral("Toggle"));
+        triggerStyle->addItem(QStringLiteral("Piano"));
+        triggerStyle->setCurrentIndex(
+            clip.trigger == core::TriggerStyle::Normal   ? 0
+            : clip.trigger == core::TriggerStyle::Toggle ? 1
+                                                         : 2);
+        triggerStyle->setToolTip(QStringLiteral(
+            "Normal restarts, Toggle starts/stops, Piano plays while held."));
+        connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
+                        c.trigger = index == 0   ? core::TriggerStyle::Normal
+                                    : index == 1 ? core::TriggerStyle::Toggle
+                                                 : core::TriggerStyle::Piano;
+                    });
+                });
+        addRow(triggerSection->body(), QStringLiteral("Style"), triggerStyle);
+
+        auto* beatSnap = new QComboBox(clipBody_);
+        const struct {
+            const char* label;
+            int value;
+        } kSnaps[] = {
+            {"Composition Determined", 0}, {"None", -1},     {"8 Bars", 7},
+            {"4 Bars", 4},                 {"2 Bars", 3},    {"1 Bar", 2},
+            {"1/2 Bar", 5},                {"1/4 Bar", 6},   {"1 Beat", 1},
+        };
+        for (const auto& entry : kSnaps)
+            beatSnap->addItem(QString::fromLatin1(entry.label), entry.value);
+        int snapIndex = beatSnap->findData(clip.beat_snap);
+        if (snapIndex < 0) snapIndex = 0;
+        beatSnap->setCurrentIndex(snapIndex);
+        beatSnap->setToolTip(QStringLiteral(
+            "Wait for a beat/bar boundary before this clip starts."));
+        connect(beatSnap, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps, beatSnap](int index) {
+                    const int value = beatSnap->itemData(index).toInt();
+                    updateClipProps([value](core::Clip& c) { c.beat_snap = value; });
+                });
+        addRow(triggerSection->body(), QStringLiteral("Beat snap"), beatSnap);
+
+        auto* ignoreColumn = new QCheckBox(QStringLiteral("Ignore column trigger"), clipBody_);
+        ignoreColumn->setChecked(clip.ignore_column);
+        connect(ignoreColumn, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.ignore_column = on; });
+        });
+        triggerSection->body()->addWidget(ignoreColumn);
+        addNote(triggerSection->body(),
+                QStringLiteral("Clip target and fader start use the clip's own layer "
+                               "for now."));
+    }
+
     // --- autopilot: what plays after this clip ends ---
     {
         auto* autopilot = new QComboBox(clipBody_);
@@ -3244,17 +3795,91 @@ void MainWindow::rebuildInspector() {
         autopilot->addItem(QStringLiteral("First clip"));
         autopilot->addItem(QStringLiteral("Last clip"));
         autopilot->setCurrentIndex(static_cast<int>(clip.autopilot));
+
+        auto* autopilotDuration = new QComboBox(clipBody_);
+        autopilotDuration->addItem(QStringLiteral("On clip end"));
+        autopilotDuration->addItem(QStringLiteral("Beats"));
+        autopilotDuration->addItem(QStringLiteral("Seconds"));
+        autopilotDuration->setCurrentIndex(
+            clip.autopilot_duration_type == core::AutopilotDuration::Beats     ? 1
+            : clip.autopilot_duration_type == core::AutopilotDuration::Seconds ? 2
+                                                                              : 0);
+        auto* autopilotLength = new QDoubleSpinBox(clipBody_);
+        autopilotLength->setRange(0.25, 128.0);
+        autopilotLength->setDecimals(2);
+        autopilotLength->setSingleStep(0.25);
+        autopilotLength->setValue(clip.autopilot_duration);
+        autopilotLength->setSuffix(
+            clip.autopilot_duration_type == core::AutopilotDuration::Seconds
+                ? QStringLiteral(" s")
+                : QStringLiteral(" beats"));
+        auto* autopilotRandom = new QComboBox(clipBody_);
+        autopilotRandom->addItem(QStringLiteral("Any"));
+        autopilotRandom->addItem(QStringLiteral("Other"));
+        autopilotRandom->addItem(QStringLiteral("Bag"));
+        autopilotRandom->setCurrentIndex(static_cast<int>(clip.autopilot_random));
+        auto* autopilotLoop = new QCheckBox(QStringLiteral("Loop"), clipBody_);
+        autopilotLoop->setChecked(clip.autopilot_loop);
+
+        auto enableAutopilotFields = [=](bool on) {
+            autopilotDuration->setEnabled(on);
+            autopilotLength->setEnabled(on && autopilotDuration->currentIndex() != 0);
+            autopilotRandom->setEnabled(on);
+            autopilotLoop->setEnabled(on);
+        };
+
         connect(autopilot, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
+                [updateClipProps, enableAutopilotFields](int index) {
                     updateClipProps([index](core::Clip& c) {
                         c.autopilot = static_cast<core::Autopilot>(index);
                     });
+                    enableAutopilotFields(index != 0);
                 });
-        if (mediaClip)
+        connect(autopilotDuration, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps, autopilotLength, enableAutopilotFields,
+                 autopilot](int index) {
+                    const auto type = index == 1   ? core::AutopilotDuration::Beats
+                                      : index == 2 ? core::AutopilotDuration::Seconds
+                                                   : core::AutopilotDuration::OnEnd;
+                    updateClipProps([type](core::Clip& c) {
+                        c.autopilot_duration_type = type;
+                    });
+                    autopilotLength->setSuffix(
+                        type == core::AutopilotDuration::Seconds
+                            ? QStringLiteral(" s")
+                            : QStringLiteral(" beats"));
+                    enableAutopilotFields(autopilot->currentIndex() != 0);
+                });
+        connect(autopilotLength, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [updateClipProps](double value) {
+                    updateClipProps([value](core::Clip& c) {
+                        c.autopilot_duration = static_cast<float>(value);
+                    });
+                });
+        connect(autopilotRandom, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateClipProps](int index) {
+                    updateClipProps([index](core::Clip& c) {
+                        c.autopilot_random = static_cast<core::AutopilotRandom>(index);
+                    });
+                });
+        connect(autopilotLoop, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.autopilot_loop = on; });
+        });
+
+        if (mediaClip) {
             addRow(autopilotSection, QStringLiteral("Action"), autopilot);
-        else
+            addRow(autopilotSection, QStringLiteral("Duration"), autopilotDuration);
+            addRow(autopilotSection, QStringLiteral("Length"), autopilotLength);
+            addRow(autopilotSection, QStringLiteral("Random"), autopilotRandom);
+            autopilotSection->addWidget(autopilotLoop);
+            addNote(autopilotSection,
+                    QStringLiteral("Beats/Seconds count from the moment the clip starts; "
+                                   "on clip end uses the media end."));
+            enableAutopilotFields(clip.autopilot != core::Autopilot::Off);
+        } else {
             addNote(autopilotSection,
                     QStringLiteral("Autopilot advances when a media clip ends."));
+        }
     }
 
     clipForm_->addStretch();
@@ -3296,6 +3921,78 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Ke
     QMainWindow::keyPressEvent(event);
 }
 
+void MainWindow::advanceAutopilotLocked(size_t layer, const core::Clip& clip) {
+    if (clip.autopilot == core::Autopilot::Off) return;
+    auto& rt = mix_.layers[layer];
+    if (!rt.active) return;
+    const auto& clips = comp_.layers[layer].clips;
+    std::vector<size_t> occupied;
+    occupied.reserve(clips.size());
+    for (size_t i = 0; i < clips.size(); ++i)
+        if (clips[i]) occupied.push_back(i);
+    if (occupied.empty()) return;
+
+    std::optional<size_t> target;
+    if (clip.autopilot == core::Autopilot::Random) {
+        if (clip.autopilot_random == core::AutopilotRandom::Other) {
+            std::vector<size_t> candidates;
+            for (size_t i : occupied)
+                if (i != *rt.active) candidates.push_back(i);
+            if (candidates.empty()) candidates = occupied;
+            target = candidates[static_cast<size_t>(std::rand()) % candidates.size()];
+        } else if (clip.autopilot_random == core::AutopilotRandom::Bag) {
+            auto& bag = autopilotBags_[static_cast<int>(layer)];
+            bag.erase(std::remove(bag.begin(), bag.end(), *rt.active), bag.end());
+            if (bag.empty()) bag = occupied;
+            if (!bag.empty()) {
+                const size_t pick = static_cast<size_t>(std::rand()) % bag.size();
+                target = bag[pick];
+                bag.erase(bag.begin() + static_cast<std::ptrdiff_t>(pick));
+            }
+        } else {
+            target = occupied[static_cast<size_t>(std::rand()) % occupied.size()];
+        }
+    } else {
+        std::vector<bool> has;
+        has.reserve(clips.size());
+        for (const auto& c : clips) has.push_back(static_cast<bool>(c));
+        if (!clip.autopilot_loop &&
+            (clip.autopilot == core::Autopilot::Next ||
+             clip.autopilot == core::Autopilot::Previous)) {
+            if (clip.autopilot == core::Autopilot::Next) {
+                for (size_t i : occupied)
+                    if (i > *rt.active) {
+                        target = i;
+                        break;
+                    }
+            } else {
+                for (size_t i : occupied)
+                    if (i < *rt.active) target = i;
+            }
+        } else {
+            const double r = static_cast<double>(std::rand() % 1000) / 1000.0;
+            target = core::autopilot_column(has, *rt.active, clip.autopilot, r);
+            if (!target && clip.autopilot_loop) {
+                if (clip.autopilot == core::Autopilot::First) target = occupied.back();
+                else if (clip.autopilot == core::Autopilot::Last) target = occupied.front();
+            }
+        }
+    }
+    if (target && (*target >= clips.size() || !clips[*target])) target.reset();
+    if (!target) {
+        rt.active_since = time_;
+        return;
+    }
+
+    rt.active = *target;
+    rt.clip_id = clips[*target] ? clips[*target]->id : 0;
+    rt.generation++;
+    rt.active_since = time_;
+    rt.queued.reset();
+    rt.queuedClear = false;
+    if (layer < errorColumn_.size()) errorColumn_[layer].reset();
+}
+
 void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
     if (layer >= mix_.layers.size() || layer >= comp_.layers.size()) return;
     auto& rt = mix_.layers[layer];
@@ -3311,18 +4008,7 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
         rt.generation++;
         return;
     }
-
-    std::vector<bool> has;
-    has.reserve(clips.size());
-    for (const auto& c : clips) has.push_back(static_cast<bool>(c));
-
-    const double r = static_cast<double>(std::rand() % 1000) / 1000.0;
-    if (auto target = core::autopilot_column(has, *rt.active, clip.autopilot, r)) {
-        rt.active = *target;
-        rt.clip_id = clips[*target] ? clips[*target]->id : 0;
-        rt.generation++;
-        rt.active_since = time_;
-    }
+    advanceAutopilotLocked(layer, clip);
 }
 void MainWindow::addVideo(const QString& path) {
     if (placeClip(makeVideoClip(path))) ensureProxyForLastClip(path.toStdString());
@@ -3515,8 +4201,9 @@ void MainWindow::trigger(int layer, int column) {
         rt.queued.reset();
         rt.queuedClear = false;
         errorColumn_[layer].reset();
-    } else if (comp_.launch_quantise == core::LaunchQuantise::Off &&
-               clips[column]->beat_snap == 0) {
+    } else if (clips[column]->beat_snap < 0 ||
+               (comp_.launch_quantise == core::LaunchQuantise::Off &&
+                clips[column]->beat_snap == 0)) {
         applyTriggerLocked(layer, column);
     } else {
         auto& rt = mix_.layers[layer];
@@ -3617,6 +4304,164 @@ int MainWindow::firstEmptyColumn(int layer) const {
     for (size_t c = 0; c < clips.size(); ++c)
         if (!clips[c]) return static_cast<int>(c);
     return -1;
+}
+
+void MainWindow::ejectLayer(int layer) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(mix_.layers.size())) return;
+    auto& rt = mix_.layers[layer];
+    rt.active.reset();
+    rt.clip_id = 0;
+    rt.generation++;
+    rt.queued.reset();
+    rt.queuedClear = false;
+    if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+    refreshGrid();
+}
+
+void MainWindow::clearClip(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size())) return;
+    if (layer < static_cast<int>(mix_.layers.size())) {
+        auto& rt = mix_.layers[layer];
+        if (rt.active && *rt.active == static_cast<size_t>(column)) {
+            rt.active.reset();
+            rt.clip_id = 0;
+            rt.generation++;
+        }
+    }
+    clips[column].reset();
+    refreshGrid();
+    rebuildInspector();
+}
+
+void MainWindow::copyClip(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    const auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+    clipboard_ = *clips[column];
+    setStatusNotice(QStringLiteral("Clip copied"));
+}
+
+void MainWindow::pasteClip(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (!clipboard_) return;
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size())) return;
+    core::Clip pasted = *clipboard_;
+    if (clips[column] && mix_.layers.size() > static_cast<size_t>(layer) &&
+        mix_.layers[layer].active &&
+        *mix_.layers[layer].active == static_cast<size_t>(column)) {
+        mix_.layers[layer].active.reset();
+        mix_.layers[layer].clip_id = 0;
+        mix_.layers[layer].generation++;
+    }
+    pasted.id = comp_.next_id++;
+    clips[column] = pasted;
+    lastCell_ = std::make_pair(layer, column);
+    std::string file;
+    if (pasted.source.contains("settings") && pasted.source["settings"].is_object())
+        file = pasted.source["settings"].value("local_file", std::string());
+    if (file.empty()) file = pasted.source.value("path", std::string());
+    if (!file.empty() && isMediaFile(QString::fromStdString(file)))
+        ensureProxyForClip(pasted.id, file);
+    refreshGrid();
+    rebuildInspector();
+    setStatusNotice(QStringLiteral("Clip pasted"));
+}
+
+void MainWindow::duplicateClip(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    if (column < 0 || column >= static_cast<int>(comp_.layers[layer].clips.size()) ||
+        !comp_.layers[layer].clips[column])
+        return;
+    core::Clip copy = *comp_.layers[layer].clips[column];
+    int target = -1;
+    for (int c = 0; c < static_cast<int>(comp_.layers[layer].clips.size()); ++c) {
+        if (!comp_.layers[layer].clips[c]) {
+            target = c;
+            break;
+        }
+    }
+    if (target < 0) {
+        comp_.columns.push_back(core::Column{
+            "Column " + std::to_string(comp_.columns.size() + 1)});
+        for (auto& l : comp_.layers) l.clips.push_back(std::nullopt);
+        target = static_cast<int>(comp_.columns.size()) - 1;
+        rebuildGrid();
+    }
+    copy.id = comp_.next_id++;
+    comp_.layers[layer].clips[target] = copy;
+    lastCell_ = std::make_pair(layer, target);
+    std::string file;
+    if (copy.source.contains("settings") && copy.source["settings"].is_object())
+        file = copy.source["settings"].value("local_file", std::string());
+    if (file.empty()) file = copy.source.value("path", std::string());
+    if (!file.empty() && isMediaFile(QString::fromStdString(file)))
+        ensureProxyForClip(copy.id, file);
+    refreshGrid();
+    rebuildInspector();
+    setStatusNotice(QStringLiteral("Clip duplicated"));
+}
+
+void MainWindow::renameClip(int layer, int column) {
+    std::string current;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        current = clips[column]->name;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Rename clip"), QStringLiteral("Name"),
+        QLineEdit::Normal, QString::fromStdString(current), &ok);
+    if (!ok) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clips[column]->name = name.toStdString();
+    }
+    refreshGrid();
+    rebuildInspector();
+}
+
+void MainWindow::setClipColor(int layer, int column, int color) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+    clips[column]->color = std::clamp(color, 0, 8);
+    refreshGrid();
+}
+
+void MainWindow::resetClipSpeed(int layer, int column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+    auto& clip = *clips[column];
+    clip.speed = 1.0f;
+    clip.bpm_multiplier = 1.0f;
+    core::json settings = clip.source.contains("settings") &&
+                                  clip.source["settings"].is_object()
+                              ? clip.source["settings"]
+                              : core::json::object();
+    settings["speed_percent"] = core::clipSpeedPercent(clip);
+    clip.source["settings"] = settings;
+    render::SourceUpdate update;
+    update.clip_id = clip.id;
+    update.id = clip.source.value("id", std::string());
+    update.settings = settings;
+    render::sendSourceUpdate(mix_, std::move(update));
+    rebuildInspector();
 }
 
 } // namespace rona::ui
