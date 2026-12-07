@@ -32,6 +32,7 @@ struct AudioClipStatus {
     bool decoded = false; ///< PCM cache ready
     bool pending = false; ///< decode queued or running
     bool playing = false; ///< producing samples for this clip
+    bool ended = false;   ///< the clock reached the end point (once/autopilot trigger)
     uint64_t generation = 0;
     float peak = 0.0f;
 };

@@ -5,6 +5,7 @@
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
+#include "render/audio_engine.h"
 #include "render/composition_source.h"
 #include "ui/main_window.h"
 #include "ui/theme.h"
@@ -71,6 +72,8 @@ int main(int argc, char** argv) {
     {
         rona::ui::MainWindow window;
         rona::render::setMixState(window.mixState());
+        std::fprintf(stderr, "rona-audio engine running=%d\n",
+                     rona::render::AudioEngine::instance().running() ? 1 : 0);
         window.show();
         if (argc > 1) {
             const QString argument = QString::fromLocal8Bit(argv[1]);

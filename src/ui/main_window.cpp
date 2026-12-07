@@ -2105,11 +2105,15 @@ void MainWindow::syncAudioEngine() {
             // the stretcher (speed/transport mode/direction are the whole decision).
             for (const Pending& item : active) {
                 const core::Clip& clip = item.clip;
-                audioLog("out clip=%llu speed=%.2f mode=%d dir=%d need=%d muted=%d",
+                const auto head = engine.playhead(clip.id);
+                audioLog("out clip=%llu speed=%.2f mode=%d clock=%d dir=%d need=%d muted=%d "
+                         "pos=%.2f vel=%.2f out=%.2f ended=%d",
                          static_cast<unsigned long long>(clip.id), clip.speed,
-                         clip.transport_mode, clip.direction,
+                         clip.transport_mode, static_cast<int>(clip.play_mode), clip.direction,
                          core::clipNeedsStretch(clip) ? 1 : 0,
-                         engine.nativeShouldBeMuted(clip.id) ? 1 : 0);
+                         engine.nativeShouldBeMuted(clip.id) ? 1 : 0,
+                         head.seconds, head.velocity, static_cast<double>(clip.out_point),
+                         engine.status(clip.id).ended ? 1 : 0);
             }
             // A preview clip that is not also active plays its own native audio, which the
             // engine does not stretch. Log it so that case is visible.
@@ -2127,6 +2131,25 @@ void MainWindow::syncAudioEngine() {
                              core::clipNeedsStretch(clip) ? 1 : 0);
                 }
             }
+        }
+    }
+
+    // A stretched clip ends in the engine's clock, not in OBS (OBS loops natively), so
+    // once-hold/once-clear and autopilot have to be driven from here.
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+            const auto& rt = mix_.layers[l];
+            const auto& clips = comp_.layers[l].clips;
+            if (!rt.active || *rt.active >= clips.size() || !clips[*rt.active]) continue;
+            const uint64_t id = clips[*rt.active]->id;
+            if (!engine.status(id).ended) {
+                endedHandled_.erase(id);
+                continue;
+            }
+            if (!endedHandled_.insert(id).second) continue;
+            audioLog("engine ended clip=%llu", static_cast<unsigned long long>(id));
+            handleEndedLocked(l, id);
         }
     }
 #endif
@@ -2765,6 +2788,23 @@ void MainWindow::openProjectPath(const QString& path) {
     rebuildInspector();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
+
+    // Test hook: start the first clip of the project immediately, so playback paths can be
+    // exercised without driving the grid by hand.
+    if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER")) {
+        QTimer::singleShot(400, this, [this] {
+            livePreview_ = false; // a trigger must go to the output for this test hook
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                const auto& clips = comp_.layers[l].clips;
+                for (size_t c = 0; c < clips.size(); ++c) {
+                    if (!clips[c]) continue;
+                    trigger(static_cast<int>(l), static_cast<int>(c));
+                    return;
+                }
+            }
+        });
+    }
 
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;

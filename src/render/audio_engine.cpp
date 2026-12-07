@@ -59,6 +59,7 @@ struct Voice {
     float pan = 0.0f;
 
     double lastProduced = 0.0; ///< monotonic seconds of the last audible block
+    bool endedReported = false; ///< latched once the clock reaches the end
     float lastPeak = 0.0f;
     bool primed = false;
 };
@@ -68,7 +69,10 @@ public:
     bool start() {
         if (running_.load()) return true;
         bus_ = obs_source_create_private("rona_audio_bus", "Rona Audio", nullptr);
-        if (!bus_) return false;
+        if (!bus_) {
+            std::fprintf(stderr, "rona-audio: could not create the bus source\n");
+            return false;
+        }
         // Monitoring is created on the calling thread's COM apartment (WASAPI needs it),
         // so the engine is started from the Qt main thread.
         // RONA_MONITOR_DEVICE=<substring> routes monitoring to a specific device; used to
@@ -448,6 +452,7 @@ private:
             const double target = seekRequested ? seekTo : spec.position;
             voice.generation = spec.generation;
             voice.clock.seek(target);
+            voice.endedReported = false;
             voice.stretch->setRate(voice.clock.velocity());
             voice.stretch->setPitch(spec.pitch);
             voice.stretch->seek(target);
@@ -460,8 +465,13 @@ private:
 
         // Free-run. A wrap (loop / bounce / end) is the only discontinuity that needs the
         // stretcher to re-seat.
-        if (voice.clock.advance(blockSeconds))
+        if (voice.clock.advance(blockSeconds)) {
             voice.stretch->seek(voice.clock.position);
+            // A loop/end wrap invalidates a previous "ended" latch only when it actually
+            // restarts; a wrap that stops the clock latches it below.
+            if (!voice.clock.ended) voice.endedReported = false;
+        }
+        if (voice.clock.ended) voice.endedReported = true;
     }
 
     bool takeSeek(uint64_t clipId, double& seconds) {
@@ -523,6 +533,7 @@ private:
                 status.decoded = it->second->pcm != nullptr;
                 status.playing =
                     it->second->lastProduced > 0.0 && now - it->second->lastProduced < 0.5;
+                status.ended = it->second->endedReported;
                 status.peak = it->second->lastPeak;
             } else {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
@@ -557,7 +568,10 @@ private:
             AudioClipStatus status = intent;
             const auto existing = status_.find(clipId);
             if (existing != status_.end()) {
+                // `ended` and `playing` are owned by the audio thread; never downgrade them
+                // here or a finished clip would look like it is still running.
                 status.playing = existing->second.playing;
+                status.ended = existing->second.ended;
                 status.peak = existing->second.peak;
             }
             merged[clipId] = status;

@@ -230,6 +230,8 @@ private:
         int samples = 0;
     };
     std::unordered_map<uint64_t, VideoSync> videoSync_;
+    /// Clips whose engine-reported end has already been handled (once/autopilot).
+    std::unordered_set<uint64_t> endedHandled_;
     uint64_t scrubClipId_ = 0;
     bool uiScrubActive_ = false;
     bool scrubWasPlaying_ = false;
