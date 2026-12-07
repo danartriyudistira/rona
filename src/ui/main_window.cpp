@@ -58,6 +58,7 @@
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "ui/clip_cell.h"
+#include "ui/file_browser.h"
 #include "ui/interact_window.h"
 #include "ui/mod_slider.h"
 #include "ui/preview_display.h"
@@ -797,12 +798,13 @@ void MainWindow::buildUi() {
     effectsLayout->addStretch();
     browserTabs_->addTab(effectsPage, QStringLiteral("Effects"));
 
-    auto* filesPage = new QWidget(browserTabs_);
-    auto* filesLayout = new QVBoxLayout(filesPage);
-    auto* filesPlaceholder = new QLabel(QStringLiteral("Files browser"), filesPage);
-    filesPlaceholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
-    filesLayout->addWidget(filesPlaceholder);
-    filesLayout->addStretch();
+    auto* filesPage = new FileBrowser(browserTabs_);
+    filesPage->setOnFileActivated([this](const QString& path) {
+        if (isMediaFile(path))
+            addVideo(path);
+        else if (isImageFile(path))
+            placeClip(makeImageClip(path));
+    });
     browserTabs_->addTab(filesPage, QStringLiteral("Files"));
 
     bottomSplit_->addWidget(propertiesTabs_);

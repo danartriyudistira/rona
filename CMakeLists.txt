@@ -28,6 +28,8 @@ qt_add_executable(rona WIN32
     src/render/composition_source.cpp
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
+    src/ui/file_browser.cpp
+    src/ui/file_browser.h
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
     src/ui/mod_slider.cpp

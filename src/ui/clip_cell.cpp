@@ -32,7 +32,7 @@ QStringList localFiles(const QMimeData* mime) {
 bool acceptsFiles(const QMimeData* mime) {
     if (!mime || !mime->hasUrls()) return false;
     for (const QUrl& url : mime->urls())
-        if (url.isLocalFile()) return true;
+        if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) return true;
     return false;
 }
 

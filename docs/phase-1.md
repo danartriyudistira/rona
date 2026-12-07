@@ -538,6 +538,24 @@ dihormati libobs, dan kecepatan dibatasi 200% oleh media source OBS.
 - Belum ada mixer audio per clip/layer, mute/solo audio, atau routing output terpisah;
   source yang aktif diputar bersamaan pada volume master.
 
+## Files tab — file browser & favorites
+
+- Tab **Files** di panel bawah sekarang berisi file browser internal:
+  - navigasi **Back / Up / Home**, kolom path yang bisa diketik, dan refresh otomatis
+    lewat `QFileSystemModel`;
+  - tampilan ikon folder + file media/gambar; urutan folder selalu di atas;
+  - filter **Media only** (video/audio/gambar) dan kolom pencarian nama file;
+  - drag file langsung ke cell clip (payload `text/uri-list` standar);
+  - double-click file media/gambar menambahkannya ke cell kosong berikutnya;
+  - double-click folder untuk masuk.
+- **Favorites**: tombol bintang menambah/menghapus folder aktif; daftar di kiri bisa
+  di-double-click untuk lompat, klik kanan untuk buka/remove. Default: Videos, Pictures,
+  Music. Favorites dan folder terakhir disimpan di `QSettings` (`files/favorites`,
+  `files/lastPath`), jadi tetap ada setelah restart.
+- Folder yang sedang tidak tersedia (mis. drive eksternal) tetap disimpan di favorites.
+- Hanya file yang didukung yang ditampilkan saat “Media only” aktif; file lain tetap bisa
+  dilihat dengan mematikan filter, tetapi tidak bisa dijatuhkan ke cell.
+
 ## Berikutnya
 
 1. `tempo`: beat clock, BPM, tap tempo, konversi beat/detik (dengan test).
