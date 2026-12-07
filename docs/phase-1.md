@@ -638,3 +638,43 @@ keluar. Slider tidak dinonaktifkan saat interact window terbuka.
 Verifikasi: halaman uji `artifacts/test-media/html-input.html` (band berwarna + dot +
 HUD). Dengan Scroll 0.95 halaman bergerak terus (BAND 9-14 lalu BAND 16-21 dalam 3 detik);
 dengan rekaman contoh, dot berpindah mengikuti event dan halaman ter-scroll per loop.
+
+## FFmpeg dev files untuk media source (P1) - siap
+
+OBS 33 membawa FFmpeg **n8.1.2** di `stage/bin/64bit`
+(`avcodec-62.28.102`, `avformat-62.12.102`, `avutil-60.26.102`,
+`swresample-6.3.102`, `swscale-9.5.102`). Rona memakai DLL yang sama,
+bukan salinan sendiri, supaya tidak ada dua runtime FFmpeg dalam satu proses.
+
+Dev files (header + import lib MSVC) ada di `vendor/ffmpeg-dev/`, diambil dengan:
+
+```powershell
+.\scripts\bootstrap-ffmpeg-dev.ps1      # BtbN n8.1 win64 shared, ~87 MB
+```
+
+Verifikasi ABI (smoke test terpisah, link ke `vendor/ffmpeg-dev/lib`):
+
+```
+avcodec=62.28.102 avformat=62.12.102 avutil=60.26.102
+streams=2 duration=10.00s
+  #0 video h264 640x360
+  #1 audio aac
+```
+
+Angka versi itu persis sama dengan DLL OBS, jadi import lib cocok dengan runtime
+yang sudah dipakai aplikasi.
+
+Catatan integrasi: header FFmpeg 8.x tidak lagi membungkus deklarasinya dengan
+`extern "C"`, jadi dari C++ harus:
+
+```cpp
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+}
+```
+
+Langkah P1 berikutnya: source `rona_media` dengan decode thread, `FrameRing`
+ber-timestamp, pemilihan frame dari `TransportClock`, dan audio dari `PcmRing`
+yang sama (satu decoder untuk video + audio).

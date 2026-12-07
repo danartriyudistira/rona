@@ -24,7 +24,7 @@ RONA\
 | Folder | Isi | Arsip? |
 |---|---|---|
 | `src`, `tests`, `docs`, `scripts`, `shaders`, `assets`, `CMakeLists.txt` | sumber | **ya** |
-| `vendor/` | OBS runtime + header, Qt, FFmpeg, Bungee/Eigen/PFFFT, Catch2 | tidak (3 GB, bisa di-fetch ulang) |
+| `vendor/` | OBS runtime + header, Qt, FFmpeg runtime, **FFmpeg dev files** (`ffmpeg-dev/`), Bungee/Eigen/PFFFT, Catch2 | tidak (bisa di-fetch ulang) |
 | `build/` | exe + runtime hasil staging (~680 MB) | tidak (regenerable) |
 | `cache/` | proxy MP4, hasil decode audio, `logs/audio.log` | tidak |
 | `artifacts/` | media uji dan rekaman | tidak |
@@ -66,4 +66,5 @@ Kalau folder `vendor/` hilang (mis. setelah clone baru):
 .\scripts\bootstrap-qt.ps1      # Qt 6 msvc
 .\scripts\fetch-ffmpeg.ps1      # ffmpeg.exe untuk proxy + decode audio
 .\scripts\bootstrap-audio.ps1   # Bungee + Eigen + PFFFT (time-stretch)
+.\scripts\bootstrap-ffmpeg-dev.ps1  # FFmpeg 8.1 headers + import libs (custom media source)
 ```
