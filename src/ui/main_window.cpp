@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
+#include <QDir>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -50,6 +51,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -97,6 +100,28 @@ std::string clipMediaFile(const core::Clip& clip) {
         file = clip.source["settings"].value("local_file", std::string());
     if (file.empty()) file = clip.source.value("path", std::string());
     return file;
+}
+
+/// Always-on audio diagnostics. Written to %APPDATA%/Rona/logs/audio.log and truncated
+/// per run, so a user who can only launch the app still has something to send back.
+std::FILE* audioLogFile() {
+    static std::FILE* file = [] {
+        const QString dir = rona::Paths::settingsDir() + QStringLiteral("/logs");
+        QDir().mkpath(dir);
+        return std::fopen((dir + QStringLiteral("/audio.log")).toStdString().c_str(), "w");
+    }();
+    return file;
+}
+
+void audioLog(const char* format, ...) {
+    std::FILE* file = audioLogFile();
+    if (!file) return;
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(file, format, args);
+    va_end(args);
+    std::fputc('\n', file);
+    std::fflush(file);
 }
 
 QString kindOf(const core::json& source) {
@@ -1470,7 +1495,7 @@ void MainWindow::tick() {
                 .arg(clock_.bpm(), 0, 'f', 1)
                 .arg(clock_.beat(), 0, 'f', 1)
                 .arg(activeCount)
-                .arg(queuedCount);
+                .arg(queuedCount) + audioStatusText();
         if (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
             status_->setText(statusNotice_);
         else
@@ -1920,6 +1945,63 @@ void MainWindow::updateClipTransport() {
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
 }
 
+QString MainWindow::audioStatusText() {
+    uint64_t clipId = 0;
+    core::Clip clip;
+    bool found = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        // Prefer the clip selected in the Inspector when it is playing, so the readout
+        // matches what the user is looking at.
+        if (lastCell_ && lastCell_->first >= 0 &&
+            lastCell_->first < static_cast<int>(mix_.layers.size()) &&
+            lastCell_->first < static_cast<int>(comp_.layers.size())) {
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            const auto& rt = mix_.layers[layer];
+            const auto& clips = comp_.layers[layer].clips;
+            if (rt.active && static_cast<int>(*rt.active) == column &&
+                column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                clip = *clips[column];
+                found = true;
+            }
+        }
+        if (!found) {
+            for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+                const auto& rt = mix_.layers[l];
+                const auto& clips = comp_.layers[l].clips;
+                if (!rt.active || *rt.active >= clips.size() || !clips[*rt.active]) continue;
+                clip = *clips[*rt.active];
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) return QString();
+    clipId = clip.id;
+
+#if defined(RONA_HAVE_OBS)
+    const auto status = render::AudioEngine::instance().status(clipId);
+    QString state;
+    const bool hasFile = !clipMediaFile(clip).empty();
+    if (!hasFile) {
+        state = QStringLiteral("native (tanpa file media)");
+    } else if (!core::clipNeedsStretch(clip)) {
+        state = QStringLiteral("native");
+    } else if (status.playing) {
+        state = QStringLiteral("stretch %1x")
+                    .arg(static_cast<double>(core::clipPlaybackRate(clip)), 0, 'f', 2);
+    } else if (status.pending) {
+        state = QStringLiteral("decode…");
+    } else {
+        state = QStringLiteral("GAGAL, native");
+    }
+    return QStringLiteral("  •  audio: ") + state;
+#else
+    return QString();
+#endif
+}
+
 void MainWindow::syncAudioEngine() {
 #if defined(RONA_HAVE_OBS)
     auto& engine = render::AudioEngine::instance();
@@ -1997,25 +2079,22 @@ void MainWindow::syncAudioEngine() {
     const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
 
-    if (qEnvironmentVariableIsSet("RONA_AUDIO_LOG")) {
+    {
         static double nextLog = 0.0;
         if (time_ >= nextLog) {
             nextLog = time_ + 1.0;
-            std::fprintf(stderr,
-                         "rona-audio need=%d specs=%d voices=%d peak=%.3f drift=%.0fms\n",
-                         static_cast<int>(pending.size()), specCount,
-                         engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
+            audioLog("need=%d specs=%d voices=%d peak=%.3f drift=%.0fms",
+                     static_cast<int>(pending.size()), specCount,
+                     engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
             // One line per active clip: enough to see why a clip does or does not take
             // the stretcher (speed/transport mode/direction are the whole decision).
             for (const Pending& item : active) {
                 const core::Clip& clip = item.clip;
-                std::fprintf(
-                    stderr,
-                    "rona-audio out clip=%llu speed=%.2f mode=%d dir=%d need=%d muted=%d\n",
-                    static_cast<unsigned long long>(clip.id), clip.speed,
-                    clip.transport_mode, clip.direction,
-                    core::clipNeedsStretch(clip) ? 1 : 0,
-                    engine.nativeShouldBeMuted(clip.id) ? 1 : 0);
+                audioLog("out clip=%llu speed=%.2f mode=%d dir=%d need=%d muted=%d",
+                         static_cast<unsigned long long>(clip.id), clip.speed,
+                         clip.transport_mode, clip.direction,
+                         core::clipNeedsStretch(clip) ? 1 : 0,
+                         engine.nativeShouldBeMuted(clip.id) ? 1 : 0);
             }
             // A preview clip that is not also active plays its own native audio, which the
             // engine does not stretch. Log it so that case is visible.
@@ -2027,12 +2106,10 @@ void MainWindow::syncAudioEngine() {
                     });
                 if (!alsoActive) {
                     const core::Clip& clip = *mix_.preview.clip;
-                    std::fprintf(stderr,
-                                 "rona-audio preview clip=%llu speed=%.2f mode=%d "
-                                 "need=%d (native audio, not stretched)\n",
-                                 static_cast<unsigned long long>(clip.id), clip.speed,
-                                 clip.transport_mode,
-                                 core::clipNeedsStretch(clip) ? 1 : 0);
+                    audioLog("preview clip=%llu speed=%.2f mode=%d need=%d (native audio)",
+                             static_cast<unsigned long long>(clip.id), clip.speed,
+                             clip.transport_mode,
+                             core::clipNeedsStretch(clip) ? 1 : 0);
                 }
             }
         }
@@ -2094,16 +2171,23 @@ void MainWindow::enforceUiTransport() {
         if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
             // When the stretcher owns (or is about to own) this clip's audio, the native
             // source has to stay silent or the two paths would play on top of each other.
+            // Mute *and* zero the fader: mute covers the mixer, the fader covers any
+            // monitoring path that is post-fader, so no pitch-shifted copy can leak.
             const bool stretched =
                 render::AudioEngine::instance().nativeShouldBeMuted(entry.clip.id);
-            if (obs_source_muted(source) != stretched) {
-                obs_source_set_muted(source, stretched);
-                if (qEnvironmentVariableIsSet("RONA_AUDIO_LOG"))
-                    std::fprintf(stderr, "rona-audio clip=%llu native muted=%d\n",
-                                 static_cast<unsigned long long>(entry.clip.id),
-                                 stretched ? 1 : 0);
-            }
-            if (!stretched) {
+            if (stretched) {
+                if (!obs_source_muted(source)) obs_source_set_muted(source, true);
+                if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
+                if (nativeMutedIds_.insert(entry.clip.id).second) {
+                    audioLog("native muted clip=%llu (stretcher owns)",
+                             static_cast<unsigned long long>(entry.clip.id));
+                }
+            } else {
+                if (obs_source_muted(source)) obs_source_set_muted(source, false);
+                if (nativeMutedIds_.erase(entry.clip.id) > 0) {
+                    audioLog("native restored clip=%llu (native playback)",
+                             static_cast<unsigned long long>(entry.clip.id));
+                }
                 if (!obs_source_get_monitoring_enabled(source))
                     obs_source_set_monitoring_enabled(source, true);
                 const float gain =

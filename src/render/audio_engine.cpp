@@ -155,6 +155,7 @@ public:
         decoded_.clear();
         empty_.clear();
         decoding_.clear();
+        failed_.clear();
         queue_.clear();
     }
 
@@ -170,6 +171,10 @@ private:
         {
             std::lock_guard<std::mutex> lock(decodeMutex_);
             if (decoded_.count(path) || empty_.count(path) || decoding_.count(path)) return;
+            // Transient failures (ffmpeg missing, decode error) are retried, but not more
+            // than once every few seconds, so a bad file cannot spin the decoder.
+            const auto failed = failed_.find(path);
+            if (failed != failed_.end() && failed->second >= 2) return; // give up, keep native
             decoding_.insert(path);
             queue_.push_back(path);
         }
@@ -180,6 +185,15 @@ private:
         std::lock_guard<std::mutex> lock(decodeMutex_);
         const auto it = decoded_.find(path);
         return it != decoded_.end() ? it->second : nullptr;
+    }
+
+    /// True while the engine still intends to decode this path. Caller holds decodeMutex_.
+    bool decodePendingLocked(const std::string& path) const {
+        if (decoded_.count(path)) return false;
+        if (empty_.count(path)) return false;
+        const auto failed = failed_.find(path);
+        if (failed != failed_.end() && failed->second >= 2) return false;
+        return true;
     }
 
     void decodeThreadMain() {
@@ -205,10 +219,16 @@ private:
 
             lock.lock();
             decoding_.erase(path);
-            if (pcm)
+            if (pcm) {
                 decoded_[path] = std::move(pcm);
-            else
-                empty_.insert(path); // no audio track (or undecodable): stop retrying
+                failed_.erase(path);
+                empty_.erase(path);
+            } else if (reason == "no audio track") {
+                // A genuinely silent file: do not retry every tick.
+                empty_.insert(path);
+            } else {
+                ++failed_[path];
+            }
         }
     }
 
@@ -425,8 +445,7 @@ private:
             } else {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
                 status.decoded = decoded_.count(spec.path) > 0;
-                // "Pending" means: not ready yet and not known to have no audio track.
-                status.pending = !status.decoded && empty_.count(spec.path) == 0;
+                status.pending = decodePendingLocked(spec.path);
             }
             status.generation = spec.generation;
             next[spec.clipId] = status;
@@ -446,7 +465,7 @@ private:
                 AudioClipStatus status;
                 status.generation = spec.generation;
                 status.decoded = decoded_.count(spec.path) > 0;
-                status.pending = !status.decoded && empty_.count(spec.path) == 0;
+                status.pending = decodePendingLocked(spec.path);
                 intents[spec.clipId] = status;
             }
         }
@@ -492,6 +511,7 @@ private:
     std::deque<std::string> queue_;
     std::unordered_set<std::string> decoding_;
     std::unordered_set<std::string> empty_;
+    std::unordered_map<std::string, int> failed_; ///< failed decode attempts, capped at 2
     std::unordered_map<std::string, std::shared_ptr<const media::PcmClip>> decoded_;
     bool decodingRunning_ = true;
 };
