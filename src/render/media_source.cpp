@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <obs.h>
@@ -24,8 +25,29 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include "core/transport_clock.h"
+
 namespace rona::render {
 namespace {
+
+constexpr int64_t kNoSeek = INT64_MIN;
+/// A jump bigger than this (seconds) makes the source ask the decoder to seek instead of
+/// decoding forward towards the target.
+constexpr double kSeekThreshold = 0.40;
+
+// --- playhead shared with the rest of the engine ---------------------------
+
+std::mutex g_playheadMutex;
+std::unordered_map<uint64_t, double> g_playheads;
+
+bool externalPlayhead(uint64_t clipId, double& seconds) {
+    if (clipId == 0) return false;
+    std::lock_guard<std::mutex> lock(g_playheadMutex);
+    const auto it = g_playheads.find(clipId);
+    if (it == g_playheads.end()) return false;
+    seconds = it->second;
+    return true;
+}
 
 /// One decoded frame in the format the GPU wants, so the graphics thread only uploads.
 struct DecodedFrame {
@@ -38,28 +60,33 @@ struct DecodedFrame {
 
 struct MediaSource {
     std::string path;
+    uint64_t clipId = 0;
 
     // Decoder thread.
     std::thread decoder;
     std::atomic<bool> running{false};
-    std::thread::id decoderThread;
+    std::atomic<int64_t> seekRequestNs{kNoSeek};
 
-    // Frames leave the decoder here; the graphics thread takes the newest due frame.
     std::mutex queueMutex;
     std::condition_variable queueCv;
     std::deque<DecodedFrame> queue;
     static constexpr size_t kMaxQueued = 8;
     uint64_t nextSerial = 1;
 
+    // Clock: owned here until the audio engine publishes a playhead for this clip.
+    core::TransportClock clock;
+    bool primed = false;
+    double rate = 1.0;
+    double inPoint = 0.0;
+    double outPoint = 0.0;
+    int clockMode = 0;
+
     // Render state (graphics thread only).
     gs_texture_t* texture = nullptr;
     uint64_t uploadedSerial = 0;
-
-    // Playhead for the skeleton: advances with obs ticks.
-    int64_t clockNs = 0;
-    bool clockStarted = false;
     DecodedFrame current;
     bool hasCurrent = false;
+    int64_t lastPtsNs = kNoSeek;
 
     int width = 0;
     int height = 0;
@@ -81,7 +108,8 @@ struct SwsCache {
 };
 
 /// Converts a decoded frame to BGRA and pushes it. Called on the decoder thread only.
-void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational timeBase) {
+void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational timeBase,
+               int64_t& dropBeforeNs) {
     if (frame->width <= 0 || frame->height <= 0) return;
 
     if (!cache.ctx || cache.width != frame->width || cache.height != frame->height ||
@@ -104,6 +132,10 @@ void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational ti
                              ? frame->best_effort_timestamp
                              : frame->pts,
                          timeBase);
+    if (dropBeforeNs != kNoSeek) {
+        if (decoded.ptsNs + 1000000 < dropBeforeNs) return; // still before the target
+        dropBeforeNs = kNoSeek;                             // landed on/after it
+    }
     decoded.bgra.resize(static_cast<size_t>(decoded.width) * decoded.height * 4);
 
     uint8_t* dst[4] = {decoded.bgra.data(), nullptr, nullptr, nullptr};
@@ -123,8 +155,6 @@ void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational ti
 }
 
 void decodeLoop(MediaSource* self) {
-    self->decoderThread = std::this_thread::get_id();
-
     AVFormatContext* format = nullptr;
     if (avformat_open_input(&format, self->path.c_str(), nullptr, nullptr) != 0) {
         std::fprintf(stderr, "rona-media: cannot open %s\n", self->path.c_str());
@@ -167,22 +197,41 @@ void decodeLoop(MediaSource* self) {
     self->height = context->height;
     self->duration = format->duration > 0 ? format->duration / static_cast<double>(AV_TIME_BASE)
                                           : 0.0;
-    if (stream->avg_frame_rate.den > 0)
-        self->fps = av_q2d(stream->avg_frame_rate);
+    if (stream->avg_frame_rate.den > 0) self->fps = av_q2d(stream->avg_frame_rate);
     if (self->fps <= 1.0 || self->fps > 240.0) self->fps = 30.0;
 
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     SwsCache sws;
+    int64_t dropBeforeNs = kNoSeek;
+    bool eof = false;
 
     while (self->running.load()) {
+        const int64_t request = self->seekRequestNs.exchange(kNoSeek);
+        if (request != kNoSeek) {
+            const int64_t target =
+                av_rescale_q(request, AVRational{1, 1000000000}, stream->time_base);
+            av_seek_frame(format, streamIndex, target, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(context);
+            dropBeforeNs = request;
+            eof = false;
+            {
+                std::lock_guard<std::mutex> lock(self->queueMutex);
+                self->queue.clear();
+            }
+            self->queueCv.notify_all();
+        }
+
+        if (eof) {
+            // Nothing left to decode until the clock asks for a different position.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+
         const int read = av_read_frame(format, packet);
         if (read == AVERROR_EOF) {
-            // Skeleton behaviour: loop the file at EOF.
-            avcodec_flush_buffers(context);
-            av_seek_frame(format, streamIndex, 0, AVSEEK_FLAG_BACKWARD);
+            eof = true;
             av_packet_unref(packet);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
         if (read < 0) break;
@@ -190,7 +239,7 @@ void decodeLoop(MediaSource* self) {
         if (packet->stream_index == streamIndex) {
             if (avcodec_send_packet(context, packet) == 0) {
                 while (avcodec_receive_frame(context, frame) == 0) {
-                    pushFrame(self, frame, sws, stream->time_base);
+                    pushFrame(self, frame, sws, stream->time_base, dropBeforeNs);
                     av_frame_unref(frame);
                 }
             }
@@ -209,12 +258,23 @@ void decodeLoop(MediaSource* self) {
 
 const char* mediaName(void*) { return "Rona Media"; }
 
+void readSettings(MediaSource* self, obs_data_t* settings) {
+    self->clipId = static_cast<uint64_t>(obs_data_get_int(settings, "clip_id"));
+    self->inPoint = obs_data_get_double(settings, "in_point");
+    self->outPoint = obs_data_get_double(settings, "out_point");
+    self->clockMode = static_cast<int>(obs_data_get_int(settings, "play_mode"));
+    const int speed = static_cast<int>(obs_data_get_int(settings, "speed_percent"));
+    self->rate = speed > 0 ? std::clamp(speed / 100.0, 0.01, 8.0) : 1.0;
+    self->primed = false; // settings changed: re-seat on the next tick
+}
+
 void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
     (void)source;
     auto* self = new MediaSource();
     const char* path = obs_data_get_string(settings, "local_file");
     if (!path || !*path) path = obs_data_get_string(settings, "path");
     self->path = path ? path : "";
+    readSettings(self, settings);
 
     if (self->path.empty()) {
         self->decodeError.store(1);
@@ -224,6 +284,11 @@ void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
     self->running.store(true);
     self->decoder = std::thread([self] { decodeLoop(self); });
     return self;
+}
+
+void mediaUpdate(void* data, obs_data_t* settings) {
+    auto* self = static_cast<MediaSource*>(data);
+    if (self) readSettings(self, settings);
 }
 
 void mediaDestroy(void* data) {
@@ -252,26 +317,70 @@ uint32_t mediaHeight(void* data) {
 
 void mediaTick(void* data, float seconds) {
     auto* self = static_cast<MediaSource*>(data);
-    if (!self) return;
+    if (!self || !self->running.load()) return;
 
-    std::deque<DecodedFrame> taken;
+    const double mediaEnd = self->duration > 0.0 ? self->duration : self->outPoint;
+    const double in = std::clamp(self->inPoint, 0.0, std::max(0.0, mediaEnd));
+    double out = self->outPoint > in ? self->outPoint : mediaEnd;
+    out = std::clamp(out, in, std::max(in, mediaEnd));
+    self->clock.setRange(in, out);
+    self->clock.rate = self->rate;
+    self->clock.mode = static_cast<core::ClockMode>(std::clamp(self->clockMode, 0, 4));
+
+    // The audio engine's playhead wins when it has one for this clip; otherwise the source
+    // runs its own clock so a clip without audio still plays.
+    double published = 0.0;
+    const bool followsEngine = externalPlayhead(self->clipId, published);
+    if (followsEngine) {
+        if (!self->primed || std::fabs(published - self->clock.position) > 0.20) {
+            self->clock.seek(published);
+            self->primed = true;
+        } else {
+            self->clock.position = published;
+        }
+    } else {
+        if (!self->primed) {
+            self->clock.seek(in);
+            self->primed = true;
+        } else {
+            self->clock.advance(seconds);
+        }
+    }
+
+    const int64_t targetNs = static_cast<int64_t>(self->clock.position * 1e9);
+
+    // Pull every frame that is due; the newest wins so a slow frame never accumulates lag.
+    DecodedFrame taken;
+    bool gotFrame = false;
+    int64_t newest = kNoSeek;
     {
         std::lock_guard<std::mutex> lock(self->queueMutex);
-        if (!self->clockStarted && !self->queue.empty()) {
-            self->clockNs = self->queue.front().ptsNs;
-            self->clockStarted = true;
-        }
-        if (self->clockStarted) self->clockNs += static_cast<int64_t>(seconds * 1e9);
-        while (!self->queue.empty() && self->queue.front().ptsNs <= self->clockNs) {
-            taken.push_back(std::move(self->queue.front()));
+        if (!self->queue.empty()) newest = self->queue.back().ptsNs;
+        while (!self->queue.empty() && self->queue.front().ptsNs <= targetNs) {
+            taken = std::move(self->queue.front());
             self->queue.pop_front();
+            gotFrame = true;
         }
     }
     self->queueCv.notify_all();
 
-    if (!taken.empty()) {
-        self->current = std::move(taken.back());
+    if (gotFrame) {
+        self->current = std::move(taken);
         self->hasCurrent = true;
+        self->lastPtsNs = self->current.ptsNs;
+    }
+
+    // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub).
+    const int64_t anchor = self->lastPtsNs != kNoSeek ? self->lastPtsNs : newest;
+    const bool farBehind = anchor != kNoSeek &&
+                           targetNs - anchor > static_cast<int64_t>(kSeekThreshold * 1e9);
+    const bool farAhead = anchor != kNoSeek &&
+                          anchor - targetNs > static_cast<int64_t>(kSeekThreshold * 1e9);
+    if (!self->hasCurrent || farBehind || farAhead) {
+        if (self->seekRequestNs.load() == kNoSeek) {
+            self->seekRequestNs.store(targetNs);
+            self->lastPtsNs = kNoSeek;
+        }
     }
 }
 
@@ -291,11 +400,11 @@ void mediaRender(void* data, gs_effect_t* effect) {
                                           GS_BGRA, 1, planes, 0);
         self->uploadedSerial = self->current.serial;
     }
+
     if (self->texture) {
-        // obs_source_draw needs an active effect, so run the base effect for one pass.
-        gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-        if (effect) {
-            while (gs_effect_loop(effect, "Draw"))
+        gs_effect_t* base = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+        if (base) {
+            while (gs_effect_loop(base, "Draw"))
                 obs_source_draw(self->texture, 0, 0, 0, 0, false);
         }
     }
@@ -308,6 +417,7 @@ const obs_source_info kMediaInfo = [] {
     info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
     info.get_name = mediaName;
     info.create = mediaCreate;
+    info.update = mediaUpdate;
     info.destroy = mediaDestroy;
     info.get_width = mediaWidth;
     info.get_height = mediaHeight;
@@ -323,6 +433,16 @@ bool registerMediaSource() {
     return true;
 }
 
+void setExternalPlayhead(uint64_t clipId, double seconds) {
+    std::lock_guard<std::mutex> lock(g_playheadMutex);
+    g_playheads[clipId] = seconds;
+}
+
+void clearExternalPlayheads() {
+    std::lock_guard<std::mutex> lock(g_playheadMutex);
+    g_playheads.clear();
+}
+
 } // namespace rona::render
 
 #else
@@ -330,6 +450,8 @@ bool registerMediaSource() {
 namespace rona::render {
 
 bool registerMediaSource() { return false; }
+void setExternalPlayhead(uint64_t, double) {}
+void clearExternalPlayheads() {}
 
 } // namespace rona::render
 

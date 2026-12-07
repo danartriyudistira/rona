@@ -65,6 +65,7 @@
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
+#include "render/media_source.h"
 #include "ui/clip_cell.h"
 #include "ui/file_browser.h"
 #include "ui/interact_window.h"
@@ -613,6 +614,7 @@ void MainWindow::buildUi() {
         clipboard_.reset();
         render::clearProxies();
         render::AudioEngine::instance().clearCache();
+                render::clearExternalPlayheads();
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
     });
@@ -2303,6 +2305,14 @@ void MainWindow::syncAudioEngine() {
     const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
 
+    // Rona's own decoder follows the engine clock; publishing it here is what makes the
+    // native source frame-accurate instead of keyframe-based.
+    for (const Pending& item : active) {
+        if (item.clip.source.value("id", std::string()) != "rona_media") continue;
+        const auto head = engine.playhead(item.clip.id);
+        if (head.valid) render::setExternalPlayhead(item.clip.id, head.seconds);
+    }
+
     {
         static double nextLog = 0.0;
         if (time_ >= nextLog) {
@@ -3018,6 +3028,7 @@ void MainWindow::openProjectPath(const QString& path) {
     clipboard_.reset();
     render::clearProxies();
     render::AudioEngine::instance().clearCache();
+                render::clearExternalPlayheads();
     projectPath_ = path.toStdString();
     rebuildGrid();
     refreshGrid();

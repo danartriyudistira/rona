@@ -697,3 +697,20 @@ benar-benar maju.
 Belum: clock belum `TransportClock` (masih dari tick OBS), belum ada seek/trim/loop point,
 belum ada audio dari decoder yang sama, belum ada jalur YUV/hwaccel (sekarang konversi
 BGRA di CPU).
+
+### P1 langkah 2: `rona_media` mengikuti clock - jalan
+
+- Engine mempublikasikan playhead per clip (`render::setExternalPlayhead`), source
+  membacanya di `video_tick` dan hanya melakukan seek kalau lompatan > 400 ms
+  (trigger, loop, scrub). Selain itu frame dipilih dari posisi media, bukan keyframe.
+- Decoder mendapat permintaan seek lewat `av_seek_frame(..., AVSEEK_FLAG_BACKWARD)` +
+  `avcodec_flush_buffers`, lalu membuang frame sampai target. Itu yang membuat playback
+  normal tidak pernah menyentuh keyframe.
+- Kalau belum ada playhead dari engine (clip tanpa audio), source memakai `TransportClock`
+  sendiri dari `in_point`/`out_point`/`play_mode`/`speed_percent` di settings.
+
+Verifikasi: `native-clock-full.syntetika` (speed 0.5, out 10 s). Penghitung pada pola uji
+menunjukkan `3` lalu `5` setelah 4 detik dinding - tepat 2 detik media pada 0.5x, jadi
+speed dan pemilihan frame mengikuti clock.
+
+Belum: audio dari decoder yang sama, uji scrub/loop berat, dan jalur YUV/hwaccel.

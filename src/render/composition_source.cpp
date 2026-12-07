@@ -294,8 +294,8 @@ obs_data_t* buildSourceSettings(const core::json& source) {
 }
 
 obs_source_t* createClipSource(const core::json& source, const std::string& name,
-                               const std::string& proxy = {},
-                               int speedPercent = -1) {
+                               const std::string& proxy = {}, int speedPercent = -1,
+                               const core::Clip* clip = nullptr) {
     const std::string id = sourceId(source);
     if (id.empty()) return nullptr;
 
@@ -305,6 +305,14 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
         obs_data_set_string(settings, "local_file", proxy.c_str());
     }
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
+    if (id == "rona_media" && clip) {
+        // Rona's own decoder needs the transport-owned values; OBS's ffmpeg_source reads
+        // them from its own media interface instead.
+        obs_data_set_int(settings, "clip_id", static_cast<long long>(clip->id));
+        obs_data_set_double(settings, "in_point", clip->in_point >= 0.0f ? clip->in_point : 0.0);
+        obs_data_set_double(settings, "out_point", clip->out_point > 0.0f ? clip->out_point : 0.0);
+        obs_data_set_int(settings, "play_mode", static_cast<int>(clip->play_mode));
+    }
     obs_source_t* created = obs_source_create_private(id.c_str(), name.c_str(), settings);
     obs_data_release(settings);
     // Audio monitoring is enabled from the UI thread (see enforceUiTransport): the
@@ -692,10 +700,11 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         if (it != g_proxies.end()) proxy = it->second;
     }
     const bool media = isMediaSource(sourceId(clip.source));
+    const bool nativeMedia = sourceId(clip.source) == "rona_media";
     const int speedPercent = core::clipSpeedPercent(clip);
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
-                         media ? speedPercent : -1);
+                         (media || nativeMedia) ? speedPercent : -1, &clip);
     if (source) {
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
