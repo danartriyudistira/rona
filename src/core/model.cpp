@@ -173,6 +173,9 @@ void to_json(json& j, const Clip& v) {
              {"channels", v.channels},
              {"volume_db", v.volume_db},
              {"pan", v.pan},
+             {"pitch", v.pitch},
+             {"stretch_mode", v.stretch_mode},
+             {"av_offset_ms", v.av_offset_ms},
              {"clip_target", v.clip_target},
              {"transport_mode", v.transport_mode},
              {"direction", v.direction},
@@ -246,7 +249,11 @@ void from_json(const json& j, Clip& v) {
     v.resize_mode = value_or<int>(j, "resize_mode", 1);
     v.channels = value_or<std::array<bool, 4>>(j, "channels", {true, true, true, true});
     v.volume_db = value_or<float>(j, "volume_db", 0.0f);
-    v.pan = value_or<float>(j, "pan", 0.0f);
+    v.pan = std::clamp(value_or<float>(j, "pan", 0.0f), -1.0f, 1.0f);
+    v.pitch = std::clamp(value_or<float>(j, "pitch", 1.0f), 0.25f, 4.0f);
+    v.stretch_mode = std::clamp(value_or<int>(j, "stretch_mode", 0), 0, 2);
+    v.av_offset_ms =
+        std::clamp(value_or<float>(j, "av_offset_ms", 0.0f), -200.0f, 200.0f);
     v.clip_target = value_or<int>(j, "clip_target", 0);
     v.transport_mode = value_or<int>(j, "transport_mode", 0);
     v.direction = value_or<int>(j, "direction", 0);

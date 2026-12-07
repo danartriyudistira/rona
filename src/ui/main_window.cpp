@@ -60,6 +60,7 @@
 #include "media/proxy.h"
 #include "platform/paths.h"
 #include "render/composition_source.h"
+#include "render/audio_engine.h"
 #include "ui/clip_cell.h"
 #include "ui/file_browser.h"
 #include "ui/interact_window.h"
@@ -87,6 +88,15 @@ bool isAudioFile(const QString& path) {
     static const QStringList suffixes = {"mp3", "wav", "ogg", "aac",
                                          "flac", "m4a", "opus"};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+/// File behind a clip's media source, or empty for generators/ISF/cameras.
+std::string clipMediaFile(const core::Clip& clip) {
+    std::string file;
+    if (clip.source.contains("settings") && clip.source["settings"].is_object())
+        file = clip.source["settings"].value("local_file", std::string());
+    if (file.empty()) file = clip.source.value("path", std::string());
+    return file;
 }
 
 QString kindOf(const core::json& source) {
@@ -529,6 +539,7 @@ void MainWindow::buildUi() {
         autopilotBags_.clear();
         clipboard_.reset();
         render::clearProxies();
+        render::AudioEngine::instance().clearCache();
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
     });
@@ -1530,6 +1541,7 @@ void MainWindow::tick() {
     updateClipModulation();
     updateClipTransport();
     enforceUiTransport();
+    syncAudioEngine();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -1908,6 +1920,78 @@ void MainWindow::updateClipTransport() {
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
 }
 
+void MainWindow::syncAudioEngine() {
+#if defined(RONA_HAVE_OBS)
+    auto& engine = render::AudioEngine::instance();
+    if (!engine.running()) return;
+
+    struct Pending {
+        core::Clip clip;
+        uint64_t generation = 0;
+    };
+    std::vector<Pending> pending;
+    // Diagnostic switch: force every clip through the stretcher so the audio path can be
+    // validated without changing the project's speed.
+    const bool forceStretch = qEnvironmentVariableIsSet("RONA_AUDIO_STRETCH");
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
+        for (size_t l = 0; l < layers; ++l) {
+            const auto& rt = mix_.layers[l];
+            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
+            const auto& slot = comp_.layers[l].clips[*rt.active];
+            if (!slot) continue;
+            if (!forceStretch && !core::clipNeedsStretch(*slot)) continue;
+            pending.push_back({*slot, rt.generation});
+        }
+    }
+
+    const double observedAt = render::AudioEngine::nowSeconds();
+    std::vector<render::AudioClipSpec> specs;
+    specs.reserve(pending.size());
+    for (const Pending& item : pending) {
+        render::AudioClipSpec spec;
+        spec.clipId = item.clip.id;
+        spec.generation = item.generation;
+        spec.path = clipMediaFile(item.clip);
+        if (spec.path.empty()) continue;
+
+        // The transport playhead stays the master: the engine extrapolates from this
+        // observation and corrects itself on the next one.
+        spec.position = clipMediaPosition(item.clip.id);
+        spec.observedAt = observedAt;
+        spec.in = item.clip.in_point >= 0.0f ? item.clip.in_point : 0.0;
+        spec.out = item.clip.out_point > 0.0f ? item.clip.out_point : 0.0;
+        spec.rate = core::clipPlaybackRate(item.clip);
+        if (item.clip.transport_mode == 2) spec.rate = 0.0f; // manual: frozen frame
+        if (item.clip.direction == 2) spec.rate = 0.0f;      // paused
+        // Diagnostic override, so the rate can be exercised without touching the project.
+        if (qEnvironmentVariableIsSet("RONA_AUDIO_RATE"))
+            spec.rate = qEnvironmentVariable("RONA_AUDIO_RATE").toFloat();
+        spec.direction = item.clip.direction == 1 ? -1 : 1;
+        spec.pitch = item.clip.pitch;
+        spec.volume = std::pow(10.0f, item.clip.volume_db / 20.0f);
+        spec.pan = item.clip.pan;
+        spec.avOffsetMs = static_cast<int>(std::lround(item.clip.av_offset_ms));
+        spec.clockMode = static_cast<int>(item.clip.play_mode);
+        specs.push_back(std::move(spec));
+    }
+
+    const float master = masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
+                                       : 1.0f;
+    engine.setScene(std::move(specs), master);
+
+    if (qEnvironmentVariableIsSet("RONA_AUDIO_LOG")) {
+        static double nextLog = 0.0;
+        if (time_ >= nextLog) {
+            nextLog = time_ + 1.0;
+            std::fprintf(stderr, "rona-audio voices=%d peak=%.3f drift=%.0fms\n",
+                         engine.activeVoices(), engine.peak(), engine.takeMaxDriftMs());
+        }
+    }
+#endif
+}
+
 void MainWindow::enforceUiTransport() {
 #if defined(RONA_HAVE_OBS)
     struct Entry {
@@ -1960,13 +2044,19 @@ void MainWindow::enforceUiTransport() {
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
         // it here on the UI thread rather than in the render thread that creates sources.
         if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
-            if (!obs_source_get_monitoring_enabled(source))
-                obs_source_set_monitoring_enabled(source, true);
-            const float gain =
-                masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
-                              : 1.0f;
-            if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
-                obs_source_set_volume(source, gain);
+            // When the stretcher owns this clip's audio, the native source has to stay
+            // silent or the two paths would play on top of each other.
+            const bool stretched = render::AudioEngine::instance().ownsAudio(entry.clip.id);
+            if (obs_source_muted(source) != stretched) obs_source_set_muted(source, stretched);
+            if (!stretched) {
+                if (!obs_source_get_monitoring_enabled(source))
+                    obs_source_set_monitoring_enabled(source, true);
+                const float gain =
+                    masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
+                                  : 1.0f;
+                if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
+                    obs_source_set_volume(source, gain);
+            }
         }
         // The user is dragging the timeline playhead: do not fight the seek with
         // loop-boundary or resume logic until the drag ends.
@@ -2459,6 +2549,7 @@ void MainWindow::openProject() {
     autopilotBags_.clear();
     clipboard_.reset();
     render::clearProxies();
+    render::AudioEngine::instance().clearCache();
     projectPath_ = path.toStdString();
     rebuildGrid();
     refreshGrid();

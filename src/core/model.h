@@ -115,9 +115,18 @@ struct Clip {
     int resize_mode = 1; ///< 0 Fill, 1 Fit, 2 Stretch, 3 Original
     std::array<bool, 4> channels{true, true, true, true};
 
-    // --- audio (clip track; muted in v1 until routing lands) ---
+    // --- audio (clip track) ---
     float volume_db = 0.0f;
     float pan = 0.0f;
+    /// Pitch multiplier applied by the audio time-stretcher. 1.0 locks pitch to the
+    /// source, so changing speed/tempo never shifts the pitch.
+    float pitch = 1.0f;
+    /// 0 = auto (stretch only when rate or pitch differs from 1), 1 = off (native
+    /// playback), 2 = always (run the stretcher even at 1x).
+    int stretch_mode = 0;
+    /// A/V calibration in milliseconds, -200..200. Positive delays audio relative to
+    /// the video so buffer latency can be compensated.
+    float av_offset_ms = 0.0f;
 
     // --- trigger / transport selectors ---
     int clip_target = 0;   ///< 0 Composition, 1 Active Layer, 2 Own Layer, 3 Free Layer
@@ -150,6 +159,17 @@ inline int clipSpeedPercent(const Clip& clip) {
     const float rate = clipPlaybackRate(clip);
     if (rate <= 0.0f) return 100;
     return std::clamp(static_cast<int>(std::lround(rate * 100.0f)), 1, 200);
+}
+
+/// True when the clip's audio has to be time-stretched (pitch preserved) instead of
+/// played at its native rate. Stretch mode 0 keeps the stretcher lazy: nothing is
+/// allocated while the clip plays at 1x with locked pitch.
+inline bool clipNeedsStretch(const Clip& clip) {
+    if (clip.stretch_mode == 1) return false;
+    if (clip.stretch_mode == 2) return true;
+    const float rate = clipPlaybackRate(clip);
+    return std::fabs(rate - 1.0f) > 0.001f ||
+           std::fabs(clip.pitch - 1.0f) > 0.001f;
 }
 
 struct Column {

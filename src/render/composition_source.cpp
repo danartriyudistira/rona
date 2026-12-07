@@ -24,6 +24,7 @@
 #endif
 
 #include "core/model.h"
+#include "render/audio_engine.h"
 #include "render/mix_state.h"
 #endif
 
@@ -1426,12 +1427,32 @@ const obs_source_info kCompositionInfo = [] {
     return info;
 }();
 
+/// Audio-only bus the stretched clips mix into. It has no video and no callbacks: the
+/// audio engine pushes 48 kHz stereo blocks with obs_source_output_audio and OBS takes
+/// care of the device, monitoring and volume, exactly like any other source.
+const char* audioBusName(void*) { return "Rona Audio"; }
+
+const obs_source_info kAudioBusInfo = [] {
+    obs_source_info info{};
+    info.id = "rona_audio_bus";
+    info.type = OBS_SOURCE_TYPE_INPUT;
+    info.output_flags = OBS_SOURCE_AUDIO;
+    info.get_name = audioBusName;
+    return info;
+}();
+
 } // namespace
 #endif
 
 void setMixState(MixState* state) {
 #if defined(RONA_HAVE_OBS)
     g_mix = state;
+    // The engine owns a libobs audio source, so it must start after obs_startup and stop
+    // before obs_shutdown; setMixState is the one hook that brackets exactly that.
+    if (state)
+        AudioEngine::instance().start();
+    else
+        AudioEngine::instance().shutdown();
 #else
     (void)state;
 #endif
@@ -1509,6 +1530,7 @@ void setOutputSize(uint32_t width, uint32_t height) {
 void registerSources() {
 #if defined(RONA_HAVE_OBS)
     obs_register_source(&kCompositionInfo);
+    obs_register_source(&kAudioBusInfo);
 #endif
 }
 

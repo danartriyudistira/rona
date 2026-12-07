@@ -101,6 +101,9 @@ private:
     void updateClipModulation();
     void updateClipTransport();
     void enforceUiTransport();
+    /// Publishes the clips that need time-stretching to the audio engine and keeps the
+    /// native source muted while the engine owns the sound.
+    void syncAudioEngine();
     void scheduleTrimSnap();
     void setStatusNotice(const QString& text, double seconds = 3.0);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);

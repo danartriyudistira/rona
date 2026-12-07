@@ -1,0 +1,81 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace rona::render {
+
+/// One clip the audio engine has to play through the time-stretcher.
+///
+/// The transport owns the playhead: `position` is the media time observed by the UI at
+/// `observedAt`. The engine extrapolates from there, so audio keeps running between UI
+/// ticks, and corrects itself when the next observation arrives.
+struct AudioClipSpec {
+    uint64_t clipId = 0;
+    uint64_t generation = 0;
+    std::string path;        ///< media file; decoded lazily to a 48 kHz stereo cache
+    double position = 0.0;   ///< media seconds at `observedAt`
+    double observedAt = 0.0; ///< AudioEngine::nowSeconds() when `position` was read
+    double in = 0.0;
+    double out = 0.0;
+    float rate = 1.0f;       ///< media seconds per wall second, magnitude only
+    int direction = 1;       ///< +1 forward, -1 reverse
+    float pitch = 1.0f;      ///< pitch multiplier, 1 = locked
+    float volume = 1.0f;
+    float pan = 0.0f;        ///< -1 left .. +1 right
+    int avOffsetMs = 0;      ///< positive delays audio relative to the video
+    int clockMode = 0;       ///< core::ClockMode numeric value
+};
+
+struct AudioClipStatus {
+    bool decoded = false; ///< PCM cache ready
+    bool playing = false; ///< producing samples for this clip
+    uint64_t generation = 0;
+    float peak = 0.0f;
+};
+
+/// Optional, lazy audio path for clips that need time-stretching with locked pitch.
+///
+/// One background thread mixes every stretched clip and pushes the result into a single
+/// private libobs audio source, so OBS keeps owning the output device and monitoring.
+/// Voices (decoder handle + Bungee stretcher + playhead) exist only while a clip is
+/// actually stretched and are destroyed as soon as the clip stops being in the scene.
+class AudioEngine {
+public:
+    static AudioEngine& instance();
+
+    /// Shared monotonic clock, in seconds, for `AudioClipSpec::observedAt`.
+    static double nowSeconds();
+
+    /// Creates the libobs bus source and starts the mix thread. Safe to call twice.
+    bool start();
+    void shutdown();
+    bool running() const;
+
+    /// Replaces the set of stretches clips. Called from the UI thread every tick.
+    void setScene(std::vector<AudioClipSpec> clips, float master);
+
+    /// True when the engine has taken this clip's audio over, so the native source has to
+    /// stay muted (otherwise the two paths would double up).
+    bool ownsAudio(uint64_t clipId) const;
+
+    AudioClipStatus status(uint64_t clipId) const;
+    float peak() const;
+    int activeVoices() const;
+
+    /// Largest correction the engine had to apply since the last call, in milliseconds.
+    /// This is the drift between the transport playhead and the stretcher read head.
+    double takeMaxDriftMs();
+
+    /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
+    void clearCache();
+
+private:
+    AudioEngine() = default;
+    ~AudioEngine();
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+};
+
+} // namespace rona::render

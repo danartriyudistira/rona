@@ -1,0 +1,158 @@
+# Arsitektur audio-video: satu master playhead, pitch terjaga
+
+Status: **spike pertama selesai** (Windows x64). Dokumen ini menjelaskan kontrak,
+alur data, batas yang masih ada, dan cara mengujinya.
+
+## Standar yang dituju
+
+1. Video dan audio membaca **playhead yang sama**. Tidak ada dua clock yang saling
+   mengejar; perubahan rate/tempo, loop, ping-pong, trim, dan scrub tidak boleh membuat
+   keduanya drift.
+2. Perubahan rate/tempo mempertahankan pitch. `pitch` adalah parameter terpisah.
+3. Time-stretch bersifat **opsional dan lazy per clip**: tidak ada alokasi kalau clip
+   tidak butuh, dan semua buffer/state dibersihkan saat clip clear/ganti/evict.
+4. Ada kalibrasi offset A/V +/-200 ms untuk menyerap latensi buffer.
+
+## Lapisan
+
+```
+              +------------------------------+
+UI tick 33ms  |  MainWindow::syncAudioEngine |
+              +--------------+---------------+
+                             | AudioClipSpec (posisi, rate, pitch, trim, offset)
+                             v
+              +------------------------------+        +------------------+
+              |  render::AudioEngine         |<-------| decode worker    |
+              |  (thread 48 kHz, blok 512)   |  PCM   | ffmpeg.exe ->    |
+              |                              |        | Audio/*.f32      |
+              |  Voice = TransportClock      |        +------------------+
+              |        + StretchVoice        |
+              +--------------+---------------+
+                             | obs_source_output_audio (48k stereo float)
+                             v
+              +------------------------------+        +------------------+
+              |  OBS source "rona_audio_bus" |------->| device/monitoring|
+              +------------------------------+        +------------------+
+```
+
+- `core::TransportClock` (`src/core/transport_clock.h`) adalah matematika murni untuk
+  playhead: posisi, rate, arah, trim, Loop/Bounce/Random/OnceHold/OnceClear.
+- `media::PcmClip` (`src/media/audio_pcm.*`) memetakan cache PCM 48 kHz stereo float ke
+  memori, sehingga stretcher bisa melompat ke mana saja tanpa memuat seluruh track.
+- `media::StretchVoice` (`src/media/audio_stretch.*`) membungkus Bungee. Rate dan pitch
+  independen; rate 0 membekukan frame, rate negatif memutar balik.
+- `render::AudioEngine` (`src/render/audio_engine.*`) mencampur voice, menerapkan
+  volume/pan/master, dan mendorong hasilnya ke satu source OBS.
+
+## Kenapa Bungee
+
+Bungee adalah stretcher granular (MPL-2.0) yang menerima `position`, `speed`, dan `pitch`
+per grain. Bentuk API itu yang membuat loop, ping-pong, freeze, dan reverse bisa memakai
+jalur DSP yang sama tanpa menggeser pitch. Alternatif (Signalsmith Stretch, MIT) lebih
+ringan tetapi praktis hanya untuk laju positif 0.75-1.5x, sehingga tidak dipakai sebagai
+jalur utama.
+
+Dependensi (di-fetch `scripts/bootstrap-audio.ps1`, tidak di-commit):
+
+| Paket | Lisensi | Dipakai untuk |
+|---|---|---|
+| Bungee | MPL-2.0 | granular time-stretch + pitch shift |
+| Eigen 3.4 | MPL2/BSD | array/matriks Bungee |
+| PFFFT | BSD-like | FFT Bungee |
+
+## Siklus hidup voice
+
+- `MainWindow::syncAudioEngine()` mengirim daftar clip yang **butuh** stretch
+  (`core::clipNeedsStretch`: rate != 1 atau pitch != 1, atau `stretch_mode == 2`).
+  Rate 1 + pitch 1 + mode auto = jalur OBS native, engine tidak menyentuh apa pun.
+- Clip pertama kali muncul -> `AudioEngine` meminta decode ke worker thread. Sampai PCM
+  siap, voice belum dibuat dan source OBS tetap berbunyi (tidak ada gap audio).
+- PCM siap -> voice dibuat di **audio thread** (decoder handle, Bungee stretcher, clock).
+- Clip hilang dari scene -> voice dihancurkan di audio thread pada blok berikutnya.
+  Tidak ada buffer atau state yang tersisa.
+- Ganti media pada clip yang sama -> voice dibangun ulang.
+- Project baru/load -> `AudioEngine::clearCache()` membuang PCM lama, jadi id clip dari
+  project lain tidak mungkin memakai media lama.
+
+## Sinkronisasi
+
+UI mengirim `position` (media time dari OBS) dan `observedAt` (monotonic seconds).
+Engine menghitung target `position + velocity * (now - observedAt)`, membiarkan
+`TransportClock` berjalan di antara observasi, lalu:
+
+- error > 250 ms -> seek keras + reset stretcher (loop point, scrub, trim baru);
+- error lebih kecil -> koreksi halus 35% per blok (tidak terdengar);
+- sisa error dilaporkan sebagai `takeMaxDriftMs()` untuk pengukuran.
+
+`av_offset_ms` positif menunda audio terhadap video (read head dimundurkan sebesar
+`offset * rate`), sehingga latensi buffer bisa dikompensasi tanpa menyentuh video.
+
+## Model & serialisasi
+
+Field baru di `core::Clip` (tersimpan di project):
+
+| Field | Arti |
+|---|---|
+| `pitch` | pengali pitch, 1.0 = terkunci ke sumber, 0.25-4.0 |
+| `stretch_mode` | 0 auto, 1 off (native), 2 always |
+| `av_offset_ms` | -200..200 ms, positif = audio lebih lambat |
+
+`clipNeedsStretch()` dan `clipPlaybackRate()` adalah satu-satunya tempat aturan ini
+didefinisikan, dipakai UI dan engine.
+
+## Verifikasi
+
+Unit test (`rona-tests`, 178 assertion / 23 test case):
+
+- `TransportClock`: loop dengan overshoot, bounce dua arah, once-hold berhenti, reverse.
+- `StretchVoice` pada tone 440 Hz: rate 0.5/1/1.5/2 tetap 440 Hz (toleransi 6 Hz),
+  durasi output sesuai `1/rate`, pitch 2.0 menghasilkan 880 Hz, rate negatif berbunyi
+  dan pitch tetap, posisi di luar media senyap.
+
+Capture runtime (pipeline nyata: decode AAC -> PCM -> Bungee -> mix):
+
+```powershell
+$env:RONA_AUDIO_LOG='1'
+$env:RONA_AUDIO_STRETCH='1'          # paksa semua clip lewat stretcher
+$env:RONA_AUDIO_RATE='0.5'           # override rate untuk uji
+$env:RONA_AUDIO_DUMP="$env:TEMP\dump.f32"
+rona.exe tone440.wav
+```
+
+`dump.f32` adalah f32le stereo 48 kHz tepat seperti yang dikirim ke OBS. Analisis
+bandpass pada dump (rate 0.5, sumber 440 Hz):
+
+| Band | RMS |
+|---|---|
+| 220 Hz | -41.9 dB |
+| **440 Hz** | **-24.3 dB** |
+| 880 Hz | -41.9 dB |
+
+Pitch terjaga end-to-end. Beban CPU engine berada di bawah noise renderer: 30 detik
+runtime ~15.3 s CPU dengan engine vs ~16.2 s tanpa engine (satu voice aktif, 1080p60).
+
+## Batas yang masih ada (jujur)
+
+- **Video masih dikendalikan OBS** (`ffmpeg_source`), jadi hybrid: audio mengikuti
+  posisi video, bukan sebaliknya. Seek video tetap ke keyframe; proxy rapat membantu.
+- Loop point clip yang memakai looping native OBS memicu seek keras (error ~durasi clip),
+  sehingga ada kemungkinan klik halus di batas loop. Solusi penuh menunggu custom clip
+  media source yang memilih frame dari playhead.
+- Decode adalah **pra-pass** (ffmpeg menulis cache `.f32`), bukan streaming: clip pertama
+  kali butuh ~1 detik sebelum audio stretched tersedia.
+- Voice dibuat di audio thread; alokasi Bungee bisa menimbulkan jitter beberapa ms pada
+  trigger pertama. Pooling voice adalah optimisasi berikutnya.
+- Belum ada UI untuk `pitch`, `stretch_mode`, `av_offset_ms`. Nilainya bisa diatur lewat
+  project JSON; speed clip di Inspector sudah otomatis memicu stretcher.
+- macOS/Apple Silicon belum tersambung: host masih Windows (`libobs-d3d11`, WASAPI).
+  Lapisan `TransportClock`/`StretchVoice`/`PcmClip` sendiri tidak memakai API Windows
+  kecuali mapping file di `audio_pcm.cpp`.
+
+## Langkah berikutnya
+
+1. Custom clip media source: satu source memilih frame video dari `TransportClock` dan
+   mengirim audio dari stretcher yang sama -> frame-accurate, tanpa hybrid.
+2. Streaming decode (ring buffer per clip) untuk menghilangkan pra-pass dan memori cache.
+3. UI Audio section: pitch slider, stretch mode, A/V offset, indikator voice/peak.
+4. Pooling voice + prioritas thread audio, ukur di 2 output proyektor.
+5. Port host macOS (Metal/OpenGL + CoreAudio) setelah jalur audio-video stabil.

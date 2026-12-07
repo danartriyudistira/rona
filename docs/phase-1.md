@@ -581,6 +581,28 @@ dihormati libobs, dan kecepatan dibatasi 200% oleh media source OBS.
 Sisa batas P0: multiplier >2x dan transport loops belum didukung engine OBS; target/fader
 start antar-layer belum diimplementasikan.
 
+## Spike audio-video: master playhead + time-stretch pitch lock - implemented
+
+Arsitektur lengkap ada di `docs/audio-video-architecture.md`. Ringkasnya:
+
+- `core::TransportClock` jadi satu-satunya playhead (posisi, rate, pitch, loop/bounce/once,
+  trim in/out). Dipakai engine audio dan unit-tested.
+- Audio clip di-decode sekali ke cache 48 kHz stereo float (`PCM` memory-mapped) lewat
+  `ffmpeg.exe`; decode berjalan di worker thread saat clip pertama kali butuh stretch.
+- `media::StretchVoice` membungkus **Bungee** (granular, MPL-2.0 + Eigen + PFFFT): rate dan
+  pitch terpisah, pitch terkunci, mendukung rate 0 (freeze) dan negatif (reverse/scrub).
+- `render::AudioEngine` mencampur semua voice yang sedang stretch ke satu **custom OBS
+  audio source** (`rona_audio_bus`) lewat `obs_source_output_audio`, lalu OBS yang mengurus
+  device dan monitoring. Voice dibuat lazy per clip dan dihancurkan di audio thread saat
+  clip keluar dari scene (tidak ada state/buffer nyangkut).
+- Source video OBS tetap memutar video, tetapi audionya di-mute selama engine memegang clip
+  itu, sehingga tidak ada jalur audio ganda.
+- Model: `pitch`, `stretch_mode` (auto/off/always), `av_offset_ms` (+/-200 ms), tersimpan di
+  project. Auto = stretch hanya kalau rate atau pitch != 1.
+- Verifikasi: **178 assertion / 23 test case** (Clock loop/bounce/once/reverse, pitch 440 Hz
+  di rate 0.5/1/1.5/2, pitch shift terpisah, reverse, senyap di luar media) plus capture
+  runtime nyata (`RONA_AUDIO_DUMP`) yang menunjukkan 440 Hz tetap 440 Hz di rate 0.5.
+
 ## Berikutnya
 
 1. `tempo`: beat clock, BPM, tap tempo, konversi beat/detik (dengan test).

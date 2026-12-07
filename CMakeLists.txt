@@ -20,12 +20,41 @@ set(RONA_OBS_ROOT "${CMAKE_SOURCE_DIR}/vendor/obs" CACHE PATH "Vendored OBS runt
 # so the exe lives in <build>/bin/64bit and chdirs there at startup.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/64bit")
 
+# --- audio time-stretching: Bungee (MPL-2.0) + PFFFT -------------------------
+# Pitch-preserving rate changes. Bungee is granular, so it also handles frozen
+# frames and negative rates (scrub, ping-pong, reverse) without shifting pitch.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/vendor/bungee/src/Stretcher.cpp")
+    message(FATAL_ERROR "vendor/bungee is missing. Run scripts/bootstrap-audio.ps1 first.")
+endif()
+add_library(rona-pffft STATIC vendor/pffft/pffft.c)
+target_include_directories(rona-pffft PUBLIC vendor/pffft)
+
+file(GLOB RONA_BUNGEE_SOURCES "${CMAKE_SOURCE_DIR}/vendor/bungee/src/*.cpp")
+add_library(rona-bungee STATIC ${RONA_BUNGEE_SOURCES})
+target_include_directories(rona-bungee PUBLIC vendor/bungee)
+target_include_directories(rona-bungee PRIVATE vendor/eigen)
+target_compile_definitions(rona-bungee PRIVATE
+    eigen_assert=BUNGEE_ASSERT1
+    EIGEN_DONT_PARALLELIZE=1
+    BUNGEE_VERSION="0.0.0")
+target_link_libraries(rona-bungee PRIVATE rona-pffft)
+
+# Decode cache + stretcher wrapper. No Qt and no libobs, so the tests can use it.
+add_library(rona-audio STATIC
+    src/media/audio_pcm.cpp
+    src/media/audio_stretch.cpp
+)
+target_include_directories(rona-audio PUBLIC src)
+target_link_libraries(rona-audio PUBLIC rona-bungee)
+
 qt_add_executable(rona WIN32
     src/main.cpp
     src/platform/obs_host.cpp
     src/platform/paths.cpp
     src/render/mix_state.h
     src/render/composition_source.cpp
+    src/render/audio_engine.cpp
+    src/render/audio_engine.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/file_browser.cpp
@@ -39,7 +68,11 @@ qt_add_executable(rona WIN32
 )
 
 target_include_directories(rona PRIVATE src)
-target_link_libraries(rona PRIVATE Qt6::Widgets rona-core)
+target_link_libraries(rona PRIVATE Qt6::Widgets rona-core rona-audio)
+if(WIN32)
+    # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
+    target_link_libraries(rona PRIVATE winmm)
+endif()
 
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
@@ -58,9 +91,10 @@ target_compile_features(rona-core PUBLIC cxx_std_20)
 
 add_executable(rona-tests
     tests/core_model_test.cpp
+    tests/audio_stretch_test.cpp
     vendor/catch2/catch_amalgamated.cpp
 )
-target_link_libraries(rona-tests PRIVATE rona-core)
+target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
 target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 
 enable_testing()

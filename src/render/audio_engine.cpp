@@ -1,0 +1,545 @@
+#include "render/audio_engine.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "core/transport_clock.h"
+#include "media/audio_pcm.h"
+#include "media/audio_stretch.h"
+
+#if defined(RONA_HAVE_OBS)
+#include <obs.h>
+
+#include "platform/paths.h"
+
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#include <timeapi.h>
+#endif
+#endif
+
+namespace rona::render {
+namespace {
+
+double nowSecondsImpl() {
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+}
+
+#if defined(RONA_HAVE_OBS)
+
+constexpr int kSampleRate = 48000;
+constexpr int kChannels = 2;
+constexpr int kBlockFrames = 512; ///< ~10.7 ms
+
+/// One stretched clip. Every member is touched only by the audio thread.
+struct Voice {
+    uint64_t clipId = 0;
+    uint64_t generation = 0;
+    std::string path;
+    std::shared_ptr<const media::PcmClip> pcm;
+    std::unique_ptr<media::StretchVoice> stretch;
+
+    core::TransportClock clock;
+    float volume = 1.0f;
+    float pan = 0.0f;
+
+    double lastProduced = 0.0; ///< monotonic seconds of the last audible block
+    float lastPeak = 0.0f;
+    bool primed = false;
+};
+
+class Engine {
+public:
+    bool start() {
+        if (running_.load()) return true;
+        bus_ = obs_source_create_private("rona_audio_bus", "Rona Audio", nullptr);
+        if (!bus_) return false;
+        // Monitoring is created on the calling thread's COM apartment (WASAPI needs it),
+        // so the engine is started from the Qt main thread.
+        obs_source_set_monitoring_enabled(bus_, true);
+        obs_source_set_volume(bus_, 1.0f);
+        // Field diagnostic: monitoring needs an audio output device. When this prints 0
+        // the engine is running but nothing can be heard.
+        std::fprintf(stderr, "rona-audio bus ready monitoring=%d\n",
+                     obs_audio_monitoring_available() ? 1 : 0);
+
+        running_.store(true);
+        if (const char* dump = std::getenv("RONA_AUDIO_DUMP"))
+            if (*dump) dump_ = std::fopen(dump, "wb");
+        thread_ = std::thread([this] { threadMain(); });
+        decoder_ = std::thread([this] { decodeThreadMain(); });
+        return true;
+    }
+
+    void shutdown() {
+        running_.store(false);
+        if (thread_.joinable()) thread_.join();
+        if (dump_) {
+            std::fclose(dump_);
+            dump_ = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            decodingRunning_ = false;
+        }
+        decodeCv_.notify_all();
+        if (decoder_.joinable()) decoder_.join();
+        if (bus_) {
+            obs_source_release(bus_);
+            bus_ = nullptr;
+        }
+        voices_.clear();
+        clearCache();
+    }
+
+    bool running() const { return running_.load(); }
+
+    void setScene(std::vector<AudioClipSpec> clips, float master) {
+        std::vector<std::string> paths;
+        auto scene = std::make_shared<Scene>();
+        scene->clips = std::move(clips);
+        scene->master = master;
+        paths.reserve(scene->clips.size());
+        for (const AudioClipSpec& clip : scene->clips)
+            if (!clip.path.empty()) paths.push_back(clip.path);
+        {
+            std::lock_guard<std::mutex> lock(sceneMutex_);
+            scene_ = std::move(scene);
+        }
+        // Warm the cache from the caller's thread: a decode never blocks the mixer.
+        for (const std::string& path : paths) requestDecode(path);
+    }
+
+    bool ownsAudio(uint64_t clipId) const {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        const auto it = status_.find(clipId);
+        return it != status_.end() && it->second.decoded && it->second.playing;
+    }
+
+    AudioClipStatus status(uint64_t clipId) const {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        const auto it = status_.find(clipId);
+        return it != status_.end() ? it->second : AudioClipStatus{};
+    }
+
+    float peak() const { return peak_.load(); }
+    int activeVoices() const { return active_.load(); }
+    double takeMaxDriftMs() { return driftMs_.exchange(0.0); }
+
+    void clearCache() {
+        std::lock_guard<std::mutex> lock(decodeMutex_);
+        decoded_.clear();
+        empty_.clear();
+        decoding_.clear();
+        queue_.clear();
+    }
+
+private:
+    struct Scene {
+        std::vector<AudioClipSpec> clips;
+        float master = 1.0f;
+    };
+
+    // --- decode cache -----------------------------------------------------
+
+    void requestDecode(const std::string& path) {
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            if (decoded_.count(path) || empty_.count(path) || decoding_.count(path)) return;
+            decoding_.insert(path);
+            queue_.push_back(path);
+        }
+        decodeCv_.notify_one();
+    }
+
+    std::shared_ptr<const media::PcmClip> lookupPcm(const std::string& path) {
+        std::lock_guard<std::mutex> lock(decodeMutex_);
+        const auto it = decoded_.find(path);
+        return it != decoded_.end() ? it->second : nullptr;
+    }
+
+    void decodeThreadMain() {
+        const std::string cacheDir = Paths::cacheDir().toStdString();
+        std::unique_lock<std::mutex> lock(decodeMutex_);
+        while (decodingRunning_) {
+            decodeCv_.wait(lock, [this] { return !queue_.empty() || !decodingRunning_; });
+            if (queue_.empty()) break;
+            const std::string path = queue_.front();
+            queue_.pop_front();
+            lock.unlock();
+
+            const std::string cache = media::decodeAudioCache(path, cacheDir);
+            std::shared_ptr<const media::PcmClip> pcm =
+                cache.empty() ? nullptr : media::PcmClip::open(cache);
+
+            lock.lock();
+            decoding_.erase(path);
+            if (pcm)
+                decoded_[path] = std::move(pcm);
+            else
+                empty_.insert(path); // no audio track (or undecodable): stop retrying
+        }
+    }
+
+    // --- mixing -----------------------------------------------------------
+
+    void threadMain() {
+#if defined(_WIN32)
+        timeBeginPeriod(1);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+        std::vector<float> mixL(kBlockFrames);
+        std::vector<float> mixR(kBlockFrames);
+        std::vector<float> voiceL(kBlockFrames);
+        std::vector<float> voiceR(kBlockFrames);
+        uint64_t timestamp = static_cast<uint64_t>(nowSecondsImpl() * 1e9);
+
+        auto next = std::chrono::steady_clock::now();
+        while (running_.load()) {
+            auto scene = currentScene();
+            if (scene) {
+                renderScene(*scene, mixL.data(), mixR.data(), kBlockFrames, voiceL.data(),
+                            voiceR.data());
+            } else {
+                std::fill(mixL.begin(), mixL.end(), 0.0f);
+                std::fill(mixR.begin(), mixR.end(), 0.0f);
+            }
+            pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp);
+
+            timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
+            next += std::chrono::microseconds(static_cast<long long>(kBlockFrames) *
+                                              1000000ll / kSampleRate);
+            const auto now = std::chrono::steady_clock::now();
+            if (next < now - std::chrono::milliseconds(200)) next = now; // never spiral
+            std::this_thread::sleep_until(next);
+        }
+#if defined(_WIN32)
+        timeEndPeriod(1);
+#endif
+    }
+
+    std::shared_ptr<const Scene> currentScene() {
+        std::lock_guard<std::mutex> lock(sceneMutex_);
+        return scene_;
+    }
+
+    void renderScene(const Scene& scene, float* mixL, float* mixR, int frames, float* voiceL,
+                     float* voiceR) {
+        std::fill(mixL, mixL + frames, 0.0f);
+        std::fill(mixR, mixR + frames, 0.0f);
+
+        const double blockSeconds =
+            static_cast<double>(frames) / static_cast<double>(kSampleRate);
+        const double now = nowSecondsImpl();
+        std::unordered_set<uint64_t> seen;
+        int active = 0;
+
+        for (const AudioClipSpec& spec : scene.clips) {
+            if (spec.path.empty()) continue;
+            seen.insert(spec.clipId);
+
+            Voice* voice = ensureVoice(spec);
+            if (!voice) continue;
+
+            updateClock(*voice, spec, now, blockSeconds);
+            const int produced =
+                voice->stretch->render(voiceL, voiceR, frames);
+            if (produced <= 0) continue;
+
+            const float gain = voice->volume * scene.master;
+            const float pan = std::clamp(voice->pan, -1.0f, 1.0f);
+            const float gl = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+            const float gr = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+            for (int i = 0; i < frames; ++i) {
+                mixL[i] += voiceL[i] * gl;
+                mixR[i] += voiceR[i] * gr;
+            }
+            voice->lastProduced = now;
+            float peak = 0.0f;
+            for (int i = 0; i < produced; ++i)
+                peak = std::max(peak, std::max(std::fabs(voiceL[i]), std::fabs(voiceR[i])));
+            voice->lastPeak = peak;
+            ++active;
+        }
+
+        // Voices for clips that left the scene are destroyed here, on the audio thread,
+        // so no stretcher or decoder state can outlive the clip.
+        for (auto it = voices_.begin(); it != voices_.end();) {
+            if (!seen.count(it->first))
+                it = voices_.erase(it);
+            else
+                ++it;
+        }
+
+        float peak = 0.0f;
+        for (int i = 0; i < frames; ++i) {
+            mixL[i] = std::clamp(mixL[i], -1.0f, 1.0f);
+            mixR[i] = std::clamp(mixR[i], -1.0f, 1.0f);
+            peak = std::max(peak, std::max(std::fabs(mixL[i]), std::fabs(mixR[i])));
+        }
+        peak_.store(peak);
+        active_.store(active);
+
+        if (now - lastStatus_ >= 0.1) {
+            lastStatus_ = now;
+            publishStatus(scene, now);
+        }
+    }
+
+    Voice* ensureVoice(const AudioClipSpec& spec) {
+        auto it = voices_.find(spec.clipId);
+        if (it != voices_.end()) {
+            if (it->second->path == spec.path) return it->second.get();
+            voices_.erase(it); // media changed: rebuild from scratch
+        }
+
+        auto pcm = lookupPcm(spec.path);
+        if (!pcm) {
+            requestDecode(spec.path);
+            return nullptr;
+        }
+        if (pcm->frames() <= 0) return nullptr;
+
+        auto voice = std::make_unique<Voice>();
+        voice->clipId = spec.clipId;
+        voice->path = spec.path;
+        voice->pcm = pcm;
+        voice->stretch = std::make_unique<media::StretchVoice>(pcm);
+        Voice* raw = voice.get();
+        voices_[spec.clipId] = std::move(voice);
+        return raw;
+    }
+
+    void updateClock(Voice& voice, const AudioClipSpec& spec, double now,
+                     double blockSeconds) {
+        const float rate = std::max(0.0f, spec.rate);
+        const int direction = spec.direction < 0 ? -1 : 1;
+
+        voice.clock.rate = rate;
+        voice.clock.direction = direction;
+        voice.volume = std::max(0.0f, spec.volume);
+        voice.pan = spec.pan;
+        voice.clock.mode = static_cast<core::ClockMode>(std::clamp(spec.clockMode, 0, 4));
+
+        const double mediaSeconds = voice.pcm ? voice.pcm->seconds() : 0.0;
+        const double in = std::clamp(spec.in, 0.0, std::max(0.0, mediaSeconds));
+        const double out = spec.out > in ? spec.out : std::max(in, mediaSeconds);
+        voice.clock.setRange(in, out);
+
+        const double elapsed = std::max(0.0, now - spec.observedAt);
+        const double offset = -static_cast<double>(spec.avOffsetMs) / 1000.0 * rate;
+        const double target = spec.position + voice.clock.velocity() * elapsed + offset;
+
+        if (!voice.primed || voice.generation != spec.generation) {
+            voice.generation = spec.generation;
+            voice.clock.seek(target);
+            voice.stretch->setRate(voice.clock.velocity());
+            voice.stretch->setPitch(spec.pitch);
+            voice.stretch->seek(target);
+            voice.primed = true;
+            return;
+        }
+
+        voice.stretch->setRate(voice.clock.velocity());
+        voice.stretch->setPitch(spec.pitch);
+
+        // Free-run between observations, then correct toward the transport playhead.
+        voice.clock.advance(blockSeconds);
+        const double error = target - voice.clock.position;
+        const double driftMs = std::fabs(error) * 1000.0;
+        if (driftMs > driftMs_.load()) driftMs_.store(driftMs);
+
+        if (std::fabs(error) > 0.25) {
+            voice.clock.seek(target);
+            voice.stretch->seek(target); // a real jump: loop point, scrub or new trim
+        } else if (std::fabs(error) > 0.002) {
+            voice.clock.position += error * 0.35; // gentle, inaudible pull
+            voice.stretch->alignTo(voice.clock.position);
+        }
+    }
+
+    void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp) {
+        if (dump_) {
+            // Diagnostic capture of exactly what the engine hands to OBS.
+            dumpScratch_.resize(static_cast<size_t>(frames) * 2);
+            for (int i = 0; i < frames; ++i) {
+                dumpScratch_[static_cast<size_t>(i) * 2] = left[i];
+                dumpScratch_[static_cast<size_t>(i) * 2 + 1] = right[i];
+            }
+            std::fwrite(dumpScratch_.data(), sizeof(float),
+                        dumpScratch_.size(), dump_);
+        }
+        if (!bus_) return;
+        obs_source_audio audio{};
+        audio.data[0] = reinterpret_cast<const uint8_t*>(left);
+        audio.data[1] = reinterpret_cast<const uint8_t*>(right);
+        audio.frames = static_cast<uint32_t>(frames);
+        audio.speakers = SPEAKERS_STEREO;
+        audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
+        audio.samples_per_sec = kSampleRate;
+        audio.timestamp = timestamp;
+        obs_source_output_audio(bus_, &audio);
+    }
+
+    void publishStatus(const Scene& scene, double now) {
+        std::unordered_map<uint64_t, AudioClipStatus> next;
+        for (const AudioClipSpec& spec : scene.clips) {
+            const auto it = voices_.find(spec.clipId);
+            AudioClipStatus status;
+            if (it != voices_.end()) {
+                status.decoded = it->second->pcm != nullptr;
+                status.playing =
+                    it->second->lastProduced > 0.0 && now - it->second->lastProduced < 0.5;
+                status.peak = it->second->lastPeak;
+            }
+            status.generation = spec.generation;
+            next[spec.clipId] = status;
+        }
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        status_.swap(next);
+    }
+
+    // --- state ------------------------------------------------------------
+
+    std::thread thread_;
+    std::thread decoder_;
+    std::atomic<bool> running_{false};
+    obs_source_t* bus_ = nullptr;
+
+    mutable std::mutex sceneMutex_;
+    std::shared_ptr<const Scene> scene_;
+
+    std::unordered_map<uint64_t, std::unique_ptr<Voice>> voices_;
+    double lastStatus_ = 0.0;
+
+    mutable std::mutex statusMutex_;
+    std::unordered_map<uint64_t, AudioClipStatus> status_;
+
+    std::atomic<float> peak_{0.0f};
+    std::atomic<int> active_{0};
+    std::atomic<double> driftMs_{0.0};
+
+    std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
+    std::vector<float> dumpScratch_;
+
+    mutable std::mutex decodeMutex_;
+    std::condition_variable decodeCv_;
+    std::deque<std::string> queue_;
+    std::unordered_set<std::string> decoding_;
+    std::unordered_set<std::string> empty_;
+    std::unordered_map<std::string, std::shared_ptr<const media::PcmClip>> decoded_;
+    bool decodingRunning_ = true;
+};
+
+Engine& engine() {
+    static Engine instance;
+    return instance;
+}
+
+#endif // RONA_HAVE_OBS
+
+} // namespace
+
+AudioEngine& AudioEngine::instance() {
+    static AudioEngine engineInstance;
+    return engineInstance;
+}
+
+double AudioEngine::nowSeconds() { return nowSecondsImpl(); }
+
+AudioEngine::~AudioEngine() = default;
+
+bool AudioEngine::start() {
+#if defined(RONA_HAVE_OBS)
+    return engine().start();
+#else
+    return false;
+#endif
+}
+
+void AudioEngine::shutdown() {
+#if defined(RONA_HAVE_OBS)
+    engine().shutdown();
+#endif
+}
+
+bool AudioEngine::running() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().running();
+#else
+    return false;
+#endif
+}
+
+void AudioEngine::setScene(std::vector<AudioClipSpec> clips, float master) {
+#if defined(RONA_HAVE_OBS)
+    engine().setScene(std::move(clips), master);
+#else
+    (void)clips;
+    (void)master;
+#endif
+}
+
+bool AudioEngine::ownsAudio(uint64_t clipId) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().ownsAudio(clipId);
+#else
+    (void)clipId;
+    return false;
+#endif
+}
+
+AudioClipStatus AudioEngine::status(uint64_t clipId) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().status(clipId);
+#else
+    (void)clipId;
+    return {};
+#endif
+}
+
+float AudioEngine::peak() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().peak();
+#else
+    return 0.0f;
+#endif
+}
+
+int AudioEngine::activeVoices() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().activeVoices();
+#else
+    return 0;
+#endif
+}
+
+double AudioEngine::takeMaxDriftMs() {
+#if defined(RONA_HAVE_OBS)
+    return engine().takeMaxDriftMs();
+#else
+    return 0.0;
+#endif
+}
+
+void AudioEngine::clearCache() {
+#if defined(RONA_HAVE_OBS)
+    engine().clearCache();
+#endif
+}
+
+} // namespace rona::render

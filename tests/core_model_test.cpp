@@ -318,6 +318,9 @@ TEST_CASE("composition round-trips through JSON") {
     clip.channels[0] = false;
     clip.volume_db = -6.0f;
     clip.pan = 0.5f;
+    clip.pitch = 1.5f;
+    clip.stretch_mode = 2;
+    clip.av_offset_ms = -35.0f;
     clip.clip_target = 2;
     clip.transport_mode = 1;
     clip.direction = 3;
@@ -353,6 +356,9 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->flip_h);
     REQUIRE_FALSE(back.layers[2].clips[5]->channels[0]);
     REQUIRE(back.layers[2].clips[5]->volume_db == Catch::Approx(-6.0f));
+    REQUIRE(back.layers[2].clips[5]->pitch == Catch::Approx(1.5f));
+    REQUIRE(back.layers[2].clips[5]->stretch_mode == 2);
+    REQUIRE(back.layers[2].clips[5]->av_offset_ms == Catch::Approx(-35.0f));
     REQUIRE(back.layers[2].clips[5]->clip_target == 2);
     REQUIRE(back.layers[2].clips[5]->bpm_multiplier == Catch::Approx(0.5f));
     REQUIRE(back.layers[2].clips[5]->play_mode_away == PlayModeAway::Continue);
