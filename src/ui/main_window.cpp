@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDialog>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QEvent>
@@ -134,6 +135,22 @@ void audioLog(const char* format, ...) {
     std::fputc('\n', file);
     std::fflush(file);
 }
+
+struct ClipBlendEntry {
+    const char* label;
+    core::BlendMode mode;
+};
+
+/// Blend modes libobs can composite natively. Overlay/Difference stay in the project model
+/// for future shader compositing but cannot be chosen here.
+constexpr ClipBlendEntry kClipBlends[] = {
+    {"Normal", core::BlendMode::Normal},     {"Add", core::BlendMode::Add},
+    {"Screen", core::BlendMode::Screen},     {"Multiply", core::BlendMode::Multiply},
+    {"Lighten", core::BlendMode::Lighten},   {"Darken", core::BlendMode::Darken},
+    {"Subtract", core::BlendMode::Subtract},
+};
+constexpr int kClipBlendCount =
+    static_cast<int>(sizeof(kClipBlends) / sizeof(kClipBlends[0]));
 
 QString kindOf(const core::json& source) {
     if (!source.is_object()) return QString();
@@ -3089,6 +3106,30 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: open the HTML settings popup for the first HTML clip, so the dialog can be
+    // inspected without driving the inspector by hand.
+    if (qEnvironmentVariableIsSet("RONA_OPEN_HTML_SETTINGS")) {
+        QTimer::singleShot(1500, this, [this] {
+            int foundLayer = -1;
+            int foundColumn = -1;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (size_t l = 0; l < comp_.layers.size() && foundLayer < 0; ++l) {
+                    const auto& clips = comp_.layers[l].clips;
+                    for (size_t c = 0; c < clips.size(); ++c) {
+                        if (!clips[c]) continue;
+                        if (clips[c]->source.value("id", std::string()) != "browser_source")
+                            continue;
+                        foundLayer = static_cast<int>(l);
+                        foundColumn = static_cast<int>(c);
+                        break;
+                    }
+                }
+            }
+            if (foundLayer >= 0) openHtmlSettings(foundLayer, foundColumn);
+        });
+    }
+
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;
     {
@@ -3140,6 +3181,262 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::openHtmlSettings(int layer, int column) {
+    core::Clip clip;
+    core::json settings;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clip = *clips[column];
+        settings = (clip.source.contains("settings") && clip.source["settings"].is_object())
+                       ? clip.source["settings"]
+                       : core::json::object();
+    }
+
+    // Only the source's own settings are touched here; the clip model is written through
+    // `change`, which also refreshes the preview monitor if this clip is cued there.
+    auto apply = [this, layer, column](const std::string& key, const core::json& value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        core::Clip& target = *clips[column];
+        if (!target.source.contains("settings") || !target.source["settings"].is_object())
+            target.source["settings"] = core::json::object();
+        target.source["settings"][key] = value;
+        render::SourceUpdate update;
+        update.clip_id = target.id;
+        update.id = target.source.value("id", std::string());
+        update.settings = target.source["settings"];
+        render::sendSourceUpdate(mix_, std::move(update));
+    };
+    auto change = [this, layer, column](const std::function<void(core::Clip&)>& edit) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        edit(*clips[column]);
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column))
+            mix_.preview.clip = *clips[column];
+    };
+
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(QStringLiteral("HTML settings"));
+    dialog->resize(430, 680);
+    auto* outer = new QVBoxLayout(dialog);
+    outer->setContentsMargins(0, 0, 0, 8);
+    auto* scroll = new QScrollArea(dialog);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto* host = new QWidget(scroll);
+    auto* body = new QVBoxLayout(host);
+    body->setContentsMargins(12, 12, 12, 12);
+    body->setSpacing(8);
+    scroll->setWidget(host);
+    outer->addWidget(scroll, 1);
+
+    auto group = [host, body](const QString& title) {
+        auto* label = new QLabel(title, host);
+        label->setStyleSheet(
+            QStringLiteral("color:#4FE6DA;font-weight:600;font-size:10px;padding-top:10px;"));
+        body->addWidget(label);
+    };
+    auto row = [host, body](const QString& label, QWidget* widget) {
+        auto* line = new QHBoxLayout();
+        auto* text = new QLabel(label, host);
+        text->setFixedWidth(76);
+        text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        line->addWidget(text);
+        line->addWidget(widget, 1);
+        body->addLayout(line);
+    };
+    auto note = [host, body](const QString& text) {
+        auto* label = new QLabel(text, host);
+        label->setWordWrap(true);
+        label->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        body->addWidget(label);
+    };
+    auto check = [host, body, apply, settings](const QString& label, const std::string& key,
+                                               bool fallback) {
+        auto* box = new QCheckBox(label, host);
+        box->setChecked(settings.value(key, fallback));
+        QObject::connect(box, &QCheckBox::toggled, host,
+                         [apply, key](bool on) { apply(key, on); });
+        body->addWidget(box);
+    };
+    auto number = [host, row, apply, settings](const QString& label, const std::string& key,
+                                               int fallback, int min, int max) {
+        auto* spin = new QSpinBox(host);
+        spin->setRange(min, max);
+        spin->setValue(settings.value(key, fallback));
+        QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), host,
+                         [apply, key](int value) { apply(key, value); });
+        row(label, spin);
+    };
+
+    group(QStringLiteral("Halaman"));
+    QString pageLocation = QString::fromStdString(settings.value("url", std::string()));
+    if (settings.value("local_file", false) && pageLocation.startsWith(QStringLiteral("file:")))
+        pageLocation = QDir::toNativeSeparators(QUrl(pageLocation).toLocalFile());
+    auto* url = new QLineEdit(pageLocation, host);
+    QObject::connect(url, &QLineEdit::editingFinished, host, [apply, url] {
+        const QString text = url->text().trimmed();
+        if (text.isEmpty()) return;
+        const bool remote = text.contains(QStringLiteral("://")) &&
+                            !text.startsWith(QStringLiteral("file:"));
+        if (remote) {
+            apply("local_file", false);
+            apply("url", text.toStdString());
+            return;
+        }
+        apply("local_file", true);
+        apply("url", (text.startsWith(QStringLiteral("file:"))
+                          ? text
+                          : QUrl::fromLocalFile(QDir::fromNativeSeparators(text)).toString())
+                         .toStdString());
+    });
+    row(QStringLiteral("URL"), url);
+
+    auto* css = new QPlainTextEdit(QString::fromStdString(settings.value("css", std::string())),
+                                   host);
+    css->setFixedHeight(64);
+    row(QStringLiteral("CSS"), css);
+    auto* applyCss = new QPushButton(QStringLiteral("Apply CSS"), host);
+    QObject::connect(applyCss, &QPushButton::clicked, host, [apply, css] {
+        apply("css", css->toPlainText().toStdString());
+    });
+    body->addWidget(applyCss);
+
+    number(QStringLiteral("Width"), "width", 1280, 16, 7680);
+    number(QStringLiteral("Height"), "height", 720, 16, 4320);
+    number(QStringLiteral("FPS"), "fps", 30, 1, 120);
+    check(QStringLiteral("Custom FPS"), "fps_custom", false);
+    check(QStringLiteral("Restart when active"), "restart_when_active", true);
+    check(QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
+
+    group(QStringLiteral("Video"));
+    auto* channels = new QHBoxLayout();
+    channels->setSpacing(4);
+    for (int channel = 0; channel < 4; ++channel) {
+        static const char* names[] = {"R", "G", "B", "A"};
+        auto* toggle = new QCheckBox(QString::fromLatin1(names[channel]), host);
+        toggle->setChecked(clip.channels[channel]);
+        QObject::connect(toggle, &QCheckBox::toggled, host,
+                         [change, channel](bool on) {
+                             change([on, channel](core::Clip& c) { c.channels[channel] = on; });
+                         });
+        channels->addWidget(toggle);
+    }
+    channels->addStretch();
+    body->addLayout(channels);
+
+    auto boxNumber = [host, row, change](const QString& label, int value, int max,
+                                         void (*setter)(core::Clip&, int)) {
+        auto* spin = new QSpinBox(host);
+        spin->setRange(0, max);
+        spin->setSpecialValueText(QStringLiteral("Auto"));
+        spin->setToolTip(QStringLiteral("Scene-item size on the output; Auto fits the frame"));
+        spin->setValue(value);
+        QObject::connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), host,
+                         [change, setter](int v) { change([setter, v](core::Clip& c) { setter(c, v); }); });
+        row(label, spin);
+    };
+    boxNumber(QStringLiteral("Box W"), clip.width, 7680,
+              [](core::Clip& c, int v) { c.width = v; });
+    boxNumber(QStringLiteral("Box H"), clip.height, 4320,
+              [](core::Clip& c, int v) { c.height = v; });
+
+    group(QStringLiteral("Virtual Input"));
+    note(QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan bisa "
+                        "dianimasikan lewat mode modulasi (Timeline, BPM, Envelope, FFT, ...). "
+                        "Scroll 50% = berhenti."));
+    auto addVirtual = [this, host, body, change, clip](const QString& label,
+                                                       const std::string& key, float fallback,
+                                                       float displayScale, const QString& suffix) {
+        core::ModConfig config;
+        if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
+            config = it->second;
+        else {
+            config.base = fallback;
+            config.min = 0.0f;
+            config.max = 1.0f;
+        }
+        auto* slider = new ModSlider(host);
+        slider->setLabel(label);
+        slider->setRange(0.0f, 1.0f);
+        slider->setDisplay(displayScale, suffix);
+        slider->setDefaultValue(fallback);
+        slider->setConfig(config);
+        slider->setOnChange([change, key](const core::ModConfig& c) {
+            change([key, c](core::Clip& target) { target.modulation[key] = c; });
+        });
+        body->addWidget(slider);
+    };
+    addVirtual(QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f, QStringLiteral("%"));
+    addVirtual(QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f, QStringLiteral("%"));
+    addVirtual(QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f, QStringLiteral("%"));
+    addVirtual(QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
+               QStringLiteral("%"));
+    addVirtual(QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
+               QStringLiteral("%"));
+    addVirtual(QStringLiteral("Click tengah"), "input/click_middle", 0.0f, 100.0f,
+               QStringLiteral("%"));
+
+    // Recorded take: replayed as a looping performance.
+    const core::json recording =
+        clip.input_recording.is_object() ? clip.input_recording : core::json::object();
+    int recorded = 0;
+    double recordedSecs = 0.0;
+    if (recording.contains("events") && recording["events"].is_array()) {
+        const auto& events = recording["events"];
+        recorded = static_cast<int>(events.size());
+        if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
+    }
+    auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), host);
+    playRecording->setChecked(recording.value("enabled", false));
+    playRecording->setEnabled(recorded > 0);
+    auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), host);
+    loopRecording->setChecked(recording.value("loop", true));
+    loopRecording->setEnabled(recorded > 0);
+    QObject::connect(playRecording, &QCheckBox::toggled, host, [change](bool on) {
+        change([on](core::Clip& target) {
+            if (!target.input_recording.is_object())
+                target.input_recording = core::json::object();
+            target.input_recording["enabled"] = on;
+        });
+    });
+    QObject::connect(loopRecording, &QCheckBox::toggled, host, [change](bool on) {
+        change([on](core::Clip& target) {
+            if (!target.input_recording.is_object())
+                target.input_recording = core::json::object();
+            target.input_recording["loop"] = on;
+        });
+    });
+    body->addWidget(playRecording);
+    body->addWidget(loopRecording);
+    auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), host);
+    recordButton->setMinimumHeight(26);
+    QObject::connect(recordButton, &QPushButton::clicked, host,
+                     [this, layer, column, dialog] {
+                         dialog->close();
+                         openInteractWindow(layer, column, true);
+                     });
+    body->addWidget(recordButton);
+    note(recorded > 0 ? QStringLiteral("%1 gerakan terekam · %2 s")
+                            .arg(recorded)
+                            .arg(recordedSecs, 0, 'f', 2)
+                      : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
+
+    auto* close = new QPushButton(QStringLiteral("Close"), dialog);
+    QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::close);
+    outer->addWidget(close, 0, Qt::AlignRight);
+    dialog->show();
 }
 
 void MainWindow::rebuildInspector() {
@@ -3275,8 +3572,10 @@ void MainWindow::rebuildInspector() {
         }
     };
 
-    auto addBool = [&](QVBoxLayout* target, const QString& label, const std::string& key,
-                       bool fallback) {
+    // These three are copied into popups that outlive this function, so they capture by
+    // value only (the clip and its settings are snapshots; the writers re-read the clip).
+    auto addBool = [this, settings, applySetting](QVBoxLayout* target, const QString& label,
+                                                  const std::string& key, bool fallback) {
         auto* box = new QCheckBox(label, clipBody_);
         box->setChecked(settings.value(key, fallback));
         connect(box, &QCheckBox::toggled, this, [applySetting, key](bool on) {
@@ -3285,8 +3584,10 @@ void MainWindow::rebuildInspector() {
         target->addWidget(box);
     };
 
-    auto addInt = [&](QVBoxLayout* target, const QString& label, const std::string& key,
-                      int fallback, int min, int max) {
+    auto addInt = [this, settings, applySetting, addRow](QVBoxLayout* target,
+                                                         const QString& label,
+                                                         const std::string& key, int fallback,
+                                                         int min, int max) {
         auto* spin = new QSpinBox(clipBody_);
         spin->setRange(min, max);
         spin->setValue(settings.value(key, fallback));
@@ -3295,8 +3596,10 @@ void MainWindow::rebuildInspector() {
         addRow(target, label, spin);
     };
 
-    auto addText = [&](QVBoxLayout* target, const QString& label, const std::string& key,
-                       const QString& fallback) {
+    auto addText = [this, settings, applySetting, addRow](QVBoxLayout* target,
+                                                          const QString& label,
+                                                          const std::string& key,
+                                                          const QString& fallback) {
         auto* edit = new QLineEdit(
             QString::fromStdString(settings.value(key, fallback.toStdString())), clipBody_);
         connect(edit, &QLineEdit::editingFinished, this, [applySetting, key, edit] {
@@ -3379,10 +3682,12 @@ void MainWindow::rebuildInspector() {
         clipForm_->addWidget(clipOpacitySlider_);
     }
 
-    if (audioOnly) {
-        addNote(src, QStringLiteral("Audio-only media. Video controls are hidden; use "
-                                    "Transport for trim, loop and beat sync."));
-    } else {
+    const bool htmlSource = sourceId == QStringLiteral("browser_source");
+
+    // --- transform controls, shared by every visual source -----------------
+    // Captured by value on purpose: the HTML settings popup keeps copies of these after
+    // this function returns, so nothing may point at a local by reference.
+    auto addResizeRow = [this, clip, updateClipProps, addRow](QVBoxLayout* target) {
         auto* resizeMode = new QComboBox(clipBody_);
         resizeMode->addItem(QStringLiteral("Fill"));
         resizeMode->addItem(QStringLiteral("Fit"));
@@ -3393,24 +3698,31 @@ void MainWindow::rebuildInspector() {
                 [updateClipProps](int index) {
                     updateClipProps([index](core::Clip& c) { c.resize_mode = index; });
                 });
-        addRow(src, QStringLiteral("Resize"), resizeMode);
+        addRow(target, QStringLiteral("Resize"), resizeMode);
+    };
 
-        auto* flipRow = new QHBoxLayout();
-        auto* flipH = new QCheckBox(QStringLiteral("Flip H"), clipBody_);
+    auto addFlipRow = [this, clip, updateClipProps, addRow](QVBoxLayout* target) {
+        auto* wrap = new QWidget(clipBody_);
+        auto* row = new QHBoxLayout(wrap);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(10);
+        auto* flipH = new QCheckBox(QStringLiteral("Flip H"), wrap);
         flipH->setChecked(clip.flip_h);
         connect(flipH, &QCheckBox::toggled, this, [updateClipProps](bool on) {
             updateClipProps([on](core::Clip& c) { c.flip_h = on; });
         });
-        auto* flipV = new QCheckBox(QStringLiteral("Flip V"), clipBody_);
+        auto* flipV = new QCheckBox(QStringLiteral("Flip V"), wrap);
         flipV->setChecked(clip.flip_v);
         connect(flipV, &QCheckBox::toggled, this, [updateClipProps](bool on) {
             updateClipProps([on](core::Clip& c) { c.flip_v = on; });
         });
-        flipRow->addWidget(flipH);
-        flipRow->addWidget(flipV);
-        flipRow->addStretch();
-        src->addLayout(flipRow);
+        row->addWidget(flipH);
+        row->addWidget(flipV);
+        row->addStretch(1);
+        addRow(target, QStringLiteral("Flip"), wrap);
+    };
 
+    auto addChannelsRow = [this, clip, updateClipProps](QVBoxLayout* target) {
         auto* channelRow = new QHBoxLayout();
         channelRow->setSpacing(4);
         for (int channel = 0; channel < 4; ++channel) {
@@ -3423,8 +3735,10 @@ void MainWindow::rebuildInspector() {
             channelRow->addWidget(toggle);
         }
         channelRow->addStretch();
-        src->addLayout(channelRow);
+        target->addLayout(channelRow);
+    };
 
+    auto addBoxRows = [this, clip, updateClipProps, addRow](QVBoxLayout* target) {
         auto* videoWidth = new QSpinBox(clipBody_);
         videoWidth->setRange(0, 7680);
         videoWidth->setSpecialValueText(QStringLiteral("Auto"));
@@ -3434,7 +3748,7 @@ void MainWindow::rebuildInspector() {
                 [updateClipProps](int value) {
                     updateClipProps([value](core::Clip& c) { c.width = value; });
                 });
-        addRow(src, QStringLiteral("Box W"), videoWidth);
+        addRow(target, QStringLiteral("Box W"), videoWidth);
 
         auto* videoHeight = new QSpinBox(clipBody_);
         videoHeight->setRange(0, 4320);
@@ -3445,21 +3759,12 @@ void MainWindow::rebuildInspector() {
                 [updateClipProps](int value) {
                     updateClipProps([value](core::Clip& c) { c.height = value; });
                 });
-        addRow(src, QStringLiteral("Box H"), videoHeight);
+        addRow(target, QStringLiteral("Box H"), videoHeight);
+    };
 
-        // Only list modes libobs can actually composite. Overlay/Difference remain in the
-        // project model for future shader compositing but cannot be selected here.
-        static const struct {
-            const char* label;
-            core::BlendMode mode;
-        } kClipBlends[] = {
-            {"Normal", core::BlendMode::Normal},     {"Add", core::BlendMode::Add},
-            {"Screen", core::BlendMode::Screen},     {"Multiply", core::BlendMode::Multiply},
-            {"Lighten", core::BlendMode::Lighten},   {"Darken", core::BlendMode::Darken},
-            {"Subtract", core::BlendMode::Subtract},
-        };
-        constexpr int kClipBlendCount =
-            static_cast<int>(sizeof(kClipBlends) / sizeof(kClipBlends[0]));
+    // Blend belongs at the end of the visible stack, right before the source's own buttons,
+    // for every source.
+    auto addBlendRow = [this, clip, updateClipProps, addRow](QVBoxLayout* target) {
         auto* videoBlend = new QComboBox(clipBody_);
         videoBlend->addItem(QStringLiteral("Layer Determined"));
         int blendIndex = 0;
@@ -3477,130 +3782,101 @@ void MainWindow::rebuildInspector() {
                             c.blend = kClipBlends[std::min(index - 1, kClipBlendCount - 1)].mode;
                     });
                 });
-        addRow(src, QStringLiteral("Blend"), videoBlend);
+        addRow(target, QStringLiteral("Blend"), videoBlend);
+    };
+
+    auto addVideoExtras = [addChannelsRow, addBoxRows, addBlendRow](QVBoxLayout* target) {
+        addChannelsRow(target);
+        addBoxRows(target);
+        addBlendRow(target);
+    };
+
+    // HTML gets its own short stack (see below), so the generic video controls are not
+    // added here for it.
+    if (audioOnly) {
+        addNote(src, QStringLiteral("Audio-only media. Video controls are hidden; use "
+                                    "Transport for trim, loop and beat sync."));
+    } else if (!htmlSource) {
+        addResizeRow(src);
+        addFlipRow(src);
+        addVideoExtras(src);
     }
 
-    if (sourceId == QStringLiteral("browser_source")) {
-        addPatch(src, QStringLiteral("Patch HTML file..."),
-                 QStringLiteral("HTML (*.html *.htm);;All files (*)"),
-                 [applySetting](const QString& file) {
-                     const QString local = QUrl::fromLocalFile(file).toString();
-                     applySetting("local_file", true);
-                     applySetting("url", local.toStdString());
-                 });
-        auto* openInteract = new QPushButton(QStringLiteral("Open interactive window"), clipBody_);
-        openInteract->setMinimumHeight(26);
+    if (htmlSource) {
+        // Requested order: file path, interactive, resize, flip, blend, settings last.
+        auto applyHtmlPath = [applySetting](const QString& text) {
+            const QString trimmed = text.trimmed();
+            if (trimmed.isEmpty()) return;
+            const bool remote = trimmed.contains(QStringLiteral("://")) &&
+                                !trimmed.startsWith(QStringLiteral("file:"));
+            if (remote) {
+                applySetting("local_file", false);
+                applySetting("url", trimmed.toStdString());
+                return;
+            }
+            applySetting("local_file", true);
+            applySetting("url",
+                         (trimmed.startsWith(QStringLiteral("file:"))
+                              ? trimmed
+                              : QUrl::fromLocalFile(QDir::fromNativeSeparators(trimmed))
+                                    .toString())
+                             .toStdString());
+        };
+
+        const std::string rawLocation = settings.value("url", std::string());
+        // Show a local file as a real path (the settings keep the file:// URL CEF needs).
+        QString location = QString::fromStdString(rawLocation);
+        const bool localFile = settings.value("local_file", false);
+        if (localFile && location.startsWith(QStringLiteral("file:")))
+            location = QDir::toNativeSeparators(QUrl(location).toLocalFile());
+        auto* pathWrap = new QWidget(clipBody_);
+        auto* pathLayout = new QHBoxLayout(pathWrap);
+        pathLayout->setContentsMargins(0, 0, 0, 0);
+        pathLayout->setSpacing(4);
+        auto* pathEdit = new QLineEdit(location, pathWrap);
+        pathEdit->setPlaceholderText(QStringLiteral("HTML file or URL"));
+        pathLayout->addWidget(pathEdit, 1);
+        auto* browseButton = new QPushButton(QStringLiteral("…"), pathWrap);
+        browseButton->setFixedWidth(28);
+        browseButton->setToolTip(QStringLiteral("Patch HTML file"));
+        pathLayout->addWidget(browseButton);
+        addRow(src, QStringLiteral("File"), pathWrap);
+
+        connect(browseButton, &QPushButton::clicked, this,
+                [this, applyHtmlPath, location, pathEdit] {
+                    const QString startDir =
+                        QFileInfo(location).isAbsolute() ? QFileInfo(location).absolutePath()
+                                                         : QString();
+                    const QString file = QFileDialog::getOpenFileName(
+                        this, QStringLiteral("Patch HTML file"), startDir,
+                        QStringLiteral("HTML (*.html *.htm);;All files (*)"));
+                    if (file.isEmpty()) return;
+                    pathEdit->setText(file);
+                    applyHtmlPath(file);
+                });
+        connect(pathEdit, &QLineEdit::editingFinished, this, [applyHtmlPath, pathEdit] {
+            applyHtmlPath(pathEdit->text());
+        });
+
+        auto* openInteract = new QPushButton(QStringLiteral("Interaktif"), clipBody_);
+        openInteract->setMinimumHeight(27);
         connect(openInteract, &QPushButton::clicked, this, [this, layer, column] {
             openInteractWindow(layer, column);
         });
         src->addWidget(openInteract);
-        addText(src, QStringLiteral("URL"), "url", QString());
-        auto* css = new QPlainTextEdit(
-            QString::fromStdString(settings.value("css", std::string())), clipBody_);
-        css->setFixedHeight(52);
-        addRow(src, QStringLiteral("CSS"), css);
-        auto* applyCss = new QPushButton(QStringLiteral("Apply CSS"), clipBody_);
-        connect(applyCss, &QPushButton::clicked, this, [applySetting, css] {
-            applySetting("css", css->toPlainText().toStdString());
-        });
-        addRow(src, QString(), applyCss);
-        addInt(src, QStringLiteral("Width"), "width", 1280, 16, 7680);
-        addInt(src, QStringLiteral("Height"), "height", 720, 16, 4320);
-        addInt(src, QStringLiteral("FPS"), "fps", 30, 1, 120);
-        addBool(src, QStringLiteral("Custom FPS"), "fps_custom", false);
-        addBool(src, QStringLiteral("Restart when active"), "restart_when_active", true);
-        addBool(src, QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
 
-        // --- virtual mouse: sliders (and a recorded take) instead of a real pointer ---
-        QVBoxLayout* virtualInput = addSection(QStringLiteral("Virtual Input"))->body();
-        addNote(virtualInput,
-                QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan "
-                               "bisa dianimasikan lewat mode modulasi (Timeline, BPM, "
-                               "Envelope, FFT, ...). Scroll 50% = berhenti."));
-        auto addVirtual = [&](const QString& label, const std::string& key, float fallback,
-                              float displayScale, const QString& suffix) {
-            core::ModConfig config;
-            if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
-                config = it->second;
-            else {
-                config.base = fallback;
-                config.min = 0.0f;
-                config.max = 1.0f;
-            }
-            auto* slider = new ModSlider(clipBody_);
-            slider->setLabel(label);
-            slider->setRange(0.0f, 1.0f);
-            slider->setDisplay(displayScale, suffix);
-            slider->setDefaultValue(fallback);
-            slider->setConfig(config);
-            slider->setOnChange([updateClipProps, key](const core::ModConfig& c) {
-                updateClipProps([key, c](core::Clip& target) {
-                    target.modulation[key] = c;
-                });
-            });
-            virtualInput->addWidget(slider);
-        };
-        addVirtual(QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(QStringLiteral("Click tengah"), "input/click_middle", 0.0f, 100.0f,
-                   QStringLiteral("%"));
+        addResizeRow(src);
+        addFlipRow(src);
+        addBlendRow(src);
 
-        // --- recorded take ---
-        const core::json recording =
-            clip.input_recording.is_object() ? clip.input_recording : core::json::object();
-        int recorded = 0;
-        double recordedSecs = 0.0;
-        if (recording.contains("events") && recording["events"].is_array()) {
-            const auto& events = recording["events"];
-            recorded = static_cast<int>(events.size());
-            if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
-        }
-        auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), clipBody_);
-        playRecording->setChecked(recording.value("enabled", false));
-        playRecording->setEnabled(recorded > 0);
-        auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), clipBody_);
-        loopRecording->setChecked(recording.value("loop", true));
-        loopRecording->setEnabled(recorded > 0);
-        connect(playRecording, &QCheckBox::toggled, this,
-                [updateClipProps](bool on) {
-                    updateClipProps([on](core::Clip& target) {
-                        if (!target.input_recording.is_object())
-                            target.input_recording = core::json::object();
-                        target.input_recording["enabled"] = on;
-                    });
-                });
-        connect(loopRecording, &QCheckBox::toggled, this,
-                [updateClipProps](bool on) {
-                    updateClipProps([on](core::Clip& target) {
-                        if (!target.input_recording.is_object())
-                            target.input_recording = core::json::object();
-                        target.input_recording["loop"] = on;
-                    });
-                });
-        auto* recordRow = new QHBoxLayout();
-        auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), clipBody_);
-        recordButton->setMinimumHeight(26);
-        connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
-            openInteractWindow(layer, column, true);
+        // Everything else the HTML source can do lives in this popup, so the panel above
+        // stays a short, ordered list.
+        auto* settingsButton = new QPushButton(QStringLiteral("Settings…"), clipBody_);
+        settingsButton->setMinimumHeight(27);
+        src->addWidget(settingsButton);
+        connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
+            openHtmlSettings(layer, column);
         });
-        recordRow->addWidget(recordButton);
-        virtualInput->addWidget(playRecording);
-        virtualInput->addWidget(loopRecording);
-        virtualInput->addLayout(recordRow);
-        addNote(virtualInput,
-                recorded > 0
-                    ? QStringLiteral("%1 gerakan terekam · %2 s")
-                          .arg(recorded)
-                          .arg(recordedSecs, 0, 'f', 2)
-                    : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
                                clipId = clip.id](const QString& file) {

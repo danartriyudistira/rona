@@ -116,6 +116,9 @@ private:
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);
     void openInteractWindow(int layer, int column, bool record = false);
+    /// Everything the HTML source can configure, in one popup: URL, CSS, frame size, FPS,
+    /// virtual input sliders and the recorded mouse take.
+    void openHtmlSettings(int layer, int column);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
