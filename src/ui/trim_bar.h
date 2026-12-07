@@ -21,9 +21,11 @@ public:
     void setCuePoints(const std::vector<float>& cues);
 
     bool isDragging() const { return drag_ != DragNone; }
+    bool isScrubbing() const { return drag_ == DragPlayhead; }
 
     std::function<void(double, double, bool)> onRangeChanged;
     std::function<void(double)> onSeek;
+    std::function<void(bool)> onScrub;
     std::function<void(double)> onCueToggled;
 
 protected:

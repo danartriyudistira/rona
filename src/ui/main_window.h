@@ -192,6 +192,11 @@ private:
     int trimSnapToken_ = 0;
     std::unordered_map<uint64_t, int> speedTokens_;
     std::unordered_map<uint64_t, double> speedBefore_;
+    uint64_t scrubClipId_ = 0;
+    bool uiScrubActive_ = false;
+    bool scrubWasPlaying_ = false;
+    double scrubPending_ = -1.0;
+    double scrubLastSeek_ = -1.0;
     uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;

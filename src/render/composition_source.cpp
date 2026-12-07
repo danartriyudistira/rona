@@ -698,7 +698,8 @@ void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
     obs_data_t* settings = obs_source_get_settings(source);
     obs_data_set_bool(settings, "looping",
                       clip.play_mode == core::PlayMode::Loop &&
-                          clip.direction == 0 && clip.transport_mode == 0 &&
+                          clip.direction == 0 &&
+                          (clip.transport_mode == 0 || clip.transport_mode == 1) &&
                           clip.beat_loop == 0);
     obs_data_set_bool(settings, "clear_on_media_end", false);
     obs_source_update(source, settings);
@@ -936,8 +937,18 @@ void drawPreview(CompositionStub* ctx) {
     }
     if (borrowed && ctx->previewBorrowed != borrowed) obs_source_release(borrowed);
 
-    if (media && !borrowed) {
+    if (media) {
+        // A borrowed (live) source still accepts seeks so the preview scrubber works;
+        // play/pause and restart stay preview-only to avoid stopping the composition.
+        PreviewCommand lastSeek;
+        bool hasSeek = false;
         for (const PreviewCommand& command : commands) {
+            if (command.kind == PreviewCommand::Seek) {
+                lastSeek = command;
+                hasSeek = true;
+                continue;
+            }
+            if (borrowed) continue;
             switch (command.kind) {
             case PreviewCommand::PlayPause:
                 obs_source_media_play_pause(source, command.paused);
@@ -946,11 +957,12 @@ void drawPreview(CompositionStub* ctx) {
                 obs_source_media_restart(source);
                 break;
             case PreviewCommand::Seek:
-                obs_source_media_set_time(source,
-                                          static_cast<int64_t>(command.seconds * 1000.0));
                 break;
             }
         }
+        if (hasSeek)
+            obs_source_media_set_time(
+                source, static_cast<int64_t>(lastSeek.seconds * 1000.0));
     }
     {
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);

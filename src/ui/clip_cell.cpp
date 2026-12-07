@@ -87,7 +87,7 @@ ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
         "QPushButton{background:#161618;border:none;border-radius:0px;color:#F2F2F7;"
         "font-size:9px;text-align:left;padding:0 4px;} QPushButton:hover{background:#232326;}"));
     title_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(title_, &QPushButton::clicked, this, &ClipCell::previewClicked);
+    connect(title_, &QPushButton::clicked, this, &ClipCell::playClicked);
     connect(title_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         emit menuRequested(title_->mapToGlobal(pos));
     });

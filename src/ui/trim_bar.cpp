@@ -9,9 +9,10 @@
 namespace rona::ui {
 
 TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
-    setMinimumHeight(36);
+    setMinimumHeight(44);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setCursor(Qt::PointingHandCursor);
+    setToolTip(QStringLiteral("Drag the playhead to seek; drag In/Out to trim"));
 }
 
 void TrimBar::setDuration(double seconds) {
@@ -108,9 +109,13 @@ void TrimBar::paintEvent(QPaintEvent*) {
 
     // Playhead.
     if (playhead_ >= 0.0) {
+        const double x = xFor(playhead_);
         painter.setPen(QPen(QColor("#F2F2F7"), 1.5));
-        painter.drawLine(QPointF(xFor(playhead_), track.top() - 2.0),
-                         QPointF(xFor(playhead_), track.bottom() + 2.0));
+        painter.drawLine(QPointF(x, track.top() - 2.0),
+                         QPointF(x, track.bottom() + 2.0));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#F2F2F7"));
+        painter.drawEllipse(QPointF(x, track.top() - 2.0), 4.0, 4.0);
     }
 }
 
@@ -132,11 +137,13 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
     }
     const int cue = cueNear(x, 7.0);
     if (cue >= 0) {
-        if (onSeek) onSeek(cues_[static_cast<size_t>(cue)]);
         drag_ = DragPlayhead;
+        if (onScrub) onScrub(true);
+        if (onSeek) onSeek(cues_[static_cast<size_t>(cue)]);
         return;
     }
     drag_ = DragPlayhead;
+    if (onScrub) onScrub(true);
     if (onSeek) onSeek(timeFor(x));
 }
 
@@ -158,7 +165,11 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
     }
 }
 
-void TrimBar::mouseReleaseEvent(QMouseEvent*) { drag_ = DragNone; }
+void TrimBar::mouseReleaseEvent(QMouseEvent*) {
+    const bool wasScrub = drag_ == DragPlayhead;
+    drag_ = DragNone;
+    if (wasScrub && onScrub) onScrub(false);
+}
 
 void TrimBar::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton || duration_ <= 0.0) return;

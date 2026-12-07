@@ -182,6 +182,36 @@ void seekClipMedia(uint64_t clipId, double seconds) {
 #endif
 }
 
+bool clipMediaPlaying(uint64_t clipId) {
+    bool playing = false;
+#if defined(RONA_HAVE_OBS)
+    void* live = render::acquireSource(clipId, false);
+    if (!live) live = render::acquireSource(clipId, true);
+    if (live) {
+        auto* source = static_cast<obs_source_t*>(live);
+        playing = obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        obs_source_release(source);
+    }
+#else
+    (void)clipId;
+#endif
+    return playing;
+}
+
+void setClipMediaPaused(uint64_t clipId, bool paused) {
+#if defined(RONA_HAVE_OBS)
+    void* live = render::acquireSource(clipId, false);
+    if (!live) live = render::acquireSource(clipId, true);
+    if (!live) return;
+    auto* source = static_cast<obs_source_t*>(live);
+    obs_source_media_play_pause(source, paused);
+    obs_source_release(source);
+#else
+    (void)clipId;
+    (void)paused;
+#endif
+}
+
 /// Source types offered by the Sources browser and by a cell's "Add source" menu.
 struct CuratedSource {
     const char* label;
@@ -582,7 +612,32 @@ void MainWindow::buildUi() {
         command.kind = render::PreviewCommand::Restart;
         render::sendPreviewCommand(mix_, command);
     });
-    connect(scrub_, &QSlider::sliderPressed, this, [this] { scrubbing_ = true; });
+    connect(scrub_, &QSlider::sliderPressed, this, [this] {
+        scrubbing_ = true;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            scrubClipId_ = mix_.preview.clip ? mix_.preview.clip->id : 0;
+            scrubWasPlaying_ = mix_.previewPlaying;
+            uiScrubActive_ = scrubClipId_ != 0;
+        }
+        render::PreviewCommand command;
+        command.kind = render::PreviewCommand::PlayPause;
+        command.paused = true;
+        render::sendPreviewCommand(mix_, command);
+    });
+    connect(scrub_, &QSlider::sliderMoved, this, [this](int value) {
+        if (!scrubbing_) return;
+        int64_t duration = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            duration = mix_.previewDurationMs;
+        }
+        if (duration <= 0) return;
+        render::PreviewCommand command;
+        command.kind = render::PreviewCommand::Seek;
+        command.seconds = (value / 1000.0) * (duration / 1000.0);
+        render::sendPreviewCommand(mix_, command);
+    });
     connect(scrub_, &QSlider::sliderReleased, this, [this] {
         scrubbing_ = false;
         int64_t duration = 0;
@@ -596,6 +651,15 @@ void MainWindow::buildUi() {
             command.seconds = (scrub_->value() / 1000.0) * (duration / 1000.0);
             render::sendPreviewCommand(mix_, command);
         }
+        if (scrubWasPlaying_) {
+            render::PreviewCommand command;
+            command.kind = render::PreviewCommand::PlayPause;
+            command.paused = false;
+            render::sendPreviewCommand(mix_, command);
+        }
+        uiScrubActive_ = false;
+        scrubClipId_ = 0;
+        scrubWasPlaying_ = false;
     });
     connect(liveButton_, &QPushButton::toggled, this,
             [this](bool on) { livePreview_ = on; });
@@ -1359,8 +1423,11 @@ void MainWindow::tick() {
             scrub_->setEnabled(mix_.previewHasClip);
             if (cueButton_) cueButton_->setEnabled(mix_.previewHasClip);
             if (mix_.previewHasClip) {
-                const double position = static_cast<double>(mix_.previewTimeMs) / 1000.0;
                 const double duration = static_cast<double>(mix_.previewDurationMs) / 1000.0;
+                const double position =
+                    scrubbing_ && duration > 0.0
+                        ? (scrub_->value() / 1000.0) * duration
+                        : static_cast<double>(mix_.previewTimeMs) / 1000.0;
                 previewTime_->setText(
                     QStringLiteral("%1s / %2s").arg(position, 0, 'f', 1).arg(duration, 0, 'f', 1));
                 if (!scrubbing_ && mix_.previewDurationMs > 0) {
@@ -1686,9 +1753,10 @@ void MainWindow::updateClipTransport() {
         }
     }
 
-    // Always keep the playhead live, even while a handle is being dragged.
-    clipTrimBar_->setPlayhead(playhead);
-    if (clipPlayheadLabel_)
+    // Always keep the playhead live, even while an In/Out handle is being dragged, but
+    // never pull it away from the mouse during a playhead scrub.
+    if (!uiScrubActive_) clipTrimBar_->setPlayhead(playhead);
+    if (!uiScrubActive_ && clipPlayheadLabel_)
         clipPlayheadLabel_->setText(
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
 }
@@ -1726,7 +1794,6 @@ void MainWindow::enforceUiTransport() {
     double dt = lastTransportTick_ > 0.0 ? now - lastTransportTick_ : 0.033;
     dt = std::clamp(dt, 0.0, 0.25);
     lastTransportTick_ = now;
-    const float beat = clock_.beat();
     const double bpm = std::max(1.0, static_cast<double>(clock_.bpm()));
     static const double kBeatDivisions[] = {1.0, 1.0, 0.5, 0.25, 0.125, 0.0625};
 
@@ -1753,6 +1820,12 @@ void MainWindow::enforceUiTransport() {
                               : 1.0f;
             if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
                 obs_source_set_volume(source, gain);
+        }
+        // The user is dragging the timeline playhead: do not fight the seek with
+        // loop-boundary or resume logic until the drag ends.
+        if (uiScrubActive_ && entry.clip.id == scrubClipId_) {
+            obs_source_release(source);
+            continue;
         }
         const int64_t durationMs = obs_source_media_get_duration(source);
         if (durationMs <= 0) {
@@ -1809,7 +1882,8 @@ void MainWindow::enforceUiTransport() {
         // mode is driven by our own seek/pause logic.
         const bool nativeLoop = entry.clip.play_mode == core::PlayMode::Loop &&
                                 entry.clip.direction == 0 &&
-                                entry.clip.transport_mode == 0 &&
+                                (entry.clip.transport_mode == 0 ||
+                                 entry.clip.transport_mode == 1) &&
                                 entry.clip.beat_loop == 0;
         if (state.nativeLoop < 0 ||
             state.nativeLoop != static_cast<int>(nativeLoop)) {
@@ -1861,31 +1935,8 @@ void MainWindow::enforceUiTransport() {
             continue;
         }
 
-        // BPM clock: scrub the playhead to the beat phase. The decoder pauses so the
-        // frame shown is exactly the phase position (keyframe-limited by the media).
-        if (entry.clip.transport_mode == 1) {
-            obs_source_media_play_pause(source, true);
-            double loopBeats = std::max(0.001f, entry.clip.beats);
-            if (entry.clip.beat_loop > 0)
-                loopBeats *=
-                    kBeatDivisions[std::clamp(entry.clip.beat_loop, 0, 5)];
-            double phase = beat / loopBeats;
-            phase -= std::floor(phase);
-            const double span = out - in;
-            const bool reverse = entry.clip.direction == 1;
-            double target = 0.0;
-            if (entry.clip.play_mode == core::PlayMode::Bounce) {
-                const double triangle =
-                    phase < 0.5 ? phase * 2.0 : 2.0 - phase * 2.0;
-                target = reverse ? out - triangle * span : in + triangle * span;
-            } else {
-                target = reverse ? out - phase * span : in + phase * span;
-            }
-            obs_source_media_set_time(
-                source, static_cast<int64_t>(std::llround(target * 1000.0)));
-            obs_source_release(source);
-            continue;
-        }
+        // BPM clock no longer scrubs. The clip keeps its original duration and tempo;
+        // BPM only sizes the beat-loop segment below.
 
         double effOut = out;
         if (const double span = beatLoopSpan(entry.clip); span > 0.0)
@@ -2395,7 +2446,8 @@ void MainWindow::rebuildInspector() {
             // Keep the stored transport flags in sync with the clip's play mode so a
             // later settings update cannot silently re-enable looping or clear the frame.
             settings["looping"] = clip.play_mode == core::PlayMode::Loop &&
-                                  clip.direction == 0 && clip.transport_mode == 0 &&
+                                  clip.direction == 0 &&
+                                  (clip.transport_mode == 0 || clip.transport_mode == 1) &&
                                   clip.beat_loop == 0;
             settings["clear_on_media_end"] = false;
             if (id == "ffmpeg_source" || type == "video") {
@@ -2839,11 +2891,42 @@ void MainWindow::rebuildInspector() {
             });
             if (inChanged) scheduleTrimSnap();
         };
-        clipTrimBar_->onSeek = [this, trimClipId, updateClipProps](double seconds) {
+        clipTrimBar_->onScrub = [this, trimClipId](bool active) {
+            if (active) {
+                scrubClipId_ = trimClipId;
+                uiScrubActive_ = true;
+                scrubWasPlaying_ = clipMediaPlaying(trimClipId);
+                scrubPending_ = -1.0;
+                scrubLastSeek_ = -1.0;
+                if (scrubWasPlaying_) setClipMediaPaused(trimClipId, true);
+            } else {
+                if (scrubClipId_ == trimClipId && scrubPending_ >= 0.0)
+                    seekClipMedia(trimClipId, scrubPending_);
+                uiScrubActive_ = false;
+                scrubClipId_ = 0;
+                scrubWasPlaying_ = false;
+                scrubPending_ = -1.0;
+                scrubLastSeek_ = -1.0;
+            }
+        };
+        clipTrimBar_->onSeek = [this, trimClipId, updateClipProps,
+                                duration](double seconds) {
             if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
+            if (clipPlayheadLabel_)
+                clipPlayheadLabel_->setText(
+                    QStringLiteral("%1 / %2 s").arg(seconds, 0, 'f', 2).arg(duration, 0, 'f', 2));
             updateClipProps([seconds](core::Clip& c) {
                 c.playhead = seconds;
             });
+            if (uiScrubActive_ && scrubClipId_ == trimClipId) {
+                scrubPending_ = seconds;
+                const double now = time_;
+                if (scrubLastSeek_ < 0.0 || now - scrubLastSeek_ >= 0.033) {
+                    scrubLastSeek_ = now;
+                    seekClipMedia(trimClipId, seconds);
+                }
+                return;
+            }
             seekClipMedia(trimClipId, seconds);
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column](double seconds) {
@@ -2871,8 +2954,9 @@ void MainWindow::rebuildInspector() {
         };
         mediaLayout->addWidget(clipTrimBar_);
         auto* trimHint = new QLabel(
-            QStringLiteral("Drag In/Out or type values · click to scrub · double-click for cue\n"
-                           "In snaps to the nearest keyframe the decoder can seek to"),
+            QStringLiteral("Drag the white playhead to seek · drag In/Out to trim · "
+                           "double-click for cue\n"
+                           "In snaps to the nearest seekable keyframe (proxy ≈0.25 s)"),
             clipBody_);
         trimHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
         mediaLayout->addWidget(trimHint);
@@ -2986,6 +3070,9 @@ void MainWindow::rebuildInspector() {
         transportMode->addItem(QStringLiteral("Timeline"));
         transportMode->addItem(QStringLiteral("BPM"));
         transportMode->addItem(QStringLiteral("Slider / Manual"));
+        transportMode->setToolTip(QStringLiteral(
+            "Timeline/BPM play at the clip's native tempo. BPM only sizes the beat "
+            "loop. Manual holds the frame for scrubbing."));
         transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
         addRow(mediaLayout, QStringLiteral("Clock"), transportMode);
 
@@ -3038,7 +3125,7 @@ void MainWindow::rebuildInspector() {
                     const int percent =
                         std::clamp(static_cast<int>(std::lround(value * 100.0f)), 10, 200);
                     const bool restore =
-                        transportMode == 0 && direction == 0 &&
+                        transportMode != 2 && direction == 0 &&
                         playMode != core::PlayMode::Bounce;
                     const int token = ++speedTokens_[clipId];
                     speedBefore_[clipId] =
@@ -3067,7 +3154,7 @@ void MainWindow::rebuildInspector() {
             speedSlider = speed;
             clipSpeedSlider_ = speed;
             mediaLayout->addWidget(speed);
-            speed->setVisible(clip.transport_mode == 0);
+            speed->setVisible(clip.transport_mode != 2);
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -3078,7 +3165,7 @@ void MainWindow::rebuildInspector() {
                                            QStringLiteral("transportBeatLoop"))
                                      : nullptr;
                     cycleRow->setVisible(index == 1 || (loop && loop->currentIndex() > 0));
-                    if (speedSlider) speedSlider->setVisible(index == 0);
+                    if (speedSlider) speedSlider->setVisible(index != 2);
                 });
 
         auto* playMode = new QComboBox(clipBody_);
