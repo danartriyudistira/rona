@@ -6,6 +6,12 @@ out/
 *.ilk
 *.exp
 
+# Runtime cache (proxies, decoded audio, logs) - run-rona.cmd keeps it in ./cache
+cache/
+
+# Test / demo media and recordings
+artifacts/
+
 # Vendored binaries (fetched, never committed)
 vendor/
 

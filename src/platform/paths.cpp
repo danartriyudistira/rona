@@ -22,6 +22,10 @@ QString Paths::settingsDir() {
 }
 
 QString Paths::cacheDir() {
+    // A portable/dev run can keep every generated file inside the project folder by
+    // pointing RONA_CACHE_DIR at it (run-rona.cmd does exactly that).
+    const QString override = qEnvironmentVariable("RONA_CACHE_DIR");
+    if (!override.isEmpty()) return override;
     const QString fallback =
         QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
     return base("LOCALAPPDATA", fallback) + QStringLiteral("/Cache");

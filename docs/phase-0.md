@@ -29,10 +29,11 @@ cd C:\Users\holut\Documents\SYNTETIKA\rona
 
 # 3. Build shell
 .\scripts\build.ps1
-C:\Users\holut\.cache\rona-build\rona.exe
+build\bin\64bit\rona.exe
 ```
 
-Build dir di luar OneDrive: `C:\Users\holut\.cache\rona-build`.
+Semua output build, cache runtime, dan media uji tinggal di dalam folder project
+(lihat `docs/project-layout.md`): `build/`, `cache/`, `artifacts/`.
 
 ## Urutan kerja
 

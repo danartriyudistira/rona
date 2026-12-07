@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$build = if ($env:RONA_BUILD_DIR) { $env:RONA_BUILD_DIR } else { 'C:\Users\holut\.cache\rona-build' }
+$build = if ($env:RONA_BUILD_DIR) { $env:RONA_BUILD_DIR } else { Join-Path $repo 'build' }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

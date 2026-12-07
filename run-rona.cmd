@@ -1,7 +1,12 @@
 @echo off
 setlocal
 
-set "EXE=%USERPROFILE%\.cache\rona-build\bin\64bit\rona.exe"
+rem Dev launcher. Everything stays inside the project folder:
+rem   build\   build output (scripts\build.ps1)
+rem   cache\   runtime cache: proxies, decoded audio, logs
+set "ROOT=%~dp0"
+set "EXE=%ROOT%build\bin\64bit\rona.exe"
+set "RONA_CACHE_DIR=%ROOT%cache"
 
 if not exist "%EXE%" (
     echo.

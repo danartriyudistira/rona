@@ -102,11 +102,12 @@ std::string clipMediaFile(const core::Clip& clip) {
     return file;
 }
 
-/// Always-on audio diagnostics. Written to %APPDATA%/Rona/logs/audio.log and truncated
-/// per run, so a user who can only launch the app still has something to send back.
+/// Always-on audio diagnostics, written next to the rest of the runtime cache
+/// (<cache>/logs/audio.log) and truncated per run, so a user who can only launch the app
+/// still has something to send back.
 std::FILE* audioLogFile() {
     static std::FILE* file = [] {
-        const QString dir = rona::Paths::settingsDir() + QStringLiteral("/logs");
+        const QString dir = rona::Paths::cacheDir() + QStringLiteral("/logs");
         QDir().mkpath(dir);
         return std::fopen((dir + QStringLiteral("/audio.log")).toStdString().c_str(), "w");
     }();
