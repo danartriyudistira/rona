@@ -185,6 +185,7 @@ void PreviewDisplay::sendButton(QMouseEvent* event, bool up) {
     obsEvent.x = x;
     obsEvent.y = y;
     obs_source_send_mouse_click(source, &obsEvent, type, up, 1);
+    if (recorder_) recorder_(up ? "up" : "down", x, y, type, 0);
     event->accept();
 #else
     (void)event;
@@ -212,6 +213,7 @@ void PreviewDisplay::mouseMoveEvent(QMouseEvent* event) {
         obsEvent.x = x;
         obsEvent.y = y;
         obs_source_send_mouse_move(source, &obsEvent, false);
+        if (recorder_) recorder_("move", x, y, 0, 0);
         pointerInside_ = true;
     } else if (pointerInside_) {
         obs_mouse_event obsEvent{};
@@ -251,6 +253,7 @@ void PreviewDisplay::wheelEvent(QWheelEvent* event) {
         obsEvent.x = x;
         obsEvent.y = y;
         obs_source_send_mouse_wheel(source, &obsEvent, 0, event->angleDelta().y());
+        if (recorder_) recorder_("wheel", x, y, 0, event->angleDelta().y());
     }
     event->accept();
 #else

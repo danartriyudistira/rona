@@ -69,6 +69,9 @@ struct Clip {
     Effect transform = default_transform();
     std::vector<Effect> effects;
     json macros = json::array();
+    /// Recorded virtual-mouse automation for interactive sources (browser):
+    /// {"enabled": bool, "loop": bool, "events": [{"t","type","x","y","button","delta"}]}
+    json input_recording = json::object();
     Autopilot autopilot = Autopilot::Off;
     AutopilotDuration autopilot_duration_type = AutopilotDuration::OnEnd;
     float autopilot_duration = 4.0f; ///< beats or seconds, per duration type

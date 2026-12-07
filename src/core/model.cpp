@@ -138,6 +138,7 @@ void to_json(json& j, const Clip& v) {
              {"transform", v.transform},
              {"effects", v.effects},
              {"macros", v.macros},
+             {"input_recording", v.input_recording},
              {"autopilot", std::string(to_string(v.autopilot))},
              {"autopilot_duration_type", std::string(to_string(v.autopilot_duration_type))},
              {"autopilot_duration", v.autopilot_duration},
@@ -212,6 +213,8 @@ void from_json(const json& j, Clip& v) {
     if (const auto it = j.find("effects"); it != j.end() && it->is_array())
         v.effects = it->get<std::vector<Effect>>();
     if (const auto it = j.find("macros"); it != j.end()) v.macros = *it;
+    if (const auto it = j.find("input_recording"); it != j.end() && it->is_object())
+        v.input_recording = *it;
     v.autopilot = autopilot_from(value_or<std::string>(j, "autopilot", "off"));
     v.autopilot_duration_type = autopilot_duration_from(
         value_or<std::string>(j, "autopilot_duration_type", "on_end"));

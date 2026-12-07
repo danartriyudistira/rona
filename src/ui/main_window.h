@@ -104,6 +104,8 @@ private:
     void updateClipModulation();
     void updateClipTransport();
     void enforceUiTransport();
+    /// Drives the virtual mouse (sliders or a recorded take) for interactive sources.
+    void updateVirtualInput();
     /// " • audio: stretch 0.31x" and friends, for the status bar.
     QString audioStatusText();
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
@@ -113,7 +115,7 @@ private:
     void setStatusNotice(const QString& text, double seconds = 3.0);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);
-    void openInteractWindow(int layer, int column);
+    void openInteractWindow(int layer, int column, bool record = false);
     void rebuildInspector();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
@@ -232,6 +234,19 @@ private:
     std::unordered_map<uint64_t, VideoSync> videoSync_;
     /// Clips whose engine-reported end has already been handled (once/autopilot).
     std::unordered_set<uint64_t> endedHandled_;
+    /// Per-clip virtual mouse state (last position, held buttons, scroll accumulator).
+    struct VirtualInputState {
+        int32_t x = -1;
+        int32_t y = -1;
+        bool left = false;
+        bool right = false;
+        bool middle = false;
+        double scrollAccum = 0.0;
+        double replayTime = 0.0;
+        size_t nextEvent = 0;
+    };
+    std::unordered_map<uint64_t, VirtualInputState> virtualInputs_;
+    double virtualInputLast_ = 0.0;
     uint64_t scrubClipId_ = 0;
     bool uiScrubActive_ = false;
     bool scrubWasPlaying_ = false;

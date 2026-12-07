@@ -1611,6 +1611,7 @@ void MainWindow::tick() {
     // renderer has created them, usually one frame after the preview changes.
     syncPreviewInteraction();
     updateClipModulation();
+    updateVirtualInput();
     updateClipTransport();
     enforceUiTransport();
     syncAudioEngine();
@@ -1907,6 +1908,178 @@ void MainWindow::updateClipModulation() {
     if (clipSpeedSlider_) {
         clipSpeedSlider_->setEffective(clip.speed);
     }
+}
+
+void MainWindow::updateVirtualInput() {
+#if defined(RONA_HAVE_OBS)
+    const double now = time_;
+    const double dt = virtualInputLast_ > 0.0
+                          ? std::clamp(now - virtualInputLast_, 0.0, 0.25)
+                          : 0.033;
+    virtualInputLast_ = now;
+
+    struct Target {
+        uint64_t id = 0;
+        core::Clip clip;
+        bool preview = false;
+    };
+    std::vector<Target> targets;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
+        for (size_t l = 0; l < layers; ++l) {
+            const auto& rt = mix_.layers[l];
+            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
+            const auto& slot = comp_.layers[l].clips[*rt.active];
+            if (slot) targets.push_back({slot->id, *slot, false});
+        }
+        if (mix_.preview.clip) {
+            const uint64_t previewId = mix_.preview.clip->id;
+            const bool alreadyActive =
+                std::any_of(targets.begin(), targets.end(),
+                            [&](const Target& t) { return t.id == previewId; });
+            if (!alreadyActive) targets.push_back({previewId, *mix_.preview.clip, true});
+        }
+    }
+
+    std::array<float, 8> dashboard{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        dashboard = comp_.dashboard;
+    }
+
+    std::unordered_set<uint64_t> seen;
+    for (const Target& target : targets) {
+        void* live = render::acquireSource(target.id, target.preview);
+        if (!live && !target.preview) live = render::acquireSource(target.id, true);
+        if (!live) continue;
+        auto* source = static_cast<obs_source_t*>(live);
+        if (!(obs_source_get_output_flags(source) & OBS_SOURCE_INTERACTION)) {
+            obs_source_release(source);
+            continue;
+        }
+
+        seen.insert(target.id);
+        VirtualInputState& state = virtualInputs_[target.id];
+        const int width = std::max(2, static_cast<int>(obs_source_get_width(source)));
+        const int height = std::max(2, static_cast<int>(obs_source_get_height(source)));
+
+        core::ModContext context;
+        context.time = now;
+        context.beat = clock_.beat();
+        context.dashboard = dashboard;
+        context.clipProgress = 0.0f;
+        context.envelopeElapsed = -1.0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+                if (mix_.layers[l].clip_id != target.id) continue;
+                context.envelopeElapsed =
+                    mix_.layers[l].active_since > 0.0 ? now - mix_.layers[l].active_since : -1.0;
+                break;
+            }
+        }
+
+        auto sendMove = [&](int32_t x, int32_t y) {
+            if (state.x == x && state.y == y) return;
+            state.x = x;
+            state.y = y;
+            obs_mouse_event event{};
+            event.x = x;
+            event.y = y;
+            obs_source_send_mouse_move(source, &event, false);
+        };
+        auto sendClick = [&](int32_t button, bool up) {
+            obs_mouse_event event{};
+            event.x = state.x;
+            event.y = state.y;
+            obs_source_send_mouse_click(source, &event, button, up, 1);
+        };
+        auto sendWheel = [&](int delta) {
+            obs_mouse_event event{};
+            event.x = state.x;
+            event.y = state.y;
+            obs_source_send_mouse_wheel(source, &event, 0, delta);
+        };
+
+        // A recorded take wins over the sliders, so a performance can be replayed as an
+        // animation while the sliders stay untouched.
+        const core::json& recording = target.clip.input_recording;
+        const bool hasRecording =
+            recording.is_object() && recording.contains("events") &&
+            recording["events"].is_array() && !recording["events"].empty() &&
+            recording.value("enabled", false);
+        if (hasRecording) {
+            const core::json& events = recording["events"];
+            const bool loop = recording.value("loop", true);
+            const double duration = std::max(
+                0.1, events.back().value("t", 0.0));
+            state.replayTime += dt;
+            if (state.replayTime > duration) {
+                if (loop) {
+                    state.replayTime = std::fmod(state.replayTime, duration);
+                    state.nextEvent = 0;
+                } else {
+                    state.replayTime = duration;
+                }
+            }
+            while (state.nextEvent < events.size() &&
+                   events[state.nextEvent].value("t", 0.0) <= state.replayTime) {
+                const core::json& item = events[state.nextEvent++];
+                const std::string type = item.value("type", std::string());
+                if (type == "move") {
+                    sendMove(std::clamp(item.value("x", 0), 0, width - 1),
+                             std::clamp(item.value("y", 0), 0, height - 1));
+                } else if (type == "down" || type == "up") {
+                    sendClick(item.value("button", (int)MOUSE_LEFT), type == "up");
+                } else if (type == "wheel") {
+                    sendWheel(item.value("delta", 0));
+                }
+            }
+        } else {
+            auto value = [&](const char* key, float fallback) {
+                const auto it = target.clip.modulation.find(key);
+                return it == target.clip.modulation.end()
+                           ? fallback
+                           : core::evaluateModulation(it->second, context);
+            };
+            const int32_t px = static_cast<int32_t>(std::lround(
+                std::clamp(value("input/mouse_x", 0.5f), 0.0f, 1.0f) * (width - 1)));
+            const int32_t py = static_cast<int32_t>(std::lround(
+                std::clamp(value("input/mouse_y", 0.5f), 0.0f, 1.0f) * (height - 1)));
+            sendMove(px, py);
+
+            // Scroll is a velocity: 0.5 stops, 1.0 scrolls down continuously.
+            const double velocity = (std::clamp(value("input/scroll", 0.5f), 0.0f, 1.0f) - 0.5) * 2.0;
+            state.scrollAccum += velocity * 600.0 * dt;
+            const int wheel = static_cast<int>(std::lround(state.scrollAccum));
+            if (wheel != 0) {
+                sendWheel(-wheel);
+                state.scrollAccum -= wheel;
+            }
+
+            auto button = [&](const char* key, bool& held, int32_t type) {
+                const bool down = value(key, 0.0f) >= 0.5f;
+                if (down == held) return;
+                held = down;
+                sendClick(type, !down);
+            };
+            button("input/click_left", state.left, MOUSE_LEFT);
+            button("input/click_right", state.right, MOUSE_RIGHT);
+            button("input/click_middle", state.middle, MOUSE_MIDDLE);
+        }
+
+        obs_source_release(source);
+    }
+
+    // Forget state for clips that are gone so a stale button cannot stay "held".
+    for (auto it = virtualInputs_.begin(); it != virtualInputs_.end();) {
+        if (!seen.count(it->first))
+            it = virtualInputs_.erase(it);
+        else
+            ++it;
+    }
+#endif
 }
 
 void MainWindow::setStatusNotice(const QString& text, double seconds) {
@@ -2754,7 +2927,7 @@ void MainWindow::ensureProxyForLastClip(const std::string& path) {
     ensureProxyForClip(clipId, path);
 }
 
-void MainWindow::openInteractWindow(int layer, int column) {
+void MainWindow::openInteractWindow(int layer, int column, bool record) {
 #if defined(RONA_HAVE_OBS)
     uint64_t clipId = 0;
     QString name = QStringLiteral("Interact");
@@ -2779,13 +2952,32 @@ void MainWindow::openInteractWindow(int layer, int column) {
         return;
     }
 
-    auto* window = new InteractWindow(this, source, name.isEmpty() ? QStringLiteral("Interact")
-                                                                  : name);
+    auto saveTake = [this, layer, column](const std::string& take) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        if (take.empty()) {
+            clips[column]->input_recording = core::json::object();
+            setStatusNotice(QStringLiteral("Rekaman dihapus"));
+        } else {
+            clips[column]->input_recording = core::json::parse(take, nullptr, false);
+            setStatusNotice(QStringLiteral("Rekaman disimpan ke clip (loop aktif)"));
+        }
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column) && clips[column])
+            mix_.preview.clip = *clips[column];
+    };
+
+    auto* window = new InteractWindow(this, source,
+                                      name.isEmpty() ? QStringLiteral("Interact") : name,
+                                      saveTake, record);
     window->show();
     window->raise();
 #else
     (void)layer;
     (void)column;
+    (void)record;
 #endif
 }
 
@@ -3280,6 +3472,97 @@ void MainWindow::rebuildInspector() {
         addBool(src, QStringLiteral("Custom FPS"), "fps_custom", false);
         addBool(src, QStringLiteral("Restart when active"), "restart_when_active", true);
         addBool(src, QStringLiteral("Shutdown when hidden"), "shutdown_when_not_visible", true);
+
+        // --- virtual mouse: sliders (and a recorded take) instead of a real pointer ---
+        QVBoxLayout* virtualInput = addSection(QStringLiteral("Virtual Input"))->body();
+        addNote(virtualInput,
+                QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan "
+                               "bisa dianimasikan lewat mode modulasi (Timeline, BPM, "
+                               "Envelope, FFT, ...). Scroll 50% = berhenti."));
+        auto addVirtual = [&](const QString& label, const std::string& key, float fallback,
+                              float displayScale, const QString& suffix) {
+            core::ModConfig config;
+            if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
+                config = it->second;
+            else {
+                config.base = fallback;
+                config.min = 0.0f;
+                config.max = 1.0f;
+            }
+            auto* slider = new ModSlider(clipBody_);
+            slider->setLabel(label);
+            slider->setRange(0.0f, 1.0f);
+            slider->setDisplay(displayScale, suffix);
+            slider->setDefaultValue(fallback);
+            slider->setConfig(config);
+            slider->setOnChange([updateClipProps, key](const core::ModConfig& c) {
+                updateClipProps([key, c](core::Clip& target) {
+                    target.modulation[key] = c;
+                });
+            });
+            virtualInput->addWidget(slider);
+        };
+        addVirtual(QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
+                   QStringLiteral("%"));
+        addVirtual(QStringLiteral("Click tengah"), "input/click_middle", 0.0f, 100.0f,
+                   QStringLiteral("%"));
+
+        // --- recorded take ---
+        const core::json recording =
+            clip.input_recording.is_object() ? clip.input_recording : core::json::object();
+        int recorded = 0;
+        double recordedSecs = 0.0;
+        if (recording.contains("events") && recording["events"].is_array()) {
+            const auto& events = recording["events"];
+            recorded = static_cast<int>(events.size());
+            if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
+        }
+        auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), clipBody_);
+        playRecording->setChecked(recording.value("enabled", false));
+        playRecording->setEnabled(recorded > 0);
+        auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), clipBody_);
+        loopRecording->setChecked(recording.value("loop", true));
+        loopRecording->setEnabled(recorded > 0);
+        connect(playRecording, &QCheckBox::toggled, this,
+                [updateClipProps](bool on) {
+                    updateClipProps([on](core::Clip& target) {
+                        if (!target.input_recording.is_object())
+                            target.input_recording = core::json::object();
+                        target.input_recording["enabled"] = on;
+                    });
+                });
+        connect(loopRecording, &QCheckBox::toggled, this,
+                [updateClipProps](bool on) {
+                    updateClipProps([on](core::Clip& target) {
+                        if (!target.input_recording.is_object())
+                            target.input_recording = core::json::object();
+                        target.input_recording["loop"] = on;
+                    });
+                });
+        auto* recordRow = new QHBoxLayout();
+        auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), clipBody_);
+        recordButton->setMinimumHeight(26);
+        connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
+            openInteractWindow(layer, column, true);
+        });
+        recordRow->addWidget(recordButton);
+        virtualInput->addWidget(playRecording);
+        virtualInput->addWidget(loopRecording);
+        virtualInput->addLayout(recordRow);
+        addNote(virtualInput,
+                recorded > 0
+                    ? QStringLiteral("%1 gerakan terekam · %2 s")
+                          .arg(recorded)
+                          .arg(recordedSecs, 0, 'f', 2)
+                    : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
                                clipId = clip.id](const QString& file) {

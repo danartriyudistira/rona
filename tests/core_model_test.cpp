@@ -500,3 +500,17 @@ TEST_CASE("project packages a local html page for browser clips") {
 
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("clip virtual input recording round-trips") {
+    Clip clip;
+    clip.input_recording =
+        json{{"enabled", true},
+             {"loop", false},
+             {"events", json::array({json{{"t", 0.25}, {"type", "move"}, {"x", 10}, {"y", 20}},
+                                     json{{"t", 0.75}, {"type", "wheel"}, {"delta", 240}}})}};
+
+    const json j = clip;
+    const auto back = j.get<Clip>();
+    REQUIRE(back.input_recording == clip.input_recording);
+    REQUIRE(back.input_recording["events"].size() == 2);
+}

@@ -610,3 +610,31 @@ Arsitektur lengkap ada di `docs/audio-video-architecture.md`. Ringkasnya:
 3. `modulation`: evaluasi audio band, hits, tempo shape, phase, restart.
 4. `project` v2: container zip (`composition.json`, `layout.json`, `media/`).
 5. Port sisa unit test Rust sebagai spesifikasi paritas.
+
+## Virtual mouse untuk source HTML - implemented
+
+Source `browser_source` sekarang punya bagian **Virtual Input** di Clip Inspector:
+
+| Slider | Key modulasi | Arti |
+|---|---|---|
+| Mouse X / Y | `input/mouse_x`, `input/mouse_y` | posisi pointer 0-100% dari ukuran halaman |
+| Scroll | `input/scroll` | 50% = berhenti, 100% = scroll ke bawah terus-menerus |
+| Click kiri / kanan / tengah | `input/click_left`, `input/click_right`, `input/click_middle` | nilai >= 50% = tombol ditekan |
+
+Semua slider memakai sistem modulasi yang sama seperti Opacity/Effects, jadi bisa
+dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC.
+Contoh: halaman paralax + Scroll mode **Timeline** = halaman ter-scroll terus seperti
+animasi.
+
+**Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse…* membuka interact window dalam
+mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke
+clip sebagai `input_recording` dan diputar ulang sebagai animasi looping. Rekaman
+mengalahkan slider selama aktif (checkbox *Putar rekaman* / *Loop rekaman*).
+
+Catatan perilaku: selama pointer berada di dalam interact window, input mouse asli
+mengambil alih sementara; slider dan rekaman kembali mengendalikan halaman begitu pointer
+keluar. Slider tidak dinonaktifkan saat interact window terbuka.
+
+Verifikasi: halaman uji `artifacts/test-media/html-input.html` (band berwarna + dot +
+HUD). Dengan Scroll 0.95 halaman bergerak terus (BAND 9-14 lalu BAND 16-21 dalam 3 detik);
+dengan rekaman contoh, dot berpindah mengikuti event dan halaman ter-scroll per loop.
