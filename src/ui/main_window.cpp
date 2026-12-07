@@ -3834,11 +3834,11 @@ void MainWindow::rebuildInspector() {
                    QStringLiteral("%"));
         addVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f,
                    QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click kiri"), "input/click_left", 0.0f, 100.0f,
+        addVirtual(virtualInput, QStringLiteral("Click left"), "input/click_left", 0.0f, 100.0f,
                    QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click kanan"), "input/click_right", 0.0f, 100.0f,
+        addVirtual(virtualInput, QStringLiteral("Click right"), "input/click_right", 0.0f, 100.0f,
                    QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click tengah"), "input/click_middle", 0.0f,
+        addVirtual(virtualInput, QStringLiteral("Click middle"), "input/click_middle", 0.0f,
                    100.0f, QStringLiteral("%"));
 
         // --- recorded take ---
@@ -3851,10 +3851,10 @@ void MainWindow::rebuildInspector() {
             recorded = static_cast<int>(events.size());
             if (!events.empty()) recordedSecs = events.back().value("t", 0.0);
         }
-        auto* playRecording = new QCheckBox(QStringLiteral("Putar rekaman"), clipBody_);
+        auto* playRecording = new QCheckBox(QStringLiteral("Play recording"), clipBody_);
         playRecording->setChecked(recording.value("enabled", false));
         playRecording->setEnabled(recorded > 0);
-        auto* loopRecording = new QCheckBox(QStringLiteral("Loop rekaman"), clipBody_);
+        auto* loopRecording = new QCheckBox(QStringLiteral("Loop recording"), clipBody_);
         loopRecording->setChecked(recording.value("loop", true));
         loopRecording->setEnabled(recorded > 0);
         connect(playRecording, &QCheckBox::toggled, this, [updateClipProps](bool on) {
@@ -3872,7 +3872,7 @@ void MainWindow::rebuildInspector() {
             });
         });
         auto* recordRow = new QHBoxLayout();
-        auto* recordButton = new QPushButton(QStringLiteral("Rekam gerakan mouse…"), clipBody_);
+        auto* recordButton = new QPushButton(QStringLiteral("Record mouse motion…"), clipBody_);
         recordButton->setMinimumHeight(26);
         connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
             openInteractWindow(layer, column, true);
@@ -3886,7 +3886,7 @@ void MainWindow::rebuildInspector() {
                     ? QStringLiteral("%1 gerakan terekam · %2 s")
                           .arg(recorded)
                           .arg(recordedSecs, 0, 'f', 2)
-                    : QStringLiteral("Belum ada rekaman. Buka interact window lalu rekam."));
+                    : QStringLiteral("Belum ada rekaman. Buka jendela interaktif lalu rekam."));
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
                                clipId = clip.id](const QString& file) {
