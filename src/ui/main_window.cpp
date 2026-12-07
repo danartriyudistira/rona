@@ -215,6 +215,9 @@ double clipMediaDuration(uint64_t clipId) {
 
 void seekClipMedia(uint64_t clipId, double seconds) {
 #if defined(RONA_HAVE_OBS)
+    // The engine owns the playhead for stretched clips, so a scrub/cue/restart has to move
+    // its clock too; otherwise the audio would ignore the jump.
+    render::AudioEngine::instance().requestSeek(clipId, seconds);
     void* live = render::acquireSource(clipId, false);
     if (!live) live = render::acquireSource(clipId, true);
     if (!live) return;
@@ -2090,6 +2093,8 @@ void MainWindow::syncAudioEngine() {
                      static_cast<int>(pending.size()), specCount,
                      engine.activeVoices(), engine.peak(), engine.takeMaxOffsetMs());
             const auto bus = engine.busDiagnostics();
+            audioLog("video drift max=%.0fms", videoDriftMs_);
+            videoDriftMs_ = 0.0;
             audioLog("bus device=%s pending=%d pushed=%llums source=%llums lag=%lldms",
                      bus.device.empty() ? "?" : bus.device.c_str(), bus.pending ? 1 : 0,
                      static_cast<unsigned long long>(bus.pushedNs / 1000000ull),
@@ -2207,6 +2212,57 @@ void MainWindow::enforceUiTransport() {
                     obs_source_set_volume(source, gain);
             }
         }
+        // The engine owns this clip's playhead: the video follows it, not the other way
+        // round. Loop/bounce/trim/scrub are already handled by the clock, so the old
+        // per-tick logic below is skipped for this clip.
+        const auto head = render::AudioEngine::instance().playhead(entry.clip.id);
+        if (head.valid) {
+            if (head.velocity == 0.0) {
+                obs_source_media_play_pause(source, true);
+            } else {
+                const int stateNow = static_cast<int>(obs_source_media_get_state(source));
+                if (stateNow == OBS_MEDIA_STATE_PAUSED ||
+                    stateNow == OBS_MEDIA_STATE_STOPPED ||
+                    stateNow == OBS_MEDIA_STATE_ENDED)
+                    obs_source_media_play_pause(source, false);
+                const double position =
+                    static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+                const double drift = head.seconds - position;
+
+                // OBS reports the frame currently in its pipeline and the engine reports
+                // the audio it just queued, so a constant offset of a few frames is
+                // normal, not desync. Measure it once per trigger, then only correct what
+                // moves away from that baseline.
+                VideoSync& sync = videoSync_[entry.clip.id];
+                if (sync.generation != entry.generation) {
+                    sync = VideoSync{};
+                    sync.generation = entry.generation;
+                }
+                if (std::fabs(drift) > 1.0) {
+                    obs_source_media_set_time(
+                        source, static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
+                    sync = VideoSync{};
+                    sync.generation = entry.generation;
+                } else if (sync.samples < 15) {
+                    sync.bias += drift;
+                    ++sync.samples;
+                    if (sync.samples == 15) sync.bias /= 15.0;
+                } else {
+                    const double error = drift - sync.bias;
+                    videoDriftMs_ = std::max(videoDriftMs_, std::fabs(error) * 1000.0);
+                    if (std::fabs(error) > 0.15) {
+                        obs_source_media_set_time(
+                            source,
+                            static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
+                        sync = VideoSync{};
+                        sync.generation = entry.generation;
+                    }
+                }
+            }
+            obs_source_release(source);
+            continue;
+        }
+
         // The user is dragging the timeline playhead: do not fight the seek with
         // loop-boundary or resume logic until the drag ends.
         if (uiScrubActive_ && entry.clip.id == scrubClipId_) {

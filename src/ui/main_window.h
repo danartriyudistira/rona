@@ -221,6 +221,15 @@ private:
     std::unordered_map<uint64_t, double> speedChangedAt_;
     /// Clips whose native OBS source the audio engine has silenced.
     std::unordered_set<uint64_t> nativeMutedIds_;
+    /// Worst video-vs-engine sync error since the last log line, in milliseconds.
+    double videoDriftMs_ = 0.0;
+    /// Per-clip baseline of the constant OBS pipeline/audio-output offset.
+    struct VideoSync {
+        uint64_t generation = 0;
+        double bias = 0.0;
+        int samples = 0;
+    };
+    std::unordered_map<uint64_t, VideoSync> videoSync_;
     uint64_t scrubClipId_ = 0;
     bool uiScrubActive_ = false;
     bool scrubWasPlaying_ = false;

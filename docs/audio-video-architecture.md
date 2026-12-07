@@ -79,16 +79,25 @@ Dependensi (di-fetch `scripts/bootstrap-audio.ps1`, tidak di-commit):
 
 ## Sinkronisasi
 
-UI mengirim `position` (media time dari OBS) dan `observedAt` (monotonic seconds).
-Engine menghitung target `position + velocity * (now - observedAt)`, membiarkan
-`TransportClock` berjalan di antara observasi, lalu:
+Untuk clip yang di-stretch, **engine yang memegang playhead**, bukan OBS:
 
-- error > 250 ms -> seek keras + reset stretcher (loop point, scrub, trim baru);
-- error lebih kecil -> koreksi halus 35% per blok (tidak terdengar);
-- sisa error dilaporkan sebagai `takeMaxDriftMs()` untuk pengukuran.
+- UI hanya mengirim posisi awal saat trigger (dari media time OBS saat itu) dan setiap
+  seek eksplisit (`requestSeek` saat scrub, cue, restart, perubahan trim).
+- Engine menaikkan `TransportClock` per blok dan mempublikasikan posisinya
+  (`AudioEngine::playhead`). Loop/bounce/trim ditangani clock, bukan UI.
+- UI lalu **menyetir video**: kalau video melenceng lebih dari 150 ms dari playhead
+  engine, source OBS di-seek ke posisi itu. Karena OBS melaporkan waktu per frame dan
+  output audio punya buffer sendiri, offset konstan beberapa frame diukur sekali per
+  trigger dan dijadikan baseline, jadi yang dikoreksi hanya selisih yang benar-benar
+  bergerak.
+- Hasil ukur di mesin ini (clip 25 fps, speed 0.5): selisih video-vs-playhead stabil
+  **26 ms** selama 30 detik, tanpa seek berulang. Audio tetap 440 Hz.
 
 `av_offset_ms` positif menunda audio terhadap video (read head dimundurkan sebesar
-`offset * rate`), sehingga latensi buffer bisa dikompensasi tanpa menyentuh video.
+`offset * rate`), untuk menggeser baseline itu kalau telinga/ruang butuh koreksi.
+
+Clip yang tidak di-stretch (rate 1, pitch 1) tetap memakai jalur OBS native: audio dan
+video berasal dari decoder yang sama, jadi tidak ada dua clock untuk disinkronkan.
 
 ## Model & serialisasi
 

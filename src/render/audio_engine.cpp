@@ -186,6 +186,17 @@ public:
     /// libobs treat it as an active source and mix it into monitoring).
     void* busSource() const { return bus_; }
 
+    Playhead playhead(uint64_t clipId) const {
+        std::lock_guard<std::mutex> lock(playheadMutex_);
+        const auto it = playheads_.find(clipId);
+        return it != playheads_.end() ? it->second : Playhead{};
+    }
+
+    void requestSeek(uint64_t clipId, double seconds) {
+        std::lock_guard<std::mutex> lock(seekMutex_);
+        seeks_[clipId] = seconds;
+    }
+
     /// What libobs actually does with the audio we push: `pending` true means the mixer
     /// is not consuming our blocks (silence), and `sourceNs` is the timestamp it holds.
     BusDiagnostics busDiagnostics() {
@@ -343,7 +354,7 @@ private:
             Voice* voice = ensureVoice(spec);
             if (!voice) continue;
 
-            updateClock(*voice, spec, now, blockSeconds);
+            updateClock(*voice, spec, blockSeconds);
             const int produced =
                 voice->stretch->render(voiceL, voiceR, frames);
             if (produced <= 0) continue;
@@ -372,6 +383,7 @@ private:
             else
                 ++it;
         }
+        publishPlayheads();
 
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
@@ -412,8 +424,10 @@ private:
         return raw;
     }
 
-    void updateClock(Voice& voice, const AudioClipSpec& spec, double now,
-                     double blockSeconds) {
+    /// Advances one voice's clock. The engine owns the playhead: the UI only sends an
+    /// initial position (trigger) or an explicit seek, never a running observation, so
+    /// nothing has to chase OBS' frame-quantised media time.
+    void updateClock(Voice& voice, const AudioClipSpec& spec, double blockSeconds) {
         const float rate = std::max(0.0f, spec.rate);
         const int direction = spec.direction < 0 ? -1 : 1;
 
@@ -428,11 +442,10 @@ private:
         const double out = spec.out > in ? spec.out : std::max(in, mediaSeconds);
         voice.clock.setRange(in, out);
 
-        const double elapsed = std::max(0.0, now - spec.observedAt);
-        const double offset = -static_cast<double>(spec.avOffsetMs) / 1000.0 * rate;
-        const double target = spec.position + voice.clock.velocity() * elapsed + offset;
-
-        if (!voice.primed || voice.generation != spec.generation) {
+        double seekTo = 0.0;
+        const bool seekRequested = takeSeek(voice.clipId, seekTo);
+        if (!voice.primed || voice.generation != spec.generation || seekRequested) {
+            const double target = seekRequested ? seekTo : spec.position;
             voice.generation = spec.generation;
             voice.clock.seek(target);
             voice.stretch->setRate(voice.clock.velocity());
@@ -445,20 +458,33 @@ private:
         voice.stretch->setRate(voice.clock.velocity());
         voice.stretch->setPitch(spec.pitch);
 
-        // Free-run from the last observation. Do NOT pull the read head towards the
-        // observed position every block: OBS reports media time in decoded-frame steps
-        // (40 ms at 25 fps), so "correcting" each block would yank the stretcher back and
-        // forth constantly and make clean audio sound warped. Only a real discontinuity
-        // (loop point, scrub, trim) is worth a hard seek.
-        voice.clock.advance(blockSeconds);
-        const double error = target - voice.clock.position;
-        const double offsetMs = std::fabs(error) * 1000.0;
-        if (offsetMs > offsetMs_.load()) offsetMs_.store(offsetMs);
+        // Free-run. A wrap (loop / bounce / end) is the only discontinuity that needs the
+        // stretcher to re-seat.
+        if (voice.clock.advance(blockSeconds))
+            voice.stretch->seek(voice.clock.position);
+    }
 
-        if (std::fabs(error) > 0.25) {
-            voice.clock.seek(target);
-            voice.stretch->seek(target);
+    bool takeSeek(uint64_t clipId, double& seconds) {
+        std::lock_guard<std::mutex> lock(seekMutex_);
+        const auto it = seeks_.find(clipId);
+        if (it == seeks_.end()) return false;
+        seconds = it->second;
+        seeks_.erase(it);
+        return true;
+    }
+
+    void publishPlayheads() {
+        std::unordered_map<uint64_t, Playhead> next;
+        next.reserve(voices_.size());
+        for (const auto& [clipId, voice] : voices_) {
+            Playhead head;
+            head.seconds = voice->clock.position;
+            head.velocity = voice->clock.velocity();
+            head.valid = true;
+            next[clipId] = head;
         }
+        std::lock_guard<std::mutex> lock(playheadMutex_);
+        playheads_.swap(next);
     }
 
     void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp) {
@@ -551,6 +577,11 @@ private:
 
     std::unordered_map<uint64_t, std::unique_ptr<Voice>> voices_;
     double lastStatus_ = 0.0;
+
+    mutable std::mutex playheadMutex_;
+    std::unordered_map<uint64_t, Playhead> playheads_;
+    mutable std::mutex seekMutex_;
+    std::unordered_map<uint64_t, double> seeks_;
 
     mutable std::mutex statusMutex_;
     std::unordered_map<uint64_t, AudioClipStatus> status_;
@@ -656,6 +687,24 @@ BusDiagnostics AudioEngine::busDiagnostics() const {
     return engine().busDiagnostics();
 #else
     return {};
+#endif
+}
+
+Playhead AudioEngine::playhead(uint64_t clipId) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().playhead(clipId);
+#else
+    (void)clipId;
+    return {};
+#endif
+}
+
+void AudioEngine::requestSeek(uint64_t clipId, double seconds) {
+#if defined(RONA_HAVE_OBS)
+    engine().requestSeek(clipId, seconds);
+#else
+    (void)clipId;
+    (void)seconds;
 #endif
 }
 

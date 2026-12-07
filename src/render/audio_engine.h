@@ -45,6 +45,13 @@ struct BusDiagnostics {
     std::string device;
 };
 
+/// The engine's view of a clip's playhead: the master clock the video follows.
+struct Playhead {
+    double seconds = 0.0; ///< media position the engine is reading right now
+    double velocity = 0.0; ///< signed media seconds per wall second (0 = frozen)
+    bool valid = false;   ///< false when the engine has no voice for this clip
+};
+
 /// Optional, lazy audio path for clips that need time-stretching with locked pitch.
 ///
 /// One background thread mixes every stretched clip and pushes the result into a single
@@ -80,6 +87,13 @@ public:
     BusDiagnostics busDiagnostics() const;
     /// The OBS source the engine pushes audio into, or nullptr before start().
     void* busSource() const;
+
+    /// Master playhead for a clip the engine owns. The UI seeks the video source to this.
+    Playhead playhead(uint64_t clipId) const;
+
+    /// Moves the engine's clock for a clip (scrub, cue jump, restart, trim change).
+    /// Thread-safe; applied by the audio thread on its next block.
+    void requestSeek(uint64_t clipId, double seconds);
     float peak() const;
     int activeVoices() const;
 
