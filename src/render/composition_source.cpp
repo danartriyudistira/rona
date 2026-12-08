@@ -1261,6 +1261,16 @@ void drawPreview(CompositionStub* ctx) {
     gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
                     static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->previewSceneSrc);
+    // Gizmo for the clip being transformed, drawn on the PREVIEW monitor only.
+    if (g_mix->transformEdit.clip_id != 0 &&
+        g_mix->transformEdit.clip_id == view.clip->id) {
+        TransformEditState edit;
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+            edit = g_mix->transformEdit;
+        }
+        drawTransformGizmo(ctx, *view.clip, source, edit.hover, edit.drag);
+    }
     gs_viewport_pop();
     captureThumb(ctx, view.clip->id, source, ctx->time);
     evictSources(ctx, view.time);
@@ -1463,31 +1473,11 @@ void drawMix(CompositionStub* ctx) {
 
     if (changed) reorderLayers(ctx);
 
-    // Render the scene into the letterboxed area, then the gizmo on top of it.
+    // Render the scene into the letterboxed area.
     gs_viewport_push();
     gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
                     static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->sceneSrc);
-    if (!ctx->isPreview && mix->transformEdit.clip_id != 0) {
-        TransformEditState edit;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix->mutex);
-            edit = mix->transformEdit;
-        }
-        const core::Clip* selected = nullptr;
-        for (const LayerView& layer : view.layers)
-            if (layer.clip && layer.clip->id == edit.clip_id) selected = &*layer.clip;
-        obs_source_t* selectedSource = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(ctx->videosMutex);
-            const auto it = ctx->videos.find(edit.clip_id);
-            if (it != ctx->videos.end()) selectedSource = obs_source_get_ref(it->second.src);
-        }
-        if (selected && selectedSource) {
-            drawTransformGizmo(ctx, *selected, selectedSource, edit.hover, edit.drag);
-            obs_source_release(selectedSource);
-        }
-    }
     gs_viewport_pop();
 
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect

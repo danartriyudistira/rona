@@ -887,7 +887,7 @@ pojok kiri atas panel dan menimpa judul section. Sekarang hanya dibuat untuk med
 
 Resize / Box W/H tetap menjadi **fit dasar**; transform bekerja di atasnya (posisi, skala,
 rotasi, anchor). Semua nilai sudah ada di model dan tersimpan di project, jadi tidak ada
-field baru — renderer-nya yang sekarang memakainya.
+field baru ï¿½ renderer-nya yang sekarang memakainya.
 
 ### Nilai
 
@@ -904,9 +904,11 @@ lewat Timeline/BPM/Envelope/FFT (kunci `transform/pos_x`, `transform/pos_y`,
 
 ### Gizmo di monitor PREVIEW
 
-- Kotak seleksi + 8 handle skala digambar oleh libobs di konteks preview (Qt tidak bisa
-  menimpa window native itu).
-- Klik clip di preview memilih clip paling atas di titik itu (layer atas -> bawah).
+- Kotak seleksi + 8 handle skala digambar oleh libobs di konteks **clip preview** (Qt
+  tidak bisa menimpa window native itu), jadi gizmo muncul di monitor PREVIEW -- monitor
+  OUTPUT/MASTER di bawahnya hanya menampilkan hasilnya tanpa kotak.
+- Yang diedit adalah clip yang sedang di-preview: klik cell (Live) atau Shift+klik untuk
+  mencue-nya, lalu drag di monitor PREVIEW. Inspector otomatis pindah ke clip itu.
 - Drag badan = geser; drag handle sudut/sisi = skala; Shift = jaga rasio; Alt = dari pusat;
   Ctrl = matikan snapping. Snapping menarik tepi/tengah ke tepi kanvas, tengah, dan sepertiga.
 - Rotasi untuk sementara hanya lewat slider (handle rotasi menyusul).

@@ -111,6 +111,10 @@ private:
     /// Rect of a clip in composition pixels, resolved through its live source.
     core::TransformRect clipTransformRectFor(const core::Clip& clip);
     void writeTransform(uint64_t clipId, const core::TransformRect& rect, bool applyScale);
+    /// The clip shown in the preview monitor, which is what the gizmo edits.
+    bool previewedClip(core::Clip& out);
+    /// Select the grid cell that holds `clipId`, so the inspector follows the preview.
+    void selectClipById(uint64_t clipId);
     void updateClipModulation();
     void updateClipTransport();
     void enforceUiTransport();

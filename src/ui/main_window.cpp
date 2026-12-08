@@ -955,8 +955,11 @@ void MainWindow::buildUi() {
     obs_data_release(settings);
     preview_->setSource(previewSource_);
     preview_->setCompositionSize(comp_.width, comp_.height);
-    preview_->setTransformEditing(true);
-    preview_->setTransformHandlers(
+    // The gizmo lives on the PREVIEW monitor (the clip monitor above the transport); the
+    // composition output below follows the same clip data.
+    clipPreview_->setCompositionSize(comp_.width, comp_.height);
+    clipPreview_->setTransformEditing(true);
+    clipPreview_->setTransformHandlers(
         [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton button) {
             transformPress(point, modifiers, button);
         },
@@ -2258,18 +2261,9 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
 
 void MainWindow::syncTransformTarget() {
     uint64_t id = 0;
-    if (lastCell_) {
-        const int layer = lastCell_->first;
-        const int column = lastCell_->second;
+    {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()) &&
-            layer < static_cast<int>(mix_.layers.size())) {
-            const auto& clips = comp_.layers[layer].clips;
-            const auto& runtime = mix_.layers[layer];
-            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
-                runtime.active && *runtime.active == static_cast<size_t>(column))
-                id = clips[column]->id;
-        }
+        if (mix_.preview.clip) id = mix_.preview.clip->id;
     }
     if (transformClipId_ != id) {
         transformClipId_ = id;
@@ -2279,6 +2273,26 @@ void MainWindow::syncTransformTarget() {
         mix_.transformEdit.hover = 0;
     }
     mix_.transformEdit.clip_id = id;
+}
+
+bool MainWindow::previewedClip(core::Clip& out) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    if (!mix_.preview.clip) return false;
+    out = *mix_.preview.clip;
+    return true;
+}
+
+void MainWindow::selectClipById(uint64_t clipId) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    for (size_t layer = 0; layer < comp_.layers.size(); ++layer) {
+        const auto& clips = comp_.layers[layer].clips;
+        for (size_t column = 0; column < clips.size(); ++column) {
+            if (!clips[column] || clips[column]->id != clipId) continue;
+            lastCell_ = std::make_pair(static_cast<int>(layer), static_cast<int>(column));
+            rebuildInspector();
+            return;
+        }
+    }
 }
 
 namespace {
@@ -2302,125 +2316,54 @@ Qt::CursorShape cursorForHandle(core::TransformHandle handle) {
 void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
                                 Qt::MouseButton button) {
     (void)modifiers;
-    if (button != Qt::LeftButton || !preview_) return;
+    if (button != Qt::LeftButton || !clipPreview_) return;
     float x = 0.0f;
     float y = 0.0f;
-    if (!preview_->mapToComposition(point.toPoint(), x, y)) return;
+    if (!clipPreview_->mapToComposition(point.toPoint(), x, y)) return;
+
+    core::Clip clip;
+    if (!previewedClip(clip)) return;
 
     const float compW = static_cast<float>(comp_.width);
-    const float tolerance = std::max(4.0f, compW * 0.012f);
+    const core::TransformRect rect = clipTransformRectFor(clip);
+    const core::TransformHandle handle =
+        core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
+    if (handle == core::TransformHandle::None) return;
 
-    // 1. Handle or body of the clip that owns the gizmo: start dragging immediately.
-    if (transformClipId_ != 0) {
-        core::Clip selected;
-        bool found = false;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            for (const auto& layer : comp_.layers)
-                for (const auto& slot : layer.clips) {
-                    if (slot && slot->id == transformClipId_) {
-                        selected = *slot;
-                        found = true;
-                    }
-                }
-        }
-        if (found) {
-            const core::TransformRect rect = clipTransformRectFor(selected);
-            const core::TransformHandle handle = core::hitTest(rect, x, y, tolerance);
-            if (handle != core::TransformHandle::None) {
-                transformDragActive_ = true;
-                transformDrag_ = handle;
-                transformStartRect_ = rect;
-                transformStartX_ = x;
-                transformStartY_ = y;
-                mix_.transformEdit.drag = static_cast<int>(handle);
-                preview_->setCursor(cursorForHandle(handle));
-                return;
-            }
-        }
-    }
-
-    // 2. OBS behaviour: clicking a clip picks the topmost one under the pointer.
-    int hitLayer = -1;
-    int hitColumn = -1;
-    uint64_t hitId = 0;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        for (int layer = static_cast<int>(comp_.layers.size()) - 1; layer >= 0; --layer) {
-            if (layer >= static_cast<int>(mix_.layers.size())) continue;
-            const auto& runtime = mix_.layers[layer];
-            const auto& clips = comp_.layers[layer].clips;
-            if (!runtime.active || *runtime.active >= clips.size()) continue;
-            const auto& slot = clips[*runtime.active];
-            if (!slot) continue;
-            const core::TransformRect rect = clipTransformRectFor(*slot);
-            if (core::hitTest(rect, x, y, tolerance) == core::TransformHandle::None)
-                continue;
-            hitLayer = layer;
-            hitColumn = static_cast<int>(*runtime.active);
-            hitId = slot->id;
-            break;
-        }
-    }
-    if (hitLayer < 0 || hitId == 0) return;
-
-    lastCell_ = std::make_pair(hitLayer, hitColumn);
-    rebuildInspector();
-    transformClipId_ = hitId;
-    mix_.transformEdit.clip_id = hitId;
-
-    // Pick up the body so the click already drags, like OBS.
-    core::Clip selected;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        const auto& clips = comp_.layers[hitLayer].clips;
-        if (hitColumn >= 0 && hitColumn < static_cast<int>(clips.size()) && clips[hitColumn])
-            selected = *clips[hitColumn];
-    }
-    const core::TransformRect rect = clipTransformRectFor(selected);
-    if (core::hitTest(rect, x, y, tolerance) != core::TransformHandle::None) {
-        transformDragActive_ = true;
-        transformDrag_ = core::TransformHandle::Move;
-        transformStartRect_ = rect;
-        transformStartX_ = x;
-        transformStartY_ = y;
-        mix_.transformEdit.drag = static_cast<int>(core::TransformHandle::Move);
-        preview_->setCursor(cursorForHandle(core::TransformHandle::Move));
-    }
+    // Editing the previewed clip: make the inspector follow it, then drag.
+    if (lastCell_ == std::nullopt || transformClipId_ != clip.id) selectClipById(clip.id);
+    transformClipId_ = clip.id;
+    mix_.transformEdit.clip_id = clip.id;
+    transformDragActive_ = true;
+    transformDrag_ = handle;
+    transformStartRect_ = rect;
+    transformStartX_ = x;
+    transformStartY_ = y;
+    mix_.transformEdit.drag = static_cast<int>(handle);
+    clipPreview_->setCursor(cursorForHandle(handle));
 }
 
 void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modifiers) {
-    if (!preview_) return;
+    if (!clipPreview_) return;
     float x = 0.0f;
     float y = 0.0f;
-    if (!preview_->mapToComposition(point.toPoint(), x, y)) return;
+    if (!clipPreview_->mapToComposition(point.toPoint(), x, y)) return;
 
     const float compW = static_cast<float>(comp_.width);
     const float compH = static_cast<float>(comp_.height);
     if (compW <= 0.0f || compH <= 0.0f) return;
 
     if (!transformDragActive_) {
-        if (transformClipId_ == 0) {
-            preview_->setCursor(Qt::ArrowCursor);
+        core::Clip clip;
+        if (!previewedClip(clip)) {
+            clipPreview_->setCursor(Qt::ArrowCursor);
             return;
         }
-        core::Clip selected;
-        bool found = false;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            for (const auto& layer : comp_.layers)
-                for (const auto& slot : layer.clips)
-                    if (slot && slot->id == transformClipId_) {
-                        selected = *slot;
-                        found = true;
-                    }
-        }
-        if (!found) return;
-        const core::TransformRect rect = clipTransformRectFor(selected);
+        const core::TransformRect rect = clipTransformRectFor(clip);
         const core::TransformHandle handle =
             core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
         mix_.transformEdit.hover = static_cast<int>(handle);
-        preview_->setCursor(cursorForHandle(handle));
+        clipPreview_->setCursor(cursorForHandle(handle));
         return;
     }
 
@@ -2448,7 +2391,7 @@ void MainWindow::transformRelease(const QPointF& point) {
     transformDragActive_ = false;
     transformDrag_ = core::TransformHandle::None;
     mix_.transformEdit.drag = 0;
-    if (preview_) preview_->setCursor(Qt::ArrowCursor);
+    if (clipPreview_) clipPreview_->setCursor(Qt::ArrowCursor);
 }
 
 void MainWindow::setStatusNotice(const QString& text, double seconds) {
@@ -3442,6 +3385,8 @@ void MainWindow::openProjectPath(const QString& path) {
                     lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
                     trigger(static_cast<int>(l), static_cast<int>(c));
                     rebuildInspector();
+                    // Also cue it in the preview monitor, like clicking with Live on.
+                    setPreview(static_cast<int>(l), static_cast<int>(c));
                     return;
                 }
             }
