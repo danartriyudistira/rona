@@ -331,6 +331,9 @@ std::string sourceId(const core::json& source) {
     if (type == "video") return "ffmpeg_source";
     if (type == "image") return "image_source";
     if (type == "camera") return "dshow_input";
+    // A Cables clip is a browser page (the standalone export). Keeping the renderer a plain
+    // browser source means the whole HTML/serving/packaging pipeline is reused.
+    if (type == "cables") return "browser_source";
     if (type == "obs") {
         const auto it = source.find("id");
         if (it != source.end() && it->is_string()) return it->get<std::string>();
@@ -340,7 +343,8 @@ std::string sourceId(const core::json& source) {
 
 bool isObsClip(const core::json& source) {
     const std::string type = sourceType(source);
-    return type == "video" || type == "image" || type == "camera" || type == "obs";
+    return type == "video" || type == "image" || type == "camera" || type == "obs" ||
+           type == "cables";
 }
 
 bool isMediaSource(const std::string& id) {
@@ -400,7 +404,7 @@ obs_data_t* buildSourceSettings(const core::json& source) {
     } else if (type == "image") {
         obs_data_set_string(settings, "file", sourcePath(source).c_str());
         obs_data_set_bool(settings, "unload", false);
-    } else if (type == "obs") {
+    } else if (type == "obs" || type == "cables") {
         const auto it = source.find("settings");
         if (it != source.end()) applyJsonSettings(settings, *it);
     }

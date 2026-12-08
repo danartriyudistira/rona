@@ -1022,6 +1022,34 @@ Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed)
 - Hook verifikasi: `RONA_SECTIONS_OPEN=1` membuka semua section (untuk screenshot panel penuh),
   atau daftar nama dipisah koma (mis. `RONA_SECTIONS_OPEN=Transform`).
 
+### Source Cables (offline, export standalone)
+
+Sumber baru **Cables** untuk patch dari [cables.gl](https://github.com/cables-gl/cables) yang
+dijalankan **offline**: desain di aplikasi **Cables Standalone** (Electron), export sebagai
+standalone HTML, lalu Rona merendernya lewat pipeline browser source yang sudah ada.
+
+- **Sources → Cables** (atau drop) membuat clip `type: "cables"`, `id: "browser_source"`.
+  Tanpa export, clip menampilkan halaman placeholder "Attach a standalone export".
+- Section **Source** untuk clip Cables: **Export** (path), **Patch** (path .json opsional),
+  **Cables app** (path aplikasi, disimpan di `settings/cables.ini` per mesin), tombol
+  **Editor**, **Attach export…**, **Reload export**.
+- **Editor** menjalankan Cables Standalone; kalau path patch diisi, file itu ikut dikirim
+  sebagai argumen (kalau aplikasinya tidak menerima argumen, patch dibuka dari UI Cables).
+- **Attach export** menyimpan `url` file lokal + `cables_export`; renderer memakai
+  `html_server` (serve file lokal) seperti HTML clip.
+- **Auto-reload**: `QFileSystemWatcher` memantau file export. Saat Cables menulis export baru,
+  Rona mengirim ulang settings; URL yang diserve memakai cache-buster `?v=<mtime>` sehingga
+  `browser_source` benar-benar memuat ulang. **Reload export** melakukan hal yang sama manual.
+- **Packaging**: halaman export + asetnya ikut lewat `htmlBundle`; file patch (.json, kalau
+  diisi) dikemas sebagai media dan path-nya ditulis ulang saat save/load.
+- Transform, opacity, blend, dan layer berlaku normal karena clip ini tetap source video
+  (browser) di komposisi.
+
+Hook verifikasi: `RONA_CABLES=<path export html>` membuat clip Cables siap-render saat start.
+
+Catatan: node editor adalah **aplikasi eksternal** (konsekuensi workflow offline); jendela
+editor tidak ditanam di dalam Rona.
+
 ### Perbaikan hasil review (audio, program, interaksi, look)
 
 - **Audio mengikuti PROGRAM di Studio.** `syncAudioEngine` memakai snapshot program

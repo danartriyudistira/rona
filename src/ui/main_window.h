@@ -20,6 +20,7 @@
 
 class QCloseEvent;
 class QDialog;
+class QFileSystemWatcher;
 class QFrame;
 class QPushButton;
 class QScreen;
@@ -120,6 +121,10 @@ private:
     void updateProgramLabel();
     /// Keeps each monitor at the canvas aspect (height derived from the dock width).
     void updateMonitorAspect();
+    /// Cables clips: reload the exported page when the file changes (editor workflow).
+    void watchCablesExport(const QString& path, uint64_t clipId);
+    void reloadCablesForPath(const QString& path);
+    void registerCablesWatches();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
@@ -329,6 +334,9 @@ private:
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;
+    /// Cables: reload the browser page when the exported HTML changes on disk.
+    QFileSystemWatcher* cablesWatcher_ = nullptr;
+    std::unordered_map<QString, uint64_t> cablesWatch_;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 };

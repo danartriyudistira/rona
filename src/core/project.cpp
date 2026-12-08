@@ -146,7 +146,7 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
         }
         auto settings = source->find("settings");
         if (settings != source->end() && settings->is_object()) {
-            for (const char* key : {"local_file", "file"}) {
+            for (const char* key : {"local_file", "file", "cables_patch"}) {
                 auto item = settings->find(key);
                 if (item == settings->end() || !item->is_string()) continue;
                 const auto found = mapping.find(item->get<std::string>());
@@ -302,7 +302,7 @@ std::vector<std::string> collectMediaPaths(const json& value) {
                 paths.push_back(path->get<std::string>());
             auto settings = source->find("settings");
             if (settings != source->end() && settings->is_object()) {
-                for (const char* key : {"local_file", "file"}) {
+                for (const char* key : {"local_file", "file", "cables_patch"}) {
                     auto item = settings->find(key);
                     if (item != settings->end() && item->is_string())
                         paths.push_back(item->get<std::string>());

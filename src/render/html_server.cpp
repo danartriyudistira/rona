@@ -354,9 +354,15 @@ std::string serve(uint64_t clipId, const std::string& localFile) {
             QString::number(QRandomGenerator::global()->generate64(), 16).toStdString();
     }
     const QString name = QFileInfo(file).fileName();
+    // Cache-buster: when the file on disk changes (a re-exported Cables patch, an edited
+    // HTML page), the served URL changes too, so re-sending the source settings makes the
+    // browser source reload instead of keeping the old page. The request handler strips the
+    // query before resolving the file.
+    const qint64 version = QFileInfo(file).lastModified().toMSecsSinceEpoch();
     const std::string url = "http://127.0.0.1:" + std::to_string(g_port) + "/t/" +
                             entry.token + "/" +
-                            QUrl::toPercentEncoding(name).toStdString();
+                            QUrl::toPercentEncoding(name).toStdString() + "?v=" +
+                            std::to_string(version);
     std::fprintf(stderr, "rona-html: clip %llu served as %s\n",
                  static_cast<unsigned long long>(clipId), url.c_str());
     return url;
