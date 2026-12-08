@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <obs.h>
@@ -129,6 +130,7 @@ struct CompositionStub {
     gs_texrender_t* thumbTr = nullptr;
     gs_stagesurf_t* thumbStage = nullptr;
     std::unordered_map<uint64_t, double> captured;
+    std::unordered_set<uint64_t> htmlPosters;
 
     uint32_t outW = 0;
     uint32_t outH = 0;
@@ -465,10 +467,62 @@ void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
 
 // Captures a 160x90 thumbnail of `source` through a one-item scene, so the frame is
 // fitted rather than cropped. Runs at most once every 2 seconds per clip.
+//
+// A browser page is the exception: obs-browser only paints into the main backbuffer, so an
+// offscreen capture returns a broken corner instead of the page. Those clips get a drawn
+// poster once; the grid still shows the HTML badge and the clip name around it.
+ThumbEvent makeHtmlPoster(uint64_t clipId) {
+    ThumbEvent event;
+    event.clip_id = clipId;
+    event.width = 160;
+    event.height = 90;
+    event.rgba.assign(160 * 90 * 4, 0);
+    auto put = [&](int x, int y, int r, int g, int b) {
+        if (x < 0 || y < 0 || x >= 160 || y >= 90) return;
+        uint8_t* pixel = event.rgba.data() + (static_cast<size_t>(y) * 160 + x) * 4;
+        pixel[0] = static_cast<uint8_t>(r);
+        pixel[1] = static_cast<uint8_t>(g);
+        pixel[2] = static_cast<uint8_t>(b);
+        pixel[3] = 255;
+    };
+    for (int y = 0; y < 90; ++y)
+        for (int x = 0; x < 160; ++x) put(x, y, 0x14, 0x16, 0x1a);
+
+    const int left = 38, top = 12, width = 48, height = 66;
+    for (int y = top; y < top + height; ++y) {
+        for (int x = left; x < left + width; ++x) {
+            const bool border =
+                x == left || x == left + width - 1 || y == top || y == top + height - 1;
+            if (border)
+                put(x, y, 0x4F, 0xE6, 0xDA);
+            else if (y < top + 10)
+                put(x, y, 0x2A, 0x4A, 0x47);
+            else
+                put(x, y, 0x1E, 0x21, 0x26);
+        }
+    }
+    for (int line = 0; line < 3; ++line) {
+        const int y = top + 22 + line * 12;
+        const int right = left + width - 8 - (line == 2 ? 14 : 0);
+        for (int x = left + 8; x < right; ++x) put(x, y, 0x8E, 0x8E, 0x93);
+    }
+    return event;
+}
+
 void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now) {
     const auto found = ctx->captured.find(clipId);
     if (found != ctx->captured.end() && now - found->second < 5.0) return;
     ctx->captured[clipId] = now;
+
+    const char* sourceType = obs_source_get_id(source);
+    if (sourceType && std::strcmp(sourceType, "browser_source") == 0) {
+        if (!ctx->htmlPosters.insert(clipId).second) return;
+        if (g_mix) {
+            std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+            g_mix->thumbs.push_back(makeHtmlPoster(clipId));
+        }
+        return;
+    }
 
     if (!ctx->thumbScene) {
         ctx->thumbScene = obs_scene_create_private("Rona Thumbs");
@@ -497,6 +551,10 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     obs_sceneitem_set_bounds_type(ctx->thumbItem, OBS_BOUNDS_SCALE_INNER);
     obs_sceneitem_set_bounds_alignment(ctx->thumbItem, OBS_ALIGN_CENTER);
     obs_sceneitem_set_bounds(ctx->thumbItem, &bounds);
+    // Custom-draw sources (the browser in particular) only pick up the item transform after
+    // it has been applied, so a fresh item would render at its natural size — a cropped
+    // corner of the page instead of a fitted thumbnail.
+    obs_sceneitem_force_update_transform(ctx->thumbItem);
 
     gs_texrender_reset(ctx->thumbTr);
     // Save the display viewport before the offscreen target changes it.

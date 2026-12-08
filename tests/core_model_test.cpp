@@ -544,3 +544,63 @@ TEST_CASE("audio cache serves decoded chunks and reports gaps") {
     cache.write(AudioCache::kChunkFrames * 3, left.data(), right.data(), 100);
     REQUIRE(cache.wantedFrame() == -1);
 }
+
+TEST_CASE("project packaging carries an HTML page with its assets") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-html-package-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "site" / "img", ec);
+    fs::create_directories(dir / "site" / "css", ec);
+
+    const auto write = [](const fs::path& file, const std::string& text) {
+        std::ofstream out(file, std::ios::binary);
+        out << text;
+    };
+    write(dir / "site" / "page.html",
+          "<html><head><link rel=\"stylesheet\" href=\"css/style.css\">"
+          "<script src=\"app.js\"></script></head>"
+          "<body style=\"background:url('img/logo.png')\"><img src=\"img/logo.png\">"
+          "<a href=\"https://example.com/remote.css\">x</a></body></html>");
+    write(dir / "site" / "app.js", "console.log('hi')");
+    write(dir / "site" / "css" / "style.css", "body{background:url(../img/bg.png)}");
+    write(dir / "site" / "img" / "logo.png", "png");
+    write(dir / "site" / "img" / "bg.png", "png");
+
+    std::string pageUrl = "file:///" + (dir / "site" / "page.html").generic_string();
+    pageUrl.erase(7, 1); // drop the leading slash before the drive letter
+
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 7;
+    clip.name = "Page";
+    clip.source = json{{"type", "obs"},
+                       {"id", "browser_source"},
+                       {"settings",
+                        json{{"local_file", true},
+                             {"url", pageUrl},
+                             {"width", 1280},
+                             {"height", 720}}}};
+    comp.layers[0].clips[0] = clip;
+
+    const fs::path project = dir / "page.syntetika";
+    const auto saved = saveProject(project.string(), comp);
+    REQUIRE(saved.ok);
+
+    Composition loaded;
+    const auto result = loadProject(project.string(), loaded);
+    REQUIRE(result.ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    const auto& settings = loaded.layers[0].clips[0]->source.at("settings");
+    const std::string url = settings.value("url", std::string());
+    REQUIRE(url.find("/page/page.html") != std::string::npos);
+
+    const fs::path unpacked = fs::path(url.substr(8));
+    REQUIRE(fs::exists(unpacked));
+    const fs::path folder = unpacked.parent_path();
+    // Sibling assets keep their relative layout, so the page still finds them.
+    REQUIRE(fs::exists(folder / "app.js"));
+    REQUIRE(fs::exists(folder / "css" / "style.css"));
+    REQUIRE(fs::exists(folder / "img" / "logo.png"));
+    REQUIRE(fs::exists(folder / "img" / "bg.png")); // referenced from the css
+}

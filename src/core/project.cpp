@@ -172,6 +172,122 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
 
 std::string baseName(const std::string& path) { return fs::path(path).filename().string(); }
 
+// --- HTML pages and their assets ------------------------------------------
+//
+// A browser clip's page usually pulls in sibling files (css, js, images). Packaging only
+// the .html file would leave the project broken as soon as it moves, so the page is stored
+// under its own folder with the same relative layout and every local file it references is
+// carried along. References are discovered from the page and from the css it loads.
+
+bool isRemoteRef(const std::string& ref) {
+    return ref.rfind("http://", 0) == 0 || ref.rfind("https://", 0) == 0 ||
+           ref.rfind("//", 0) == 0 || ref.rfind("data:", 0) == 0 ||
+           ref.rfind("javascript:", 0) == 0 || ref.rfind("mailto:", 0) == 0 ||
+           ref.empty() || ref[0] == '#';
+}
+
+std::string stripQuery(const std::string& ref) {
+    const size_t cut = ref.find_first_of("?#");
+    return cut == std::string::npos ? ref : ref.substr(0, cut);
+}
+
+/// Relative paths (with '/' separators) of every local file the page needs, page included.
+std::vector<std::string> htmlBundle(const std::string& pagePath) {
+    std::vector<std::string> relatives;
+    std::vector<std::string> queue{pagePath};
+    std::vector<std::string> seen{pagePath};
+    const fs::path root = fs::path(pagePath).parent_path();
+
+    // References resolve against the file that contains them (a css lives in its own
+    // folder and commonly points at ../img/...).
+    auto add = [&](const fs::path& base, const std::string& value) {
+        const std::string ref = stripQuery(value);
+        if (isRemoteRef(ref) || ref.empty()) return;
+        if (ref[0] == '/' || ref[0] == '\\') return; // absolute: cannot be relocated
+        std::error_code ec;
+        const fs::path file = fs::weakly_canonical(base / fs::path(ref), ec);
+        if (ec || !fs::is_regular_file(file, ec)) return;
+        // Only files inside the page folder can keep their relative layout.
+        const fs::path page = fs::weakly_canonical(root, ec);
+        const auto rel = fs::relative(file, page, ec);
+        if (ec || rel.empty() || rel.native().rfind(fs::path(".."), 0) == 0) return;
+        const std::string text = rel.generic_string();
+        if (std::find(relatives.begin(), relatives.end(), text) != relatives.end()) return;
+        relatives.push_back(text);
+        if (file.extension() != ".html" && file.extension() != ".htm" &&
+            file.extension() != ".css")
+            return; // nothing to scan for further references
+        if (std::find(seen.begin(), seen.end(), file.string()) == seen.end()) {
+            seen.push_back(file.string());
+            queue.push_back(file.string());
+        }
+    };
+
+    for (size_t i = 0; i < queue.size() && relatives.size() < 200; ++i) {
+        std::vector<char> bytes;
+        if (!readFile(queue[i], bytes)) continue;
+        const std::string text(bytes.begin(), bytes.end());
+        for (size_t at = 0; at < text.size(); ++at) {
+            const char c = text[at];
+            std::string value;
+            size_t cursor = 0;
+            if ((c == 's' && text.compare(at, 4, "src=") == 0) ||
+                (c == 'p' && text.compare(at, 7, "poster=") == 0)) {
+                cursor = at + (c == 's' ? 4 : 7);
+            } else if (c == 'h' && text.compare(at, 5, "href=") == 0) {
+                cursor = at + 5;
+            } else if (c == 'u' && text.compare(at, 4, "url(") == 0) {
+                cursor = at + 4;
+            } else {
+                continue;
+            }
+            while (cursor < text.size() && (text[cursor] == ' ' || text[cursor] == '"' ||
+                                            text[cursor] == '\''))
+                ++cursor;
+            while (cursor < text.size() && text[cursor] != '"' && text[cursor] != '\'' &&
+                   text[cursor] != ')' && text[cursor] != ' ' && text[cursor] != '\n')
+                value.push_back(text[cursor++]);
+            add(fs::path(queue[i]).parent_path(), value);
+            at = cursor;
+        }
+    }
+    return relatives;
+}
+
+/// Absolute paths of every local browser page in the composition.
+std::vector<std::string> collectHtmlPages(const json& value) {
+    std::vector<std::string> pages;
+    std::function<void(const json&)> walk = [&](const json& node) {
+        if (node.is_array()) {
+            for (const auto& item : node) walk(item);
+            return;
+        }
+        if (!node.is_object()) return;
+        if (auto source = node.find("source");
+            source != node.end() && source->is_object() &&
+            source->value("id", std::string()) == "browser_source") {
+            auto settings = source->find("settings");
+            if (settings != source->end() && settings->is_object()) {
+                auto url = settings->find("url");
+                if (url != settings->end() && url->is_string()) {
+                    const std::string current = url->get<std::string>();
+                    if (isFileUrl(current)) {
+                        const std::string path = fileUrlToPath(current);
+                        if (std::find(pages.begin(), pages.end(), path) == pages.end())
+                            pages.push_back(path);
+                    }
+                }
+            }
+        }
+        for (auto& [key, child] : node.items()) {
+            (void)key;
+            walk(child);
+        }
+    };
+    walk(value);
+    return pages;
+}
+
 std::vector<std::string> collectMediaPaths(const json& value) {
     std::vector<std::string> paths;
     std::function<void(const json&)> walk = [&](const json& node) {
@@ -222,9 +338,12 @@ ProjectResult saveProject(const std::string& path, const Composition& comp) {
     std::vector<std::pair<std::string, std::string>> media; // entry name -> source path
 
     const std::vector<std::string> paths = collectMediaPaths(composition);
+    const std::vector<std::string> pages = collectHtmlPages(composition);
     int counter = 0;
     for (const std::string& original : paths) {
         if (original.empty() || rewrite.count(original)) continue;
+        // A browser page goes in with its assets, not flat on its own.
+        if (std::find(pages.begin(), pages.end(), original) != pages.end()) continue;
         std::error_code ec;
         if (!fs::is_regular_file(original, ec)) continue;
 
@@ -237,6 +356,32 @@ ProjectResult saveProject(const std::string& path, const Composition& comp) {
         }
         rewrite.emplace(original, name);
         media.emplace_back(entry, original);
+    }
+
+    // Pages: one folder per page, same relative layout inside, so its own references keep
+    // working after the project is unpacked somewhere else.
+    for (const std::string& page : pages) {
+        if (page.empty() || rewrite.count(page)) continue;
+        std::error_code ec;
+        const fs::path pagePath(page);
+        if (!fs::is_regular_file(pagePath, ec)) continue;
+        std::string folder = pagePath.stem().string();
+        if (folder.empty()) folder = "page";
+        std::string folderEntry = std::string(kMediaPrefix) + folder + "/";
+        int suffix = 0;
+        while (std::any_of(media.begin(), media.end(), [&](const auto& m) {
+            return m.first.rfind(folderEntry, 0) == 0;
+        })) {
+            folder = pagePath.stem().string() + "-" + std::to_string(++suffix);
+            folderEntry = std::string(kMediaPrefix) + folder + "/";
+        }
+        media.emplace_back(folderEntry + baseName(page), page);
+        rewrite.emplace(page, folder + "/" + baseName(page));
+        for (const std::string& asset : htmlBundle(page)) {
+            const fs::path file = pagePath.parent_path() / fs::path(asset);
+            if (!fs::is_regular_file(file, ec)) continue;
+            media.emplace_back(folderEntry + asset, file.string());
+        }
     }
     rewriteSourcePaths(composition, rewrite);
 
@@ -339,7 +484,11 @@ ProjectResult loadProject(const std::string& path, Composition& comp) {
         if (!data) continue;
 
         const std::string file = baseName(entry);
-        const fs::path target = mediaDir / file;
+        // Entries below the prefix keep their relative folder, so a packaged HTML page and
+        // its assets stay side by side after extraction.
+        const std::string relative = entry.substr(std::string(kMediaPrefix).size());
+        const fs::path target = mediaDir / fs::path(relative.empty() ? file : relative);
+        fs::create_directories(target.parent_path(), ec);
         std::ofstream out(target, std::ios::binary);
         out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
         out.close();
@@ -347,6 +496,7 @@ ProjectResult loadProject(const std::string& path, Composition& comp) {
 
         extracted[file] = target.string();
         extracted[entry] = target.string();
+        if (!relative.empty()) extracted[relative] = target.string();
     }
 
     json composition = json::parse(compositionText, nullptr, false);

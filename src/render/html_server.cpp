@@ -41,6 +41,10 @@ struct Subscriber {
 };
 std::vector<Subscriber> g_subscribers;
 
+/// Page that was served last: absolute-path requests that arrive without a Referer fall
+/// back to it, so a page using src="/assets/x.png" still finds its files.
+std::string g_lastToken;
+
 QTcpServer* g_server = nullptr;
 int g_port = 0;
 
@@ -151,6 +155,10 @@ private:
         }
 
         QByteArray target = parts[1];
+        if (std::getenv("RONA_HTML_TRACE")) {
+            std::fprintf(stderr, "rona-html: GET %s\n", target.constData());
+            std::fflush(stderr);
+        }
         QByteArray query;
         const int question = target.indexOf('?');
         if (question >= 0) {
@@ -165,6 +173,37 @@ private:
         if (target.startsWith("/t/")) {
             serveFile(socket, target.mid(3));
             return;
+        }
+        // A page that references files by absolute path (src="/assets/x.png") asks the
+        // server root. The Referer still carries the page URL, which names the right root.
+        const int referer = request.indexOf("Referer: ");
+        if (referer >= 0 && target.startsWith('/')) {
+            const QByteArray line = request.mid(referer + 9).split('\r').value(0);
+            const int marker = line.indexOf("/t/");
+            if (marker >= 0) {
+                const QByteArray rest = line.mid(marker + 3);
+                const int slash = rest.indexOf('/');
+                if (slash > 0) {
+                    serveEntry(socket, rest.left(slash), target.mid(1));
+                    return;
+                }
+            }
+        }
+        // Absolute paths (src="/assets/x.png") land on the server root. The Referer names the
+        // page they belong to; without one, fall back to the page served last.
+        std::string fallbackToken;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            fallbackToken = g_lastToken;
+        }
+        if (!fallbackToken.empty() && target.startsWith('/')) {
+            serveEntry(socket, QByteArray::fromStdString(fallbackToken), target.mid(1));
+            return;
+        }
+        if (std::getenv("RONA_HTML_TRACE")) {
+            std::fprintf(stderr, "rona-html: 404 %s\n%s\n", target.constData(),
+                         request.constData());
+            std::fflush(stderr);
         }
         respondText(socket, "404 Not Found", "not found");
     }
@@ -211,19 +250,28 @@ private:
             respondText(socket, "404 Not Found", "bad path");
             return;
         }
-        const std::string token = rest.left(slash).toStdString();
-        const QString relative = QUrl::fromPercentEncoding(rest.mid(slash + 1));
-        if (relative.isEmpty() || relative.contains(QStringLiteral(".."))) {
+        serveEntry(socket, rest.left(slash), rest.mid(slash + 1));
+    }
+
+    static void serveEntry(QTcpSocket* socket, const QByteArray& token,
+                           const QByteArray& rawRelative) {
+        const QString relative = QUrl::fromPercentEncoding(rawRelative);
+        if (relative.isEmpty() || relative.contains(QStringLiteral("..")) ||
+            relative.startsWith('/')) {
             respondText(socket, "404 Not Found", "bad path");
             return;
         }
 
-        const Entry entry = entryForToken(token);
+        const Entry entry = entryForToken(token.toStdString());
         if (entry.token.empty()) {
             respondText(socket, "404 Not Found", "unknown page");
             return;
         }
 
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_lastToken = entry.token;
+        }
         const QString root = QString::fromStdString(entry.root);
         if (relative == QStringLiteral("__rona_scroll.js")) {
             respond(socket, "200 OK", "text/javascript; charset=utf-8",

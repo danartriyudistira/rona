@@ -837,3 +837,39 @@ GET -> 200, 1829 bytes, berisi data-rona-scroll
 0.5  -> HUD "scroll 2160 / 4320", batas section 4/5
 1.0  -> HUD "scroll 4320 / 4320", BOTTOM MARKER
 ```
+
+### Audit HTML: halaman + aset dipaketkan, thumbnail, path absolut
+
+Tiga perbaikan dari audit jalur HTML.
+
+**1. Aset halaman ikut tersimpan di project.** Sebelumnya hanya file `.html`-nya yang
+disalin, jadi begitu project dipindah, `style.css`, `app.js`, dan gambar hilang. Sekarang
+setiap halaman disimpan dalam foldernya sendiri di dalam paket dengan susunan relatif yang
+sama, dan file yang dirujuk ikut disalin:
+
+- `saveProject` memakai `htmlBundle()`: memindai `src=`, `href=`, `poster=`, `url(...)` dari
+  halaman, lalu memindai file `.css` yang ditemukan (untuk `url(../img/...)`), maksimal 200
+  file, hanya yang berada di dalam folder halaman.
+- `loadProject` mengekstrak `visuals/media/<folder>/<path>` **tanpa meratakan** folder, jadi
+  referensi relatif halaman tetap menemukan asetnya.
+- Referensi remote (`http`, `//`, `data:`) dan path absolut tidak ikut disalin.
+
+Dibuktikan unit test baru: halaman + `app.js` + `css/style.css` + `img/logo.png` +
+`img/bg.png` (dirujuk dari CSS) semuanya ada setelah save/load. **205 assertion / 27 test.**
+
+**2. Thumbnail HTML.** obs-browser hanya menggambar ke backbuffer; setiap percobaan
+menangkapnya ke texrender hanya menghasilkan potongan sudut halaman. Clip HTML sekarang
+mendapat poster yang digambar sendiri (tile gelap + ikon halaman) sekali per clip, sehingga
+cell di grid tetap terbaca bersama badge `HTML` dan nama clip.
+
+**3. Path absolut di halaman** (`src="/css/site.css"`) sekarang dilayani: request di luar
+`/t/` dipetakan ke halaman pemiliknya lewat header `Referer`, dengan cadangan "halaman
+terakhir yang dilayani" bila Referer tidak ada. Terverifikasi:
+
+```
+rona-html: GET /t/<token>/abs.html
+rona-html: GET /css/site.css?v=2      -> 200 text/css; charset=utf-8, 230 byte
+```
+
+Halaman uji `artifacts/test-media/site/abs.html` kini tampil hijau dengan CSS-nya, dan
+`RONA_HTML_TRACE=1` mencetak setiap request server untuk diagnosa.
