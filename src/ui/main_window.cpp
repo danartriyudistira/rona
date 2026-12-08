@@ -2742,6 +2742,12 @@ void MainWindow::setStudioMode(bool on) {
     if (preview_) preview_->setTransformEditing(false);
     // In studio the program monitor shows the taken snapshot; in Live it is the live canvas,
     // so a transform on the preview is visible on the program immediately (Resolume style).
+    if (clipPreview_) {
+        // Live preview isolates the selected clip (Resolume preview); studio shows the whole
+        // composition being built.
+        clipPreview_->setSelectionCanvas(!on);
+        clipPreview_->setProgramCanvas(false);
+    }
     if (preview_) preview_->setProgramCanvas(on);
     for (OutputWindow* output : outputs_)
         if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);
@@ -3933,6 +3939,7 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER")) {
         QTimer::singleShot(400, this, [this] {
             livePreview_ = false; // a trigger must go to the output for this test hook
+            const bool allLayers = qEnvironmentVariableIsSet("RONA_TRIGGER_ALL");
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                 for (size_t l = 0; l < comp_.layers.size(); ++l) {
@@ -3946,7 +3953,7 @@ void MainWindow::openProjectPath(const QString& path) {
                         setPreview(static_cast<int>(l), static_cast<int>(c));
                         break;
                     }
-                    if (lastCell_) break;
+                    if (lastCell_ && !allLayers) break;
                 }
             }
             // A grid trigger lands in the preview in studio mode; take it so the hook shows a

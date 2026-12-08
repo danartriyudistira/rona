@@ -157,6 +157,16 @@ struct CompositionStub {
         uint32_t multiply = 0;
     };
     std::unordered_map<obs_source_t*, SourceLook> sourceLooks;
+
+    /// Live-mode preview: an isolated scene with only the selected clip, rendered in canvas
+    /// space so its transform reads exactly like it does in the composition.
+    obs_scene_t* selectionScene = nullptr;
+    obs_source_t* selectionSceneSrc = nullptr;
+    obs_sceneitem_t* selectionItem = nullptr;
+    obs_source_t* selectionSource = nullptr;
+    gs_texrender_t* selectionTr = nullptr;
+    uint64_t selectionFrame = 0;
+    bool selectionFrameValid = false;
     /// Composition size. Transforms are stored in these units.
     float compW = 1280.0f;
     float compH = 720.0f;
@@ -1071,6 +1081,12 @@ void resetContext(CompositionStub* ctx) {
     ctx->programSlots.clear();
     ctx->programGeneration = 0;
     ctx->programFrameValid = false;
+    if (ctx->selectionItem) {
+        obs_sceneitem_remove(ctx->selectionItem);
+        ctx->selectionItem = nullptr;
+    }
+    ctx->selectionSource = nullptr;
+    ctx->selectionFrameValid = false;
     ctx->captured.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
@@ -1084,6 +1100,7 @@ void evictSources(CompositionStub* ctx, double now) {
 
     auto referenced = [&](obs_source_t* source) {
         if (ctx->previewShown == source) return true;
+        if (ctx->selectionSource == source) return true;
         for (const auto& slot : ctx->slots)
             if (slot.source == source || slot.oldSource == source) return true;
         for (const auto& slot : ctx->programSlots)
@@ -1661,6 +1678,118 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     return texture;
 }
 
+/// Live-mode preview: only the selected clip, in canvas space, so its transform reads exactly
+/// like it does in the composition. Sources are shared with the composition; the clip keeps
+/// playing.
+void ensureSelectionScene(CompositionStub* ctx) {
+    if (ctx->selectionScene) return;
+    ctx->selectionScene = obs_scene_create_private("Rona Selection");
+    if (!ctx->selectionScene) return;
+    ctx->selectionSceneSrc = obs_scene_get_source(ctx->selectionScene);
+    obs_source_inc_showing(ctx->selectionSceneSrc);
+    obs_source_inc_active(ctx->selectionSceneSrc);
+}
+
+gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
+    MixState* mix = g_mix;
+    if (!mix || !mix->comp) return nullptr;
+
+    ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->width)));
+    ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
+
+    const uint64_t frame = obs_get_video_frame_time();
+    if (ctx->selectionFrameValid && ctx->selectionFrame == frame) {
+        if (gs_texture_t* cached = gs_texrender_get_texture(ctx->selectionTr)) return cached;
+    }
+
+    core::Clip clip;
+    bool haveClip = false;
+    double time = 0.0;
+    float beat = 0.0f;
+    std::array<float, 8> dashboard{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        time = mix->time;
+        beat = mix->beat;
+        dashboard = mix->comp->dashboard;
+        const uint64_t id = mix->transformEdit.clip_id;
+        if (id != 0) {
+            for (const auto& layer : mix->comp->layers) {
+                for (const auto& slot : layer.clips) {
+                    if (slot && slot->id == id) {
+                        clip = *slot;
+                        haveClip = true;
+                    }
+                }
+            }
+        }
+    }
+
+    ensureSelectionScene(ctx);
+    if (!ctx->selectionScene) return nullptr;
+
+    obs_source_t* source = nullptr;
+    if (haveClip) {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        const auto found = ctx->videos.find(clip.id);
+        if (found != ctx->videos.end()) source = found->second.src;
+    }
+
+    if (ctx->selectionSource != source) {
+        if (ctx->selectionItem) {
+            obs_sceneitem_remove(ctx->selectionItem);
+            ctx->selectionItem = nullptr;
+        }
+        ctx->selectionSource = nullptr;
+        if (source) {
+            ctx->selectionItem = obs_scene_add(ctx->selectionScene, source);
+            if (ctx->selectionItem) ctx->selectionSource = source;
+        }
+    }
+
+    const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+    const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->selectionTr) return nullptr;
+
+    gs_texture_t* texture = nullptr;
+    gs_texrender_reset(ctx->selectionTr);
+    if (gs_texrender_begin(ctx->selectionTr, width, height)) {
+        vec4 black;
+        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+
+        if (haveClip && source && ctx->selectionItem) {
+            core::ModContext modContext;
+            modContext.time = time;
+            modContext.beat = beat;
+            modContext.dashboard = dashboard;
+            if (isMediaSource(sourceId(clip.source))) {
+                const int64_t duration = obs_source_media_get_duration(source);
+                const int64_t position = obs_source_media_get_time(source);
+                if (duration > 0)
+                    modContext.clipProgress = std::clamp(
+                        static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
+            }
+            applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext);
+
+            float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
+            const auto modulated = clip.modulation.find("video/opacity");
+            if (modulated != clip.modulation.end())
+                clipOpacity = core::evaluateModulation(modulated->second, modContext);
+            applyLookIfNeeded(ctx, source, clipOpacity, clip.channels);
+        }
+        obs_source_video_render(ctx->selectionSceneSrc);
+        gs_texrender_end(ctx->selectionTr);
+        texture = gs_texrender_get_texture(ctx->selectionTr);
+    }
+
+    ctx->selectionFrame = frame;
+    ctx->selectionFrameValid = texture != nullptr;
+    return texture;
+}
+
 // --- benchmark ------------------------------------------------------------
 
 void drawBench(CompositionStub* ctx) {
@@ -1770,6 +1899,21 @@ void compositionDestroy(void* data) {
         ctx->programSceneSrc = nullptr;
     }
 
+    if (ctx->selectionItem) {
+        obs_sceneitem_remove(ctx->selectionItem);
+        ctx->selectionItem = nullptr;
+        ctx->selectionSource = nullptr;
+    }
+    if (ctx->selectionScene) {
+        if (ctx->selectionSceneSrc) {
+            obs_source_dec_showing(ctx->selectionSceneSrc);
+            obs_source_dec_active(ctx->selectionSceneSrc);
+        }
+        obs_scene_release(ctx->selectionScene);
+        ctx->selectionScene = nullptr;
+        ctx->selectionSceneSrc = nullptr;
+    }
+
     if (ctx->scene) {
         if (ctx->sceneSrc) {
             obs_source_dec_showing(ctx->sceneSrc);
@@ -1814,6 +1958,7 @@ void compositionDestroy(void* data) {
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
     if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
     if (ctx->programTr) gs_texrender_destroy(ctx->programTr);
+    if (ctx->selectionTr) gs_texrender_destroy(ctx->selectionTr);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 
@@ -1924,14 +2069,21 @@ CompositionStub* primaryContext() {
 } // namespace
 #endif
 
-bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH, bool program) {
+bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
+                          CanvasKind kind) {
 #if defined(RONA_HAVE_OBS)
     if (!region.valid() || viewW <= 0 || viewH <= 0) return false;
 
     CompositionStub* ctx = primaryContext();
     if (!ctx) return false;
 
-    gs_texture_t* texture = program ? renderProgramCanvas(ctx) : renderCanvas(ctx);
+    gs_texture_t* texture = nullptr;
+    switch (kind) {
+    case CanvasKind::Program: texture = renderProgramCanvas(ctx); break;
+    case CanvasKind::Selection: texture = renderSelectionCanvas(ctx); break;
+    case CanvasKind::Composition:
+    default: texture = renderCanvas(ctx); break;
+    }
     if (!texture) return false;
     gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
     if (!effect) return false;
@@ -1961,7 +2113,8 @@ bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH, b
 #endif
 }
 
-void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
+void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH,
+                          bool requireSource) {
 #if defined(RONA_HAVE_OBS)
     if (!g_mix || !region.valid() || viewW <= 0 || viewH <= 0) return;
 
@@ -1990,6 +2143,7 @@ void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
 
     float srcW = compW;
     float srcH = compH;
+    bool haveSource = false;
     {
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         const auto found = ctx->videos.find(clip.id);
@@ -1999,9 +2153,13 @@ void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
             if (width > 0 && height > 0) {
                 srcW = static_cast<float>(width);
                 srcH = static_cast<float>(height);
+                haveSource = true;
             }
         }
     }
+    // The isolated selection preview renders nothing without a live source, so a full-canvas
+    // fallback box would be misleading there.
+    if (requireSource && !haveSource) return;
 
     const core::TransformRect rect = core::clipItemRect(clip, compW, compH, srcW, srcH);
     const matrix4 ortho = orthoFor(static_cast<float>(viewW), static_cast<float>(viewH));

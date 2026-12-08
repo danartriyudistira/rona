@@ -206,11 +206,16 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
                      static_cast<double>(region.x), static_cast<double>(region.y),
                      static_cast<double>(region.w), static_cast<double>(region.h));
     }
-    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_, self->programCanvas_))
+    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_,
+                                      self->selectionCanvas_
+                                          ? render::CanvasKind::Selection
+                                          : (self->programCanvas_ ? render::CanvasKind::Program
+                                                                  : render::CanvasKind::Composition)))
         return;
     if (self->transformEditing_) {
         render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
-        render::drawTransformOverlay(region, self->viewW_, self->viewH_);
+        render::drawTransformOverlay(region, self->viewW_, self->viewH_,
+                                     self->selectionCanvas_);
     }
 #endif
 }

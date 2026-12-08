@@ -63,6 +63,9 @@ public:
     /// Draw the taken program snapshot instead of the live edit canvas.
     void setProgramCanvas(bool program) { programCanvas_ = program; }
     bool programCanvas() const { return programCanvas_; }
+    /// Live-mode preview: show only the clip being edited, in canvas space.
+    void setSelectionCanvas(bool selection) { selectionCanvas_ = selection; }
+    bool selectionCanvas() const { return selectionCanvas_; }
 
     /// 90% safe-area guide, drawn on the edit monitor together with the canvas frame.
     void setShowSafeArea(bool on);
@@ -125,6 +128,7 @@ private:
     FitModeCallback fitModeChanged_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
     bool programCanvas_ = false;
+    bool selectionCanvas_ = false;
     TransformHandler transformPress_;
     TransformHandler transformMove_;
     TransformHandler transformRelease_;

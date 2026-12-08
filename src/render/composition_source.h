@@ -22,15 +22,20 @@ void setProxy(uint64_t clipId, const std::string& path);
 /// Drops every registered proxy (used before a project replaces all clips).
 void clearProxies();
 
-/// Renders the composition for this frame (once per video frame, cached) and draws it into
-/// `region` inside a `viewW x viewH` view. `program` selects the taken snapshot (what the
-/// audience sees) instead of the live edit canvas. Returns false when there is no project.
+/// Which frame a monitor shows: the live composition, the taken program, or an isolated view
+/// of the clip being edited (Live mode preview).
+enum class CanvasKind { Composition = 0, Program = 1, Selection = 2 };
+
+/// Renders the requested canvas for this frame (cached per video frame) and draws it into
+/// `region` inside a `viewW x viewH` view. Returns false when there is nothing to show.
 bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int viewH,
-                          bool program);
+                          CanvasKind kind);
 
 /// Draws the transform gizmo for the clip being edited, on top of the frame. `region` is the
-/// canvas area returned by drawCompositionFrame; the overlay works in view pixels.
-void drawTransformOverlay(const rona::core::FitRegion& region, int viewW, int viewH);
+/// canvas area returned by drawCompositionFrame; the overlay works in view pixels. With
+/// `requireSource` the gizmo is skipped when the clip has no live source (selection preview).
+void drawTransformOverlay(const rona::core::FitRegion& region, int viewW, int viewH,
+                          bool requireSource = false);
 
 /// Thin frame around the canvas (plus an optional 90% safe area), for the edit monitor.
 void drawCanvasGuide(const rona::core::FitRegion& region, int viewW, int viewH, bool safeArea);

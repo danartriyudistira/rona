@@ -1030,8 +1030,11 @@ berikut.
 Dock Monitors selalu menampilkan **PREVIEW** (permukaan edit: gizmo + guide) dan **PROGRAM**
 (output). Dua tombol mode di kanan header PREVIEW menentukan hubungan keduanya:
 
-- **Live** (seperti Resolume): trigger dan transform di preview **langsung** tampil di program
-  dan di output, realtime. Tidak ada Take. `Live` ditandai menyala.
+- **Live** (seperti Resolume): PREVIEW hanya menampilkan **clip yang sedang dipilih** di ruang
+  kanvas (lengkap dengan kotak transform), sementara PROGRAM menampilkan komposisi live. Trigger
+  dan transform di preview langsung tampil di program dan output, realtime; tidak ada Take.
+  `Live` ditandai menyala. Kalau clip yang dipilih belum pernah di-trigger (belum punya source
+  hidup), preview-nya hitam.
 - **Studio** (default, gaya OBS): program menampilkan **snapshot** yang terakhir di-take --
   pilihan clip dan transform di preview **tidak** bocor sampai **Take** ditekan (cut).
   Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong.
@@ -1048,7 +1051,9 @@ Detail:
 Implementasi: `MixState::program` adalah salinan `Composition` + runtime layer. Renderer
 membangun scene kedua (`Rona Program`) dari salinan itu, memakai sumber clip yang sama (tidak
 ada decoder kedua, tidak ada audio ganda) -- hanya transform/pilihan clip yang berbeda.
-Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua).
+Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua). Preview Live
+punya scene ketiga (`Rona Selection`) berisi satu item: clip yang dipilih, dirender di ruang
+kanvas yang sama supaya posisi/skala/rotasinya identik dengan komposisi.
 Opacity filter tetap per-source seperti filter OBS, jadi nilainya ditulis oleh canvas yang
 sedang render (dicatat di `sourceLooks` per source, bukan per slot).
 
