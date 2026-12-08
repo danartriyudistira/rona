@@ -1036,8 +1036,9 @@ Dock Monitors mengikuti OBS:
   ditekan. Take adalah cut.
 - **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo) dan
   isinya live -- trigger dan transform langsung terlihat, seperti OBS tanpa studio mode.
-- Tombol **Take** (kirim PREVIEW ke PROGRAM, cut) dan **Studio** ada di kanan header PREVIEW
-  dengan ukuran dan gaya yang sama; **Ctrl+Enter** juga men-take.
+- Tombol **Take** (kirim PREVIEW ke PROGRAM, cut) ada di baris header PROGRAM, rata kanan
+  sejajar dengan `PROGRAM 1920x1080 · Fit`, dengan ukuran dan gaya yang sama seperti Studio;
+  **Ctrl+Enter** juga men-take.
 - Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode.
   Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong;
   PREVIEW disembunyikan saat non-studio.

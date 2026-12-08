@@ -732,15 +732,6 @@ void MainWindow::buildUi() {
     auto* modeRow = new QHBoxLayout();
     modeRow->addWidget(previewHeader);
     modeRow->addStretch(1);
-    takeButton_ = new QPushButton(QStringLiteral("Take"), monitors);
-    takeButton_->setToolTip(
-        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
-    takeButton_->setFixedHeight(20);
-    takeButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#8E8E93;font-size:10px;padding:0 6px;}"
-        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
-    modeRow->addWidget(takeButton_);
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
     studioButton_->setChecked(true);
@@ -768,7 +759,24 @@ void MainWindow::buildUi() {
     previewFrameLayout->addWidget(clipPreview_);
     monitorLayout->addWidget(previewFrame_, 1);
 
-    // The take button lives in the PREVIEW header, next to Studio.
+    // The take control sits on the PROGRAM header line, right-aligned, above the program
+    // monitor and the master section.
+    outputRes_ = new QLabel(QStringLiteral("PROGRAM  1280x720"), monitors);
+    outputRes_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    takeButton_ = new QPushButton(QStringLiteral("Take"), monitors);
+    takeButton_->setToolTip(
+        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
+    takeButton_->setFixedHeight(20);
+    takeButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{border:1px solid #3A3A3E;border-radius:3px;background:#161619;"
+        "color:#D8D8DC;font-size:10px;padding:0 6px;}"
+        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
+    auto* programHeaderRow = new QHBoxLayout();
+    programHeaderRow->addWidget(outputRes_);
+    programHeaderRow->addStretch(1);
+    programHeaderRow->addWidget(takeButton_);
+    monitorLayout->addLayout(programHeaderRow);
+
     connect(takeButton_, &QPushButton::clicked, this, [this] {
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
@@ -782,10 +790,6 @@ void MainWindow::buildUi() {
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
-
-    outputRes_ = new QLabel(QStringLiteral("PROGRAM  1280x720"), monitors);
-    outputRes_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
-    monitorLayout->addWidget(outputRes_);
 
     programFrame_ = new QFrame(monitors);
     programFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
