@@ -207,11 +207,15 @@ struct Crossfader {
 
 struct Layer {
     std::string name;
-    float opacity = 1.0f;
+    float opacity = 1.0f; ///< V: video opacity
     BlendMode blend = BlendMode::Normal;
     bool bypass = false;
     bool solo = false;
     float transition_secs = 0.0f;
+    /// Layer control (Resolume-style): M is post-fader for video and audio, A is audio only.
+    float master = 1.0f;
+    float volume = 1.0f;
+    float pan = 0.0f;
     Modulation opacity_mod{};
     Effect transform = default_transform();
     std::vector<Effect> effects;

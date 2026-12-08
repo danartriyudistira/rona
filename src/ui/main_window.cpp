@@ -869,7 +869,8 @@ void MainWindow::buildUi() {
     masterSlider_->setRange(0, 100);
     masterSlider_->setValue(100);
     connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
-        mix_.master = static_cast<float>(v) / 100.0f;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.master = static_cast<float>(v) / 100.0f;
         if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
     });
     monitorLayout->addWidget(masterSlider_);
@@ -1676,7 +1677,8 @@ void MainWindow::tick() {
         mix_.comp = &comp_;
         mix_.time = time_;
         mix_.beat = static_cast<float>(clock_.beat());
-        mix_.master = static_cast<float>(masterSlider_->value()) / 100.0f;
+        // One master: the composition model. The toolbar slider writes here.
+        comp_.master = static_cast<float>(masterSlider_->value()) / 100.0f;
 
         const auto events = render::takeEvents(mix_);
         for (const auto& event : events) {
@@ -3242,8 +3244,12 @@ void MainWindow::syncAudioEngine() {
         specs.push_back(std::move(spec));
     }
 
-    const float master = masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
-                                       : 1.0f;
+    // One master: read it from the composition model, the same value the renderer uses.
+    float master = 1.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        master = comp_.master;
+    }
     const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
 
@@ -3346,6 +3352,12 @@ void MainWindow::enforceUiTransport() {
         }
     }
 
+    float compMaster = 1.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        compMaster = comp_.master;
+    }
+
     const double now = time_;
     double dt = lastTransportTick_ > 0.0 ? now - lastTransportTick_ : 0.033;
     dt = std::clamp(dt, 0.0, 0.25);
@@ -3390,9 +3402,7 @@ void MainWindow::enforceUiTransport() {
                 }
                 if (!obs_source_get_monitoring_enabled(source))
                     obs_source_set_monitoring_enabled(source, true);
-                const float gain =
-                    masterSlider_ ? static_cast<float>(masterSlider_->value()) / 100.0f
-                                  : 1.0f;
+                const float gain = compMaster;
                 if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
                     obs_source_set_volume(source, gain);
             }

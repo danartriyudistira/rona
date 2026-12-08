@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "core/gain.h"
 #include "core/model.h"
 
 namespace rona::render {
@@ -82,7 +83,6 @@ struct MixState {
     const core::Composition* comp = nullptr;
     std::vector<LayerRuntime> layers;
     PreviewState preview;
-    float master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
     int activeColumn = -1;
@@ -128,11 +128,15 @@ struct LayerView {
     std::optional<core::Clip> clip; ///< active clip, if any
     uint64_t generation = 0;
     float crossfadeGain = 1.0f;
+    /// Final gains from core::layerGain(). The renderer and the audio engine use these and
+    /// never re-derive the fader/gate/crossfader math themselves.
+    float video = 1.0f;
+    float audio = 1.0f;
+    float pan = 0.0f;
 };
 
 struct MixView {
     std::vector<LayerView> layers;
-    float master = 1.0f;
     float comp_master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
@@ -145,7 +149,6 @@ inline MixView takeView(MixState& state) {
     std::lock_guard<std::recursive_mutex> lock(state.mutex);
 
     MixView view;
-    view.master = state.master;
     view.time = state.time;
     view.beat = state.beat;
     view.reset_generation = state.resetGeneration;
@@ -154,6 +157,10 @@ inline MixView takeView(MixState& state) {
     view.dashboard = state.comp->dashboard;
 
     const auto& layers = state.comp->layers;
+    bool anySolo = false;
+    for (const core::Layer& layer : layers) anySolo = anySolo || layer.solo;
+    view.any_solo = anySolo;
+
     view.layers.reserve(layers.size());
     for (size_t i = 0; i < layers.size(); ++i) {
         const core::Layer& layer = layers[i];
@@ -164,20 +171,6 @@ inline MixView takeView(MixState& state) {
         lv.transition_secs = layer.transition_secs;
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
-        view.any_solo = view.any_solo || layer.solo;
-
-        const float position = state.comp->crossfader.position;
-        float towards = 1.0f;
-        if (layer.crossfade == core::CrossfadeSide::A)
-            towards = 1.0f - position;
-        else if (layer.crossfade == core::CrossfadeSide::B)
-            towards = position;
-        if (layer.crossfade != core::CrossfadeSide::None &&
-            state.comp->crossfader.curve == core::CrossfadeCurve::FullCentre) {
-            const float doubled = towards * 2.0f;
-            towards = doubled < 1.0f ? doubled : 1.0f;
-        }
-        lv.crossfadeGain = layer.crossfade == core::CrossfadeSide::None ? 1.0f : towards;
 
         if (i < state.layers.size()) {
             const LayerRuntime& rt = state.layers[i];
@@ -185,6 +178,15 @@ inline MixView takeView(MixState& state) {
             if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
                 lv.clip = layer.clips[*rt.active];
         }
+
+        const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;
+        const core::LayerGain gain = core::layerGain(
+            layer, state.comp->crossfader, view.comp_master, clip, anySolo);
+        lv.video = gain.video;
+        lv.audio = gain.audio;
+        lv.pan = gain.pan;
+        lv.crossfadeGain = core::crossfadeSideGain(
+            layer.crossfade, state.comp->crossfader.position, state.comp->crossfader.curve);
         view.layers.push_back(std::move(lv));
     }
     return view;
@@ -203,7 +205,6 @@ inline std::vector<MixEvent> takeEvents(MixState& state) {
 struct ProgramView {
     bool valid = false;
     uint64_t generation = 0;
-    float master = 1.0f;
     float comp_master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
@@ -215,19 +216,24 @@ struct ProgramView {
 inline ProgramView takeProgramView(MixState& state) {
     std::lock_guard<std::recursive_mutex> lock(state.mutex);
     ProgramView view;
-    view.master = state.master;
     view.time = state.time;
     view.beat = state.beat;
     if (!state.program.valid) return view;
 
     view.valid = true;
     view.generation = state.program.generation;
-    view.comp_master = state.program.comp.master;
-    view.dashboard = state.program.comp.dashboard;
-
+    // Performance controls stay live: the composition master and the crossfader come from the
+    // live composition, not from the snapshot.
     const core::Crossfader& crossfader =
         state.comp ? state.comp->crossfader : state.program.comp.crossfader;
+    view.comp_master = state.comp ? state.comp->master : state.program.comp.master;
+    view.dashboard = state.program.comp.dashboard;
+
     const auto& layers = state.program.comp.layers;
+    bool anySolo = false;
+    for (const core::Layer& layer : layers) anySolo = anySolo || layer.solo;
+    view.any_solo = anySolo;
+
     view.layers.reserve(layers.size());
     for (size_t i = 0; i < layers.size(); ++i) {
         const core::Layer& layer = layers[i];
@@ -238,19 +244,6 @@ inline ProgramView takeProgramView(MixState& state) {
         lv.transition_secs = layer.transition_secs;
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
-        view.any_solo = view.any_solo || layer.solo;
-
-        float towards = 1.0f;
-        if (layer.crossfade == core::CrossfadeSide::A)
-            towards = 1.0f - crossfader.position;
-        else if (layer.crossfade == core::CrossfadeSide::B)
-            towards = crossfader.position;
-        if (layer.crossfade != core::CrossfadeSide::None &&
-            crossfader.curve == core::CrossfadeCurve::FullCentre) {
-            const float doubled = towards * 2.0f;
-            towards = doubled < 1.0f ? doubled : 1.0f;
-        }
-        lv.crossfadeGain = layer.crossfade == core::CrossfadeSide::None ? 1.0f : towards;
         lv.generation = state.program.generation;
 
         if (i < state.program.layers.size()) {
@@ -258,6 +251,15 @@ inline ProgramView takeProgramView(MixState& state) {
             if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
                 lv.clip = layer.clips[*rt.active];
         }
+
+        const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;
+        const core::LayerGain gain =
+            core::layerGain(layer, crossfader, view.comp_master, clip, anySolo);
+        lv.video = gain.video;
+        lv.audio = gain.audio;
+        lv.pan = gain.pan;
+        lv.crossfadeGain = core::crossfadeSideGain(
+            layer.crossfade, crossfader.position, crossfader.curve);
         view.layers.push_back(std::move(lv));
     }
     return view;

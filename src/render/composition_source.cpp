@@ -1344,8 +1344,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         core::Clip const* clip = nullptr;
         if (!skipped && layer.clip) clip = &*layer.clip;
 
-        const float base =
-            layer.opacity * layer.crossfadeGain * view.comp_master * view.master;
+        // Final layer gain from core::layerGain(): V/M/gate/crossfader already applied.
+        const float base = layer.video;
 
         if (!clip) {
             if (slot.item) {
@@ -1516,9 +1516,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         gs_enable_blending(true);
         for (const LayerView& layer : view.layers) {
             if (layer.clip && !isObsClip(layer.clip->source)) {
-                const float opacity = layer.opacity * layer.crossfadeGain *
-                                      view.comp_master * view.master *
-                                      std::clamp(layer.clip->opacity, 0.0f, 1.0f);
+                const float opacity =
+                    layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
                 vec4 color = clipColor(layer.clip->id, view.time);
                 color.w = opacity;
                 drawSolidClip(ctx, *layer.clip, ortho, color);
@@ -1663,8 +1662,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         const auto modulated = clip->modulation.find("video/opacity");
         if (modulated != clip->modulation.end())
             clipOpacity = core::evaluateModulation(modulated->second, modContext);
-        const float opacity = layer.opacity * layer.crossfadeGain * view.comp_master *
-                              view.master * clipOpacity;
+        const float opacity = layer.video * clipOpacity;
         applyLookIfNeeded(ctx, source, opacity, clip->channels);
     }
 
@@ -1705,8 +1703,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                     context.dashboard = view.dashboard;
                     clipOpacity = core::evaluateModulation(mod->second, context);
                 }
-                const float opacity = layer.opacity * layer.crossfadeGain *
-                                      view.comp_master * view.master * clipOpacity;
+                const float opacity = layer.video * clipOpacity;
                 vec4 color = clipColor(clip.id, view.time);
                 color.w = opacity;
                 drawSolidClip(ctx, clip, ortho, color);
