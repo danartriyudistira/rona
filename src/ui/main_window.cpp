@@ -3181,6 +3181,13 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: show the Clip tab, so the inspector can be inspected without clicking.
+    if (qEnvironmentVariableIsSet("RONA_CLIP_TAB")) {
+        QTimer::singleShot(1200, this, [this] {
+            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
+        });
+    }
+
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;
     {
@@ -3420,6 +3427,15 @@ void MainWindow::rebuildInspector() {
             widget->deleteLater();
         }
         delete item;
+    }
+    // A control parented to the body but never placed in the form (one that only applies to
+    // some sources) would float at the top-left corner and survive the rebuild, drawing over
+    // the first section header. Sweep them here.
+    const auto strays =
+        clipBody_->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+    for (QWidget* stray : strays) {
+        stray->hide();
+        stray->deleteLater();
     }
     clipOpacitySlider_ = nullptr;
     clipSpeedSlider_ = nullptr;
@@ -4695,49 +4711,53 @@ void MainWindow::rebuildInspector() {
                     if (index == 0 || index == 1) applyRateUpdate();
                 });
 
-        auto* playMode = new QComboBox(clipBody_);
-        playMode->addItem(QStringLiteral("Loop"));
-        playMode->addItem(QStringLiteral("Ping-Pong"));
-        playMode->addItem(QStringLiteral("Random"));
-        playMode->addItem(QStringLiteral("Play once & hold"));
-        playMode->addItem(QStringLiteral("Play once & clear"));
-        playMode->setCurrentIndex(
-            clip.play_mode == core::PlayMode::Loop       ? 0
-            : clip.play_mode == core::PlayMode::Bounce   ? 1
-            : clip.play_mode == core::PlayMode::Random   ? 2
-            : clip.play_mode == core::PlayMode::OnceHold ? 3
-                                                         : 4);
-        connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) {
-                        c.play_mode = index == 0   ? core::PlayMode::Loop
-                                      : index == 1 ? core::PlayMode::Bounce
-                                      : index == 2 ? core::PlayMode::Random
-                                      : index == 3 ? core::PlayMode::OnceHold
-                                                   : core::PlayMode::OnceClear;
+        if (mediaClip) {
+            auto* playMode = new QComboBox(clipBody_);
+            playMode->addItem(QStringLiteral("Loop"));
+            playMode->addItem(QStringLiteral("Ping-Pong"));
+            playMode->addItem(QStringLiteral("Random"));
+            playMode->addItem(QStringLiteral("Play once & hold"));
+            playMode->addItem(QStringLiteral("Play once & clear"));
+            playMode->setCurrentIndex(
+                clip.play_mode == core::PlayMode::Loop       ? 0
+                : clip.play_mode == core::PlayMode::Bounce   ? 1
+                : clip.play_mode == core::PlayMode::Random   ? 2
+                : clip.play_mode == core::PlayMode::OnceHold ? 3
+                                                             : 4);
+            connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [updateClipProps](int index) {
+                        updateClipProps([index](core::Clip& c) {
+                            c.play_mode = index == 0   ? core::PlayMode::Loop
+                                          : index == 1 ? core::PlayMode::Bounce
+                                          : index == 2 ? core::PlayMode::Random
+                                          : index == 3 ? core::PlayMode::OnceHold
+                                                       : core::PlayMode::OnceClear;
+                        });
                     });
-                });
-        if (mediaClip) addRow(transport, QStringLiteral("Play mode"), playMode);
+            addRow(transport, QStringLiteral("Play mode"), playMode);
+        }
 
-        auto* playAway = new QComboBox(clipBody_);
-        playAway->addItem(QStringLiteral("Restart"));
-        playAway->addItem(QStringLiteral("Continue"));
-        playAway->addItem(QStringLiteral("Relative"));
-        playAway->setCurrentIndex(
-            clip.play_mode_away == core::PlayModeAway::Restart   ? 0
-            : clip.play_mode_away == core::PlayModeAway::Continue ? 1
-                                                                  : 2);
-        playAway->setToolTip(QStringLiteral(
-            "What happens when this clip is triggered again while active."));
-        connect(playAway, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) {
-                        c.play_mode_away = index == 0   ? core::PlayModeAway::Restart
-                                           : index == 1 ? core::PlayModeAway::Continue
-                                                        : core::PlayModeAway::Relative;
+        if (mediaClip) {
+            auto* playAway = new QComboBox(clipBody_);
+            playAway->addItem(QStringLiteral("Restart"));
+            playAway->addItem(QStringLiteral("Continue"));
+            playAway->addItem(QStringLiteral("Relative"));
+            playAway->setCurrentIndex(
+                clip.play_mode_away == core::PlayModeAway::Restart    ? 0
+                : clip.play_mode_away == core::PlayModeAway::Continue ? 1
+                                                                      : 2);
+            playAway->setToolTip(QStringLiteral(
+                "What happens when this clip is triggered again while active."));
+            connect(playAway, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [updateClipProps](int index) {
+                        updateClipProps([index](core::Clip& c) {
+                            c.play_mode_away = index == 0   ? core::PlayModeAway::Restart
+                                               : index == 1 ? core::PlayModeAway::Continue
+                                                            : core::PlayModeAway::Relative;
+                        });
                     });
-                });
-        if (mediaClip) addRow(transport, QStringLiteral("Away"), playAway);
+            addRow(transport, QStringLiteral("Away"), playAway);
+        }
 
         auto* direction = new QComboBox(clipBody_);
         direction->setObjectName(QStringLiteral("transportDirection"));
