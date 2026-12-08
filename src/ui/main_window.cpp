@@ -650,6 +650,7 @@ void MainWindow::buildUi() {
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
         syncCanvasSize();
+        render::takeProgram(mix_);
     });
     bar->addWidget(newProject);
 
@@ -747,30 +748,53 @@ void MainWindow::buildUi() {
     // OBS-style: the preview monitor is the edit surface (transform gizmo, red border), the
     // program monitor shows the clean output.
     previewFrame_ = new QFrame(monitors);
+    previewFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     auto* previewFrameLayout = new QVBoxLayout(previewFrame_);
     previewFrameLayout->setContentsMargins(2, 2, 2, 2);
     previewFrameLayout->setSpacing(0);
     clipPreview_ = new PreviewDisplay(previewFrame_);
-    // Fit letterboxes inside the widget, so the monitor can be any shape; keep a sensible
-    // range and let the dock splitter decide the rest.
-    clipPreview_->setMinimumHeight(140);
-    clipPreview_->setMaximumHeight(400);
+    // The monitor keeps the canvas aspect (max height is derived from the width every tick),
+    // so the dock does not fill with letterbox bars; Fit still handles a dock too short.
+    clipPreview_->setMinimumHeight(120);
     previewFrameLayout->addWidget(clipPreview_);
-    monitorLayout->addWidget(previewFrame_);
+    monitorLayout->addWidget(previewFrame_, 1);
+
+    // OBS-style take: the preview is private until this button (or Ctrl+Enter) sends it live.
+    takeButton_ = new QPushButton(QStringLiteral("TAKE"), monitors);
+    takeButton_->setToolTip(
+        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
+    takeButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{border:1px solid #3A3A3E;border-radius:3px;background:#161619;"
+        "color:#F2F2F7;font-size:10px;letter-spacing:2px;padding:3px 6px;}"
+        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
+    connect(takeButton_, &QPushButton::clicked, this, [this] {
+        render::takeProgram(mix_);
+        setStatusNotice(QStringLiteral("Taken to program"), 2.0);
+    });
+    monitorLayout->addWidget(takeButton_);
+
+    auto* takeAction = new QAction(this);
+    takeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
+    addAction(takeAction);
+    connect(takeAction, &QAction::triggered, this, [this] {
+        if (!studioMode_) return;
+        render::takeProgram(mix_);
+        setStatusNotice(QStringLiteral("Taken to program"), 2.0);
+    });
 
     outputRes_ = new QLabel(QStringLiteral("PROGRAM  1280x720"), monitors);
     outputRes_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
     monitorLayout->addWidget(outputRes_);
 
     programFrame_ = new QFrame(monitors);
+    programFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     auto* programFrameLayout = new QVBoxLayout(programFrame_);
     programFrameLayout->setContentsMargins(2, 2, 2, 2);
     programFrameLayout->setSpacing(0);
     preview_ = new PreviewDisplay(programFrame_);
-    preview_->setMinimumHeight(140);
-    preview_->setMaximumHeight(400);
+    preview_->setMinimumHeight(120);
     programFrameLayout->addWidget(preview_);
-    monitorLayout->addWidget(programFrame_);
+    monitorLayout->addWidget(programFrame_, 1);
 
     connect(studioButton_, &QPushButton::toggled, this,
             [this](bool on) { setStudioMode(on); });
@@ -840,6 +864,7 @@ void MainWindow::buildUi() {
     presetLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
     canvasPreset_ = new QComboBox(compPage);
     canvasPreset_->addItem(QStringLiteral("16:9   1920x1080"), QSize(1920, 1080));
+    canvasPreset_->addItem(QStringLiteral("16:9   1280x720"), QSize(1280, 720));
     canvasPreset_->addItem(QStringLiteral("9:16   1080x1920"), QSize(1080, 1920));
     canvasPreset_->addItem(QStringLiteral("4:3    1440x1080"), QSize(1440, 1080));
     canvasPreset_->addItem(QStringLiteral("1:1    1080x1080"), QSize(1080, 1080));
@@ -986,8 +1011,8 @@ void MainWindow::buildUi() {
     status_ = new QLabel(QStringLiteral("Ready"), this);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
-        QStringLiteral("1-9 columns  ·  click plays  ·  Shift+click previews  ·  right-click "
-                       "empty cell to add a source  ·  drop files on a cell"),
+        QStringLiteral("1-9 columns  ·  click triggers  ·  TAKE sends preview to program (Ctrl+Enter)  "
+                       "·  right-click empty cell to add a source  ·  drop files on a cell"),
         this);
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -1046,6 +1071,12 @@ void MainWindow::buildUi() {
     auto* fullscreenAction = viewMenu->addAction(QStringLiteral("Fullscreen Output"));
     fullscreenAction->setShortcut(QKeySequence(Qt::Key_F11));
     connect(fullscreenAction, &QAction::triggered, this, &MainWindow::togglePrimaryFullscreen);
+    auto* safeAreaAction = viewMenu->addAction(QStringLiteral("Safe Area Guide"));
+    safeAreaAction->setCheckable(true);
+    connect(safeAreaAction, &QAction::toggled, this, [this](bool on) {
+        if (clipPreview_) clipPreview_->setShowSafeArea(on);
+        if (preview_) preview_->setShowSafeArea(on);
+    });
     viewMenu->addSeparator();
     auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
@@ -1578,6 +1609,7 @@ void MainWindow::tick() {
 
     time_ += dt;
     clock_.advance(dt);
+    updateMonitorAspect();
 
     bool changed = false;
     bool gotThumbs = false;
@@ -2383,6 +2415,10 @@ void MainWindow::syncCanvasSize() {
         const QSignalBlocker block(canvasPreset_);
         canvasPreset_->setCurrentIndex(match);
     }
+    // The aspect changed: let the monitors recompute their height from the new ratio.
+    if (clipPreview_) clipPreview_->setProperty("aspectWidth", 0);
+    if (preview_) preview_->setProperty("aspectWidth", 0);
+    updateMonitorAspect();
     updateProgramLabel();
 #if defined(RONA_HAVE_OBS)
     if (previewSource_) {
@@ -2403,6 +2439,28 @@ void MainWindow::updateProgramLabel() {
         QStringLiteral("PROGRAM  %1x%2 · %3").arg(comp_.width).arg(comp_.height).arg(fit));
 }
 
+void MainWindow::updateMonitorAspect() {
+    const double aspect = comp_.height > 0
+                              ? static_cast<double>(comp_.width) /
+                                    static_cast<double>(comp_.height)
+                              : 16.0 / 9.0;
+    auto fit = [aspect](PreviewDisplay* display, QFrame* frame) {
+        if (!display || !frame) return;
+        const int width = display->width();
+        if (width <= 0) return;
+        if (display->property("aspectWidth").toInt() == width) return;
+        display->setProperty("aspectWidth", width);
+        const int height =
+            std::clamp(static_cast<int>(std::lround(width / aspect)), 120, 1600);
+        display->setMaximumHeight(height);
+        // The border lives on the frame: cap it too, so it hugs the image instead of
+        // floating around a shorter widget.
+        frame->setMaximumHeight(height + 4);
+    };
+    fit(clipPreview_, previewFrame_);
+    fit(preview_, programFrame_);
+}
+
 OutputWindow* MainWindow::outputForScreen(QScreen* screen) const {
     if (!screen) return nullptr;
     for (OutputWindow* output : outputs_)
@@ -2410,7 +2468,7 @@ OutputWindow* MainWindow::outputForScreen(QScreen* screen) const {
     return nullptr;
 }
 
-void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode) {
+void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullscreen) {
     if (!screen) return;
     if (OutputWindow* existing = outputForScreen(screen)) {
         existing->close();
@@ -2421,12 +2479,14 @@ void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode) {
                                     static_cast<int>(comp_.height));
     output->setAttribute(Qt::WA_DeleteOnClose);
     output->setFitMode(mode);
+    if (PreviewDisplay* display = output->display())
+        display->setProgramCanvas(studioMode_);
     outputs_.push_back(output);
     connect(output, &OutputWindow::closed, this, [this, output] {
         outputs_.erase(std::remove(outputs_.begin(), outputs_.end(), output), outputs_.end());
         emit outputsChanged();
     });
-    output->openOn(screen);
+    output->openOn(screen, fullscreen);
     emit outputsChanged();
     const QSize size = screen->geometry().size();
     setStatusNotice(QStringLiteral("Output %1x%2 · %3")
@@ -2436,6 +2496,7 @@ void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode) {
                     3.0);
 #else
     (void)mode;
+    (void)fullscreen;
 #endif
 }
 
@@ -2446,7 +2507,7 @@ void MainWindow::togglePrimaryFullscreen() {
         existing->close();
         return;
     }
-    toggleOutputOn(target, preview_ ? preview_->fitMode() : core::FitMode::Fit);
+    toggleOutputOn(target, preview_ ? preview_->fitMode() : core::FitMode::Fit, true);
 }
 
 void MainWindow::closeAllOutputs() {
@@ -2487,8 +2548,10 @@ void MainWindow::showOutputsDialog() {
 
     auto* note = new QLabel(
         QStringLiteral("Kanvas dirender sekali pada resolusi project. Tiap output hanya "
-                       "menampilkannya penuh di layar yang dipilih (Fit = letterbox), jadi "
-                       "resolusi layar tidak mengubah komposisi. Esc menutup output."),
+                       "menampilkannya penuh di layar yang dipilih, sebagai window berbingkai "
+                       "atau fullscreen (Fit = letterbox), jadi resolusi layar tidak mengubah "
+                       "komposisi. Di output: F11 / double-click mengganti window/fullscreen, "
+                       "Esc menutup."),
         dialog);
     note->setWordWrap(true);
     note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
@@ -2497,6 +2560,7 @@ void MainWindow::showOutputsDialog() {
     struct Row {
         QScreen* screen = nullptr;
         QCheckBox* open = nullptr;
+        QComboBox* mode = nullptr;
         QComboBox* fit = nullptr;
     };
     std::vector<Row> rows;
@@ -2509,6 +2573,9 @@ void MainWindow::showOutputsDialog() {
         auto* open = new QCheckBox(
             QStringLiteral("Screen %1 · %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
             dialog);
+        auto* mode = new QComboBox(dialog);
+        mode->addItem(QStringLiteral("Fullscreen"), 0);
+        mode->addItem(QStringLiteral("Window"), 1);
         auto* fit = new QComboBox(dialog);
         fit->addItem(QStringLiteral("Fit"), static_cast<int>(core::FitMode::Fit));
         fit->addItem(QStringLiteral("Fill"), static_cast<int>(core::FitMode::Fill));
@@ -2518,18 +2585,21 @@ void MainWindow::showOutputsDialog() {
         OutputWindow* existing = outputForScreen(screen);
         open->setChecked(existing != nullptr);
         if (existing) {
+            mode->setCurrentIndex(existing->fullscreen() ? 0 : 1);
             const int index = fit->findData(static_cast<int>(existing->fitMode()));
             if (index >= 0) fit->setCurrentIndex(index);
         }
 
         rowLayout->addWidget(open, 1);
+        rowLayout->addWidget(mode);
         rowLayout->addWidget(fit);
         layout->addLayout(rowLayout);
-        rows.push_back(Row{screen, open, fit});
+        rows.push_back(Row{screen, open, mode, fit});
 
-        connect(open, &QCheckBox::toggled, dialog, [this, screen, fit](bool on) {
+        connect(open, &QCheckBox::toggled, dialog, [this, screen, mode, fit](bool on) {
             if (on) {
-                toggleOutputOn(screen, static_cast<core::FitMode>(fit->currentData().toInt()));
+                toggleOutputOn(screen, static_cast<core::FitMode>(fit->currentData().toInt()),
+                               mode->currentData().toInt() == 0);
             } else if (OutputWindow* window = outputForScreen(screen)) {
                 window->close();
             }
@@ -2539,6 +2609,11 @@ void MainWindow::showOutputsDialog() {
                     if (OutputWindow* window = outputForScreen(screen))
                         window->setFitMode(
                             static_cast<core::FitMode>(fit->currentData().toInt()));
+                });
+        connect(mode, QOverload<int>::of(&QComboBox::activated), dialog,
+                [this, screen, mode](int) {
+                    if (OutputWindow* window = outputForScreen(screen))
+                        window->setFullscreen(mode->currentData().toInt() == 0);
                 });
     }
 
@@ -2637,6 +2712,7 @@ void MainWindow::setStudioMode(bool on) {
     }
     if (previewHeader_) previewHeader_->setVisible(on);
     if (previewFrame_) previewFrame_->setVisible(on);
+    if (takeButton_) takeButton_->setVisible(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         mix_.studioMode = on;
@@ -2646,6 +2722,16 @@ void MainWindow::setStudioMode(bool on) {
     updateMonitorBorders();
     if (clipPreview_) clipPreview_->setTransformEditing(on);
     if (preview_) preview_->setTransformEditing(!on);
+    // In studio the program monitor shows the taken snapshot; without studio the single
+    // monitor is live and directly editable, like OBS. Outputs follow the same rule: they show
+    // the program snapshot in studio and the live canvas otherwise.
+    if (preview_) preview_->setProgramCanvas(on);
+    for (OutputWindow* output : outputs_)
+        if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);
+    if (on) {
+        // Entering studio keeps continuity: whatever was live becomes the program.
+        render::takeProgram(mix_);
+    }
     transformDragActive_ = false;
     transformDrag_ = core::TransformHandle::None;
     if (auto* edit = editDisplay()) edit->setCursor(Qt::ArrowCursor);
@@ -3821,6 +3907,7 @@ void MainWindow::openProjectPath(const QString& path) {
     lastCell_.reset();
     rebuildInspector();
     syncCanvasSize();
+    render::takeProgram(mix_);
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
 
@@ -3829,19 +3916,44 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER")) {
         QTimer::singleShot(400, this, [this] {
             livePreview_ = false; // a trigger must go to the output for this test hook
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            for (size_t l = 0; l < comp_.layers.size(); ++l) {
-                const auto& clips = comp_.layers[l].clips;
-                for (size_t c = 0; c < clips.size(); ++c) {
-                    if (!clips[c]) continue;
-                    lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
-                    trigger(static_cast<int>(l), static_cast<int>(c));
-                    rebuildInspector();
-                    // Also cue it in the preview monitor, like clicking with Live on.
-                    setPreview(static_cast<int>(l), static_cast<int>(c));
-                    return;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                    const auto& clips = comp_.layers[l].clips;
+                    for (size_t c = 0; c < clips.size(); ++c) {
+                        if (!clips[c]) continue;
+                        lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
+                        trigger(static_cast<int>(l), static_cast<int>(c));
+                        rebuildInspector();
+                        // Also cue it in the preview monitor, like clicking with Live on.
+                        setPreview(static_cast<int>(l), static_cast<int>(c));
+                        break;
+                    }
+                    if (lastCell_) break;
                 }
             }
+            // A grid trigger lands in the preview in studio mode; take it so the hook shows a
+            // live program like a performance would.
+            if (!qEnvironmentVariableIsSet("RONA_TAKE_OFF")) render::takeProgram(mix_);
+        });
+    }
+    // Test hook: move/scale/rotate the selected clip after the take, to check that the
+    // program keeps the taken state (OBS studio behaviour).
+    if (qEnvironmentVariableIsSet("RONA_XFORM")) {
+        QTimer::singleShot(2600, this, [this] {
+            if (!lastCell_) return;
+            const auto cell = *lastCell_;
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (cell.first < 0 || cell.first >= static_cast<int>(comp_.layers.size())) return;
+            auto& clips = comp_.layers[cell.first].clips;
+            if (cell.second < 0 || cell.second >= static_cast<int>(clips.size()) ||
+                !clips[cell.second])
+                return;
+            core::Clip& clip = *clips[cell.second];
+            clip.scale_x = 50.0f;
+            clip.scale_y = 50.0f;
+            clip.rotation_z = 25.0f;
+            if (mix_.preview.clip) mix_.preview.clip = clip;
         });
     }
     // Test hook: open the interact window for the first clip, to check that a second
@@ -3933,9 +4045,19 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(800, this, [this] { setStudioMode(false); });
     }
 
-    // Test hook: open a fullscreen program output on this screen.
-    if (qEnvironmentVariableIsSet("RONA_OUTPUT")) {
-        QTimer::singleShot(1200, this, [this] { togglePrimaryFullscreen(); });
+    // Test hook: open a program output on this screen (RONA_OUTPUT=1 fullscreen,
+    // RONA_OUTPUT=window framed).
+    if (const QByteArray outputMode = qgetenv("RONA_OUTPUT"); !outputMode.isEmpty()) {
+        QTimer::singleShot(1200, this, [this, outputMode] {
+            QScreen* target = screen();
+            if (!target) target = QGuiApplication::primaryScreen();
+            if (OutputWindow* existing = outputForScreen(target)) {
+                existing->close();
+                return;
+            }
+            toggleOutputOn(target, preview_ ? preview_->fitMode() : core::FitMode::Fit,
+                           outputMode != QByteArray("window"));
+        });
     }
     if (qEnvironmentVariableIsSet("RONA_OUTPUTS_UI")) {
         QTimer::singleShot(1200, this, [this] { showOutputsDialog(); });

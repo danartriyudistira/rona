@@ -140,6 +140,23 @@ struct CompositionStub {
     gs_texrender_t* canvasTr = nullptr;
     uint64_t canvasFrame = 0;
     bool canvasFrameValid = false;
+    /// Program (taken) canvas: a second scene built from the snapshot, so preview edits do
+    /// not leak to the output. Sources are shared with the preview scene.
+    obs_scene_t* programScene = nullptr;
+    obs_source_t* programSceneSrc = nullptr;
+    std::vector<LayerSlot> programSlots;
+    gs_texrender_t* programTr = nullptr;
+    uint64_t programFrame = 0;
+    bool programFrameValid = false;
+    uint64_t programGeneration = 0;
+    /// Last look (opacity + channel multiply) written on each source. Shared by both canvases:
+    /// the same source can be on screen twice with different values, so the writer checks
+    /// against this record instead of a per-slot cache.
+    struct SourceLook {
+        float opacity = -1.0f;
+        uint32_t multiply = 0;
+    };
+    std::unordered_map<obs_source_t*, SourceLook> sourceLooks;
     /// Composition size. Transforms are stored in these units.
     float compW = 1280.0f;
     float compH = 720.0f;
@@ -541,6 +558,24 @@ void setOpacity(CompositionStub* ctx, obs_source_t* source, float opacity) {
     obs_data_set_double(settings, "opacity", opacity);
     obs_source_update(filter, settings);
     obs_data_release(settings);
+    // Keep the shared look record honest: this is an opacity-only write, so the channel
+    // multiply is left as it was.
+    auto& entry = ctx->sourceLooks[source];
+    entry.opacity = opacity;
+}
+
+/// Same as applySourceLook, but skips the update when the source already has that exact look.
+/// The record is per source (not per canvas): the preview and the program can show the same
+/// source with different opacities, and each canvas must get the value it asks for.
+void applyLookIfNeeded(CompositionStub* ctx, obs_source_t* source, float opacity,
+                       const std::array<bool, 4>& channels) {
+    if (!source) return;
+    const uint32_t multiply = channelMultiplier(channels);
+    auto& entry = ctx->sourceLooks[source];
+    if (std::fabs(entry.opacity - opacity) <= 0.002f && entry.multiply == multiply) return;
+    applySourceLook(ctx, source, opacity, channels);
+    entry.opacity = opacity;
+    entry.multiply = multiply;
 }
 
 // Captures a 160x90 thumbnail of `source` through a one-item scene, so the frame is
@@ -815,6 +850,8 @@ void removeSlotItem(CompositionStub::LayerSlot& slot) {
     slot.oldDur = 0.0;
     slot.lastOpacity = -1.0f;
     slot.lastOldOpacity = -1.0f;
+    slot.hasLastBlend = false;
+    slot.hasLastChannels = false;
 }
 
 void startFadeOut(CompositionStub* ctx, CompositionStub::LayerSlot& slot, double now,
@@ -1030,6 +1067,10 @@ void resetContext(CompositionStub* ctx) {
     stopPreview(ctx);
     for (auto& slot : ctx->slots) removeSlotItem(slot);
     ctx->slots.clear();
+    for (auto& slot : ctx->programSlots) removeSlotItem(slot);
+    ctx->programSlots.clear();
+    ctx->programGeneration = 0;
+    ctx->programFrameValid = false;
     ctx->captured.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
@@ -1044,6 +1085,8 @@ void evictSources(CompositionStub* ctx, double now) {
     auto referenced = [&](obs_source_t* source) {
         if (ctx->previewShown == source) return true;
         for (const auto& slot : ctx->slots)
+            if (slot.source == source || slot.oldSource == source) return true;
+        for (const auto& slot : ctx->programSlots)
             if (slot.source == source || slot.oldSource == source) return true;
         return false;
     };
@@ -1068,6 +1111,7 @@ void evictSources(CompositionStub* ctx, double now) {
             obs_source_release(filter->second);
             ctx->filters.erase(filter);
         }
+        ctx->sourceLooks.erase(source);
         obs_source_release(source);
     }
 }
@@ -1222,13 +1266,10 @@ void drawPreview(CompositionStub* ctx) {
             clipOpacity = core::evaluateModulation(mod->second, modContext);
         }
         const auto& channels = view.clip->channels;
-        if (!ctx->previewHasChannels || channels != ctx->previewChannels ||
-            std::fabs(clipOpacity - ctx->previewLastOpacity) > 0.002f) {
-            applySourceLook(ctx, source, clipOpacity, channels);
-            ctx->previewChannels = channels;
-            ctx->previewHasChannels = true;
-            ctx->previewLastOpacity = clipOpacity;
-        }
+        applyLookIfNeeded(ctx, source, clipOpacity, channels);
+        ctx->previewChannels = channels;
+        ctx->previewHasChannels = true;
+        ctx->previewLastOpacity = clipOpacity;
     }
 
     // The clip preview presents a single clip into the current viewport, in canvas space so
@@ -1401,14 +1442,10 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             const float opacity = base * clipOpacity * static_cast<float>(t);
             const std::array<bool, 4> channels =
                 clip ? clip->channels : std::array<bool, 4>{true, true, true, true};
-            const bool channelsChanged =
-                !slot.hasLastChannels || channels != slot.lastChannels;
-            if (channelsChanged || std::fabs(opacity - slot.lastOpacity) > 0.002f) {
-                applySourceLook(ctx, slot.source, opacity, channels);
-                slot.lastOpacity = opacity;
-                slot.lastChannels = channels;
-                slot.hasLastChannels = true;
-            }
+            applyLookIfNeeded(ctx, slot.source, opacity, channels);
+            slot.lastOpacity = opacity;
+            slot.lastChannels = channels;
+            slot.hasLastChannels = true;
         }
 
         // Fade out the outgoing item.
@@ -1417,10 +1454,10 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                                  ? std::clamp((view.time - slot.oldStart) / slot.oldDur, 0.0, 1.0)
                                  : 1.0;
             const float opacity = base * static_cast<float>(1.0 - t);
-            if (std::fabs(opacity - slot.lastOldOpacity) > 0.002f) {
-                setOpacity(ctx, slot.oldSource, opacity);
-                slot.lastOldOpacity = opacity;
-            }
+            // Unconditional: the same source may be rendered by the program canvas too, with
+            // a different opacity, so a cached value cannot be trusted.
+            setOpacity(ctx, slot.oldSource, opacity);
+            slot.lastOldOpacity = opacity;
             if (t >= 1.0) {
                 obs_sceneitem_remove(slot.oldItem);
                 slot.oldItem = nullptr;
@@ -1488,6 +1525,139 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
     ctx->canvasFrame = frame;
     ctx->canvasFrameValid = texture != nullptr;
+    return texture;
+}
+
+/// Program scene: items built from the Take snapshot, sharing the clip sources with the
+/// preview. No fades, no autopilot, no thumbnail capture: it is what the audience sees.
+void ensureProgramScene(CompositionStub* ctx) {
+    if (ctx->programScene) return;
+    ctx->programScene = obs_scene_create_private("Rona Program");
+    if (!ctx->programScene) return;
+    ctx->programSceneSrc = obs_scene_get_source(ctx->programScene);
+    obs_source_inc_showing(ctx->programSceneSrc);
+    obs_source_inc_active(ctx->programSceneSrc);
+    // Deliberately no audio bus here: the source itself carries the audio, and adding the
+    // bus to a second scene would mix it twice.
+}
+
+gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
+    MixState* mix = g_mix;
+    if (!mix || !mix->comp) return nullptr;
+
+    ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->width)));
+    ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
+
+    const ProgramView view = takeProgramView(*mix);
+    if (!view.valid) return nullptr;
+
+    const uint64_t frame = obs_get_video_frame_time();
+    if (ctx->programFrameValid && ctx->programFrame == frame) {
+        if (gs_texture_t* cached = gs_texrender_get_texture(ctx->programTr)) return cached;
+    }
+
+    ensureProgramScene(ctx);
+    if (!ctx->programScene) return nullptr;
+
+    if (ctx->programGeneration != view.generation) {
+        ctx->programGeneration = view.generation;
+        for (CompositionStub::LayerSlot& slot : ctx->programSlots) removeSlotItem(slot);
+    }
+    if (ctx->programSlots.size() < view.layers.size())
+        ctx->programSlots.resize(view.layers.size());
+
+    bool changed = false;
+    for (const LayerView& layer : view.layers) {
+        CompositionStub::LayerSlot& slot = ctx->programSlots[layer.index];
+        const bool skipped = layer.bypass || (view.any_solo && !layer.solo);
+        const core::Clip* clip = (!skipped && layer.clip) ? &*layer.clip : nullptr;
+        if (!clip) {
+            if (slot.item) {
+                removeSlotItem(slot);
+                changed = true;
+            }
+            continue;
+        }
+
+        obs_source_t* source = sourceForClip(ctx, *clip, view.time);
+        if (!source) {
+            if (slot.item) {
+                removeSlotItem(slot);
+                changed = true;
+            }
+            continue;
+        }
+
+        if (slot.source != source) {
+            removeSlotItem(slot);
+            slot.item = obs_scene_add(ctx->programScene, source);
+            slot.source = source;
+            if (!slot.item) {
+                slot.source = nullptr;
+                continue;
+            }
+            changed = true;
+            // Never restart or reconfigure media here: the same source is already playing for
+            // the preview, and the program must not disturb it.
+        }
+
+        const core::BlendMode blend = clip->blend.value_or(layer.blend);
+        if (!slot.hasLastBlend || slot.lastBlend != blend) {
+            obs_sceneitem_set_blending_mode(slot.item, obsBlend(blend));
+            slot.lastBlend = blend;
+            slot.hasLastBlend = true;
+        }
+
+        core::ModContext modContext;
+        modContext.time = view.time;
+        modContext.beat = view.beat;
+        modContext.dashboard = view.dashboard;
+        const bool media = isMediaSource(sourceId(clip->source));
+        if (media) {
+            const int64_t duration = obs_source_media_get_duration(source);
+            const int64_t position = obs_source_media_get_time(source);
+            if (duration > 0)
+                modContext.clipProgress =
+                    std::clamp(static_cast<float>(position) / static_cast<float>(duration), 0.0f,
+                               1.0f);
+        }
+        applyClipBounds(ctx, slot.item, *clip, source, &modContext);
+
+        float clipOpacity = std::clamp(clip->opacity, 0.0f, 1.0f);
+        const auto modulated = clip->modulation.find("video/opacity");
+        if (modulated != clip->modulation.end())
+            clipOpacity = core::evaluateModulation(modulated->second, modContext);
+        const float opacity = layer.opacity * layer.crossfadeGain * view.comp_master *
+                              view.master * clipOpacity;
+        applyLookIfNeeded(ctx, source, opacity, clip->channels);
+    }
+
+    if (changed) {
+        for (size_t i = 0; i < ctx->programSlots.size(); ++i) {
+            if (ctx->programSlots[i].item)
+                obs_sceneitem_set_order_position(ctx->programSlots[i].item, static_cast<int>(i));
+        }
+    }
+
+    const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+    const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    if (!ctx->programTr) ctx->programTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->programTr) return nullptr;
+
+    gs_texture_t* texture = nullptr;
+    gs_texrender_reset(ctx->programTr);
+    if (gs_texrender_begin(ctx->programTr, width, height)) {
+        vec4 black;
+        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+        obs_source_video_render(ctx->programSceneSrc);
+        gs_texrender_end(ctx->programTr);
+        texture = gs_texrender_get_texture(ctx->programTr);
+    }
+
+    ctx->programFrame = frame;
+    ctx->programFrameValid = texture != nullptr;
     return texture;
 }
 
@@ -1580,12 +1750,25 @@ void compositionDestroy(void* data) {
     stopPreview(ctx);
 
     for (auto& slot : ctx->slots) removeSlotItem(slot);
+    for (auto& slot : ctx->programSlots) removeSlotItem(slot);
+    ctx->programSlots.clear();
+    ctx->sourceLooks.clear();
 
     for (auto& [source, filter] : ctx->filters) {
         obs_source_filter_remove(source, filter);
         obs_source_release(filter);
     }
     ctx->filters.clear();
+
+    if (ctx->programScene) {
+        if (ctx->programSceneSrc) {
+            obs_source_dec_showing(ctx->programSceneSrc);
+            obs_source_dec_active(ctx->programSceneSrc);
+        }
+        obs_scene_release(ctx->programScene);
+        ctx->programScene = nullptr;
+        ctx->programSceneSrc = nullptr;
+    }
 
     if (ctx->scene) {
         if (ctx->sceneSrc) {
@@ -1630,6 +1813,7 @@ void compositionDestroy(void* data) {
     for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
     if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
+    if (ctx->programTr) gs_texrender_destroy(ctx->programTr);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 
@@ -1740,14 +1924,14 @@ CompositionStub* primaryContext() {
 } // namespace
 #endif
 
-bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH) {
+bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH, bool program) {
 #if defined(RONA_HAVE_OBS)
     if (!region.valid() || viewW <= 0 || viewH <= 0) return false;
 
     CompositionStub* ctx = primaryContext();
     if (!ctx) return false;
 
-    gs_texture_t* texture = renderCanvas(ctx);
+    gs_texture_t* texture = program ? renderProgramCanvas(ctx) : renderCanvas(ctx);
     if (!texture) return false;
     gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
     if (!effect) return false;

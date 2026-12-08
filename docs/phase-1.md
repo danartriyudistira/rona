@@ -954,8 +954,8 @@ Sekarang:
 
 Tab **Composition** sekarang berisi kanvas (bukan placeholder):
 
-- **Preset**: 16:9 1920x1080, 9:16 1080x1920, 4:3 1440x1080, 1:1 1080x1080, 21:9 2560x1080,
-  dan **Custom** saat ukurannya tidak cocok dengan preset mana pun.
+- **Preset**: 16:9 1920x1080, 16:9 1280x720, 9:16 1080x1920, 4:3 1440x1080, 1:1 1080x1080,
+  21:9 2560x1080, dan **Custom** saat ukurannya tidak cocok dengan preset mana pun.
 - **Size**: Width / Height dalam pixel (16..7680 x 16..4320), commit saat Enter atau
   kehilangan fokus, jadi mengetik tidak me-render ulang setiap digit.
 - Ukuran kanvas disimpan di project (`Composition.width/height`) dan dipakai sebagai resolusi
@@ -983,26 +983,43 @@ saat clip yang dipilih berubah, jadi tab Composition tidak "kabur" saat kanvas d
 Hook verifikasi: `RONA_COMP_TAB=1` membuka tab Composition, `RONA_CANVAS=1080x1920` mengubah
 kanvas saat start (tanpa klik).
 
-### Output: fullscreen per layar
+### Output: layar penuh atau window
 
-- Tombol **Output** membuka dialog Outputs: satu baris per layar (dengan resolusinya), checkbox
-  untuk membuka fullscreen, pilihan **Fit / Fill / 1:1 / Stretch** per output, plus **Close all**.
-  Dialog non-modal dan checkbox-nya ikut berubah kalau output ditutup dengan Esc.
-- Tombol **Fullscreen** (atau **F11**, atau View > Fullscreen Output) membuka/menutup output
-  penuh di layar tempat window Rona berada.
-- Output adalah window frameless berisi `PreviewDisplay` sendiri: menggambar **texture kanvas
-  yang sama** (cache per frame, jadi tidak ada render scene tambahan), tanpa gizmo/guide,
-  background hitam, kursor disembunyikan. **Esc** menutup.
-- Resolusi output = resolusi layar, sedangkan kanvas tetap di resolusi project: 1080x1920 di
-  layar 1920x1080 tampil pillarbox, 1280x720 tampil penuh. Mengubah kanvas saat output terbuka
-  langsung dikirim ke semua output.
+- Tombol **Output** membuka dialog Outputs: satu baris per layar (dengan resolusinya), pilihan
+  mode **Fullscreen / Window**, pilihan **Fit / Fill / 1:1 / Stretch** per output, checkbox
+  buka/tutup, plus **Close all**. Dialog non-modal; checkbox ikut berubah kalau output ditutup
+  dengan Esc.
+- **Fullscreen**: window frameless menutupi layar. **Window**: window berbingkai (title bar,
+  resizable) pada aspect kanvas, ukuran awal maksimal 960 px.
+- Di dalam output: **double-click** atau **F11** mengganti window/fullscreen, klik kanan memberi
+  Fullscreen/Windowed, pilihan Fit, dan Close; **Esc** menutup. Kursor disembunyikan.
+- Tombol **Fullscreen** di toolbar (atau View > Fullscreen Output) membuka/menutup output
+  fullscreen di layar tempat window Rona berada.
+- Output menggambar **texture kanvas yang sama** (cache per frame, jadi tidak ada render scene
+  tambahan), tanpa gizmo/guide. Di studio mode output menampilkan **program** (snapshot take);
+  di non-studio output menampilkan canvas **live**, sama seperti monitor program.
+- Resolusi output = resolusi layar/window, sedangkan kanvas tetap di resolusi project: 1080x1920
+  di layar 1920x1080 tampil pillarbox, 1280x720 tampil penuh. Mengubah kanvas saat output
+  terbuka langsung dikirim ke semua output.
 - Menutup window utama menutup semua output lebih dulu, supaya aplikasi tidak tertinggal hanya
   dengan program di layar.
 - **Mapping** (slice warp) belum diimplementasikan; tombolnya disabled dengan tooltip. Record
   dan stream menyusul di atas texture kanvas yang sama.
 
-Hook verifikasi: `RONA_OUTPUT=1` membuka fullscreen saat start, `RONA_OUTPUTS_UI=1` membuka
-dialog Outputs.
+Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed) saat start,
+`RONA_OUTPUTS_UI=1` membuka dialog Outputs.
+
+### Finishing preview, monitor, output
+
+- **Monitor mengikuti aspect kanvas.** Tinggi maksimum tiap display dihitung dari lebarnya
+  (`width / canvasAspect`) setiap tick, jadi border merah dan gambar menempel tanpa bar
+  letterbox yang tidak perlu; kalau dock terlalu pendek, Fit yang mengambil alih. Frame dan
+  display di-cap bersama supaya border tidak mengambang.
+- **Monitor tersembunyi berhenti merender.** `obs_display_set_enabled(false)` saat hide
+  (PREVIEW di non-studio, display yang ditutup), jadi tidak ada blit ke widget yang tidak
+  terlihat.
+- **Safe Area Guide** ada di View menu (sama dengan item di klik kanan monitor edit) dan hanya
+  digambar di monitor edit.
 
 Catatan: `previewSource2_` (konteks clip-preview lama) sudah tidak dipakai dan `drawPreview`
 tidak pernah dirender; transport Play/Cue/scrub baru hidup lagi setelah dibersihkan di tahap
@@ -1010,20 +1027,31 @@ berikut.
 
 ### Monitor: studio mode dan non-studio (gaya OBS)
 
-Dock Monitors sekarang mengikuti OBS:
+Dock Monitors mengikuti OBS:
 
-- **Studio mode** (default): **PREVIEW** di atas dan **PROGRAM** di bawah. Keduanya
-  menampilkan komposisi yang sama; PREVIEW adalah permukaan edit -- punya kotak seleksi,
-  handle skala, dan **garis tepi merah** -- sementara PROGRAM bersih (hanya hasil).
+- **Studio mode** (default): **PREVIEW** di atas, **TAKE** di antaranya, **PROGRAM** di bawah.
+  PREVIEW adalah permukaan edit (gizmo, guide, garis tepi merah) dan menampilkan komposisi
+  yang sedang dibangun. PROGRAM menampilkan **snapshot** yang terakhir di-take -- pilihan clip
+  dan transform di preview **tidak** bocor ke program sampai tombol **TAKE** (atau Ctrl+Enter)
+  ditekan. Take adalah cut.
 - **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo + garis merah) dan
-  hasilnya langsung terlihat di sana.
-- Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode;
+  isinya live -- trigger dan transform langsung terlihat, seperti OBS tanpa studio mode.
+- Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode.
+  Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong;
   PREVIEW disembunyikan saat non-studio.
 
+Implementasi: `MixState::program` adalah salinan `Composition` + runtime layer. Renderer
+membangun scene kedua (`Rona Program`) dari salinan itu, memakai sumber clip yang sama (tidak
+ada decoder kedua, tidak ada audio ganda) -- hanya transform/pilihan clip yang berbeda.
+Opacity filter tetap per-source seperti filter OBS, jadi nilainya ditulis oleh canvas yang
+sedang render (dicatat di `sourceLooks` per source, bukan per slot).
+
 Yang diedit tetap clip yang dipilih: klik clip di monitor edit memilih yang paling atas di
-titik itu (layer atas -> bawah), lalu drag/scale seperti biasa. Semua perubahan langsung
-tampil di kedua monitor karena keduanya membaca data clip yang sama.
+titik itu (layer atas -> bawah), lalu drag/scale seperti biasa. Di studio, perubahan itu hanya
+tampil di PREVIEW sampai di-take.
 
 Monitor clip (Play/Cue/scrub) dihapus dari dock; transport clip sudah ada di Clip Inspector
-(baris tombol play/pause/restart + slider posisi + trim). Cue lewat Shift+klik tetap jalan
-untuk audio/engine, hanya tidak punya monitor sendiri.
+(baris tombol play/pause/restart + slider posisi + trim).
+
+Hook verifikasi: `RONA_TAKE_OFF=1` (trigger tanpa take: program tetap kosong),
+`RONA_XFORM=1` (ubah scale/rotasi clip setelah take: program tidak ikut berubah).

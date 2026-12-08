@@ -60,6 +60,10 @@ public:
     /// Canvas destination inside the widget, in the given size's pixels.
     rona::core::FitRegion canvasRegion(float viewW, float viewH) const;
 
+    /// Draw the taken program snapshot instead of the live edit canvas.
+    void setProgramCanvas(bool program) { programCanvas_ = program; }
+    bool programCanvas() const { return programCanvas_; }
+
     /// 90% safe-area guide, drawn on the edit monitor together with the canvas frame.
     void setShowSafeArea(bool on);
     bool showSafeArea() const { return showSafeArea_; }
@@ -73,6 +77,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -119,6 +124,7 @@ private:
     uint32_t background_ = 0xFF101014u;
     FitModeCallback fitModeChanged_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
+    bool programCanvas_ = false;
     TransformHandler transformPress_;
     TransformHandler transformMove_;
     TransformHandler transformRelease_;

@@ -69,6 +69,18 @@ void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     updateViewSize();
     ensureDisplay();
+#if defined(RONA_HAVE_OBS)
+    // A hidden monitor must not keep drawing: non-studio hides the preview, and outputs are
+    // independent windows.
+    if (display_) obs_display_set_enabled(display_, true);
+#endif
+}
+
+void PreviewDisplay::hideEvent(QHideEvent* event) {
+    QWidget::hideEvent(event);
+#if defined(RONA_HAVE_OBS)
+    if (display_) obs_display_set_enabled(display_, false);
+#endif
 }
 
 void PreviewDisplay::resizeEvent(QResizeEvent* event) {
@@ -194,7 +206,8 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
                      static_cast<double>(region.x), static_cast<double>(region.y),
                      static_cast<double>(region.w), static_cast<double>(region.h));
     }
-    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_)) return;
+    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_, self->programCanvas_))
+        return;
     if (self->transformEditing_) {
         render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
         render::drawTransformOverlay(region, self->viewW_, self->viewH_);

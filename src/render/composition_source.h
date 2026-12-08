@@ -23,8 +23,10 @@ void setProxy(uint64_t clipId, const std::string& path);
 void clearProxies();
 
 /// Renders the composition for this frame (once per video frame, cached) and draws it into
-/// `region` inside a `viewW x viewH` view. Returns false when there is no project yet.
-bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int viewH);
+/// `region` inside a `viewW x viewH` view. `program` selects the taken snapshot (what the
+/// audience sees) instead of the live edit canvas. Returns false when there is no project.
+bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int viewH,
+                          bool program);
 
 /// Draws the transform gizmo for the clip being edited, on top of the frame. `region` is the
 /// canvas area returned by drawCompositionFrame; the overlay works in view pixels.

@@ -120,12 +120,14 @@ private:
     void syncCanvasSize();
     /// Program monitor header: canvas size and fit mode.
     void updateProgramLabel();
+    /// Keeps each monitor at the canvas aspect (height derived from the dock width).
+    void updateMonitorAspect();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
     void togglePrimaryFullscreen();
     void showOutputsDialog();
-    void toggleOutputOn(QScreen* screen, core::FitMode mode);
+    void toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullscreen);
     void closeAllOutputs();
     void destroyOutputs();
     OutputWindow* outputForScreen(QScreen* screen) const;
@@ -323,6 +325,7 @@ private:
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
+    QPushButton* takeButton_ = nullptr;
     QAction* studioAction_ = nullptr;
     bool studioMode_ = true;
     /// Fullscreen program outputs, one per screen. Not owned by the dock.

@@ -66,6 +66,16 @@ struct TransformEditState {
     int drag = 0;         ///< core::TransformHandle
 };
 
+/// The program (live) state, captured by Take. An independent copy of the composition and
+/// the layer runtime, so selecting clips or editing transforms in the preview does not leak
+/// to the program until it is taken -- OBS studio mode behaviour.
+struct ProgramSnapshot {
+    core::Composition comp;
+    std::vector<LayerRuntime> layers;
+    uint64_t generation = 0;
+    bool valid = false;
+};
+
 /// The state the composition source draws each frame. Owned by the UI; the renderer
 /// takes an immutable view under `mutex`.
 struct MixState {
@@ -85,6 +95,8 @@ struct MixState {
     bool studioMode = true;
     /// Gizmo state for the preview monitor's transform editing.
     TransformEditState transformEdit;
+    /// What the audience sees in studio mode; updated only by Take.
+    ProgramSnapshot program;
 
     /// Media events reported by the renderer, drained by the UI each tick.
     std::vector<MixEvent> events;
@@ -183,6 +195,94 @@ inline std::vector<MixEvent> takeEvents(MixState& state) {
     std::vector<MixEvent> events;
     events.swap(state.events);
     return events;
+}
+
+/// The program is rendered from the snapshot, with the same layer view the preview uses.
+/// Performance controls (master fader, crossfader) stay live; clip selection and clip
+/// properties come from the snapshot.
+struct ProgramView {
+    bool valid = false;
+    uint64_t generation = 0;
+    float master = 1.0f;
+    float comp_master = 1.0f;
+    double time = 0.0;
+    float beat = 0.0f;
+    bool any_solo = false;
+    std::array<float, 8> dashboard{};
+    std::vector<LayerView> layers;
+};
+
+inline ProgramView takeProgramView(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    ProgramView view;
+    view.master = state.master;
+    view.time = state.time;
+    view.beat = state.beat;
+    if (!state.program.valid) return view;
+
+    view.valid = true;
+    view.generation = state.program.generation;
+    view.comp_master = state.program.comp.master;
+    view.dashboard = state.program.comp.dashboard;
+
+    const core::Crossfader& crossfader =
+        state.comp ? state.comp->crossfader : state.program.comp.crossfader;
+    const auto& layers = state.program.comp.layers;
+    view.layers.reserve(layers.size());
+    for (size_t i = 0; i < layers.size(); ++i) {
+        const core::Layer& layer = layers[i];
+        LayerView lv;
+        lv.index = i;
+        lv.opacity = layer.opacity;
+        lv.blend = layer.blend;
+        lv.transition_secs = layer.transition_secs;
+        lv.bypass = layer.bypass;
+        lv.solo = layer.solo;
+        view.any_solo = view.any_solo || layer.solo;
+
+        float towards = 1.0f;
+        if (layer.crossfade == core::CrossfadeSide::A)
+            towards = 1.0f - crossfader.position;
+        else if (layer.crossfade == core::CrossfadeSide::B)
+            towards = crossfader.position;
+        if (layer.crossfade != core::CrossfadeSide::None &&
+            crossfader.curve == core::CrossfadeCurve::FullCentre) {
+            const float doubled = towards * 2.0f;
+            towards = doubled < 1.0f ? doubled : 1.0f;
+        }
+        lv.crossfadeGain = layer.crossfade == core::CrossfadeSide::None ? 1.0f : towards;
+        lv.generation = state.program.generation;
+
+        if (i < state.program.layers.size()) {
+            const LayerRuntime& rt = state.program.layers[i];
+            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
+                lv.clip = layer.clips[*rt.active];
+        }
+        view.layers.push_back(std::move(lv));
+    }
+    return view;
+}
+
+/// Copies the live edit state to the program. Queued launches are dropped: a take is a cut.
+inline void takeProgram(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    if (!state.comp) return;
+    state.program.comp = *state.comp;
+    state.program.layers = state.layers;
+    for (LayerRuntime& layer : state.program.layers) {
+        layer.queued.reset();
+        layer.queuedClear = false;
+    }
+    state.program.generation++;
+    state.program.valid = true;
+}
+
+/// Drops the program snapshot (used when the project is replaced).
+inline void clearProgram(MixState& state) {
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    state.program.valid = false;
+    state.program.generation++;
+    state.program.layers.clear();
 }
 
 struct PreviewView {
