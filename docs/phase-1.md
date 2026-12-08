@@ -1030,13 +1030,13 @@ berikut.
 Dock Monitors selalu menampilkan **PREVIEW** (permukaan edit: gizmo + guide) dan **PROGRAM**
 (output). Dua tombol mode di kanan header PREVIEW menentukan hubungan keduanya:
 
-- **Live** (seperti Resolume): PREVIEW hanya menampilkan **clip yang sedang dipilih** di ruang
-  kanvas (lengkap dengan kotak transform), sementara PROGRAM menampilkan komposisi live. Trigger
-  dan transform di preview langsung tampil di program dan output, realtime; tidak ada Take.
-  `Live` ditandai menyala. Kalau clip yang dipilih belum pernah di-trigger (belum punya source
-  hidup), preview-nya hitam.
-- **Studio** (default, gaya OBS): program menampilkan **snapshot** yang terakhir di-take --
-  pilihan clip dan transform di preview **tidak** bocor sampai **Take** ditekan (cut).
+- **Live** (default, seperti Resolume): PREVIEW hanya menampilkan **clip yang sedang dipilih**
+  di ruang kanvas (lengkap dengan kotak transform), sementara PROGRAM menampilkan komposisi
+  live. Trigger dan transform di preview langsung tampil di program dan output, realtime; tidak
+  ada Take. `Live` ditandai menyala. Kalau belum ada clip terpilih (atau clip belum punya
+  source hidup), preview menampilkan komposisi supaya tidak mati.
+- **Studio** (gaya OBS): program menampilkan **snapshot** yang terakhir di-take -- pilihan clip
+  dan transform di preview **tidak** bocor sampai **Take** ditekan (cut).
   Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong.
 
 Detail:

@@ -326,7 +326,7 @@ private:
     QPushButton* liveButton_ = nullptr;
     QPushButton* takeButton_ = nullptr;
     QAction* studioAction_ = nullptr;
-    bool studioMode_ = true;
+    bool studioMode_ = false; // Live is the default mode
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;

@@ -1735,6 +1735,18 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         if (found != ctx->videos.end()) source = found->second.src;
     }
 
+    // Nothing isolatable (no selection, or the clip has no live source yet): show the
+    // composition so the monitor is never dead. The gizmo is skipped in that case.
+    if (!haveClip || !source) {
+        if (ctx->selectionItem) {
+            obs_sceneitem_remove(ctx->selectionItem);
+            ctx->selectionItem = nullptr;
+            ctx->selectionSource = nullptr;
+        }
+        ctx->selectionFrameValid = false;
+        return renderCanvas(ctx);
+    }
+
     if (ctx->selectionSource != source) {
         if (ctx->selectionItem) {
             obs_sceneitem_remove(ctx->selectionItem);

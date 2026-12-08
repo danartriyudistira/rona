@@ -745,7 +745,6 @@ void MainWindow::buildUi() {
     modeRow->addWidget(liveButton_);
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
-    studioButton_->setChecked(true);
     studioButton_->setToolTip(
         QStringLiteral("Studio: the preview is private until Take sends it to the output"));
     studioButton_->setFixedHeight(20);
