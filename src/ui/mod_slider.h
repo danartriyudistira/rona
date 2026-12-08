@@ -33,6 +33,10 @@ public:
     void setDisplay(float multiplier, const QString& suffix);
     void setRange(float minimum, float maximum);
     void setDefaultValue(float value);
+    /// Turns the bar into a momentary trigger button: pressing sends the maximum, releasing
+    /// sends 0. Used for parameters that read as "held" (the virtual mouse clicks). The
+    /// modulation drawer stays available, so Basic/BPM/Timeline can still drive it.
+    void setTrigger(bool enabled);
     /// Disables the modulation drawer and range/needle display for parameters the engine
     /// cannot modulate (e.g. media playback speed).
     void setModulatable(bool enabled);
@@ -81,6 +85,7 @@ private:
     bool editing_ = false;
     bool updating_ = false;
     bool modulatable_ = true;
+    bool trigger_ = false;
     std::function<void(const core::ModConfig&)> onChange_;
 };
 

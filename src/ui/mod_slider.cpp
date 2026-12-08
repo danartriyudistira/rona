@@ -86,6 +86,12 @@ public:
         label_ = label;
         update();
     }
+    /// Momentary button look: the whole bar is the hit area, filled while pressed.
+    void setTrigger(bool enabled) {
+        trigger_ = enabled;
+        setCursor(enabled ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
     float handleLow() const { return handleLow_; }
     float handleHigh() const { return handleHigh_; }
 
@@ -98,6 +104,22 @@ protected:
         painter.setPen(QPen(QColor("#26262A"), 1.0));
         painter.setBrush(QColor("#101012"));
         painter.drawRoundedRect(track, 4.0, 4.0);
+
+        if (trigger_) {
+            // A held trigger reads as pressed: the whole body lights up.
+            if (base_ > minimum_ + 0.001f) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(79, 230, 218, 110));
+                painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
+            }
+            painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#D8D8DC"));
+            QFont font = painter.font();
+            font.setPixelSize(11);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.drawText(track, Qt::AlignCenter, label_);
+            return;
+        }
 
         const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
         const double baseRatio =
@@ -159,6 +181,13 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton) return;
+        if (trigger_) {
+            drag_ = DragBase;
+            base_ = maximum_;
+            if (onBaseChanged) onBaseChanged(base_);
+            update();
+            return;
+        }
         const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
         const double lowX = width() * (handleLow_ - minimum_) / span;
         const double highX = width() * (handleHigh_ - minimum_) / span;
@@ -177,6 +206,7 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override {
         if (drag_ == DragNone) return;
+        if (trigger_) return; // a trigger does not scrub
         const double x = event->position().x();
         if (drag_ == DragBase) {
             applyBase(x);
@@ -196,7 +226,22 @@ protected:
         update();
     }
 
-    void mouseReleaseEvent(QMouseEvent*) override { drag_ = DragNone; }
+    void mouseReleaseEvent(QMouseEvent*) override {
+        drag_ = DragNone;
+        if (!trigger_) return;
+        base_ = minimum_;
+        if (onBaseChanged) onBaseChanged(base_);
+        update();
+    }
+
+    void leaveEvent(QEvent*) override {
+        // Sliding off the button must not leave it held down.
+        if (!trigger_ || drag_ == DragNone) return;
+        drag_ = DragNone;
+        base_ = minimum_;
+        if (onBaseChanged) onBaseChanged(base_);
+        update();
+    }
 
     void mouseDoubleClickEvent(QMouseEvent* event) override {
         if (event->button() == Qt::LeftButton && onReset) onReset();
@@ -222,6 +267,7 @@ private:
     float handleHigh_ = 1.0f;
     bool showRange_ = false;
     bool showNeedle_ = false;
+    bool trigger_ = false;
     int drag_ = DragNone;
     QString label_;
 };
@@ -488,6 +534,17 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
 
     setConfig(config_);
     installWheelGuards();
+}
+
+void ModSlider::setTrigger(bool enabled) {
+    trigger_ = enabled;
+    if (!enabled) return;
+    valueEdit_->setVisible(false);
+    resetButton_->setVisible(false);
+    bar_->setTrigger(true);
+    bar_->setShowNeedle(false);
+    bar_->setShowRange(false);
+    bar_->setMinimumHeight(26);
 }
 
 void ModSlider::installWheelGuards() {

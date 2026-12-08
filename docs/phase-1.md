@@ -617,9 +617,10 @@ Source `browser_source` sekarang punya bagian **Virtual Input** di Clip Inspecto
 
 | Slider | Key modulasi | Arti |
 |---|---|---|
+| Scroll | `input/scroll` | posisi halaman 0-100% |
 | Mouse X / Y | `input/mouse_x`, `input/mouse_y` | posisi pointer 0-100% dari ukuran halaman |
 | Scroll | `input/scroll` | posisi halaman 0-100%: 0 = paling atas, 100% = paling bawah (lihat catatan di bawah) |
-| Click kiri / kanan / tengah | `input/click_left`, `input/click_right`, `input/click_middle` | nilai >= 50% = tombol ditekan |
+| Click left / middle / right | `input/click_left`, `input/click_middle`, `input/click_right` | tombol sesaat: ditekan = 1, dilepas = 0 |
 
 Semua slider memakai sistem modulasi yang sama seperti Opacity/Effects, jadi bisa
 dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC.
@@ -873,3 +874,11 @@ rona-html: GET /css/site.css?v=2      -> 200 text/css; charset=utf-8, 230 byte
 
 Halaman uji `artifacts/test-media/site/abs.html` kini tampil hijau dengan CSS-nya, dan
 `RONA_HTML_TRACE=1` mencetak setiap request server untuk diagnosa.
+
+Urutan Virtual Input: **Scroll, Mouse X, Mouse Y**, lalu tiga **Click left / middle / right**
+dalam satu baris. Klik tampil sebagai tombol sesaat (ditekan = 1, dilepas = 0) dan tetap punya
+drawer modulasi, jadi bisa dipindah ke Basic, BPM, Timeline, Envelope, atau FFT.
+
+Sekalian dibereskan: kontrol Autopilot (Action/Duration/Length/Random/Loop) sebelumnya selalu
+dibuat walau clip tidak punya media, sehingga combo "Any" dan checkbox "Loop" melayang di
+pojok kiri atas panel dan menimpa judul section. Sekarang hanya dibuat untuk media clip.

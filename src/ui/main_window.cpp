@@ -3143,6 +3143,7 @@ void MainWindow::openProjectPath(const QString& path) {
                     if (!clips[c]) continue;
                     lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
                     trigger(static_cast<int>(l), static_cast<int>(c));
+                    rebuildInspector();
                     return;
                 }
             }
@@ -3185,6 +3186,9 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_CLIP_TAB")) {
         QTimer::singleShot(1200, this, [this] {
             if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
+            if (clipScroll_ && clipScroll_->verticalScrollBar())
+                clipScroll_->verticalScrollBar()->setValue(
+                    clipScroll_->verticalScrollBar()->maximum());
         });
     }
 
@@ -3462,7 +3466,6 @@ void MainWindow::rebuildInspector() {
     if (!lastCell_) return;
     const int layer = lastCell_->first;
     const int column = lastCell_->second;
-
     core::Clip clip;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3805,6 +3808,51 @@ void MainWindow::rebuildInspector() {
         addVideoExtras(src);
     }
 
+    if (std::getenv("RONA_INSPECT_DUMP")) {
+        std::fprintf(stderr, "inspector dump for clip %llu\n",
+                     static_cast<unsigned long long>(clip.id));
+        for (QComboBox* combo : clipBody_->findChildren<QComboBox*>()) {
+            if (!combo->isVisible()) continue;
+            std::fprintf(stderr, "  combo '%s' '%s' at %d,%d %dx%d\n",
+                         combo->objectName().toStdString().c_str(),
+                         combo->currentText().toStdString().c_str(), combo->x(), combo->y(),
+                         combo->width(), combo->height());
+        }
+        std::fflush(stderr);
+    }
+
+    if (std::getenv("RONA_WIDGET_AT")) {
+        QTimer::singleShot(1500, this, [this] {
+            auto describe = [](QWidget* widget) {
+                if (!widget) return std::string("null");
+                std::string chain = widget->metaObject()->className();
+                chain += " '";
+                chain += widget->property("text").toString().toStdString();
+                chain += "' name='";
+                chain += widget->objectName().toStdString();
+                chain += "' at ";
+                chain += std::to_string(widget->x()) + "," + std::to_string(widget->y());
+                QWidget* parent = widget->parentWidget();
+                int depth = 0;
+                while (parent && depth++ < 4) {
+                    chain += " <- ";
+                    chain += parent->metaObject()->className();
+                    parent = parent->parentWidget();
+                }
+                return chain;
+            };
+            if (clipScroll_ && clipScroll_->viewport()) {
+                for (const QPoint point : {QPoint(10, 5), QPoint(10, 20), QPoint(60, 12)}) {
+                    std::fprintf(stderr, "widgetAt viewport %d,%d: %s\n", point.x(), point.y(),
+                                 describe(clipScroll_->viewport()->childAt(point)).c_str());
+                }
+                std::fprintf(stderr, "viewport children: %d\n",
+                             static_cast<int>(clipScroll_->viewport()->children().size()));
+            }
+            std::fflush(stderr);
+        });
+    }
+
     if (htmlSource) {
         // Requested order: file path, interactive, resize, flip, blend, settings last.
         const std::string currentLocation = settings.value("url", std::string());
@@ -3884,11 +3932,11 @@ void MainWindow::rebuildInspector() {
                 QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan "
                                "bisa dianimasikan lewat mode modulasi (Timeline, BPM, "
                                "Envelope, FFT, ...). Scroll 0% = atas halaman, 100% = bawah."));
-        auto addVirtual = [this, clip, updateClipProps](QVBoxLayout* target,
-                                                       const QString& label,
-                                                       const std::string& key, float fallback,
-                                                       float displayScale,
-                                                       const QString& suffix) {
+        auto makeVirtual = [this, clip, updateClipProps](QVBoxLayout* target,
+                                                         const QString& label,
+                                                         const std::string& key, float fallback,
+                                                         float displayScale,
+                                                         const QString& suffix, bool trigger) {
             core::ModConfig config;
             if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
                 config = it->second;
@@ -3903,26 +3951,36 @@ void MainWindow::rebuildInspector() {
             slider->setDisplay(displayScale, suffix);
             slider->setDefaultValue(fallback);
             slider->setConfig(config);
+            slider->setTrigger(trigger);
             slider->setOnChange([updateClipProps, key](const core::ModConfig& c) {
                 updateClipProps([key, c](core::Clip& target) {
                     target.modulation[key] = c;
                 });
             });
-            target->addWidget(slider);
+            if (target) target->addWidget(slider);
             clipInputSliders_.emplace_back(key, slider);
+            return slider;
         };
-        addVirtual(virtualInput, QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.0f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click left"), "input/click_left", 0.0f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click right"), "input/click_right", 0.0f, 100.0f,
-                   QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Click middle"), "input/click_middle", 0.0f,
-                   100.0f, QStringLiteral("%"));
+        // Requested order: scroll first, then the pointer, then the three buttons in one row.
+        makeVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.0f, 100.0f,
+                    QStringLiteral("%"), false);
+        makeVirtual(virtualInput, QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
+                    QStringLiteral("%"), false);
+        makeVirtual(virtualInput, QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
+                    QStringLiteral("%"), false);
+
+        auto* clickRow = new QHBoxLayout();
+        clickRow->setSpacing(6);
+        clickRow->addWidget(makeVirtual(nullptr, QStringLiteral("Click left"), "input/click_left",
+                                        0.0f, 1.0f, QString(), true));
+        clickRow->addWidget(makeVirtual(nullptr, QStringLiteral("Click middle"),
+                                        "input/click_middle", 0.0f, 1.0f, QString(), true));
+        clickRow->addWidget(makeVirtual(nullptr, QStringLiteral("Click right"),
+                                        "input/click_right", 0.0f, 1.0f, QString(), true));
+        virtualInput->addLayout(clickRow);
+        addNote(virtualInput,
+                QStringLiteral("Klik = tombol sesaat: ditekan = 1, dilepas = 0. Mode di drawer "
+                               "tetap bisa Basic, BPM, Timeline, Envelope, FFT."));
 
         // --- recorded take ---
         const core::json recording =
@@ -4876,6 +4934,12 @@ void MainWindow::rebuildInspector() {
 
     // --- autopilot: what plays after this clip ends ---
     {
+        if (!mediaClip) {
+            // These controls only exist for media clips; creating them unconditionally left
+            // a stray "Any"/"Loop" pair floating over the first section.
+            addNote(autopilotSection,
+                    QStringLiteral("Autopilot advances when a media clip ends."));
+        } else {
         auto* autopilot = new QComboBox(clipBody_);
         autopilot->addItem(QStringLiteral("Off"));
         autopilot->addItem(QStringLiteral("Next clip"));
@@ -4955,7 +5019,6 @@ void MainWindow::rebuildInspector() {
             updateClipProps([on](core::Clip& c) { c.autopilot_loop = on; });
         });
 
-        if (mediaClip) {
             addRow(autopilotSection, QStringLiteral("Action"), autopilot);
             addRow(autopilotSection, QStringLiteral("Duration"), autopilotDuration);
             addRow(autopilotSection, QStringLiteral("Length"), autopilotLength);
@@ -4965,12 +5028,8 @@ void MainWindow::rebuildInspector() {
                     QStringLiteral("Beats/Seconds count from the moment the clip starts; "
                                    "on clip end uses the media end."));
             enableAutopilotFields(clip.autopilot != core::Autopilot::Off);
-        } else {
-            addNote(autopilotSection,
-                    QStringLiteral("Autopilot advances when a media clip ends."));
         }
     }
-
     clipForm_->addStretch();
     // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
     // sliders). Filter every freshly built widget in the panel.
