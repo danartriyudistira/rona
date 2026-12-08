@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
 
 option(RONA_WITH_OBS "Link libobs from the vendored OBS runtime" ON)
@@ -63,6 +63,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/audio_engine.h
     src/render/media_source.cpp
     src/render/media_source.h
+    src/render/html_server.cpp
+    src/render/html_server.h
     src/render/native_audio.cpp
     src/render/native_audio.h
     src/media/proxy.cpp
@@ -78,7 +80,7 @@ qt_add_executable(rona WIN32    src/main.cpp
 )
 
 target_include_directories(rona PRIVATE src)
-target_link_libraries(rona PRIVATE Qt6::Widgets rona-core rona-audio)
+target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network rona-core rona-audio)
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.
     target_compile_definitions(rona PRIVATE RONA_HAVE_FFMPEG=1)

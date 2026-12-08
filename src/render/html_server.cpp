@@ -1,0 +1,352 @@
+#include "render/html_server.h"
+
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHostAddress>
+#include <QRandomGenerator>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QUrl>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace rona::render::html {
+namespace {
+
+constexpr int kMaxRequest = 8192;
+
+struct Entry {
+    uint64_t clipId = 0;
+    std::string file;  ///< absolute path of the page
+    std::string root;  ///< directory that relative resources resolve against
+    std::string token; ///< random id, so only pages we loaded can fetch their resources
+};
+
+std::mutex g_mutex;
+std::unordered_map<uint64_t, Entry> g_entries;
+std::unordered_map<uint64_t, double> g_scroll;
+
+/// Sockets waiting for scroll values. Touched only on the thread that owns the server.
+struct Subscriber {
+    QTcpSocket* socket = nullptr;
+    uint64_t clipId = 0;
+};
+std::vector<Subscriber> g_subscribers;
+
+QTcpServer* g_server = nullptr;
+int g_port = 0;
+
+QByteArray mimeFor(const QString& suffix) {
+    static const std::pair<const char*, const char*> kTable[] = {
+        {"html", "text/html; charset=utf-8"},  {"htm", "text/html; charset=utf-8"},
+        {"css", "text/css; charset=utf-8"},    {"js", "text/javascript; charset=utf-8"},
+        {"mjs", "text/javascript; charset=utf-8"},
+        {"json", "application/json"},          {"png", "image/png"},
+        {"jpg", "image/jpeg"},                 {"jpeg", "image/jpeg"},
+        {"gif", "image/gif"},                  {"webp", "image/webp"},
+        {"svg", "image/svg+xml"},              {"ico", "image/x-icon"},
+        {"woff", "font/woff"},                 {"woff2", "font/woff2"},
+        {"ttf", "font/ttf"},                   {"otf", "font/otf"},
+        {"mp4", "video/mp4"},                  {"webm", "video/webm"},
+        {"mp3", "audio/mpeg"},                 {"wav", "audio/wav"},
+        {"ogg", "audio/ogg"},                  {"wasm", "application/wasm"},
+    };
+    for (const auto& [ext, type] : kTable)
+        if (suffix == QLatin1String(ext)) return type;
+    return "application/octet-stream";
+}
+
+/// The page-facing API. Kept tiny: one event source, absolute scroll, plus a CSS variable and
+/// a DOM event so a page can drive its own layout instead of the document scroll.
+QByteArray injectedScript(const Entry& entry) {
+    QByteArray script;
+    script += "<script data-rona-scroll=\"1\">(function(){";
+    script += "var es=new EventSource('/sse/";
+    script += QByteArray::fromStdString(entry.token);
+    script += "?id=" + QByteArray::number(static_cast<qulonglong>(entry.clipId)) + "');";
+    script += "es.onmessage=function(e){";
+    script += "var f=parseFloat(e.data);if(!isFinite(f))return;";
+    script += "f=Math.max(0,Math.min(1,f));window.ronaScroll=f;";
+    script += "var d=document.documentElement;";
+    script += "var max=Math.max(0,d.scrollHeight-window.innerHeight);";
+    script += "try{window.scrollTo(0,f*max);}catch(err){}";
+    script += "d.style.setProperty('--rona-scroll',f);";
+    script += "document.dispatchEvent(new CustomEvent('ronascroll',";
+    script += "{detail:{fraction:f,y:f*max}}));};";
+    script += "})();</script>";
+    return script;
+}
+
+void respond(QTcpSocket* socket, const QByteArray& status, const QByteArray& type,
+             const QByteArray& body) {
+    QByteArray head = "HTTP/1.1 " + status + "\r\n";
+    head += "Content-Type: " + type + "\r\n";
+    head += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+    head += "Cache-Control: no-store\r\n";
+    head += "Connection: close\r\n\r\n";
+    socket->write(head);
+    socket->write(body);
+    socket->disconnectFromHost();
+}
+
+void respondText(QTcpSocket* socket, const char* status, const char* text) {
+    respond(socket, status, "text/plain; charset=utf-8", text);
+}
+
+class Server final : public QTcpServer {
+public:
+    void incomingConnection(qintptr handle) override {
+        auto* socket = new QTcpSocket(this);
+        if (!socket->setSocketDescriptor(handle)) {
+            socket->deleteLater();
+            return;
+        }
+        auto buffer = std::make_shared<QByteArray>();
+        connect(socket, &QTcpSocket::readyRead, socket, [socket, buffer] {
+            if (socket->property("handled").toBool()) return;
+            buffer->append(socket->readAll());
+            const int headerEnd = buffer->indexOf("\r\n\r\n");
+            if (headerEnd < 0) {
+                if (buffer->size() > kMaxRequest) socket->abort();
+                return;
+            }
+            const QByteArray request = buffer->left(headerEnd);
+            buffer->clear();
+            socket->setProperty("handled", true);
+            handleRequest(socket, request);
+        });
+        connect(socket, &QTcpSocket::disconnected, socket, [socket] {
+            for (auto it = g_subscribers.begin(); it != g_subscribers.end(); ++it) {
+                if (it->socket == socket) {
+                    g_subscribers.erase(it);
+                    break;
+                }
+            }
+            socket->deleteLater();
+        });
+    }
+
+private:
+    static void handleRequest(QTcpSocket* socket, const QByteArray& request) {
+        const QList<QByteArray> parts = request.split(' ');
+        if (parts.size() < 2 || parts[0] != "GET") {
+            respondText(socket, "405 Method Not Allowed", "GET only");
+            return;
+        }
+
+        QByteArray target = parts[1];
+        QByteArray query;
+        const int question = target.indexOf('?');
+        if (question >= 0) {
+            query = target.mid(question + 1);
+            target.truncate(question);
+        }
+
+        if (target.startsWith("/sse/")) {
+            serveEvents(socket, target.mid(5), query);
+            return;
+        }
+        if (target.startsWith("/t/")) {
+            serveFile(socket, target.mid(3));
+            return;
+        }
+        respondText(socket, "404 Not Found", "not found");
+    }
+
+    static Entry entryForToken(const std::string& token) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (const auto& [id, entry] : g_entries)
+            if (entry.token == token) return entry;
+        return {};
+    }
+
+    static void serveEvents(QTcpSocket* socket, const QByteArray& token, const QByteArray& query) {
+        uint64_t clipId = 0;
+        for (const QByteArray& pair : query.split('&')) {
+            if (!pair.startsWith("id=")) continue;
+            clipId = pair.mid(3).toULongLong();
+        }
+        const Entry entry = entryForToken(token.toStdString());
+        if (entry.token.empty() || entry.clipId != clipId) {
+            respondText(socket, "404 Not Found", "unknown page");
+            return;
+        }
+
+        QByteArray head = "HTTP/1.1 200 OK\r\n";
+        head += "Content-Type: text/event-stream; charset=utf-8\r\n";
+        head += "Cache-Control: no-store\r\n";
+        head += "Connection: keep-alive\r\n\r\n";
+        socket->write(head);
+
+        double fraction = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const auto it = g_scroll.find(clipId);
+            if (it != g_scroll.end()) fraction = it->second;
+        }
+        socket->write("data: " + QByteArray::number(fraction, 'f', 4) + "\n\n");
+        socket->flush();
+        g_subscribers.push_back({socket, clipId});
+    }
+
+    static void serveFile(QTcpSocket* socket, const QByteArray& rest) {
+        const int slash = rest.indexOf('/');
+        if (slash <= 0) {
+            respondText(socket, "404 Not Found", "bad path");
+            return;
+        }
+        const std::string token = rest.left(slash).toStdString();
+        const QString relative = QUrl::fromPercentEncoding(rest.mid(slash + 1));
+        if (relative.isEmpty() || relative.contains(QStringLiteral(".."))) {
+            respondText(socket, "404 Not Found", "bad path");
+            return;
+        }
+
+        const Entry entry = entryForToken(token);
+        if (entry.token.empty()) {
+            respondText(socket, "404 Not Found", "unknown page");
+            return;
+        }
+
+        const QString root = QString::fromStdString(entry.root);
+        const QString path = QDir(root).filePath(relative);
+        if (!path.startsWith(root, Qt::CaseInsensitive)) {
+            respondText(socket, "403 Forbidden", "outside root");
+            return;
+        }
+
+        QFile file(path);
+        if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+            respondText(socket, "404 Not Found", "missing file");
+            return;
+        }
+        QByteArray body = file.readAll();
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        if ((suffix == QStringLiteral("html") || suffix == QStringLiteral("htm")) &&
+            !body.contains("data-rona-scroll")) {
+            // Injected before </head> when there is one, otherwise in front of the document.
+            const QByteArray script = injectedScript(entry);
+            const int head = body.indexOf("</head>");
+            body = head >= 0 ? body.left(head) + script + body.mid(head) : script + body;
+        }
+        respond(socket, "200 OK", mimeFor(suffix), body);
+    }
+};
+
+} // namespace
+
+void start() {
+    if (g_server) return;
+    auto* server = new Server();
+    if (!server->listen(QHostAddress::LocalHost, 0)) {
+        std::fprintf(stderr, "rona-html: could not start the page server\n");
+        delete server;
+        return;
+    }
+    g_server = server;
+    g_port = server->serverPort();
+    std::fprintf(stderr, "rona-html: serving pages on 127.0.0.1:%d\n", g_port);
+}
+
+void stop() {
+    if (!g_server) return;
+    g_subscribers.clear();
+    g_server->close();
+    delete g_server;
+    g_server = nullptr;
+    g_port = 0;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_entries.clear();
+    g_scroll.clear();
+}
+
+bool running() { return g_server != nullptr; }
+
+int port() { return g_port; }
+
+std::string serve(uint64_t clipId, const std::string& localFile) {
+    if (!g_server || clipId == 0 || localFile.empty()) return {};
+    QString file = QString::fromStdString(localFile);
+    if (file.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        file = QUrl(file).toLocalFile();
+    file = QFileInfo(file).absoluteFilePath();
+    if (file.isEmpty() || !QFileInfo::exists(file)) return {};
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto& entry = g_entries[clipId];
+    entry.clipId = clipId;
+    if (entry.file != file.toStdString()) {
+        entry.file = file.toStdString();
+        entry.root = QFileInfo(file).absolutePath().toStdString();
+    }
+    if (entry.token.empty()) {
+        // A stable token per clip keeps the page's EventSource alive across reloads.
+        entry.token =
+            QString::number(QRandomGenerator::global()->generate64(), 16).toStdString();
+    }
+    const QString name = QFileInfo(file).fileName();
+    const std::string url = "http://127.0.0.1:" + std::to_string(g_port) + "/t/" +
+                            entry.token + "/" +
+                            QUrl::toPercentEncoding(name).toStdString();
+    std::fprintf(stderr, "rona-html: clip %llu served as %s\n",
+                 static_cast<unsigned long long>(clipId), url.c_str());
+    return url;
+}
+
+std::string localFile(uint64_t clipId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_entries.find(clipId);
+    return it != g_entries.end() ? it->second.file : std::string();
+}
+
+void forget(uint64_t clipId) {
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_entries.erase(clipId);
+        g_scroll.erase(clipId);
+    }
+    for (auto it = g_subscribers.begin(); it != g_subscribers.end();) {
+        if (it->clipId == clipId)
+            it = g_subscribers.erase(it);
+        else
+            ++it;
+    }
+}
+
+void setScroll(uint64_t clipId, double fraction) {
+    if (clipId == 0) return;
+    fraction = std::clamp(fraction, 0.0, 1.0);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const auto it = g_scroll.find(clipId);
+        if (it != g_scroll.end() && std::fabs(it->second - fraction) < 0.0005) return;
+        g_scroll[clipId] = fraction;
+    }
+    const QByteArray message = "data: " + QByteArray::number(fraction, 'f', 4) + "\n\n";
+    for (const Subscriber& subscriber : g_subscribers) {
+        if (subscriber.clipId != clipId || !subscriber.socket) continue;
+        subscriber.socket->write(message);
+        subscriber.socket->flush();
+    }
+}
+
+double scroll(uint64_t clipId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_scroll.find(clipId);
+    return it != g_scroll.end() ? it->second : 0.0;
+}
+
+bool serves(uint64_t clipId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_entries.count(clipId) > 0;
+}
+
+} // namespace rona::render::html

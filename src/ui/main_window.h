@@ -245,6 +245,7 @@ private:
         bool right = false;
         bool middle = false;
         double scrollAccum = 0.0;
+        double scrollValue = -1.0;
         double replayTime = 0.0;
         size_t nextEvent = 0;
     };

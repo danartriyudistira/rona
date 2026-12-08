@@ -66,6 +66,7 @@
 #include "platform/paths.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
+#include "render/html_server.h"
 #include "render/media_source.h"
 #include "ui/clip_cell.h"
 #include "ui/file_browser.h"
@@ -470,6 +471,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     buildUi();
     elapsed_.start();
+
+    // Pages are served from here so the injected scroll script can be delivered; the
+    // listener must exist before any browser source is created.
+    render::html::start();
 
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &MainWindow::tick);
@@ -2069,14 +2074,29 @@ void MainWindow::updateVirtualInput() {
                 std::clamp(value("input/mouse_y", 0.5f), 0.0f, 1.0f) * (height - 1)));
             sendMove(px, py);
 
-            // Scroll is a velocity: 0.5 stops, 1.0 scrolls down continuously.
-            const double velocity = (std::clamp(value("input/scroll", 0.5f), 0.0f, 1.0f) - 0.5) * 2.0;
-            state.scrollAccum += velocity * 600.0 * dt;
-            const int wheel = static_cast<int>(std::lround(state.scrollAccum));
-            if (wheel != 0) {
-                sendWheel(-wheel);
-                state.scrollAccum -= wheel;
+            // Scroll is an absolute page position: 0 = top, 1 = bottom. Pages served by
+            // Rona's own server receive it through the injected script and call scrollTo,
+            // which is the only exact mapping possible (obs-browser exposes no JS API).
+            const double scrollValue =
+                std::clamp(value("input/scroll", 0.0f), 0.0f, 1.0f);
+            if (render::html::serves(target.id)) {
+                render::html::setScroll(target.id, scrollValue);
+            } else {
+                // A page loaded from the network cannot be told a position; scrub it by
+                // sending wheel deltas proportional to how far the slider moved.
+                if (state.scrollValue >= 0.0) {
+                    const double moved = scrollValue - state.scrollValue;
+                    if (std::fabs(moved) > 0.0005) {
+                        state.scrollAccum += moved * 4000.0;
+                        const int wheel = static_cast<int>(state.scrollAccum);
+                        if (wheel != 0) {
+                            sendWheel(-wheel);
+                            state.scrollAccum -= wheel;
+                        }
+                    }
+                }
             }
+            state.scrollValue = scrollValue;
 
             auto button = [&](const char* key, bool& held, int32_t type) {
                 const bool down = value(key, 0.0f) >= 0.5f;
@@ -3801,7 +3821,7 @@ void MainWindow::rebuildInspector() {
         addNote(virtualInput,
                 QStringLiteral("Slider ini menggerakkan mouse di dalam halaman HTML dan "
                                "bisa dianimasikan lewat mode modulasi (Timeline, BPM, "
-                               "Envelope, FFT, ...). Scroll 50% = berhenti."));
+                               "Envelope, FFT, ...). Scroll 0% = atas halaman, 100% = bawah."));
         auto addVirtual = [this, clip, updateClipProps](QVBoxLayout* target,
                                                        const QString& label,
                                                        const std::string& key, float fallback,
@@ -3832,7 +3852,7 @@ void MainWindow::rebuildInspector() {
                    QStringLiteral("%"));
         addVirtual(virtualInput, QStringLiteral("Mouse Y"), "input/mouse_y", 0.5f, 100.0f,
                    QStringLiteral("%"));
-        addVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.5f, 100.0f,
+        addVirtual(virtualInput, QStringLiteral("Scroll"), "input/scroll", 0.0f, 100.0f,
                    QStringLiteral("%"));
         addVirtual(virtualInput, QStringLiteral("Click left"), "input/click_left", 0.0f, 100.0f,
                    QStringLiteral("%"));

@@ -618,7 +618,7 @@ Source `browser_source` sekarang punya bagian **Virtual Input** di Clip Inspecto
 | Slider | Key modulasi | Arti |
 |---|---|---|
 | Mouse X / Y | `input/mouse_x`, `input/mouse_y` | posisi pointer 0-100% dari ukuran halaman |
-| Scroll | `input/scroll` | 50% = berhenti, 100% = scroll ke bawah terus-menerus |
+| Scroll | `input/scroll` | posisi halaman 0-100%: 0 = paling atas, 100% = paling bawah (lihat catatan di bawah) |
 | Click kiri / kanan / tengah | `input/click_left`, `input/click_right`, `input/click_middle` | nilai >= 50% = tombol ditekan |
 
 Semua slider memakai sistem modulasi yang sama seperti Opacity/Effects, jadi bisa
@@ -626,7 +626,7 @@ dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC
 Contoh: halaman paralax + Scroll mode **Timeline** = halaman ter-scroll terus seperti
 animasi.
 
-**Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse…* membuka interact window dalam
+**Rekaman gerakan mouse.** Tombol *Rekam gerakan mouseï¿½* membuka interact window dalam
 mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke
 clip sebagai `input_recording` dan diputar ulang sebagai animasi looping. Rekaman
 mengalahkan slider selama aktif (checkbox *Putar rekaman* / *Loop rekaman*).
@@ -790,3 +790,44 @@ Media File (ffmpeg_source) 0.5x: 440 Hz RMS -24.5 dB (tidak berubah)
 `presented == decoded` dan `dropped=0` berarti setiap frame yang di-decode benar-benar
 tampil; `jumpmax` 21 ms di bawah interval frame 40 ms, jadi tidak ada frame yang bisa
 terlewati oleh tick.
+
+### Scroll presisi: halaman dilayani Rona sendiri + skrip injeksi
+
+`obs-browser` tidak punya API JavaScript, dan **setiap perubahan `url` atau `css`
+menghancurkan browser lalu membuatnya ulang** (`BrowserSource::Update` memanggil
+`DestroyBrowser()` + `CreateBrowser()`), jadi posisi scroll tidak bisa dikirim lewat
+settings. Satu-satunya kanal yang tersisa adalah event mouse/wheel/keyboard, dan itu tidak
+bisa menyatakan "scroll ke 37%".
+
+Karena itu file HTML lokal sekarang **dilayani oleh server HTTP kecil milik Rona**
+(`src/render/html_server.cpp`, `127.0.0.1` port acak) dan sebuah skrip disuntikkan sebelum
+`</head>`:
+
+- `GET /t/<token>/<file>` — file halaman + aset relatifnya, dari folder file itu sendiri.
+- `GET /sse/<token>?id=<clip>` — EventSource; Rona mengirim `data: <0..1>` setiap nilai
+  berubah, dan sekali lagi saat halaman (re)connect.
+
+Halaman menerima:
+
+| Kanal | Isi |
+|---|---|
+| `window.ronaScroll` | nilai terakhir 0..1 |
+| `scrollTo(0, f * (scrollHeight - innerHeight))` | dilakukan otomatis oleh skrip |
+| CSS variable `--rona-scroll` | untuk `calc()` di halaman |
+| event `ronascroll` | `detail: { fraction, y }`, untuk halaman yang mengatur layout sendiri |
+
+Proyek tetap menyimpan path file aslinya; hanya instance source yang memakai URL server.
+Halaman dari `http://`/`https://` tidak disuntik dan tetap memakai jalur lama: slider
+menggeser wheel sebanding jarak drag (ujung tidak bisa dijamin).
+
+Slider Scroll sekarang **default 0 (kiri)** dan 0-100% berarti posisi halaman.
+
+Verifikasi (`html-scroll.syntetika`, 8 section setinggi viewport, nilai diubah 0 -> 0.5 -> 1):
+
+```
+rona-html: clip 1 served as http://127.0.0.1:58870/t/a639497a2bd1026b/page-scroll.html
+GET -> 200, 1829 bytes, berisi data-rona-scroll
+0.0  -> HUD "scroll 0 / 4320",    section 1, TOP MARKER
+0.5  -> HUD "scroll 2160 / 4320", batas section 4/5
+1.0  -> HUD "scroll 4320 / 4320", BOTTOM MARKER
+```

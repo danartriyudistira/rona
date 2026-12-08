@@ -25,6 +25,7 @@
 
 #include "core/model.h"
 #include "render/audio_engine.h"
+#include "render/html_server.h"
 #include "render/media_source.h"
 #include "render/mix_state.h"
 #endif
@@ -271,6 +272,14 @@ void applyJsonSettings(obs_data_t* data, const core::json& value) {
     }
 }
 
+/// Browser pages loaded from disk are served by Rona's own HTTP server, which injects the
+/// scroll script. obs-browser has no JavaScript API and reloads the page on any url/css
+/// change, so this is the only channel for values that must update every frame.
+std::string servedHtmlUrl(uint64_t clipId, const std::string& url) {
+    if (clipId == 0 || url.rfind("file:", 0) != 0) return {};
+    return rona::render::html::serve(clipId, url);
+}
+
 obs_data_t* buildSourceSettings(const core::json& source) {
     obs_data_t* settings = obs_data_create();
     const std::string type = sourceType(source);
@@ -303,6 +312,16 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     if (!proxy.empty()) {
         obs_data_set_bool(settings, "is_local_file", true);
         obs_data_set_string(settings, "local_file", proxy.c_str());
+    }
+    if (id == "browser_source" && clip) {
+        // The served URL keeps the page's own file path in the project; only the source
+        // instance points at Rona's server, which injects the scroll channel.
+        const std::string served =
+            servedHtmlUrl(clip->id, obs_data_get_string(settings, "url"));
+        if (!served.empty()) {
+            obs_data_set_bool(settings, "is_local_file", false);
+            obs_data_set_string(settings, "url", served.c_str());
+        }
     }
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     if (id == "rona_media" && clip) {
@@ -751,6 +770,14 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                 const auto it = g_proxies.find(update.clip_id);
                 if (it != g_proxies.end()) proxy = it->second;
             }
+            if (update.id == "browser_source") {
+                const std::string served =
+                    servedHtmlUrl(update.clip_id, settings.value("url", std::string()));
+                if (!served.empty()) {
+                    settings["url"] = served;
+                    settings["is_local_file"] = false;
+                }
+            }
             // Never let a settings update swap a proxied clip back to the original file:
             // that would silently lose the dense keyframes used for trim precision.
             if (!proxy.empty()) {
@@ -850,6 +877,7 @@ void evictSources(CompositionStub* ctx, double now) {
         for (auto it = ctx->videos.begin(); it != ctx->videos.end();) {
             if (!referenced(it->second.src) && now - it->second.lastUsed > 30.0) {
                 evicted.push_back(it->second.src);
+                html::forget(it->first);
                 it = ctx->videos.erase(it);
             } else {
                 ++it;
