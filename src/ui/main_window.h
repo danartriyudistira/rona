@@ -171,7 +171,7 @@ private:
     /// effective value every tick so Timeline/BPM/FFT motion is visible on the bar too.
     std::vector<std::pair<std::string, ModSlider*>> clipInputSliders_;
     /// Progress 0..1 of a clip on the transport, for Timeline-mode modulation.
-    float clipProgressFor(uint64_t clipId);
+    float clipProgressFor(uint64_t clipId, const core::ModConfig& config);
     TrimBar* clipTrimBar_ = nullptr;
     QDoubleSpinBox* clipInSpin_ = nullptr;
     QDoubleSpinBox* clipOutSpin_ = nullptr;

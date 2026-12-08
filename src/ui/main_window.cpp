@@ -1891,10 +1891,10 @@ void MainWindow::syncPreviewInteraction() {
 #endif
 }
 
-float MainWindow::clipProgressFor(uint64_t clipId) {
+float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config) {
     // Media clips follow their own playhead. Everything else (HTML, image, text, generator)
-    // has no duration, so Timeline mode gets a fixed ramp from the moment it went live:
-    // without that, every Timeline slider is frozen at 0.
+    // has no duration, so Timeline mode runs over a window from the moment the clip went
+    // live; without that, every Timeline slider is frozen at 0.
     const double duration = clipMediaDuration(clipId);
     if (duration > 0.0) {
         const double position = clipMediaPosition(clipId);
@@ -1910,11 +1910,9 @@ float MainWindow::clipProgressFor(uint64_t clipId) {
         }
     }
     if (activeSince < 0.0) return 0.0f;
-    // No duration to run against, so Timeline cycles over a fixed window: that keeps a
-    // Timeline slider animating for HTML/image/text clips instead of freezing at 0.
-    constexpr double kTimelineSeconds = 4.0;
+    const double window = config.timelineSeconds > 0.05f ? config.timelineSeconds : 4.0;
     const double elapsed = std::max(0.0, time_ - activeSince);
-    return static_cast<float>(std::fmod(elapsed / kTimelineSeconds, 1.0));
+    return static_cast<float>(std::fmod(elapsed / window, 1.0));
 }
 
 void MainWindow::updateClipModulation() {
@@ -1939,15 +1937,19 @@ void MainWindow::updateClipModulation() {
     core::ModContext context;
     context.time = time_;
     context.beat = clock_.beat();
-    context.clipProgress = clipProgressFor(clip.id);
+    context.clipProgress = 0.0f;
     context.dashboard = dashboard;
     context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
 
     if (clipOpacitySlider_) {
         const auto mod = clip.modulation.find("video/opacity");
+        core::ModContext local = context;
+        local.clipProgress =
+            clipProgressFor(clip.id, mod == clip.modulation.end() ? core::ModConfig{}
+                                                                 : mod->second);
         clipOpacitySlider_->setEffective(mod == clip.modulation.end()
                                              ? clip.opacity
-                                             : core::evaluateModulation(mod->second, context));
+                                             : core::evaluateModulation(mod->second, local));
     }
     if (clipSpeedSlider_) {
         clipSpeedSlider_->setEffective(clip.speed);
@@ -1956,7 +1958,9 @@ void MainWindow::updateClipModulation() {
         if (!slider) continue;
         const auto it = clip.modulation.find(key);
         if (it == clip.modulation.end()) continue;
-        slider->setEffective(core::evaluateModulation(it->second, context));
+        core::ModContext local = context;
+        local.clipProgress = clipProgressFor(clip.id, it->second);
+        slider->setEffective(core::evaluateModulation(it->second, local));
     }
 }
 
@@ -2018,7 +2022,7 @@ void MainWindow::updateVirtualInput() {
         context.time = now;
         context.beat = clock_.beat();
         context.dashboard = dashboard;
-        context.clipProgress = clipProgressFor(target.id);
+        context.clipProgress = 0.0f;
         context.envelopeElapsed = -1.0;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2089,9 +2093,11 @@ void MainWindow::updateVirtualInput() {
         } else {
             auto value = [&](const char* key, float fallback) {
                 const auto it = target.clip.modulation.find(key);
-                return it == target.clip.modulation.end()
-                           ? fallback
-                           : core::evaluateModulation(it->second, context);
+                if (it == target.clip.modulation.end()) return fallback;
+                // Timeline runs over each slider's own window, so the context is per key.
+                core::ModContext local = context;
+                local.clipProgress = clipProgressFor(target.id, it->second);
+                return core::evaluateModulation(it->second, local);
             };
             const int32_t px = static_cast<int32_t>(std::lround(
                 std::clamp(value("input/mouse_x", 0.5f), 0.0f, 1.0f) * (width - 1)));

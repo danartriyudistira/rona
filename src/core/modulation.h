@@ -46,6 +46,8 @@ struct ModConfig {
     float start = 0.0f; ///< 0..1, progress window start
     float end = 1.0f;   ///< 0..1, progress window end
     bool pingPong = false;
+    /// Window length for Timeline mode on clips without a media duration (seconds).
+    float timelineSeconds = 4.0f;
 
     // BPM sync
     float beats = 1.0f; ///< cycle length in beats

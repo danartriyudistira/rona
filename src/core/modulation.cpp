@@ -210,6 +210,7 @@ void to_json(json& j, const ModConfig& config) {
              {"timeline_start", config.start},
              {"timeline_end", config.end},
              {"timeline_ping_pong", config.pingPong},
+             {"timeline_seconds", config.timelineSeconds},
              {"bpm_beats", config.beats},
              {"bpm_shape", toString(config.shape)},
              {"bpm_phase", config.phase},
@@ -245,6 +246,7 @@ void from_json(const json& j, ModConfig& config) {
     config.start = getOr<float>(j, "timeline_start", 0.0f);
     config.end = getOr<float>(j, "timeline_end", 1.0f);
     config.pingPong = getOr<bool>(j, "timeline_ping_pong", false);
+    config.timelineSeconds = std::max(0.1f, getOr<float>(j, "timeline_seconds", 4.0f));
     config.beats = getOr<float>(j, "bpm_beats", 1.0f);
     config.shape = modShapeFrom(getOr<std::string>(j, "bpm_shape", "sine"));
     config.phase = getOr<float>(j, "bpm_phase", 0.0f);

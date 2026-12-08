@@ -626,9 +626,11 @@ dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC
 Contoh: halaman paralax + Scroll mode **Timeline** = halaman disapu dari atas ke bawah.
 
 Clip yang punya durasi media memakai posisi/durasi sebagai progress Timeline. Clip yang
-tidak punya durasi (HTML, image, text, generator) memakai jendela tetap **4 detik** sejak
-clip aktif, berulang; tanpa itu nilai progress selalu 0 dan semua slider Timeline diam.
-Slider di panel juga ikut menampilkan nilai efektif, bukan hanya nilai dasar.
+tidak punya durasi (HTML, image, text, generator) memakai jendela tetap sejak clip aktif,
+berulang; tanpa itu nilai progress selalu 0 dan semua slider Timeline diam. Panjang jendela
+diatur per slider di drawer Timeline: **Length** (default 4 detik, 0,1-120 s, disimpan
+sebagai `timeline_seconds`). Slider di panel juga ikut menampilkan nilai efektif, bukan
+hanya nilai dasar.
 
 **Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse�* membuka interact window dalam
 mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke

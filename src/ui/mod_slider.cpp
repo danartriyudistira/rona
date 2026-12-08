@@ -825,6 +825,22 @@ void ModSlider::rebuildBody() {
             emitChange();
         });
         addRow(QStringLiteral("Direction"), pingPong);
+
+        // Clips without a media duration (HTML, image, text, generator) run Timeline over a
+        // fixed window; this is where that window is set. Media clips ignore it and follow
+        // their own playhead.
+        auto* seconds = new QDoubleSpinBox(this);
+        seconds->setRange(0.1, 120.0);
+        seconds->setDecimals(2);
+        seconds->setSingleStep(0.25);
+        seconds->setSuffix(QStringLiteral(" s"));
+        seconds->setValue(config_.timelineSeconds > 0.05f ? config_.timelineSeconds : 4.0f);
+        connect(seconds, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double value) {
+                    config_.timelineSeconds = static_cast<float>(value);
+                    emitChange();
+                });
+        addRow(QStringLiteral("Length"), seconds);
         break;
     }
     case core::ModMode::BpmSync: {
