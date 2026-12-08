@@ -34,6 +34,7 @@
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QScreen>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
@@ -75,6 +76,7 @@
 #include "ui/file_browser.h"
 #include "ui/interact_window.h"
 #include "ui/mod_slider.h"
+#include "ui/output_window.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
 #include "ui/trim_bar.h"
@@ -500,6 +502,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
     if (timer_) timer_->stop();
+    destroyOutputs();
 #if defined(RONA_HAVE_OBS)
     if (interactionSource_) {
         if (clipPreview_) clipPreview_->setInteractionSource(nullptr);
@@ -663,12 +666,28 @@ void MainWindow::buildUi() {
     bar->addWidget(saveAsButton);
 
     bar->addSeparator();
-    for (const char* name : {"Output", "Fullscreen", "Mapping", "Settings"}) {
-        auto* button = new QPushButton(QString::fromLatin1(name), this);
-        button->setEnabled(false);
-        button->setToolTip(QStringLiteral("Belum aktif di build ini"));
-        bar->addWidget(button);
-    }
+    auto* outputButton = new QPushButton(QStringLiteral("Output"), this);
+    outputButton->setToolTip(
+        QStringLiteral("Outputs: send the program to any screen in fullscreen"));
+    connect(outputButton, &QPushButton::clicked, this, &MainWindow::showOutputsDialog);
+    bar->addWidget(outputButton);
+
+    auto* fullscreenButton = new QPushButton(QStringLiteral("Fullscreen"), this);
+    fullscreenButton->setToolTip(
+        QStringLiteral("Toggle a fullscreen program output on this screen (Esc closes)"));
+    connect(fullscreenButton, &QPushButton::clicked, this,
+            &MainWindow::togglePrimaryFullscreen);
+    bar->addWidget(fullscreenButton);
+
+    auto* mappingButton = new QPushButton(QStringLiteral("Mapping"), this);
+    mappingButton->setEnabled(false);
+    mappingButton->setToolTip(QStringLiteral("Slice mapping belum aktif di build ini"));
+    bar->addWidget(mappingButton);
+
+    auto* settingsButton = new QPushButton(QStringLiteral("Settings"), this);
+    settingsButton->setEnabled(false);
+    settingsButton->setToolTip(QStringLiteral("Belum aktif di build ini"));
+    bar->addWidget(settingsButton);
 
     // --- central: deck bar + grid ---
     auto* central = new QWidget(this);
@@ -1022,6 +1041,12 @@ void MainWindow::buildUi() {
     studioAction_->setChecked(studioMode_);
     connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
     viewMenu->addSeparator();
+    auto* outputsAction = viewMenu->addAction(QStringLiteral("Outputs..."));
+    connect(outputsAction, &QAction::triggered, this, &MainWindow::showOutputsDialog);
+    auto* fullscreenAction = viewMenu->addAction(QStringLiteral("Fullscreen Output"));
+    fullscreenAction->setShortcut(QKeySequence(Qt::Key_F11));
+    connect(fullscreenAction, &QAction::triggered, this, &MainWindow::togglePrimaryFullscreen);
+    viewMenu->addSeparator();
     auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
 
@@ -1075,6 +1100,9 @@ void MainWindow::resetLayout() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    // Outputs are separate top-level windows; close them first or the app would stay alive
+    // with nothing but the program on screen.
+    closeAllOutputs();
     saveLayout();
     QMainWindow::closeEvent(event);
 }
@@ -2329,6 +2357,9 @@ void MainWindow::syncCanvasSize() {
     const int height = static_cast<int>(comp_.height);
     if (clipPreview_) clipPreview_->setCompositionSize(width, height);
     if (preview_) preview_->setCompositionSize(width, height);
+    for (OutputWindow* output : outputs_)
+        if (PreviewDisplay* display = output->display())
+            display->setCompositionSize(width, height);
     if (canvasWidth_ && canvasWidth_->value() != width) {
         const QSignalBlocker block(canvasWidth_);
         canvasWidth_->setValue(width);
@@ -2370,6 +2401,174 @@ void MainWindow::updateProgramLabel() {
         core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
     outputRes_->setText(
         QStringLiteral("PROGRAM  %1x%2 · %3").arg(comp_.width).arg(comp_.height).arg(fit));
+}
+
+OutputWindow* MainWindow::outputForScreen(QScreen* screen) const {
+    if (!screen) return nullptr;
+    for (OutputWindow* output : outputs_)
+        if (output->targetScreen() == screen) return output;
+    return nullptr;
+}
+
+void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode) {
+    if (!screen) return;
+    if (OutputWindow* existing = outputForScreen(screen)) {
+        existing->close();
+        return;
+    }
+#if defined(RONA_HAVE_OBS)
+    auto* output = new OutputWindow(previewSource_, static_cast<int>(comp_.width),
+                                    static_cast<int>(comp_.height));
+    output->setAttribute(Qt::WA_DeleteOnClose);
+    output->setFitMode(mode);
+    outputs_.push_back(output);
+    connect(output, &OutputWindow::closed, this, [this, output] {
+        outputs_.erase(std::remove(outputs_.begin(), outputs_.end(), output), outputs_.end());
+        emit outputsChanged();
+    });
+    output->openOn(screen);
+    emit outputsChanged();
+    const QSize size = screen->geometry().size();
+    setStatusNotice(QStringLiteral("Output %1x%2 · %3")
+                        .arg(size.width())
+                        .arg(size.height())
+                        .arg(QString::fromLatin1(core::fitModeName(mode))),
+                    3.0);
+#else
+    (void)mode;
+#endif
+}
+
+void MainWindow::togglePrimaryFullscreen() {
+    QScreen* target = screen();
+    if (!target) target = QGuiApplication::primaryScreen();
+    if (OutputWindow* existing = outputForScreen(target)) {
+        existing->close();
+        return;
+    }
+    toggleOutputOn(target, preview_ ? preview_->fitMode() : core::FitMode::Fit);
+}
+
+void MainWindow::closeAllOutputs() {
+    const std::vector<OutputWindow*> outputs = outputs_;
+    for (OutputWindow* output : outputs) output->close();
+}
+
+void MainWindow::destroyOutputs() {
+    const std::vector<OutputWindow*> outputs = outputs_;
+    outputs_.clear();
+    for (OutputWindow* output : outputs) {
+        output->hide();
+        delete output;
+    }
+}
+
+void MainWindow::showOutputsDialog() {
+    if (outputsDialog_) {
+        outputsDialog_->raise();
+        outputsDialog_->activateWindow();
+        return;
+    }
+
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(QStringLiteral("Outputs"));
+    dialog->setMinimumWidth(520);
+    outputsDialog_ = dialog;
+
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(8);
+
+    auto* title = new QLabel(
+        QStringLiteral("PROGRAM  %1x%2").arg(comp_.width).arg(comp_.height), dialog);
+    title->setStyleSheet(QStringLiteral("color:#F2F2F7;font-weight:600;"));
+    layout->addWidget(title);
+
+    auto* note = new QLabel(
+        QStringLiteral("Kanvas dirender sekali pada resolusi project. Tiap output hanya "
+                       "menampilkannya penuh di layar yang dipilih (Fit = letterbox), jadi "
+                       "resolusi layar tidak mengubah komposisi. Esc menutup output."),
+        dialog);
+    note->setWordWrap(true);
+    note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    layout->addWidget(note);
+
+    struct Row {
+        QScreen* screen = nullptr;
+        QCheckBox* open = nullptr;
+        QComboBox* fit = nullptr;
+    };
+    std::vector<Row> rows;
+
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    for (int i = 0; i < screens.size(); ++i) {
+        QScreen* screen = screens[i];
+        auto* rowLayout = new QHBoxLayout();
+        const QSize size = screen->geometry().size();
+        auto* open = new QCheckBox(
+            QStringLiteral("Screen %1 · %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
+            dialog);
+        auto* fit = new QComboBox(dialog);
+        fit->addItem(QStringLiteral("Fit"), static_cast<int>(core::FitMode::Fit));
+        fit->addItem(QStringLiteral("Fill"), static_cast<int>(core::FitMode::Fill));
+        fit->addItem(QStringLiteral("1:1"), static_cast<int>(core::FitMode::OneToOne));
+        fit->addItem(QStringLiteral("Stretch"), static_cast<int>(core::FitMode::Stretch));
+
+        OutputWindow* existing = outputForScreen(screen);
+        open->setChecked(existing != nullptr);
+        if (existing) {
+            const int index = fit->findData(static_cast<int>(existing->fitMode()));
+            if (index >= 0) fit->setCurrentIndex(index);
+        }
+
+        rowLayout->addWidget(open, 1);
+        rowLayout->addWidget(fit);
+        layout->addLayout(rowLayout);
+        rows.push_back(Row{screen, open, fit});
+
+        connect(open, &QCheckBox::toggled, dialog, [this, screen, fit](bool on) {
+            if (on) {
+                toggleOutputOn(screen, static_cast<core::FitMode>(fit->currentData().toInt()));
+            } else if (OutputWindow* window = outputForScreen(screen)) {
+                window->close();
+            }
+        });
+        connect(fit, QOverload<int>::of(&QComboBox::activated), dialog,
+                [this, screen, fit](int) {
+                    if (OutputWindow* window = outputForScreen(screen))
+                        window->setFitMode(
+                            static_cast<core::FitMode>(fit->currentData().toInt()));
+                });
+    }
+
+    auto* hint = new QLabel(
+        QStringLiteral("Mapping (slice warp) menyusul; output saat ini adalah fullscreen "
+                       "per layar."),
+        dialog);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    layout->addWidget(hint);
+
+    auto* buttons = new QHBoxLayout();
+    buttons->addStretch(1);
+    auto* closeAll = new QPushButton(QStringLiteral("Close all"), dialog);
+    connect(closeAll, &QPushButton::clicked, this, &MainWindow::closeAllOutputs);
+    buttons->addWidget(closeAll);
+    auto* closeButton = new QPushButton(QStringLiteral("Close"), dialog);
+    connect(closeButton, &QPushButton::clicked, dialog, &QDialog::close);
+    buttons->addWidget(closeButton);
+    layout->addLayout(buttons);
+
+    // Keep the checkboxes truthful when an output is closed with Esc while this is open.
+    connect(this, &MainWindow::outputsChanged, dialog, [this, rows] {
+        for (const Row& row : rows) {
+            const QSignalBlocker block(row.open);
+            row.open->setChecked(outputForScreen(row.screen) != nullptr);
+        }
+    });
+
+    dialog->show();
 }
 
 void MainWindow::setCanvasSize(int width, int height) {
@@ -3732,6 +3931,14 @@ void MainWindow::openProjectPath(const QString& path) {
     // Test hook: start in non-studio mode (single program monitor).
     if (qEnvironmentVariableIsSet("RONA_STUDIO_OFF")) {
         QTimer::singleShot(800, this, [this] { setStudioMode(false); });
+    }
+
+    // Test hook: open a fullscreen program output on this screen.
+    if (qEnvironmentVariableIsSet("RONA_OUTPUT")) {
+        QTimer::singleShot(1200, this, [this] { togglePrimaryFullscreen(); });
+    }
+    if (qEnvironmentVariableIsSet("RONA_OUTPUTS_UI")) {
+        QTimer::singleShot(1200, this, [this] { showOutputsDialog(); });
     }
 
     // Test hooks: show the Composition tab and/or set a canvas size without clicking.

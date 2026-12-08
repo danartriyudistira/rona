@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QPointer>
 #include <QStringList>
 #include <cstdint>
 #include <optional>
@@ -18,8 +19,10 @@
 #include "render/mix_state.h"
 
 class QCloseEvent;
+class QDialog;
 class QFrame;
 class QPushButton;
+class QScreen;
 class QDockWidget;
 class QSplitter;
 class QTabWidget;
@@ -42,6 +45,7 @@ class QWidget;
 
 namespace rona {
 class PreviewDisplay;
+class OutputWindow;
 }
 
 namespace rona::ui {
@@ -69,6 +73,10 @@ public:
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
+
+signals:
+    /// Emitted when an output window opens or closes, so the Outputs dialog refreshes.
+    void outputsChanged();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -114,6 +122,13 @@ private:
     void updateProgramLabel();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
+    /// Output windows: fullscreen program on any screen, independent of the canvas size.
+    void togglePrimaryFullscreen();
+    void showOutputsDialog();
+    void toggleOutputOn(QScreen* screen, core::FitMode mode);
+    void closeAllOutputs();
+    void destroyOutputs();
+    OutputWindow* outputForScreen(QScreen* screen) const;
     PreviewDisplay* editDisplay() const;
     /// OBS-style transform editing in the preview monitor.
     void transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
@@ -310,6 +325,9 @@ private:
     QPushButton* studioButton_ = nullptr;
     QAction* studioAction_ = nullptr;
     bool studioMode_ = true;
+    /// Fullscreen program outputs, one per screen. Not owned by the dock.
+    std::vector<OutputWindow*> outputs_;
+    QPointer<QDialog> outputsDialog_;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 };

@@ -983,6 +983,27 @@ saat clip yang dipilih berubah, jadi tab Composition tidak "kabur" saat kanvas d
 Hook verifikasi: `RONA_COMP_TAB=1` membuka tab Composition, `RONA_CANVAS=1080x1920` mengubah
 kanvas saat start (tanpa klik).
 
+### Output: fullscreen per layar
+
+- Tombol **Output** membuka dialog Outputs: satu baris per layar (dengan resolusinya), checkbox
+  untuk membuka fullscreen, pilihan **Fit / Fill / 1:1 / Stretch** per output, plus **Close all**.
+  Dialog non-modal dan checkbox-nya ikut berubah kalau output ditutup dengan Esc.
+- Tombol **Fullscreen** (atau **F11**, atau View > Fullscreen Output) membuka/menutup output
+  penuh di layar tempat window Rona berada.
+- Output adalah window frameless berisi `PreviewDisplay` sendiri: menggambar **texture kanvas
+  yang sama** (cache per frame, jadi tidak ada render scene tambahan), tanpa gizmo/guide,
+  background hitam, kursor disembunyikan. **Esc** menutup.
+- Resolusi output = resolusi layar, sedangkan kanvas tetap di resolusi project: 1080x1920 di
+  layar 1920x1080 tampil pillarbox, 1280x720 tampil penuh. Mengubah kanvas saat output terbuka
+  langsung dikirim ke semua output.
+- Menutup window utama menutup semua output lebih dulu, supaya aplikasi tidak tertinggal hanya
+  dengan program di layar.
+- **Mapping** (slice warp) belum diimplementasikan; tombolnya disabled dengan tooltip. Record
+  dan stream menyusul di atas texture kanvas yang sama.
+
+Hook verifikasi: `RONA_OUTPUT=1` membuka fullscreen saat start, `RONA_OUTPUTS_UI=1` membuka
+dialog Outputs.
+
 Catatan: `previewSource2_` (konteks clip-preview lama) sudah tidak dipakai dan `drawPreview`
 tidak pernah dirender; transport Play/Cue/scrub baru hidup lagi setelah dibersihkan di tahap
 berikut.

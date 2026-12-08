@@ -148,10 +148,17 @@ void PreviewDisplay::ensureDisplay() {
     info.zsformat = GS_ZS_NONE;
     info.adapter = 0;
 
-    display_ = obs_display_create(&info, 0xFF101014);
+    display_ = obs_display_create(&info, background_);
     if (display_) {
         obs_display_add_draw_callback(display_, &PreviewDisplay::drawCallback, this);
     }
+#endif
+}
+
+void PreviewDisplay::setBackgroundColor(uint32_t argb) {
+    background_ = argb;
+#if defined(RONA_HAVE_OBS)
+    if (display_) obs_display_set_background_color(display_, background_);
 #endif
 }
 

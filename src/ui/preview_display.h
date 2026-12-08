@@ -64,6 +64,9 @@ public:
     void setShowSafeArea(bool on);
     bool showSafeArea() const { return showSafeArea_; }
 
+    /// Display background (0xAARRGGBB). Outputs use pure black; monitors keep the panel tone.
+    void setBackgroundColor(uint32_t argb);
+
     /// Called when the fit mode changes (the header label follows it).
     using FitModeCallback = std::function<void()>;
     void setOnFitModeChanged(FitModeCallback callback) { fitModeChanged_ = std::move(callback); }
@@ -113,6 +116,7 @@ private:
     int fitLogCanvasW_ = 0;
     int fitLogCanvasH_ = 0;
     bool showSafeArea_ = false;
+    uint32_t background_ = 0xFF101014u;
     FitModeCallback fitModeChanged_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
     TransformHandler transformPress_;
