@@ -4,7 +4,11 @@
 #include <QWidget>
 #include <functional>
 
+#include "core/transform.h"
+
 struct obs_display;
+
+class QContextMenuEvent;
 
 namespace rona {
 
@@ -49,6 +53,13 @@ public:
                               TransformHandler release);
     bool mapToComposition(const QPoint& point, float& x, float& y) const;
 
+    /// How the canvas is presented inside this monitor. Fit by default; the composition
+    /// itself is never affected by a monitor's size or mode.
+    void setFitMode(rona::core::FitMode mode);
+    rona::core::FitMode fitMode() const { return fitMode_; }
+    /// Canvas destination inside the widget, in the given size's pixels.
+    rona::core::FitRegion canvasRegion(float viewW, float viewH) const;
+
 protected:
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -62,10 +73,12 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
     void ensureDisplay();
     void releaseDisplay();
+    void updateViewSize();
     static void drawCallback(void* param, uint32_t cx, uint32_t cy);
 
     bool mapToSource(const QPoint& point, int32_t& x, int32_t& y) const;
@@ -83,6 +96,15 @@ private:
     bool transformEditing_ = false;
     int compW_ = 0;
     int compH_ = 0;
+    /// Backbuffer size in device pixels, kept in sync by resize/show (the draw callback runs
+    /// on libobs's graphics thread and must not query Qt).
+    int viewW_ = 0;
+    int viewH_ = 0;
+    int fitLogW_ = 0;
+    int fitLogH_ = 0;
+    int fitLogCanvasW_ = 0;
+    int fitLogCanvasH_ = 0;
+    rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
     TransformHandler transformPress_;
     TransformHandler transformMove_;
     TransformHandler transformRelease_;

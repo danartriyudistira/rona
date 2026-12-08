@@ -904,9 +904,9 @@ lewat Timeline/BPM/Envelope/FFT (kunci `transform/pos_x`, `transform/pos_y`,
 
 ### Gizmo di monitor PREVIEW
 
-- Kotak seleksi + 8 handle skala digambar oleh libobs di konteks **clip preview** (Qt
-  tidak bisa menimpa window native itu), jadi gizmo muncul di monitor PREVIEW -- monitor
-  OUTPUT/MASTER di bawahnya hanya menampilkan hasilnya tanpa kotak.
+- Kotak seleksi + 8 handle skala digambar oleh libobs **di atas frame yang sudah di-blit**
+  (Qt tidak bisa menimpa window native itu). Monitor yang punya permukaan edit -- PREVIEW di
+  studio mode, PROGRAM di non-studio -- yang menggambar gizmo; monitor lainnya bersih.
 - Yang diedit adalah clip yang sedang di-preview: klik cell (Live) atau Shift+klik untuk
   mencue-nya, lalu drag di monitor PREVIEW. Inspector otomatis pindah ke clip itu.
 - Drag badan = geser; drag handle sudut/sisi = skala; Shift = jaga rasio; Alt = dari pusat;
@@ -914,15 +914,45 @@ lewat Timeline/BPM/Envelope/FFT (kunci `transform/pos_x`, `transform/pos_y`,
 - Rotasi untuk sementara hanya lewat slider (handle rotasi menyusul).
 
 Geometri ada di `src/core/transform.{h,cpp}` (murni, unit-tested): fit per resize mode,
-rect item, posisi handle, hit-test dengan rotasi, snapping, dan `scaleRect` (tepi lawan
-tetap di tempat). **240 assertion / 31 test case.**
+rect item, posisi handle, hit-test dengan rotasi, snapping, `scaleRect` (tepi lawan tetap di
+tempat), dan `fitRegion` untuk presentasi kanvas. **265 assertion / 32 test case.**
 
-### Komposisi tidak lagi diregangkan
+### Kanvas: komposisi dirender sekali, monitor hanya menampilkan
 
-Sebelumnya item diletakkan di ukuran monitor apa adanya, jadi komposisi 16:9 yang tampil di
-monitor 1.57 ikut melar. Sekarang komposisi di-letterbox ke ukuran layar (bar hitam di sisi
-yang kurang), dan item dihitung di ruang komposisi lalu diskalakan seragam. Ini yang membuat
-posisi/rotasi sama di preview dan output serta gizmo menempel tepat pada gambar.
+Ini pengganti klaim lama "komposisi tidak lagi diregangkan" -- letterbox saja ternyata belum
+cukup, karena libobs menyetel ortho display ke ukuran widget di setiap draw callback
+(`obs-display.c`: `gs_ortho(0, cx, 0, cy)`), sementara item diletakkan di pixel kotak
+letterbox. Hasilnya distorsi sebesar **aspect kanvas / aspect monitor** (2.6% di monitor yang
+hampir 16:9, 22% di monitor 2.3), plus gambar tidak center dan gizmo tidak menempel.
+
+Sekarang:
+
+- Komposisi dirender ke **satu texture kanvas** pada resolusi project (`Composition.width/
+  height`), dengan ortho dan viewport kanvas. Item, solid, filter, dan rotasi semuanya di
+  ruang kanvas -- tidak ada lagi `kx/ky` per monitor. Texture di-cache per
+  `obs_get_video_frame_time()`, jadi preview dan program berbagi **satu** render scene per
+  frame dan thumbnail cukup sekali.
+- Monitor hanya mem-blit texture itu. `PreviewDisplay` menghitung `core::fitRegion()` lalu
+  menggambar texture dengan scale/translate biasa. Resize monitor hanya mengubah kotak tujuan.
+- Mode tampilan per monitor (klik kanan di monitor): **Fit** (default, letterbox), **Fill**
+  (crop), **1:1**, **Stretch**. Hanya Stretch yang mengubah aspect, dan itu pilihan eksplisit.
+- `core::fitRegion()` adalah satu-satunya matematika fit: dipakai renderer, `mapToComposition`
+  (hit-test gizmo), dan nanti output. Unit test: 265 assertion / 32 test case.
+- Gizmo digambar widget setelah blit, di ruang pixel monitor, memakai region yang sama --
+  kotak seleksi selalu menempel pada gambar berapa pun aspect monitor.
+- Solid clip (placeholder text/solid) sekarang ikut Resize/Box/transform/rotation di ruang
+  kanvas; sebelumnya menutupi seluruh monitor.
+- Thumbnail menyetel ortho 160x90 sendiri, jadi tidak lagi ikut ortho monitor.
+- Project baru memakai kanvas **1920x1080**; project lama memakai ukuran yang tersimpan
+  (mis. 1280x720, lihat label PROGRAM). Ganti ukuran kanvas di UI menyusul.
+- Hook `RONA_FIT_DEBUG=1` mencetak `view=.. canvas=.. region=..` setiap ukuran monitor berubah.
+- Probe manual: `artifacts/test-media/canvas-probe.syntetika` (kanvas 1000x1000, satu blok
+  60% rotasi 25 derajat). Kotak ungu terukur 129x129 px di PREVIEW dan 136x136 di PROGRAM --
+  rasio 1.000 di dua monitor berbeda ukuran, jadi transform tidak lagi ikut aspect monitor.
+
+Catatan: `previewSource2_` (konteks clip-preview lama) sudah tidak dipakai dan `drawPreview`
+tidak pernah dirender; transport Play/Cue/scrub baru hidup lagi setelah dibersihkan di tahap
+berikut.
 
 ### Monitor: studio mode dan non-studio (gaya OBS)
 

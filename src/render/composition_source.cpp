@@ -108,9 +108,6 @@ struct CompositionStub {
 
     // Preview monitor context (a second instance of this source).
     bool isPreview = false;
-    /// OBS-style monitors: 1 = program, 2 = edit preview. The gizmo is drawn by the instance
-    /// that is the current edit surface.
-    int editSurface = 0;
     obs_source_t* previewShown = nullptr;
     uint64_t previewGen = 0;
     obs_scene_t* previewScene = nullptr;
@@ -136,16 +133,14 @@ struct CompositionStub {
     std::unordered_map<uint64_t, double> captured;
     std::unordered_set<uint64_t> htmlPosters;
 
-    uint32_t outW = 0;
-    uint32_t outH = 0;
-    /// Pixel size of the display this context is drawing into, read from the viewport at
-    /// the start of each frame. Per context, so a second window cannot change the fit.
-    uint32_t targetW = 0;
-    uint32_t targetH = 0;
-    /// Where the letterboxed composition starts inside the display.
-    int targetX = 0;
-    int targetY = 0;
-    /// Composition size. Transforms are stored in these units and scaled to the display.
+    /// Canvas render target. The composition is composed here at the project resolution and
+    /// every monitor/output only presents this texture, so a window can never stretch the
+    /// composition. `canvasFrame` caches it for one video frame: the preview and the program
+    /// monitor share a single scene render.
+    gs_texrender_t* canvasTr = nullptr;
+    uint64_t canvasFrame = 0;
+    bool canvasFrameValid = false;
+    /// Composition size. Transforms are stored in these units.
     float compW = 1280.0f;
     float compH = 720.0f;
 };
@@ -204,38 +199,7 @@ matrix4 orthoFor(float w, float h) {
     return m;
 }
 
-/// Fits the composition into the display at its own aspect. Items are laid out in these
-/// target pixels, so the preview and the output show identical geometry and a rotated item
-/// is never stretched.
-void fitTargetToViewport(CompositionStub* ctx) {
-    gs_rect viewport{};
-    gs_get_viewport(&viewport);
-    const int vw = std::max<int>(1, viewport.cx);
-    const int vh = std::max<int>(1, viewport.cy);
-
-    float compW = ctx->compW > 0.0f ? ctx->compW : 1280.0f;
-    float compH = ctx->compH > 0.0f ? ctx->compH : 720.0f;
-    const float compAspect = compW / compH;
-    const float viewAspect = static_cast<float>(vw) / static_cast<float>(vh);
-
-    int w = vw;
-    int h = vh;
-    int x = viewport.x;
-    int y = viewport.y;
-    if (viewAspect > compAspect) {
-        w = std::max<int>(1, static_cast<int>(std::lround(vh * compAspect)));
-        x += (vw - w) / 2;
-    } else {
-        h = std::max<int>(1, static_cast<int>(std::lround(vw / compAspect)));
-        y += (vh - h) / 2;
-    }
-    ctx->targetX = x;
-    ctx->targetY = y;
-    ctx->targetW = static_cast<uint32_t>(w);
-    ctx->targetH = static_cast<uint32_t>(h);
-}
-
-/// One oriented rectangle in target pixels. Used for the transform gizmo's outline, handles
+/// One oriented rectangle in view pixels. Used for the transform gizmo's outline, handles
 /// and its centre cross.
 void gizmoQuad(CompositionStub* ctx, const matrix4& ortho, float cx, float cy, float w,
                float h, float angle, const vec4& color) {
@@ -259,31 +223,21 @@ void gizmoQuad(CompositionStub* ctx, const matrix4& ortho, float cx, float cy, f
     gs_technique_end(tech);
 }
 
-/// Selection box + scale handles for the clip being transformed in the preview monitor.
-void drawTransformGizmo(CompositionStub* ctx, const core::Clip& clip, obs_source_t* source,
-                        int hover, int drag) {
-    if (!source) return;
-    const core::TransformRect rect = core::clipItemRect(
-        clip, ctx->compW, ctx->compH, static_cast<float>(obs_source_get_width(source)),
-        static_cast<float>(obs_source_get_height(source)));
+/// Selection box + scale handles for the clip being transformed, drawn in view pixels
+/// (`ox,oy` = canvas origin inside the view, `kx,ky` = canvas to view scale).
+void drawTransformGizmo(CompositionStub* ctx, const core::TransformRect& rect,
+                        const matrix4& ortho, float ox, float oy, float kx, float ky, int hover,
+                        int drag) {
     if (rect.w <= 0.0f || rect.h <= 0.0f) return;
 
-    const float targetW = static_cast<float>(ctx->targetW);
-    const float targetH = static_cast<float>(ctx->targetH);
-    const float compW = ctx->compW > 0.0f ? ctx->compW : targetW;
-    const float compH = ctx->compH > 0.0f ? ctx->compH : targetH;
-    const float kx = targetW / compW;
-    const float ky = targetH / compH;
-
-    const float cx = rect.cx * kx;
-    const float cy = rect.cy * ky;
+    const float cx = ox + rect.cx * kx;
+    const float cy = oy + rect.cy * ky;
     const float w = rect.w * kx;
     const float h = rect.h * ky;
     const float angle = rect.rotation * 3.14159265358979323846f / 180.0f;
     const float cs = std::cos(angle);
     const float sn = std::sin(angle);
 
-    const matrix4 ortho = orthoFor(targetW, targetH);
     vec4 outline;
     vec4_set(&outline, 0.31f, 0.90f, 0.85f, 0.95f);
     vec4 handle;
@@ -312,7 +266,7 @@ void drawTransformGizmo(CompositionStub* ctx, const core::Clip& clip, obs_source
         const core::TransformPoint point = core::handlePosition(rect, which);
         const bool highlighted = static_cast<int>(which) == hover ||
                                  static_cast<int>(which) == drag;
-        gizmoQuad(ctx, ortho, point.x * kx, point.y * ky, kHandle, kHandle, 0.0f,
+        gizmoQuad(ctx, ortho, ox + point.x * kx, oy + point.y * ky, kHandle, kHandle, 0.0f,
                   highlighted ? active : handle);
     }
 }
@@ -507,7 +461,9 @@ vec4 clipColor(uint64_t id, double t) {
     return c;
 }
 
-void drawSolid(CompositionStub* ctx, const vec4& color) {    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
+/// Full-view solid, used by the no-project backdrop and the benchmark.
+void drawSolid(CompositionStub* ctx, const vec4& color) {
+    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
     if (!ctx->solidFx) return;
     matrix4 ortho = orthoFor(static_cast<float>(ctx->width), static_cast<float>(ctx->height));
     gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
@@ -688,6 +644,9 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     vec4 black;
     vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
     gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+    // The render target does not carry a projection: set the thumbnail's own, or the item
+    // would inherit the monitor's and land offset in the 160x90 target.
+    gs_ortho(0.0f, 160.0f, 0.0f, 90.0f, -100.0f, 100.0f);
     obs_source_video_render(ctx->thumbSceneSrc);
     gs_texrender_end(ctx->thumbTr);
     gs_texture_t* tex = gs_texrender_get_texture(ctx->thumbTr);
@@ -717,8 +676,8 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
 }
 
 void fitItem(CompositionStub* ctx, obs_sceneitem_t* item) {
-    const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
-    const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
+    const float w = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
+    const float h = ctx && ctx->compH > 0.0f ? ctx->compH : 720.0f;
 
     vec2 pos;
     vec2_set(&pos, w * 0.5f, h * 0.5f);
@@ -737,8 +696,9 @@ void fitItem(CompositionStub* ctx, obs_sceneitem_t* item) {
 /// the clip's resize mode picks Fill / Fit / Stretch / Original. The clip transform (position,
 /// scale, rotation, anchor) is applied on top, so Resize stays the base fit.
 ///
-/// Everything is computed in composition units and converted to the display's pixels here,
-/// which keeps the preview monitor and the output identical.
+/// Everything is in canvas pixels now: the composition is composed at the project resolution
+/// and only the finished texture is fitted to a monitor, so no geometry here depends on a
+/// window.
 core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& clip,
                                       obs_source_t* source, const core::ModContext* base) {
     const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
@@ -784,12 +744,8 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
     const core::TransformRect rect = clipTransformRect(ctx, clip, source, context);
     if (rect.w <= 0.0f || rect.h <= 0.0f) return;
 
-    const float targetW = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
-    const float targetH = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
-    const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : targetW;
-    const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : targetH;
-    const float kx = targetW / compW;
-    const float ky = targetH / compH;
+    const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
+    const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : 720.0f;
 
     float srcW = source ? static_cast<float>(obs_source_get_width(source)) : 0.0f;
     float srcH = source ? static_cast<float>(obs_source_get_height(source)) : 0.0f;
@@ -803,18 +759,44 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
     const float anchorX = std::clamp(clip.anchor_x, -1.0f, 1.0f);
     const float anchorY = std::clamp(clip.anchor_y, -1.0f, 1.0f);
     vec2 pos;
-    vec2_set(&pos, rect.cx * kx + anchorX * rect.w * kx * 0.5f,
-             rect.cy * ky + anchorY * rect.h * ky * 0.5f);
+    vec2_set(&pos, rect.cx + anchorX * rect.w * 0.5f, rect.cy + anchorY * rect.h * 0.5f);
     obs_sceneitem_set_alignment(item, obsAlignment(anchorX, anchorY));
     obs_sceneitem_set_pos(item, &pos);
 
     vec2 scale;
-    vec2_set(&scale, rect.w * kx / srcW * (clip.flip_h ? -1.0f : 1.0f),
-             rect.h * ky / srcH * (clip.flip_v ? -1.0f : 1.0f));
+    vec2_set(&scale, rect.w / srcW * (clip.flip_h ? -1.0f : 1.0f),
+             rect.h / srcH * (clip.flip_v ? -1.0f : 1.0f));
     obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
     obs_sceneitem_set_scale(item, &scale);
     obs_sceneitem_set_rot(item, rect.rotation);
     obs_sceneitem_set_visible(item, true);
+}
+
+/// A solid clip drawn into the canvas with the same rect and rotation as a video item, so
+/// Resize and the transform apply to colours too (previously it filled the whole monitor).
+void drawSolidClip(CompositionStub* ctx, const core::Clip& clip, const matrix4& ortho,
+                   const vec4& color) {
+    if (!ctx->solidFx)
+        ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
+    if (!ctx->solidFx) return;
+    const core::TransformRect rect = clipTransformRect(ctx, clip, nullptr, nullptr);
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
+
+    gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
+    gs_effect_set_vec4(gs_effect_get_param_by_name(ctx->solidFx, "color"), &color);
+    gs_technique_t* tech = gs_effect_get_technique(ctx->solidFx, "Draw");
+    gs_technique_begin(tech);
+    gs_technique_begin_pass(tech, 0);
+    const float angle = rect.rotation * 3.14159265358979323846f / 180.0f;
+    gs_matrix_push();
+    gs_matrix_translate3f(rect.cx, rect.cy, 0.0f);
+    gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, angle);
+    gs_matrix_translate3f(-rect.w * 0.5f, -rect.h * 0.5f, 0.0f);
+    gs_draw_sprite(nullptr, 0, static_cast<uint32_t>(std::max<float>(1.0f, rect.w)),
+                   static_cast<uint32_t>(std::max<float>(1.0f, rect.h)));
+    gs_matrix_pop();
+    gs_technique_end_pass(tech);
+    gs_technique_end(tech);
 }
 
 void removeSlotItem(CompositionStub::LayerSlot& slot) {
@@ -1096,7 +1078,6 @@ void drawPreview(CompositionStub* ctx) {
         ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->width)));
         ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
     }
-    fitTargetToViewport(ctx);
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
     applySourceUpdates(ctx, takeSourceUpdates(*g_mix, ctx->seenUpdates));
@@ -1131,16 +1112,6 @@ void drawPreview(CompositionStub* ctx) {
         ctx->previewSceneSrc = obs_scene_get_source(ctx->previewScene);
         obs_source_inc_showing(ctx->previewSceneSrc);
         obs_source_inc_active(ctx->previewSceneSrc);
-    }
-
-    if (ctx->outW != ctx->targetW || ctx->outH != ctx->targetH) {
-        ctx->outW = ctx->targetW;
-        ctx->outH = ctx->targetH;
-        if (ctx->previewItem) {
-            ctx->previewClipW = -1;
-            ctx->previewClipH = -1;
-            ctx->previewClipResize = -1;
-        }
     }
 
     if (ctx->previewShown != source || ctx->previewGen != view.generation ||
@@ -1260,21 +1231,30 @@ void drawPreview(CompositionStub* ctx) {
         }
     }
 
-    gs_viewport_push();
-    gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
-                    static_cast<int>(ctx->targetH));
+    // The clip preview presents a single clip into the current viewport, in canvas space so
+    // it matches the composition (the monitor sets the viewport to its fit region).
+    gs_projection_push();
+    gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
     obs_source_video_render(ctx->previewSceneSrc);
-    gs_viewport_pop();
+    gs_projection_pop();
     captureThumb(ctx, view.clip->id, source, ctx->time);
     evictSources(ctx, view.time);
 }
 
-void drawMix(CompositionStub* ctx) {
+/// Composes the project into `ctx->canvasTr` at the canvas resolution, once per video frame.
+/// Returns the texture, or nullptr until the project exists.
+gs_texture_t* renderCanvas(CompositionStub* ctx) {
     MixState* mix = g_mix;
-    if (!mix || !mix->comp) return;
+    if (!mix || !mix->comp) return nullptr;
+
     ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->width)));
     ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
-    fitTargetToViewport(ctx);
+
+    const uint64_t frame = obs_get_video_frame_time();
+    if (ctx->canvasFrameValid && ctx->canvasFrame == frame) {
+        gs_texture_t* cached = gs_texrender_get_texture(ctx->canvasTr);
+        if (cached) return cached;
+    }
 
     const MixView view = takeView(*mix);
     applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
@@ -1286,21 +1266,7 @@ void drawMix(CompositionStub* ctx) {
     }
 
     ensureScene(ctx);
-    if (!ctx->scene) return;
-
-    if (ctx->outW != ctx->targetW || ctx->outH != ctx->targetH) {
-        if (std::getenv("RONA_RESIZE_DEBUG"))
-            std::fprintf(stderr, "rona-resize %ux%u -> %ux%u\n", ctx->outW, ctx->outH,
-                         ctx->targetW, ctx->targetH);
-        ctx->outW = ctx->targetW;
-        ctx->outH = ctx->targetH;
-        for (auto& slot : ctx->slots) {
-            if (slot.item) fitItem(ctx, slot.item);
-            if (slot.oldItem) fitItem(ctx, slot.oldItem);
-            slot.clipW = -1;
-            slot.clipH = -1;
-        }
-    }
+    if (!ctx->scene) return nullptr;
 
     if (ctx->slots.size() < view.layers.size()) ctx->slots.resize(view.layers.size());
 
@@ -1466,42 +1432,45 @@ void drawMix(CompositionStub* ctx) {
 
     if (changed) reorderLayers(ctx);
 
-    // Render the scene into the letterboxed area, then the transform gizmo when this
-    // context is the current edit surface (preview in studio mode, program otherwise).
-    gs_viewport_push();
-    gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
-                    static_cast<int>(ctx->targetH));
-    obs_source_video_render(ctx->sceneSrc);
-    {
-        TransformEditState edit;
-        bool studio = true;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix->mutex);
-            edit = mix->transformEdit;
-            studio = mix->studioMode;
-        }
-        const bool editHere = (ctx->editSurface == 2 && studio) ||
-                              (ctx->editSurface == 1 && !studio);
-        if (editHere && edit.clip_id != 0) {
-            const core::Clip* selected = nullptr;
-            for (const LayerView& layer : view.layers)
-                if (layer.clip && layer.clip->id == edit.clip_id) selected = &*layer.clip;
-            obs_source_t* selectedSource = nullptr;
-            {
-                std::lock_guard<std::mutex> lock(ctx->videosMutex);
-                const auto it = ctx->videos.find(edit.clip_id);
-                if (it != ctx->videos.end()) selectedSource = obs_source_get_ref(it->second.src);
-            }
-            if (selected && selectedSource) {
-                drawTransformGizmo(ctx, *selected, selectedSource, edit.hover, edit.drag);
-                obs_source_release(selectedSource);
-            }
-        }
-    }
-    gs_viewport_pop();
+    // Compose into the canvas render target at the project resolution. The alpha is opaque
+    // so the finished texture is a frame, not a layer.
+    const uint32_t canvasW = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+    const uint32_t canvasH = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    if (!ctx->canvasTr) ctx->canvasTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->canvasTr) return nullptr;
 
-    // Capture thumbnails for the grid (after rendering, so state changes cannot affect
-    // the output frame).
+    gs_texture_t* texture = nullptr;
+    gs_texrender_reset(ctx->canvasTr);
+    if (gs_texrender_begin(ctx->canvasTr, canvasW, canvasH)) {
+        const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
+        vec4 black;
+        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+
+        obs_source_video_render(ctx->sceneSrc);
+
+        // Solid clips draw on top for now (video-only mixing is the focus).
+        gs_blend_state_push();
+        gs_enable_blending(true);
+        for (const LayerView& layer : view.layers) {
+            if (layer.clip && !isObsClip(layer.clip->source)) {
+                const float opacity = layer.opacity * layer.crossfadeGain *
+                                      view.comp_master * view.master *
+                                      std::clamp(layer.clip->opacity, 0.0f, 1.0f);
+                vec4 color = clipColor(layer.clip->id, view.time);
+                color.w = opacity;
+                drawSolidClip(ctx, *layer.clip, ortho, color);
+            }
+        }
+        gs_blend_state_pop();
+
+        gs_texrender_end(ctx->canvasTr);
+        texture = gs_texrender_get_texture(ctx->canvasTr);
+    }
+
+    // Capture thumbnails for the grid (after rendering, so state changes cannot affect the
+    // output frame).
     for (const LayerView& layer : view.layers) {
         if (!layer.clip || !isObsClip(layer.clip->source)) continue;
         obs_source_t* source = nullptr;
@@ -1515,22 +1484,11 @@ void drawMix(CompositionStub* ctx) {
         obs_source_release(source);
     }
 
-    // Solid clips draw on top for now (video-only mixing is the focus).
-    gs_blend_state_push();
-    gs_enable_blending(true);
-    for (const LayerView& layer : view.layers) {
-        if (layer.clip && !isObsClip(layer.clip->source)) {
-            const float opacity = layer.opacity * layer.crossfadeGain * view.comp_master *
-                                  view.master *
-                                  std::clamp(layer.clip->opacity, 0.0f, 1.0f);
-            vec4 color = clipColor(layer.clip->id, view.time);
-            color.w = opacity;
-            drawSolid(ctx, color);
-        }
-    }
-    gs_blend_state_pop();
-
     evictSources(ctx, view.time);
+
+    ctx->canvasFrame = frame;
+    ctx->canvasFrameValid = texture != nullptr;
+    return texture;
 }
 
 // --- benchmark ------------------------------------------------------------
@@ -1603,7 +1561,6 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
     if (w > 0) ctx->width = static_cast<uint32_t>(w);
     if (h > 0) ctx->height = static_cast<uint32_t>(h);
     ctx->isPreview = obs_data_get_bool(settings, "preview");
-    ctx->editSurface = static_cast<int>(obs_data_get_int(settings, "edit_surface"));
     {
         std::lock_guard<std::mutex> lock(g_contextsMutex);
         g_contexts.push_back(ctx);
@@ -1672,6 +1629,7 @@ void compositionDestroy(void* data) {
 
     for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
+    if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 
@@ -1681,6 +1639,14 @@ void compositionDestroy(void* data) {
 
 uint32_t compositionWidth(void* data) { return static_cast<CompositionStub*>(data)->width; }
 uint32_t compositionHeight(void* data) { return static_cast<CompositionStub*>(data)->height; }
+
+void compositionUpdate(void* data, obs_data_t* settings) {
+    auto* ctx = static_cast<CompositionStub*>(data);
+    const long long w = obs_data_get_int(settings, "width");
+    const long long h = obs_data_get_int(settings, "height");
+    if (w > 0) ctx->width = static_cast<uint32_t>(w);
+    if (h > 0) ctx->height = static_cast<uint32_t>(h);
+}
 
 void compositionTick(void* data, float seconds) { static_cast<CompositionStub*>(data)->time += seconds; }
 
@@ -1700,7 +1666,21 @@ void compositionRender(void* data, gs_effect_t* effect) {
     }
 
     if (g_mix) {
-        drawMix(ctx);
+        // External consumers (anything that renders the source directly) get the composed
+        // frame at native size in the current viewport. The monitors call
+        // drawCompositionFrame instead, so they can fit it their own way.
+        gs_texture_t* texture = renderCanvas(ctx);
+        if (!texture) return;
+        gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+        if (!effect) return;
+        gs_eparam_t* image = gs_effect_get_param_by_name(effect, "image");
+        gs_effect_set_texture_srgb(image, texture);
+        gs_projection_push();
+        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+        while (gs_effect_loop(effect, "Draw"))
+            gs_draw_sprite(texture, 0, static_cast<uint32_t>(ctx->compW),
+                           static_cast<uint32_t>(ctx->compH));
+        gs_projection_pop();
         return;
     }
 
@@ -1725,6 +1705,7 @@ const obs_source_info kCompositionInfo = [] {
     info.get_name = compositionName;
     info.create = compositionCreate;
     info.destroy = compositionDestroy;
+    info.update = compositionUpdate;
     info.get_width = compositionWidth;
     info.get_height = compositionHeight;
     info.video_tick = compositionTick;
@@ -1748,6 +1729,112 @@ const obs_source_info kAudioBusInfo = [] {
 
 } // namespace
 #endif
+
+bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH) {
+#if defined(RONA_HAVE_OBS)
+    if (!region.valid() || viewW <= 0 || viewH <= 0) return false;
+
+    CompositionStub* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        for (CompositionStub* candidate : g_contexts) {
+            if (candidate->isPreview) continue;
+            ctx = candidate;
+            break;
+        }
+    }
+    if (!ctx) return false;
+
+    gs_texture_t* texture = renderCanvas(ctx);
+    if (!texture) return false;
+    gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    if (!effect) return false;
+
+    // Same presentation path as OBS's program preview: the canvas texture is drawn into the
+    // monitor with a plain scale/translate, so the composition can never be stretched.
+    gs_effect_set_texture_srgb(gs_effect_get_param_by_name(effect, "image"), texture);
+    const bool previousSrgb = gs_framebuffer_srgb_enabled();
+    gs_enable_framebuffer_srgb(true);
+    gs_projection_push();
+    gs_ortho(0.0f, static_cast<float>(viewW), 0.0f, static_cast<float>(viewH), -100.0f, 100.0f);
+    gs_matrix_push();
+    gs_matrix_translate3f(region.x, region.y, 0.0f);
+    while (gs_effect_loop(effect, "Draw")) {
+        gs_draw_sprite(texture, 0, static_cast<uint32_t>(std::lround(region.w)),
+                       static_cast<uint32_t>(std::lround(region.h)));
+    }
+    gs_matrix_pop();
+    gs_projection_pop();
+    gs_enable_framebuffer_srgb(previousSrgb);
+    return true;
+#else
+    (void)region;
+    (void)viewW;
+    (void)viewH;
+    return false;
+#endif
+}
+
+void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
+#if defined(RONA_HAVE_OBS)
+    if (!g_mix || !region.valid() || viewW <= 0 || viewH <= 0) return;
+
+    TransformEditState edit;
+    core::Clip clip;
+    bool haveClip = false;
+    float compW = 1280.0f;
+    float compH = 720.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        edit = g_mix->transformEdit;
+        if (edit.clip_id == 0 || !g_mix->comp) return;
+        compW = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->width)));
+        compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
+        for (const auto& layer : g_mix->comp->layers)
+            for (const auto& slot : layer.clips)
+                if (slot && slot->id == edit.clip_id) {
+                    clip = *slot;
+                    haveClip = true;
+                }
+    }
+    if (!haveClip) return;
+
+    CompositionStub* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        for (CompositionStub* candidate : g_contexts) {
+            if (candidate->isPreview) continue;
+            ctx = candidate;
+            break;
+        }
+    }
+    if (!ctx) return;
+
+    float srcW = compW;
+    float srcH = compH;
+    {
+        std::lock_guard<std::mutex> lock(ctx->videosMutex);
+        const auto found = ctx->videos.find(clip.id);
+        if (found != ctx->videos.end() && found->second.src) {
+            const uint32_t width = obs_source_get_width(found->second.src);
+            const uint32_t height = obs_source_get_height(found->second.src);
+            if (width > 0 && height > 0) {
+                srcW = static_cast<float>(width);
+                srcH = static_cast<float>(height);
+            }
+        }
+    }
+
+    const core::TransformRect rect = core::clipItemRect(clip, compW, compH, srcW, srcH);
+    const matrix4 ortho = orthoFor(static_cast<float>(viewW), static_cast<float>(viewH));
+    drawTransformGizmo(ctx, rect, ortho, region.x, region.y, region.w / compW,
+                       region.h / compH, edit.hover, edit.drag);
+#else
+    (void)region;
+    (void)viewW;
+    (void)viewH;
+#endif
+}
 
 void setMixState(MixState* state) {
 #if defined(RONA_HAVE_OBS)

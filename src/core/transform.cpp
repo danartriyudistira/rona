@@ -8,6 +8,38 @@ namespace {
 
 } // namespace
 
+FitRegion fitRegion(float canvasW, float canvasH, float viewW, float viewH, FitMode mode) {
+    FitRegion region;
+    if (canvasW <= 0.0f || canvasH <= 0.0f || viewW <= 0.0f || viewH <= 0.0f) return region;
+
+    switch (mode) {
+    case FitMode::Stretch:
+        region.w = viewW;
+        region.h = viewH;
+        break;
+    case FitMode::OneToOne:
+        region.w = canvasW;
+        region.h = canvasH;
+        break;
+    case FitMode::Fill: {
+        const float scale = std::max(viewW / canvasW, viewH / canvasH);
+        region.w = canvasW * scale;
+        region.h = canvasH * scale;
+        break;
+    }
+    case FitMode::Fit:
+    default: {
+        const float scale = std::min(viewW / canvasW, viewH / canvasH);
+        region.w = canvasW * scale;
+        region.h = canvasH * scale;
+        break;
+    }
+    }
+    region.x = (viewW - region.w) * 0.5f;
+    region.y = (viewH - region.h) * 0.5f;
+    return region;
+}
+
 void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, float sourceH,
                   float& width, float& height) {
     width = 0.0f;

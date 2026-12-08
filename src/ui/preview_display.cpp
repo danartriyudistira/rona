@@ -2,14 +2,19 @@
 
 #include <QFocusEvent>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
-#include "render/mix_state.h"
+#include "core/transform.h"
+#include "render/composition_source.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -62,20 +67,52 @@ void PreviewDisplay::setInteractionSource(void* source) {
 
 void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
+    updateViewSize();
     ensureDisplay();
-    const qreal dpr = devicePixelRatioF();
 }
 
 void PreviewDisplay::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    updateViewSize();
     ensureDisplay();
-    const qreal dpr = devicePixelRatioF();
 #if defined(RONA_HAVE_OBS)
     if (display_) {
-        obs_display_resize(display_, static_cast<uint32_t>(width() * dpr),
-                           static_cast<uint32_t>(height() * dpr));
+        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
+                           static_cast<uint32_t>(viewH_));
     }
 #endif
+}
+
+void PreviewDisplay::updateViewSize() {
+    const qreal dpr = devicePixelRatioF();
+    viewW_ = std::max(1, static_cast<int>(std::lround(width() * dpr)));
+    viewH_ = std::max(1, static_cast<int>(std::lround(height() * dpr)));
+}
+
+core::FitRegion PreviewDisplay::canvasRegion(float viewW, float viewH) const {
+    return core::fitRegion(static_cast<float>(std::max(compW_, 0)),
+                           static_cast<float>(std::max(compH_, 0)), viewW, viewH, fitMode_);
+}
+
+void PreviewDisplay::setFitMode(core::FitMode mode) {
+    if (fitMode_ == mode) return;
+    fitMode_ = mode;
+    update();
+}
+
+void PreviewDisplay::contextMenuEvent(QContextMenuEvent* event) {
+    QMenu menu(this);
+    auto addMode = [&](const QString& text, core::FitMode mode) {
+        QAction* action = menu.addAction(text);
+        action->setCheckable(true);
+        action->setChecked(fitMode_ == mode);
+        connect(action, &QAction::triggered, this, [this, mode] { setFitMode(mode); });
+    };
+    addMode(QStringLiteral("Fit (letterbox)"), core::FitMode::Fit);
+    addMode(QStringLiteral("Fill (crop)"), core::FitMode::Fill);
+    addMode(QStringLiteral("1:1 pixels"), core::FitMode::OneToOne);
+    addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    menu.exec(event->globalPos());
 }
 
 void PreviewDisplay::paintEvent(QPaintEvent*) {
@@ -117,7 +154,28 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
 #if defined(RONA_HAVE_OBS)
     auto* self = static_cast<PreviewDisplay*>(param);
     if (!self->source_) return;
-    obs_source_video_render(static_cast<obs_source_t*>(self->source_));
+    if (self->compW_ <= 0 || self->compH_ <= 0) return;
+
+    // The composition is composed at the project resolution; this callback only presents the
+    // finished frame. Resizing the widget changes the destination rectangle, never the image.
+    const core::FitRegion region = self->canvasRegion(static_cast<float>(self->viewW_),
+                                                      static_cast<float>(self->viewH_));
+    if (!region.valid()) return;
+    if (std::getenv("RONA_FIT_DEBUG") &&
+        (self->fitLogW_ != self->viewW_ || self->fitLogH_ != self->viewH_ ||
+         self->fitLogCanvasW_ != self->compW_ || self->fitLogCanvasH_ != self->compH_)) {
+        self->fitLogW_ = self->viewW_;
+        self->fitLogH_ = self->viewH_;
+        self->fitLogCanvasW_ = self->compW_;
+        self->fitLogCanvasH_ = self->compH_;
+        std::fprintf(stderr, "rona-fit view=%dx%d canvas=%dx%d region=%.1f,%.1f %.1fx%.1f\n",
+                     self->viewW_, self->viewH_, self->compW_, self->compH_,
+                     static_cast<double>(region.x), static_cast<double>(region.y),
+                     static_cast<double>(region.w), static_cast<double>(region.h));
+    }
+    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_)) return;
+    if (self->transformEditing_)
+        render::drawTransformOverlay(region, self->viewW_, self->viewH_);
 #endif
 }
 
@@ -214,22 +272,12 @@ void PreviewDisplay::setTransformHandlers(TransformHandler press, TransformHandl
 
 bool PreviewDisplay::mapToComposition(const QPoint& point, float& x, float& y) const {
     if (compW_ <= 0 || compH_ <= 0 || width() <= 0 || height() <= 0) return false;
-    const double compAspect = static_cast<double>(compW_) / compH_;
-    const double viewAspect = static_cast<double>(width()) / height();
-    double drawW = width();
-    double drawH = height();
-    double offsetX = 0.0;
-    double offsetY = 0.0;
-    if (viewAspect > compAspect) {
-        drawW = height() * compAspect;
-        offsetX = (width() - drawW) * 0.5;
-    } else {
-        drawH = width() / compAspect;
-        offsetY = (height() - drawH) * 0.5;
-    }
-    if (drawW <= 0.0 || drawH <= 0.0) return false;
-    x = static_cast<float>((point.x() - offsetX) * compW_ / drawW);
-    y = static_cast<float>((point.y() - offsetY) * compH_ / drawH);
+    // Same fit math as the renderer, so the gizmo and the pointer always agree.
+    const core::FitRegion region =
+        canvasRegion(static_cast<float>(width()), static_cast<float>(height()));
+    if (!region.valid()) return false;
+    x = static_cast<float>((point.x() - region.x) * compW_ / region.w);
+    y = static_cast<float>((point.y() - region.y) * compH_ / region.h);
     return true;
 }
 

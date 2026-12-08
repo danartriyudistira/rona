@@ -107,6 +107,8 @@ private:
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
     void updateMonitorBorders();
+    /// Pushes the project canvas size to the monitors and the composition source.
+    void syncCanvasSize();
     PreviewDisplay* editDisplay() const;
     /// OBS-style transform editing in the preview monitor.
     void transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
@@ -291,9 +293,6 @@ private:
     double scrubLastSeek_ = -1.0;
     uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
-    void* previewSource2_ = nullptr;
-    /// Composition instance that draws the edit gizmo (studio mode preview).
-    void* previewEditSource_ = nullptr;
     QLabel* previewHeader_ = nullptr;
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;

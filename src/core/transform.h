@@ -36,6 +36,29 @@ struct TransformPoint {
     float y = 0.0f;
 };
 
+/// How a canvas is presented inside a view (a monitor, an output window).
+enum class FitMode : int {
+    Fit = 0,      ///< whole canvas visible, letterbox/pillarbox bars
+    Fill = 1,     ///< canvas covers the view, edges cropped
+    Stretch = 2,  ///< canvas fills the view exactly; the only mode that changes aspect
+    OneToOne = 3, ///< canvas pixels map 1:1 to view pixels, centred and possibly cropped
+};
+
+/// Destination rectangle of the canvas inside a view, in view pixels. Origin top-left.
+/// Fill and OneToOne can extend outside the view (negative x/y, larger w/h); the caller
+/// clips the drawing.
+struct FitRegion {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+    bool valid() const { return w > 0.0f && h > 0.0f; }
+};
+
+/// The single source of truth for canvas presentation. Used by the renderer, the monitor
+/// hit-testing and (later) the output windows, so they can never disagree.
+FitRegion fitRegion(float canvasW, float canvasH, float viewW, float viewH, FitMode mode);
+
 /// Base fit of `sourceW x sourceH` inside `compW x compH` for the clip's resize mode and
 /// box, then the clip's scale and position applied. Rotation is stored, not baked in.
 TransformRect clipItemRect(const Clip& clip, float compW, float compH, float sourceW,

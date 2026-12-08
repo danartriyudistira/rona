@@ -457,6 +457,10 @@ private:
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     comp_ = core::Composition::create_default();
     comp_.name = "Rona Set";
+    // New projects author at 1080p; the core default stays 1280x720 for model parity and
+    // projects bring their own canvas size.
+    comp_.width = 1920;
+    comp_.height = 1080;
 
     const int extraLayers = qEnvironmentVariableIntValue("RONA_LAYERS");
     while (extraLayers > 0 && static_cast<int>(comp_.layers.size()) < extraLayers) {
@@ -506,10 +510,6 @@ MainWindow::~MainWindow() {
     delete preview_;
     preview_ = nullptr;
 #if defined(RONA_HAVE_OBS)
-    if (previewSource2_) {
-        obs_source_release(static_cast<obs_source_t*>(previewSource2_));
-        previewSource2_ = nullptr;
-    }
     if (previewSource_) {
         obs_source_release(static_cast<obs_source_t*>(previewSource_));
         previewSource_ = nullptr;
@@ -621,25 +621,30 @@ void MainWindow::buildUi() {
     auto* newProject = new QPushButton(QStringLiteral("New"), this);
     newProject->setToolTip(QStringLiteral("Reset to an empty set"));
     connect(newProject, &QPushButton::clicked, this, [this] {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_ = core::Composition::create_default();
-        mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
-        mix_.preview.clip.reset();
-        mix_.preview.generation++;
-        mix_.resetGeneration++;
-        errorColumn_.assign(comp_.layers.size(), std::nullopt);
-        previewCell_.reset();
-        lastCell_.reset();
-        projectPath_.clear();
-        ++proxyToken_;
-        transportRuntime_.clear();
-        autopilotBags_.clear();
-        clipboard_.reset();
-        render::clearProxies();
-        render::AudioEngine::instance().clearCache();
-                render::clearExternalPlayheads();
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_ = core::Composition::create_default();
+            comp_.width = 1920;
+            comp_.height = 1080;
+            mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+            mix_.preview.clip.reset();
+            mix_.preview.generation++;
+            mix_.resetGeneration++;
+            errorColumn_.assign(comp_.layers.size(), std::nullopt);
+            previewCell_.reset();
+            lastCell_.reset();
+            projectPath_.clear();
+            ++proxyToken_;
+            transportRuntime_.clear();
+            autopilotBags_.clear();
+            clipboard_.reset();
+            render::clearProxies();
+            render::AudioEngine::instance().clearCache();
+                    render::clearExternalPlayheads();
+        }
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
+        syncCanvasSize();
     });
     bar->addWidget(newProject);
 
@@ -895,27 +900,23 @@ void MainWindow::buildUi() {
 
     // --- preview/output sources ---
 #if defined(RONA_HAVE_OBS)
+    // One composition for the whole project. Both monitors present the same composed frame,
+    // so they can never disagree; the transform gizmo is an overlay drawn by the monitor
+    // that owns the edit surface.
     obs_data_t* settings = obs_data_create();
     obs_data_set_int(settings, "width", comp_.width);
     obs_data_set_int(settings, "height", comp_.height);
-    obs_data_set_int(settings, "edit_surface", 1); // program monitor
     previewSource_ = obs_source_create_private("rona_composition", "Composition", settings);
     obs_data_release(settings);
-    preview_->setSource(previewSource_);
-    preview_->setCompositionSize(comp_.width, comp_.height);
 
-    // Studio mode preview: a second composition instance that draws the transform gizmo.
-    obs_data_t* editSettings = obs_data_create();
-    obs_data_set_int(editSettings, "width", comp_.width);
-    obs_data_set_int(editSettings, "height", comp_.height);
-    obs_data_set_int(editSettings, "edit_surface", 2); // edit preview
-    previewEditSource_ =
-        obs_source_create_private("rona_composition", "Preview", editSettings);
-    obs_data_release(editSettings);
-    clipPreview_->setSource(previewEditSource_);
-    clipPreview_->setCompositionSize(comp_.width, comp_.height);
+    for (PreviewDisplay* display : {clipPreview_, preview_}) {
+        display->setSource(previewSource_);
+        display->setCompositionSize(comp_.width, comp_.height);
+    }
     clipPreview_->setTransformEditing(true);
     preview_->setTransformEditing(false);
+    preview_->setFitMode(core::FitMode::Fit);
+    clipPreview_->setFitMode(core::FitMode::Fit);
 
     auto wireTransform = [this](PreviewDisplay* display) {
         display->setTransformHandlers(
@@ -930,14 +931,6 @@ void MainWindow::buildUi() {
     };
     wireTransform(clipPreview_);
     wireTransform(preview_);
-
-    // The clip cue keeps working through the engine; it no longer owns a monitor.
-    obs_data_t* previewSettings = obs_data_create();
-    obs_data_set_int(previewSettings, "width", comp_.width);
-    obs_data_set_int(previewSettings, "height", comp_.height);
-    obs_data_set_bool(previewSettings, "preview", true);
-    previewSource2_ = obs_source_create_private("rona_composition", "Clip Preview", previewSettings);
-    obs_data_release(previewSettings);
 
     setStudioMode(studioMode_);
 #endif
@@ -2254,6 +2247,25 @@ PreviewDisplay* MainWindow::editDisplay() const {
     return studioMode_ ? clipPreview_ : preview_;
 }
 
+void MainWindow::syncCanvasSize() {
+    const int width = static_cast<int>(comp_.width);
+    const int height = static_cast<int>(comp_.height);
+    if (clipPreview_) clipPreview_->setCompositionSize(width, height);
+    if (preview_) preview_->setCompositionSize(width, height);
+#if defined(RONA_HAVE_OBS)
+    if (previewSource_) {
+        obs_data_t* settings = obs_data_create();
+        obs_data_set_int(settings, "width", width);
+        obs_data_set_int(settings, "height", height);
+        obs_source_update(static_cast<obs_source_t*>(previewSource_), settings);
+        obs_data_release(settings);
+    }
+#endif
+    if (outputRes_)
+        outputRes_->setText(
+            QStringLiteral("PROGRAM  %1x%2").arg(width).arg(height));
+}
+
 void MainWindow::updateMonitorBorders() {
     // Red border marks the surface that owns the transform gizmo, like an OBS guide.
     const QString red =
@@ -3459,6 +3471,7 @@ void MainWindow::openProjectPath(const QString& path) {
     refreshGrid();
     lastCell_.reset();
     rebuildInspector();
+    syncCanvasSize();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
 

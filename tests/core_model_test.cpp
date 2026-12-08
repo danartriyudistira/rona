@@ -653,6 +653,50 @@ TEST_CASE("clip item rect: resize modes, position and scale") {
     REQUIRE(rect.h == Catch::Approx(300.0f * 480.0f / 640.0f * 0.25f));
 }
 
+TEST_CASE("fit region keeps the canvas aspect for every mode but stretch") {
+    using rona::core::FitMode;
+    using rona::core::fitRegion;
+
+    // 16:9 canvas inside a 345x189 monitor: Fit is the full width, bars top and bottom.
+    auto region = fitRegion(1920.0f, 1080.0f, 345.0f, 189.0f, FitMode::Fit);
+    REQUIRE(region.w == Catch::Approx(336.0f));
+    REQUIRE(region.h == Catch::Approx(189.0f));
+    REQUIRE(region.x == Catch::Approx(4.5f));
+    REQUIRE(region.y == Catch::Approx(0.0f));
+
+    // The canvas aspect survives every mode that is not Stretch.
+    for (FitMode mode : {FitMode::Fit, FitMode::Fill, FitMode::OneToOne}) {
+        const auto r = fitRegion(1920.0f, 1080.0f, 400.0f, 300.0f, mode);
+        REQUIRE(r.w / r.h == Catch::Approx(1920.0f / 1080.0f));
+        REQUIRE(r.x == Catch::Approx((400.0f - r.w) * 0.5f));
+        REQUIRE(r.y == Catch::Approx((300.0f - r.h) * 0.5f));
+    }
+
+    // Fill covers the view.
+    region = fitRegion(1920.0f, 1080.0f, 400.0f, 300.0f, FitMode::Fill);
+    REQUIRE(region.h == Catch::Approx(300.0f));
+    REQUIRE(region.w == Catch::Approx(533.3333f));
+    REQUIRE(region.x == Catch::Approx(-66.6666f));
+
+    // Stretch is the only mode that follows the view aspect exactly.
+    region = fitRegion(1920.0f, 1080.0f, 400.0f, 300.0f, FitMode::Stretch);
+    REQUIRE(region.x == Catch::Approx(0.0f));
+    REQUIRE(region.y == Catch::Approx(0.0f));
+    REQUIRE(region.w == Catch::Approx(400.0f));
+    REQUIRE(region.h == Catch::Approx(300.0f));
+
+    // 1:1 maps canvas pixels to view pixels.
+    region = fitRegion(1920.0f, 1080.0f, 800.0f, 600.0f, FitMode::OneToOne);
+    REQUIRE(region.w == Catch::Approx(1920.0f));
+    REQUIRE(region.h == Catch::Approx(1080.0f));
+    REQUIRE(region.x == Catch::Approx(-560.0f));
+    REQUIRE(region.y == Catch::Approx(-240.0f));
+
+    // Degenerate sizes never divide by zero.
+    region = fitRegion(0.0f, 0.0f, 400.0f, 300.0f, FitMode::Fit);
+    REQUIRE_FALSE(region.valid());
+}
+
 TEST_CASE("transform hit test finds body, handles and ignores outside") {
     using rona::core::TransformHandle;
     rona::core::TransformRect rect;
