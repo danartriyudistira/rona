@@ -1,6 +1,7 @@
 #include "ui/main_window.h"
 
 #include <QColor>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -732,11 +733,21 @@ void MainWindow::buildUi() {
     auto* modeRow = new QHBoxLayout();
     modeRow->addWidget(previewHeader);
     modeRow->addStretch(1);
+    liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
+    liveButton_->setCheckable(true);
+    liveButton_->setToolTip(
+        QStringLiteral("Live: triggers and transform edits go straight to the output"));
+    liveButton_->setFixedHeight(20);
+    liveButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+        "color:#8E8E93;font-size:10px;padding:0 6px;}"
+        "QPushButton:checked{border-color:#FF375F;color:#FF375F;}"));
+    modeRow->addWidget(liveButton_);
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
     studioButton_->setChecked(true);
     studioButton_->setToolTip(
-        QStringLiteral("Studio mode: preview and program. Off: one program monitor."));
+        QStringLiteral("Studio: the preview is private until Take sends it to the output"));
     studioButton_->setFixedHeight(20);
     studioButton_->setStyleSheet(QStringLiteral(
         "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
@@ -744,6 +755,15 @@ void MainWindow::buildUi() {
         "QPushButton:checked{border-color:#FF375F;color:#FF375F;}"));
     modeRow->addWidget(studioButton_);
     monitorLayout->addLayout(modeRow);
+
+    auto* modeGroup = new QButtonGroup(this);
+    modeGroup->setExclusive(true);
+    modeGroup->addButton(liveButton_, 0);
+    modeGroup->addButton(studioButton_, 1);
+    connect(modeGroup, &QButtonGroup::idToggled, this, [this](int id, bool checked) {
+        if (!checked) return;
+        setStudioMode(id == 1);
+    });
 
     // OBS-style: the preview monitor is the edit surface (transform gizmo, red border), the
     // program monitor shows the clean output.
@@ -800,9 +820,6 @@ void MainWindow::buildUi() {
     preview_->setMinimumHeight(120);
     programFrameLayout->addWidget(preview_);
     monitorLayout->addWidget(programFrame_, 1);
-
-    connect(studioButton_, &QPushButton::toggled, this,
-            [this](bool on) { setStudioMode(on); });
 
 
     monitorLayout->addSpacing(4);
@@ -1016,8 +1033,9 @@ void MainWindow::buildUi() {
     status_ = new QLabel(QStringLiteral("Ready"), this);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
-        QStringLiteral("1-9 columns  ·  click triggers  ·  TAKE sends preview to program (Ctrl+Enter)  "
-                       "·  right-click empty cell to add a source  ·  drop files on a cell"),
+        QStringLiteral("1-9 columns  ·  click triggers  ·  Live: edits go to output  ·  Studio: "
+                       "Take (Ctrl+Enter) sends preview to program  ·  right-click empty cell to "
+                       "add a source"),
         this);
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -2386,7 +2404,9 @@ Qt::CursorShape cursorForHandle(core::TransformHandle handle) {
 } // namespace
 
 PreviewDisplay* MainWindow::editDisplay() const {
-    return studioMode_ ? clipPreview_ : preview_;
+    // The preview monitor is always the edit surface (gizmo); in Live the program shows the
+    // same live canvas, in Studio it shows the taken snapshot.
+    return clipPreview_;
 }
 
 void MainWindow::syncCanvasSize() {
@@ -2701,12 +2721,16 @@ void MainWindow::setStudioMode(bool on) {
         QSignalBlocker block(studioButton_);
         studioButton_->setChecked(on);
     }
+    if (liveButton_ && liveButton_->isChecked() == on) {
+        QSignalBlocker block(liveButton_);
+        liveButton_->setChecked(!on);
+    }
     if (studioAction_ && studioAction_->isChecked() != on) {
         QSignalBlocker block(studioAction_);
         studioAction_->setChecked(on);
     }
-    if (previewHeader_) previewHeader_->setVisible(on);
-    if (previewFrame_) previewFrame_->setVisible(on);
+    // Both modes keep PREVIEW and PROGRAM on screen; only PROGRAM's content differs: the taken
+    // snapshot in studio, the live canvas in Live.
     if (takeButton_) takeButton_->setVisible(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2714,11 +2738,10 @@ void MainWindow::setStudioMode(bool on) {
         mix_.transformEdit.drag = 0;
         mix_.transformEdit.hover = 0;
     }
-    if (clipPreview_) clipPreview_->setTransformEditing(on);
-    if (preview_) preview_->setTransformEditing(!on);
-    // In studio the program monitor shows the taken snapshot; without studio the single
-    // monitor is live and directly editable, like OBS. Outputs follow the same rule: they show
-    // the program snapshot in studio and the live canvas otherwise.
+    if (clipPreview_) clipPreview_->setTransformEditing(true);
+    if (preview_) preview_->setTransformEditing(false);
+    // In studio the program monitor shows the taken snapshot; in Live it is the live canvas,
+    // so a transform on the preview is visible on the program immediately (Resolume style).
     if (preview_) preview_->setProgramCanvas(on);
     for (OutputWindow* output : outputs_)
         if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);

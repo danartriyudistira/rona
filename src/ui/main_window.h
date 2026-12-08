@@ -236,7 +236,6 @@ private:
     QSlider* crossfader_ = nullptr;
     QPushButton* playPause_ = nullptr;
     QPushButton* cueButton_ = nullptr;
-    QPushButton* liveButton_ = nullptr;
     QSlider* scrub_ = nullptr;
     QLabel* previewTime_ = nullptr;
     QLabel* outputRes_ = nullptr;
@@ -324,6 +323,7 @@ private:
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
+    QPushButton* liveButton_ = nullptr;
     QPushButton* takeButton_ = nullptr;
     QAction* studioAction_ = nullptr;
     bool studioMode_ = true;

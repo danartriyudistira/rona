@@ -906,7 +906,7 @@ lewat Timeline/BPM/Envelope/FFT (kunci `transform/pos_x`, `transform/pos_y`,
 
 - Kotak seleksi + 8 handle skala digambar oleh libobs **di atas frame yang sudah di-blit**
   (Qt tidak bisa menimpa window native itu). Monitor yang punya permukaan edit -- PREVIEW di
-  studio mode, PROGRAM di non-studio -- yang menggambar gizmo; monitor lainnya bersih.
+  Studio maupun Live, PREVIEW yang menggambar gizmo; PROGRAM selalu bersih.
 - Yang diedit adalah clip yang sedang di-preview: klik cell (Live) atau Shift+klik untuk
   mencue-nya, lalu drag di monitor PREVIEW. Inspector otomatis pindah ke clip itu.
 - Drag badan = geser; drag handle sudut/sisi = skala; Shift = jaga rasio; Alt = dari pusat;
@@ -996,8 +996,8 @@ kanvas saat start (tanpa klik).
 - Tombol **Fullscreen** di toolbar (atau View > Fullscreen Output) membuka/menutup output
   fullscreen di layar tempat window Rona berada.
 - Output menggambar **texture kanvas yang sama** (cache per frame, jadi tidak ada render scene
-  tambahan), tanpa gizmo/guide. Di studio mode output menampilkan **program** (snapshot take);
-  di non-studio output menampilkan canvas **live**, sama seperti monitor program.
+  tambahan), tanpa gizmo/guide. Di mode Studio output menampilkan **program** (snapshot take);
+  di mode Live output menampilkan canvas **live**, sama seperti monitor program.
 - Resolusi output = resolusi layar/window, sedangkan kanvas tetap di resolusi project: 1080x1920
   di layar 1920x1080 tampil pillarbox, 1280x720 tampil penuh. Mengubah kanvas saat output
   terbuka langsung dikirim ke semua output.
@@ -1016,7 +1016,7 @@ Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed)
   letterbox yang tidak perlu; kalau dock terlalu pendek, Fit yang mengambil alih. Frame dan
   display di-cap bersama supaya tidak mengambang.
 - **Monitor tersembunyi berhenti merender.** `obs_display_set_enabled(false)` saat hide
-  (PREVIEW di non-studio, display yang ditutup), jadi tidak ada blit ke widget yang tidak
+  (dock tersembunyi, display yang ditutup), jadi tidak ada blit ke widget yang tidak
   terlihat.
 - **Safe Area Guide** ada di View menu (sama dengan item di klik kanan monitor edit) dan hanya
   digambar di monitor edit.
@@ -1025,35 +1025,36 @@ Catatan: `previewSource2_` (konteks clip-preview lama) sudah tidak dipakai dan `
 tidak pernah dirender; transport Play/Cue/scrub baru hidup lagi setelah dibersihkan di tahap
 berikut.
 
-### Monitor: studio mode dan non-studio (gaya OBS)
+### Monitor: mode Live dan Studio
 
-Dock Monitors mengikuti OBS:
+Dock Monitors selalu menampilkan **PREVIEW** (permukaan edit: gizmo + guide) dan **PROGRAM**
+(output). Dua tombol mode di kanan header PREVIEW menentukan hubungan keduanya:
 
-- **Studio mode** (default): **PREVIEW** di atas, **TAKE** dan **Studio** di kanan header preview,
-  **PROGRAM** di bawah. PREVIEW adalah permukaan edit (gizmo + guide) dan menampilkan komposisi
-  yang sedang dibangun. PROGRAM menampilkan **snapshot** yang terakhir di-take -- pilihan clip
-  dan transform di preview **tidak** bocor ke program sampai tombol **TAKE** (atau Ctrl+Enter)
-  ditekan. Take adalah cut.
-- **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo) dan
-  isinya live -- trigger dan transform langsung terlihat, seperti OBS tanpa studio mode.
-- Tombol **Take** (kirim PREVIEW ke PROGRAM, cut) ada di baris header PROGRAM, rata kanan
-  sejajar dengan `PROGRAM 1920x1080 · Fit`, dengan ukuran dan gaya yang sama seperti Studio;
-  **Ctrl+Enter** juga men-take.
-- Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode.
-  Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong;
-  PREVIEW disembunyikan saat non-studio.
-- Monitor tidak lagi punya garis tepi merah. Penanda edit adalah **kotak transform merah**
+- **Live** (seperti Resolume): trigger dan transform di preview **langsung** tampil di program
+  dan di output, realtime. Tidak ada Take. `Live` ditandai menyala.
+- **Studio** (default, gaya OBS): program menampilkan **snapshot** yang terakhir di-take --
+  pilihan clip dan transform di preview **tidak** bocor sampai **Take** ditekan (cut).
+  Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong.
+
+Detail:
+
+- Tombol **Live** dan **Studio** sejajar di kanan header PREVIEW, exclusive (satu selalu aktif).
+  Menu **View > Studio Mode** mengikuti mode Studio.
+- Tombol **Take** hanya tampil di Studio, di baris header PROGRAM, rata kanan sejajar dengan
+  `PROGRAM 1920x1080 · Fit`; **Ctrl+Enter** juga men-take.
+- Monitor tidak punya garis tepi merah. Penanda edit adalah **kotak transform merah**
   (outline + handle) pada frame source yang sedang dipilih, seperti OBS.
 
 Implementasi: `MixState::program` adalah salinan `Composition` + runtime layer. Renderer
 membangun scene kedua (`Rona Program`) dari salinan itu, memakai sumber clip yang sama (tidak
 ada decoder kedua, tidak ada audio ganda) -- hanya transform/pilihan clip yang berbeda.
+Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua).
 Opacity filter tetap per-source seperti filter OBS, jadi nilainya ditulis oleh canvas yang
 sedang render (dicatat di `sourceLooks` per source, bukan per slot).
 
 Yang diedit tetap clip yang dipilih: klik clip di monitor edit memilih yang paling atas di
 titik itu (layer atas -> bawah), lalu drag/scale seperti biasa. Di studio, perubahan itu hanya
-tampil di PREVIEW sampai di-take.
+tampil di PREVIEW sampai di-take; di Live langsung terlihat di PROGRAM.
 
 Monitor clip (Play/Cue/scrub) dihapus dari dock; transport clip sudah ada di Clip Inspector
 (baris tombol play/pause/restart + slider posisi + trim).
