@@ -100,6 +100,7 @@ private:
     void addVideosDialog();
     void tick();
     void clearLayer(int layer);
+    void renameLayer(int layer);
     void ejectLayer(int layer);
     void clearClip(int layer, int column);
     void copyClip(int layer, int column);
@@ -253,9 +254,19 @@ private:
     std::unordered_map<uint64_t, QPixmap> thumbs_;
     std::vector<QPushButton*> headers_;
     std::vector<QSlider*> opacitySliders_;
+    std::vector<QSlider*> masterSliders_;
+    std::vector<QSlider*> volumeSliders_;
     std::vector<QComboBox*> blendBoxes_;
-    std::vector<QComboBox*> sideBoxes_;
-    std::vector<QLabel*> layerLabels_;
+    std::vector<QComboBox*> transitionBlendBoxes_;
+    std::vector<QDoubleSpinBox*> transitionSpins_;
+    std::vector<QPushButton*> bypassButtons_;
+    std::vector<QPushButton*> soloButtons_;
+    std::vector<QPushButton*> busA_;
+    std::vector<QPushButton*> busB_;
+    std::vector<QPushButton*> colorDots_;
+    std::vector<QWidget*> strips_;
+    std::vector<QPushButton*> layerLabels_;
+    int selectedLayer_ = -1;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
     struct TransportRuntime {
         double manualTime = -1.0;

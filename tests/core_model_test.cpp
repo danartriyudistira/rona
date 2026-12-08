@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "core/gain.h"
 #include "core/model.h"
 #include "core/playback.h"
 #include "core/project.h"
@@ -837,4 +838,132 @@ TEST_CASE("transform snapping pulls edges and centre onto the canvas guides") {
     snap = rona::core::snapOffset(rect, 1280.0f, 720.0f, 8.0f);
     REQUIRE(snap.snappedX);
     REQUIRE(rect.cx + snap.dx == Catch::Approx(640.0f));
+}
+
+TEST_CASE("layer control fields round-trip and default for legacy projects") {
+    Layer layer;
+    layer.name = "Deck";
+    layer.opacity = 0.6f;
+    layer.master = 0.75f;
+    layer.volume = 0.4f;
+    layer.pan = -0.3f;
+    layer.transition_blend = BlendMode::Screen;
+    layer.ignore_column = 1;
+    layer.color = 4;
+
+    const json encoded = layer;
+    const auto back = encoded.get<Layer>();
+    REQUIRE(back == layer);
+    REQUIRE(back.master == Catch::Approx(0.75f));
+    REQUIRE(back.volume == Catch::Approx(0.4f));
+    REQUIRE(back.pan == Catch::Approx(-0.3f));
+    REQUIRE(back.transition_blend.has_value());
+    REQUIRE(*back.transition_blend == BlendMode::Screen);
+    REQUIRE(back.ignore_column == 1);
+    REQUIRE(back.color == 4);
+
+    const json legacy = {{"name", "Old"}, {"opacity", 0.5f}};
+    const auto old = legacy.get<Layer>();
+    REQUIRE(old.master == Catch::Approx(1.0f));
+    REQUIRE(old.volume == Catch::Approx(1.0f));
+    REQUIRE(old.pan == Catch::Approx(0.0f));
+    REQUIRE_FALSE(old.transition_blend.has_value());
+    REQUIRE(old.ignore_column == 0);
+    REQUIRE(old.color == 0);
+}
+
+TEST_CASE("layer gain combines M, A, V, gate and crossfader") {
+    Layer layer;
+    Crossfader crossfader;
+    crossfader.position = 0.5f;
+    Clip clip;
+    clip.volume_db = 0.0f;
+    clip.pan = 0.0f;
+
+    LayerGain gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+    REQUIRE(gain.pan == Catch::Approx(0.0f));
+
+    // M kills video and audio.
+    layer.master = 0.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.0f));
+    layer.master = 1.0f;
+
+    // V only affects video, A only affects audio.
+    layer.opacity = 0.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+    layer.opacity = 1.0f;
+    layer.volume = 0.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.0f));
+    layer.volume = 1.0f;
+
+    // Bypass gates both tracks.
+    layer.bypass = true;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.0f));
+    layer.bypass = false;
+
+    // Solo elsewhere gates this layer, solo on this layer keeps it open.
+    gain = layerGain(layer, crossfader, 1.0f, &clip, true);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.0f));
+    layer.solo = true;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, true);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+    layer.solo = false;
+
+    // Clip volume is applied to audio only.
+    clip.volume_db = -6.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.501187f));
+    clip.volume_db = 0.0f;
+
+    // Crossfader endpoints silence the opposite side; None ignores the position.
+    layer.crossfade = CrossfadeSide::A;
+    crossfader.position = 1.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    REQUIRE(gain.audio == Catch::Approx(0.0f));
+    crossfader.position = 0.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+    layer.crossfade = CrossfadeSide::B;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.0f));
+    layer.crossfade = CrossfadeSide::None;
+    crossfader.position = 0.25f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+
+    // Composition master multiplies both tracks.
+    gain = layerGain(layer, crossfader, 0.5f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(0.5f));
+    REQUIRE(gain.audio == Catch::Approx(0.5f));
+}
+
+TEST_CASE("layer and clip pan are clamped to the stereo field") {
+    Layer layer;
+    Crossfader crossfader;
+    Clip clip;
+    layer.pan = 0.9f;
+    clip.pan = 0.5f;
+    REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(1.0f));
+    layer.pan = -0.9f;
+    clip.pan = -0.5f;
+    REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-1.0f));
+    layer.pan = 0.25f;
+    clip.pan = -0.5f;
+    REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-0.25f));
 }

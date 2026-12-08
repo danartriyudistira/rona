@@ -33,6 +33,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QScreen>
@@ -93,6 +94,51 @@ namespace {
 
 const char* kBlendNames[] = {"Normal", "Add", "Screen", "Multiply", "Overlay",
                              "Difference", "Lighten", "Darken", "Subtract"};
+
+/// Transition blend choices: nullopt keeps the layer's compositing blend, Normal is an
+/// alpha/dissolve, the rest cross-fade through that blend mode.
+const char* kTransitionBlendNames[] = {"Layer", "Alpha", "Add", "Screen", "Multiply"};
+const core::BlendMode kTransitionBlends[] = {core::BlendMode::Normal, core::BlendMode::Normal,
+                                             core::BlendMode::Add, core::BlendMode::Screen,
+                                             core::BlendMode::Multiply};
+
+int transitionBlendIndex(const std::optional<core::BlendMode>& blend) {
+    if (!blend) return 0;
+    switch (*blend) {
+        case core::BlendMode::Add: return 2;
+        case core::BlendMode::Screen: return 3;
+        case core::BlendMode::Multiply: return 4;
+        default: return 1;
+    }
+}
+
+/// Layer colour tags. Index 0 is the default teal, so an untouched project is already legible.
+const char* kLayerColors[] = {"#4FE6DA", "#FF453A", "#FF9F0A", "#FFD60A", "#30D158", "#BF5AF2"};
+
+/// Vertical fader that resets to unity on double click, like Resolume's M/A/V strips.
+class FaderSlider : public QSlider {
+public:
+    explicit FaderSlider(QWidget* parent = nullptr) : QSlider(Qt::Vertical, parent) {}
+
+protected:
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        setValue(maximum());
+        event->accept();
+    }
+};
+
+/// Layer name acts as a select button and renames on double click.
+class LayerNameButton : public QPushButton {
+public:
+    explicit LayerNameButton(QWidget* parent = nullptr) : QPushButton(parent) {}
+    std::function<void()> onDoubleClick;
+
+protected:
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (onDoubleClick) onDoubleClick();
+        event->accept();
+    }
+};
 
 QColor clipColor(uint64_t id) {
     const double hue = std::fmod(static_cast<double>(id) * 0.61803398875, 1.0);
@@ -1229,39 +1275,86 @@ void MainWindow::clearAllLayers() {
 }
 QWidget* MainWindow::makeLayerStrip(int layer) {
     auto* strip = new QWidget();
+    strip->setObjectName(QStringLiteral("layerStrip"));
     strip->setFixedSize(220, 96);
     auto* v = new QVBoxLayout(strip);
-    v->setContentsMargins(6, 4, 6, 4);
-    v->setSpacing(3);
+    v->setContentsMargins(5, 2, 5, 2);
+    v->setSpacing(1);
 
-    auto* name = new QLabel(QString::fromStdString(comp_.layers[layer].name), strip);
-    name->setStyleSheet(QStringLiteral("color:#d7e2f0;font-weight:600;"));
-    layerLabels_[layer] = name;
-    v->addWidget(name);
+    const core::Layer& model = comp_.layers[layer];
 
+    // Row 1: Color tag, selectable name, layer menu.
     auto* row1 = new QHBoxLayout();
-    auto* opacity = new QSlider(Qt::Horizontal, strip);
-    opacity->setRange(0, 100);
-    opacity->setValue(static_cast<int>(comp_.layers[layer].opacity * 100.0f));
-    connect(opacity, &QSlider::valueChanged, this, [this, layer](int value) {
+    row1->setSpacing(3);
+    auto* dot = new QPushButton(strip);
+    dot->setFixedSize(10, 10);
+    dot->setCursor(Qt::PointingHandCursor);
+    dot->setToolTip(QStringLiteral("Layer Color"));
+    auto pickColor = [this, layer](int color) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].opacity = static_cast<float>(value) / 100.0f;
+        comp_.layers[layer].color = color;
+        refreshGrid();
+    };
+    connect(dot, &QPushButton::clicked, this, [this, dot, pickColor] {
+        QMenu menu(dot);
+        for (int i = 0; i < 6; ++i) {
+            QAction* action = menu.addAction(QStringLiteral("Color %1").arg(i + 1));
+            connect(action, &QAction::triggered, this, [pickColor, i] { pickColor(i); });
+        }
+        menu.exec(dot->mapToGlobal(QPoint(0, dot->height())));
     });
-    auto* blend = new QComboBox(strip);
-    for (const char* blendName : kBlendNames) blend->addItem(QString::fromLatin1(blendName));
-    blend->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
-    connect(blend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].blend = static_cast<core::BlendMode>(index);
+
+    auto* name = new LayerNameButton(strip);
+    name->setFlat(true);
+    name->setText(QString::fromStdString(model.name));
+    name->setCursor(Qt::PointingHandCursor);
+    name->setFixedHeight(16);
+    name->setStyleSheet(
+        QStringLiteral("QPushButton{background:transparent;border:none;color:#d7e2f0;"
+                       "font-weight:600;font-size:9px;text-align:left;padding:0;}"
+                       "QPushButton:hover{color:#F2F2F7;}"));
+    name->onDoubleClick = [this, layer] { renameLayer(layer); };
+    connect(name, &QPushButton::clicked, this, [this, layer] {
+        selectedLayer_ = layer;
+        refreshGrid();
     });
-    row1->addWidget(opacity, 1);
-    row1->addWidget(blend);
+    layerLabels_[layer] = name;
+
+    auto* menuButton = new QPushButton(QStringLiteral("\u25BE"), strip);
+    menuButton->setFixedSize(16, 14);
+    menuButton->setFlat(true);
+    menuButton->setStyleSheet(QStringLiteral(
+        "QPushButton{background:transparent;border:none;color:#8E8E93;font-size:9px;padding:0;}"
+        "QPushButton:hover{color:#F2F2F7;}"));
+    connect(menuButton, &QPushButton::clicked, this, [this, layer, menuButton, pickColor] {
+        QMenu menu(menuButton);
+        QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
+        connect(rename, &QAction::triggered, this, [this, layer] { renameLayer(layer); });
+        QMenu* ColorMenu = menu.addMenu(QStringLiteral("Color"));
+        for (int i = 0; i < 6; ++i) {
+            QAction* action = ColorMenu->addAction(QStringLiteral("Color %1").arg(i + 1));
+            connect(action, &QAction::triggered, this, [pickColor, i] { pickColor(i); });
+        }
+        menu.exec(menuButton->mapToGlobal(QPoint(0, menuButton->height())));
+    });
+
+    row1->addWidget(dot);
+    row1->addWidget(name, 1);
+    row1->addWidget(menuButton);
     v->addLayout(row1);
 
+    // Row 2: clear, bypass, solo, layer blend mode.
     auto* row2 = new QHBoxLayout();
+    row2->setSpacing(3);
+    auto* clear = new QPushButton(QStringLiteral("X"), strip);
+    clear->setFixedSize(24, 20);
+    clear->setToolTip(QStringLiteral("Clear layer"));
+    connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
     auto* bypass = new QPushButton(QStringLiteral("B"), strip);
     bypass->setCheckable(true);
-    bypass->setFixedWidth(26);
+    bypass->setChecked(model.bypass);
+    bypass->setFixedSize(24, 20);
+    bypass->setToolTip(QStringLiteral("Bypass layer (video and audio)"));
     connect(bypass, &QPushButton::toggled, this, [this, layer](bool on) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.layers[layer].bypass = on;
@@ -1269,48 +1362,171 @@ QWidget* MainWindow::makeLayerStrip(int layer) {
     });
     auto* solo = new QPushButton(QStringLiteral("S"), strip);
     solo->setCheckable(true);
-    solo->setFixedWidth(26);
+    solo->setChecked(model.solo);
+    solo->setFixedSize(24, 20);
+    solo->setToolTip(QStringLiteral("Solo layer"));
     connect(solo, &QPushButton::toggled, this, [this, layer](bool on) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.layers[layer].solo = on;
         refreshGrid();
     });
-    auto* clear = new QPushButton(QStringLiteral("X"), strip);
-    clear->setFixedWidth(26);
-    clear->setToolTip(QStringLiteral("Clear layer"));
-    connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
-    auto* side = new QComboBox(strip);
-    side->addItems({QStringLiteral("-"), QStringLiteral("A"), QStringLiteral("B")});
-    side->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
-    side->setFixedWidth(44);
-    side->setToolTip(QStringLiteral("Crossfader side"));
-    connect(side, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
+    auto* blend = new QComboBox(strip);
+    for (const char* blendName : kBlendNames) blend->addItem(QString::fromLatin1(blendName));
+    blend->setCurrentIndex(static_cast<int>(model.blend));
+    blend->setFixedHeight(20);
+    connect(blend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].crossfade = static_cast<core::CrossfadeSide>(index);
+        comp_.layers[layer].blend = static_cast<core::BlendMode>(index);
     });
-    auto* transition = new QDoubleSpinBox(strip);
-    transition->setRange(0.0, 8.0);
+    row2->addWidget(clear);
+    row2->addWidget(bypass);
+    row2->addWidget(solo);
+    row2->addWidget(blend, 1);
+    v->addLayout(row2);
+
+    // Row 3: M/A/V faders, crossfader side, transition duration and blend.
+    auto* row3 = new QHBoxLayout();
+    row3->setSpacing(2);
+
+    auto addFader = [&](const char* caption, QSlider* slider) {
+        auto* box = new QWidget(strip);
+        box->setFixedWidth(24);
+        auto* column = new QVBoxLayout(box);
+        column->setContentsMargins(0, 0, 0, 0);
+        column->setSpacing(0);
+        slider->setFixedSize(20, 34);
+        column->addWidget(slider, 0, Qt::AlignHCenter);
+        auto* label = new QLabel(QString::fromLatin1(caption), box);
+        label->setAlignment(Qt::AlignCenter);
+        label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:8px;"));
+        column->addWidget(label);
+        row3->addWidget(box);
+    };
+
+    auto* master = new FaderSlider(strip);
+    master->setRange(0, 100);
+    master->setValue(static_cast<int>(std::lround(model.master * 100.0f)));
+    master->setToolTip(QStringLiteral("M - layer master (video + audio), double-click for 100%"));
+    connect(master, &QSlider::valueChanged, this, [this, layer, master](int value) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.layers[layer].master = static_cast<float>(value) / 100.0f;
+        }
+        master->setStyleSheet(value < 100 ? QStringLiteral("QSlider::handle:vertical{background:#C35839;}")
+                                          : QString());
+    });
+    master->setStyleSheet(master->value() < 100
+                              ? QStringLiteral("QSlider::handle:vertical{background:#C35839;}")
+                              : QString());
+    addFader("M", master);
+
+    auto* volume = new FaderSlider(strip);
+    volume->setRange(0, 100);
+    volume->setValue(static_cast<int>(std::lround(model.volume * 100.0f)));
+    volume->setToolTip(QStringLiteral("A - layer audio level, double-click for 100%"));
+    connect(volume, &QSlider::valueChanged, this, [this, layer](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].volume = static_cast<float>(value) / 100.0f;
+    });
+    addFader("A", volume);
+
+    auto* opacity = new FaderSlider(strip);
+    opacity->setRange(0, 100);
+    opacity->setValue(static_cast<int>(std::lround(model.opacity * 100.0f)));
+    opacity->setToolTip(QStringLiteral("V - layer video opacity, double-click for 100%"));
+    connect(opacity, &QSlider::valueChanged, this, [this, layer](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].opacity = static_cast<float>(value) / 100.0f;
+    });
+    addFader("V", opacity);
+
+    auto* busBox = new QWidget(strip);
+    busBox->setFixedWidth(22);
+    auto* busColumn = new QVBoxLayout(busBox);
+    busColumn->setContentsMargins(0, 0, 0, 0);
+    busColumn->setSpacing(1);
+    auto* busA = new QPushButton(QStringLiteral("A"), busBox);
+    busA->setStyleSheet(QStringLiteral("QPushButton{padding:0;font-size:9px;}"));
+    busA->setCheckable(true);
+    busA->setChecked(model.crossfade == core::CrossfadeSide::A);
+    busA->setFixedSize(22, 22);
+    busA->setToolTip(QStringLiteral("Crossfader side A"));
+    auto* busB = new QPushButton(QStringLiteral("B"), busBox);
+    busB->setStyleSheet(QStringLiteral("QPushButton{padding:0;font-size:9px;}"));
+    busB->setCheckable(true);
+    busB->setChecked(model.crossfade == core::CrossfadeSide::B);
+    busB->setFixedSize(22, 22);
+    busB->setToolTip(QStringLiteral("Crossfader side B"));
+    auto syncBus = [this, layer, busA, busB](core::CrossfadeSide side) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.layers[layer].crossfade = side;
+        }
+        const QSignalBlocker blockA(busA);
+        const QSignalBlocker blockB(busB);
+        busA->setChecked(side == core::CrossfadeSide::A);
+        busB->setChecked(side == core::CrossfadeSide::B);
+    };
+    connect(busA, &QPushButton::clicked, this, [syncBus](bool on) {
+        syncBus(on ? core::CrossfadeSide::A : core::CrossfadeSide::None);
+    });
+    connect(busB, &QPushButton::clicked, this, [syncBus](bool on) {
+        syncBus(on ? core::CrossfadeSide::B : core::CrossfadeSide::None);
+    });
+    busColumn->addWidget(busA);
+    busColumn->addWidget(busB);
+    row3->addWidget(busBox);
+
+    auto* transitionBox = new QWidget(strip);
+    transitionBox->setFixedWidth(64);
+    auto* transitionColumn = new QVBoxLayout(transitionBox);
+    transitionColumn->setContentsMargins(0, 0, 0, 0);
+    transitionColumn->setSpacing(1);
+    auto* transition = new QDoubleSpinBox(transitionBox);
+    transition->setRange(0.0, 10.0);
     transition->setDecimals(2);
     transition->setSingleStep(0.25);
-    transition->setValue(comp_.layers[layer].transition_secs);
+    transition->setValue(model.transition_secs);
     transition->setSuffix(QStringLiteral("s"));
-    transition->setFixedWidth(62);
+    transition->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    transition->setFixedSize(64, 20);
+    transition->setToolTip(QStringLiteral("Layer transition duration"));
     connect(transition, &QDoubleSpinBox::valueChanged, this, [this, layer](double value) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.layers[layer].transition_secs = static_cast<float>(value);
     });
-
-    row2->addWidget(bypass);
-    row2->addWidget(solo);
-    row2->addWidget(clear);
-    row2->addWidget(side);
-    row2->addWidget(transition);
-    row2->addStretch();
-    v->addLayout(row2);
+    auto* transitionBlend = new QComboBox(transitionBox);
+    for (const char* blendName : kTransitionBlendNames)
+        transitionBlend->addItem(QString::fromLatin1(blendName));
+    transitionBlend->setCurrentIndex(transitionBlendIndex(model.transition_blend));
+    transitionBlend->setFixedSize(64, 20);
+    transitionBlend->setToolTip(QStringLiteral("Layer transition blend"));
+    connect(transitionBlend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (index <= 0) {
+            comp_.layers[layer].transition_blend.reset();
+        } else {
+            comp_.layers[layer].transition_blend = kTransitionBlends[index];
+        }
+    });
+    transitionColumn->addWidget(transition);
+    transitionColumn->addWidget(transitionBlend);
+    row3->addWidget(transitionBox);
+    row3->addStretch();
+    v->addLayout(row3);
 
     opacitySliders_[layer] = opacity;
+    masterSliders_[layer] = master;
+    volumeSliders_[layer] = volume;
     blendBoxes_[layer] = blend;
-    sideBoxes_[layer] = side;
+    transitionBlendBoxes_[layer] = transitionBlend;
+    transitionSpins_[layer] = transition;
+    bypassButtons_[layer] = bypass;
+    soloButtons_[layer] = solo;
+    busA_[layer] = busA;
+    busB_[layer] = busB;
+    colorDots_[layer] = dot;
+    strips_[layer] = strip;
     return strip;
 }
 
@@ -1329,10 +1545,20 @@ void MainWindow::rebuildGrid() {
     cells_.assign(static_cast<size_t>(layers) * cols, nullptr);
     headers_.assign(cols, nullptr);
     opacitySliders_.assign(layers, nullptr);
+    masterSliders_.assign(layers, nullptr);
+    volumeSliders_.assign(layers, nullptr);
     blendBoxes_.assign(layers, nullptr);
-    sideBoxes_.assign(layers, nullptr);
+    transitionBlendBoxes_.assign(layers, nullptr);
+    transitionSpins_.assign(layers, nullptr);
+    bypassButtons_.assign(layers, nullptr);
+    soloButtons_.assign(layers, nullptr);
+    busA_.assign(layers, nullptr);
+    busB_.assign(layers, nullptr);
+    colorDots_.assign(layers, nullptr);
+    strips_.assign(layers, nullptr);
     layerLabels_.assign(layers, nullptr);
     rowWidgets_.assign(layers, nullptr);
+    if (selectedLayer_ < 0 || selectedLayer_ >= layers) selectedLayer_ = layers > 0 ? 0 : -1;
 
     gridHost_ = new QWidget();
     auto* outer = new QVBoxLayout(gridHost_);
@@ -1617,17 +1843,71 @@ void MainWindow::refreshGrid() {
             cell->setEnabled(!dim);
         }
 
-        if (opacitySliders_[layer]) {
-            QSignalBlocker block(opacitySliders_[layer]);
-            opacitySliders_[layer]->setValue(static_cast<int>(comp_.layers[layer].opacity * 100));
+        auto setFader = [](QSlider* slider, int target) {
+            if (slider && slider->value() != target) {
+                const QSignalBlocker block(slider);
+                slider->setValue(target);
+            }
+        };
+        setFader(opacitySliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].opacity * 100.0f)));
+        setFader(masterSliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].master * 100.0f)));
+        setFader(volumeSliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].volume * 100.0f)));
+        if (layerLabels_[layer]) {
+            const QString name = QString::fromStdString(comp_.layers[layer].name);
+            if (layerLabels_[layer]->text() != name) layerLabels_[layer]->setText(name);
+        }
+        if (colorDots_[layer]) {
+            const int tag = std::clamp(comp_.layers[layer].color, 0, 5);
+            if (colorDots_[layer]->property("tag").toInt() != tag + 1) {
+                colorDots_[layer]->setProperty("tag", tag + 1);
+                colorDots_[layer]->setStyleSheet(
+                    QStringLiteral("QPushButton{background:%1;border:none;border-radius:5px;}")
+                        .arg(QString::fromLatin1(kLayerColors[tag])));
+            }
+        }
+        if (strips_[layer]) {
+            const bool selected = selectedLayer_ == static_cast<int>(layer);
+            if (strips_[layer]->property("selected").toBool() != selected) {
+                strips_[layer]->setProperty("selected", selected);
+                strips_[layer]->setStyleSheet(
+                    QStringLiteral("QWidget#layerStrip{background:#141417;border:1px solid %1;"
+                                   "border-radius:4px;}")
+                        .arg(selected ? QStringLiteral("#4FE6DA") : QStringLiteral("#28282B")));
+            }
         }
         if (blendBoxes_[layer]) {
             QSignalBlocker block(blendBoxes_[layer]);
             blendBoxes_[layer]->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
         }
-        if (sideBoxes_[layer]) {
-            QSignalBlocker block(sideBoxes_[layer]);
-            sideBoxes_[layer]->setCurrentIndex(static_cast<int>(comp_.layers[layer].crossfade));
+        if (transitionBlendBoxes_[layer]) {
+            const int index = transitionBlendIndex(comp_.layers[layer].transition_blend);
+            if (transitionBlendBoxes_[layer]->currentIndex() != index) {
+                const QSignalBlocker block(transitionBlendBoxes_[layer]);
+                transitionBlendBoxes_[layer]->setCurrentIndex(index);
+            }
+        }
+        if (transitionSpins_[layer]) {
+            const double secs = comp_.layers[layer].transition_secs;
+            if (std::fabs(transitionSpins_[layer]->value() - secs) > 0.001) {
+                const QSignalBlocker block(transitionSpins_[layer]);
+                transitionSpins_[layer]->setValue(secs);
+            }
+        }
+        if (bypassButtons_[layer]) {
+            const QSignalBlocker block(bypassButtons_[layer]);
+            bypassButtons_[layer]->setChecked(comp_.layers[layer].bypass);
+        }
+        if (soloButtons_[layer]) {
+            const QSignalBlocker block(soloButtons_[layer]);
+            soloButtons_[layer]->setChecked(comp_.layers[layer].solo);
+        }
+        if (busA_[layer]) {
+            const QSignalBlocker block(busA_[layer]);
+            busA_[layer]->setChecked(comp_.layers[layer].crossfade == core::CrossfadeSide::A);
+        }
+        if (busB_[layer]) {
+            const QSignalBlocker block(busB_[layer]);
+            busB_[layer]->setChecked(comp_.layers[layer].crossfade == core::CrossfadeSide::B);
         }
     }
 
@@ -6665,6 +6945,24 @@ void MainWindow::clearLayer(int layer) {
         rt.queued.reset();
         rt.queuedClear = false;
         if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+    }
+    refreshGrid();
+}
+void MainWindow::renameLayer(int layer) {
+    QString current;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        current = QString::fromStdString(comp_.layers[layer].name);
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Rename Layer"),
+                                               QStringLiteral("Layer name:"), QLineEdit::Normal,
+                                               current, &ok);
+    if (!ok) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.layers[layer].name = name.trimmed().toStdString();
     }
     refreshGrid();
 }

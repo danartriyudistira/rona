@@ -216,6 +216,10 @@ struct Layer {
     float master = 1.0f;
     float volume = 1.0f;
     float pan = 0.0f;
+    /// nullopt = use the layer's compositing blend during the transition.
+    std::optional<BlendMode> transition_blend;
+    int ignore_column = 0; ///< 0 layer determined, 1 ignore, 2 never ignore
+    int color = 0;         ///< 0..5 colour tag
     Modulation opacity_mod{};
     Effect transform = default_transform();
     std::vector<Effect> effects;

@@ -349,6 +349,14 @@ void to_json(json& j, const Layer& v) {
              {"bypass", v.bypass},
              {"solo", v.solo},
              {"transition_secs", v.transition_secs},
+             {"master", v.master},
+             {"volume", v.volume},
+             {"pan", v.pan},
+             {"transition_blend",
+              v.transition_blend ? json(std::string(to_string(*v.transition_blend)))
+                                 : json(nullptr)},
+             {"ignore_column", v.ignore_column},
+             {"color", v.color},
              {"opacity_mod", v.opacity_mod},
              {"transform", v.transform},
              {"effects", v.effects},
@@ -367,6 +375,14 @@ void from_json(const json& j, Layer& v) {
     v.bypass = value_or<bool>(j, "bypass", false);
     v.solo = value_or<bool>(j, "solo", false);
     v.transition_secs = value_or<float>(j, "transition_secs", 0.0f);
+    if (const auto it = j.find("transition_blend"); it != j.end() && it->is_string())
+        v.transition_blend = blend_mode_from(it->get<std::string>());
+    v.ignore_column = value_or<int>(j, "ignore_column", 0);
+    v.color = value_or<int>(j, "color", 0);
+    // M/A/V were added after the first project format, so old projects default to unity.
+    v.master = value_or<float>(j, "master", 1.0f);
+    v.volume = value_or<float>(j, "volume", 1.0f);
+    v.pan = value_or<float>(j, "pan", 0.0f);
     if (const auto it = j.find("opacity_mod"); it != j.end() && it->is_object())
         v.opacity_mod = it->get<Modulation>();
     if (const auto it = j.find("transform"); it != j.end() && it->is_object())

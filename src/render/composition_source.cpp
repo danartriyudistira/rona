@@ -1339,10 +1339,11 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
     for (const LayerView& layer : view.layers) {
         CompositionStub::LayerSlot& slot = ctx->slots[layer.index];
-        const bool skipped = layer.bypass || (view.any_solo && !layer.solo);
 
-        core::Clip const* clip = nullptr;
-        if (!skipped && layer.clip) clip = &*layer.clip;
+        // A gated layer (bypass/solo elsewhere) keeps its scene item and only drops to gain 0.
+        // Removing the item would eject the clip and re-attach it with a media restart when
+        // the gate opens, which loses the playback position.
+        core::Clip const* clip = layer.clip ? &*layer.clip : nullptr;
 
         // Final layer gain from core::layerGain(): V/M/gate/crossfader already applied.
         const float base = layer.video;
@@ -1595,8 +1596,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     std::vector<std::pair<const core::Clip*, const LayerView*>> solids;
     for (const LayerView& layer : view.layers) {
         CompositionStub::LayerSlot& slot = ctx->programSlots[layer.index];
-        const bool skipped = layer.bypass || (view.any_solo && !layer.solo);
-        const core::Clip* clip = (!skipped && layer.clip) ? &*layer.clip : nullptr;
+        const core::Clip* clip = layer.clip ? &*layer.clip : nullptr;
         if (!clip) {
             if (slot.item) {
                 removeSlotItem(slot);
