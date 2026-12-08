@@ -1759,18 +1759,14 @@ void MainWindow::tick() {
     if (time_ >= nextFps_) {
         nextFps_ = time_ + 1.0;
 #if defined(RONA_HAVE_OBS)
-        const uint64_t avg = obs_get_average_frame_time_ns();
         if (fpsLabel_)
-            fpsLabel_->setText(QStringLiteral("%1 fps")
-                                   .arg(avg ? 1e9 / static_cast<double>(avg) : 0.0, 0, 'f', 0));
+            fpsLabel_->setText(
+                QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 0));
 #endif
     }
 
     if (changed || gotThumbs) refreshGrid();
 
-    // Follow the previewed clip: interactive sources (Browser) become clickable once the
-    // renderer has created them, usually one frame after the preview changes.
-    syncPreviewInteraction();
     updateClipModulation();
     updateVirtualInput();
     syncTransformTarget();
@@ -1965,68 +1961,19 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
 }
 
 void MainWindow::setPreview(int layer, int column) {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-    const auto& clips = comp_.layers[layer].clips;
-    if (column < 0 || column >= static_cast<int>(clips.size())) return;
-
-    if (!clips[column]) {
-        mix_.preview.clip.reset();
-        previewCell_.reset();
-    } else {
-        mix_.preview.clip = *clips[column];
-        mix_.preview.generation++;
-        previewCell_ = std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
-    }
-    refreshGrid();
-    syncPreviewInteraction();
-}
-
-void MainWindow::syncPreviewInteraction() {
-#if defined(RONA_HAVE_OBS)
-    uint64_t clipId = 0;
+    // Select without triggering. In Live mode the preview monitor isolates the selected
+    // clip, so this is the "look at it before playing" gesture (Shift+click, P, menu).
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (previewCell_) {
-            const auto [layer, column] = *previewCell_;
-            if (layer < comp_.layers.size()) {
-                const auto& clips = comp_.layers[layer].clips;
-                if (column < clips.size() && clips[column]) clipId = clips[column]->id;
-            }
-        }
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        lastCell_ = std::make_pair(layer, column);
     }
-
-    if (clipId == interactionClipId_) return;
-
-    if (interactionSource_) {
-        if (clipPreview_) clipPreview_->setInteractionSource(nullptr);
-        obs_source_release(static_cast<obs_source_t*>(interactionSource_));
-        interactionSource_ = nullptr;
-    }
-    interactionClipId_ = clipId;
-    if (clipId == 0) return;
-
-    // The renderer creates the source on its first frame after a preview change, so a
-    // miss simply means "try again on the next tick".
-    void* source = render::acquireSource(clipId);
-    if (!source) {
-        interactionClipId_ = 0;
-        return;
-    }
-
-    const uint32_t flags = obs_source_get_output_flags(static_cast<obs_source_t*>(source));
-    if (!(flags & OBS_SOURCE_INTERACTION)) {
-        obs_source_release(static_cast<obs_source_t*>(source));
-        return;
-    }
-
-    interactionSource_ = source;
-    if (clipPreview_) {
-        clipPreview_->setInteractionFitted(true);
-        clipPreview_->setInteractionSource(source);
-    }
-#endif
+    rebuildInspector();
+    refreshGrid();
 }
+
 
 float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config) {
     // Media clips follow their own playhead. Everything else (HTML, image, text, generator)
@@ -3117,32 +3064,36 @@ void MainWindow::syncAudioEngine() {
     const bool forceStretch = qEnvironmentVariableIsSet("RONA_AUDIO_STRETCH");
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
+        // In Studio the audience hears the program (the taken snapshot), not the preview.
+        // Otherwise a trigger that has not been taken would swap the audio while the
+        // program still shows the old clip.
+        const core::Composition* audioComp = &comp_;
+        const std::vector<render::LayerRuntime>* audioLayers = &mix_.layers;
+        if (mix_.studioMode && mix_.program.valid) {
+            audioComp = &mix_.program.comp;
+            audioLayers = &mix_.program.layers;
+        }
+        const size_t layers = std::min(audioLayers->size(), audioComp->layers.size());
         for (size_t l = 0; l < layers; ++l) {
-            const auto& rt = mix_.layers[l];
-            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
-            const auto& slot = comp_.layers[l].clips[*rt.active];
+            const auto& rt = (*audioLayers)[l];
+            if (!rt.active || *rt.active >= audioComp->layers[l].clips.size()) continue;
+            const auto& slot = audioComp->layers[l].clips[*rt.active];
             if (!slot) continue;
-            active.push_back({*slot, rt.generation});
+            uint64_t generation = rt.generation;
+            // A retrigger of the same clip restarts the shared source, so the program video
+            // restarts too; follow the live generation so the audio is re-seated with it.
+            if (audioComp != &comp_ && l < mix_.layers.size()) {
+                const auto& liveRt = mix_.layers[l];
+                if (liveRt.active && liveRt.active == rt.active)
+                    generation = std::max(generation, liveRt.generation);
+            }
+            active.push_back({*slot, generation});
             // Native clips always get an engine voice: the engine owns the playhead, so
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
-            const bool nativeMedia =
-                slot->source.value("id", std::string()) == "rona_media";
+            const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
             if (nativeMedia || forceStretch || core::clipNeedsStretch(*slot))
-                pending.push_back({*slot, rt.generation});
-        }
-        // The clip preview is a second composition with its own source instance. Without
-        // a voice it decodes on its own clock and visibly drifts away from the program
-        // monitor, which reads like the two displays are out of sync.
-        if (mix_.preview.clip &&
-            mix_.preview.clip->source.value("id", std::string()) == "rona_media") {
-            const bool alsoActive = std::any_of(active.begin(), active.end(),
-                                                [&](const Pending& item) {
-                                                    return item.clip.id == mix_.preview.clip->id;
-                                                });
-            if (!alsoActive)
-                pending.push_back({*mix_.preview.clip, mix_.preview.generation});
+                pending.push_back({*slot, generation});
         }
     }
 
@@ -4067,6 +4018,18 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_STUDIO_OFF")) {
         QTimer::singleShot(800, this, [this] { setStudioMode(false); });
     }
+    // Test hook: force Studio (Live is the default).
+    if (qEnvironmentVariableIsSet("RONA_STUDIO_ON")) {
+        QTimer::singleShot(800, this, [this] { setStudioMode(true); });
+    }
+    // Test hook: trigger another column after the take, to check that Studio audio stays on
+    // the program (RONA_LATE_TRIGGER=<1-based column>).
+    if (const QByteArray late = qgetenv("RONA_LATE_TRIGGER"); !late.isEmpty()) {
+        const int column = late.toInt() - 1;
+        QTimer::singleShot(3000, this, [this, column] {
+            if (column >= 0) trigger(0, column);
+        });
+    }
 
     // Test hook: open a program output on this screen (RONA_OUTPUT=1 fullscreen,
     // RONA_OUTPUT=window framed).
@@ -4086,11 +4049,15 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(1200, this, [this] { showOutputsDialog(); });
     }
 
-    // Test hook: open every clip inspector section, for screenshots of the full panel.
-    if (qEnvironmentVariableIsSet("RONA_SECTIONS_OPEN")) {
-        for (const char* name :
-             {"Source", "Video", "Audio", "Transport", "Transform", "Virtual Input"})
-            inspectorSectionOpen_[name] = true;
+    // Test hook: open clip inspector sections, for screenshots of the full panel.
+    // RONA_SECTIONS_OPEN=1 (or "all") opens everything; a comma list opens those names.
+    if (const QByteArray open = qgetenv("RONA_SECTIONS_OPEN"); !open.isEmpty()) {
+        QStringList names = QString::fromLatin1(open).split(QLatin1Char(','), Qt::SkipEmptyParts);
+        if (names.contains(QStringLiteral("1")) || names.contains(QStringLiteral("all")))
+            names = QStringList{QStringLiteral("Source"), QStringLiteral("Video"),
+                                QStringLiteral("Audio"), QStringLiteral("Transport"),
+                                QStringLiteral("Transform"), QStringLiteral("Virtual Input")};
+        for (const QString& name : names) inspectorSectionOpen_[name.toStdString()] = true;
     }
     // Test hook: show the Composition tab and/or set a canvas size without clicking.
     if (qEnvironmentVariableIsSet("RONA_COMP_TAB")) {
@@ -4730,6 +4697,8 @@ void MainWindow::rebuildInspector() {
 
     // --- transform: position, scale and rotation on top of the base fit ---------
     if (xform) {
+        // Opacity sits at the top of the Transform drawer.
+        if (clipOpacitySlider_) xform->addWidget(clipOpacitySlider_);
         auto link = std::make_shared<bool>(std::fabs(clip.scale_x - clip.scale_y) < 0.01f);
         ModSlider* scaleXSlider = nullptr;
         ModSlider* scaleYSlider = nullptr;
@@ -4878,7 +4847,6 @@ void MainWindow::rebuildInspector() {
         addNote(xform, QStringLiteral("Resize / Box W/H stays the base fit; position, scale "
                                       "and rotation apply on top. Drag the clip in the "
                                       "preview monitor to move or scale it."));
-        if (clipOpacitySlider_) xform->addWidget(clipOpacitySlider_);
     }
 
     // HTML gets its own short stack (see below), so the generic video controls are not

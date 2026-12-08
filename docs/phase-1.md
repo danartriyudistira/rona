@@ -1012,14 +1012,39 @@ Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed)
 ### Clip panel: urutan, opacity, default tertutup
 
 - Urutan section sekarang **Source/Video/Audio -> Transport -> Transform**.
-- **Opacity** pindah ke dalam drawer **Transform** (paling bawah, setelah Reset transform dan
-  catatan transform), jadi ikut tertutup saat Transform ditutup.
+- **Opacity** ada di dalam drawer **Transform**, di **paling atas** (sebelum Position X/Y), jadi ikut
+  tertutup saat Transform ditutup.
 - Section **Trigger** dan **Autopilot** dihapus dari panel. Nilainya tetap tersimpan di project
   dan tetap dipakai engine (trigger style, beat snap, ignore column, autopilot); hanya UI-nya
   yang belum ada di tempat lain.
 - Semua section **tertutup secara default**; state buka/tutup diingat per judul selama sesi,
   jadi membuka Transform sekali membuatnya tetap terbuka saat pindah clip.
-- Hook verifikasi: `RONA_SECTIONS_OPEN=1` membuka semua section (untuk screenshot panel penuh).
+- Hook verifikasi: `RONA_SECTIONS_OPEN=1` membuka semua section (untuk screenshot panel penuh),
+  atau daftar nama dipisah koma (mis. `RONA_SECTIONS_OPEN=Transform`).
+
+### Perbaikan hasil review (audio, program, interaksi, look)
+
+- **Audio mengikuti PROGRAM di Studio.** `syncAudioEngine` memakai snapshot program
+  (`mix_.program.comp` + layers) saat `studioMode`; trigger yang belum di-take tidak lagi
+  mengganti audio. Retrigger clip yang sama tetap mengikuti generation live supaya voice
+  di-seat ulang bersama source yang restart. Voice "clip preview" yang lama dihapus.
+- **Clip solid/text ikut di program.** `renderProgramCanvas` menggambar placeholder non-OBS di
+  atas scene dengan rect/opacity yang sama seperti preview, jadi Take tidak lagi menghilangkan
+  blok warna.
+- **Input HTML di monitor preview dimatikan.** Forwarding mouse/keyboard dari monitor menyebabkan
+  klik meleset (mapping "fitted" vs render ruang kanvas) dan memblokir drag gizmo. Sekarang
+  interaksi HTML lewat jendela **Interact**; Shift+klik / `P` / menu **Preview** hanya
+  **memilih** clip (tampil di preview Live) tanpa men-trigger.
+- **Cache look dibersihkan saat project diganti** (`releaseVideoSources`), jadi source baru
+  tidak mewarisi opacity/channel dari pointer lama.
+- **FPS status bar** memakai `obs_get_active_fps()` (sebelumnya kapasitas render, bisa >1000).
+- **Preview selection hanya untuk clip yang benar-benar live**; clip idle tidak dimasukkan ke
+  scene selection supaya decoder/audio-nya tidak bangun hanya karena dipilih.
+- Hook baru: `RONA_STUDIO_ON=1` (paksa Studio), `RONA_LATE_TRIGGER=<kolom>` (trigger kolom lain
+  3 detik setelah start, untuk cek audio Studio).
+
+Verifikasi audio Studio: project 2 kolom (`audio-split.syntetika`), take kolom 1 lalu trigger
+kolom 2 di preview → `cache/logs/audio.log` tetap `out clip=1` (program), bukan clip 2.
 
 ### Finishing preview, monitor, output
 

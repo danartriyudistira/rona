@@ -112,7 +112,6 @@ private:
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
-    void syncPreviewInteraction();
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
     /// Pushes the project canvas size to the monitors and the composition source.

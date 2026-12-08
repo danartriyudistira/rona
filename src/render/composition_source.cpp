@@ -1069,8 +1069,11 @@ void releaseVideoSources(CompositionStub* ctx) {
             obs_source_release(filter->second);
             ctx->filters.erase(filter);
         }
+        ctx->sourceLooks.erase(source);
         obs_source_release(source);
     }
+    // Pointers can be reused by the next project, so no per-source record may survive.
+    ctx->sourceLooks.clear();
 }
 
 void resetContext(CompositionStub* ctx) {
@@ -1584,6 +1587,9 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         ctx->programSlots.resize(view.layers.size());
 
     bool changed = false;
+    // Solid placeholder clips (text/solid types with no OBS source) are drawn on top of the
+    // scene, exactly like the preview does, so a take does not drop them.
+    std::vector<std::pair<const core::Clip*, const LayerView*>> solids;
     for (const LayerView& layer : view.layers) {
         CompositionStub::LayerSlot& slot = ctx->programSlots[layer.index];
         const bool skipped = layer.bypass || (view.any_solo && !layer.solo);
@@ -1593,6 +1599,15 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                 removeSlotItem(slot);
                 changed = true;
             }
+            continue;
+        }
+
+        if (!isObsClip(clip->source)) {
+            if (slot.item) {
+                removeSlotItem(slot);
+                changed = true;
+            }
+            solids.emplace_back(clip, &layer);
             continue;
         }
 
@@ -1664,11 +1679,37 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     gs_texture_t* texture = nullptr;
     gs_texrender_reset(ctx->programTr);
     if (gs_texrender_begin(ctx->programTr, width, height)) {
+        const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
         vec4 black;
         vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
         gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
         gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
         obs_source_video_render(ctx->programSceneSrc);
+
+        if (!solids.empty()) {
+            gs_blend_state_push();
+            gs_enable_blending(true);
+            for (const auto& entry : solids) {
+                const core::Clip& clip = *entry.first;
+                const LayerView& layer = *entry.second;
+                float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
+                if (const auto mod = clip.modulation.find("video/opacity");
+                    mod != clip.modulation.end()) {
+                    core::ModContext context;
+                    context.time = view.time;
+                    context.beat = view.beat;
+                    context.dashboard = view.dashboard;
+                    clipOpacity = core::evaluateModulation(mod->second, context);
+                }
+                const float opacity = layer.opacity * layer.crossfadeGain *
+                                      view.comp_master * view.master * clipOpacity;
+                vec4 color = clipColor(clip.id, view.time);
+                color.w = opacity;
+                drawSolidClip(ctx, clip, ortho, color);
+            }
+            gs_blend_state_pop();
+        }
+
         gs_texrender_end(ctx->programTr);
         texture = gs_texrender_get_texture(ctx->programTr);
     }
@@ -1738,6 +1779,23 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     // Nothing isolatable (no selection, or the clip has no live source yet): show the
     // composition so the monitor is never dead. The gizmo is skipped in that case.
     if (!haveClip || !source) {
+        if (ctx->selectionItem) {
+            obs_sceneitem_remove(ctx->selectionItem);
+            ctx->selectionItem = nullptr;
+            ctx->selectionSource = nullptr;
+        }
+        ctx->selectionFrameValid = false;
+        return renderCanvas(ctx);
+    }
+
+    // Only isolate clips that are actually on screen somewhere: putting an idle source in the
+    // selection scene would make it active again (decoder, audio) just because it was picked.
+    bool live = false;
+    for (const auto& slot : ctx->slots)
+        if (slot.source == source) live = true;
+    for (const auto& slot : ctx->programSlots)
+        if (slot.source == source) live = true;
+    if (!live) {
         if (ctx->selectionItem) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;
