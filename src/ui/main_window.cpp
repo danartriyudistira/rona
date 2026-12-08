@@ -4086,7 +4086,13 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(1200, this, [this] { showOutputsDialog(); });
     }
 
-    // Test hooks: show the Composition tab and/or set a canvas size without clicking.
+    // Test hook: open every clip inspector section, for screenshots of the full panel.
+    if (qEnvironmentVariableIsSet("RONA_SECTIONS_OPEN")) {
+        for (const char* name :
+             {"Source", "Video", "Audio", "Transport", "Transform", "Virtual Input"})
+            inspectorSectionOpen_[name] = true;
+    }
+    // Test hook: show the Composition tab and/or set a canvas size without clicking.
     if (qEnvironmentVariableIsSet("RONA_COMP_TAB")) {
         QTimer::singleShot(800, this, [this] {
             if (propertiesTabs_) propertiesTabs_->setCurrentIndex(0);
@@ -4426,7 +4432,8 @@ void MainWindow::rebuildInspector() {
         auto* section = new InspectorSection(title, clipBody_);
         const std::string key = title.toStdString();
         const auto stored = inspectorSectionOpen_.find(key);
-        section->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
+        // Closed by default: the panel opens as a compact list of section headers.
+        section->setOpen(stored == inspectorSectionOpen_.end() ? false : stored->second);
         section->setToggleCallback(
             [this, key](bool open) { inspectorSectionOpen_[key] = open; });
         clipForm_->addWidget(section);
@@ -4564,18 +4571,16 @@ void MainWindow::rebuildInspector() {
                   : QString();
     const bool audioOnly = mediaClip && isAudioFile(mediaPath);
 
-    // Requested order: Transport, Autopilot, Video, then Opacity. The header/trigger and
-    // audio blocks are disabled for now.
+    // Requested order: Source, Transport, Transform. Trigger and Autopilot live on the
+    // grid/column controls, not in the clip panel.
+    InspectorSection* sourceSection = addSection(
+        mediaClip ? (audioOnly ? QStringLiteral("Audio") : QStringLiteral("Video"))
+                  : QStringLiteral("Source"));
+    QVBoxLayout* src = sourceSection->body();
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
-    InspectorSection* triggerSection = addSection(QStringLiteral("Trigger"));
-    QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
     InspectorSection* transformSection =
         audioOnly ? nullptr : addSection(QStringLiteral("Transform"));
     QVBoxLayout* xform = transformSection ? transformSection->body() : nullptr;
-    InspectorSection* videoSection = addSection(
-        mediaClip ? (isAudioFile(mediaPath) ? QStringLiteral("Audio") : QStringLiteral("Video"))
-                  : QStringLiteral("Source"));
-    QVBoxLayout* src = videoSection->body();
     // Timeline controls only make sense for media. They live in a container that is
     // hidden for images, text, browser and solid sources.
     auto* mediaBox = new QWidget(clipBody_);
@@ -4588,8 +4593,8 @@ void MainWindow::rebuildInspector() {
         addNote(transport, QStringLiteral(
                               "This source has no timeline. Play mode and transition "
                               "still apply; trim, clock, speed and beat loop are for media."));
-    // Opacity sits after the Video drawer and outside it, so it stays visible when the
-    // drawer is collapsed.
+    // Opacity is created here but added to the Transform drawer further down, so it sits
+    // inside that collapsible section with the rest of the transform controls.
     if (!audioOnly) {
         core::ModConfig opacityConfig;
         if (const auto it = clip.modulation.find("video/opacity");
@@ -4612,7 +4617,6 @@ void MainWindow::rebuildInspector() {
                 c.modulation["video/opacity"] = config;
             });
         });
-        clipForm_->addWidget(clipOpacitySlider_);
     }
 
     const bool htmlSource = sourceId == QStringLiteral("browser_source");
@@ -4874,6 +4878,7 @@ void MainWindow::rebuildInspector() {
         addNote(xform, QStringLiteral("Resize / Box W/H stays the base fit; position, scale "
                                       "and rotation apply on top. Drag the clip in the "
                                       "preview monitor to move or scale it."));
+        if (clipOpacitySlider_) xform->addWidget(clipOpacitySlider_);
     }
 
     // HTML gets its own short stack (see below), so the generic video controls are not
@@ -5955,160 +5960,6 @@ void MainWindow::rebuildInspector() {
         addRow(transport, QStringLiteral("Transition"), transitionDuration);
     }
 
-    // --- trigger: how a clip responds to a trigger ---
-    {
-        auto* triggerStyle = new QComboBox(clipBody_);
-        triggerStyle->addItem(QStringLiteral("Normal"));
-        triggerStyle->addItem(QStringLiteral("Toggle"));
-        triggerStyle->addItem(QStringLiteral("Piano"));
-        triggerStyle->setCurrentIndex(
-            clip.trigger == core::TriggerStyle::Normal   ? 0
-            : clip.trigger == core::TriggerStyle::Toggle ? 1
-                                                         : 2);
-        triggerStyle->setToolTip(QStringLiteral(
-            "Normal restarts, Toggle starts/stops, Piano plays while held."));
-        connect(triggerStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) {
-                        c.trigger = index == 0   ? core::TriggerStyle::Normal
-                                    : index == 1 ? core::TriggerStyle::Toggle
-                                                 : core::TriggerStyle::Piano;
-                    });
-                });
-        addRow(triggerSection->body(), QStringLiteral("Style"), triggerStyle);
-
-        auto* beatSnap = new QComboBox(clipBody_);
-        const struct {
-            const char* label;
-            int value;
-        } kSnaps[] = {
-            {"Composition Determined", 0}, {"None", -1},     {"8 Bars", 7},
-            {"4 Bars", 4},                 {"2 Bars", 3},    {"1 Bar", 2},
-            {"1/2 Bar", 5},                {"1/4 Bar", 6},   {"1 Beat", 1},
-        };
-        for (const auto& entry : kSnaps)
-            beatSnap->addItem(QString::fromLatin1(entry.label), entry.value);
-        int snapIndex = beatSnap->findData(clip.beat_snap);
-        if (snapIndex < 0) snapIndex = 0;
-        beatSnap->setCurrentIndex(snapIndex);
-        beatSnap->setToolTip(QStringLiteral(
-            "Wait for a beat/bar boundary before this clip starts."));
-        connect(beatSnap, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, beatSnap](int index) {
-                    const int value = beatSnap->itemData(index).toInt();
-                    updateClipProps([value](core::Clip& c) { c.beat_snap = value; });
-                });
-        addRow(triggerSection->body(), QStringLiteral("Beat snap"), beatSnap);
-
-        auto* ignoreColumn = new QCheckBox(QStringLiteral("Ignore column trigger"), clipBody_);
-        ignoreColumn->setChecked(clip.ignore_column);
-        connect(ignoreColumn, &QCheckBox::toggled, this, [updateClipProps](bool on) {
-            updateClipProps([on](core::Clip& c) { c.ignore_column = on; });
-        });
-        triggerSection->body()->addWidget(ignoreColumn);
-        addNote(triggerSection->body(),
-                QStringLiteral("Clip target and fader start use the clip's own layer "
-                               "for now."));
-    }
-
-    // --- autopilot: what plays after this clip ends ---
-    {
-        if (!mediaClip) {
-            // These controls only exist for media clips; creating them unconditionally left
-            // a stray "Any"/"Loop" pair floating over the first section.
-            addNote(autopilotSection,
-                    QStringLiteral("Autopilot advances when a media clip ends."));
-        } else {
-        auto* autopilot = new QComboBox(clipBody_);
-        autopilot->addItem(QStringLiteral("Off"));
-        autopilot->addItem(QStringLiteral("Next clip"));
-        autopilot->addItem(QStringLiteral("Previous clip"));
-        autopilot->addItem(QStringLiteral("Random clip"));
-        autopilot->addItem(QStringLiteral("First clip"));
-        autopilot->addItem(QStringLiteral("Last clip"));
-        autopilot->setCurrentIndex(static_cast<int>(clip.autopilot));
-
-        auto* autopilotDuration = new QComboBox(clipBody_);
-        autopilotDuration->addItem(QStringLiteral("On clip end"));
-        autopilotDuration->addItem(QStringLiteral("Beats"));
-        autopilotDuration->addItem(QStringLiteral("Seconds"));
-        autopilotDuration->setCurrentIndex(
-            clip.autopilot_duration_type == core::AutopilotDuration::Beats     ? 1
-            : clip.autopilot_duration_type == core::AutopilotDuration::Seconds ? 2
-                                                                              : 0);
-        auto* autopilotLength = new QDoubleSpinBox(clipBody_);
-        autopilotLength->setRange(0.25, 128.0);
-        autopilotLength->setDecimals(2);
-        autopilotLength->setSingleStep(0.25);
-        autopilotLength->setValue(clip.autopilot_duration);
-        autopilotLength->setSuffix(
-            clip.autopilot_duration_type == core::AutopilotDuration::Seconds
-                ? QStringLiteral(" s")
-                : QStringLiteral(" beats"));
-        auto* autopilotRandom = new QComboBox(clipBody_);
-        autopilotRandom->addItem(QStringLiteral("Any"));
-        autopilotRandom->addItem(QStringLiteral("Other"));
-        autopilotRandom->addItem(QStringLiteral("Bag"));
-        autopilotRandom->setCurrentIndex(static_cast<int>(clip.autopilot_random));
-        auto* autopilotLoop = new QCheckBox(QStringLiteral("Loop"), clipBody_);
-        autopilotLoop->setChecked(clip.autopilot_loop);
-
-        auto enableAutopilotFields = [=](bool on) {
-            autopilotDuration->setEnabled(on);
-            autopilotLength->setEnabled(on && autopilotDuration->currentIndex() != 0);
-            autopilotRandom->setEnabled(on);
-            autopilotLoop->setEnabled(on);
-        };
-
-        connect(autopilot, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, enableAutopilotFields](int index) {
-                    updateClipProps([index](core::Clip& c) {
-                        c.autopilot = static_cast<core::Autopilot>(index);
-                    });
-                    enableAutopilotFields(index != 0);
-                });
-        connect(autopilotDuration, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, autopilotLength, enableAutopilotFields,
-                 autopilot](int index) {
-                    const auto type = index == 1   ? core::AutopilotDuration::Beats
-                                      : index == 2 ? core::AutopilotDuration::Seconds
-                                                   : core::AutopilotDuration::OnEnd;
-                    updateClipProps([type](core::Clip& c) {
-                        c.autopilot_duration_type = type;
-                    });
-                    autopilotLength->setSuffix(
-                        type == core::AutopilotDuration::Seconds
-                            ? QStringLiteral(" s")
-                            : QStringLiteral(" beats"));
-                    enableAutopilotFields(autopilot->currentIndex() != 0);
-                });
-        connect(autopilotLength, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [updateClipProps](double value) {
-                    updateClipProps([value](core::Clip& c) {
-                        c.autopilot_duration = static_cast<float>(value);
-                    });
-                });
-        connect(autopilotRandom, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) {
-                        c.autopilot_random = static_cast<core::AutopilotRandom>(index);
-                    });
-                });
-        connect(autopilotLoop, &QCheckBox::toggled, this, [updateClipProps](bool on) {
-            updateClipProps([on](core::Clip& c) { c.autopilot_loop = on; });
-        });
-
-            addRow(autopilotSection, QStringLiteral("Action"), autopilot);
-            addRow(autopilotSection, QStringLiteral("Duration"), autopilotDuration);
-            addRow(autopilotSection, QStringLiteral("Length"), autopilotLength);
-            addRow(autopilotSection, QStringLiteral("Random"), autopilotRandom);
-            autopilotSection->addWidget(autopilotLoop);
-            addNote(autopilotSection,
-                    QStringLiteral("Beats/Seconds count from the moment the clip starts; "
-                                   "on clip end uses the media end."));
-            enableAutopilotFields(clip.autopilot != core::Autopilot::Off);
-        }
-    }
     clipForm_->addStretch();
     // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
     // sliders). Filter every freshly built widget in the panel.

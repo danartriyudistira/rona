@@ -1009,6 +1009,18 @@ kanvas saat start (tanpa klik).
 Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed) saat start,
 `RONA_OUTPUTS_UI=1` membuka dialog Outputs.
 
+### Clip panel: urutan, opacity, default tertutup
+
+- Urutan section sekarang **Source/Video/Audio -> Transport -> Transform**.
+- **Opacity** pindah ke dalam drawer **Transform** (paling bawah, setelah Reset transform dan
+  catatan transform), jadi ikut tertutup saat Transform ditutup.
+- Section **Trigger** dan **Autopilot** dihapus dari panel. Nilainya tetap tersimpan di project
+  dan tetap dipakai engine (trigger style, beat snap, ignore column, autopilot); hanya UI-nya
+  yang belum ada di tempat lain.
+- Semua section **tertutup secara default**; state buka/tutup diingat per judul selama sesi,
+  jadi membuka Transform sekali membuatnya tetap terbuka saat pindah clip.
+- Hook verifikasi: `RONA_SECTIONS_OPEN=1` membuka semua section (untuk screenshot panel penuh).
+
 ### Finishing preview, monitor, output
 
 - **Monitor mengikuti aspect kanvas.** Tinggi maksimum tiap display dihitung dari lebarnya
