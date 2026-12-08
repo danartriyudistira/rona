@@ -623,8 +623,12 @@ Source `browser_source` sekarang punya bagian **Virtual Input** di Clip Inspecto
 
 Semua slider memakai sistem modulasi yang sama seperti Opacity/Effects, jadi bisa
 dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC.
-Contoh: halaman paralax + Scroll mode **Timeline** = halaman ter-scroll terus seperti
-animasi.
+Contoh: halaman paralax + Scroll mode **Timeline** = halaman disapu dari atas ke bawah.
+
+Clip yang punya durasi media memakai posisi/durasi sebagai progress Timeline. Clip yang
+tidak punya durasi (HTML, image, text, generator) memakai jendela tetap **4 detik** sejak
+clip aktif, berulang; tanpa itu nilai progress selalu 0 dan semua slider Timeline diam.
+Slider di panel juga ikut menampilkan nilai efektif, bukan hanya nilai dasar.
 
 **Rekaman gerakan mouse.** Tombol *Rekam gerakan mouseï¿½* membuka interact window dalam
 mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke
@@ -803,8 +807,8 @@ Karena itu file HTML lokal sekarang **dilayani oleh server HTTP kecil milik Rona
 (`src/render/html_server.cpp`, `127.0.0.1` port acak) dan sebuah skrip disuntikkan sebelum
 `</head>`:
 
-- `GET /t/<token>/<file>` — file halaman + aset relatifnya, dari folder file itu sendiri.
-- `GET /sse/<token>?id=<clip>` — EventSource; Rona mengirim `data: <0..1>` setiap nilai
+- `GET /t/<token>/<file>` ï¿½ file halaman + aset relatifnya, dari folder file itu sendiri.
+- `GET /sse/<token>?id=<clip>` ï¿½ EventSource; Rona mengirim `data: <0..1>` setiap nilai
   berubah, dan sekali lagi saat halaman (re)connect.
 
 Halaman menerima:

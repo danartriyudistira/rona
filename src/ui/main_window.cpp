@@ -1891,13 +1891,38 @@ void MainWindow::syncPreviewInteraction() {
 #endif
 }
 
-void MainWindow::updateClipModulation() {
-    if ((!clipOpacitySlider_ && !clipSpeedSlider_) || !lastCell_) return;
+float MainWindow::clipProgressFor(uint64_t clipId) {
+    // Media clips follow their own playhead. Everything else (HTML, image, text, generator)
+    // has no duration, so Timeline mode gets a fixed ramp from the moment it went live:
+    // without that, every Timeline slider is frozen at 0.
+    const double duration = clipMediaDuration(clipId);
+    if (duration > 0.0) {
+        const double position = clipMediaPosition(clipId);
+        return static_cast<float>(std::clamp(position / duration, 0.0, 1.0));
+    }
+    double activeSince = -1.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (const auto& layer : mix_.layers) {
+            if (layer.clip_id != clipId) continue;
+            if (layer.active_since > 0.0) activeSince = layer.active_since;
+            break;
+        }
+    }
+    if (activeSince < 0.0) return 0.0f;
+    // No duration to run against, so Timeline cycles over a fixed window: that keeps a
+    // Timeline slider animating for HTML/image/text clips instead of freezing at 0.
+    constexpr double kTimelineSeconds = 4.0;
+    const double elapsed = std::max(0.0, time_ - activeSince);
+    return static_cast<float>(std::fmod(elapsed / kTimelineSeconds, 1.0));
+}
 
+void MainWindow::updateClipModulation() {
+    if ((!clipOpacitySlider_ && !clipSpeedSlider_ && clipInputSliders_.empty()) || !lastCell_)
+        return;
     core::Clip clip;
     std::array<float, 8> dashboard{};
     double activeSince = -1.0;
-    float progress = 0.0f;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const int layer = lastCell_->first;
@@ -1909,18 +1934,12 @@ void MainWindow::updateClipModulation() {
         dashboard = comp_.dashboard;
         if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
             activeSince = mix_.layers[layer].active_since;
-        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
-            previewCell_->second == static_cast<size_t>(column) &&
-            mix_.previewDurationMs > 0) {
-            progress = static_cast<float>(
-                static_cast<double>(mix_.previewTimeMs) / mix_.previewDurationMs);
-        }
     }
 
     core::ModContext context;
     context.time = time_;
     context.beat = clock_.beat();
-    context.clipProgress = std::clamp(progress, 0.0f, 1.0f);
+    context.clipProgress = clipProgressFor(clip.id);
     context.dashboard = dashboard;
     context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
 
@@ -1932,6 +1951,12 @@ void MainWindow::updateClipModulation() {
     }
     if (clipSpeedSlider_) {
         clipSpeedSlider_->setEffective(clip.speed);
+    }
+    for (const auto& [key, slider] : clipInputSliders_) {
+        if (!slider) continue;
+        const auto it = clip.modulation.find(key);
+        if (it == clip.modulation.end()) continue;
+        slider->setEffective(core::evaluateModulation(it->second, context));
     }
 }
 
@@ -1993,7 +2018,7 @@ void MainWindow::updateVirtualInput() {
         context.time = now;
         context.beat = clock_.beat();
         context.dashboard = dashboard;
-        context.clipProgress = 0.0f;
+        context.clipProgress = clipProgressFor(target.id);
         context.envelopeElapsed = -1.0;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3392,6 +3417,7 @@ void MainWindow::rebuildInspector() {
     }
     clipOpacitySlider_ = nullptr;
     clipSpeedSlider_ = nullptr;
+    clipInputSliders_.clear();
     clipTrimBar_ = nullptr;
     clipInSpin_ = nullptr;
     clipOutSpin_ = nullptr;
@@ -3847,6 +3873,7 @@ void MainWindow::rebuildInspector() {
                 });
             });
             target->addWidget(slider);
+            clipInputSliders_.emplace_back(key, slider);
         };
         addVirtual(virtualInput, QStringLiteral("Mouse X"), "input/mouse_x", 0.5f, 100.0f,
                    QStringLiteral("%"));
