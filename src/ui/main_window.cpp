@@ -699,7 +699,8 @@ void MainWindow::buildUi() {
     monitorLayout->setContentsMargins(8, 6, 8, 6);
     monitorLayout->setSpacing(5);
 
-    auto* previewHeader = new QLabel(QStringLiteral("PREVIEW"), monitors);
+    previewHeader_ = new QLabel(QStringLiteral("PREVIEW"), monitors);
+    QLabel* previewHeader = previewHeader_;
     previewHeader->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
     auto* modeRow = new QHBoxLayout();
     modeRow->addWidget(previewHeader);
@@ -2273,6 +2274,7 @@ void MainWindow::setStudioMode(bool on) {
         QSignalBlocker block(studioAction_);
         studioAction_->setChecked(on);
     }
+    if (previewHeader_) previewHeader_->setVisible(on);
     if (previewFrame_) previewFrame_->setVisible(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3562,6 +3564,11 @@ void MainWindow::openProjectPath(const QString& path) {
                          after.pos_y);
             std::fflush(stderr);
         });
+    }
+
+    // Test hook: start in non-studio mode (single program monitor).
+    if (qEnvironmentVariableIsSet("RONA_STUDIO_OFF")) {
+        QTimer::singleShot(800, this, [this] { setStudioMode(false); });
     }
 
     // Rebuild/attach proxies for media clips from the loaded project.

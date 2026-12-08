@@ -294,6 +294,7 @@ private:
     void* previewSource2_ = nullptr;
     /// Composition instance that draws the edit gizmo (studio mode preview).
     void* previewEditSource_ = nullptr;
+    QLabel* previewHeader_ = nullptr;
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
