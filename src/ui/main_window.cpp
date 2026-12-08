@@ -62,6 +62,7 @@
 
 #include "core/playback.h"
 #include "core/project.h"
+#include "core/transform.h"
 #include "media/proxy.h"
 #include "platform/paths.h"
 #include "render/composition_source.h"
@@ -953,6 +954,18 @@ void MainWindow::buildUi() {
     previewSource_ = obs_source_create_private("rona_composition", "Composition", settings);
     obs_data_release(settings);
     preview_->setSource(previewSource_);
+    preview_->setCompositionSize(comp_.width, comp_.height);
+    preview_->setTransformEditing(true);
+    preview_->setTransformHandlers(
+        [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton button) {
+            transformPress(point, modifiers, button);
+        },
+        [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton) {
+            transformMove(point, modifiers);
+        },
+        [this](const QPointF& point, Qt::KeyboardModifiers, Qt::MouseButton) {
+            transformRelease(point);
+        });
 
     obs_data_t* previewSettings = obs_data_create();
     obs_data_set_int(previewSettings, "width", comp_.width);
@@ -1637,6 +1650,7 @@ void MainWindow::tick() {
     syncPreviewInteraction();
     updateClipModulation();
     updateVirtualInput();
+    syncTransformTarget();
     updateClipTransport();
     enforceUiTransport();
     syncAudioEngine();
@@ -2151,6 +2165,290 @@ void MainWindow::updateVirtualInput() {
             ++it;
     }
 #endif
+}
+
+core::TransformRect MainWindow::clipTransformRectFor(const core::Clip& clip) {
+    float sourceW = static_cast<float>(comp_.width);
+    float sourceH = static_cast<float>(comp_.height);
+    if (void* live = render::acquireSource(clip.id, false)) {
+        auto* source = static_cast<obs_source_t*>(live);
+        sourceW = static_cast<float>(obs_source_get_width(source));
+        sourceH = static_cast<float>(obs_source_get_height(source));
+        obs_source_release(source);
+    }
+    if (sourceW <= 0.0f) sourceW = static_cast<float>(comp_.width);
+    if (sourceH <= 0.0f) sourceH = static_cast<float>(comp_.height);
+    return core::clipItemRect(clip, static_cast<float>(comp_.width),
+                              static_cast<float>(comp_.height), sourceW, sourceH);
+}
+
+void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect,
+                                bool applyScale) {
+    const float compW = static_cast<float>(comp_.width);
+    const float compH = static_cast<float>(comp_.height);
+    if (compW <= 0.0f || compH <= 0.0f) return;
+
+    float sourceW = compW;
+    float sourceH = compH;
+    if (void* live = render::acquireSource(clipId, false)) {
+        auto* source = static_cast<obs_source_t*>(live);
+        sourceW = static_cast<float>(obs_source_get_width(source));
+        sourceH = static_cast<float>(obs_source_get_height(source));
+        obs_source_release(source);
+    }
+
+    const float posX = (rect.cx - compW * 0.5f) / compW * 100.0f;
+    const float posY = (rect.cy - compH * 0.5f) / compH * 100.0f;
+
+    float baseW = 0.0f;
+    float baseH = 0.0f;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (auto& layer : comp_.layers) {
+            for (auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                baseW = 0.0f;
+                baseH = 0.0f;
+                core::clipBaseSize(*slot, compW, compH, sourceW, sourceH, baseW, baseH);
+                break;
+            }
+        }
+    }
+    const float scaleX = baseW > 0.0f ? rect.w / baseW * 100.0f : 100.0f;
+    const float scaleY = baseH > 0.0f ? rect.h / baseH * 100.0f : 100.0f;
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (auto& layer : comp_.layers) {
+            for (auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                slot->pos_x = posX;
+                slot->pos_y = posY;
+                if (applyScale) {
+                    slot->scale_x = scaleX;
+                    slot->scale_y = scaleY;
+                }
+                // The inspector sliders read the modulation base, so keep it in step while
+                // dragging, otherwise the bar would not follow the gizmo.
+                auto setBase = [&](const char* key, float value) {
+                    const auto it = slot->modulation.find(key);
+                    if (it != slot->modulation.end()) it->second.base = value;
+                };
+                setBase("transform/pos_x", slot->pos_x);
+                setBase("transform/pos_y", slot->pos_y);
+                setBase("transform/scale_x", slot->scale_x);
+                setBase("transform/scale_y", slot->scale_y);
+            }
+        }
+    }
+
+    const std::map<std::string, float> values{{"transform/pos_x", posX},
+                                              {"transform/pos_y", posY},
+                                              {"transform/scale_x", scaleX},
+                                              {"transform/scale_y", scaleY}};
+    for (auto& [key, slider] : clipInputSliders_) {
+        const auto it = values.find(key);
+        if (it == values.end() || !slider) continue;
+        core::ModConfig config = slider->config();
+        config.base = it->second;
+        slider->setConfig(config);
+        slider->setEffective(it->second);
+    }
+}
+
+void MainWindow::syncTransformTarget() {
+    uint64_t id = 0;
+    if (lastCell_) {
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()) &&
+            layer < static_cast<int>(mix_.layers.size())) {
+            const auto& clips = comp_.layers[layer].clips;
+            const auto& runtime = mix_.layers[layer];
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                runtime.active && *runtime.active == static_cast<size_t>(column))
+                id = clips[column]->id;
+        }
+    }
+    if (transformClipId_ != id) {
+        transformClipId_ = id;
+        transformDragActive_ = false;
+        transformDrag_ = core::TransformHandle::None;
+        mix_.transformEdit.drag = 0;
+        mix_.transformEdit.hover = 0;
+    }
+    mix_.transformEdit.clip_id = id;
+}
+
+namespace {
+Qt::CursorShape cursorForHandle(core::TransformHandle handle) {
+    using core::TransformHandle;
+    switch (handle) {
+    case TransformHandle::NW:
+    case TransformHandle::SE: return Qt::SizeFDiagCursor;
+    case TransformHandle::NE:
+    case TransformHandle::SW: return Qt::SizeBDiagCursor;
+    case TransformHandle::N:
+    case TransformHandle::S: return Qt::SizeVerCursor;
+    case TransformHandle::E:
+    case TransformHandle::W: return Qt::SizeHorCursor;
+    case TransformHandle::Move: return Qt::SizeAllCursor;
+    default: return Qt::ArrowCursor;
+    }
+}
+} // namespace
+
+void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
+                                Qt::MouseButton button) {
+    (void)modifiers;
+    if (button != Qt::LeftButton || !preview_) return;
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!preview_->mapToComposition(point.toPoint(), x, y)) return;
+
+    const float compW = static_cast<float>(comp_.width);
+    const float tolerance = std::max(4.0f, compW * 0.012f);
+
+    // 1. Handle or body of the clip that owns the gizmo: start dragging immediately.
+    if (transformClipId_ != 0) {
+        core::Clip selected;
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& layer : comp_.layers)
+                for (const auto& slot : layer.clips) {
+                    if (slot && slot->id == transformClipId_) {
+                        selected = *slot;
+                        found = true;
+                    }
+                }
+        }
+        if (found) {
+            const core::TransformRect rect = clipTransformRectFor(selected);
+            const core::TransformHandle handle = core::hitTest(rect, x, y, tolerance);
+            if (handle != core::TransformHandle::None) {
+                transformDragActive_ = true;
+                transformDrag_ = handle;
+                transformStartRect_ = rect;
+                transformStartX_ = x;
+                transformStartY_ = y;
+                mix_.transformEdit.drag = static_cast<int>(handle);
+                preview_->setCursor(cursorForHandle(handle));
+                return;
+            }
+        }
+    }
+
+    // 2. OBS behaviour: clicking a clip picks the topmost one under the pointer.
+    int hitLayer = -1;
+    int hitColumn = -1;
+    uint64_t hitId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (int layer = static_cast<int>(comp_.layers.size()) - 1; layer >= 0; --layer) {
+            if (layer >= static_cast<int>(mix_.layers.size())) continue;
+            const auto& runtime = mix_.layers[layer];
+            const auto& clips = comp_.layers[layer].clips;
+            if (!runtime.active || *runtime.active >= clips.size()) continue;
+            const auto& slot = clips[*runtime.active];
+            if (!slot) continue;
+            const core::TransformRect rect = clipTransformRectFor(*slot);
+            if (core::hitTest(rect, x, y, tolerance) == core::TransformHandle::None)
+                continue;
+            hitLayer = layer;
+            hitColumn = static_cast<int>(*runtime.active);
+            hitId = slot->id;
+            break;
+        }
+    }
+    if (hitLayer < 0 || hitId == 0) return;
+
+    lastCell_ = std::make_pair(hitLayer, hitColumn);
+    rebuildInspector();
+    transformClipId_ = hitId;
+    mix_.transformEdit.clip_id = hitId;
+
+    // Pick up the body so the click already drags, like OBS.
+    core::Clip selected;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const auto& clips = comp_.layers[hitLayer].clips;
+        if (hitColumn >= 0 && hitColumn < static_cast<int>(clips.size()) && clips[hitColumn])
+            selected = *clips[hitColumn];
+    }
+    const core::TransformRect rect = clipTransformRectFor(selected);
+    if (core::hitTest(rect, x, y, tolerance) != core::TransformHandle::None) {
+        transformDragActive_ = true;
+        transformDrag_ = core::TransformHandle::Move;
+        transformStartRect_ = rect;
+        transformStartX_ = x;
+        transformStartY_ = y;
+        mix_.transformEdit.drag = static_cast<int>(core::TransformHandle::Move);
+        preview_->setCursor(cursorForHandle(core::TransformHandle::Move));
+    }
+}
+
+void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modifiers) {
+    if (!preview_) return;
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!preview_->mapToComposition(point.toPoint(), x, y)) return;
+
+    const float compW = static_cast<float>(comp_.width);
+    const float compH = static_cast<float>(comp_.height);
+    if (compW <= 0.0f || compH <= 0.0f) return;
+
+    if (!transformDragActive_) {
+        if (transformClipId_ == 0) {
+            preview_->setCursor(Qt::ArrowCursor);
+            return;
+        }
+        core::Clip selected;
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& layer : comp_.layers)
+                for (const auto& slot : layer.clips)
+                    if (slot && slot->id == transformClipId_) {
+                        selected = *slot;
+                        found = true;
+                    }
+        }
+        if (!found) return;
+        const core::TransformRect rect = clipTransformRectFor(selected);
+        const core::TransformHandle handle =
+            core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
+        mix_.transformEdit.hover = static_cast<int>(handle);
+        preview_->setCursor(cursorForHandle(handle));
+        return;
+    }
+
+    if (transformDrag_ == core::TransformHandle::Move) {
+        core::TransformRect rect = transformStartRect_;
+        rect.cx += x - static_cast<float>(transformStartX_);
+        rect.cy += y - static_cast<float>(transformStartY_);
+        if (!(modifiers & Qt::ControlModifier)) {
+            const core::SnapOffset snap =
+                core::snapOffset(rect, compW, compH, compW * 0.012f);
+            rect.cx += snap.dx;
+            rect.cy += snap.dy;
+        }
+        writeTransform(transformClipId_, rect, false);
+    } else {
+        const core::TransformRect rect = core::scaleRect(
+            transformStartRect_, transformDrag_, x, y, modifiers & Qt::ShiftModifier,
+            modifiers & Qt::AltModifier);
+        writeTransform(transformClipId_, rect, true);
+    }
+}
+
+void MainWindow::transformRelease(const QPointF& point) {
+    (void)point;
+    transformDragActive_ = false;
+    transformDrag_ = core::TransformHandle::None;
+    mix_.transformEdit.drag = 0;
+    if (preview_) preview_->setCursor(Qt::ArrowCursor);
 }
 
 void MainWindow::setStatusNotice(const QString& text, double seconds) {
@@ -3192,6 +3490,7 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;
     {
@@ -3645,6 +3944,9 @@ void MainWindow::rebuildInspector() {
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     InspectorSection* triggerSection = addSection(QStringLiteral("Trigger"));
     QVBoxLayout* autopilotSection = addSection(QStringLiteral("Autopilot"))->body();
+    InspectorSection* transformSection =
+        audioOnly ? nullptr : addSection(QStringLiteral("Transform"));
+    QVBoxLayout* xform = transformSection ? transformSection->body() : nullptr;
     InspectorSection* videoSection = addSection(
         mediaClip ? (isAudioFile(mediaPath) ? QStringLiteral("Audio") : QStringLiteral("Video"))
                   : QStringLiteral("Source"));
@@ -3796,6 +4098,158 @@ void MainWindow::rebuildInspector() {
         addBoxRows(target);
         addBlendRow(target);
     };
+
+    // --- transform: position, scale and rotation on top of the base fit ---------
+    if (xform) {
+        auto link = std::make_shared<bool>(std::fabs(clip.scale_x - clip.scale_y) < 0.01f);
+        ModSlider* scaleXSlider = nullptr;
+        ModSlider* scaleYSlider = nullptr;
+
+        auto makeTransform = [&](const QString& label, const std::string& key, float fallback,
+                                 float minimum, float maximum, const QString& suffix,
+                                 std::function<void(core::Clip&, float)> write) {
+            core::ModConfig config;
+            if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
+                config = it->second;
+            else {
+                config.base = fallback;
+                config.min = minimum;
+                config.max = maximum;
+            }
+            auto* slider = new ModSlider(clipBody_);
+            slider->setLabel(label);
+            slider->setRange(minimum, maximum);
+            slider->setDisplay(1.0f, suffix);
+            slider->setDefaultValue(fallback);
+            slider->setConfig(config);
+            slider->setOnChange(
+                [updateClipProps, key, write = std::move(write)](const core::ModConfig& c) {
+                    updateClipProps([key, c, write](core::Clip& target) {
+                        target.modulation[key] = c;
+                        write(target, c.base);
+                    });
+                });
+            xform->addWidget(slider);
+            clipInputSliders_.emplace_back(key, slider);
+            return slider;
+        };
+
+        makeTransform(QStringLiteral("Position X"), "transform/pos_x", clip.pos_x, -200.0f,
+                      200.0f, QStringLiteral("%"),
+                      [](core::Clip& c, float value) { c.pos_x = value; });
+        makeTransform(QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y, -200.0f,
+                      200.0f, QStringLiteral("%"),
+                      [](core::Clip& c, float value) { c.pos_y = value; });
+
+        auto* linkBox = new QCheckBox(QStringLiteral("Link scale X/Y"), clipBody_);
+        linkBox->setChecked(*link);
+        xform->addWidget(linkBox);
+
+        scaleXSlider = makeTransform(
+            QStringLiteral("Scale X"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+            QStringLiteral("%"), [link](core::Clip& c, float value) {
+                c.scale_x = value;
+                if (*link) c.scale_y = value;
+            });
+        scaleYSlider = makeTransform(
+            QStringLiteral("Scale Y"), "transform/scale_y", clip.scale_y, 0.0f, 400.0f,
+            QStringLiteral("%"), [link](core::Clip& c, float value) {
+                c.scale_y = value;
+                if (*link) c.scale_x = value;
+            });
+        connect(linkBox, &QCheckBox::toggled, this,
+                [link, updateClipProps, scaleXSlider, scaleYSlider](bool on) {
+                    *link = on;
+                    if (!on) return;
+                    float value = 100.0f;
+                    updateClipProps([&value](core::Clip& c) {
+                        value = c.scale_x;
+                        c.scale_y = c.scale_x;
+                    });
+                    core::ModConfig config = scaleYSlider->config();
+                    config.base = value;
+                    scaleYSlider->setConfig(config);
+                    scaleYSlider->setEffective(value);
+                });
+
+        makeTransform(QStringLiteral("Rotation"), "transform/rotation", clip.rotation_z, -180.0f,
+                      180.0f, QStringLiteral("\u00B0"),
+                      [](core::Clip& c, float value) { c.rotation_z = value; });
+
+        // Anchor: the scene item's pivot, so rotation and scaling happen around it.
+        auto* anchorGrid = new QGridLayout();
+        anchorGrid->setSpacing(3);
+        auto* anchorLabel = new QLabel(QStringLiteral("Anchor"), clipBody_);
+        anchorLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        xform->addWidget(anchorLabel);
+        struct AnchorButton {
+            QToolButton* button = nullptr;
+            int x = 0;
+            int y = 0;
+        };
+        std::vector<AnchorButton> anchorButtons;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                const int ax = col - 1;
+                const int ay = row - 1;
+                auto* button = new QToolButton(clipBody_);
+                button->setCheckable(true);
+                button->setFixedSize(24, 20);
+                button->setToolTip(QStringLiteral("Anchor %1 / %2")
+                                       .arg(ax)
+                                       .arg(ay));
+                button->setStyleSheet(QStringLiteral(
+                    "QToolButton{border:1px solid #232326;border-radius:3px;"
+                    "background:#101012;}"
+                    "QToolButton:checked{border-color:#4FE6DA;background:#17302B;}"));
+                button->setChecked(static_cast<int>(std::lround(clip.anchor_x)) == ax &&
+                                   static_cast<int>(std::lround(clip.anchor_y)) == ay);
+                connect(button, &QToolButton::clicked, this, [updateClipProps, ax, ay] {
+                    updateClipProps([ax, ay](core::Clip& c) {
+                        c.anchor_x = static_cast<float>(ax);
+                        c.anchor_y = static_cast<float>(ay);
+                    });
+                });
+                anchorGrid->addWidget(button, row, col);
+                anchorButtons.push_back({button, ax, ay});
+            }
+        }
+        xform->addLayout(anchorGrid);
+        // Keep the highlight in sync when a different button is pressed; pressing a
+        // checkable button does not uncheck its siblings on its own.
+        for (const AnchorButton& entry : anchorButtons) {
+            QObject::connect(entry.button, &QToolButton::clicked, this,
+                             [anchorButtons, ax = entry.x, ay = entry.y] {
+                                 for (const AnchorButton& other : anchorButtons)
+                                     if (other.button)
+                                         other.button->setChecked(other.x == ax && other.y == ay);
+                             });
+        }
+
+        auto* reset = new QPushButton(QStringLiteral("Reset transform"), clipBody_);
+        reset->setMinimumHeight(26);
+        connect(reset, &QPushButton::clicked, this, [this, updateClipProps] {
+            updateClipProps([](core::Clip& c) {
+                c.pos_x = 0.0f;
+                c.pos_y = 0.0f;
+                c.scale_x = 100.0f;
+                c.scale_y = 100.0f;
+                c.rotation_z = 0.0f;
+                c.anchor_x = 0.0f;
+                c.anchor_y = 0.0f;
+                for (const char* key : {"transform/pos_x", "transform/pos_y",
+                                        "transform/scale_x", "transform/scale_y",
+                                        "transform/rotation"})
+                    c.modulation.erase(key);
+            });
+            // Rebuild so the sliders and the anchor highlight show the reset values.
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+        });
+        xform->addWidget(reset);
+        addNote(xform, QStringLiteral("Resize / Box W/H stays the base fit; position, scale "
+                                      "and rotation apply on top. Drag the clip in the "
+                                      "preview monitor to move or scale it."));
+    }
 
     // HTML gets its own short stack (see below), so the generic video controls are not
     // added here for it.

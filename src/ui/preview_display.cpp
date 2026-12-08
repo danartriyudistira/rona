@@ -187,11 +187,77 @@ void PreviewDisplay::sendButton(QMouseEvent* event, bool up) {
 #endif
 }
 
-void PreviewDisplay::mousePressEvent(QMouseEvent* event) { sendButton(event, false); }
+void PreviewDisplay::setTransformEditing(bool enabled) {
+    transformEditing_ = enabled;
+    if (enabled) {
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::ArrowCursor);
+        setToolTip(QStringLiteral("Transform: drag to move, handles to scale"));
+    } else {
+        setCursor(Qt::ArrowCursor);
+        setToolTip(QString());
+    }
+}
 
-void PreviewDisplay::mouseReleaseEvent(QMouseEvent* event) { sendButton(event, true); }
+void PreviewDisplay::setCompositionSize(int width, int height) {
+    compW_ = width;
+    compH_ = height;
+}
+
+void PreviewDisplay::setTransformHandlers(TransformHandler press, TransformHandler move,
+                                          TransformHandler release) {
+    transformPress_ = std::move(press);
+    transformMove_ = std::move(move);
+    transformRelease_ = std::move(release);
+}
+
+bool PreviewDisplay::mapToComposition(const QPoint& point, float& x, float& y) const {
+    if (compW_ <= 0 || compH_ <= 0 || width() <= 0 || height() <= 0) return false;
+    const double compAspect = static_cast<double>(compW_) / compH_;
+    const double viewAspect = static_cast<double>(width()) / height();
+    double drawW = width();
+    double drawH = height();
+    double offsetX = 0.0;
+    double offsetY = 0.0;
+    if (viewAspect > compAspect) {
+        drawW = height() * compAspect;
+        offsetX = (width() - drawW) * 0.5;
+    } else {
+        drawH = width() / compAspect;
+        offsetY = (height() - drawH) * 0.5;
+    }
+    if (drawW <= 0.0 || drawH <= 0.0) return false;
+    x = static_cast<float>((point.x() - offsetX) * compW_ / drawW);
+    y = static_cast<float>((point.y() - offsetY) * compH_ / drawH);
+    return true;
+}
+
+void PreviewDisplay::mousePressEvent(QMouseEvent* event) {
+    if (transformEditing_ && !interaction_ && transformPress_) {
+        setFocus(Qt::MouseFocusReason);
+        transformPress_(event->position(), event->modifiers(), event->button());
+        event->accept();
+        return;
+    }
+    sendButton(event, false);
+}
+
+void PreviewDisplay::mouseReleaseEvent(QMouseEvent* event) {
+    if (transformEditing_ && !interaction_ && transformRelease_) {
+        transformRelease_(event->position(), event->modifiers(), event->button());
+        event->accept();
+        return;
+    }
+    sendButton(event, true);
+}
 
 void PreviewDisplay::mouseMoveEvent(QMouseEvent* event) {
+    if (transformEditing_ && !interaction_ && transformMove_) {
+        transformMove_(event->position(), event->modifiers(), event->button());
+        event->accept();
+        return;
+    }
 #if defined(RONA_HAVE_OBS)
     auto* source = static_cast<obs_source_t*>(interaction_);
     if (!source) {

@@ -58,6 +58,14 @@ struct PreviewCommand {
     double seconds = 0.0;
 };
 
+/// Live transform editing in the preview monitor: which clip shows a gizmo and which handle
+/// is hovered or being dragged. Written by the UI, read by the renderer.
+struct TransformEditState {
+    uint64_t clip_id = 0; ///< 0 = no gizmo
+    int hover = 0;        ///< core::TransformHandle
+    int drag = 0;         ///< core::TransformHandle
+};
+
 /// The state the composition source draws each frame. Owned by the UI; the renderer
 /// takes an immutable view under `mutex`.
 struct MixState {
@@ -72,6 +80,8 @@ struct MixState {
     double queuedColumnBeat = 0.0;
     /// Bumped when the whole project is replaced so renderers drop cached sources.
     uint64_t resetGeneration = 0;
+    /// Gizmo state for the preview monitor's transform editing.
+    TransformEditState transformEdit;
 
     /// Media events reported by the renderer, drained by the UI each tick.
     std::vector<MixEvent> events;

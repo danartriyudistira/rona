@@ -100,6 +100,7 @@ add_library(rona-core STATIC
     src/core/modulation.cpp
     src/core/playback.cpp
     src/core/project.cpp
+    src/core/transform.cpp
     vendor/miniz/miniz.c
     vendor/miniz/miniz_tdef.c
     vendor/miniz/miniz_tinfl.c

@@ -882,3 +882,42 @@ drawer modulasi, jadi bisa dipindah ke Basic, BPM, Timeline, Envelope, atau FFT.
 Sekalian dibereskan: kontrol Autopilot (Action/Duration/Length/Random/Loop) sebelumnya selalu
 dibuat walau clip tidak punya media, sehingga combo "Any" dan checkbox "Loop" melayang di
 pojok kiri atas panel dan menimpa judul section. Sekarang hanya dibuat untuk media clip.
+
+## Transform untuk source di clip - implemented
+
+Resize / Box W/H tetap menjadi **fit dasar**; transform bekerja di atasnya (posisi, skala,
+rotasi, anchor). Semua nilai sudah ada di model dan tersimpan di project, jadi tidak ada
+field baru — renderer-nya yang sekarang memakainya.
+
+### Nilai
+
+| Parameter | Satuan | Default |
+|---|---|---|
+| Position X / Y | % komposisi (0 = tengah) | 0 |
+| Scale X / Y | % dari hasil fit, dengan tombol link | 100 |
+| Rotation | derajat, diputar di sekitar anchor | 0 |
+| Anchor | 3x3 (titik pivot OBS) | tengah |
+
+Section **Transform** di Clip panel memakai `ModSlider`, jadi semuanya bisa dianimasikan
+lewat Timeline/BPM/Envelope/FFT (kunci `transform/pos_x`, `transform/pos_y`,
+`transform/scale_x`, `transform/scale_y`, `transform/rotation`) dan jarumnya ikut bergerak.
+
+### Gizmo di monitor PREVIEW
+
+- Kotak seleksi + 8 handle skala digambar oleh libobs di konteks preview (Qt tidak bisa
+  menimpa window native itu).
+- Klik clip di preview memilih clip paling atas di titik itu (layer atas -> bawah).
+- Drag badan = geser; drag handle sudut/sisi = skala; Shift = jaga rasio; Alt = dari pusat;
+  Ctrl = matikan snapping. Snapping menarik tepi/tengah ke tepi kanvas, tengah, dan sepertiga.
+- Rotasi untuk sementara hanya lewat slider (handle rotasi menyusul).
+
+Geometri ada di `src/core/transform.{h,cpp}` (murni, unit-tested): fit per resize mode,
+rect item, posisi handle, hit-test dengan rotasi, snapping, dan `scaleRect` (tepi lawan
+tetap di tempat). **240 assertion / 31 test case.**
+
+### Komposisi tidak lagi diregangkan
+
+Sebelumnya item diletakkan di ukuran monitor apa adanya, jadi komposisi 16:9 yang tampil di
+monitor 1.57 ikut melar. Sekarang komposisi di-letterbox ke ukuran layar (bar hitam di sisi
+yang kurang), dan item dihitung di ruang komposisi lalu diskalakan seragam. Ini yang membuat
+posisi/rotasi sama di preview dan output serta gizmo menempel tepat pada gambar.

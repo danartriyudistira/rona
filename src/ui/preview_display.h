@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QPointF>
 #include <QWidget>
 #include <functional>
 
@@ -37,6 +38,17 @@ public:
                                              int delta)>;
     void setInputRecorder(InputRecorder recorder) { recorder_ = std::move(recorder); }
 
+    /// OBS-style transform editing: the preview monitor hit-tests and drags the selected
+    /// clip. Coordinates are handed over in composition pixels.
+    using TransformHandler = std::function<void(const QPointF&, Qt::KeyboardModifiers,
+                                                Qt::MouseButton)>;
+    void setTransformEditing(bool enabled);
+    bool transformEditing() const { return transformEditing_; }
+    void setCompositionSize(int width, int height);
+    void setTransformHandlers(TransformHandler press, TransformHandler move,
+                              TransformHandler release);
+    bool mapToComposition(const QPoint& point, float& x, float& y) const;
+
 protected:
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -66,6 +78,14 @@ private:
     bool interactionFitted_ = true;
     InputRecorder recorder_;
     bool pointerInside_ = false;
+
+    // Transform editing (preview monitor only).
+    bool transformEditing_ = false;
+    int compW_ = 0;
+    int compH_ = 0;
+    TransformHandler transformPress_;
+    TransformHandler transformMove_;
+    TransformHandler transformRelease_;
 };
 
 } // namespace rona

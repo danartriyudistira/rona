@@ -25,6 +25,7 @@
 #endif
 
 #include "core/model.h"
+#include "core/transform.h"
 #include "render/audio_engine.h"
 #include "render/html_server.h"
 #include "render/media_source.h"
@@ -138,6 +139,12 @@ struct CompositionStub {
     /// the start of each frame. Per context, so a second window cannot change the fit.
     uint32_t targetW = 0;
     uint32_t targetH = 0;
+    /// Where the letterboxed composition starts inside the display.
+    int targetX = 0;
+    int targetY = 0;
+    /// Composition size. Transforms are stored in these units and scaled to the display.
+    float compW = 1280.0f;
+    float compH = 720.0f;
 };
 
 std::string executableDir() {
@@ -192,6 +199,119 @@ matrix4 orthoFor(float w, float h) {
     m.t.y = 1.0f;
     m.t.w = 1.0f;
     return m;
+}
+
+/// Fits the composition into the display at its own aspect. Items are laid out in these
+/// target pixels, so the preview and the output show identical geometry and a rotated item
+/// is never stretched.
+void fitTargetToViewport(CompositionStub* ctx) {
+    gs_rect viewport{};
+    gs_get_viewport(&viewport);
+    const int vw = std::max<int>(1, viewport.cx);
+    const int vh = std::max<int>(1, viewport.cy);
+
+    float compW = ctx->compW > 0.0f ? ctx->compW : 1280.0f;
+    float compH = ctx->compH > 0.0f ? ctx->compH : 720.0f;
+    const float compAspect = compW / compH;
+    const float viewAspect = static_cast<float>(vw) / static_cast<float>(vh);
+
+    int w = vw;
+    int h = vh;
+    int x = viewport.x;
+    int y = viewport.y;
+    if (viewAspect > compAspect) {
+        w = std::max<int>(1, static_cast<int>(std::lround(vh * compAspect)));
+        x += (vw - w) / 2;
+    } else {
+        h = std::max<int>(1, static_cast<int>(std::lround(vw / compAspect)));
+        y += (vh - h) / 2;
+    }
+    ctx->targetX = x;
+    ctx->targetY = y;
+    ctx->targetW = static_cast<uint32_t>(w);
+    ctx->targetH = static_cast<uint32_t>(h);
+}
+
+/// One oriented rectangle in target pixels. Used for the transform gizmo's outline, handles
+/// and its centre cross.
+void gizmoQuad(CompositionStub* ctx, const matrix4& ortho, float cx, float cy, float w,
+               float h, float angle, const vec4& color) {
+    if (!ctx->solidFx)
+        ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
+    if (!ctx->solidFx) return;
+    gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
+    gs_effect_set_vec4(gs_effect_get_param_by_name(ctx->solidFx, "color"), &color);
+    gs_technique_t* tech = gs_effect_get_technique(ctx->solidFx, "Draw");
+    gs_technique_begin(tech);
+    gs_technique_begin_pass(tech, 0);
+    gs_matrix_push();
+    gs_matrix_translate3f(cx, cy, 0.0f);
+    gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, angle);
+    gs_matrix_translate3f(-w * 0.5f, -h * 0.5f, 0.0f);
+    gs_draw_sprite(nullptr, 0,
+                   static_cast<uint32_t>(std::max<float>(1.0f, w)),
+                   static_cast<uint32_t>(std::max<float>(1.0f, h)));
+    gs_matrix_pop();
+    gs_technique_end_pass(tech);
+    gs_technique_end(tech);
+}
+
+/// Selection box + scale handles for the clip being transformed in the preview monitor.
+void drawTransformGizmo(CompositionStub* ctx, const core::Clip& clip, obs_source_t* source,
+                        int hover, int drag) {
+    if (!source) return;
+    const core::TransformRect rect = core::clipItemRect(
+        clip, ctx->compW, ctx->compH, static_cast<float>(obs_source_get_width(source)),
+        static_cast<float>(obs_source_get_height(source)));
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
+
+    const float targetW = static_cast<float>(ctx->targetW);
+    const float targetH = static_cast<float>(ctx->targetH);
+    const float compW = ctx->compW > 0.0f ? ctx->compW : targetW;
+    const float compH = ctx->compH > 0.0f ? ctx->compH : targetH;
+    const float kx = targetW / compW;
+    const float ky = targetH / compH;
+
+    const float cx = rect.cx * kx;
+    const float cy = rect.cy * ky;
+    const float w = rect.w * kx;
+    const float h = rect.h * ky;
+    const float angle = rect.rotation * 3.14159265358979323846f / 180.0f;
+    const float cs = std::cos(angle);
+    const float sn = std::sin(angle);
+
+    const matrix4 ortho = orthoFor(targetW, targetH);
+    vec4 outline;
+    vec4_set(&outline, 0.31f, 0.90f, 0.85f, 0.95f);
+    vec4 handle;
+    vec4_set(&handle, 0.92f, 0.92f, 0.95f, 1.0f);
+    vec4 active;
+    vec4_set(&active, 1.0f, 0.62f, 0.04f, 1.0f);
+
+    auto rotate = [&](float lx, float ly) {
+        return core::TransformPoint{cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
+    };
+
+    // Outline: four thin quads so it follows the rotation.
+    const float t = 1.6f;
+    const core::TransformPoint top = rotate(0.0f, -h * 0.5f);
+    gizmoQuad(ctx, ortho, top.x, top.y, w, t, angle, outline);
+    const core::TransformPoint bottom = rotate(0.0f, h * 0.5f);
+    gizmoQuad(ctx, ortho, bottom.x, bottom.y, w, t, angle, outline);
+    const core::TransformPoint left = rotate(-w * 0.5f, 0.0f);
+    gizmoQuad(ctx, ortho, left.x, left.y, t, h, angle, outline);
+    const core::TransformPoint right = rotate(w * 0.5f, 0.0f);
+    gizmoQuad(ctx, ortho, right.x, right.y, t, h, angle, outline);
+
+    // Handles: small squares, axis aligned to the screen so they stay easy to hit.
+    constexpr float kHandle = 9.0f;
+    for (core::TransformHandle which : core::kTransformHandles) {
+        const core::TransformPoint point = core::handlePosition(rect, which);
+        const bool highlighted = static_cast<int>(which) == hover ||
+                                 static_cast<int>(which) == drag;
+        gizmoQuad(ctx, ortho, point.x * kx, point.y * ky, kHandle, kHandle, 0.0f,
+                  highlighted ? active : handle);
+    }
 }
 
 obs_source_t* createVideoSource(const std::string& path, const std::string& name) {
@@ -384,8 +504,7 @@ vec4 clipColor(uint64_t id, double t) {
     return c;
 }
 
-void drawSolid(CompositionStub* ctx, const vec4& color) {
-    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
+void drawSolid(CompositionStub* ctx, const vec4& color) {    if (!ctx->solidFx) ctx->solidFx = gs_effect_create(kSolidEffect, "rona_solid.effect", nullptr);
     if (!ctx->solidFx) return;
     matrix4 ortho = orthoFor(static_cast<float>(ctx->width), static_cast<float>(ctx->height));
     gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
@@ -612,71 +731,86 @@ void fitItem(CompositionStub* ctx, obs_sceneitem_t* item) {
 }
 
 /// Resolume-style video presentation: explicit width/height stretch the clip; otherwise
-/// the clip's resize mode picks Fill / Fit / Stretch / Original. Flip is applied through
-/// the scene item's scale sign, which OBS honours for every bounds type.
+/// the clip's resize mode picks Fill / Fit / Stretch / Original. The clip transform (position,
+/// scale, rotation, anchor) is applied on top, so Resize stays the base fit.
+///
+/// Everything is computed in composition units and converted to the display's pixels here,
+/// which keeps the preview monitor and the output identical.
+core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& clip,
+                                      obs_source_t* source, const core::ModContext* base) {
+    const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
+    const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : 720.0f;
+    float srcW = source ? static_cast<float>(obs_source_get_width(source)) : 0.0f;
+    float srcH = source ? static_cast<float>(obs_source_get_height(source)) : 0.0f;
+    if (srcW <= 0.0f || srcH <= 0.0f) {
+        srcW = compW;
+        srcH = compH;
+    }
+
+    core::Clip animated = clip;
+    if (base) {
+        // Transform parameters are modulatable like opacity: evaluate on the render thread
+        // with the current context, then feed the result into the geometry.
+        auto value = [&](const char* key, float fallback) {
+            const auto it = clip.modulation.find(key);
+            if (it == clip.modulation.end()) return fallback;
+            return core::evaluateModulation(it->second, *base);
+        };
+        animated.pos_x = value("transform/pos_x", clip.pos_x);
+        animated.pos_y = value("transform/pos_y", clip.pos_y);
+        animated.scale_x = value("transform/scale_x", clip.scale_x);
+        animated.scale_y = value("transform/scale_y", clip.scale_y);
+        animated.rotation_z = value("transform/rotation", clip.rotation_z);
+    }
+    return core::clipItemRect(animated, compW, compH, srcW, srcH);
+}
+
+uint32_t obsAlignment(float anchorX, float anchorY) {
+    uint32_t align = OBS_ALIGN_CENTER;
+    if (anchorX < -0.5f) align |= OBS_ALIGN_LEFT;
+    else if (anchorX > 0.5f) align |= OBS_ALIGN_RIGHT;
+    if (anchorY < -0.5f) align |= OBS_ALIGN_TOP;
+    else if (anchorY > 0.5f) align |= OBS_ALIGN_BOTTOM;
+    return align;
+}
+
 void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Clip& clip,
-                     obs_source_t* source) {
+                     obs_source_t* source, const core::ModContext* context = nullptr) {
     if (!item) return;
 
-    const vec2 flipScale{clip.flip_h ? -1.0f : 1.0f, clip.flip_v ? -1.0f : 1.0f};
+    const core::TransformRect rect = clipTransformRect(ctx, clip, source, context);
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
 
-    if (clip.width <= 0 && clip.height <= 0) {
-        const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
-        const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
+    const float targetW = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
+    const float targetH = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
+    const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : targetW;
+    const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : targetH;
+    const float kx = targetW / compW;
+    const float ky = targetH / compH;
 
-        vec2 pos;
-        vec2_set(&pos, w * 0.5f, h * 0.5f);
-        obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
-        obs_sceneitem_set_pos(item, &pos);
-        obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
-
-        const int mode = std::clamp(clip.resize_mode, 0, 3);
-        if (mode == 3) {
-            // Original: 100% of the source, centred (may be cropped by the canvas).
-            obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
-            obs_sceneitem_set_scale(item, &flipScale);
-        } else {
-            vec2 bounds;
-            vec2_set(&bounds, w, h);
-            obs_sceneitem_set_bounds_type(
-                item, mode == 0 ? OBS_BOUNDS_SCALE_OUTER
-                                : mode == 2 ? OBS_BOUNDS_STRETCH : OBS_BOUNDS_SCALE_INNER);
-            obs_sceneitem_set_bounds(item, &bounds);
-            obs_sceneitem_set_scale(item, &flipScale);
-        }
-        obs_sceneitem_set_visible(item, true);
-        return;
+    float srcW = source ? static_cast<float>(obs_source_get_width(source)) : 0.0f;
+    float srcH = source ? static_cast<float>(obs_source_get_height(source)) : 0.0f;
+    if (srcW <= 0.0f || srcH <= 0.0f) {
+        srcW = compW;
+        srcH = compH;
     }
 
-    float width = static_cast<float>(clip.width);
-    float height = static_cast<float>(clip.height);
-    if (source) {
-        const float sourceW = static_cast<float>(obs_source_get_width(source));
-        const float sourceH = static_cast<float>(obs_source_get_height(source));
-        if (sourceW > 0.0f && sourceH > 0.0f) {
-            if (width <= 0.0f) width = height * sourceW / sourceH;
-            else if (height <= 0.0f) height = width * sourceH / sourceW;
-        }
-    }
-    if (width <= 0.0f || height <= 0.0f) {
-        fitItem(ctx, item);
-        return;
-    }
-
-    const float w = ctx && ctx->targetW ? static_cast<float>(ctx->targetW) : 1280.0f;
-    const float h = ctx && ctx->targetH ? static_cast<float>(ctx->targetH) : 720.0f;
-
+    // The anchor is the item's pivot: it sits at the rect's matching corner or edge, which
+    // is also what OBS rotates around.
+    const float anchorX = std::clamp(clip.anchor_x, -1.0f, 1.0f);
+    const float anchorY = std::clamp(clip.anchor_y, -1.0f, 1.0f);
     vec2 pos;
-    vec2_set(&pos, w * 0.5f, h * 0.5f);
-    obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+    vec2_set(&pos, rect.cx * kx + anchorX * rect.w * kx * 0.5f,
+             rect.cy * ky + anchorY * rect.h * ky * 0.5f);
+    obs_sceneitem_set_alignment(item, obsAlignment(anchorX, anchorY));
     obs_sceneitem_set_pos(item, &pos);
 
-    vec2 bounds;
-    vec2_set(&bounds, width, height);
-    obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_STRETCH);
-    obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
-    obs_sceneitem_set_bounds(item, &bounds);
-    obs_sceneitem_set_scale(item, &flipScale);
+    vec2 scale;
+    vec2_set(&scale, rect.w * kx / srcW * (clip.flip_h ? -1.0f : 1.0f),
+             rect.h * ky / srcH * (clip.flip_v ? -1.0f : 1.0f));
+    obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
+    obs_sceneitem_set_scale(item, &scale);
+    obs_sceneitem_set_rot(item, rect.rotation);
     obs_sceneitem_set_visible(item, true);
 }
 
@@ -955,12 +1089,11 @@ void evictSources(CompositionStub* ctx, double now) {
 
 void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
-    {
-        gs_rect viewport{};
-        gs_get_viewport(&viewport);
-        ctx->targetW = static_cast<uint32_t>(std::max<int>(1, viewport.cx));
-        ctx->targetH = static_cast<uint32_t>(std::max<int>(1, viewport.cy));
+    if (g_mix->comp) {
+        ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->width)));
+        ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
     }
+    fitTargetToViewport(ctx);
     const PreviewView view = takePreview(*g_mix);
     const auto commands = takePreviewCommands(*g_mix);
     applySourceUpdates(ctx, takeSourceUpdates(*g_mix, ctx->seenUpdates));
@@ -1035,14 +1168,22 @@ void drawPreview(CompositionStub* ctx) {
         if (media && !borrowed) obs_source_media_restart(source);
     }
 
-    // Follow clip size/resize/flip changes while the preview is open.
-    if (ctx->previewItem &&
-        (ctx->previewClipW != view.clip->width ||
-         ctx->previewClipH != view.clip->height ||
-         ctx->previewClipResize != view.clip->resize_mode ||
-         ctx->previewFlipH != view.clip->flip_h ||
-         ctx->previewFlipV != view.clip->flip_v)) {
-        applyClipBounds(ctx, ctx->previewItem, *view.clip, source);
+    // The transform follows the clip every frame (position/scale/rotation, optionally
+    // modulated), so the preview monitor always matches the sliders and the gizmo.
+    if (ctx->previewItem) {
+        core::ModContext transformContext;
+        transformContext.time = ctx->time;
+        transformContext.beat = view.beat;
+        transformContext.dashboard = {};
+        transformContext.envelopeElapsed = -1.0;
+        if (media) {
+            const int64_t duration = obs_source_media_get_duration(source);
+            const int64_t position = obs_source_media_get_time(source);
+            if (duration > 0)
+                transformContext.clipProgress = std::clamp(
+                    static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
+        }
+        applyClipBounds(ctx, ctx->previewItem, *view.clip, source, &transformContext);
         ctx->previewClipW = view.clip->width;
         ctx->previewClipH = view.clip->height;
         ctx->previewClipResize = view.clip->resize_mode;
@@ -1116,7 +1257,11 @@ void drawPreview(CompositionStub* ctx) {
         }
     }
 
+    gs_viewport_push();
+    gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
+                    static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->previewSceneSrc);
+    gs_viewport_pop();
     captureThumb(ctx, view.clip->id, source, ctx->time);
     evictSources(ctx, view.time);
 }
@@ -1124,12 +1269,9 @@ void drawPreview(CompositionStub* ctx) {
 void drawMix(CompositionStub* ctx) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return;
-    {
-        gs_rect viewport{};
-        gs_get_viewport(&viewport);
-        ctx->targetW = static_cast<uint32_t>(std::max<int>(1, viewport.cx));
-        ctx->targetH = static_cast<uint32_t>(std::max<int>(1, viewport.cy));
-    }
+    ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->width)));
+    ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
+    fitTargetToViewport(ctx);
 
     const MixView view = takeView(*mix);
     applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
@@ -1221,16 +1363,23 @@ void drawMix(CompositionStub* ctx) {
                     slot.lastBlend = clipBlend;
                     slot.hasLastBlend = true;
                 }
-                if (slot.clipW != clip->width || slot.clipH != clip->height ||
-                    slot.clipResize != clip->resize_mode || slot.clipFlipH != clip->flip_h ||
-                    slot.clipFlipV != clip->flip_v) {
-                    applyClipBounds(ctx, slot.item, *clip, source);
-                    slot.clipW = clip->width;
-                    slot.clipH = clip->height;
-                    slot.clipResize = clip->resize_mode;
-                    slot.clipFlipH = clip->flip_h;
-                    slot.clipFlipV = clip->flip_v;
+                // Transform follows the clip every frame: position/scale/rotation may be
+                // modulated, so a value comparison would miss the animation.
+                core::ModContext transformContext;
+                transformContext.time = view.time;
+                transformContext.beat = view.beat;
+                transformContext.dashboard = view.dashboard;
+                transformContext.envelopeElapsed =
+                    slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
+                if (media) {
+                    const int64_t duration = obs_source_media_get_duration(source);
+                    const int64_t position = obs_source_media_get_time(source);
+                    if (duration > 0)
+                        transformContext.clipProgress = std::clamp(
+                            static_cast<float>(position) / static_cast<float>(duration),
+                            0.0f, 1.0f);
                 }
+                applyClipBounds(ctx, slot.item, *clip, source, &transformContext);
             }
 
             if (media) {
@@ -1314,8 +1463,32 @@ void drawMix(CompositionStub* ctx) {
 
     if (changed) reorderLayers(ctx);
 
-    // Render the scene.
+    // Render the scene into the letterboxed area, then the gizmo on top of it.
+    gs_viewport_push();
+    gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
+                    static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->sceneSrc);
+    if (!ctx->isPreview && mix->transformEdit.clip_id != 0) {
+        TransformEditState edit;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+            edit = mix->transformEdit;
+        }
+        const core::Clip* selected = nullptr;
+        for (const LayerView& layer : view.layers)
+            if (layer.clip && layer.clip->id == edit.clip_id) selected = &*layer.clip;
+        obs_source_t* selectedSource = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            const auto it = ctx->videos.find(edit.clip_id);
+            if (it != ctx->videos.end()) selectedSource = obs_source_get_ref(it->second.src);
+        }
+        if (selected && selectedSource) {
+            drawTransformGizmo(ctx, *selected, selectedSource, edit.hover, edit.drag);
+            obs_source_release(selectedSource);
+        }
+    }
+    gs_viewport_pop();
 
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect
     // the output frame).

@@ -6,6 +6,7 @@
 #include "core/model.h"
 #include "core/playback.h"
 #include "core/project.h"
+#include "core/transform.h"
 #include "core/tempo.h"
 #include "media/audio_cache.h"
 
@@ -603,4 +604,121 @@ TEST_CASE("project packaging carries an HTML page with its assets") {
     REQUIRE(fs::exists(folder / "css" / "style.css"));
     REQUIRE(fs::exists(folder / "img" / "logo.png"));
     REQUIRE(fs::exists(folder / "img" / "bg.png")); // referenced from the css
+}
+
+TEST_CASE("clip item rect: resize modes, position and scale") {
+    rona::core::Clip clip;
+    // 1280x720 source into a 1280x720 composition.
+    clip.resize_mode = 1; // Fit
+    auto rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 1280.0f, 720.0f);
+    REQUIRE(rect.w == Catch::Approx(1280.0f));
+    REQUIRE(rect.h == Catch::Approx(720.0f));
+    REQUIRE(rect.cx == Catch::Approx(640.0f));
+    REQUIRE(rect.cy == Catch::Approx(360.0f));
+
+    // Fit keeps aspect: a 640x480 source inside 1280x720 fills the height.
+    rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 640.0f, 480.0f);
+    REQUIRE(rect.h == Catch::Approx(720.0f));
+    REQUIRE(rect.w == Catch::Approx(960.0f));
+
+    // Fill covers the canvas instead.
+    clip.resize_mode = 0;
+    rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 640.0f, 480.0f);
+    REQUIRE(rect.w == Catch::Approx(1280.0f));
+    REQUIRE(rect.h == Catch::Approx(960.0f));
+
+    // Stretch is exactly the canvas.
+    clip.resize_mode = 2;
+    rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 640.0f, 480.0f);
+    REQUIRE(rect.w == Catch::Approx(1280.0f));
+    REQUIRE(rect.h == Catch::Approx(720.0f));
+
+    // Position is a percentage of the composition, scale a percentage of the fit.
+    clip.resize_mode = 1;
+    clip.pos_x = 50.0f;
+    clip.pos_y = -25.0f;
+    clip.scale_x = 50.0f;
+    clip.scale_y = 25.0f;
+    rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 1280.0f, 720.0f);
+    REQUIRE(rect.cx == Catch::Approx(640.0f + 640.0f));
+    REQUIRE(rect.cy == Catch::Approx(360.0f - 180.0f));
+    REQUIRE(rect.w == Catch::Approx(640.0f));
+    REQUIRE(rect.h == Catch::Approx(180.0f));
+
+    // An explicit box wins over the resize mode.
+    clip.width = 300;
+    clip.height = 0; // keep aspect from the source
+    rect = rona::core::clipItemRect(clip, 1280.0f, 720.0f, 640.0f, 480.0f);
+    REQUIRE(rect.w == Catch::Approx(300.0f * 0.5f));
+    REQUIRE(rect.h == Catch::Approx(300.0f * 480.0f / 640.0f * 0.25f));
+}
+
+TEST_CASE("transform hit test finds body, handles and ignores outside") {
+    using rona::core::TransformHandle;
+    rona::core::TransformRect rect;
+    rect.cx = 100.0f;
+    rect.cy = 100.0f;
+    rect.w = 200.0f;
+    rect.h = 100.0f;
+
+    REQUIRE(rona::core::hitTest(rect, 100.0f, 100.0f, 6.0f) == TransformHandle::Move);
+    REQUIRE(rona::core::hitTest(rect, 0.0f, 50.0f, 6.0f) == TransformHandle::NW);
+    REQUIRE(rona::core::hitTest(rect, 200.0f, 50.0f, 6.0f) == TransformHandle::NE);
+    REQUIRE(rona::core::hitTest(rect, 200.0f, 150.0f, 6.0f) == TransformHandle::SE);
+    REQUIRE(rona::core::hitTest(rect, 0.0f, 150.0f, 6.0f) == TransformHandle::SW);
+    REQUIRE(rona::core::hitTest(rect, 100.0f, 150.0f, 6.0f) == TransformHandle::S);
+    REQUIRE(rona::core::hitTest(rect, 400.0f, 400.0f, 6.0f) == TransformHandle::None);
+
+    // Rotated 45°: a point on the rotated body (local 0,-40) is still inside…
+    rect.rotation = 45.0f;
+    const float c45 = 0.70710678f;
+    const float worldX = 100.0f + (0.0f * c45 - (-40.0f) * c45);
+    const float worldY = 100.0f + (0.0f * c45 + (-40.0f) * c45);
+    REQUIRE(rona::core::hitTest(rect, worldX, worldY, 2.0f) == TransformHandle::Move);
+    // …while the corner of the axis-aligned box falls outside it.
+    REQUIRE(rona::core::hitTest(rect, 200.0f, 150.0f, 2.0f) == TransformHandle::None);
+}
+
+TEST_CASE("scale drag keeps the opposite edge and can preserve aspect") {
+    using rona::core::TransformHandle;
+    rona::core::TransformRect rect;
+    rect.cx = 100.0f;
+    rect.cy = 100.0f;
+    rect.w = 200.0f;
+    rect.h = 100.0f;
+
+    // Drag the east handle 40px right: width grows, the west edge stays at x = 0.
+    auto grown = rona::core::scaleRect(rect, TransformHandle::E, 240.0f, 100.0f, false, false);
+    REQUIRE(grown.w == Catch::Approx(240.0f));
+    REQUIRE(grown.cx - grown.w * 0.5f == Catch::Approx(0.0f));
+    REQUIRE(grown.h == Catch::Approx(100.0f));
+
+    // Corner with aspect lock keeps 2:1.
+    auto corner = rona::core::scaleRect(rect, TransformHandle::SE, 300.0f, 200.0f, true, false);
+    REQUIRE(corner.w / corner.h == Catch::Approx(2.0f).epsilon(0.01));
+
+    // Alt drags from the centre, so the centre stays put.
+    auto centred = rona::core::scaleRect(rect, TransformHandle::E, 180.0f, 100.0f, false, true);
+    REQUIRE(centred.cx == Catch::Approx(100.0f));
+    REQUIRE(centred.w == Catch::Approx(160.0f));
+}
+
+TEST_CASE("transform snapping pulls edges and centre onto the canvas guides") {
+    rona::core::TransformRect rect;
+    rect.cx = 100.0f;
+    rect.cy = 50.0f;
+    rect.w = 200.0f;
+    rect.h = 100.0f;
+
+    // Left edge at 0 already; moving 3px right should snap back to the canvas edge.
+    rect.cx = 103.0f;
+    auto snap = rona::core::snapOffset(rect, 1280.0f, 720.0f, 8.0f);
+    REQUIRE(snap.snappedX);
+    REQUIRE(snap.dx == Catch::Approx(-3.0f));
+
+    // Centre close to the horizontal middle.
+    rect.cx = 638.0f;
+    snap = rona::core::snapOffset(rect, 1280.0f, 720.0f, 8.0f);
+    REQUIRE(snap.snappedX);
+    REQUIRE(rect.cx + snap.dx == Catch::Approx(640.0f));
 }

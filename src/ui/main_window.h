@@ -14,6 +14,7 @@
 
 #include "core/model.h"
 #include "core/tempo.h"
+#include "core/transform.h"
 #include "render/mix_state.h"
 
 class QCloseEvent;
@@ -101,6 +102,15 @@ private:
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
     void syncPreviewInteraction();
+    /// OBS-style transform editing in the preview monitor.
+    void transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
+                        Qt::MouseButton button);
+    void transformMove(const QPointF& point, Qt::KeyboardModifiers modifiers);
+    void transformRelease(const QPointF& point);
+    void syncTransformTarget();
+    /// Rect of a clip in composition pixels, resolved through its live source.
+    core::TransformRect clipTransformRectFor(const core::Clip& clip);
+    void writeTransform(uint64_t clipId, const core::TransformRect& rect, bool applyScale);
     void updateClipModulation();
     void updateClipTransport();
     void enforceUiTransport();
@@ -256,6 +266,14 @@ private:
     };
     std::unordered_map<uint64_t, VirtualInputState> virtualInputs_;
     double virtualInputLast_ = 0.0;
+
+    // Transform editing in the preview monitor.
+    bool transformDragActive_ = false;
+    core::TransformHandle transformDrag_ = core::TransformHandle::None;
+    core::TransformRect transformStartRect_;
+    uint64_t transformClipId_ = 0;
+    double transformStartX_ = 0.0;
+    double transformStartY_ = 0.0;
     uint64_t scrubClipId_ = 0;
     bool uiScrubActive_ = false;
     bool scrubWasPlaying_ = false;
