@@ -732,6 +732,15 @@ void MainWindow::buildUi() {
     auto* modeRow = new QHBoxLayout();
     modeRow->addWidget(previewHeader);
     modeRow->addStretch(1);
+    takeButton_ = new QPushButton(QStringLiteral("Take"), monitors);
+    takeButton_->setToolTip(
+        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
+    takeButton_->setFixedHeight(20);
+    takeButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+        "color:#8E8E93;font-size:10px;padding:0 6px;}"
+        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
+    modeRow->addWidget(takeButton_);
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
     studioButton_->setChecked(true);
@@ -759,19 +768,11 @@ void MainWindow::buildUi() {
     previewFrameLayout->addWidget(clipPreview_);
     monitorLayout->addWidget(previewFrame_, 1);
 
-    // OBS-style take: the preview is private until this button (or Ctrl+Enter) sends it live.
-    takeButton_ = new QPushButton(QStringLiteral("TAKE"), monitors);
-    takeButton_->setToolTip(
-        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
-    takeButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{border:1px solid #3A3A3E;border-radius:3px;background:#161619;"
-        "color:#F2F2F7;font-size:10px;letter-spacing:2px;padding:3px 6px;}"
-        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
+    // The take button lives in the PREVIEW header, next to Studio.
     connect(takeButton_, &QPushButton::clicked, this, [this] {
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
-    monitorLayout->addWidget(takeButton_);
 
     auto* takeAction = new QAction(this);
     takeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
@@ -2690,16 +2691,6 @@ void MainWindow::setCanvasSize(int width, int height) {
     setStatusNotice(QStringLiteral("Canvas %1x%2").arg(width).arg(height), 2.5);
 }
 
-void MainWindow::updateMonitorBorders() {
-    // Red border marks the surface that owns the transform gizmo, like an OBS guide.
-    const QString red =
-        QStringLiteral("QFrame{border:2px solid #FF375F;border-radius:2px;}");
-    const QString none =
-        QStringLiteral("QFrame{border:2px solid transparent;border-radius:2px;}");
-    if (previewFrame_) previewFrame_->setStyleSheet(studioMode_ ? red : none);
-    if (programFrame_) programFrame_->setStyleSheet(studioMode_ ? none : red);
-}
-
 void MainWindow::setStudioMode(bool on) {
     studioMode_ = on;
     if (studioButton_ && studioButton_->isChecked() != on) {
@@ -2719,7 +2710,6 @@ void MainWindow::setStudioMode(bool on) {
         mix_.transformEdit.drag = 0;
         mix_.transformEdit.hover = 0;
     }
-    updateMonitorBorders();
     if (clipPreview_) clipPreview_->setTransformEditing(on);
     if (preview_) preview_->setTransformEditing(!on);
     // In studio the program monitor shows the taken snapshot; without studio the single

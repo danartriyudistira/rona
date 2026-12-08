@@ -256,18 +256,18 @@ void drawTransformGizmo(CompositionStub* ctx, const core::TransformRect& rect,
     const float sn = std::sin(angle);
 
     vec4 outline;
-    vec4_set(&outline, 0.31f, 0.90f, 0.85f, 0.95f);
+    vec4_set(&outline, 1.0f, 0.17f, 0.13f, 0.95f);
     vec4 handle;
-    vec4_set(&handle, 0.92f, 0.92f, 0.95f, 1.0f);
+    vec4_set(&handle, 1.0f, 0.17f, 0.13f, 1.0f);
     vec4 active;
-    vec4_set(&active, 1.0f, 0.62f, 0.04f, 1.0f);
+    vec4_set(&active, 1.0f, 1.0f, 1.0f, 1.0f);
 
     auto rotate = [&](float lx, float ly) {
         return core::TransformPoint{cx + lx * cs - ly * sn, cy + lx * sn + ly * cs};
     };
 
     // Outline: four thin quads so it follows the rotation.
-    const float t = 1.6f;
+    const float t = 2.0f;
     const core::TransformPoint top = rotate(0.0f, -h * 0.5f);
     gizmoQuad(ctx, ortho, top.x, top.y, w, t, angle, outline);
     const core::TransformPoint bottom = rotate(0.0f, h * 0.5f);

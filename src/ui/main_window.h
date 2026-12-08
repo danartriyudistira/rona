@@ -115,7 +115,6 @@ private:
     void syncPreviewInteraction();
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
-    void updateMonitorBorders();
     /// Pushes the project canvas size to the monitors and the composition source.
     void syncCanvasSize();
     /// Program monitor header: canvas size and fit mode.

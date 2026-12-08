@@ -1012,9 +1012,9 @@ Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed)
 ### Finishing preview, monitor, output
 
 - **Monitor mengikuti aspect kanvas.** Tinggi maksimum tiap display dihitung dari lebarnya
-  (`width / canvasAspect`) setiap tick, jadi border merah dan gambar menempel tanpa bar
+  (`width / canvasAspect`) setiap tick, jadi gambar menempel tanpa bar
   letterbox yang tidak perlu; kalau dock terlalu pendek, Fit yang mengambil alih. Frame dan
-  display di-cap bersama supaya border tidak mengambang.
+  display di-cap bersama supaya tidak mengambang.
 - **Monitor tersembunyi berhenti merender.** `obs_display_set_enabled(false)` saat hide
   (PREVIEW di non-studio, display yang ditutup), jadi tidak ada blit ke widget yang tidak
   terlihat.
@@ -1029,16 +1029,20 @@ berikut.
 
 Dock Monitors mengikuti OBS:
 
-- **Studio mode** (default): **PREVIEW** di atas, **TAKE** di antaranya, **PROGRAM** di bawah.
-  PREVIEW adalah permukaan edit (gizmo, guide, garis tepi merah) dan menampilkan komposisi
+- **Studio mode** (default): **PREVIEW** di atas, **TAKE** dan **Studio** di kanan header preview,
+  **PROGRAM** di bawah. PREVIEW adalah permukaan edit (gizmo + guide) dan menampilkan komposisi
   yang sedang dibangun. PROGRAM menampilkan **snapshot** yang terakhir di-take -- pilihan clip
   dan transform di preview **tidak** bocor ke program sampai tombol **TAKE** (atau Ctrl+Enter)
   ditekan. Take adalah cut.
-- **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo + garis merah) dan
+- **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo) dan
   isinya live -- trigger dan transform langsung terlihat, seperti OBS tanpa studio mode.
+- Tombol **Take** (kirim PREVIEW ke PROGRAM, cut) dan **Studio** ada di kanan header PREVIEW
+  dengan ukuran dan gaya yang sama; **Ctrl+Enter** juga men-take.
 - Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode.
   Saat masuk studio, state yang sedang live otomatis di-take supaya program tidak kosong;
   PREVIEW disembunyikan saat non-studio.
+- Monitor tidak lagi punya garis tepi merah. Penanda edit adalah **kotak transform merah**
+  (outline + handle) pada frame source yang sedang dipilih, seperti OBS.
 
 Implementasi: `MixState::program` adalah salinan `Composition` + runtime layer. Renderer
 membangun scene kedua (`Rona Program`) dari salinan itu, memakai sumber clip yang sama (tidak
