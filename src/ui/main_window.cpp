@@ -3257,7 +3257,9 @@ void MainWindow::openHtmlSettings(int layer, int column) {
 
     // Only the source's own settings are touched here; the clip model is written through
     // `change`, which also refreshes the preview monitor if this clip is cued there.
-    auto apply = [this, layer, column](const std::string& key, const core::json& value) {
+    /// One update for one or more keys: a browser source reloads its page when `url` or
+    /// `css` changes, so writing two keys in two updates would load it twice.
+    auto applyValues = [this, layer, column](const core::json& values) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         auto& clips = comp_.layers[layer].clips;
@@ -3265,12 +3267,17 @@ void MainWindow::openHtmlSettings(int layer, int column) {
         core::Clip& target = *clips[column];
         if (!target.source.contains("settings") || !target.source["settings"].is_object())
             target.source["settings"] = core::json::object();
-        target.source["settings"][key] = value;
+        if (values.is_object())
+            for (const auto& [key, value] : values.items())
+                target.source["settings"][key] = value;
         render::SourceUpdate update;
         update.clip_id = target.id;
         update.id = target.source.value("id", std::string());
         update.settings = target.source["settings"];
         render::sendSourceUpdate(mix_, std::move(update));
+    };
+    auto apply = [applyValues](const std::string& key, const core::json& value) {
+        applyValues(core::json{{key, value}});
     };
     auto change = [this, layer, column](const std::function<void(core::Clip&)>& edit) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3339,25 +3346,25 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     };
 
     group(QStringLiteral("Halaman"));
-    QString pageLocation = QString::fromStdString(settings.value("url", std::string()));
+    const std::string savedLocation = settings.value("url", std::string());
+    QString pageLocation = QString::fromStdString(savedLocation);
     if (settings.value("local_file", false) && pageLocation.startsWith(QStringLiteral("file:")))
         pageLocation = QDir::toNativeSeparators(QUrl(pageLocation).toLocalFile());
     auto* url = new QLineEdit(pageLocation, host);
-    QObject::connect(url, &QLineEdit::editingFinished, host, [apply, url] {
+    QObject::connect(url, &QLineEdit::editingFinished, host,
+                         [applyValues, url, savedLocation] {
         const QString text = url->text().trimmed();
         if (text.isEmpty()) return;
         const bool remote = text.contains(QStringLiteral("://")) &&
                             !text.startsWith(QStringLiteral("file:"));
-        if (remote) {
-            apply("local_file", false);
-            apply("url", text.toStdString());
-            return;
-        }
-        apply("local_file", true);
-        apply("url", (text.startsWith(QStringLiteral("file:"))
-                          ? text
-                          : QUrl::fromLocalFile(QDir::fromNativeSeparators(text)).toString())
-                         .toStdString());
+        const std::string target =
+            (remote || text.startsWith(QStringLiteral("file:")))
+                ? text.toStdString()
+                : QUrl::fromLocalFile(QDir::fromNativeSeparators(text)).toString().toStdString();
+        // One update, and only when the page really changes: a browser source reloads on
+        // any url edit, so a focus-out must not cost a reload.
+        if (target == savedLocation) return;
+        applyValues(core::json{{"local_file", !remote}, {"url", target}});
     });
     row(QStringLiteral("URL"), url);
 
@@ -3370,6 +3377,8 @@ void MainWindow::openHtmlSettings(int layer, int column) {
         apply("css", css->toPlainText().toStdString());
     });
     body->addWidget(applyCss);
+    note(QStringLiteral("Mengubah CSS atau URL memuat ulang halaman: obs-browser membuat "
+                        "ulang browsernya setiap nilai itu berubah."));
 
     number(QStringLiteral("Width"), "width", 1280, 16, 7680);
     number(QStringLiteral("Height"), "height", 720, 16, 4320);
@@ -3503,7 +3512,10 @@ void MainWindow::rebuildInspector() {
         target->addWidget(note);
     };
 
-    auto applySetting = [this, layer, column](const std::string& key, const core::json& value) {
+    /// Writes one or more source settings in a single update. A browser source destroys and
+    /// recreates its page whenever `url` or `css` changes, so two updates in a row would
+    /// load the page twice and flash the old one in between.
+    auto applyValues = [this, layer, column](const core::json& values) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
@@ -3524,7 +3536,8 @@ void MainWindow::rebuildInspector() {
             settings["file"] = clip.source.value("path", std::string());
             settings["unload"] = false;
         }
-        settings[key] = value;
+        if (values.is_object())
+            for (const auto& [key, value] : values.items()) settings[key] = value;
         if (media) {
             // Keep the stored transport flags in sync with the clip's play mode so a
             // later settings update cannot silently re-enable looping or clear the frame.
@@ -3543,6 +3556,9 @@ void MainWindow::rebuildInspector() {
         update.id = id;
         update.settings = settings;
         render::sendSourceUpdate(mix_, std::move(update));
+    };
+    auto applySetting = [applyValues](const std::string& key, const core::json& value) {
+        applyValues(core::json{{key, value}});
     };
 
     /// Property edits (opacity, size, blend, transition) must not restart media or bump
@@ -3791,23 +3807,21 @@ void MainWindow::rebuildInspector() {
 
     if (htmlSource) {
         // Requested order: file path, interactive, resize, flip, blend, settings last.
-        auto applyHtmlPath = [applySetting](const QString& text) {
+        const std::string currentLocation = settings.value("url", std::string());
+        auto resolveLocation = [](const QString& text, bool& local) {
             const QString trimmed = text.trimmed();
-            if (trimmed.isEmpty()) return;
-            const bool remote = trimmed.contains(QStringLiteral("://")) &&
-                                !trimmed.startsWith(QStringLiteral("file:"));
-            if (remote) {
-                applySetting("local_file", false);
-                applySetting("url", trimmed.toStdString());
-                return;
-            }
-            applySetting("local_file", true);
-            applySetting("url",
-                         (trimmed.startsWith(QStringLiteral("file:"))
-                              ? trimmed
-                              : QUrl::fromLocalFile(QDir::fromNativeSeparators(trimmed))
-                                    .toString())
-                             .toStdString());
+            local = !(trimmed.contains(QStringLiteral("://")) &&
+                      !trimmed.startsWith(QStringLiteral("file:")));
+            if (!local || trimmed.startsWith(QStringLiteral("file:"))) return trimmed.toStdString();
+            return QUrl::fromLocalFile(QDir::fromNativeSeparators(trimmed)).toString().toStdString();
+        };
+        auto applyHtmlPath = [applyValues, currentLocation, resolveLocation](const QString& text) {
+            if (text.trimmed().isEmpty()) return;
+            bool local = true;
+            const std::string url = resolveLocation(text, local);
+            // Focus-out on the field must not reload the page: only a real change does.
+            if (url == currentLocation) return;
+            applyValues(core::json{{"local_file", local}, {"url", url}});
         };
 
         const std::string rawLocation = settings.value("url", std::string());

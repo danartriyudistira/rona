@@ -66,9 +66,12 @@ QByteArray mimeFor(const QString& suffix) {
 
 /// The page-facing API. Kept tiny: one event source, absolute scroll, plus a CSS variable and
 /// a DOM event so a page can drive its own layout instead of the document scroll.
-QByteArray injectedScript(const Entry& entry) {
+///
+/// Served as its own file (not inline) so a page with `Content-Security-Policy: script-src
+/// 'self'` still runs it; only pages that forbid external scripts block it.
+QByteArray scrollScript(const Entry& entry) {
     QByteArray script;
-    script += "<script data-rona-scroll=\"1\">(function(){";
+    script += "(function(){";
     script += "var es=new EventSource('/sse/";
     script += QByteArray::fromStdString(entry.token);
     script += "?id=" + QByteArray::number(static_cast<qulonglong>(entry.clipId)) + "');";
@@ -81,8 +84,13 @@ QByteArray injectedScript(const Entry& entry) {
     script += "d.style.setProperty('--rona-scroll',f);";
     script += "document.dispatchEvent(new CustomEvent('ronascroll',";
     script += "{detail:{fraction:f,y:f*max}}));};";
-    script += "})();</script>";
+    script += "})();";
     return script;
+}
+
+QByteArray injectedTag(const Entry& entry) {
+    return "<script data-rona-scroll=\"1\" src=\"/t/" + QByteArray::fromStdString(entry.token) +
+           "/__rona_scroll.js\"></script>";
 }
 
 void respond(QTcpSocket* socket, const QByteArray& status, const QByteArray& type,
@@ -217,6 +225,11 @@ private:
         }
 
         const QString root = QString::fromStdString(entry.root);
+        if (relative == QStringLiteral("__rona_scroll.js")) {
+            respond(socket, "200 OK", "text/javascript; charset=utf-8",
+                    scrollScript(entry));
+            return;
+        }
         const QString path = QDir(root).filePath(relative);
         if (!path.startsWith(root, Qt::CaseInsensitive)) {
             respondText(socket, "403 Forbidden", "outside root");
@@ -233,7 +246,7 @@ private:
         if ((suffix == QStringLiteral("html") || suffix == QStringLiteral("htm")) &&
             !body.contains("data-rona-scroll")) {
             // Injected before </head> when there is one, otherwise in front of the document.
-            const QByteArray script = injectedScript(entry);
+            const QByteArray script = injectedTag(entry);
             const int head = body.indexOf("</head>");
             body = head >= 0 ? body.left(head) + script + body.mid(head) : script + body;
         }
