@@ -108,6 +108,9 @@ struct CompositionStub {
 
     // Preview monitor context (a second instance of this source).
     bool isPreview = false;
+    /// OBS-style monitors: 1 = program, 2 = edit preview. The gizmo is drawn by the instance
+    /// that is the current edit surface.
+    int editSurface = 0;
     obs_source_t* previewShown = nullptr;
     uint64_t previewGen = 0;
     obs_scene_t* previewScene = nullptr;
@@ -1261,16 +1264,6 @@ void drawPreview(CompositionStub* ctx) {
     gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
                     static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->previewSceneSrc);
-    // Gizmo for the clip being transformed, drawn on the PREVIEW monitor only.
-    if (g_mix->transformEdit.clip_id != 0 &&
-        g_mix->transformEdit.clip_id == view.clip->id) {
-        TransformEditState edit;
-        {
-            std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
-            edit = g_mix->transformEdit;
-        }
-        drawTransformGizmo(ctx, *view.clip, source, edit.hover, edit.drag);
-    }
     gs_viewport_pop();
     captureThumb(ctx, view.clip->id, source, ctx->time);
     evictSources(ctx, view.time);
@@ -1473,11 +1466,38 @@ void drawMix(CompositionStub* ctx) {
 
     if (changed) reorderLayers(ctx);
 
-    // Render the scene into the letterboxed area.
+    // Render the scene into the letterboxed area, then the transform gizmo when this
+    // context is the current edit surface (preview in studio mode, program otherwise).
     gs_viewport_push();
     gs_set_viewport(ctx->targetX, ctx->targetY, static_cast<int>(ctx->targetW),
                     static_cast<int>(ctx->targetH));
     obs_source_video_render(ctx->sceneSrc);
+    {
+        TransformEditState edit;
+        bool studio = true;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+            edit = mix->transformEdit;
+            studio = mix->studioMode;
+        }
+        const bool editHere = (ctx->editSurface == 2 && studio) ||
+                              (ctx->editSurface == 1 && !studio);
+        if (editHere && edit.clip_id != 0) {
+            const core::Clip* selected = nullptr;
+            for (const LayerView& layer : view.layers)
+                if (layer.clip && layer.clip->id == edit.clip_id) selected = &*layer.clip;
+            obs_source_t* selectedSource = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(ctx->videosMutex);
+                const auto it = ctx->videos.find(edit.clip_id);
+                if (it != ctx->videos.end()) selectedSource = obs_source_get_ref(it->second.src);
+            }
+            if (selected && selectedSource) {
+                drawTransformGizmo(ctx, *selected, selectedSource, edit.hover, edit.drag);
+                obs_source_release(selectedSource);
+            }
+        }
+    }
     gs_viewport_pop();
 
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect
@@ -1583,6 +1603,7 @@ void* compositionCreate(obs_data_t* settings, obs_source_t*) {
     if (w > 0) ctx->width = static_cast<uint32_t>(w);
     if (h > 0) ctx->height = static_cast<uint32_t>(h);
     ctx->isPreview = obs_data_get_bool(settings, "preview");
+    ctx->editSurface = static_cast<int>(obs_data_get_int(settings, "edit_surface"));
     {
         std::lock_guard<std::mutex> lock(g_contextsMutex);
         g_contexts.push_back(ctx);

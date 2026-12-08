@@ -923,3 +923,23 @@ Sebelumnya item diletakkan di ukuran monitor apa adanya, jadi komposisi 16:9 yan
 monitor 1.57 ikut melar. Sekarang komposisi di-letterbox ke ukuran layar (bar hitam di sisi
 yang kurang), dan item dihitung di ruang komposisi lalu diskalakan seragam. Ini yang membuat
 posisi/rotasi sama di preview dan output serta gizmo menempel tepat pada gambar.
+
+### Monitor: studio mode dan non-studio (gaya OBS)
+
+Dock Monitors sekarang mengikuti OBS:
+
+- **Studio mode** (default): **PREVIEW** di atas dan **PROGRAM** di bawah. Keduanya
+  menampilkan komposisi yang sama; PREVIEW adalah permukaan edit -- punya kotak seleksi,
+  handle skala, dan **garis tepi merah** -- sementara PROGRAM bersih (hanya hasil).
+- **Non-studio**: hanya PROGRAM; monitor itulah permukaan edit (gizmo + garis merah) dan
+  hasilnya langsung terlihat di sana.
+- Tombol **Studio** di kanan header PREVIEW dan menu **View > Studio Mode** mengubah mode;
+  PREVIEW disembunyikan saat non-studio.
+
+Yang diedit tetap clip yang dipilih: klik clip di monitor edit memilih yang paling atas di
+titik itu (layer atas -> bawah), lalu drag/scale seperti biasa. Semua perubahan langsung
+tampil di kedua monitor karena keduanya membaca data clip yang sama.
+
+Monitor clip (Play/Cue/scrub) dihapus dari dock; transport clip sudah ada di Clip Inspector
+(baris tombol play/pause/restart + slider posisi + trim). Cue lewat Shift+klik tetap jalan
+untuk audio/engine, hanya tidak punya monitor sendiri.

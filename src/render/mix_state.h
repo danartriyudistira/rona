@@ -80,6 +80,9 @@ struct MixState {
     double queuedColumnBeat = 0.0;
     /// Bumped when the whole project is replaced so renderers drop cached sources.
     uint64_t resetGeneration = 0;
+    /// OBS-style monitors: in studio mode the edit preview owns the gizmo, in non-studio the
+    /// program monitor does.
+    bool studioMode = true;
     /// Gizmo state for the preview monitor's transform editing.
     TransformEditState transformEdit;
 

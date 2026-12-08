@@ -701,105 +701,51 @@ void MainWindow::buildUi() {
 
     auto* previewHeader = new QLabel(QStringLiteral("PREVIEW"), monitors);
     previewHeader->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
-    monitorLayout->addWidget(previewHeader);
+    auto* modeRow = new QHBoxLayout();
+    modeRow->addWidget(previewHeader);
+    modeRow->addStretch(1);
+    studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
+    studioButton_->setCheckable(true);
+    studioButton_->setChecked(true);
+    studioButton_->setToolTip(
+        QStringLiteral("Studio mode: preview and program. Off: one program monitor."));
+    studioButton_->setFixedHeight(20);
+    studioButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+        "color:#8E8E93;font-size:10px;padding:0 6px;}"
+        "QPushButton:checked{border-color:#FF375F;color:#FF375F;}"));
+    modeRow->addWidget(studioButton_);
+    monitorLayout->addLayout(modeRow);
 
-    clipPreview_ = new PreviewDisplay(monitors);
+    // OBS-style: the preview monitor is the edit surface (transform gizmo, red border), the
+    // program monitor shows the clean output.
+    previewFrame_ = new QFrame(monitors);
+    auto* previewFrameLayout = new QVBoxLayout(previewFrame_);
+    previewFrameLayout->setContentsMargins(2, 2, 2, 2);
+    previewFrameLayout->setSpacing(0);
+    clipPreview_ = new PreviewDisplay(previewFrame_);
     clipPreview_->setMinimumHeight(170);
     clipPreview_->setMaximumHeight(210);
-    monitorLayout->addWidget(clipPreview_);
+    previewFrameLayout->addWidget(clipPreview_);
+    monitorLayout->addWidget(previewFrame_);
 
-    auto* transport = new QHBoxLayout();
-    playPause_ = new QPushButton(QStringLiteral("Play"), monitors);
-    playPause_->setToolTip(QStringLiteral("Play or pause the preview clip"));
-    cueButton_ = new QPushButton(QStringLiteral("Cue"), monitors);
-    cueButton_->setToolTip(QStringLiteral("Restart the preview clip"));
-    scrub_ = new QSlider(Qt::Horizontal, monitors);
-    scrub_->setRange(0, 1000);
-    previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), monitors);
-    previewTime_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-    liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
-    liveButton_->setCheckable(true);
-    liveButton_->setChecked(true);
-    liveButton_->setToolTip(QStringLiteral("Preview follows the clip that is triggered"));
-
-    connect(playPause_, &QPushButton::clicked, this, [this] {
-        render::PreviewCommand command;
-        command.kind = render::PreviewCommand::PlayPause;
-        command.paused = previewPlaying_;
-        render::sendPreviewCommand(mix_, command);
-    });
-    connect(cueButton_, &QPushButton::clicked, this, [this] {
-        render::PreviewCommand command;
-        command.kind = render::PreviewCommand::Restart;
-        render::sendPreviewCommand(mix_, command);
-    });
-    connect(scrub_, &QSlider::sliderPressed, this, [this] {
-        scrubbing_ = true;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            scrubClipId_ = mix_.preview.clip ? mix_.preview.clip->id : 0;
-            scrubWasPlaying_ = mix_.previewPlaying;
-            uiScrubActive_ = scrubClipId_ != 0;
-        }
-        render::PreviewCommand command;
-        command.kind = render::PreviewCommand::PlayPause;
-        command.paused = true;
-        render::sendPreviewCommand(mix_, command);
-    });
-    connect(scrub_, &QSlider::sliderMoved, this, [this](int value) {
-        if (!scrubbing_) return;
-        int64_t duration = 0;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            duration = mix_.previewDurationMs;
-        }
-        if (duration <= 0) return;
-        render::PreviewCommand command;
-        command.kind = render::PreviewCommand::Seek;
-        command.seconds = (value / 1000.0) * (duration / 1000.0);
-        render::sendPreviewCommand(mix_, command);
-    });
-    connect(scrub_, &QSlider::sliderReleased, this, [this] {
-        scrubbing_ = false;
-        int64_t duration = 0;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            duration = mix_.previewDurationMs;
-        }
-        if (duration > 0) {
-            render::PreviewCommand command;
-            command.kind = render::PreviewCommand::Seek;
-            command.seconds = (scrub_->value() / 1000.0) * (duration / 1000.0);
-            render::sendPreviewCommand(mix_, command);
-        }
-        if (scrubWasPlaying_) {
-            render::PreviewCommand command;
-            command.kind = render::PreviewCommand::PlayPause;
-            command.paused = false;
-            render::sendPreviewCommand(mix_, command);
-        }
-        uiScrubActive_ = false;
-        scrubClipId_ = 0;
-        scrubWasPlaying_ = false;
-    });
-    connect(liveButton_, &QPushButton::toggled, this,
-            [this](bool on) { livePreview_ = on; });
-
-    transport->addWidget(playPause_);
-    transport->addWidget(cueButton_);
-    transport->addWidget(scrub_, 1);
-    transport->addWidget(previewTime_);
-    transport->addWidget(liveButton_);
-    monitorLayout->addLayout(transport);
-
-    outputRes_ = new QLabel(QStringLiteral("OUTPUT  1280x720"), monitors);
-    outputRes_->setStyleSheet(QStringLiteral("color:#4FE6DA;font-size:10px;letter-spacing:1px;"));
+    outputRes_ = new QLabel(QStringLiteral("PROGRAM  1280x720"), monitors);
+    outputRes_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
     monitorLayout->addWidget(outputRes_);
 
-    preview_ = new PreviewDisplay(monitors);
+    programFrame_ = new QFrame(monitors);
+    auto* programFrameLayout = new QVBoxLayout(programFrame_);
+    programFrameLayout->setContentsMargins(2, 2, 2, 2);
+    programFrameLayout->setSpacing(0);
+    preview_ = new PreviewDisplay(programFrame_);
     preview_->setMinimumHeight(170);
     preview_->setMaximumHeight(210);
-    monitorLayout->addWidget(preview_);
+    programFrameLayout->addWidget(preview_);
+    monitorLayout->addWidget(programFrame_);
+
+    connect(studioButton_, &QPushButton::toggled, this,
+            [this](bool on) { setStudioMode(on); });
+
 
     monitorLayout->addSpacing(4);
     auto* masterRow = new QHBoxLayout();
@@ -951,37 +897,57 @@ void MainWindow::buildUi() {
     obs_data_t* settings = obs_data_create();
     obs_data_set_int(settings, "width", comp_.width);
     obs_data_set_int(settings, "height", comp_.height);
+    obs_data_set_int(settings, "edit_surface", 1); // program monitor
     previewSource_ = obs_source_create_private("rona_composition", "Composition", settings);
     obs_data_release(settings);
     preview_->setSource(previewSource_);
     preview_->setCompositionSize(comp_.width, comp_.height);
-    // The gizmo lives on the PREVIEW monitor (the clip monitor above the transport); the
-    // composition output below follows the same clip data.
+
+    // Studio mode preview: a second composition instance that draws the transform gizmo.
+    obs_data_t* editSettings = obs_data_create();
+    obs_data_set_int(editSettings, "width", comp_.width);
+    obs_data_set_int(editSettings, "height", comp_.height);
+    obs_data_set_int(editSettings, "edit_surface", 2); // edit preview
+    previewEditSource_ =
+        obs_source_create_private("rona_composition", "Preview", editSettings);
+    obs_data_release(editSettings);
+    clipPreview_->setSource(previewEditSource_);
     clipPreview_->setCompositionSize(comp_.width, comp_.height);
     clipPreview_->setTransformEditing(true);
-    clipPreview_->setTransformHandlers(
-        [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton button) {
-            transformPress(point, modifiers, button);
-        },
-        [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton) {
-            transformMove(point, modifiers);
-        },
-        [this](const QPointF& point, Qt::KeyboardModifiers, Qt::MouseButton) {
-            transformRelease(point);
-        });
+    preview_->setTransformEditing(false);
 
+    auto wireTransform = [this](PreviewDisplay* display) {
+        display->setTransformHandlers(
+            [this](const QPointF& point, Qt::KeyboardModifiers modifiers,
+                   Qt::MouseButton button) { transformPress(point, modifiers, button); },
+            [this](const QPointF& point, Qt::KeyboardModifiers modifiers, Qt::MouseButton) {
+                transformMove(point, modifiers);
+            },
+            [this](const QPointF& point, Qt::KeyboardModifiers, Qt::MouseButton) {
+                transformRelease(point);
+            });
+    };
+    wireTransform(clipPreview_);
+    wireTransform(preview_);
+
+    // The clip cue keeps working through the engine; it no longer owns a monitor.
     obs_data_t* previewSettings = obs_data_create();
     obs_data_set_int(previewSettings, "width", comp_.width);
     obs_data_set_int(previewSettings, "height", comp_.height);
     obs_data_set_bool(previewSettings, "preview", true);
     previewSource2_ = obs_source_create_private("rona_composition", "Clip Preview", previewSettings);
     obs_data_release(previewSettings);
-    clipPreview_->setSource(previewSource2_);
+
+    setStudioMode(studioMode_);
 #endif
 
     // --- View menu and layout defaults ---
     viewMenu->addAction(monitorsDock_->toggleViewAction());
     viewMenu->addAction(bottomDock_->toggleViewAction());
+    studioAction_ = viewMenu->addAction(QStringLiteral("Studio Mode"));
+    studioAction_->setCheckable(true);
+    studioAction_->setChecked(studioMode_);
+    connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
     viewMenu->addSeparator();
     auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
@@ -1478,7 +1444,8 @@ void MainWindow::refreshGrid() {
     }
 
     if (outputRes_)
-        outputRes_->setText(QStringLiteral("OUTPUT  %1x%2").arg(comp_.width).arg(comp_.height));
+        outputRes_->setText(
+            QStringLiteral("PROGRAM  %1x%2").arg(comp_.width).arg(comp_.height));
 
     for (int c = 0; c < cols; ++c) {
         QPushButton* header = headers_[c];
@@ -2241,6 +2208,10 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
                 setBase("transform/pos_y", slot->pos_y);
                 setBase("transform/scale_x", slot->scale_x);
                 setBase("transform/scale_y", slot->scale_y);
+                // The preview monitor renders its own copy of the clip, so refresh it here
+                // as well: otherwise the gizmo moves but the preview picture stays stale.
+                if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                    mix_.preview.clip = *slot;
             }
         }
     }
@@ -2259,11 +2230,227 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
     }
 }
 
-void MainWindow::syncTransformTarget() {
-    uint64_t id = 0;
+
+namespace {
+Qt::CursorShape cursorForHandle(core::TransformHandle handle) {
+    using core::TransformHandle;
+    switch (handle) {
+    case TransformHandle::NW:
+    case TransformHandle::SE: return Qt::SizeFDiagCursor;
+    case TransformHandle::NE:
+    case TransformHandle::SW: return Qt::SizeBDiagCursor;
+    case TransformHandle::N:
+    case TransformHandle::S: return Qt::SizeVerCursor;
+    case TransformHandle::E:
+    case TransformHandle::W: return Qt::SizeHorCursor;
+    case TransformHandle::Move: return Qt::SizeAllCursor;
+    default: return Qt::ArrowCursor;
+    }
+}
+} // namespace
+
+PreviewDisplay* MainWindow::editDisplay() const {
+    return studioMode_ ? clipPreview_ : preview_;
+}
+
+void MainWindow::updateMonitorBorders() {
+    // Red border marks the surface that owns the transform gizmo, like an OBS guide.
+    const QString red =
+        QStringLiteral("QFrame{border:2px solid #FF375F;border-radius:2px;}");
+    const QString none =
+        QStringLiteral("QFrame{border:2px solid transparent;border-radius:2px;}");
+    if (previewFrame_) previewFrame_->setStyleSheet(studioMode_ ? red : none);
+    if (programFrame_) programFrame_->setStyleSheet(studioMode_ ? none : red);
+}
+
+void MainWindow::setStudioMode(bool on) {
+    studioMode_ = on;
+    if (studioButton_ && studioButton_->isChecked() != on) {
+        QSignalBlocker block(studioButton_);
+        studioButton_->setChecked(on);
+    }
+    if (studioAction_ && studioAction_->isChecked() != on) {
+        QSignalBlocker block(studioAction_);
+        studioAction_->setChecked(on);
+    }
+    if (previewFrame_) previewFrame_->setVisible(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (mix_.preview.clip) id = mix_.preview.clip->id;
+        mix_.studioMode = on;
+        mix_.transformEdit.drag = 0;
+        mix_.transformEdit.hover = 0;
+    }
+    updateMonitorBorders();
+    if (clipPreview_) clipPreview_->setTransformEditing(on);
+    if (preview_) preview_->setTransformEditing(!on);
+    transformDragActive_ = false;
+    transformDrag_ = core::TransformHandle::None;
+    if (auto* edit = editDisplay()) edit->setCursor(Qt::ArrowCursor);
+}
+
+void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
+                                Qt::MouseButton button) {
+    (void)modifiers;
+    PreviewDisplay* display = editDisplay();
+    if (button != Qt::LeftButton || !display) return;
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!display->mapToComposition(point.toPoint(), x, y)) return;
+
+    const float compW = static_cast<float>(comp_.width);
+    const float tolerance = std::max(4.0f, compW * 0.012f);
+
+    auto startDrag = [&](const core::Clip& clip) {
+        const core::TransformRect rect = clipTransformRectFor(clip);
+        const core::TransformHandle handle = core::hitTest(rect, x, y, tolerance);
+        if (handle == core::TransformHandle::None) return;
+        transformClipId_ = clip.id;
+        mix_.transformEdit.clip_id = clip.id;
+        transformDragActive_ = true;
+        transformDrag_ = handle;
+        transformStartRect_ = rect;
+        transformStartX_ = x;
+        transformStartY_ = y;
+        mix_.transformEdit.drag = static_cast<int>(handle);
+        display->setCursor(cursorForHandle(handle));
+    };
+
+    // 1. The clip that already owns the gizmo.
+    if (transformClipId_ != 0) {
+        core::Clip selected;
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& layer : comp_.layers)
+                for (const auto& slot : layer.clips)
+                    if (slot && slot->id == transformClipId_) {
+                        selected = *slot;
+                        found = true;
+                    }
+        }
+        if (found &&
+            core::hitTest(clipTransformRectFor(selected), x, y, tolerance) !=
+                core::TransformHandle::None) {
+            startDrag(selected);
+            return;
+        }
+    }
+
+    // 2. OBS behaviour: clicking picks the topmost clip under the pointer.
+    int hitLayer = -1;
+    int hitColumn = -1;
+    uint64_t hitId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (int layer = static_cast<int>(comp_.layers.size()) - 1; layer >= 0; --layer) {
+            if (layer >= static_cast<int>(mix_.layers.size())) continue;
+            const auto& runtime = mix_.layers[layer];
+            const auto& clips = comp_.layers[layer].clips;
+            if (!runtime.active || *runtime.active >= clips.size()) continue;
+            const auto& slot = clips[*runtime.active];
+            if (!slot) continue;
+            if (core::hitTest(clipTransformRectFor(*slot), x, y, tolerance) ==
+                core::TransformHandle::None)
+                continue;
+            hitLayer = layer;
+            hitColumn = static_cast<int>(*runtime.active);
+            hitId = slot->id;
+            break;
+        }
+    }
+    if (hitLayer < 0 || hitId == 0) return;
+
+    lastCell_ = std::make_pair(hitLayer, hitColumn);
+    rebuildInspector();
+    core::Clip selected;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const auto& clips = comp_.layers[hitLayer].clips;
+        if (hitColumn >= 0 && hitColumn < static_cast<int>(clips.size()) && clips[hitColumn])
+            selected = *clips[hitColumn];
+    }
+    transformClipId_ = hitId;
+    mix_.transformEdit.clip_id = hitId;
+    startDrag(selected);
+}
+
+void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modifiers) {
+    PreviewDisplay* display = editDisplay();
+    if (!display) return;
+    float x = 0.0f;
+    float y = 0.0f;
+    if (!display->mapToComposition(point.toPoint(), x, y)) return;
+
+    const float compW = static_cast<float>(comp_.width);
+    const float compH = static_cast<float>(comp_.height);
+    if (compW <= 0.0f || compH <= 0.0f) return;
+
+    if (!transformDragActive_) {
+        if (transformClipId_ == 0) {
+            display->setCursor(Qt::ArrowCursor);
+            return;
+        }
+        core::Clip selected;
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& layer : comp_.layers)
+                for (const auto& slot : layer.clips)
+                    if (slot && slot->id == transformClipId_) {
+                        selected = *slot;
+                        found = true;
+                    }
+        }
+        if (!found) return;
+        const core::TransformRect rect = clipTransformRectFor(selected);
+        const core::TransformHandle handle =
+            core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
+        mix_.transformEdit.hover = static_cast<int>(handle);
+        display->setCursor(cursorForHandle(handle));
+        return;
+    }
+
+    if (transformDrag_ == core::TransformHandle::Move) {
+        core::TransformRect rect = transformStartRect_;
+        rect.cx += x - static_cast<float>(transformStartX_);
+        rect.cy += y - static_cast<float>(transformStartY_);
+        if (!(modifiers & Qt::ControlModifier)) {
+            const core::SnapOffset snap =
+                core::snapOffset(rect, compW, compH, compW * 0.012f);
+            rect.cx += snap.dx;
+            rect.cy += snap.dy;
+        }
+        writeTransform(transformClipId_, rect, false);
+    } else {
+        const core::TransformRect rect = core::scaleRect(
+            transformStartRect_, transformDrag_, x, y, modifiers & Qt::ShiftModifier,
+            modifiers & Qt::AltModifier);
+        writeTransform(transformClipId_, rect, true);
+    }
+}
+
+void MainWindow::transformRelease(const QPointF& point) {
+    (void)point;
+    transformDragActive_ = false;
+    transformDrag_ = core::TransformHandle::None;
+    mix_.transformEdit.drag = 0;
+    if (auto* display = editDisplay()) display->setCursor(Qt::ArrowCursor);
+}
+
+void MainWindow::syncTransformTarget() {
+    uint64_t id = 0;
+    if (lastCell_) {
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()) &&
+            layer < static_cast<int>(mix_.layers.size())) {
+            const auto& clips = comp_.layers[layer].clips;
+            const auto& runtime = mix_.layers[layer];
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                runtime.active && *runtime.active == static_cast<size_t>(column))
+                id = clips[column]->id;
+        }
     }
     if (transformClipId_ != id) {
         transformClipId_ = id;
@@ -2293,105 +2480,6 @@ void MainWindow::selectClipById(uint64_t clipId) {
             return;
         }
     }
-}
-
-namespace {
-Qt::CursorShape cursorForHandle(core::TransformHandle handle) {
-    using core::TransformHandle;
-    switch (handle) {
-    case TransformHandle::NW:
-    case TransformHandle::SE: return Qt::SizeFDiagCursor;
-    case TransformHandle::NE:
-    case TransformHandle::SW: return Qt::SizeBDiagCursor;
-    case TransformHandle::N:
-    case TransformHandle::S: return Qt::SizeVerCursor;
-    case TransformHandle::E:
-    case TransformHandle::W: return Qt::SizeHorCursor;
-    case TransformHandle::Move: return Qt::SizeAllCursor;
-    default: return Qt::ArrowCursor;
-    }
-}
-} // namespace
-
-void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
-                                Qt::MouseButton button) {
-    (void)modifiers;
-    if (button != Qt::LeftButton || !clipPreview_) return;
-    float x = 0.0f;
-    float y = 0.0f;
-    if (!clipPreview_->mapToComposition(point.toPoint(), x, y)) return;
-
-    core::Clip clip;
-    if (!previewedClip(clip)) return;
-
-    const float compW = static_cast<float>(comp_.width);
-    const core::TransformRect rect = clipTransformRectFor(clip);
-    const core::TransformHandle handle =
-        core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
-    if (handle == core::TransformHandle::None) return;
-
-    // Editing the previewed clip: make the inspector follow it, then drag.
-    if (lastCell_ == std::nullopt || transformClipId_ != clip.id) selectClipById(clip.id);
-    transformClipId_ = clip.id;
-    mix_.transformEdit.clip_id = clip.id;
-    transformDragActive_ = true;
-    transformDrag_ = handle;
-    transformStartRect_ = rect;
-    transformStartX_ = x;
-    transformStartY_ = y;
-    mix_.transformEdit.drag = static_cast<int>(handle);
-    clipPreview_->setCursor(cursorForHandle(handle));
-}
-
-void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modifiers) {
-    if (!clipPreview_) return;
-    float x = 0.0f;
-    float y = 0.0f;
-    if (!clipPreview_->mapToComposition(point.toPoint(), x, y)) return;
-
-    const float compW = static_cast<float>(comp_.width);
-    const float compH = static_cast<float>(comp_.height);
-    if (compW <= 0.0f || compH <= 0.0f) return;
-
-    if (!transformDragActive_) {
-        core::Clip clip;
-        if (!previewedClip(clip)) {
-            clipPreview_->setCursor(Qt::ArrowCursor);
-            return;
-        }
-        const core::TransformRect rect = clipTransformRectFor(clip);
-        const core::TransformHandle handle =
-            core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
-        mix_.transformEdit.hover = static_cast<int>(handle);
-        clipPreview_->setCursor(cursorForHandle(handle));
-        return;
-    }
-
-    if (transformDrag_ == core::TransformHandle::Move) {
-        core::TransformRect rect = transformStartRect_;
-        rect.cx += x - static_cast<float>(transformStartX_);
-        rect.cy += y - static_cast<float>(transformStartY_);
-        if (!(modifiers & Qt::ControlModifier)) {
-            const core::SnapOffset snap =
-                core::snapOffset(rect, compW, compH, compW * 0.012f);
-            rect.cx += snap.dx;
-            rect.cy += snap.dy;
-        }
-        writeTransform(transformClipId_, rect, false);
-    } else {
-        const core::TransformRect rect = core::scaleRect(
-            transformStartRect_, transformDrag_, x, y, modifiers & Qt::ShiftModifier,
-            modifiers & Qt::AltModifier);
-        writeTransform(transformClipId_, rect, true);
-    }
-}
-
-void MainWindow::transformRelease(const QPointF& point) {
-    (void)point;
-    transformDragActive_ = false;
-    transformDrag_ = core::TransformHandle::None;
-    mix_.transformEdit.drag = 0;
-    if (clipPreview_) clipPreview_->setCursor(Qt::ArrowCursor);
 }
 
 void MainWindow::setStatusNotice(const QString& text, double seconds) {
@@ -3435,6 +3523,46 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+
+    // Test hook: drive one transform drag on the preview monitor, then report both copies.
+    if (qEnvironmentVariableIsSet("RONA_XFORM_DRAG")) {
+        QTimer::singleShot(3500, this, [this] {
+            if (!clipPreview_) return;
+            core::Clip preview;
+            if (!previewedClip(preview)) {
+                std::fprintf(stderr, "xform-drag: no preview clip\n");
+                std::fflush(stderr);
+                return;
+            }
+            const core::TransformRect rect = clipTransformRectFor(preview);
+            const float compW = static_cast<float>(comp_.width);
+            const float compH = static_cast<float>(comp_.height);
+            const int w = clipPreview_->width();
+            const int h = clipPreview_->height();
+            const double compAspect = static_cast<double>(compW) / compH;
+            const double viewAspect = static_cast<double>(w) / h;
+            double dw = w, dh = h, ox = 0.0, oy = 0.0;
+            if (viewAspect > compAspect) {
+                dw = h * compAspect;
+                ox = (w - dw) * 0.5;
+            } else {
+                dh = w / compAspect;
+                oy = (h - dh) * 0.5;
+            }
+            auto toWidget = [&](float cx, float cy) {
+                return QPointF(ox + cx * dw / compW, oy + cy * dh / compH);
+            };
+            transformPress(toWidget(rect.cx, rect.cy), Qt::NoModifier, Qt::LeftButton);
+            transformMove(toWidget(rect.cx + compW * 0.10f, rect.cy - compH * 0.10f),
+                          Qt::NoModifier);
+            transformRelease(toWidget(rect.cx, rect.cy));
+            core::Clip after;
+            previewedClip(after);
+            std::fprintf(stderr, "xform-drag preview pos=%.2f,%.2f\n", after.pos_x,
+                         after.pos_y);
+            std::fflush(stderr);
+        });
+    }
 
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;

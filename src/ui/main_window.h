@@ -18,6 +18,8 @@
 #include "render/mix_state.h"
 
 class QCloseEvent;
+class QFrame;
+class QPushButton;
 class QDockWidget;
 class QSplitter;
 class QTabWidget;
@@ -102,6 +104,10 @@ private:
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
     void syncPreviewInteraction();
+    /// OBS-style monitors: preview/program in studio mode, program only otherwise.
+    void setStudioMode(bool on);
+    void updateMonitorBorders();
+    PreviewDisplay* editDisplay() const;
     /// OBS-style transform editing in the preview monitor.
     void transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
                         Qt::MouseButton button);
@@ -286,6 +292,13 @@ private:
     uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
     void* previewSource2_ = nullptr;
+    /// Composition instance that draws the edit gizmo (studio mode preview).
+    void* previewEditSource_ = nullptr;
+    QFrame* previewFrame_ = nullptr;
+    QFrame* programFrame_ = nullptr;
+    QPushButton* studioButton_ = nullptr;
+    QAction* studioAction_ = nullptr;
+    bool studioMode_ = true;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 };
