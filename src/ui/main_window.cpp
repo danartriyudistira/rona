@@ -4,6 +4,8 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QSize>
+#include <QVariant>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
@@ -730,8 +732,10 @@ void MainWindow::buildUi() {
     previewFrameLayout->setContentsMargins(2, 2, 2, 2);
     previewFrameLayout->setSpacing(0);
     clipPreview_ = new PreviewDisplay(previewFrame_);
-    clipPreview_->setMinimumHeight(170);
-    clipPreview_->setMaximumHeight(210);
+    // Fit letterboxes inside the widget, so the monitor can be any shape; keep a sensible
+    // range and let the dock splitter decide the rest.
+    clipPreview_->setMinimumHeight(140);
+    clipPreview_->setMaximumHeight(400);
     previewFrameLayout->addWidget(clipPreview_);
     monitorLayout->addWidget(previewFrame_);
 
@@ -744,8 +748,8 @@ void MainWindow::buildUi() {
     programFrameLayout->setContentsMargins(2, 2, 2, 2);
     programFrameLayout->setSpacing(0);
     preview_ = new PreviewDisplay(programFrame_);
-    preview_->setMinimumHeight(170);
-    preview_->setMaximumHeight(210);
+    preview_->setMinimumHeight(140);
+    preview_->setMaximumHeight(400);
     programFrameLayout->addWidget(preview_);
     monitorLayout->addWidget(programFrame_);
 
@@ -799,14 +803,88 @@ void MainWindow::buildUi() {
 
     bottomSplit_ = new QSplitter(Qt::Horizontal, bottomDock_);
     propertiesTabs_ = new QTabWidget(bottomSplit_);
-    for (const char* name : {"Composition", "Layer"}) {
+
+    // --- Composition tab: the project canvas ---
+    auto* compPage = new QWidget(propertiesTabs_);
+    auto* compLayout = new QVBoxLayout(compPage);
+    compLayout->setContentsMargins(6, 6, 6, 6);
+    compLayout->setSpacing(6);
+
+    auto* canvasTitle = new QLabel(QStringLiteral("CANVAS"), compPage);
+    canvasTitle->setStyleSheet(
+        QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    compLayout->addWidget(canvasTitle);
+
+    auto* presetRow = new QHBoxLayout();
+    auto* presetLabel = new QLabel(QStringLiteral("Preset"), compPage);
+    presetLabel->setFixedWidth(76);
+    presetLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    canvasPreset_ = new QComboBox(compPage);
+    canvasPreset_->addItem(QStringLiteral("16:9   1920x1080"), QSize(1920, 1080));
+    canvasPreset_->addItem(QStringLiteral("9:16   1080x1920"), QSize(1080, 1920));
+    canvasPreset_->addItem(QStringLiteral("4:3    1440x1080"), QSize(1440, 1080));
+    canvasPreset_->addItem(QStringLiteral("1:1    1080x1080"), QSize(1080, 1080));
+    canvasPreset_->addItem(QStringLiteral("21:9   2560x1080"), QSize(2560, 1080));
+    canvasPreset_->addItem(QStringLiteral("Custom"), QVariant());
+    presetRow->addWidget(presetLabel);
+    presetRow->addWidget(canvasPreset_, 1);
+    compLayout->addLayout(presetRow);
+
+    auto* sizeRow = new QHBoxLayout();
+    auto* sizeLabel = new QLabel(QStringLiteral("Size"), compPage);
+    sizeLabel->setFixedWidth(76);
+    sizeLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    canvasWidth_ = new QSpinBox(compPage);
+    canvasWidth_->setRange(16, 7680);
+    canvasWidth_->setValue(static_cast<int>(comp_.width));
+    canvasWidth_->setSuffix(QStringLiteral(" px"));
+    canvasHeight_ = new QSpinBox(compPage);
+    canvasHeight_->setRange(16, 4320);
+    canvasHeight_->setValue(static_cast<int>(comp_.height));
+    canvasHeight_->setSuffix(QStringLiteral(" px"));
+    sizeRow->addWidget(sizeLabel);
+    sizeRow->addWidget(canvasWidth_, 1);
+    sizeRow->addWidget(new QLabel(QStringLiteral("x"), compPage));
+    sizeRow->addWidget(canvasHeight_, 1);
+    compLayout->addLayout(sizeRow);
+
+    auto* canvasNote = new QLabel(
+        QStringLiteral("Kanvas adalah frame output. Monitor hanya menampilkannya (Fit/Fill); "
+                       "me-resize monitor tidak mengubah komposisi. Resize W/H pada clip "
+                       "diskalakan saat ukuran kanvas berubah."),
+        compPage);
+    canvasNote->setWordWrap(true);
+    canvasNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    compLayout->addWidget(canvasNote);
+    compLayout->addStretch();
+    propertiesTabs_->addTab(compPage, QStringLiteral("Composition"));
+
+    connect(canvasWidth_, &QSpinBox::editingFinished, this,
+            [this] { setCanvasSize(canvasWidth_->value(), canvasHeight_->value()); });
+    connect(canvasHeight_, &QSpinBox::editingFinished, this,
+            [this] { setCanvasSize(canvasWidth_->value(), canvasHeight_->value()); });
+    connect(canvasPreset_, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int index) {
+                const QVariant data = canvasPreset_->itemData(index);
+                if (!data.isValid()) return; // "Custom": the spin boxes drive the size
+                const QSize size = data.toSize();
+                {
+                    const QSignalBlocker blockWidth(canvasWidth_);
+                    const QSignalBlocker blockHeight(canvasHeight_);
+                    canvasWidth_->setValue(size.width());
+                    canvasHeight_->setValue(size.height());
+                }
+                setCanvasSize(size.width(), size.height());
+            });
+
+    {
         auto* page = new QWidget(propertiesTabs_);
         auto* pageLayout = new QVBoxLayout(page);
-        auto* placeholder = new QLabel(QString::fromLatin1(name) + QStringLiteral(" controls"), page);
+        auto* placeholder = new QLabel(QStringLiteral("Layer controls"), page);
         placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
         pageLayout->addWidget(placeholder);
         pageLayout->addStretch();
-        propertiesTabs_->addTab(page, QString::fromLatin1(name));
+        propertiesTabs_->addTab(page, QStringLiteral("Layer"));
     }
 
     auto* clipPage = new QWidget(propertiesTabs_);
@@ -917,6 +995,7 @@ void MainWindow::buildUi() {
     preview_->setTransformEditing(false);
     preview_->setFitMode(core::FitMode::Fit);
     clipPreview_->setFitMode(core::FitMode::Fit);
+    preview_->setOnFitModeChanged([this] { syncCanvasSize(); });
 
     auto wireTransform = [this](PreviewDisplay* display) {
         display->setTransformHandlers(
@@ -1437,9 +1516,7 @@ void MainWindow::refreshGrid() {
         }
     }
 
-    if (outputRes_)
-        outputRes_->setText(
-            QStringLiteral("PROGRAM  %1x%2").arg(comp_.width).arg(comp_.height));
+    updateProgramLabel();
 
     for (int c = 0; c < cols; ++c) {
         QPushButton* header = headers_[c];
@@ -2252,6 +2329,30 @@ void MainWindow::syncCanvasSize() {
     const int height = static_cast<int>(comp_.height);
     if (clipPreview_) clipPreview_->setCompositionSize(width, height);
     if (preview_) preview_->setCompositionSize(width, height);
+    if (canvasWidth_ && canvasWidth_->value() != width) {
+        const QSignalBlocker block(canvasWidth_);
+        canvasWidth_->setValue(width);
+    }
+    if (canvasHeight_ && canvasHeight_->value() != height) {
+        const QSignalBlocker block(canvasHeight_);
+        canvasHeight_->setValue(height);
+    }
+    if (canvasPreset_) {
+        int match = -1;
+        for (int i = 0; i < canvasPreset_->count(); ++i) {
+            const QVariant data = canvasPreset_->itemData(i);
+            if (!data.isValid()) continue;
+            const QSize size = data.toSize();
+            if (size.width() == width && size.height() == height) {
+                match = i;
+                break;
+            }
+        }
+        if (match < 0) match = canvasPreset_->count() - 1; // "Custom"
+        const QSignalBlocker block(canvasPreset_);
+        canvasPreset_->setCurrentIndex(match);
+    }
+    updateProgramLabel();
 #if defined(RONA_HAVE_OBS)
     if (previewSource_) {
         obs_data_t* settings = obs_data_create();
@@ -2261,9 +2362,58 @@ void MainWindow::syncCanvasSize() {
         obs_data_release(settings);
     }
 #endif
-    if (outputRes_)
-        outputRes_->setText(
-            QStringLiteral("PROGRAM  %1x%2").arg(width).arg(height));
+}
+
+void MainWindow::updateProgramLabel() {
+    if (!outputRes_) return;
+    const QString fit = QString::fromLatin1(
+        core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
+    outputRes_->setText(
+        QStringLiteral("PROGRAM  %1x%2 · %3").arg(comp_.width).arg(comp_.height).arg(fit));
+}
+
+void MainWindow::setCanvasSize(int width, int height) {
+    width = std::clamp(width, 16, 7680);
+    height = std::clamp(height, 16, 4320);
+    bool changed = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int oldW = static_cast<int>(comp_.width);
+        const int oldH = static_cast<int>(comp_.height);
+        if (oldW == width && oldH == height) {
+            changed = false;
+        } else if (oldW > 0 && oldH > 0) {
+            const float sx = static_cast<float>(width) / static_cast<float>(oldW);
+            const float sy = static_cast<float>(height) / static_cast<float>(oldH);
+            comp_.width = static_cast<uint32_t>(width);
+            comp_.height = static_cast<uint32_t>(height);
+            // Normalised values (pos %, scale %, anchor) need no change; only the explicit
+            // Resize box is in canvas pixels.
+            for (auto& layer : comp_.layers) {
+                for (auto& slot : layer.clips) {
+                    if (!slot) continue;
+                    if (slot->width > 0)
+                        slot->width = std::max(1, static_cast<int>(std::lround(slot->width * sx)));
+                    if (slot->height > 0)
+                        slot->height =
+                            std::max(1, static_cast<int>(std::lround(slot->height * sy)));
+                }
+            }
+            if (mix_.preview.clip) {
+                for (const auto& layer : comp_.layers)
+                    for (const auto& slot : layer.clips)
+                        if (slot && slot->id == mix_.preview.clip->id)
+                            mix_.preview.clip = *slot;
+            }
+            changed = true;
+        }
+    }
+    if (!changed) return;
+
+    syncCanvasSize();
+    refreshGrid();
+    rebuildInspector();
+    setStatusNotice(QStringLiteral("Canvas %1x%2").arg(width).arg(height), 2.5);
 }
 
 void MainWindow::updateMonitorBorders() {
@@ -3584,6 +3734,25 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(800, this, [this] { setStudioMode(false); });
     }
 
+    // Test hooks: show the Composition tab and/or set a canvas size without clicking.
+    if (qEnvironmentVariableIsSet("RONA_COMP_TAB")) {
+        QTimer::singleShot(800, this, [this] {
+            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(0);
+        });
+    }
+    if (const QByteArray canvas = qgetenv("RONA_CANVAS"); !canvas.isEmpty()) {
+        const QList<QByteArray> parts = canvas.split('x');
+        if (parts.size() == 2) {
+            const int width = parts[0].toInt();
+            const int height = parts[1].toInt();
+            if (width > 0 && height > 0) {
+                QTimer::singleShot(900, this, [this, width, height] {
+                    setCanvasSize(width, height);
+                });
+            }
+        }
+    }
+
     // Rebuild/attach proxies for media clips from the loaded project.
     std::vector<std::pair<uint64_t, std::string>> media;
     {
@@ -3855,7 +4024,10 @@ void MainWindow::rebuildInspector() {
     clipSelection_->setVisible(true);
     clipSelection_->setText(QStringLiteral("No clip selected"));
 
-    if (!lastCell_) return;
+    if (!lastCell_) {
+        inspectorClipId_ = 0;
+        return;
+    }
     const int layer = lastCell_->first;
     const int column = lastCell_->second;
     core::Clip clip;
@@ -3864,6 +4036,7 @@ void MainWindow::rebuildInspector() {
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) {
+            inspectorClipId_ = 0;
             clipSelection_->setText(
                 QStringLiteral("Empty slot. Double-click a source to fill it."));
             return;
@@ -3879,6 +4052,13 @@ void MainWindow::rebuildInspector() {
                               : core::json::object();
 
     clipSelection_->setVisible(false);
+
+    // Show the clip tab only when the selection actually changes; otherwise the inspector
+    // rebuild (canvas change, autopilot refresh) would steal the tab from Composition.
+    if (clip.id != inspectorClipId_) {
+        inspectorClipId_ = clip.id;
+        if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
+    }
 
     auto addRow = [this](QVBoxLayout* target, const QString& label, QWidget* widget) {
         auto* row = new QHBoxLayout();
@@ -5583,7 +5763,6 @@ void MainWindow::rebuildInspector() {
     for (QWidget* widget : clipBody_->findChildren<QWidget*>())
         widget->installEventFilter(this);
     if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
-    if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {

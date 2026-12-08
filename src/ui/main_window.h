@@ -28,6 +28,7 @@ class QScrollArea;
 class QVBoxLayout;
 class QComboBox;
 class QSlider;
+class QSpinBox;
 class QDoubleSpinBox;
 class QGridLayout;
 class QHBoxLayout;
@@ -109,6 +110,10 @@ private:
     void updateMonitorBorders();
     /// Pushes the project canvas size to the monitors and the composition source.
     void syncCanvasSize();
+    /// Program monitor header: canvas size and fit mode.
+    void updateProgramLabel();
+    /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
+    void setCanvasSize(int width, int height);
     PreviewDisplay* editDisplay() const;
     /// OBS-style transform editing in the preview monitor.
     void transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
@@ -178,11 +183,17 @@ private:
     std::vector<std::optional<size_t>> errorColumn_;
     std::optional<std::pair<size_t, size_t>> previewCell_;
     std::optional<std::pair<int, int>> lastCell_;
+    /// Clip whose inspector is on screen; used to move to the Clip tab only on a change.
+    uint64_t inspectorClipId_ = 0;
     std::string projectPath_;
 
     QDockWidget* monitorsDock_ = nullptr;
     QDockWidget* bottomDock_ = nullptr;
     QTabWidget* propertiesTabs_ = nullptr;
+    /// Composition tab: the project canvas (its size is the output frame).
+    QSpinBox* canvasWidth_ = nullptr;
+    QSpinBox* canvasHeight_ = nullptr;
+    QComboBox* canvasPreset_ = nullptr;
     QWidget* clipBody_ = nullptr;
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;

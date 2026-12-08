@@ -59,6 +59,9 @@ struct FitRegion {
 /// hit-testing and (later) the output windows, so they can never disagree.
 FitRegion fitRegion(float canvasW, float canvasH, float viewW, float viewH, FitMode mode);
 
+/// English label for the UI ("Fit", "Fill", "1:1", "Stretch").
+const char* fitModeName(FitMode mode);
+
 /// Base fit of `sourceW x sourceH` inside `compW x compH` for the clip's resize mode and
 /// box, then the clip's scale and position applied. Rotation is stored, not baked in.
 TransformRect clipItemRect(const Clip& clip, float compW, float compH, float sourceW,

@@ -1727,6 +1727,16 @@ const obs_source_info kAudioBusInfo = [] {
     return info;
 }();
 
+/// The composition source that owns the project (the preview instance is gone).
+CompositionStub* primaryContext() {
+    std::lock_guard<std::mutex> lock(g_contextsMutex);
+    for (CompositionStub* candidate : g_contexts) {
+        if (candidate->isPreview) continue;
+        return candidate;
+    }
+    return nullptr;
+}
+
 } // namespace
 #endif
 
@@ -1734,15 +1744,7 @@ bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH) {
 #if defined(RONA_HAVE_OBS)
     if (!region.valid() || viewW <= 0 || viewH <= 0) return false;
 
-    CompositionStub* ctx = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_contextsMutex);
-        for (CompositionStub* candidate : g_contexts) {
-            if (candidate->isPreview) continue;
-            ctx = candidate;
-            break;
-        }
-    }
+    CompositionStub* ctx = primaryContext();
     if (!ctx) return false;
 
     gs_texture_t* texture = renderCanvas(ctx);
@@ -1799,15 +1801,7 @@ void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
     }
     if (!haveClip) return;
 
-    CompositionStub* ctx = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_contextsMutex);
-        for (CompositionStub* candidate : g_contexts) {
-            if (candidate->isPreview) continue;
-            ctx = candidate;
-            break;
-        }
-    }
+    CompositionStub* ctx = primaryContext();
     if (!ctx) return;
 
     float srcW = compW;
@@ -1833,6 +1827,44 @@ void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH) {
     (void)region;
     (void)viewW;
     (void)viewH;
+#endif
+}
+
+void drawCanvasGuide(const core::FitRegion& region, int viewW, int viewH, bool safeArea) {
+#if defined(RONA_HAVE_OBS)
+    if (!region.valid() || viewW <= 0 || viewH <= 0) return;
+    CompositionStub* ctx = primaryContext();
+    if (!ctx) return;
+
+    const matrix4 ortho = orthoFor(static_cast<float>(viewW), static_cast<float>(viewH));
+    auto outline = [&](float x, float y, float w, float h, const vec4& color) {
+        const float t = 1.0f;
+        gizmoQuad(ctx, ortho, x + w * 0.5f, y, w, t, 0.0f, color);
+        gizmoQuad(ctx, ortho, x + w * 0.5f, y + h, w, t, 0.0f, color);
+        gizmoQuad(ctx, ortho, x, y + h * 0.5f, t, h, 0.0f, color);
+        gizmoQuad(ctx, ortho, x + w, y + h * 0.5f, t, h, 0.0f, color);
+    };
+
+    vec4 frame;
+    vec4_set(&frame, 1.0f, 1.0f, 1.0f, 0.32f);
+    vec4 safe;
+    vec4_set(&safe, 1.0f, 1.0f, 1.0f, 0.16f);
+
+    gs_blend_state_push();
+    gs_enable_blending(true);
+    outline(region.x, region.y, region.w, region.h, frame);
+    if (safeArea) {
+        const float w = region.w * 0.9f;
+        const float h = region.h * 0.9f;
+        outline(region.x + (region.w - w) * 0.5f, region.y + (region.h - h) * 0.5f, w, h,
+                safe);
+    }
+    gs_blend_state_pop();
+#else
+    (void)region;
+    (void)viewW;
+    (void)viewH;
+    (void)safeArea;
 #endif
 }
 

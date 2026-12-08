@@ -60,6 +60,14 @@ public:
     /// Canvas destination inside the widget, in the given size's pixels.
     rona::core::FitRegion canvasRegion(float viewW, float viewH) const;
 
+    /// 90% safe-area guide, drawn on the edit monitor together with the canvas frame.
+    void setShowSafeArea(bool on);
+    bool showSafeArea() const { return showSafeArea_; }
+
+    /// Called when the fit mode changes (the header label follows it).
+    using FitModeCallback = std::function<void()>;
+    void setOnFitModeChanged(FitModeCallback callback) { fitModeChanged_ = std::move(callback); }
+
 protected:
     void showEvent(QShowEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -104,6 +112,8 @@ private:
     int fitLogH_ = 0;
     int fitLogCanvasW_ = 0;
     int fitLogCanvasH_ = 0;
+    bool showSafeArea_ = false;
+    FitModeCallback fitModeChanged_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
     TransformHandler transformPress_;
     TransformHandler transformMove_;

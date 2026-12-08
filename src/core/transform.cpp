@@ -40,6 +40,16 @@ FitRegion fitRegion(float canvasW, float canvasH, float viewW, float viewH, FitM
     return region;
 }
 
+const char* fitModeName(FitMode mode) {
+    switch (mode) {
+    case FitMode::Fill: return "Fill";
+    case FitMode::Stretch: return "Stretch";
+    case FitMode::OneToOne: return "1:1";
+    case FitMode::Fit:
+    default: return "Fit";
+    }
+}
+
 void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, float sourceH,
                   float& width, float& height) {
     width = 0.0f;

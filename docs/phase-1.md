@@ -950,6 +950,39 @@ Sekarang:
   60% rotasi 25 derajat). Kotak ungu terukur 129x129 px di PREVIEW dan 136x136 di PROGRAM --
   rasio 1.000 di dua monitor berbeda ukuran, jadi transform tidak lagi ikut aspect monitor.
 
+### Kanvas sebagai setting project
+
+Tab **Composition** sekarang berisi kanvas (bukan placeholder):
+
+- **Preset**: 16:9 1920x1080, 9:16 1080x1920, 4:3 1440x1080, 1:1 1080x1080, 21:9 2560x1080,
+  dan **Custom** saat ukurannya tidak cocok dengan preset mana pun.
+- **Size**: Width / Height dalam pixel (16..7680 x 16..4320), commit saat Enter atau
+  kehilangan fokus, jadi mengetik tidak me-render ulang setiap digit.
+- Ukuran kanvas disimpan di project (`Composition.width/height`) dan dipakai sebagai resolusi
+  render; `PROGRAM 1080x1920 · Fit` di header monitor selalu mengikuti.
+
+Saat kanvas berubah:
+
+- Texture kanvas otomatis dialokasikan ulang; tidak ada reset scene, jadi media yang sedang
+  main tidak restart.
+- `Resize` W/H clip (satu-satunya nilai geometri dalam pixel) diskalakan dengan rasio
+  lebar/tinggi; `pos %`, `scale %`, `anchor`, dan `rotation` tidak berubah karena ternormalisasi.
+- Thumbnail dan gizmo ikut karena semuanya membaca ukuran kanvas yang sama.
+
+Guide di monitor edit:
+
+- Frame kanvas (garis tipis) selalu tampil di monitor edit, jadi dengan **Fill** atau **1:1**
+  terlihat area mana yang terpotong. PROGRAM tetap bersih.
+- Klik kanan monitor edit: **Safe area (90%)** di samping pilihan Fit / Fill / 1:1 / Stretch.
+- Tinggi monitor tidak lagi dipaku 210 px (140..400), sehingga dock bisa membesar; Fit yang
+  menentukan bentuk gambar, bukan widget.
+
+Detail UI lain: tab tidak lagi dipaksa pindah ke Clip setiap inspector di-rebuild; pindah hanya
+saat clip yang dipilih berubah, jadi tab Composition tidak "kabur" saat kanvas diubah.
+
+Hook verifikasi: `RONA_COMP_TAB=1` membuka tab Composition, `RONA_CANVAS=1080x1920` mengubah
+kanvas saat start (tanpa klik).
+
 Catatan: `previewSource2_` (konteks clip-preview lama) sudah tidak dipakai dan `drawPreview`
 tidak pernah dirender; transport Play/Cue/scrub baru hidup lagi setelah dibersihkan di tahap
 berikut.

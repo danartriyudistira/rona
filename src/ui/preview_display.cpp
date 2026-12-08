@@ -97,6 +97,13 @@ core::FitRegion PreviewDisplay::canvasRegion(float viewW, float viewH) const {
 void PreviewDisplay::setFitMode(core::FitMode mode) {
     if (fitMode_ == mode) return;
     fitMode_ = mode;
+    if (fitModeChanged_) fitModeChanged_();
+    update();
+}
+
+void PreviewDisplay::setShowSafeArea(bool on) {
+    if (showSafeArea_ == on) return;
+    showSafeArea_ = on;
     update();
 }
 
@@ -112,6 +119,13 @@ void PreviewDisplay::contextMenuEvent(QContextMenuEvent* event) {
     addMode(QStringLiteral("Fill (crop)"), core::FitMode::Fill);
     addMode(QStringLiteral("1:1 pixels"), core::FitMode::OneToOne);
     addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    if (transformEditing_) {
+        menu.addSeparator();
+        QAction* safe = menu.addAction(QStringLiteral("Safe area (90%)"));
+        safe->setCheckable(true);
+        safe->setChecked(showSafeArea_);
+        connect(safe, &QAction::triggered, this, [this](bool on) { setShowSafeArea(on); });
+    }
     menu.exec(event->globalPos());
 }
 
@@ -174,8 +188,10 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
                      static_cast<double>(region.w), static_cast<double>(region.h));
     }
     if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_)) return;
-    if (self->transformEditing_)
+    if (self->transformEditing_) {
+        render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
         render::drawTransformOverlay(region, self->viewW_, self->viewH_);
+    }
 #endif
 }
 

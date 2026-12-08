@@ -30,4 +30,7 @@ bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int vi
 /// canvas area returned by drawCompositionFrame; the overlay works in view pixels.
 void drawTransformOverlay(const rona::core::FitRegion& region, int viewW, int viewH);
 
+/// Thin frame around the canvas (plus an optional 90% safe area), for the edit monitor.
+void drawCanvasGuide(const rona::core::FitRegion& region, int viewW, int viewH, bool safeArea);
+
 } // namespace rona::render
