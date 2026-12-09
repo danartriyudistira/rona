@@ -1,3 +1,4 @@
+#include "core/midi_file.h"
 #include "ui/node_editor_window.h"
 
 #include <algorithm>
@@ -10,12 +11,14 @@
 #include <QBrush>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -201,7 +204,8 @@ protected:
                 const QRect grid = midiGridRect(nodeRect(nodeIndex));
                 if (grid.contains(pos)) {
                     const int steps = midiSteps(node);
-                    const int pitches = kPitchHigh - kPitchLow + 1;
+                    const auto [low, high] = midiPitchRange(node);
+                    const int pitches = high - low + 1;
                     const double stepWidth =
                         static_cast<double>(grid.width()) / steps;
                     const double rowHeight =
@@ -210,7 +214,7 @@ protected:
                     int row = static_cast<int>((pos.y() - grid.top()) / rowHeight);
                     step = std::clamp(step, 0, steps - 1);
                     row = std::clamp(row, 0, pitches - 1);
-                    const int pitch = kPitchHigh - row;
+                    const int pitch = high - row;
                     std::vector<MidiNote> notes = midiNotes(node);
                     int hit = hitMidiNote(node, grid, pos);
                     if (hit < 0) {
@@ -279,7 +283,8 @@ protected:
             core::NodeGraphNode& node = graph_.nodes[midiDragNode_];
             const QRect grid = midiGridRect(nodeRect(midiDragNode_));
             const int steps = midiSteps(node);
-            const int pitches = kPitchHigh - kPitchLow + 1;
+            const auto [low, high] = midiPitchRange(node);
+            const int pitches = high - low + 1;
             const double stepWidth = static_cast<double>(grid.width()) / steps;
             const double rowHeight = static_cast<double>(grid.height()) / pitches;
             int step = static_cast<int>((event->pos().x() - grid.left()) / stepWidth) -
@@ -292,7 +297,7 @@ protected:
             if (midiDragNote_ < static_cast<int>(notes.size())) {
                 MidiNote& note = notes[static_cast<size_t>(midiDragNote_)];
                 note.start = step / 4.0;
-                note.pitch = std::clamp(kPitchHigh - row, kPitchLow, kPitchHigh);
+                note.pitch = std::clamp(high - row, low, high);
                 writeMidiNotes(node, notes);
                 update();
             }
@@ -415,15 +420,35 @@ private:
     static constexpr int kPitchLow = 48;
     static constexpr int kPitchHigh = 72;
 
+    static std::pair<int, int> midiPitchRange(const core::NodeGraphNode& node) {
+        int low = kPitchLow;
+        int high = kPitchHigh;
+        for (const MidiNote& note : midiNotes(node)) {
+            low = std::min(low, note.pitch);
+            high = std::max(high, note.pitch);
+        }
+        low = (low / 12) * 12;
+        high = ((high + 11) / 12) * 12;
+        if (high - low < 24) {
+            const int center = (low + high) / 2;
+            low = center - 12;
+            high = center + 12;
+        }
+        low = std::clamp(low, 0, 116);
+        high = std::clamp(high, low + 11, 127);
+        return {low, high};
+    }
+
     QRect midiNoteRect(const core::NodeGraphNode& node, const QRect& grid,
                        const MidiNote& note) const {
         const int steps = midiSteps(node);
-        const int pitches = kPitchHigh - kPitchLow + 1;
+        const auto [low, high] = midiPitchRange(node);
+        const int pitches = high - low + 1;
         const double stepWidth = static_cast<double>(grid.width()) / steps;
         const double rowHeight = static_cast<double>(grid.height()) / pitches;
         const int startStep = static_cast<int>(std::lround(note.start * 4.0));
         const int lengthSteps = std::max(1, static_cast<int>(std::lround(note.length * 4.0)));
-        const int row = kPitchHigh - std::clamp(note.pitch, kPitchLow, kPitchHigh);
+        const int row = high - std::clamp(note.pitch, low, high);
         return QRect(static_cast<int>(grid.left() + startStep * stepWidth),
                      static_cast<int>(grid.top() + row * rowHeight),
                      std::max(3, static_cast<int>(lengthSteps * stepWidth)),
@@ -585,7 +610,8 @@ private:
         painter.fillRect(grid, QColor("#101214"));
         painter.setPen(QPen(QColor("#24282B"), 1.0));
         const int steps = midiSteps(node);
-        const int pitches = kPitchHigh - kPitchLow + 1;
+        const auto [low, high] = midiPitchRange(node);
+        const int pitches = high - low + 1;
         const double stepWidth = static_cast<double>(grid.width()) / steps;
         const double rowHeight = static_cast<double>(grid.height()) / pitches;
         for (int s = 0; s <= steps; ++s) {
@@ -595,7 +621,7 @@ private:
         }
         for (int p = 0; p <= pitches; ++p) {
             const int y = static_cast<int>(grid.top() + p * rowHeight);
-            const int pitch = kPitchHigh - p;
+            const int pitch = high - p;
             painter.setPen(QPen(pitch % 12 == 0 ? QColor("#343A3E") : QColor("#202427"),
                                 1.0));
             painter.drawLine(grid.left(), y, grid.right(), y);
@@ -890,6 +916,18 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             }
         });
     }
+
+    // Test hook: import a MIDI file into the first MIDI Clip node without the file dialog.
+    if (const QByteArray midi = qgetenv("RONA_NODES_IMPORT_MIDI"); !midi.isEmpty()) {
+        QTimer::singleShot(1500, this, [this, midi] {
+            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+                if (node.type != "midi_clip") continue;
+                canvas_->selectNode(node.id);
+                applyMidiFile(node.id, QString::fromUtf8(midi));
+                break;
+            }
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -1010,6 +1048,67 @@ void NodeEditorWindow::refreshNodePanel() {
             paramForm_->addRow(label, button);
         }
     }
+
+    if (node->type == "midi_clip") {
+        auto* import = new QPushButton(QStringLiteral("Import MIDI..."), this);
+        connect(import, &QPushButton::clicked, this,
+                [this, id = node->id] { importMidi(id); });
+        paramForm_->addRow(QStringLiteral("Composition"), import);
+
+        auto* clear = new QPushButton(QStringLiteral("Clear notes"), this);
+        connect(clear, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                target->data["notes"] = core::json::array();
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        paramForm_->addRow(QString(), clear);
+    }
+}
+
+void NodeEditorWindow::importMidi(uint32_t nodeId) {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import MIDI"), QString(),
+        QStringLiteral("MIDI files (*.mid *.midi);;All files (*)"));
+    if (path.isEmpty()) return;
+    applyMidiFile(nodeId, path);
+}
+
+bool NodeEditorWindow::applyMidiFile(uint32_t nodeId, const QString& path) {
+    core::MidiSong song;
+    std::string error;
+    if (!core::loadMidiFile(path.toStdString(), song, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Import MIDI"),
+                             QString::fromStdString(error.empty() ? "Could not read the file."
+                                                                  : error));
+        return false;
+    }
+    if (song.notes.empty()) {
+        QMessageBox::information(this, QStringLiteral("Import MIDI"),
+                                 QStringLiteral("The file contains no notes."));
+        return false;
+    }
+
+    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    if (!node || node->type != "midi_clip") return false;
+
+    core::json notes = core::json::array();
+    for (const core::MidiNote& note : song.notes) {
+        notes.push_back(core::json{{"pitch", note.pitch},
+                                   {"start", note.start},
+                                   {"length", note.length},
+                                   {"velocity", static_cast<double>(note.velocity) / 127.0},
+                                   {"channel", note.channel}});
+    }
+    node->data["notes"] = std::move(notes);
+
+    // A MIDI clip grows in whole bars so the grid ends on a bar line. The graph stores the
+    // length in beats; beats beyond 64 are kept in data but only the first 64 are editable.
+    const double bars = std::ceil(std::max(1.0, song.lengthBeats) / 4.0);
+    node->params["length_beats"] = std::clamp(bars * 4.0, 4.0, 64.0);
+    refreshNodePanel();
+    canvas_->notify();
+    return true;
 }
 
 void NodeEditorWindow::notifyChanged() {

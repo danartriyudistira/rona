@@ -1478,6 +1478,9 @@ Tahap awal komposisi di dalam node editor:
 
 - Node **Midi Clip** punya editor piano roll langsung di dalam kartu node. Node bisa
   diperbesar lewat grip kanan-bawah; grid menampilkan note, beat, dan velocity.
+- Tombol **Import MIDI...** membaca file `.mid`/`.midi` format 0/1/2 (termasuk RIFF/RMID)
+  dan menaruh note di grid project. Tempo map file diabaikan; note dipetakan ke beat dan
+  dimainkan di BPM project. Panjang clip dibulatkan ke bar berikutnya.
 - Klik grid kosong menambah note; klik note memilih/menggeser; klik kanan note menghapus;
   Delete menghapus note terpilih.
 - Note disimpan di `node.data.notes` (`pitch`, `start`, `length`, `velocity`) dan ikut
@@ -1489,8 +1492,8 @@ Tahap awal komposisi di dalam node editor:
   MIDI Out belum diimplementasikan.
 - Trigger clip mengaktifkan layer dan menyetel waktu Node source ke posisi project saat
   itu; komposisi tidak di-reset ke nol.
-- Masih kurang: import `.mid`, MIDI Out/Clock, audio loop/warp, polyphony, dan sinkronisasi
-  transport sample-accurate.
+- Masih kurang: MIDI Out/Clock, audio loop/warp, polyphony, dan sinkronisasi transport
+  sample-accurate.
 
 ### Gaya slider Resolume
 

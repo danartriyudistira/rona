@@ -5,6 +5,7 @@
 
 #include "core/gain.h"
 #include "core/model.h"
+#include "core/midi_file.h"
 #include "core/node_graph.h"
 #include "core/playback.h"
 #include "core/project.h"
@@ -1133,6 +1134,38 @@ TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
              {"cables", json::array({json{{"from", "a"}, {"to", nullptr}}})}});
     REQUIRE(malformed.nodes.empty());
     REQUIRE(malformed.cables.empty());
+}
+
+TEST_CASE("MIDI file import flattens notes to the project beat grid") {
+    std::vector<uint8_t> bytes = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 12,
+        0x00, 0x90, 60, 100,  // note on C4 at beat 0
+        0x60, 0x80, 60, 0,    // note off after 96 ticks = 1 beat
+        0x00, 0xFF, 0x2F, 0x00};
+    MidiSong song;
+    std::string error;
+    REQUIRE(parseMidiBytes(bytes.data(), bytes.size(), song, &error));
+    REQUIRE(song.notes.size() == 1);
+    REQUIRE(song.notes[0].pitch == 60);
+    REQUIRE(song.notes[0].start == Catch::Approx(0.0));
+    REQUIRE(song.notes[0].length == Catch::Approx(1.0));
+    REQUIRE(song.notes[0].velocity == 100);
+    REQUIRE(song.lengthBeats == Catch::Approx(1.0));
+
+    // Running status: a second note-on without repeating 0x90, then note-off.
+    std::vector<uint8_t> running = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+        'M', 'T', 'r', 'k', 0, 0, 0, 17,
+        0x00, 0x90, 60, 100, 0x00, 64, 90, 0x60, 60, 0, 0x00, 64, 0,
+        0x00, 0xFF, 0x2F, 0x00};
+    REQUIRE(parseMidiBytes(running.data(), running.size(), song, &error));
+    REQUIRE(song.notes.size() == 2);
+    REQUIRE(song.notes[0].pitch == 60);
+    REQUIRE(song.notes[1].pitch == 64);
+    REQUIRE(song.notes[1].start == Catch::Approx(0.0));
+
+    REQUIRE_FALSE(parseMidiBytes(nullptr, 0, song, &error));
 }
 
 TEST_CASE("node graph source settings survive project save/load") {
