@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "ui/clip_cell.h"
-
 #include "core/model.h"
 #include "core/tempo.h"
 #include "core/transform.h"
@@ -53,6 +52,8 @@ namespace rona::ui {
 
 class ModSlider;
 class TrimBar;
+class LayerStrip;
+class ColumnHeader;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -92,7 +93,15 @@ private:
     void cancelQueuesLocked();
     bool placeClip(core::Clip clip);
     bool placeClipAt(int layer, int column, core::Clip clip, bool fire = true);
-    QWidget* makeLayerStrip(int layer);
+    LayerStrip* makeLayerStrip(int layer);
+    void selectLayer(int layer);
+    void selectCell(int layer, int column);
+    void renameLayerTo(int layer, const QString& name);
+    void renameClipTo(int layer, int column, const QString& name);
+    void showLayerMenu(int layer, const QPoint& globalPos);
+    void layerTransportStep(int layer, int direction);
+    void applyPreviewSource();
+    void setTransformEditing(bool on);
     void updateEdgeIndicators();
     void buildUi();
     void rebuildGrid();
@@ -209,6 +218,7 @@ private:
     std::string projectPath_;
 
     QDockWidget* monitorsDock_ = nullptr;
+    QVBoxLayout* monitorsLayout_ = nullptr;
     QDockWidget* bottomDock_ = nullptr;
     QTabWidget* propertiesTabs_ = nullptr;
     /// Composition tab: the project canvas (its size is the output frame).
@@ -252,21 +262,14 @@ private:
     bool layoutRestored_ = false;
     std::vector<ClipCell*> cells_;
     std::unordered_map<uint64_t, QPixmap> thumbs_;
-    std::vector<QPushButton*> headers_;
-    std::vector<QSlider*> opacitySliders_;
-    std::vector<QSlider*> masterSliders_;
-    std::vector<QSlider*> volumeSliders_;
-    std::vector<QComboBox*> blendBoxes_;
-    std::vector<QComboBox*> transitionBlendBoxes_;
-    std::vector<QDoubleSpinBox*> transitionSpins_;
-    std::vector<QPushButton*> bypassButtons_;
-    std::vector<QPushButton*> soloButtons_;
-    std::vector<QPushButton*> busA_;
-    std::vector<QPushButton*> busB_;
-    std::vector<QPushButton*> colorDots_;
-    std::vector<QWidget*> strips_;
-    std::vector<QPushButton*> layerLabels_;
+    std::vector<ColumnHeader*> headers_;
+    std::vector<LayerStrip*> strips_;
     int selectedLayer_ = -1;
+    int selectedColumn_ = -1;
+    bool followTriggers_ = false;
+    QComboBox* previewSourceBox_ = nullptr;
+    QLabel* previewInfo_ = nullptr;
+    QLabel* monitorFps_ = nullptr;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
     struct TransportRuntime {
         double manualTime = -1.0;
@@ -340,6 +343,9 @@ private:
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
     QPushButton* takeButton_ = nullptr;
+    QPushButton* transformButton_ = nullptr;
+    QAction* transformEditAction_ = nullptr;
+    bool transformEditing_ = false;
     QAction* studioAction_ = nullptr;
     bool studioMode_ = false; // Live is the default mode
     /// Fullscreen program outputs, one per screen. Not owned by the dock.

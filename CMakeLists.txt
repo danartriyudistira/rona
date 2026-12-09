@@ -69,6 +69,10 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/native_audio.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
+    src/ui/column_header.cpp
+    src/ui/icon_button.cpp
+    src/ui/layer_strip.cpp
+    src/ui/mini_fader.cpp
     src/ui/file_browser.cpp
     src/ui/file_browser.h
     src/ui/interact_window.cpp

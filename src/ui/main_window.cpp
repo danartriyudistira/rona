@@ -79,6 +79,9 @@
 #include "ui/clip_cell.h"
 #include "ui/file_browser.h"
 #include "ui/interact_window.h"
+#include "ui/layer_strip.h"
+#include "ui/column_header.h"
+#include "ui/layout_metrics.h"
 #include "ui/mod_slider.h"
 #include "ui/output_window.h"
 #include "ui/preview_display.h"
@@ -91,54 +94,6 @@
 
 namespace rona::ui {
 namespace {
-
-const char* kBlendNames[] = {"Normal", "Add", "Screen", "Multiply", "Overlay",
-                             "Difference", "Lighten", "Darken", "Subtract"};
-
-/// Transition blend choices: nullopt keeps the layer's compositing blend, Normal is an
-/// alpha/dissolve, the rest cross-fade through that blend mode.
-const char* kTransitionBlendNames[] = {"Layer", "Alpha", "Add", "Screen", "Multiply"};
-const core::BlendMode kTransitionBlends[] = {core::BlendMode::Normal, core::BlendMode::Normal,
-                                             core::BlendMode::Add, core::BlendMode::Screen,
-                                             core::BlendMode::Multiply};
-
-int transitionBlendIndex(const std::optional<core::BlendMode>& blend) {
-    if (!blend) return 0;
-    switch (*blend) {
-        case core::BlendMode::Add: return 2;
-        case core::BlendMode::Screen: return 3;
-        case core::BlendMode::Multiply: return 4;
-        default: return 1;
-    }
-}
-
-/// Layer colour tags. Index 0 is the default teal, so an untouched project is already legible.
-const char* kLayerColors[] = {"#4FE6DA", "#FF453A", "#FF9F0A", "#FFD60A", "#30D158", "#BF5AF2"};
-
-/// Vertical fader that resets to unity on double click, like Resolume's M/A/V strips.
-class FaderSlider : public QSlider {
-public:
-    explicit FaderSlider(QWidget* parent = nullptr) : QSlider(Qt::Vertical, parent) {}
-
-protected:
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
-        setValue(maximum());
-        event->accept();
-    }
-};
-
-/// Layer name acts as a select button and renames on double click.
-class LayerNameButton : public QPushButton {
-public:
-    explicit LayerNameButton(QWidget* parent = nullptr) : QPushButton(parent) {}
-    std::function<void()> onDoubleClick;
-
-protected:
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
-        if (onDoubleClick) onDoubleClick();
-        event->accept();
-    }
-};
 
 QColor clipColor(uint64_t id) {
     const double hue = std::fmod(static_cast<double>(id) * 0.61803398875, 1.0);
@@ -497,7 +452,7 @@ public:
         header_->setStyleSheet(QStringLiteral(
             "QToolButton{border:none;border-bottom:1px solid #232326;background:transparent;"
             "color:#8E8E93;font-size:10px;font-weight:600;letter-spacing:1px;padding:3px 0;}"
-            "QToolButton:hover{color:#4FE6DA;}"));
+            "QToolButton:hover{color:#80FFD2;}"));
         outer->addWidget(header_);
 
         body_ = new QWidget(this);
@@ -570,7 +525,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     refreshGrid();
     setWindowTitle(QStringLiteral("Rona"));
-    resize(1600, 1000);
+    if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT"))
+        resize(1911, 1002);
+    else
+        resize(1600, 1000);
 
     const QString autoSource = qEnvironmentVariable("RONA_ADD_SOURCE");
     if (!autoSource.isEmpty())
@@ -621,7 +579,7 @@ void MainWindow::buildUi() {
 
     auto* brand = new QLabel(QStringLiteral("Rona"), this);
     brand->setFont(ui::brandFont(18));
-    brand->setStyleSheet(QStringLiteral("color:#4FE6DA;padding:0 4px;"));
+    brand->setStyleSheet(QStringLiteral("color:#80FFD2;padding:0 4px;"));
     bar->addWidget(brand);
 
     auto* alpha = new QLabel(QStringLiteral("alpha"), this);
@@ -781,7 +739,7 @@ void MainWindow::buildUi() {
     auto* deck1 = new QPushButton(QStringLiteral("Deck 1"), central);
     deck1->setCheckable(true);
     deck1->setChecked(true);
-    deck1->setStyleSheet(QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid #4FE6DA;color:#4FE6DA;border-radius:4px;padding:3px 12px;}"));
+    deck1->setStyleSheet(QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid #80FFD2;color:#80FFD2;border-radius:4px;padding:3px 12px;}"));
     deckBar->addWidget(deck1);
     auto* addDeck = new QPushButton(QStringLiteral("+"), central);
     addDeck->setEnabled(false);
@@ -796,6 +754,7 @@ void MainWindow::buildUi() {
     setCentralWidget(central);
 
     // --- right monitors dock ---
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     monitorsDock_ = new QDockWidget(QStringLiteral("Monitors"), this);
     monitorsDock_->setObjectName(QStringLiteral("monitorsDock"));
     monitorsDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
@@ -803,37 +762,17 @@ void MainWindow::buildUi() {
 
     auto* monitors = new QWidget(monitorsDock_);
     auto* monitorLayout = new QVBoxLayout(monitors);
-    monitorLayout->setContentsMargins(8, 6, 8, 6);
-    monitorLayout->setSpacing(5);
+    monitorsLayout_ = monitorLayout;
+    monitorLayout->setContentsMargins(0, 0, 0, 0);
+    monitorLayout->setSpacing(0);
 
-    previewHeader_ = new QLabel(QStringLiteral("PREVIEW"), monitors);
-    QLabel* previewHeader = previewHeader_;
-    previewHeader->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
-    auto* modeRow = new QHBoxLayout();
-    modeRow->addWidget(previewHeader);
-    modeRow->addStretch(1);
+    // Legacy Live/Studio controls stay available from the View menu, not the default layout.
     liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
     liveButton_->setCheckable(true);
-    liveButton_->setToolTip(
-        QStringLiteral("Live: triggers and transform edits go straight to the output"));
-    liveButton_->setFixedHeight(20);
-    liveButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#8E8E93;font-size:10px;padding:0 6px;}"
-        "QPushButton:checked{border-color:#FF375F;color:#FF375F;}"));
-    modeRow->addWidget(liveButton_);
+    liveButton_->hide();
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
-    studioButton_->setToolTip(
-        QStringLiteral("Studio: the preview is private until Take sends it to the output"));
-    studioButton_->setFixedHeight(20);
-    studioButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#8E8E93;font-size:10px;padding:0 6px;}"
-        "QPushButton:checked{border-color:#FF375F;color:#FF375F;}"));
-    modeRow->addWidget(studioButton_);
-    monitorLayout->addLayout(modeRow);
-
+    studioButton_->hide();
     auto* modeGroup = new QButtonGroup(this);
     modeGroup->setExclusive(true);
     modeGroup->addButton(liveButton_, 0);
@@ -843,42 +782,202 @@ void MainWindow::buildUi() {
         setStudioMode(id == 1);
     });
 
-    // OBS-style: the preview monitor is the edit surface (transform gizmo, red border), the
-    // program monitor shows the clean output.
+    auto makeMonitorTitle = [&](const QString& text) {
+        auto* row = new QWidget(monitors);
+        row->setFixedHeight(metrics::kMonitorTitleHeight);
+        row->setStyleSheet(QStringLiteral("background:#2C2C2C;"));
+        auto* layout = new QHBoxLayout(row);
+        layout->setContentsMargins(8, 0, 8, 0);
+        layout->setSpacing(6);
+        auto* label = new QLabel(text, row);
+        label->setAlignment(Qt::AlignCenter);
+        label->setStyleSheet(QStringLiteral("color:#E8E8E8;font-size:12px;background:transparent;"));
+        layout->addWidget(label, 1);
+        return std::make_pair(row, layout);
+    };
+
+    // Preview monitor: title, body, footer.
+    auto [previewTitleRow, previewTitleLayout] = makeMonitorTitle(QStringLiteral("Preview Monitor"));
+    previewHeader_ = new QLabel(QStringLiteral("Preview Monitor"), previewTitleRow);
+    previewHeader_->hide();
+    previewSourceBox_ = new QComboBox(previewTitleRow);
+    previewSourceBox_->addItems({QStringLiteral("Selected Clip"), QStringLiteral("Selected Layer"),
+                                 QStringLiteral("Selected Group"), QStringLiteral("Composition"),
+                                 QStringLiteral("Output")});
+    previewSourceBox_->setFixedSize(118, 19);
+    previewSourceBox_->setStyleSheet(QStringLiteral(
+        "QComboBox{background:#202020;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;padding-left:4px;}"));
+    previewSourceBox_->setToolTip(QStringLiteral("Preview source"));
+    previewTitleLayout->addWidget(previewSourceBox_);
+    connect(previewSourceBox_, &QComboBox::currentIndexChanged, this,
+            [this](int) { applyPreviewSource(); });
+    monitorLayout->addWidget(previewTitleRow);
+
     previewFrame_ = new QFrame(monitors);
     previewFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    previewFrame_->setStyleSheet(QStringLiteral("QFrame{background:#151514;border:none;}"));
     auto* previewFrameLayout = new QVBoxLayout(previewFrame_);
-    previewFrameLayout->setContentsMargins(2, 2, 2, 2);
+    previewFrameLayout->setContentsMargins(0, 0, 0, 0);
     previewFrameLayout->setSpacing(0);
     clipPreview_ = new PreviewDisplay(previewFrame_);
-    // The monitor keeps the canvas aspect (max height is derived from the width every tick),
-    // so the dock does not fill with letterbox bars; Fit still handles a dock too short.
     clipPreview_->setMinimumHeight(120);
+    clipPreview_->setBackgroundColor(0xFF151514u);
     previewFrameLayout->addWidget(clipPreview_);
     monitorLayout->addWidget(previewFrame_, 1);
 
-    // The take control sits on the PROGRAM header line, right-aligned, above the program
-    // monitor and the master section.
-    outputRes_ = new QLabel(QStringLiteral("PROGRAM  1280x720"), monitors);
-    outputRes_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
-    takeButton_ = new QPushButton(QStringLiteral("Take"), monitors);
-    takeButton_->setToolTip(
-        QStringLiteral("Send PREVIEW to PROGRAM (Ctrl+Enter). A take is a cut."));
-    takeButton_->setFixedHeight(20);
-    takeButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{border:1px solid #3A3A3E;border-radius:3px;background:#161619;"
-        "color:#D8D8DC;font-size:10px;padding:0 6px;}"
-        "QPushButton:hover{border-color:#4FE6DA;color:#4FE6DA;}"));
-    auto* programHeaderRow = new QHBoxLayout();
-    programHeaderRow->addWidget(outputRes_);
-    programHeaderRow->addStretch(1);
-    programHeaderRow->addWidget(takeButton_);
-    monitorLayout->addLayout(programHeaderRow);
+    // Preview transport: controls only the preview clip. A clip that is also live in the
+    // output shares its decoder with the program, so those controls are disabled to keep
+    // scrubbing out of the output (see the clip panel transport for live clips).
+    auto* previewTransport = new QWidget(monitors);
+    previewTransport->setFixedHeight(24);
+    previewTransport->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
+    auto* previewTransportLayout = new QHBoxLayout(previewTransport);
+    previewTransportLayout->setContentsMargins(6, 2, 6, 2);
+    previewTransportLayout->setSpacing(4);
+    playPause_ = new QPushButton(QStringLiteral("Play"), previewTransport);
+    playPause_->setFixedSize(44, 18);
+    playPause_->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#202020;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
+    cueButton_ = new QPushButton(QStringLiteral("Cue"), previewTransport);
+    cueButton_->setFixedSize(34, 18);
+    cueButton_->setStyleSheet(playPause_->styleSheet());
+    previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), previewTransport);
+    previewTime_->setStyleSheet(
+        QStringLiteral("color:#C8C8C8;font-size:10px;background:transparent;"));
+    scrub_ = new QSlider(Qt::Horizontal, previewTransport);
+    scrub_->setRange(0, 1000);
+    previewTransportLayout->addWidget(playPause_);
+    previewTransportLayout->addWidget(cueButton_);
+    previewTransportLayout->addWidget(previewTime_);
+    previewTransportLayout->addWidget(scrub_, 1);
+    monitorLayout->addWidget(previewTransport);
 
+    auto previewControl = [this](const std::function<void(void*)>& fn) {
+#if defined(RONA_HAVE_OBS)
+        uint64_t id = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (mix_.preview.clip) id = mix_.preview.clip->id;
+        }
+        if (id == 0) return;
+        void* raw = render::acquireSource(id, false);
+        if (!raw) return;
+        fn(raw);
+        obs_source_release(static_cast<obs_source_t*>(raw));
+#else
+        (void)fn;
+#endif
+    };
+    connect(playPause_, &QPushButton::clicked, this, [previewControl] {
+        previewControl([](void* raw) {
+            auto* source = static_cast<obs_source_t*>(raw);
+            const bool playing = obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+            obs_source_media_play_pause(source, playing);
+        });
+    });
+    connect(cueButton_, &QPushButton::clicked, this, [previewControl] {
+        previewControl([](void* raw) {
+            obs_source_media_restart(static_cast<obs_source_t*>(raw));
+        });
+    });
+    connect(scrub_, &QSlider::sliderPressed, this, [this] { scrubbing_ = true; });
+    connect(scrub_, &QSlider::sliderReleased, this, [this] { scrubbing_ = false; });
+    connect(scrub_, &QSlider::valueChanged, this, [this, previewControl](int value) {
+        if (!scrubbing_) return;
+        const int64_t duration = mix_.previewDurationMs;
+        if (duration <= 0) return;
+        const int64_t target = static_cast<int64_t>(value) * duration / 1000;
+        previewControl([target](void* raw) {
+            obs_source_media_set_time(static_cast<obs_source_t*>(raw), target);
+        });
+    });
+
+    auto* previewFooter = new QWidget(monitors);
+    previewFooter->setFixedHeight(metrics::kMonitorFooterHeight);
+    previewFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
+    auto* previewFooterLayout = new QHBoxLayout(previewFooter);
+    previewFooterLayout->setContentsMargins(8, 0, 6, 0);
+    previewFooterLayout->setSpacing(4);
+    previewInfo_ = new QLabel(QStringLiteral("PREVIEW - Composition"), previewFooter);
+    previewInfo_->setStyleSheet(
+        QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
+    previewFooterLayout->addWidget(previewInfo_, 1);
+    auto* fitButton = new QPushButton(QStringLiteral("Fit"), previewFooter);
+    fitButton->setFixedSize(42, 18);
+    fitButton->setStyleSheet(QStringLiteral(
+        "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
+    connect(fitButton, &QPushButton::clicked, this, [this, fitButton] {
+        if (!clipPreview_) return;
+        core::FitMode next = core::FitMode::Fit;
+        switch (clipPreview_->fitMode()) {
+            case core::FitMode::Fit: next = core::FitMode::Fill; break;
+            case core::FitMode::Fill: next = core::FitMode::OneToOne; break;
+            case core::FitMode::OneToOne: next = core::FitMode::Stretch; break;
+            default: next = core::FitMode::Fit; break;
+        }
+        clipPreview_->setFitMode(next);
+        fitButton->setText(QString::fromLatin1(core::fitModeName(next)));
+    });
+    previewFooterLayout->addWidget(fitButton);
+    transformButton_ = new QPushButton(QStringLiteral("Edit"), previewFooter);
+    transformButton_->setCheckable(true);
+    transformButton_->setFixedSize(42, 18);
+    transformButton_->setToolTip(QStringLiteral("Edit transform in the preview monitor"));
+    transformButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;}QPushButton:checked{border-color:#80FFD2;color:#80FFD2;}"
+        "QPushButton:hover{border-color:#80FFD2;}"));
+    connect(transformButton_, &QPushButton::toggled, this,
+            [this](bool on) { setTransformEditing(on); });
+    previewFooterLayout->addWidget(transformButton_);
+    monitorLayout->addWidget(previewFooter);
+
+    // Composition (output) monitor.
+    auto [outputTitleRow, outputTitleLayout] = makeMonitorTitle(QStringLiteral("Composition Monitor"));
+    monitorFps_ = new QLabel(QStringLiteral("- fps"), outputTitleRow);
+    monitorFps_->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:11px;background:transparent;"));
+    outputTitleLayout->addWidget(monitorFps_);
+    monitorLayout->addWidget(outputTitleRow);
+
+    programFrame_ = new QFrame(monitors);
+    programFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    programFrame_->setStyleSheet(QStringLiteral("QFrame{background:#151514;border:none;}"));
+    auto* programFrameLayout = new QVBoxLayout(programFrame_);
+    programFrameLayout->setContentsMargins(0, 0, 0, 0);
+    programFrameLayout->setSpacing(0);
+    preview_ = new PreviewDisplay(programFrame_);
+    preview_->setMinimumHeight(120);
+    preview_->setBackgroundColor(0xFF151514u);
+    programFrameLayout->addWidget(preview_);
+    monitorLayout->addWidget(programFrame_, 1);
+
+    auto* outputFooter = new QWidget(monitors);
+    outputFooter->setFixedHeight(metrics::kMonitorFooterHeight);
+    outputFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
+    auto* outputFooterLayout = new QHBoxLayout(outputFooter);
+    outputFooterLayout->setContentsMargins(8, 0, 6, 0);
+    outputFooterLayout->setSpacing(4);
+    outputRes_ = new QLabel(QStringLiteral("COMPOSITION 1920x1080"), outputFooter);
+    outputRes_->setStyleSheet(
+        QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
+    outputFooterLayout->addWidget(outputRes_, 1);
+    takeButton_ = new QPushButton(QStringLiteral("Take"), outputFooter);
+    takeButton_->setToolTip(
+        QStringLiteral("Legacy Studio: send PREVIEW to PROGRAM (Ctrl+Enter)"));
+    takeButton_->setFixedSize(42, 18);
+    takeButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
+    takeButton_->hide();
+    outputFooterLayout->addWidget(takeButton_);
     connect(takeButton_, &QPushButton::clicked, this, [this] {
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
+    monitorLayout->addWidget(outputFooter);
 
     auto* takeAction = new QAction(this);
     takeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
@@ -889,29 +988,21 @@ void MainWindow::buildUi() {
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
 
-    programFrame_ = new QFrame(monitors);
-    programFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-    auto* programFrameLayout = new QVBoxLayout(programFrame_);
-    programFrameLayout->setContentsMargins(2, 2, 2, 2);
-    programFrameLayout->setSpacing(0);
-    preview_ = new PreviewDisplay(programFrame_);
-    preview_->setMinimumHeight(120);
-    programFrameLayout->addWidget(preview_);
-    monitorLayout->addWidget(programFrame_, 1);
-
-
-    monitorLayout->addSpacing(4);
+    monitorLayout->addSpacing(6);
     auto* masterRow = new QHBoxLayout();
     auto* masterLabel = new QLabel(QStringLiteral("MASTER"), monitors);
-    masterLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    masterLabel->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:12px;"));
     masterPct_ = new QLabel(QStringLiteral("100%"), monitors);
-    masterPct_->setStyleSheet(QStringLiteral("color:#F2F2F7;font-size:10px;"));
+    masterPct_->setStyleSheet(QStringLiteral("color:#FFFFFF;font-size:12px;"));
     masterRow->addWidget(masterLabel);
     masterRow->addStretch();
     masterRow->addWidget(masterPct_);
-    monitorLayout->addLayout(masterRow);
-
-    masterSlider_ = new QSlider(Qt::Horizontal, monitors);
+    auto* masterWrap = new QWidget(monitors);
+    auto* masterWrapLayout = new QVBoxLayout(masterWrap);
+    masterWrapLayout->setContentsMargins(8, 0, 8, 0);
+    masterWrapLayout->setSpacing(2);
+    masterWrapLayout->addLayout(masterRow);
+    masterSlider_ = new QSlider(Qt::Horizontal, masterWrap);
     masterSlider_->setRange(0, 100);
     masterSlider_->setValue(100);
     connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
@@ -919,13 +1010,17 @@ void MainWindow::buildUi() {
         comp_.master = static_cast<float>(v) / 100.0f;
         if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
     });
-    monitorLayout->addWidget(masterSlider_);
+    masterWrapLayout->addWidget(masterSlider_);
+    monitorLayout->addWidget(masterWrap);
 
-    auto* crossLabel = new QLabel(QStringLiteral("A  CROSSFADER  B"), monitors);
-    crossLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
-    monitorLayout->addWidget(crossLabel);
-
-    crossfader_ = new QSlider(Qt::Horizontal, monitors);
+    auto* crossWrap = new QWidget(monitors);
+    auto* crossWrapLayout = new QVBoxLayout(crossWrap);
+    crossWrapLayout->setContentsMargins(8, 2, 8, 8);
+    crossWrapLayout->setSpacing(2);
+    auto* crossLabel = new QLabel(QStringLiteral("A   CROSSFADER   B"), crossWrap);
+    crossLabel->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:12px;"));
+    crossWrapLayout->addWidget(crossLabel);
+    crossfader_ = new QSlider(Qt::Horizontal, crossWrap);
     crossfader_->setRange(0, 100);
     crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
     crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
@@ -934,10 +1029,13 @@ void MainWindow::buildUi() {
         comp_.crossfader.position = static_cast<float>(value) / 100.0f;
     });
     crossfader_->installEventFilter(this);
-    monitorLayout->addWidget(crossfader_);
+    crossWrapLayout->addWidget(crossfader_);
+    monitorLayout->addWidget(crossWrap);
 
     monitorsDock_->setWidget(monitors);
+    monitorsDock_->setTitleBarWidget(new QWidget(monitorsDock_));
     addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
+
 
     // --- bottom dock: properties | browser ---
     bottomDock_ = new QDockWidget(QStringLiteral("Panels"), this);
@@ -1060,7 +1158,7 @@ void MainWindow::buildUi() {
         propertiesTabs_->addTab(page, QStringLiteral("Group"));
     }
 
-    browserTabs_ = new QTabWidget(bottomSplit_);
+    browserTabs_ = new QTabWidget();
 
     auto* sourcesPage = new QWidget(browserTabs_);
     auto* sourcesLayout = new QVBoxLayout(sourcesPage);
@@ -1103,9 +1201,15 @@ void MainWindow::buildUi() {
     browserTabs_->addTab(filesPage, QStringLiteral("Files"));
 
     bottomSplit_->addWidget(propertiesTabs_);
-    bottomSplit_->addWidget(browserTabs_);
     bottomSplit_->setSizes({900, 480});
+    if (monitorsLayout_) {
+        browserTabs_->setMinimumHeight(150);
+        browserTabs_->setMaximumHeight(220);
+        browserTabs_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        monitorsLayout_->addWidget(browserTabs_, 0);
+    }
     bottomDock_->setWidget(bottomSplit_);
+    bottomDock_->setTitleBarWidget(new QWidget(bottomDock_));
     addDockWidget(Qt::BottomDockWidgetArea, bottomDock_);
 
     // --- status bar ---
@@ -1137,7 +1241,7 @@ void MainWindow::buildUi() {
         display->setSource(previewSource_);
         display->setCompositionSize(comp_.width, comp_.height);
     }
-    clipPreview_->setTransformEditing(true);
+    clipPreview_->setTransformEditing(false);
     preview_->setTransformEditing(false);
     preview_->setFitMode(core::FitMode::Fit);
     clipPreview_->setFitMode(core::FitMode::Fit);
@@ -1163,10 +1267,15 @@ void MainWindow::buildUi() {
     // --- View menu and layout defaults ---
     viewMenu->addAction(monitorsDock_->toggleViewAction());
     viewMenu->addAction(bottomDock_->toggleViewAction());
-    studioAction_ = viewMenu->addAction(QStringLiteral("Studio Mode"));
+    studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode (legacy)"));
     studioAction_->setCheckable(true);
     studioAction_->setChecked(studioMode_);
     connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
+    auto* followTriggers = viewMenu->addAction(QStringLiteral("Follow triggers"));
+    followTriggers->setCheckable(true);
+    followTriggers->setChecked(followTriggers_);
+    connect(followTriggers, &QAction::toggled, this,
+            [this](bool on) { followTriggers_ = on; });
     viewMenu->addSeparator();
     auto* outputsAction = viewMenu->addAction(QStringLiteral("Outputs..."));
     connect(outputsAction, &QAction::triggered, this, &MainWindow::showOutputsDialog);
@@ -1179,6 +1288,11 @@ void MainWindow::buildUi() {
         if (clipPreview_) clipPreview_->setShowSafeArea(on);
         if (preview_) preview_->setShowSafeArea(on);
     });
+    transformEditAction_ = viewMenu->addAction(QStringLiteral("Edit Transform (Preview)"));
+    transformEditAction_->setCheckable(true);
+    transformEditAction_->setChecked(transformEditing_);
+    connect(transformEditAction_, &QAction::toggled, this,
+            [this](bool on) { setTransformEditing(on); });
     viewMenu->addSeparator();
     auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
@@ -1186,13 +1300,21 @@ void MainWindow::buildUi() {
     rebuildGrid();
     applyDefaultSizes();
     restoreLayout();
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
+        resize(1911, 1002);
+        resizeDocks({monitorsDock_}, {660}, Qt::Horizontal);
+        resizeDocks({bottomDock_}, {318}, Qt::Vertical);
+    }
 }
 
 void MainWindow::applyDefaultSizes() {
-    resizeDocks({monitorsDock_}, {360}, Qt::Horizontal);
+    resizeDocks({monitorsDock_}, {qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 660 : 360},
+                Qt::Horizontal);
     resizeDocks({bottomDock_}, {318}, Qt::Vertical);
     if (bottomSplit_) bottomSplit_->setSizes({900, 480});
-    resize(1600, 1000);
+    resize(qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 1911 : 1700,
+           qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 1002 : 1000);
 }
 
 void MainWindow::saveLayout() {
@@ -1272,262 +1394,231 @@ void MainWindow::clearAllLayers() {
     previewCell_.reset();
     for (auto& error : errorColumn_) error.reset();
     refreshGrid();
+    applyPreviewSource();
 }
-QWidget* MainWindow::makeLayerStrip(int layer) {
-    auto* strip = new QWidget();
-    strip->setObjectName(QStringLiteral("layerStrip"));
-    strip->setFixedSize(220, 96);
-    auto* v = new QVBoxLayout(strip);
-    v->setContentsMargins(5, 2, 5, 2);
-    v->setSpacing(1);
+LayerStrip* MainWindow::makeLayerStrip(int layer) {
+    auto* strip = new LayerStrip(layer);
 
-    const core::Layer& model = comp_.layers[layer];
-
-    // Row 1: Color tag, selectable name, layer menu.
-    auto* row1 = new QHBoxLayout();
-    row1->setSpacing(3);
-    auto* dot = new QPushButton(strip);
-    dot->setFixedSize(10, 10);
-    dot->setCursor(Qt::PointingHandCursor);
-    dot->setToolTip(QStringLiteral("Layer Color"));
-    auto pickColor = [this, layer](int color) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].color = color;
-        refreshGrid();
-    };
-    connect(dot, &QPushButton::clicked, this, [this, dot, pickColor] {
-        QMenu menu(dot);
-        for (int i = 0; i < 6; ++i) {
-            QAction* action = menu.addAction(QStringLiteral("Color %1").arg(i + 1));
-            connect(action, &QAction::triggered, this, [pickColor, i] { pickColor(i); });
-        }
-        menu.exec(dot->mapToGlobal(QPoint(0, dot->height())));
-    });
-
-    auto* name = new LayerNameButton(strip);
-    name->setFlat(true);
-    name->setText(QString::fromStdString(model.name));
-    name->setCursor(Qt::PointingHandCursor);
-    name->setFixedHeight(16);
-    name->setStyleSheet(
-        QStringLiteral("QPushButton{background:transparent;border:none;color:#d7e2f0;"
-                       "font-weight:600;font-size:9px;text-align:left;padding:0;}"
-                       "QPushButton:hover{color:#F2F2F7;}"));
-    name->onDoubleClick = [this, layer] { renameLayer(layer); };
-    connect(name, &QPushButton::clicked, this, [this, layer] {
-        selectedLayer_ = layer;
-        refreshGrid();
-    });
-    layerLabels_[layer] = name;
-
-    auto* menuButton = new QPushButton(QStringLiteral("\u25BE"), strip);
-    menuButton->setFixedSize(16, 14);
-    menuButton->setFlat(true);
-    menuButton->setStyleSheet(QStringLiteral(
-        "QPushButton{background:transparent;border:none;color:#8E8E93;font-size:9px;padding:0;}"
-        "QPushButton:hover{color:#F2F2F7;}"));
-    connect(menuButton, &QPushButton::clicked, this, [this, layer, menuButton, pickColor] {
-        QMenu menu(menuButton);
-        QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
-        connect(rename, &QAction::triggered, this, [this, layer] { renameLayer(layer); });
-        QMenu* ColorMenu = menu.addMenu(QStringLiteral("Color"));
-        for (int i = 0; i < 6; ++i) {
-            QAction* action = ColorMenu->addAction(QStringLiteral("Color %1").arg(i + 1));
-            connect(action, &QAction::triggered, this, [pickColor, i] { pickColor(i); });
-        }
-        menu.exec(menuButton->mapToGlobal(QPoint(0, menuButton->height())));
-    });
-
-    row1->addWidget(dot);
-    row1->addWidget(name, 1);
-    row1->addWidget(menuButton);
-    v->addLayout(row1);
-
-    // Row 2: clear, bypass, solo, layer blend mode.
-    auto* row2 = new QHBoxLayout();
-    row2->setSpacing(3);
-    auto* clear = new QPushButton(QStringLiteral("X"), strip);
-    clear->setFixedSize(24, 20);
-    clear->setToolTip(QStringLiteral("Clear layer"));
-    connect(clear, &QPushButton::clicked, this, [this, layer] { clearLayer(layer); });
-    auto* bypass = new QPushButton(QStringLiteral("B"), strip);
-    bypass->setCheckable(true);
-    bypass->setChecked(model.bypass);
-    bypass->setFixedSize(24, 20);
-    bypass->setToolTip(QStringLiteral("Bypass layer (video and audio)"));
-    connect(bypass, &QPushButton::toggled, this, [this, layer](bool on) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].bypass = on;
-        refreshGrid();
-    });
-    auto* solo = new QPushButton(QStringLiteral("S"), strip);
-    solo->setCheckable(true);
-    solo->setChecked(model.solo);
-    solo->setFixedSize(24, 20);
-    solo->setToolTip(QStringLiteral("Solo layer"));
-    connect(solo, &QPushButton::toggled, this, [this, layer](bool on) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].solo = on;
-        refreshGrid();
-    });
-    auto* blend = new QComboBox(strip);
-    for (const char* blendName : kBlendNames) blend->addItem(QString::fromLatin1(blendName));
-    blend->setCurrentIndex(static_cast<int>(model.blend));
-    blend->setFixedHeight(20);
-    connect(blend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].blend = static_cast<core::BlendMode>(index);
-    });
-    row2->addWidget(clear);
-    row2->addWidget(bypass);
-    row2->addWidget(solo);
-    row2->addWidget(blend, 1);
-    v->addLayout(row2);
-
-    // Row 3: M/A/V faders, crossfader side, transition duration and blend.
-    auto* row3 = new QHBoxLayout();
-    row3->setSpacing(2);
-
-    auto addFader = [&](const char* caption, QSlider* slider) {
-        auto* box = new QWidget(strip);
-        box->setFixedWidth(24);
-        auto* column = new QVBoxLayout(box);
-        column->setContentsMargins(0, 0, 0, 0);
-        column->setSpacing(0);
-        slider->setFixedSize(20, 34);
-        column->addWidget(slider, 0, Qt::AlignHCenter);
-        auto* label = new QLabel(QString::fromLatin1(caption), box);
-        label->setAlignment(Qt::AlignCenter);
-        label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:8px;"));
-        column->addWidget(label);
-        row3->addWidget(box);
-    };
-
-    auto* master = new FaderSlider(strip);
-    master->setRange(0, 100);
-    master->setValue(static_cast<int>(std::lround(model.master * 100.0f)));
-    master->setToolTip(QStringLiteral("M - layer master (video + audio), double-click for 100%"));
-    connect(master, &QSlider::valueChanged, this, [this, layer, master](int value) {
+    auto edit = [this, layer](const std::function<void(core::Layer&)>& fn) {
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].master = static_cast<float>(value) / 100.0f;
+            fn(comp_.layers[layer]);
         }
-        master->setStyleSheet(value < 100 ? QStringLiteral("QSlider::handle:vertical{background:#C35839;}")
-                                          : QString());
-    });
-    master->setStyleSheet(master->value() < 100
-                              ? QStringLiteral("QSlider::handle:vertical{background:#C35839;}")
-                              : QString());
-    addFader("M", master);
+    };
 
-    auto* volume = new FaderSlider(strip);
-    volume->setRange(0, 100);
-    volume->setValue(static_cast<int>(std::lround(model.volume * 100.0f)));
-    volume->setToolTip(QStringLiteral("A - layer audio level, double-click for 100%"));
-    connect(volume, &QSlider::valueChanged, this, [this, layer](int value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].volume = static_cast<float>(value) / 100.0f;
+    connect(strip, &LayerStrip::selectRequested, this, [this, layer] { selectLayer(layer); });
+    connect(strip, &LayerStrip::clearClicked, this, [this, layer] { clearLayer(layer); });
+    connect(strip, &LayerStrip::bypassChanged, this, [this, layer, edit](bool on) {
+        edit([on](core::Layer& l) { l.bypass = on; });
+        refreshGrid();
     });
-    addFader("A", volume);
-
-    auto* opacity = new FaderSlider(strip);
-    opacity->setRange(0, 100);
-    opacity->setValue(static_cast<int>(std::lround(model.opacity * 100.0f)));
-    opacity->setToolTip(QStringLiteral("V - layer video opacity, double-click for 100%"));
-    connect(opacity, &QSlider::valueChanged, this, [this, layer](int value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].opacity = static_cast<float>(value) / 100.0f;
+    connect(strip, &LayerStrip::soloChanged, this, [this, layer, edit](bool on) {
+        edit([on](core::Layer& l) { l.solo = on; });
+        refreshGrid();
     });
-    addFader("V", opacity);
-
-    auto* busBox = new QWidget(strip);
-    busBox->setFixedWidth(22);
-    auto* busColumn = new QVBoxLayout(busBox);
-    busColumn->setContentsMargins(0, 0, 0, 0);
-    busColumn->setSpacing(1);
-    auto* busA = new QPushButton(QStringLiteral("A"), busBox);
-    busA->setStyleSheet(QStringLiteral("QPushButton{padding:0;font-size:9px;}"));
-    busA->setCheckable(true);
-    busA->setChecked(model.crossfade == core::CrossfadeSide::A);
-    busA->setFixedSize(22, 22);
-    busA->setToolTip(QStringLiteral("Crossfader side A"));
-    auto* busB = new QPushButton(QStringLiteral("B"), busBox);
-    busB->setStyleSheet(QStringLiteral("QPushButton{padding:0;font-size:9px;}"));
-    busB->setCheckable(true);
-    busB->setChecked(model.crossfade == core::CrossfadeSide::B);
-    busB->setFixedSize(22, 22);
-    busB->setToolTip(QStringLiteral("Crossfader side B"));
-    auto syncBus = [this, layer, busA, busB](core::CrossfadeSide side) {
+    connect(strip, &LayerStrip::blendChanged, this, [this, edit](int index) {
+        edit([index](core::Layer& l) { l.blend = static_cast<core::BlendMode>(index); });
+        refreshGrid();
+    });
+    connect(strip, &LayerStrip::masterChanged, this, [this, edit](int value) {
+        edit([value](core::Layer& l) { l.master = static_cast<float>(value) / 100.0f; });
+    });
+    connect(strip, &LayerStrip::audioChanged, this, [this, edit](int value) {
+        edit([value](core::Layer& l) { l.volume = static_cast<float>(value) / 100.0f; });
+    });
+    connect(strip, &LayerStrip::opacityChanged, this, [this, edit](int value) {
+        edit([value](core::Layer& l) { l.opacity = static_cast<float>(value) / 100.0f; });
+    });
+    connect(strip, &LayerStrip::crossfadeChanged, this, [this, edit](int side) {
+        edit([side](core::Layer& l) { l.crossfade = static_cast<core::CrossfadeSide>(side); });
+        refreshGrid();
+    });
+    connect(strip, &LayerStrip::transitionSecsChanged, this, [this, edit](float secs) {
+        edit([secs](core::Layer& l) { l.transition_secs = secs; });
+    });
+    connect(strip, &LayerStrip::transitionBlendChanged, this, [this, edit](int index) {
+        edit([index](core::Layer& l) {
+            switch (index) {
+                case 0: l.transition_blend.reset(); break;
+                case 1: l.transition_blend = core::BlendMode::Normal; break;
+                case 2: l.transition_blend = core::BlendMode::Add; break;
+                case 3: l.transition_blend = core::BlendMode::Screen; break;
+                case 4: l.transition_blend = core::BlendMode::Multiply; break;
+                default: break;
+            }
+        });
+        refreshGrid();
+    });
+    connect(strip, &LayerStrip::renameRequested, this,
+            [this, layer](const QString& name) { renameLayerTo(layer, name); });
+    connect(strip, &LayerStrip::colorChanged, this, [this, layer, edit](int color) {
+        edit([color](core::Layer& l) { l.color = color; });
+        refreshGrid();
+    });
+    connect(strip, &LayerStrip::layerMenuRequested, this,
+            [this, layer](const QPoint& pos) { showLayerMenu(layer, pos); });
+    connect(strip, &LayerStrip::syncToggled, this, [this](bool) {
+        setStatusNotice(QStringLiteral("Layer sync is not wired yet"), 2.0);
+    });
+    connect(strip, &LayerStrip::gearClicked, this, [this, strip, layer] {
+        showLayerMenu(layer, strip->mapToGlobal(QPoint(300, 22)));
+    });
+    connect(strip, &LayerStrip::autopilotClicked, this, [this] {
+        setStatusNotice(QStringLiteral("Layer autopilot follows the clip autopilot"), 2.5);
+    });
+    connect(strip, &LayerStrip::transportPrevious, this,
+            [this, layer] { layerTransportStep(layer, -1); });
+    connect(strip, &LayerStrip::transportNext, this,
+            [this, layer] { layerTransportStep(layer, 1); });
+    connect(strip, &LayerStrip::transportPlayPause, this, [this, layer] {
+        int active = -1;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].crossfade = side;
+            if (layer >= 0 && layer < static_cast<int>(mix_.layers.size()) &&
+                mix_.layers[layer].active)
+                active = static_cast<int>(*mix_.layers[layer].active);
         }
-        const QSignalBlocker blockA(busA);
-        const QSignalBlocker blockB(busB);
-        busA->setChecked(side == core::CrossfadeSide::A);
-        busB->setChecked(side == core::CrossfadeSide::B);
-    };
-    connect(busA, &QPushButton::clicked, this, [syncBus](bool on) {
-        syncBus(on ? core::CrossfadeSide::A : core::CrossfadeSide::None);
-    });
-    connect(busB, &QPushButton::clicked, this, [syncBus](bool on) {
-        syncBus(on ? core::CrossfadeSide::B : core::CrossfadeSide::None);
-    });
-    busColumn->addWidget(busA);
-    busColumn->addWidget(busB);
-    row3->addWidget(busBox);
-
-    auto* transitionBox = new QWidget(strip);
-    transitionBox->setFixedWidth(64);
-    auto* transitionColumn = new QVBoxLayout(transitionBox);
-    transitionColumn->setContentsMargins(0, 0, 0, 0);
-    transitionColumn->setSpacing(1);
-    auto* transition = new QDoubleSpinBox(transitionBox);
-    transition->setRange(0.0, 10.0);
-    transition->setDecimals(2);
-    transition->setSingleStep(0.25);
-    transition->setValue(model.transition_secs);
-    transition->setSuffix(QStringLiteral("s"));
-    transition->setButtonSymbols(QAbstractSpinBox::NoButtons);
-    transition->setFixedSize(64, 20);
-    transition->setToolTip(QStringLiteral("Layer transition duration"));
-    connect(transition, &QDoubleSpinBox::valueChanged, this, [this, layer](double value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.layers[layer].transition_secs = static_cast<float>(value);
-    });
-    auto* transitionBlend = new QComboBox(transitionBox);
-    for (const char* blendName : kTransitionBlendNames)
-        transitionBlend->addItem(QString::fromLatin1(blendName));
-    transitionBlend->setCurrentIndex(transitionBlendIndex(model.transition_blend));
-    transitionBlend->setFixedSize(64, 20);
-    transitionBlend->setToolTip(QStringLiteral("Layer transition blend"));
-    connect(transitionBlend, &QComboBox::currentIndexChanged, this, [this, layer](int index) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (index <= 0) {
-            comp_.layers[layer].transition_blend.reset();
-        } else {
-            comp_.layers[layer].transition_blend = kTransitionBlends[index];
+        if (active >= 0) {
+            trigger(layer, active);
+            return;
         }
+        int first = -1;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const auto& clips = comp_.layers[layer].clips;
+            for (int c = 0; c < static_cast<int>(clips.size()); ++c)
+                if (clips[c]) {
+                    first = c;
+                    break;
+                }
+        }
+        if (first >= 0) trigger(layer, first);
     });
-    transitionColumn->addWidget(transition);
-    transitionColumn->addWidget(transitionBlend);
-    row3->addWidget(transitionBox);
-    row3->addStretch();
-    v->addLayout(row3);
 
-    opacitySliders_[layer] = opacity;
-    masterSliders_[layer] = master;
-    volumeSliders_[layer] = volume;
-    blendBoxes_[layer] = blend;
-    transitionBlendBoxes_[layer] = transitionBlend;
-    transitionSpins_[layer] = transition;
-    bypassButtons_[layer] = bypass;
-    soloButtons_[layer] = solo;
-    busA_[layer] = busA;
-    busB_[layer] = busB;
-    colorDots_[layer] = dot;
-    strips_[layer] = strip;
     return strip;
+}
+
+void MainWindow::layerTransportStep(int layer, int direction) {
+    int target = -1;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        std::vector<int> occupied;
+        for (int c = 0; c < static_cast<int>(clips.size()); ++c)
+            if (clips[c]) occupied.push_back(c);
+        if (occupied.empty()) return;
+        int active = -1;
+        if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
+            active = static_cast<int>(*mix_.layers[layer].active);
+        const auto found = std::find(occupied.begin(), occupied.end(), active);
+        if (found == occupied.end()) {
+            target = direction > 0 ? occupied.front() : occupied.back();
+        } else {
+            const int index = static_cast<int>(std::distance(occupied.begin(), found));
+            const int next = index + (direction > 0 ? 1 : -1);
+            target = occupied[static_cast<size_t>((next % static_cast<int>(occupied.size()) +
+                                                   static_cast<int>(occupied.size())) %
+                                                  static_cast<int>(occupied.size()))];
+        }
+    }
+    if (target >= 0) {
+        selectCell(layer, target);
+        trigger(layer, target);
+    }
+}
+
+void MainWindow::renameLayerTo(int layer, const QString& name) {    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        comp_.layers[layer].name = name.toStdString();
+    }
+    refreshGrid();
+}
+
+void MainWindow::selectLayer(int layer) {
+    int activeColumn = -1;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        selectedLayer_ = layer;
+        selectedColumn_ = -1;
+        if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active) {
+            activeColumn = static_cast<int>(*mix_.layers[layer].active);
+            lastCell_ = std::make_pair(layer, activeColumn);
+            const auto& clips = comp_.layers[layer].clips;
+            if (activeColumn < static_cast<int>(clips.size()) && clips[activeColumn]) {
+                mix_.preview.clip = *clips[activeColumn];
+                mix_.preview.generation++;
+            }
+        } else {
+            lastCell_.reset();
+            mix_.preview.clip.reset();
+            mix_.preview.generation++;
+        }
+        previewCell_.reset();
+    }
+    rebuildInspector();
+    refreshGrid();
+    if (previewSourceBox_ && previewSourceBox_->currentIndex() != 1) {
+        const QSignalBlocker block(previewSourceBox_);
+        previewSourceBox_->setCurrentIndex(1);
+    }
+    applyPreviewSource();
+}
+
+void MainWindow::selectCell(int layer, int column) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        lastCell_ = std::make_pair(layer, column);
+        selectedLayer_ = layer;
+        selectedColumn_ = column;
+    }
+    rebuildInspector();
+    refreshGrid();
+}
+
+void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
+    QMenu menu(this);
+    QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
+    connect(rename, &QAction::triggered, this, [this, layer] { renameLayer(layer); });
+
+    QMenu* colours = menu.addMenu(QStringLiteral("Color"));
+    for (int i = 0; i < 6; ++i) {
+        QAction* action = colours->addAction(QStringLiteral("Color %1").arg(i + 1));
+        connect(action, &QAction::triggered, this, [this, layer, i] {
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                comp_.layers[layer].color = i;
+            }
+            refreshGrid();
+        });
+    }
+
+    int ignore = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        ignore = comp_.layers[layer].ignore_column;
+    }
+    QAction* ignoreAction = menu.addAction(QStringLiteral("Ignore Column Trigger"));
+    ignoreAction->setCheckable(true);
+    ignoreAction->setChecked(ignore == 1);
+    connect(ignoreAction, &QAction::triggered, this, [this, layer](bool on) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.layers[layer].ignore_column = on ? 1 : 0;
+        }
+        refreshGrid();
+    });
+
+    menu.addSeparator();
+    QAction* clear = menu.addAction(QStringLiteral("Clear Layer"));
+    connect(clear, &QAction::triggered, this, [this, layer] { clearLayer(layer); });
+    menu.exec(globalPos);
 }
 
 void MainWindow::rebuildGrid() {
@@ -1544,28 +1635,20 @@ void MainWindow::rebuildGrid() {
 
     cells_.assign(static_cast<size_t>(layers) * cols, nullptr);
     headers_.assign(cols, nullptr);
-    opacitySliders_.assign(layers, nullptr);
-    masterSliders_.assign(layers, nullptr);
-    volumeSliders_.assign(layers, nullptr);
-    blendBoxes_.assign(layers, nullptr);
-    transitionBlendBoxes_.assign(layers, nullptr);
-    transitionSpins_.assign(layers, nullptr);
-    bypassButtons_.assign(layers, nullptr);
-    soloButtons_.assign(layers, nullptr);
-    busA_.assign(layers, nullptr);
-    busB_.assign(layers, nullptr);
-    colorDots_.assign(layers, nullptr);
     strips_.assign(layers, nullptr);
-    layerLabels_.assign(layers, nullptr);
     rowWidgets_.assign(layers, nullptr);
     if (selectedLayer_ < 0 || selectedLayer_ >= layers) selectedLayer_ = layers > 0 ? 0 : -1;
+    if (selectedColumn_ >= cols) selectedColumn_ = -1;
 
     gridHost_ = new QWidget();
+    gridHost_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     auto* outer = new QVBoxLayout(gridHost_);
     outer->setContentsMargins(0, 0, 0, 0);
-    outer->setSpacing(4);
+    outer->setSpacing(metrics::kGapY);
 
-    const int contentWidth = 220 + cols * 137 + 10;
+    const int contentWidth = metrics::kGridStartX +
+                             cols * metrics::kCellWidth +
+                             (cols > 1 ? (cols - 1) * metrics::kGapX : 0);
 
     // Sticky column header: outside the vertical scroll, horizontally synced.
     headerScroll_ = new QScrollArea(gridHost_);
@@ -1573,28 +1656,35 @@ void MainWindow::rebuildGrid() {
     headerScroll_->setFrameShape(QFrame::NoFrame);
     headerScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     headerScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    headerScroll_->setFixedHeight(30);
+    headerScroll_->setFixedHeight(metrics::kHeaderHeight);
+    headerScroll_->setStyleSheet(QStringLiteral("background:#3A3A39;border:none;"));
+    headerScroll_->viewport()->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     headerContent_ = new QWidget();
+    headerContent_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     headerContent_->setMinimumWidth(contentWidth);
     auto* headerLayout = new QHBoxLayout(headerContent_);
     headerLayout->setContentsMargins(0, 0, 0, 0);
-    headerLayout->setSpacing(5);
+    headerLayout->setSpacing(0);
 
     auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL (Esc x2)"), headerContent_);
-    clearAll->setFixedSize(220, 26);
+    clearAll->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
     clearAll->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#161618;border:1px solid #353538;color:#8E8E93;"
-        "border-radius:4px;font-size:9px;letter-spacing:0.6px;}"));
+        "QPushButton{background:#3A3A39;border:none;color:#C8C8C8;"
+        "font-size:12px;text-align:left;padding-left:8px;}"
+        "QPushButton:hover{background:#454545;color:#FFFFFF;}"));
     connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
     headerLayout->addWidget(clearAll);
 
     for (int c = 0; c < cols; ++c) {
-        auto* header = new QPushButton(QStringLiteral("> %1").arg(c + 1), headerContent_);
-        header->setFixedSize(132, 26);
-        header->setToolTip(QStringLiteral("Trigger column %1 across all layers").arg(c + 1));
-        connect(header, &QPushButton::clicked, this, [this, c] { launchColumn(c); });
+        auto* header = new ColumnHeader(c, headerContent_);
+        connect(header, &ColumnHeader::selected, this, [this, c] {
+            selectedColumn_ = c;
+            refreshGrid();
+        });
+        connect(header, &ColumnHeader::triggered, this, [this, c] { launchColumn(c); });
         headers_[c] = header;
         headerLayout->addWidget(header);
+        if (c + 1 < cols) headerLayout->addSpacing(metrics::kGapX);
     }
     headerLayout->addStretch();
     headerScroll_->setWidget(headerContent_);
@@ -1604,38 +1694,41 @@ void MainWindow::rebuildGrid() {
     bodyScroll_ = new QScrollArea(gridHost_);
     bodyScroll_->setWidgetResizable(true);
     bodyScroll_->setFrameShape(QFrame::NoFrame);
+    bodyScroll_->setStyleSheet(QStringLiteral("background:#3A3A39;border:none;"));
+    bodyScroll_->viewport()->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     rowContent_ = new QWidget();
+    rowContent_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     rowContent_->setMinimumWidth(contentWidth);
     rowsLayout_ = new QVBoxLayout(rowContent_);
     rowsLayout_->setContentsMargins(0, 0, 0, 0);
-    rowsLayout_->setSpacing(5);
+    rowsLayout_->setSpacing(metrics::kGapY);
 
     for (int r = 0; r < layers; ++r) {
         const int layer = layers - 1 - r; // top layer first
         auto* row = new QWidget(rowContent_);
-        row->setFixedHeight(96);
+        row->setFixedHeight(metrics::kCellHeight);
+        row->setStyleSheet(QStringLiteral("background:#3A3A39;"));
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
-        rowLayout->setSpacing(5);
-        rowLayout->addWidget(makeLayerStrip(layer));
+        rowLayout->setSpacing(0);
+        LayerStrip* strip = makeLayerStrip(layer);
+        strip->setParent(row);
+        strips_[layer] = strip;
+        rowLayout->addWidget(strip);
+
+        auto* divider = new QWidget(row);
+        divider->setFixedSize(metrics::kGridDividerWidth, metrics::kCellHeight);
+        divider->setStyleSheet(QStringLiteral("background:#000000;"));
+        auto* accent = new QWidget(divider);
+        accent->setGeometry(4, 0, 2, metrics::kCellHeight);
+        accent->setStyleSheet(QStringLiteral("background:#925372;"));
+        rowLayout->addWidget(divider);
 
         for (int c = 0; c < cols; ++c) {
             auto* cell = new ClipCell(row);
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
-                lastCell_ = std::make_pair(layer, c);
-                rebuildInspector();
-                core::TriggerStyle style = core::TriggerStyle::Normal;
-                {
-                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                    const auto& clips = comp_.layers[layer].clips;
-                    if (c >= 0 && c < static_cast<int>(clips.size()) && clips[c])
-                        style = clips[c]->trigger;
-                }
-                if (style == core::TriggerStyle::Piano) return;
-                if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
-                    setPreview(layer, c);
-                else
-                    trigger(layer, c);
+                selectCell(layer, c);
+                trigger(layer, c);
             });
             connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
                 core::TriggerStyle style = core::TriggerStyle::Normal;
@@ -1646,8 +1739,7 @@ void MainWindow::rebuildGrid() {
                         style = clips[c]->trigger;
                 }
                 if (style != core::TriggerStyle::Piano) return;
-                lastCell_ = std::make_pair(layer, c);
-                rebuildInspector();
+                selectCell(layer, c);
                 trigger(layer, c);
             });
             connect(cell, &ClipCell::triggerReleased, this, [this, layer, c] {
@@ -1660,19 +1752,22 @@ void MainWindow::rebuildGrid() {
                         style = clips[c]->trigger;
                     if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
                         const auto& rt = mix_.layers[layer];
-                        activeHere =
-                            rt.active && *rt.active == static_cast<size_t>(c);
+                        activeHere = rt.active && *rt.active == static_cast<size_t>(c);
                     }
                 }
                 if (style == core::TriggerStyle::Piano && activeHere) ejectLayer(layer);
             });
             connect(cell, &ClipCell::previewClicked, this, [this, layer, c] {
-                lastCell_ = std::make_pair(layer, c);
-                rebuildInspector();
+                selectCell(layer, c);
                 setPreview(layer, c);
             });
+            connect(cell, &ClipCell::renameSubmitted, this,
+                    [this, layer, c](const QString& name) { renameClipTo(layer, c, name); });
             connect(cell, &ClipCell::menuRequested, this,
-                    [this, layer, c](const QPoint& pos) { showClipMenu(layer, c, pos); });
+                    [this, layer, c](const QPoint& pos) {
+                        selectCell(layer, c);
+                        showClipMenu(layer, c, pos);
+                    });
             connect(cell, &ClipCell::filesDropped, this,
                     [this, layer, c](const QStringList& paths) {
                         addFilesAt(paths, layer, c);
@@ -1686,6 +1781,7 @@ void MainWindow::rebuildGrid() {
                     });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             rowLayout->addWidget(cell);
+            if (c + 1 < cols) rowLayout->addSpacing(metrics::kGapX);
         }
         rowLayout->addStretch();
         rowsLayout_->addWidget(row);
@@ -1693,14 +1789,8 @@ void MainWindow::rebuildGrid() {
     }
 
     auto* empty = new QWidget(rowContent_);
-    empty->setMinimumHeight(64);
-    empty->setStyleSheet(QStringLiteral(
-        "border:1px dashed #28282B;border-radius:6px;background:#0D0D0E;"));
-    auto* emptyLayout = new QVBoxLayout(empty);
-    auto* emptyLabel = new QLabel(QStringLiteral("empty track space"), empty);
-    emptyLabel->setAlignment(Qt::AlignCenter);
-    emptyLabel->setStyleSheet(QStringLiteral("color:#3A3A3D;font-size:10px;border:none;"));
-    emptyLayout->addWidget(emptyLabel);
+    empty->setMinimumHeight(32);
+    empty->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     rowsLayout_->addWidget(empty);
     rowsLayout_->addStretch();
 
@@ -1712,7 +1802,7 @@ void MainWindow::rebuildGrid() {
     bottomIndicator_ = new QLabel(bodyScroll_->viewport());
     for (QLabel* label : {topIndicator_, bottomIndicator_}) {
         label->setStyleSheet(QStringLiteral(
-            "background:rgba(79,230,218,0.18);border:1px solid #4FE6DA;color:#4FE6DA;"
+            "background:rgba(128,255,210,0.18);border:1px solid #80FFD2;color:#80FFD2;"
             "border-radius:3px;padding:1px 6px;font-size:9px;"));
         label->setAttribute(Qt::WA_TransparentForMouseEvents);
         label->hide();
@@ -1773,6 +1863,11 @@ void MainWindow::applyColumnLocked(int column) {
         if (mix_.layers.size() <= l) mix_.layers.resize(l + 1);
         auto& rt = mix_.layers[l];
         const auto& clips = comp_.layers[l].clips;
+        if (comp_.layers[l].ignore_column == 1) {
+            rt.queued.reset();
+            rt.queuedClear = false;
+            continue;
+        }
         if (column < static_cast<int>(clips.size()) && clips[column]) {
             if (clips[column]->ignore_column) continue;
             rt.active = static_cast<size_t>(column);
@@ -1822,7 +1917,9 @@ void MainWindow::refreshGrid() {
             const bool error =
                 errorColumn_[layer] && *errorColumn_[layer] == static_cast<size_t>(c);
 
-            const auto& slot = comp_.layers[layer].clips[c];
+            const auto& clips = comp_.layers[layer].clips;
+            const bool hasSlot = c < static_cast<int>(clips.size()) && clips[c];
+            const core::Clip* slot = hasSlot ? &*clips[c] : nullptr;
             const bool selected = lastCell_ &&
                                   lastCell_->first == static_cast<int>(layer) &&
                                   lastCell_->second == c;
@@ -1835,104 +1932,37 @@ void MainWindow::refreshGrid() {
                 const auto foundThumb = thumbs_.find(slot->id);
                 if (foundThumb != thumbs_.end()) thumb = foundThumb->second;
             }
-            cell->setClip(static_cast<bool>(slot), name, kind, thumb);
+            cell->setClip(hasSlot, name, kind, thumb);
             cell->setState(active, queued, preview, selected, error);
             cell->setColorTag(slot ? slot->color : 0);
 
             const bool dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
-            cell->setEnabled(!dim);
+            cell->setDimmed(dim);
         }
 
-        auto setFader = [](QSlider* slider, int target) {
-            if (slider && slider->value() != target) {
-                const QSignalBlocker block(slider);
-                slider->setValue(target);
+        if (layer < strips_.size() && strips_[layer]) {
+            strips_[layer]->setModel(comp_.layers[layer],
+                                     selectedLayer_ == static_cast<int>(layer),
+                                     rt.active.has_value(), anySolo);
+            QPixmap layerThumb;
+            if (rt.active) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (*rt.active < clips.size() && clips[*rt.active]) {
+                    const auto found = thumbs_.find(clips[*rt.active]->id);
+                    if (found != thumbs_.end()) layerThumb = found->second;
+                }
             }
-        };
-        setFader(opacitySliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].opacity * 100.0f)));
-        setFader(masterSliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].master * 100.0f)));
-        setFader(volumeSliders_[layer], static_cast<int>(std::lround(comp_.layers[layer].volume * 100.0f)));
-        if (layerLabels_[layer]) {
-            const QString name = QString::fromStdString(comp_.layers[layer].name);
-            if (layerLabels_[layer]->text() != name) layerLabels_[layer]->setText(name);
-        }
-        if (colorDots_[layer]) {
-            const int tag = std::clamp(comp_.layers[layer].color, 0, 5);
-            if (colorDots_[layer]->property("tag").toInt() != tag + 1) {
-                colorDots_[layer]->setProperty("tag", tag + 1);
-                colorDots_[layer]->setStyleSheet(
-                    QStringLiteral("QPushButton{background:%1;border:none;border-radius:5px;}")
-                        .arg(QString::fromLatin1(kLayerColors[tag])));
-            }
-        }
-        if (strips_[layer]) {
-            const bool selected = selectedLayer_ == static_cast<int>(layer);
-            if (strips_[layer]->property("selected").toBool() != selected) {
-                strips_[layer]->setProperty("selected", selected);
-                strips_[layer]->setStyleSheet(
-                    QStringLiteral("QWidget#layerStrip{background:#141417;border:1px solid %1;"
-                                   "border-radius:4px;}")
-                        .arg(selected ? QStringLiteral("#4FE6DA") : QStringLiteral("#28282B")));
-            }
-        }
-        if (blendBoxes_[layer]) {
-            QSignalBlocker block(blendBoxes_[layer]);
-            blendBoxes_[layer]->setCurrentIndex(static_cast<int>(comp_.layers[layer].blend));
-        }
-        if (transitionBlendBoxes_[layer]) {
-            const int index = transitionBlendIndex(comp_.layers[layer].transition_blend);
-            if (transitionBlendBoxes_[layer]->currentIndex() != index) {
-                const QSignalBlocker block(transitionBlendBoxes_[layer]);
-                transitionBlendBoxes_[layer]->setCurrentIndex(index);
-            }
-        }
-        if (transitionSpins_[layer]) {
-            const double secs = comp_.layers[layer].transition_secs;
-            if (std::fabs(transitionSpins_[layer]->value() - secs) > 0.001) {
-                const QSignalBlocker block(transitionSpins_[layer]);
-                transitionSpins_[layer]->setValue(secs);
-            }
-        }
-        if (bypassButtons_[layer]) {
-            const QSignalBlocker block(bypassButtons_[layer]);
-            bypassButtons_[layer]->setChecked(comp_.layers[layer].bypass);
-        }
-        if (soloButtons_[layer]) {
-            const QSignalBlocker block(soloButtons_[layer]);
-            soloButtons_[layer]->setChecked(comp_.layers[layer].solo);
-        }
-        if (busA_[layer]) {
-            const QSignalBlocker block(busA_[layer]);
-            busA_[layer]->setChecked(comp_.layers[layer].crossfade == core::CrossfadeSide::A);
-        }
-        if (busB_[layer]) {
-            const QSignalBlocker block(busB_[layer]);
-            busB_[layer]->setChecked(comp_.layers[layer].crossfade == core::CrossfadeSide::B);
+            strips_[layer]->setMonitorPixmap(layerThumb);
         }
     }
 
     updateProgramLabel();
 
     for (int c = 0; c < cols; ++c) {
-        QPushButton* header = headers_[c];
-        if (!header) continue;
-        QString border = QStringLiteral("#353538");
-        QString color = QStringLiteral("#c9d4e3");
-        QString background = QStringLiteral("#1d2128");
-        if (mix_.activeColumn == c) {
-            border = QStringLiteral("#4FE6DA");
-            color = QStringLiteral("#4FE6DA");
-            background = QStringLiteral("rgba(79,230,218,0.14)");
-        } else if (mix_.queuedColumn == c) {
-            border = QStringLiteral("#FF9F0A");
-            color = QStringLiteral("#FF9F0A");
-            background = QStringLiteral("rgba(255,159,10,0.12)");
+        if (headers_[c]) {
+            headers_[c]->setState(mix_.activeColumn == c, mix_.queuedColumn == c,
+                                  selectedColumn_ == c);
         }
-        header->setStyleSheet(
-            QStringLiteral("QPushButton{background:%1;color:%2;border:1px solid %3;"
-                           "border-radius:4px;padding:4px;font-weight:600;}"
-                           "QPushButton:hover{border:1px solid #7ea6ff;}")
-                .arg(background, color, border));
     }
 
     updateEdgeIndicators();
@@ -1951,6 +1981,7 @@ void MainWindow::tick() {
     bool gotThumbs = false;
     int activeCount = 0;
     int queuedCount = 0;
+    bool previewLive = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -1979,6 +2010,7 @@ void MainWindow::tick() {
 
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             auto& rt = mix_.layers[l];
+            if (mix_.preview.clip && rt.clip_id == mix_.preview.clip->id) previewLive = true;
             if (rt.queuedClear && clock_.beat() >= rt.queued_beat) {
                 rt.active.reset();
                 rt.clip_id = 0;
@@ -2028,7 +2060,7 @@ void MainWindow::tick() {
             const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
             for (int i = 0; i < 4; ++i)
                 beatDots_[i]->setStyleSheet(
-                    i == lit ? QStringLiteral("background:#4FE6DA;border-radius:4px;")
+                    i == lit ? QStringLiteral("background:#80FFD2;border-radius:4px;")
                              : QStringLiteral("background:#353538;border-radius:4px;"));
         }
         if (masterPct_ && masterSlider_)
@@ -2046,12 +2078,19 @@ void MainWindow::tick() {
         }
 
         previewPlaying_ = mix_.previewPlaying;
-        if (playPause_)
+        const bool previewControllable = mix_.previewHasClip && !previewLive;
+        if (playPause_) {
             playPause_->setText(previewPlaying_ ? QStringLiteral("Pause")
                                                 : QStringLiteral("Play"));
+            playPause_->setEnabled(previewControllable);
+            playPause_->setToolTip(
+                previewLive ? QStringLiteral("Preview shares the live decoder; scrub the clip "
+                                             "in the Clip panel")
+                            : QStringLiteral("Play / pause the preview clip"));
+        }
         if (scrub_ && previewTime_) {
-            scrub_->setEnabled(mix_.previewHasClip);
-            if (cueButton_) cueButton_->setEnabled(mix_.previewHasClip);
+            scrub_->setEnabled(previewControllable);
+            if (cueButton_) cueButton_->setEnabled(previewControllable);
             if (mix_.previewHasClip) {
                 const double duration = static_cast<double>(mix_.previewDurationMs) / 1000.0;
                 const double position =
@@ -2077,6 +2116,9 @@ void MainWindow::tick() {
         if (fpsLabel_)
             fpsLabel_->setText(
                 QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 0));
+        if (monitorFps_)
+            monitorFps_->setText(
+                QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 1));
 #endif
     }
 
@@ -2276,17 +2318,99 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
 }
 
 void MainWindow::setPreview(int layer, int column) {
-    // Select without triggering. In Live mode the preview monitor isolates the selected
-    // clip, so this is the "look at it before playing" gesture (Shift+click, P, menu).
+    bool changed = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        if (column < 0 || column >= static_cast<int>(clips.size())) return;
         lastCell_ = std::make_pair(layer, column);
+        selectedLayer_ = layer;
+        selectedColumn_ = column;
+        if (!clips[column]) {
+            mix_.preview.clip.reset();
+            previewCell_.reset();
+        } else {
+            mix_.preview.clip = *clips[column];
+            mix_.preview.generation++;
+            previewCell_ = std::make_pair(static_cast<size_t>(layer),
+                                          static_cast<size_t>(column));
+        }
+        changed = true;
     }
-    rebuildInspector();
+    if (changed) {
+        if (previewSourceBox_ && previewSourceBox_->currentIndex() != 0) {
+            const QSignalBlocker block(previewSourceBox_);
+            previewSourceBox_->setCurrentIndex(0);
+        }
+        rebuildInspector();
+        refreshGrid();
+        applyPreviewSource();
+    }
+}
+
+void MainWindow::setTransformEditing(bool on) {
+    transformEditing_ = on;
+    if (clipPreview_) clipPreview_->setTransformEditing(on);
+    if (transformButton_ && transformButton_->isChecked() != on) {
+        const QSignalBlocker block(transformButton_);
+        transformButton_->setChecked(on);
+    }
+    if (transformEditAction_ && transformEditAction_->isChecked() != on) {
+        const QSignalBlocker block(transformEditAction_);
+        transformEditAction_->setChecked(on);
+    }
+    if (!on) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        mix_.transformEdit.drag = 0;
+        mix_.transformEdit.hover = 0;
+        transformDragActive_ = false;
+        transformDrag_ = core::TransformHandle::None;
+        if (clipPreview_) clipPreview_->setCursor(Qt::ArrowCursor);
+    }
+}
+
+void MainWindow::applyPreviewSource() {    if (!clipPreview_) return;
+    const int mode = previewSourceBox_ ? previewSourceBox_->currentIndex() : 0;
+    bool selection = false;
+    QString kind = QStringLiteral("Composition");
+    QString clipName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (mode <= 1 && mix_.preview.clip) {
+            selection = true;
+            clipName = QString::fromStdString(mix_.preview.clip->name);
+            kind = mode == 0 ? QStringLiteral("Clip") : QStringLiteral("Layer");
+        } else if (mode == 2) {
+            kind = QStringLiteral("Group");
+        } else if (mode == 4) {
+            kind = QStringLiteral("Output");
+        }
+    }
+    const bool showSelection = selection && !studioMode_ && mode <= 1;
+    clipPreview_->setSelectionCanvas(showSelection);
+    clipPreview_->setProgramCanvas(mode == 4 && studioMode_);
+    if (previewInfo_) {
+        QString text = QStringLiteral("PREVIEW - %1").arg(kind);
+        if (!clipName.isEmpty()) text += QStringLiteral(" - %1").arg(clipName);
+        text += QStringLiteral(" - %1x%2").arg(comp_.width).arg(comp_.height);
+        previewInfo_->setText(text);
+    }
+}
+
+void MainWindow::renameClipTo(int layer, int column, const QString& name) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clips[column]->name = name.toStdString();
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column))
+            mix_.preview.clip = *clips[column];
+    }
     refreshGrid();
+    rebuildInspector();
 }
 
 
@@ -2722,7 +2846,13 @@ void MainWindow::updateProgramLabel() {
     const QString fit = QString::fromLatin1(
         core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
     outputRes_->setText(
-        QStringLiteral("PROGRAM  %1x%2 · %3").arg(comp_.width).arg(comp_.height).arg(fit));
+        QStringLiteral("COMPOSITION  %1x%2 - %3").arg(comp_.width).arg(comp_.height).arg(fit));
+    if (previewInfo_ && previewSourceBox_ && previewSourceBox_->currentIndex() >= 2) {
+        previewInfo_->setText(QStringLiteral("PREVIEW - %1 - %2x%3")
+                                  .arg(previewSourceBox_->currentText())
+                                  .arg(comp_.width)
+                                  .arg(comp_.height));
+    }
 }
 
 void MainWindow::watchCablesExport(const QString& path, uint64_t clipId) {
@@ -3055,15 +3185,13 @@ void MainWindow::setStudioMode(bool on) {
         mix_.transformEdit.drag = 0;
         mix_.transformEdit.hover = 0;
     }
-    if (clipPreview_) clipPreview_->setTransformEditing(true);
+    if (clipPreview_) clipPreview_->setTransformEditing(transformEditing_);
     if (preview_) preview_->setTransformEditing(false);
     // In studio the program monitor shows the taken snapshot; in Live it is the live canvas,
     // so a transform on the preview is visible on the program immediately (Resolume style).
     if (clipPreview_) {
-        // Live preview isolates the selected clip (Resolume preview); studio shows the whole
-        // composition being built.
-        clipPreview_->setSelectionCanvas(!on);
         clipPreview_->setProgramCanvas(false);
+        applyPreviewSource();
     }
     if (preview_) preview_->setProgramCanvas(on);
     for (OutputWindow* output : outputs_)
@@ -4228,12 +4356,14 @@ void MainWindow::openProjectPath(const QString& path) {
     core::Composition loaded;
     const auto result = core::loadProject(path.toStdString(), loaded);
     if (!result.ok) {
+        std::fprintf(stderr, "rona: open failed: %s\n", result.error.c_str());
         setStatusNotice(QStringLiteral("Open failed: %1")
                             .arg(QString::fromStdString(result.error)),
                         6.0);
         return;
     }
-
+    std::fprintf(stderr, "rona: opened %s (%zu layers)\n", path.toUtf8().constData(),
+                 loaded.layers.size());
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = std::move(loaded);
@@ -4312,8 +4442,52 @@ void MainWindow::openProjectPath(const QString& path) {
     }
     // Test hook: open the interact window for the first clip, to check that a second
     // display does not change the preview or the output.
-    if (qEnvironmentVariableIsSet("RONA_OPEN_INTERACT")) {
-        QTimer::singleShot(1500, this, [this] {
+    // Test hook: drive selection/trigger without synthetic mouse input.
+    // RONA_UI_PROBE="layer,column,mode" where mode is trigger|preview|layer|column.
+    if (const QByteArray probe = qgetenv("RONA_UI_PROBE"); !probe.isEmpty()) {
+        QTimer::singleShot(1200, this, [this, probe] {
+            const QStringList parts = QString::fromUtf8(probe).split(QLatin1Char(','));
+            if (parts.size() < 3) return;
+            const int layer = parts[0].toInt();
+            const int column = parts[1].toInt();
+            const QString mode = parts[2];
+            if (mode == QStringLiteral("preview")) {
+                selectCell(layer, column);
+                setPreview(layer, column);
+            } else if (mode == QStringLiteral("trigger")) {
+                selectCell(layer, column);
+                trigger(layer, column);
+            } else if (mode == QStringLiteral("layer")) {
+                selectLayer(layer);
+            } else if (mode == QStringLiteral("column")) {
+                selectedColumn_ = column;
+                launchColumn(column);
+            } else if (mode == QStringLiteral("bypass")) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    comp_.layers[layer].bypass = true;
+                }
+                refreshGrid();
+            } else if (mode == QStringLiteral("solo")) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    comp_.layers[layer].solo = true;
+                }
+                refreshGrid();
+            } else if (mode == QStringLiteral("queued")) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    comp_.launch_quantise = core::LaunchQuantise::Bar;
+                }
+                trigger(layer, column);
+            } else if (mode == QStringLiteral("follow")) {
+                followTriggers_ = true;
+                trigger(layer, column);
+            }
+        });
+    }
+
+    if (qEnvironmentVariableIsSet("RONA_OPEN_INTERACT")) {        QTimer::singleShot(1500, this, [this] {
             if (!lastCell_) return;
             openInteractWindow(lastCell_->first, lastCell_->second);
         });
@@ -4603,7 +4777,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     auto group = [host, body](const QString& title) {
         auto* label = new QLabel(title, host);
         label->setStyleSheet(
-            QStringLiteral("color:#4FE6DA;font-weight:600;font-size:10px;padding-top:10px;"));
+            QStringLiteral("color:#80FFD2;font-weight:600;font-size:10px;padding-top:10px;"));
         body->addWidget(label);
     };
     auto row = [host, body](const QString& label, QWidget* widget) {
@@ -4921,8 +5095,8 @@ void MainWindow::rebuildInspector() {
         auto* button = new QPushButton(label, clipBody_);
         button->setMinimumHeight(27);
         button->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#132320;border:1px solid #4FE6DA;border-radius:4px;"
-            "color:#4FE6DA;font-weight:600;}"
+            "QPushButton{background:#132320;border:1px solid #80FFD2;border-radius:4px;"
+            "color:#80FFD2;font-weight:600;}"
             "QPushButton:hover{background:#17302B;}"));
         connect(button, &QPushButton::clicked, this, [this, filter, apply] {
             const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Patch file"),
@@ -5205,7 +5379,7 @@ void MainWindow::rebuildInspector() {
                 button->setStyleSheet(QStringLiteral(
                     "QToolButton{border:1px solid #232326;border-radius:3px;"
                     "background:#101012;}"
-                    "QToolButton:checked{border-color:#4FE6DA;background:#17302B;}"));
+                    "QToolButton:checked{border-color:#80FFD2;background:#17302B;}"));
                 button->setChecked(static_cast<int>(std::lround(clip.anchor_x)) == ax &&
                                    static_cast<int>(std::lround(clip.anchor_y)) == ay);
                 connect(button, &QToolButton::clicked, this, [updateClipProps, ax, ay] {
@@ -5894,7 +6068,7 @@ void MainWindow::rebuildInspector() {
         const QString playbackStyle = QStringLiteral(
             "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
             "color:#D8D8DC;font-size:11px;min-width:28px;padding:2px 6px;}"
-            "QToolButton:hover{color:#4FE6DA;border-color:#4FE6DA;}");
+            "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}");
         auto* reverseButton = new QToolButton(clipBody_);
         reverseButton->setText(QStringLiteral("\u25c0"));
         reverseButton->setToolTip(QStringLiteral("Play reverse"));
@@ -5957,7 +6131,7 @@ void MainWindow::rebuildInspector() {
             QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2),
             clipBody_);
         clipPlayheadLabel_->setStyleSheet(
-            QStringLiteral("color:#4FE6DA;font-size:10px;"));
+            QStringLiteral("color:#80FFD2;font-size:10px;"));
         connect(clipPositionSlider_, &QSlider::sliderPressed, this, beginScrub);
         connect(clipPositionSlider_, &QSlider::sliderMoved, this,
                 [scrubSeek, duration](int value) {
@@ -6266,7 +6440,7 @@ void MainWindow::rebuildInspector() {
         resync->setStyleSheet(QStringLiteral(
             "QPushButton{background:#101012;border:1px solid #232326;border-radius:3px;"
             "color:#D8D8DC;font-size:10px;padding:0 6px;}"
-            "QPushButton:hover{color:#4FE6DA;border-color:#4FE6DA;}"));
+            "QPushButton:hover{color:#80FFD2;border-color:#80FFD2;}"));
         auto* nudgeDown = new QToolButton(bpmRow);
         nudgeDown->setText(QStringLiteral("\u2212"));
         nudgeDown->setToolTip(QStringLiteral("Nudge BPM down 0.1"));
@@ -6483,7 +6657,17 @@ void MainWindow::rebuildInspector() {
     if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
 }
 
-void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Key_P && lastCell_) {
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+    if (event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) {
+        const int column = event->key() - Qt::Key_1;
+        if (column < static_cast<int>(comp_.columns.size())) {
+            selectedColumn_ = column;
+            launchColumn(column);
+            refreshGrid();
+        }
+        return;
+    }
+    if (event->key() == Qt::Key_P && lastCell_) {
         setPreview(lastCell_->first, lastCell_->second);
         return;
     }
@@ -6500,6 +6684,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {    if (event->key() == Qt::Ke
         if (hadPreview) {
             lastEsc_ = -1.0;
             refreshGrid();
+            applyPreviewSource();
             return;
         }
         if (lastEsc_ >= 0.0 && time_ - lastEsc_ < 0.8) {
@@ -6869,7 +7054,7 @@ void MainWindow::trigger(int layer, int column) {
                              : core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
     }
 
-    if (livePreview_ && clips[column]) {
+    if (followTriggers_ && clips[column]) {
         setPreview(layer, column);
         return;
     }
@@ -6909,6 +7094,7 @@ void MainWindow::launchColumn(int column) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+    selectedColumn_ = column;
 
     if (comp_.launch_quantise == core::LaunchQuantise::Off) {
         applyColumnLocked(column);
@@ -6920,6 +7106,7 @@ void MainWindow::launchColumn(int column) {
             const auto& clips = comp_.layers[l].clips;
             rt.queued.reset();
             rt.queuedClear = false;
+            if (comp_.layers[l].ignore_column == 1) continue;
             if (column < static_cast<int>(clips.size()) && clips[column]) {
                 if (clips[column]->ignore_column) continue;
                 rt.queued = static_cast<size_t>(column);

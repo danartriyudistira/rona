@@ -1,6 +1,7 @@
 #include "ui/theme.h"
 
 #include <QApplication>
+#include <QColor>
 #include <QDir>
 #include <QFontDatabase>
 #include <QPalette>
@@ -11,6 +12,7 @@
 #endif
 
 #include <filesystem>
+#include <string_view>
 
 namespace rona::ui {
 namespace {
@@ -67,26 +69,26 @@ QStatusBar QLabel { color: #8E8E93; }
 QPushButton { background: #161618; border: 1px solid #353538; border-radius: 4px; padding: 3px 8px; }
 QPushButton:hover { background: #232326; }
 QPushButton:pressed { background: #2C2C2F; }
-QPushButton:checked { border-color: #4FE6DA; color: #4FE6DA; background: #4FE6DA22; }
+QPushButton:checked { border-color: #80FFD2; color: #80FFD2; background: #80FFD222; }
 QPushButton:disabled { color: #6E6E73; border-color: #28282B; }
 QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
     background: #161618; border: 1px solid #353538; border-radius: 4px; padding: 2px 6px;
-    selection-background-color: #4FE6DA; selection-color: #0E0E10;
+    selection-background-color: #80FFD2; selection-color: #0E0E10;
 }
 QComboBox:hover, QDoubleSpinBox:hover { border-color: #4a4a4f; }
 QComboBox QAbstractItemView { background: #1A1A1C; border: 1px solid #353538; selection-background-color: #2C2C2F; }
 QSlider::groove:horizontal { height: 6px; background: #0D0D0E; border: 1px solid #28282B; border-radius: 3px; }
 QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 3px; background: #8E8E93; }
-QSlider::sub-page:horizontal { background: #4FE6DA; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #80FFD2; border-radius: 3px; }
 QSlider::handle:horizontal:hover { background: #F2F2F7; }
 QSlider::groove:vertical { width: 6px; background: #0D0D0E; border: 1px solid #28282B; border-radius: 3px; }
 QSlider::handle:vertical { height: 12px; margin: 0 -4px; border-radius: 3px; background: #8E8E93; }
 QSlider::sub-page:vertical { background: #0D0D0E; border-radius: 3px; }
-QSlider::add-page:vertical { background: #4FE6DA; border-radius: 3px; }
+QSlider::add-page:vertical { background: #80FFD2; border-radius: 3px; }
 QSlider::handle:vertical:hover { background: #F2F2F7; }
 QTabWidget::pane { border: 1px solid #28282B; top: -1px; }
 QTabBar::tab { background: #161618; color: #8E8E93; padding: 5px 12px; border: 1px solid #28282B; border-bottom: none; }
-QTabBar::tab:selected { background: #1A1A1C; color: #F2F2F7; border-top: 2px solid #4FE6DA; }
+QTabBar::tab:selected { background: #1A1A1C; color: #F2F2F7; border-top: 2px solid #80FFD2; }
 QTabBar::tab:hover { background: #232326; }
 QMenu { background: #1A1A1C; border: 1px solid #353538; }
 QMenu::item { padding: 5px 22px; }
@@ -104,6 +106,38 @@ QFont brandFont(int pixelSize) {
     font.setPixelSize(pixelSize);
     font.setBold(loadedBrandFamily.isEmpty());
     return font;
+}
+
+QColor token(const char* name) {
+    const std::string_view key(name ? name : "");
+    if (key == "bg.menu") return QColor("#343434");
+    if (key == "bg.panel") return QColor("#2C2C2C");
+    if (key == "bg.grid") return QColor("#3A3A39");
+    if (key == "bg.cell") return QColor("#191817");
+    if (key == "bg.monitor") return QColor("#151514");
+    if (key == "bg.monitorFooter") return QColor("#2A2A2A");
+    if (key == "bg.headerTrigger") return QColor("#292929");
+    if (key == "line.black") return QColor("#000000");
+    if (key == "line.edge") return QColor("#181716");
+    if (key == "line.subtle") return QColor("#3A3B3F");
+    if (key == "divider") return QColor("#925372");
+    if (key == "accent") return QColor("#80FFD2");
+    if (key == "accent.disabled") return QColor("#4D997E");
+    if (key == "preview") return QColor("#C22596");
+    if (key == "queue") return QColor("#FF9F0A");
+    if (key == "error") return QColor("#C35839");
+    if (key == "text.primary") return QColor("#FFFFFF");
+    if (key == "text.dim") return QColor("#C8C8C8");
+    if (key == "text.muted") return QColor("#6E6E73");
+    if (key == "text.onAccent") return QColor("#0F1D18");
+    if (key == "fader.track") return QColor("#252525");
+    if (key == "fader.master") return QColor("#3A3A39");
+    if (key == "fader.masterLow") return QColor("#C35839");
+    if (key == "fader.audio") return QColor("#925372");
+    if (key == "fader.video") return QColor("#4D8C75");
+    if (key == "checker.a") return QColor("#383838");
+    if (key == "checker.b") return QColor("#000000");
+    return QColor("#FF00FF");
 }
 
 } // namespace rona::ui

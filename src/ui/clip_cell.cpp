@@ -6,16 +6,19 @@
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QFontMetrics>
-#include <QIcon>
-#include <QLabel>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
-#include <QPushButton>
-#include <QResizeEvent>
+#include <QPixmap>
 #include <QUrl>
-#include <QVBoxLayout>
 
 #include <algorithm>
+#include <cstdio>
+#include "ui/layout_metrics.h"
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -49,116 +52,47 @@ QColor kindColor(const QString& kind) {
     if (kind == QStringLiteral("CAM")) return QColor("#FF6961");
     if (kind == QStringLiteral("SYP")) return QColor("#5E5CE6");
     if (kind == QStringLiteral("RTR")) return QColor("#30D158");
-    return QColor("#8E8E93");
-}
-
-QString clipNameText(const QPushButton* title, const QString& name) {
-    const int width = title->width() - 46;
-    return QFontMetrics(title->font()).elidedText(name, Qt::ElideRight, qMax(10, width));
+    return QColor("#C8C8C8");
 }
 
 } // namespace
 
 ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
-    setFixedSize(132, 96);
+    setFixedSize(metrics::kCellWidth, metrics::kCellHeight);
     setAttribute(Qt::WA_Hover, true);
     setAcceptDrops(true);
+    setCursor(Qt::PointingHandCursor);
 
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(1);
-
-    thumb_ = new QPushButton(this);
-    thumb_->setFlat(true);
-    thumb_->setCursor(Qt::PointingHandCursor);
-    thumb_->setIconSize(QSize(128, 72));
-    thumb_->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#0D0D0E;border:none;border-radius:3px;color:#6E6E73;"
-        "font-size:18px;} QPushButton:hover{background:#141416;}"));
-    thumb_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(thumb_, &QPushButton::clicked, this, &ClipCell::playClicked);
-    connect(thumb_, &QPushButton::pressed, this, &ClipCell::triggerPressed);
-    connect(thumb_, &QPushButton::released, this, &ClipCell::triggerReleased);
-    connect(thumb_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        emit menuRequested(thumb_->mapToGlobal(pos));
+    nameEdit_ = new QLineEdit(this);
+    nameEdit_->setGeometry(0, metrics::kThumbHeight, metrics::kCellWidth,
+                           metrics::kTitleHeight);
+    nameEdit_->setStyleSheet(QStringLiteral(
+        "QLineEdit{background:#101210;color:#FFFFFF;border:1px solid #80FFD2;"
+        "font-size:12px;padding-left:4px;}"));
+    nameEdit_->hide();
+    nameEdit_->installEventFilter(this);
+    connect(nameEdit_, &QLineEdit::editingFinished, this, [this] {
+        if (!renaming_) return;
+        renaming_ = false;
+        const QString text = nameEdit_->text().trimmed();
+        nameEdit_->hide();
+        if (!text.isEmpty() && text != name_) emit renameSubmitted(text);
     });
-    layout->addWidget(thumb_, 76);
-
-    title_ = new QPushButton(this);
-    title_->setFlat(true);
-    title_->setCursor(Qt::PointingHandCursor);
-    title_->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#161618;border:none;border-radius:0px;color:#F2F2F7;"
-        "font-size:9px;text-align:left;padding:0 4px;} QPushButton:hover{background:#232326;}"));
-    title_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(title_, &QPushButton::clicked, this, &ClipCell::playClicked);
-    connect(title_, &QPushButton::pressed, this, &ClipCell::triggerPressed);
-    connect(title_, &QPushButton::released, this, &ClipCell::triggerReleased);
-    connect(title_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        emit menuRequested(title_->mapToGlobal(pos));
-    });
-    layout->addWidget(title_, 18);
-
-    badge_ = new QLabel(thumb_);
-    badge_->setStyleSheet(QStringLiteral(
-        "background:rgba(0,0,0,0.62);border-radius:2px;padding:1px 3px;font-size:7px;"
-        "font-weight:700;letter-spacing:0.5px;"));
-    badge_->hide();
-
-    dot_ = new QLabel(thumb_);
-    dot_->setFixedSize(7, 7);
-    dot_->setStyleSheet(QStringLiteral("background:#4FE6DA;border-radius:3px;"));
-    dot_->hide();
-
-    queueBadge_ = new QLabel(QStringLiteral("Q"), thumb_);
-    queueBadge_->setStyleSheet(QStringLiteral(
-        "background:#FF9F0A;color:#0E0E10;border-radius:2px;padding:0 3px;font-size:8px;"
-        "font-weight:700;"));
-    queueBadge_->hide();
-
-    previewHint_ = new QLabel(QStringLiteral("PREVIEW"), title_);
-    previewHint_->setStyleSheet(
-        QStringLiteral("color:#8E8E93;font-size:7px;letter-spacing:0.5px;background:transparent;"));
-    previewHint_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    previewHint_->hide();
 }
 
 void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
                        const QPixmap& thumbnail) {
     hasClip_ = hasClip;
+    name_ = name;
     kind_ = kind;
-    title_->setText(QString());
-    if (!hasClip) {
-        thumb_->setIcon(QIcon());
-        thumb_->setText(QStringLiteral("+"));
-        badge_->hide();
-        dot_->hide();
-        queueBadge_->hide();
-        previewHint_->hide();
-        applyStyle();
-        return;
+    thumbnail_ = thumbnail;
+    if (!hasClip_) {
+        preview_ = false;
+        selected_ = false;
+        error_ = false;
     }
-
-    thumb_->setText(QString());
-    if (!thumbnail.isNull()) {
-        QPixmap scaled = thumbnail.scaled(128, 72, Qt::KeepAspectRatioByExpanding,
-                                          Qt::SmoothTransformation);
-        const QRect crop((scaled.width() - 128) / 2, (scaled.height() - 72) / 2, 128, 72);
-        thumb_->setIcon(QIcon(scaled.copy(crop)));
-    } else {
-        thumb_->setIcon(QIcon());
-        thumb_->setText(QString());
-    }
-    title_->setText(clipNameText(title_, name));
-    previewHint_->show();
-
-    badge_->setText(kind);
-    badge_->setStyleSheet(QStringLiteral(
-                              "background:rgba(0,0,0,0.62);border-radius:2px;padding:1px 3px;"
-                              "font-size:7px;font-weight:700;letter-spacing:0.5px;color:%1;")
-                              .arg(kindColor(kind).name()));
-    badge_->show();
-    applyStyle();
+    updateTooltip();
+    update();
 }
 
 void ClipCell::setState(bool active, bool queued, bool preview, bool selected, bool error) {
@@ -167,9 +101,14 @@ void ClipCell::setState(bool active, bool queued, bool preview, bool selected, b
     preview_ = preview;
     selected_ = selected;
     error_ = error;
-    dot_->setVisible(active);
-    queueBadge_->setVisible(queued);
-    applyStyle();
+    updateTooltip();
+    update();
+}
+
+void ClipCell::setDimmed(bool dimmed) {
+    if (dimmed_ == dimmed) return;
+    dimmed_ = dimmed;
+    update();
 }
 
 void ClipCell::setColorTag(int color) {
@@ -178,70 +117,203 @@ void ClipCell::setColorTag(int color) {
     update();
 }
 
-void ClipCell::applyStyle() {
-    QString titleColor = QStringLiteral("#F2F2F7");
-    QString titleBackground = QStringLiteral("#161618");
-    if (active_) {
-        titleColor = QStringLiteral("#4FE6DA");
-        titleBackground = QStringLiteral("rgba(79,230,218,0.16)");
-    } else if (selected_) {
-        titleBackground = QStringLiteral("#232326");
+void ClipCell::updateTooltip() {
+    if (!hasClip_) {
+        setToolTip(QStringLiteral("Empty slot"));
+        return;
     }
-    title_->setStyleSheet(
-        QStringLiteral("QPushButton{background:%1;border:none;color:%2;font-size:9px;"
-                       "text-align:left;padding:0 4px;} QPushButton:hover{background:#232326;}")
-            .arg(titleBackground, titleColor));
-    update();
+    QString state = QStringLiteral("loaded");
+    if (error_) state = QStringLiteral("error");
+    else if (queued_) state = QStringLiteral("queued");
+    else if (active_) state = QStringLiteral("playing");
+    else if (preview_ || selected_) state = QStringLiteral("selected");
+    setToolTip(QStringLiteral("%1 - %2").arg(name_, state));
+}
+
+ClipCell::Region ClipCell::regionAt(const QPoint& point) const {
+    if (point.y() < metrics::kThumbHeight) return Region::Thumbnail;
+    if (point.y() < metrics::kCellHeight) return Region::Title;
+    return Region::None;
 }
 
 void ClipCell::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    if (dimmed_) painter.setOpacity(0.45);
 
-    QColor border("#353538");
-    qreal width = 1.0;
-    Qt::PenStyle style = Qt::SolidLine;
-    if (dropActive_) {
-        border = QColor("#4FE6DA");
-        width = 2.0;
-        style = Qt::DashLine;
-    } else if (error_) {
-        border = QColor("#FF453A");
-        width = 2.0;
-    } else if (queued_) {
-        border = QColor("#FF9F0A");
-        width = 2.0;
-    } else if (active_) {
-        border = QColor("#4FE6DA");
-        width = 2.0;
-    } else if (selected_) {
-        border = QColor("#FFFFFF");
-        width = 2.0;
-    } else if (preview_) {
-        border = QColor("#FF9AD5");
-        width = 2.0;
-        style = Qt::DashLine;
+    const QRect thumb(0, 0, metrics::kCellWidth, metrics::kThumbHeight);
+    const QRect title(0, metrics::kThumbHeight, metrics::kCellWidth, metrics::kTitleHeight);
+    const QColor accent = token("accent");
+
+    painter.fillRect(thumb, token("bg.cell"));
+
+    if (hasClip_ && !thumbnail_.isNull()) {
+        const QPixmap scaled = thumbnail_.scaled(thumb.size(), Qt::KeepAspectRatio,
+                                                 Qt::SmoothTransformation);
+        const QPoint topLeft(thumb.x() + (thumb.width() - scaled.width()) / 2,
+                             thumb.y() + (thumb.height() - scaled.height()) / 2);
+        painter.drawPixmap(topLeft, scaled);
     }
-
-    QPen pen(border, width);
-    pen.setStyle(style);
-    painter.setPen(pen);
-    painter.setBrush(dropActive_ ? QColor("#10201E") : QColor("#161618"));
-    painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
 
     if (colorTag_ > 0) {
         static const char* kTagColors[] = {"#FF453A", "#FF9F0A", "#FFD60A", "#30D158",
-                                           "#4FE6DA", "#0A84FF", "#BF5AF2", "#FF375F"};
-        const int index = std::clamp(colorTag_ - 1, 0, 7);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(kTagColors[index]));
-        painter.drawRoundedRect(QRectF(4.0, 3.0, rect().width() - 8.0, 3.0), 1.5, 1.5);
+                                           "#80FFD2", "#0A84FF", "#BF5AF2", "#FF375F"};
+        painter.fillRect(QRect(4, 3, metrics::kCellWidth - 8, 2),
+                         QColor(kTagColors[std::clamp(colorTag_ - 1, 0, 7)]));
     }
+
+    if (dropActive_) painter.fillRect(thumb, QColor("#10201E"));
+    else if (hover_) painter.fillRect(thumb, QColor(255, 255, 255, 10));
+
+    // Borders: error > queued > playing; selected adds a white outline when it is not
+    // already the preview (the preview uses the green title bar).
+    if (error_) {
+        painter.setPen(QPen(token("error"), 2));
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    } else if (queued_) {
+        painter.setPen(QPen(token("queue"), 2));
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    } else if (active_) {
+        painter.setPen(QPen(accent, 2));
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    } else if (selected_ && !preview_) {
+        painter.setPen(QPen(token("text.primary"), 1));
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    } else if (hover_) {
+        painter.setPen(QPen(token("line.subtle"), 1));
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    }
+    if (dropActive_) {
+        QPen pen(accent, 2);
+        pen.setStyle(Qt::DashLine);
+        painter.setPen(pen);
+        painter.drawRect(thumb.adjusted(1, 1, -1, -1));
+    }
+
+    const bool previewTitle = preview_ && hasClip_;
+    painter.fillRect(title, previewTitle ? accent : token("bg.grid"));
+    if (previewTitle) painter.fillRect(QRect(0, title.top() - 2, title.width(), 2), accent);
+
+    QFont font = painter.font();
+    font.setPixelSize(metrics::kFontMd);
+    font.setWeight(QFont::Normal);
+    painter.setFont(font);
+    painter.setPen(previewTitle ? token("text.onAccent") : token("text.primary"));
+    const QFontMetrics fm(font);
+    const QString text = fm.elidedText(name_, Qt::ElideRight, title.width() - 10);
+    painter.drawText(title.adjusted(6, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, text);
+
+    if (hasClip_) {
+        QFont badgeFont = font;
+        badgeFont.setPixelSize(metrics::kFontXs);
+        badgeFont.setBold(true);
+        painter.setFont(badgeFont);
+        const QFontMetrics bfm(badgeFont);
+        const int badgeWidth = bfm.horizontalAdvance(kind_) + 6;
+        const QRect badge(thumb.x() + 4, thumb.y() + 3, badgeWidth, 12);
+        painter.fillRect(badge, QColor(0, 0, 0, 158));
+        painter.setPen(kindColor(kind_));
+        painter.drawText(badge, Qt::AlignCenter, kind_);
+    }
+
+    if (queued_) {
+        const QRect badge(thumb.right() - 15, thumb.top() + 3, 12, 12);
+        painter.fillRect(badge, token("queue"));
+        QFont qf = font;
+        qf.setPixelSize(metrics::kFontXs);
+        qf.setBold(true);
+        painter.setFont(qf);
+        painter.setPen(token("text.onAccent"));
+        painter.drawText(badge, Qt::AlignCenter, QStringLiteral("Q"));
+    }
+    if (error_) {
+        const QRect badge(thumb.right() - 15, thumb.top() + 3, 12, 12);
+        painter.fillRect(badge, token("error"));
+        painter.setPen(token("text.primary"));
+        painter.drawText(badge, Qt::AlignCenter, QStringLiteral("!"));
+    }
+}
+
+void ClipCell::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::RightButton) {
+        emit menuRequested(event->globalPosition().toPoint());
+        return;
+    }
+    if (event->button() != Qt::LeftButton) return;
+    pressed_ = true;
+    if (regionAt(event->pos()) == Region::Thumbnail) emit triggerPressed();
+}
+
+void ClipCell::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) return;
+    const bool wasPressed = pressed_;
+    pressed_ = false;
+    if (!wasPressed || !rect().contains(event->pos())) return;
+    switch (regionAt(event->pos())) {
+        case Region::Thumbnail:
+            if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
+                emit previewClicked();
+            else
+                emit playClicked();
+            break;
+        case Region::Title:
+            emit previewClicked();
+            break;
+        default:
+            break;
+    }
+}
+
+void ClipCell::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) return;
+    if (regionAt(event->pos()) == Region::Title) startRename();
+}
+
+void ClipCell::enterEvent(QEnterEvent* event) {
+    hover_ = true;
+    update();
+    QWidget::enterEvent(event);
+}
+
+void ClipCell::leaveEvent(QEvent* event) {
+    hover_ = false;
+    pressed_ = false;
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void ClipCell::startRename() {
+    if (!hasClip_ || renaming_) return;
+    renaming_ = true;
+    nameEdit_->setText(name_);
+    nameEdit_->setGeometry(0, metrics::kThumbHeight, metrics::kCellWidth,
+                           metrics::kTitleHeight);
+    nameEdit_->show();
+    nameEdit_->raise();
+    nameEdit_->setFocus();
+    nameEdit_->selectAll();
+}
+
+void ClipCell::finishRename() {
+    if (!renaming_) return;
+    renaming_ = false;
+    nameEdit_->hide();
+}
+
+bool ClipCell::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == nameEdit_ && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape) {
+            renaming_ = false;
+            nameEdit_->hide();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
     const bool source = hasSourceMime(event->mimeData());
-    // A dragged source only lands on an empty cell; files may replace a clip.
     const bool accepted = source ? !hasClip_ : acceptsFiles(event->mimeData());
     if (!accepted) {
         event->ignore();
@@ -265,44 +337,25 @@ void ClipCell::dragMoveEvent(QDragMoveEvent* event) {
 void ClipCell::dragLeaveEvent(QDragLeaveEvent* event) {
     dropActive_ = false;
     update();
-    event->accept();
+    QWidget::dragLeaveEvent(event);
 }
 
 void ClipCell::dropEvent(QDropEvent* event) {
     dropActive_ = false;
     update();
-
-    const QString sourceId =
-        QString::fromUtf8(event->mimeData()->data(QLatin1String(kSourceMimeType)));
-    if (!sourceId.isEmpty()) {
-        if (hasClip_) {
-            event->ignore();
-            return;
+    if (hasSourceMime(event->mimeData())) {
+        const QString id = QString::fromUtf8(event->mimeData()->data(QLatin1String(kSourceMimeType)));
+        if (!id.isEmpty()) {
+            event->acceptProposedAction();
+            emit sourceDropped(id);
         }
-        event->acceptProposedAction();
-        emit sourceDropped(sourceId);
         return;
     }
-
     const QStringList files = localFiles(event->mimeData());
-    if (files.isEmpty()) {
-        event->ignore();
-        return;
+    if (!files.isEmpty()) {
+        event->acceptProposedAction();
+        emit filesDropped(files);
     }
-    event->acceptProposedAction();
-    emit filesDropped(files);
-}
-
-void ClipCell::resizeEvent(QResizeEvent* event) {
-    QWidget::resizeEvent(event);
-    const int thumbWidth = thumb_->width();
-    badge_->move(4, 3);
-    badge_->adjustSize();
-    dot_->move(thumbWidth - 12, 5);
-    queueBadge_->move(thumbWidth - 18, 3);
-    queueBadge_->adjustSize();
-    previewHint_->move(title_->width() - 46, (title_->height() - 12) / 2);
-    previewHint_->adjustSize();
 }
 
 } // namespace rona::ui

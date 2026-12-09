@@ -1131,3 +1131,46 @@ Monitor clip (Play/Cue/scrub) dihapus dari dock; transport clip sudah ada di Cli
 
 Hook verifikasi: `RONA_TAKE_OFF=1` (trigger tanpa take: program tetap kosong),
 `RONA_XFORM=1` (ubah scale/rotasi clip setelah take: program tidak ikut berubah).
+
+## Layer control, clip cell, preview & trigger - implemented
+
+Rebuilt the performance UI against the measured Resolume Arena 7.28 screenshots in
+`docs/ref/`. Geometry lives in `src/ui/layout_metrics.h`; the reference measurements and
+palette are in `docs/ref/ui-spec.md`. Final screenshot: `docs/ref/rona-grid.png`; states in
+`docs/ref/states/`.
+
+- Grid: strip 422 px, first cell x=432, cell 88x88 (thumbnail 88x68 + bottom title 88x20),
+  gap 2 px horizontal / 3 px vertical, row pitch 91, header 41 px (21 trigger + 20 name).
+  Nine columns fit at the reference window width.
+- Layer strip: new `LayerStrip` (`src/ui/layer_strip.*`) with `MiniFader`
+  (`src/ui/mini_fader.*`) and painted `IconButton` (`src/ui/icon_button.*`). X/B/S,
+  blend, M/A/V, layer monitor, crossfader bus A/B, transition T + blend, prev/play/next,
+  bottom name bar with colour tag, inline rename and layer menu.
+- Clip cell: `ClipCell` is now one custom-painted 88x88 widget with thumbnail/title hit
+  regions. Thumbnail triggers; title previews; Shift+thumbnail previews. Bottom title bar,
+  2 px playing border, green preview/selected title, queued/error badges, dim for
+  bypass/solo while staying clickable. Empty cells stay blank like the reference.
+- Selection: `selectedLayer_`, `selectedColumn_`, clip selection (`lastCell_`), plus
+  preview selection (`previewCell_`). Header clicks select + trigger a column; layer name
+  clicks select + preview the layer; Esc clears preview, Esc twice clears all layers.
+- Trigger: thumbnail triggers and does not move the preview. `View > Follow triggers`
+  enables preview-follow (default off). Column triggers honour `layer.ignore_column` and
+  `clip.ignore_column`. Retrigger restarts; empty slots eject through the transition.
+- Preview panel: `Preview Monitor` + source selector (Selected Clip / Layer / Group /
+  Composition / Output), preview transport (Play/Cue/time/scrub; disabled when the clip
+  is live to keep the output untouched), footer Fit/Edit, Composition Monitor, master and
+  crossfader. Live/Studio moved to `View > Studio mode (legacy)`; Take stays only in the
+  legacy Studio layout. Transform gizmo is off until `Edit` is enabled.
+- Browser Sources/Effects/Files moved under the monitors in the right pane, matching the
+  reference; the bottom dock is the inspector only.
+
+Known deviations from the measured reference: the preview checkerboard is a flat
+`#151514` background (OBS owns the display pixels); preview/plugin monitor bodies are
+shorter because the panel also carries the preview transport and master/crossfader;
+"Selected Layer/Group" preview is approximated with the layer's active clip because the
+renderer has no layer-isolation canvas; gear/autopilot and the top S are UI placeholders;
+transition time is edited from the T dialog, not a visible spin box.
+
+Verified with `RONA_REF_LAYOUT=1` (1911x1002 reference layout) and
+`RONA_UI_PROBE="layer,column,mode"` (mode: trigger, preview, layer, column, bypass, solo,
+queued, follow). `scripts/build.ps1` clean; `rona-tests.exe` 320 assertions / 36 cases.
