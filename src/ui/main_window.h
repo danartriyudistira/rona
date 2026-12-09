@@ -178,6 +178,7 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void rebuildInspector();
+    void refreshLayerPanel();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
     void saveProject(bool saveAs);
@@ -226,6 +227,16 @@ private:
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;
     QComboBox* canvasPreset_ = nullptr;
+    /// Layer tab: controls for the selected layer (pan and column-trigger mode are only here).
+    QWidget* layerPanel_ = nullptr;
+    QLabel* layerNameLabel_ = nullptr;
+    QComboBox* layerBlendCombo_ = nullptr;
+    QSlider* layerOpacitySlider_ = nullptr;
+    QSlider* layerVolumeSlider_ = nullptr;
+    QSlider* layerMasterSlider_ = nullptr;
+    QSlider* layerPanSlider_ = nullptr;
+    QLabel* layerPanLabel_ = nullptr;
+    QComboBox* layerColumnCombo_ = nullptr;
     QWidget* clipBody_ = nullptr;
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;

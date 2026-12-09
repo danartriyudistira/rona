@@ -1114,13 +1114,123 @@ void MainWindow::buildUi() {
             });
 
     {
-        auto* page = new QWidget(propertiesTabs_);
-        auto* pageLayout = new QVBoxLayout(page);
-        auto* placeholder = new QLabel(QStringLiteral("Layer controls"), page);
-        placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
-        pageLayout->addWidget(placeholder);
+        layerPanel_ = new QWidget(propertiesTabs_);
+        auto* pageLayout = new QVBoxLayout(layerPanel_);
+        pageLayout->setContentsMargins(6, 6, 6, 6);
+        pageLayout->setSpacing(4);
+
+        auto* title = new QLabel(QStringLiteral("LAYER"), layerPanel_);
+        title->setStyleSheet(
+            QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+        pageLayout->addWidget(title);
+
+        layerNameLabel_ = new QLabel(QStringLiteral("No layer selected"), layerPanel_);
+        layerNameLabel_->setStyleSheet(
+            QStringLiteral("color:#FFFFFF;font-size:12px;font-weight:600;"));
+        pageLayout->addWidget(layerNameLabel_);
+
+        auto* grid = new QGridLayout();
+        grid->setHorizontalSpacing(8);
+        grid->setVerticalSpacing(4);
+        const QString labelStyle =
+            QStringLiteral("color:#8E8E93;font-size:10px;");
+        auto addSliderRow = [&](int row, const QString& label, QSlider*& slider, int minimum,
+                                int maximum, int value) {
+            auto* text = new QLabel(label, layerPanel_);
+            text->setFixedWidth(52);
+            text->setStyleSheet(labelStyle);
+            slider = new QSlider(Qt::Horizontal, layerPanel_);
+            slider->setRange(minimum, maximum);
+            slider->setValue(value);
+            grid->addWidget(text, row, 0);
+            grid->addWidget(slider, row, 1);
+        };
+        addSliderRow(0, QStringLiteral("Opacity V"), layerOpacitySlider_, 0, 100, 100);
+        addSliderRow(1, QStringLiteral("Volume A"), layerVolumeSlider_, 0, 100, 100);
+        addSliderRow(2, QStringLiteral("Master M"), layerMasterSlider_, 0, 100, 100);
+        addSliderRow(3, QStringLiteral("Pan"), layerPanSlider_, -100, 100, 0);
+
+        layerPanLabel_ = new QLabel(QStringLiteral("C"), layerPanel_);
+        layerPanLabel_->setFixedWidth(34);
+        layerPanLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        layerPanLabel_->setStyleSheet(labelStyle);
+        grid->addWidget(layerPanLabel_, 3, 2);
+
+        auto* blendText = new QLabel(QStringLiteral("Blend"), layerPanel_);
+        blendText->setFixedWidth(52);
+        blendText->setStyleSheet(labelStyle);
+        layerBlendCombo_ = new QComboBox(layerPanel_);
+        static const char* kLayerBlends[] = {"Normal", "Add",    "Screen", "Multiply",
+                                             "Overlay", "Difference", "Lighten",
+                                             "Darken", "Subtract"};
+        for (int i = 0; i < 9; ++i)
+            layerBlendCombo_->addItem(QString::fromLatin1(kLayerBlends[i]), i);
+        grid->addWidget(blendText, 4, 0);
+        grid->addWidget(layerBlendCombo_, 4, 1, 1, 2);
+
+        auto* columnText = new QLabel(QStringLiteral("Column"), layerPanel_);
+        columnText->setFixedWidth(52);
+        columnText->setStyleSheet(labelStyle);
+        layerColumnCombo_ = new QComboBox(layerPanel_);
+        layerColumnCombo_->addItem(QStringLiteral("Layer Determined"), 0);
+        layerColumnCombo_->addItem(QStringLiteral("Ignore Column"), 1);
+        layerColumnCombo_->addItem(QStringLiteral("Never Ignore"), 2);
+        grid->addWidget(columnText, 5, 0);
+        grid->addWidget(layerColumnCombo_, 5, 1, 1, 2);
+
+        pageLayout->addLayout(grid);
+
+        auto* note = new QLabel(
+            QStringLiteral("Pan menggeser audio layer kiri/kanan. Column mengatur apakah "
+                           "layer ikut trigger kolom: clip menentukan, selalu diabaikan, "
+                           "atau selalu ikut."),
+            layerPanel_);
+        note->setWordWrap(true);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        pageLayout->addWidget(note);
         pageLayout->addStretch();
-        propertiesTabs_->addTab(page, QStringLiteral("Layer"));
+        propertiesTabs_->addTab(layerPanel_, QStringLiteral("Layer"));
+
+        auto editLayer = [this](const std::function<void(core::Layer&)>& fn) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ < 0 ||
+                selectedLayer_ >= static_cast<int>(comp_.layers.size()))
+                return;
+            fn(comp_.layers[selectedLayer_]);
+        };
+        connect(layerOpacitySlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+            editLayer([v](core::Layer& l) { l.opacity = static_cast<float>(v) / 100.0f; });
+            refreshGrid();
+        });
+        connect(layerVolumeSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+            editLayer([v](core::Layer& l) { l.volume = static_cast<float>(v) / 100.0f; });
+            refreshGrid();
+        });
+        connect(layerMasterSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+            editLayer([v](core::Layer& l) { l.master = static_cast<float>(v) / 100.0f; });
+            refreshGrid();
+        });
+        connect(layerPanSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+            editLayer([v](core::Layer& l) { l.pan = static_cast<float>(v) / 100.0f; });
+            if (layerPanLabel_)
+                layerPanLabel_->setText(
+                    v == 0 ? QStringLiteral("C")
+                           : QStringLiteral("%1%2")
+                                 .arg(v < 0 ? QStringLiteral("L") : QStringLiteral("R"))
+                                 .arg(std::abs(v)));
+        });
+        connect(layerBlendCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, editLayer](int index) {
+                    editLayer([index](core::Layer& l) {
+                        l.blend = static_cast<core::BlendMode>(index);
+                    });
+                    refreshGrid();
+                });
+        connect(layerColumnCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, editLayer](int index) {
+                    editLayer([index](core::Layer& l) { l.ignore_column = index; });
+                    refreshGrid();
+                });
     }
 
     auto* clipPage = new QWidget(propertiesTabs_);
@@ -1407,12 +1517,15 @@ LayerStrip* MainWindow::makeLayerStrip(int layer) {
     });
     connect(strip, &LayerStrip::masterChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.master = static_cast<float>(value) / 100.0f; });
+        refreshLayerPanel();
     });
     connect(strip, &LayerStrip::audioChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.volume = static_cast<float>(value) / 100.0f; });
+        refreshLayerPanel();
     });
     connect(strip, &LayerStrip::opacityChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.opacity = static_cast<float>(value) / 100.0f; });
+        refreshLayerPanel();
     });
     connect(strip, &LayerStrip::crossfadeChanged, this, [this, edit](int side) {
         edit([side](core::Layer& l) { l.crossfade = static_cast<core::CrossfadeSide>(side); });
@@ -1764,16 +1877,22 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         ignore = comp_.layers[layer].ignore_column;
     }
-    QAction* ignoreAction = menu.addAction(QStringLiteral("Ignore Column Trigger"));
-    ignoreAction->setCheckable(true);
-    ignoreAction->setChecked(ignore == 1);
-    connect(ignoreAction, &QAction::triggered, this, [this, layer](bool on) {
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.layers[layer].ignore_column = on ? 1 : 0;
-        }
-        refreshGrid();
-    });
+    // Three states, like Resolume: the layer decides (clip flag), the layer always ignores a
+    // column trigger, or the layer never ignores one even when its clips ask to.
+    QMenu* columnMenu = menu.addMenu(QStringLiteral("Column Trigger"));
+    static const char* kColumnNames[] = {"Layer Determined", "Ignore Column", "Never Ignore"};
+    for (int mode = 0; mode < 3; ++mode) {
+        QAction* action = columnMenu->addAction(QString::fromLatin1(kColumnNames[mode]));
+        action->setCheckable(true);
+        action->setChecked(ignore == mode);
+        connect(action, &QAction::triggered, this, [this, layer, mode] {
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                comp_.layers[layer].ignore_column = mode;
+            }
+            refreshGrid();
+        });
+    }
 
     menu.addSeparator();
     QAction* clear = menu.addAction(QStringLiteral("Clear Layer"));
@@ -2034,7 +2153,10 @@ void MainWindow::applyColumnLocked(int column) {
             continue;
         }
         if (column < static_cast<int>(clips.size()) && clips[column]) {
-            if (clips[column]->ignore_column) continue;
+            // Layer "Never Ignore" overrides the clip's own ignore flag.
+            if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
+                                            clips[column]->ignore_column))
+                continue;
             rt.active = static_cast<size_t>(column);
             rt.clip_id = clips[column]->id;
             rt.generation++;
@@ -4866,6 +4988,13 @@ void MainWindow::openProjectPath(const QString& path) {
             if (propertiesTabs_) propertiesTabs_->setCurrentIndex(0);
         });
     }
+    // Test hook: show the Layer tab (value is the layer index to select first).
+    if (const QByteArray layerTab = qgetenv("RONA_LAYER_TAB"); !layerTab.isEmpty()) {
+        QTimer::singleShot(900, this, [this, layerTab] {
+            selectLayer(layerTab.toInt());
+            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(1);
+        });
+    }
     if (const QByteArray canvas = qgetenv("RONA_CANVAS"); !canvas.isEmpty()) {
         const QList<QByteArray> parts = canvas.split('x');
         if (parts.size() == 2) {
@@ -5116,7 +5245,58 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     dialog->show();
 }
 
+void MainWindow::refreshLayerPanel() {
+    if (!layerPanel_ || !layerNameLabel_) return;
+
+    core::Layer layer;
+    bool have = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size())) {
+            // Copy only the fields the panel shows; a Layer owns its clips and effects.
+            const core::Layer& src = comp_.layers[selectedLayer_];
+            layer.name = src.name;
+            layer.opacity = src.opacity;
+            layer.volume = src.volume;
+            layer.master = src.master;
+            layer.pan = src.pan;
+            layer.blend = src.blend;
+            layer.ignore_column = src.ignore_column;
+            have = true;
+        }
+    }
+
+    layerPanel_->setEnabled(have);
+    layerNameLabel_->setText(have ? QString::fromStdString(layer.name)
+                                  : QStringLiteral("No layer selected"));
+    const QSignalBlocker blockOpacity(layerOpacitySlider_);
+    const QSignalBlocker blockVolume(layerVolumeSlider_);
+    const QSignalBlocker blockMaster(layerMasterSlider_);
+    const QSignalBlocker blockPan(layerPanSlider_);
+    const QSignalBlocker blockBlend(layerBlendCombo_);
+    const QSignalBlocker blockColumn(layerColumnCombo_);
+    if (!have) return;
+
+    layerOpacitySlider_->setValue(
+        std::clamp(static_cast<int>(std::lround(layer.opacity * 100.0f)), 0, 100));
+    layerVolumeSlider_->setValue(
+        std::clamp(static_cast<int>(std::lround(layer.volume * 100.0f)), 0, 100));
+    layerMasterSlider_->setValue(
+        std::clamp(static_cast<int>(std::lround(layer.master * 100.0f)), 0, 100));
+    const int pan = std::clamp(static_cast<int>(std::lround(layer.pan * 100.0f)), -100, 100);
+    layerPanSlider_->setValue(pan);
+    if (layerPanLabel_)
+        layerPanLabel_->setText(pan == 0 ? QStringLiteral("C")
+                                         : QStringLiteral("%1%2")
+                                               .arg(pan < 0 ? QStringLiteral("L")
+                                                            : QStringLiteral("R"))
+                                               .arg(std::abs(pan)));
+    layerBlendCombo_->setCurrentIndex(std::clamp(static_cast<int>(layer.blend), 0, 8));
+    layerColumnCombo_->setCurrentIndex(std::clamp(layer.ignore_column, 0, 2));
+}
+
 void MainWindow::rebuildInspector() {
+    refreshLayerPanel();
     if (!clipForm_ || !clipSelection_) return;
 
     while (QLayoutItem* item = clipForm_->takeAt(0)) {
@@ -7358,7 +7538,9 @@ void MainWindow::launchColumn(int column) {
             rt.queuedClear = false;
             if (comp_.layers[l].ignore_column == 1) continue;
             if (column < static_cast<int>(clips.size()) && clips[column]) {
-                if (clips[column]->ignore_column) continue;
+                if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
+                                                clips[column]->ignore_column))
+                    continue;
                 rt.queued = static_cast<size_t>(column);
             } else {
                 rt.queuedClear = true;

@@ -967,3 +967,15 @@ TEST_CASE("layer and clip pan are clamped to the stereo field") {
     clip.pan = -0.5f;
     REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-0.25f));
 }
+
+TEST_CASE("column trigger honours the layer never-ignore override") {
+    // Layer determined (0): the clip's own flag decides.
+    REQUIRE(columnTriggerApplies(0, false));
+    REQUIRE_FALSE(columnTriggerApplies(0, true));
+    // Layer ignores: handled by the caller, but the helper must never force a clip on.
+    REQUIRE(columnTriggerApplies(1, false));
+    REQUIRE_FALSE(columnTriggerApplies(1, true));
+    // Never ignore (2): a clip that asked to be skipped still launches.
+    REQUIRE(columnTriggerApplies(2, false));
+    REQUIRE(columnTriggerApplies(2, true));
+}
