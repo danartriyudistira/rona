@@ -1393,9 +1393,19 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             }
 
             if (slot.item) {
-                if (!slot.hasLastBlend || slot.lastBlend != clipBlend) {
-                    obs_sceneitem_set_blending_mode(slot.item, obsBlend(clipBlend));
-                    slot.lastBlend = clipBlend;
+                // Transition blend: while the incoming item is fading in, composite it with
+                // the transition mode (clip overrides layer). Once the fade ends, restore the
+                // normal layer/clip blend, so the look only differs during the transition.
+                core::BlendMode drawBlend = clipBlend;
+                if (slot.fadeDur > 0.0 && view.time < slot.fadeStart + slot.fadeDur) {
+                    if (clip->transition_blend)
+                        drawBlend = *clip->transition_blend;
+                    else if (layer.transition_blend)
+                        drawBlend = *layer.transition_blend;
+                }
+                if (!slot.hasLastBlend || slot.lastBlend != drawBlend) {
+                    obs_sceneitem_set_blending_mode(slot.item, obsBlend(drawBlend));
+                    slot.lastBlend = drawBlend;
                     slot.hasLastBlend = true;
                 }
                 // Transform follows the clip every frame: position/scale/rotation may be
