@@ -1772,31 +1772,14 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
 
     obs_source_t* source = nullptr;
     if (haveClip) {
-        std::lock_guard<std::mutex> lock(ctx->videosMutex);
-        const auto found = ctx->videos.find(clip.id);
-        if (found != ctx->videos.end()) source = found->second.src;
+        // The preview may show a clip that is not live in any layer. Create (or reuse) its
+        // source for the isolated selection scene; it is rendered into a private texture and
+        // never joins the output scene.
+        source = sourceForClip(ctx, clip, time);
     }
 
-    // Nothing isolatable (no selection, or the clip has no live source yet): show the
-    // composition so the monitor is never dead. The gizmo is skipped in that case.
+    // Nothing isolatable: show the composition so the monitor is never dead.
     if (!haveClip || !source) {
-        if (ctx->selectionItem) {
-            obs_sceneitem_remove(ctx->selectionItem);
-            ctx->selectionItem = nullptr;
-            ctx->selectionSource = nullptr;
-        }
-        ctx->selectionFrameValid = false;
-        return renderCanvas(ctx);
-    }
-
-    // Only isolate clips that are actually on screen somewhere: putting an idle source in the
-    // selection scene would make it active again (decoder, audio) just because it was picked.
-    bool live = false;
-    for (const auto& slot : ctx->slots)
-        if (slot.source == source) live = true;
-    for (const auto& slot : ctx->programSlots)
-        if (slot.source == source) live = true;
-    if (!live) {
         if (ctx->selectionItem) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;

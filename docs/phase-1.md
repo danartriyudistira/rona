@@ -1224,3 +1224,12 @@ Kontrol mode dikembalikan ke panel (sebelumnya hanya di menu View):
   saat itu.
 - Tidak ada lagi dropdown `Selected Clip` / `Selected Layer` / `Composition` di preview.
 - `View > Studio mode` tetap ada dan tersinkron dengan tombol footer.
+
+### Preview clip yang belum pernah di-trigger
+
+`renderSelectionCanvas` sekarang membuat source clip terpilih **on demand** lewat
+`sourceForClip` dan merendernya di scene selection privat. Sebelumnya clip yang tidak live
+di layer mana pun jatuh kembali ke composition, sehingga PREVIEW tampak sama dengan
+Composition/Program. Sekarang klik area kecil/title pada cell langsung menampilkan gambar
+clip tersebut di PREVIEW tanpa memengaruhi output. Scene selection tetap dirender ke
+texture privat dan tidak pernah masuk ke scene output.
