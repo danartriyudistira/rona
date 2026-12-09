@@ -165,6 +165,8 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
 - **Layer Control**: sel header kiri kini berisi **CLEAR ALL**, **MASTER**, dan
   **Crossfader A/B** dalam satu baris, sejajar dengan header kolom. Lebar sel tetap
   sama dengan kolom strip supaya header kolom dan cell di bawahnya tidak bergeser.
+- **Clip transport**: baris timeline dibuat setinggi track (30 px); playhead menempel di
+  tepi atas track, tidak lagi melayang di baris kosong. In/Out dan cue tetap di tempat.
 - **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
   berisi clip Cables tetap dibuka dan editornya tetap jalan.
 

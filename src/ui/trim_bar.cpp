@@ -9,7 +9,10 @@
 namespace rona::ui {
 
 TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
-    setMinimumHeight(44);
+    // The timeline is the row: a tight track with only enough room above it for the cue
+    // markers and the playhead knob. A taller band looked like an empty row and left the
+    // playhead floating over it.
+    setFixedHeight(30);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setCursor(Qt::PointingHandCursor);
     setToolTip(QStringLiteral("Drag the playhead to seek; drag In/Out to trim"));
@@ -67,7 +70,7 @@ void TrimBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    const QRectF track(1.0, 11.0, width() - 2.0, height() - 22.0);
+    const QRectF track(1.0, 6.0, width() - 2.0, height() - 10.0);
     painter.setPen(QPen(QColor("#26262A"), 1.0));
     painter.setBrush(QColor("#0C0C0E"));
     painter.drawRoundedRect(track, 3.0, 3.0);
@@ -90,8 +93,8 @@ void TrimBar::paintEvent(QPaintEvent*) {
     for (float cue : cues_) {
         const double x = xFor(cue);
         QPolygonF diamond;
-        diamond << QPointF(x, 2.0) << QPointF(x + 5.0, 7.0) << QPointF(x, 12.0)
-                << QPointF(x - 5.0, 7.0);
+        diamond << QPointF(x, 1.0) << QPointF(x + 5.0, 6.0) << QPointF(x, 11.0)
+                << QPointF(x - 5.0, 6.0);
         painter.drawPolygon(diamond);
     }
 
@@ -103,19 +106,19 @@ void TrimBar::paintEvent(QPaintEvent*) {
     painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor("#80FFD2"));
-    painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 4.0, 6.0, 5.0));
+    painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 3.0, 6.0, 5.0));
     painter.setBrush(QColor("#FF6EC7"));
-    painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 1.0, 6.0, 5.0));
+    painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 2.0, 6.0, 5.0));
 
-    // Playhead.
+    // Playhead, anchored to the track (the knob sits on its top edge).
     if (playhead_ >= 0.0) {
         const double x = xFor(playhead_);
         painter.setPen(QPen(QColor("#F2F2F7"), 1.5));
-        painter.drawLine(QPointF(x, track.top() - 2.0),
-                         QPointF(x, track.bottom() + 2.0));
+        painter.drawLine(QPointF(x, track.top() - 1.0),
+                         QPointF(x, track.bottom() + 1.0));
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor("#F2F2F7"));
-        painter.drawEllipse(QPointF(x, track.top() - 2.0), 4.0, 4.0);
+        painter.drawEllipse(QPointF(x, track.top() - 1.0), 3.5, 3.5);
     }
 }
 
