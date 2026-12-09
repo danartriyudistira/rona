@@ -48,6 +48,11 @@ void Preferences::load() {
         if (const auto it = root.find("audio"); it != root.end() && it->is_object()) {
             audio.monitorDeviceId = jsonString(*it, "monitorDeviceId");
             audio.monitorDeviceName = jsonString(*it, "monitorDeviceName");
+            audio.inputDeviceId = jsonString(*it, "inputDeviceId");
+            audio.inputDeviceName = jsonString(*it, "inputDeviceName");
+            if (const auto monitor = it->find("monitorInputs");
+                monitor != it->end() && monitor->is_boolean())
+                audio.monitorInputs = monitor->get<bool>();
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "rona: preferences load failed: %s\n", error.what());
@@ -63,6 +68,9 @@ bool Preferences::save() const {
     nlohmann::json audioJson = nlohmann::json::object();
     audioJson["monitorDeviceId"] = audio.monitorDeviceId;
     audioJson["monitorDeviceName"] = audio.monitorDeviceName;
+    audioJson["inputDeviceId"] = audio.inputDeviceId;
+    audioJson["inputDeviceName"] = audio.inputDeviceName;
+    audioJson["monitorInputs"] = audio.monitorInputs;
 
     nlohmann::json root = nlohmann::json::object();
     root["version"] = kPreferencesVersion;

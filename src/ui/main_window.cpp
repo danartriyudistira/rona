@@ -63,6 +63,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -74,6 +75,7 @@
 #include "core/transform.h"
 #include "media/proxy.h"
 #include "platform/paths.h"
+#include "platform/preferences.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
 #include "render/html_server.h"
@@ -190,6 +192,7 @@ QString kindOf(const core::json& source) {
         if (id == "rona_media") return QStringLiteral("VID");
         if (id == "image_source") return QStringLiteral("IMG");
         if (id == "dshow_input") return QStringLiteral("CAM");
+        if (id == "wasapi_input_capture") return QStringLiteral("MIC");
         if (id == "browser_source") return QStringLiteral("HTML");
         if (id == "text_ft2_source_v2" || id == "text_gdiplus_v3")
             return QStringLiteral("TXT");
@@ -317,6 +320,7 @@ constexpr CuratedSource kCuratedSources[] = {
     {"HTML", "browser_source"},           {"Cables", "cables"},
     {"Nodes", "rona_nodes"},
     {"Camera", "dshow_input"},
+    {"Audio Input", "wasapi_input_capture"},
     {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
     {"Game Capture", "game_capture"},
 };
@@ -4556,9 +4560,17 @@ void MainWindow::enforceUiTransport() {
             // source has to stay silent or the two paths would play on top of each other.
             // Mute *and* zero the fader: mute covers the mixer, the fader covers any
             // monitoring path that is post-fader, so no pitch-shifted copy can leak.
+            const bool audioInput = std::strcmp(obs_source_get_id(source),
+                                                "wasapi_input_capture") == 0;
             const bool stretched =
                 render::AudioEngine::instance().nativeShouldBeMuted(entry.clip->id);
-            if (stretched) {
+            if (audioInput && !Preferences::instance().audio.monitorInputs) {
+                // Feedback protection: keep capturing, but do not send the mic to the
+                // speakers unless the user explicitly opted in.
+                if (obs_source_get_monitoring_enabled(source))
+                    obs_source_set_monitoring_enabled(source, false);
+                if (obs_source_muted(source)) obs_source_set_muted(source, false);
+            } else if (stretched) {
                 if (!obs_source_muted(source)) obs_source_set_muted(source, true);
                 if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
                 if (nativeMutedIds_.insert(entry.clip->id).second) {
@@ -7333,6 +7345,16 @@ void MainWindow::rebuildInspector() {
         addRow(src, QStringLiteral("Graph"), edit);
         addInt(src, QStringLiteral("Width"), "width", 1280, 16, 4096);
         addInt(src, QStringLiteral("Height"), "height", 720, 16, 4096);
+    } else if (sourceId == QStringLiteral("wasapi_input_capture")) {
+        addText(src, QStringLiteral("Device ID"), "device_id", QString());
+        const AudioPreferences& audio = Preferences::instance().audio;
+        addNote(src, QStringLiteral(
+                        "Audio input uses the device from Preferences by default. "
+                        "Monitoring is off unless \"Monitor audio inputs\" is enabled there. "
+                        "Selected input: %1")
+                        .arg(audio.inputDeviceName.empty()
+                                 ? QStringLiteral("System default")
+                                 : QString::fromStdString(audio.inputDeviceName)));
     } else if (sourceId == QStringLiteral("dshow_input")) {
         addText(src, QStringLiteral("Device ID"), "video_device_id", QString());
         addNote(src, QStringLiteral(
@@ -8419,6 +8441,10 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["bpm"] = comp_.bpm;
         settings["speed_percent"] = 100;
         name = QStringLiteral("Nodes");
+    } else if (id == QStringLiteral("wasapi_input_capture")) {
+        const AudioPreferences& audio = Preferences::instance().audio;
+        if (!audio.inputDeviceId.empty()) settings["device_id"] = audio.inputDeviceId;
+        name = QStringLiteral("Audio Input");
     } else if (id == QStringLiteral("monitor_capture")) {
         settings["capture_cursor"] = true;
         settings["method"] = 0;

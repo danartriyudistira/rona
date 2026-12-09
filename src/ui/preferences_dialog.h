@@ -2,6 +2,7 @@
 
 #include <QDialog>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 
@@ -18,6 +19,8 @@ private:
     bool apply();
 
     QComboBox* monitorDevice_ = nullptr;
+    QComboBox* inputDevice_ = nullptr;
+    QCheckBox* monitorInputs_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* monitoringState_ = nullptr;
 };

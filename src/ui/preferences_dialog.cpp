@@ -1,8 +1,11 @@
 #include "ui/preferences_dialog.h"
 
 #include <vector>
+#include <cstdio>
+#include <cstdlib>
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -46,6 +49,35 @@ bool monitoringAvailable() {
 #endif
 }
 
+/// OBS's WASAPI input source exposes its capture devices as a property list. Creating a
+/// private probe source is the same enumeration OBS itself uses, so it cannot drift from
+/// the device ids the source accepts.
+std::vector<AudioDevice> inputDevices() {
+    std::vector<AudioDevice> devices;
+#if defined(RONA_HAVE_OBS)
+    obs_source_t* probe =
+        obs_source_create_private("wasapi_input_capture", "Rona Input Devices", nullptr);
+    if (!probe) return devices;
+    obs_properties_t* properties = obs_source_properties(probe);
+    obs_property_t* device = properties ? obs_properties_get(properties, "device_id") : nullptr;
+    if (device && obs_property_get_type(device) == OBS_PROPERTY_LIST) {
+        const size_t count = obs_property_list_item_count(device);
+        for (size_t i = 0; i < count; ++i) {
+            const char* name = obs_property_list_item_name(device, i);
+            const char* value = obs_property_list_item_string(device, i);
+            if (std::getenv("RONA_PREF_DEBUG"))
+                std::fprintf(stderr, "rona-input device[%zu] name=%s value=%s\n", i,
+                             name ? name : "(null)", value ? value : "(null)");
+            if (name && value)
+                devices.push_back(AudioDevice{QString::fromUtf8(name), QString::fromUtf8(value)});
+        }
+    }
+    if (properties) obs_properties_destroy(properties);
+    obs_source_release(probe);
+#endif
+    return devices;
+}
+
 } // namespace
 
 PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
@@ -74,7 +106,18 @@ PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
     monitorDevice_ = new QComboBox(audioPage);
     monitorDevice_->setMinimumWidth(340);
     form->addRow(QStringLiteral("Monitor / output device"), monitorDevice_);
+
+    inputDevice_ = new QComboBox(audioPage);
+    inputDevice_->setMinimumWidth(340);
+    form->addRow(QStringLiteral("Audio input device"), inputDevice_);
     audioLayout->addLayout(form);
+
+    monitorInputs_ = new QCheckBox(
+        QStringLiteral("Monitor audio inputs (speakers/mic feedback risk)"), audioPage);
+    monitorInputs_->setToolTip(
+        QStringLiteral("Off by default. When enabled, audio-input sources play through the "
+                       "selected output device."));
+    audioLayout->addWidget(monitorInputs_);
 
     auto* buttons = new QHBoxLayout();
     buttons->setSpacing(6);
@@ -178,6 +221,22 @@ void PreferencesDialog::refreshDevices() {
                 QStringLiteral("Saved device is not connected; choose an available device."));
         }
     }
+
+    // Input devices are only needed by audio-input clips. The synthetic first item means
+    // "let Windows/OBS use the default endpoint".
+    const QString savedInput = QString::fromStdString(Preferences::instance().audio.inputDeviceId);
+    inputDevice_->clear();
+    inputDevice_->addItem(QStringLiteral("System default"), QString());
+    const std::vector<AudioDevice> inputs = inputDevices();
+    int inputSelected = 0;
+    for (const AudioDevice& device : inputs) {
+        inputDevice_->addItem(device.name, device.id);
+        if (!savedInput.isEmpty() && device.id == savedInput)
+            inputSelected = inputDevice_->count() - 1;
+    }
+    inputDevice_->setCurrentIndex(inputSelected);
+    inputDevice_->setEnabled(true);
+    monitorInputs_->setChecked(Preferences::instance().audio.monitorInputs);
 }
 
 bool PreferencesDialog::apply() {
@@ -197,6 +256,9 @@ bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
     preferences.audio.monitorDeviceId = id.toStdString();
     preferences.audio.monitorDeviceName = name.toStdString();
+    preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
+    preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
+    preferences.audio.monitorInputs = monitorInputs_->isChecked();
     if (!preferences.save()) {
         status_->setText(QStringLiteral("Device applied, but preferences could not be saved."));
         return false;

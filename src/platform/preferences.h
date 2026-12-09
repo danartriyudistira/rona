@@ -9,6 +9,10 @@ namespace rona {
 struct AudioPreferences {
     std::string monitorDeviceId;
     std::string monitorDeviceName;
+    std::string inputDeviceId;
+    std::string inputDeviceName;
+    /// Audio-input sources are not monitored by default (feedback protection).
+    bool monitorInputs = false;
 };
 
 class Preferences {

@@ -1457,6 +1457,12 @@ Tahap pertama preference global sudah aktif.
 - **Audio**: pilih device output/monitoring OBS yang dipakai untuk mendengar Rona, tombol
   **Refresh**, dan **Test tone** (sine 440 Hz lewat bus AudioEngine). Perubahan device
   langsung berlaku; OBS me-reset monitor aktif sehingga bisa ada klik singkat.
+- **Audio input**: pilih device input default yang dipakai source **Audio Input**. Ada opsi
+  **System default** dan centang **Monitor audio inputs** yang default-nya mati untuk
+  mencegah feedback mic ke speaker.
+- Source **Audio Input** (`wasapi_input_capture`) ada di Sources browser dan membuat clip
+  audio input memakai device dari preference. Monitoring-nya mengikuti centang di atas;
+  audio tetap ditangkap walau monitoring dimatikan.
 - Pilihan disimpan di `%APPDATA%/Rona/preferences.json` dan dipakai lagi saat aplikasi
   dibuka. Kalau device tersimpan tidak tersambung, dialog meminta memilih device lain dan
   startup kembali ke default.
