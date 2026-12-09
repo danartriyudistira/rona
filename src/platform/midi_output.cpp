@@ -1,0 +1,184 @@
+#include "platform/midi_output.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+
+namespace rona {
+namespace {
+
+#if defined(_WIN32)
+std::string wideToUtf8(const wchar_t* text) {
+    if (!text) return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (length <= 1) return {};
+    std::string out(static_cast<size_t>(length - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), length, nullptr, nullptr);
+    return out;
+}
+#endif
+
+struct Message {
+    double deliverAt = 0.0; ///< steady-clock seconds
+    uint8_t bytes[3] = {0, 0, 0};
+    uint8_t length = 0;
+};
+
+double nowSeconds() {
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+}
+
+struct Sink {
+    explicit Sink(std::string deviceName) : name(std::move(deviceName)) {
+        worker = std::thread([this] { run(); });
+    }
+    ~Sink() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        cv.notify_all();
+        if (worker.joinable()) worker.join();
+#if defined(_WIN32)
+        if (handle) {
+            midiOutReset(handle);
+            midiOutClose(handle);
+        }
+#endif
+    }
+
+    void push(const Message& message) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (queue.size() >= 4096) return;
+            queue.push_back(message);
+        }
+        cv.notify_one();
+    }
+
+#if defined(_WIN32)
+    bool openIfNeeded() {
+        if (handle) return true;
+        if (nowSeconds() - lastOpenAttempt < 2.0) return false;
+        lastOpenAttempt = nowSeconds();
+        const UINT count = midiOutGetNumDevs();
+        for (UINT i = 0; i < count; ++i) {
+            MIDIOUTCAPSW caps{};
+            if (midiOutGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
+            if (wideToUtf8(caps.szPname) != name) continue;
+            if (midiOutOpen(&handle, i, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
+                if (std::getenv("RONA_MIDI_DEBUG"))
+                    std::fprintf(stderr, "rona-midi: opened %s\n", name.c_str());
+                return true;
+            }
+            if (std::getenv("RONA_MIDI_DEBUG"))
+                std::fprintf(stderr, "rona-midi: could not open %s\n", name.c_str());
+            handle = nullptr;
+            break;
+        }
+        return false;
+    }
+#endif
+
+    void run() {
+        for (;;) {
+            Message message;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock, [this] { return stopping || !queue.empty(); });
+                if (stopping && queue.empty()) return;
+                message = queue.front();
+                queue.pop_front();
+            }
+#if defined(_WIN32)
+            if (!openIfNeeded()) continue;
+            const double wait = message.deliverAt - nowSeconds();
+            if (wait > 0.0005)
+                std::this_thread::sleep_for(std::chrono::microseconds(
+                    static_cast<long long>(std::min(wait, 0.020) * 1000000.0)));
+            if (message.length > 0) {
+                DWORD packed = message.bytes[0];
+                if (message.length > 1) packed |= static_cast<DWORD>(message.bytes[1]) << 8;
+                if (message.length > 2) packed |= static_cast<DWORD>(message.bytes[2]) << 16;
+                if (midiOutShortMsg(handle, packed) != MMSYSERR_NOERROR) {
+                    midiOutReset(handle);
+                    midiOutClose(handle);
+                    handle = nullptr;
+                }
+            }
+#else
+            (void)message;
+#endif
+        }
+    }
+
+    std::string name;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<Message> queue;
+    std::thread worker;
+    bool stopping = false;
+    double lastOpenAttempt = -10.0;
+#if defined(_WIN32)
+    HMIDIOUT handle = nullptr;
+#endif
+};
+
+std::mutex gMutex;
+std::unordered_map<std::string, std::unique_ptr<Sink>> gSinks;
+
+} // namespace
+
+MidiOutput& MidiOutput::instance() {
+    static MidiOutput output;
+    return output;
+}
+
+std::vector<std::string> MidiOutput::devices() const {
+    std::vector<std::string> names;
+#if defined(_WIN32)
+    const UINT count = midiOutGetNumDevs();
+    for (UINT i = 0; i < count; ++i) {
+        MIDIOUTCAPSW caps{};
+        if (midiOutGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
+        names.push_back(wideToUtf8(caps.szPname));
+    }
+#endif
+    return names;
+}
+
+bool MidiOutput::send(const std::string& deviceName, const uint8_t* bytes, size_t length,
+                      double delaySeconds) {
+    if (deviceName.empty() || !bytes || length == 0 || length > 3) return false;
+    Message message;
+    message.deliverAt = nowSeconds() + std::max(0.0, delaySeconds);
+    message.length = static_cast<uint8_t>(length);
+    for (size_t i = 0; i < length; ++i) message.bytes[i] = bytes[i];
+
+    std::lock_guard<std::mutex> lock(gMutex);
+    auto& sink = gSinks[deviceName];
+    if (!sink) sink = std::make_unique<Sink>(deviceName);
+    sink->push(message);
+    return true;
+}
+
+void MidiOutput::shutdown() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gSinks.clear();
+}
+
+} // namespace rona

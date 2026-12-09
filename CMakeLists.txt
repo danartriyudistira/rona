@@ -59,6 +59,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/paths.cpp
     src/platform/preferences.cpp
     src/platform/preferences.h
+    src/platform/midi_output.cpp
+    src/platform/midi_output.h
     src/render/mix_state.h
     src/render/composition_source.cpp
     src/render/audio_engine.cpp

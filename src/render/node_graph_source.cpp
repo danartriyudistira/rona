@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -28,6 +29,7 @@
 #include <QTransform>
 
 #include "core/node_graph.h"
+#include "platform/midi_output.h"
 
 namespace rona::render {
 namespace {
@@ -204,6 +206,7 @@ struct AudioNodeState {
     int midiPitch = -1;
     double midiPhase = 0.0;
     float midiEnv = 0.0f;
+    bool clockStarted = false;
 };
 
 struct MidiPreviewNote {
@@ -212,6 +215,7 @@ struct MidiPreviewNote {
     double length = 0.25;
     float velocity = 0.8f;
 };
+
 
 float waveform(const QString& kind, double phase) {
     const double wrapped = phase - std::floor(phase);
@@ -247,6 +251,134 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             midiNotes[index].push_back(note);
         }
     }
+
+    // MIDI destinations and clock outputs are handled once per block. Notes are scheduled
+    // with a frame offset so the sink can deliver them at the right time instead of all at
+    // the block boundary.
+    if (bpm > 0.0 && rate > 0.0 && !left.empty()) {
+        const double beatsPerSecond = bpm * rate / 60.0;
+        const double startBeat = startTime * bpm / 60.0;
+        const double endBeat =
+            (startTime + static_cast<double>(left.size()) * rate /
+                              static_cast<double>(sampleRate)) *
+            bpm / 60.0;
+
+        struct RoutedMidi {
+            size_t destination = 0;
+            size_t source = 0;
+        };
+        std::vector<RoutedMidi> routes;
+        for (size_t index = 0; index < graph.nodes.size(); ++index) {
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "midi_out") continue;
+            const auto inputs = compiled.inputs.find(index);
+            if (inputs == compiled.inputs.end()) continue;
+            const auto notes = inputs->second.find("notes");
+            if (notes == inputs->second.end()) continue;
+            routes.push_back(RoutedMidi{index, notes->second});
+        }
+
+        struct MidiEvent {
+            double beat = 0.0;
+            size_t destination = 0;
+            uint8_t bytes[3] = {0, 0, 0};
+            uint8_t length = 0;
+        };
+        std::vector<MidiEvent> events;
+        for (const RoutedMidi& route : routes) {
+            const core::NodeGraphNode& destination = graph.nodes[route.destination];
+            const std::string device =
+                destination.data.is_object()
+                    ? destination.data.value("device", std::string())
+                    : std::string();
+            if (device.empty()) continue;
+            const size_t source = route.source;
+            if (source >= graph.nodes.size() || graph.nodes[source].type != "midi_clip")
+                continue;
+            const double loop = std::clamp(
+                static_cast<double>(
+                    paramFloat(graph.nodes[source].params, "length_beats", 4.0f)),
+                0.25, 64.0);
+            const int channel =
+                std::clamp(static_cast<int>(std::lround(
+                               paramFloat(destination.params, "channel", 1.0f))),
+                           1, 16) -
+                1;
+
+            const auto addEvent = [&](double beat, int pitch, int velocity, bool on) {
+                if (beat < startBeat || beat >= endBeat) return;
+                MidiEvent event;
+                event.beat = beat;
+                event.destination = route.destination;
+                event.bytes[0] = static_cast<uint8_t>((on ? 0x90 : 0x80) | channel);
+                event.bytes[1] = static_cast<uint8_t>(std::clamp(pitch, 0, 127));
+                event.bytes[2] =
+                    static_cast<uint8_t>(on ? std::clamp(velocity, 1, 127) : 0);
+                event.length = 3;
+                events.push_back(event);
+            };
+
+            const long long firstPass =
+                static_cast<long long>(std::floor(startBeat / loop)) - 1;
+            const long long lastPass =
+                static_cast<long long>(std::floor(endBeat / loop)) + 1;
+            for (long long pass = firstPass; pass <= lastPass; ++pass) {
+                const double base = static_cast<double>(pass) * loop;
+                for (const MidiPreviewNote& note : midiNotes[source]) {
+                    if (note.start < 0.0 || note.start >= loop) continue;
+                    const double onBeat = base + note.start;
+                    const double offBeat = onBeat + std::max(0.01, note.length);
+                    addEvent(onBeat, note.pitch,
+                             static_cast<int>(std::lround(note.velocity * 127.0)), true);
+                    addEvent(offBeat, note.pitch, 0, false);
+                }
+            }
+        }
+
+        std::sort(events.begin(), events.end(),
+                  [](const MidiEvent& a, const MidiEvent& b) { return a.beat < b.beat; });
+        for (const MidiEvent& event : events) {
+            const core::NodeGraphNode& destination = graph.nodes[event.destination];
+            const std::string device =
+                destination.data.is_object()
+                    ? destination.data.value("device", std::string())
+                    : std::string();
+            if (device.empty()) continue;
+            const double delay =
+                (event.beat - startBeat) / beatsPerSecond +
+                static_cast<double>(paramFloat(destination.params, "offset_ms", 0.0f)) /
+                    1000.0;
+            MidiOutput::instance().send(device, event.bytes, event.length,
+                                        std::max(0.0, delay));
+        }
+
+        std::set<std::string> clockDevices;
+        for (size_t index = 0; index < graph.nodes.size(); ++index) {
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "midi_clock_out") continue;
+            const std::string device =
+                node.data.is_object() ? node.data.value("device", std::string())
+                                      : std::string();
+            if (device.empty() || !clockDevices.insert(device).second) continue;
+            AudioNodeState& state = states[index];
+            if (!state.clockStarted) {
+                const uint8_t start = 0xFA;
+                MidiOutput::instance().send(device, &start, 1, 0.0);
+                state.clockStarted = true;
+            }
+            const long long firstPulse =
+                static_cast<long long>(std::ceil(startBeat * 24.0));
+            const long long lastPulse =
+                static_cast<long long>(std::floor((endBeat - 1e-9) * 24.0));
+            for (long long pulse = firstPulse; pulse <= lastPulse; ++pulse) {
+                const double delay =
+                    (static_cast<double>(pulse) / 24.0 - startBeat) / beatsPerSecond;
+                const uint8_t tick = 0xF8;
+                MidiOutput::instance().send(device, &tick, 1, std::max(0.0, delay));
+            }
+        }
+    }
+
     double time = startTime;
 
     for (size_t i = 0; i < left.size(); ++i) {
@@ -423,6 +555,25 @@ struct NodeGraphSource {
 
     std::atomic<int> loggedError{0};
 };
+
+void sendClockControl(NodeGraphSource* data, const uint8_t* bytes, size_t length) {
+    if (!data) return;
+    std::shared_ptr<const CompiledGraph> compiled;
+    {
+        std::lock_guard<std::mutex> lock(data->graphMutex);
+        compiled = data->compiled;
+    }
+    if (!compiled) return;
+    std::vector<std::string> devices;
+    for (const core::NodeGraphNode& node : compiled->graph.nodes) {
+        if (node.type != "midi_clock_out" || !node.data.is_object()) continue;
+        const std::string device = node.data.value("device", std::string());
+        if (device.empty()) continue;
+        if (std::find(devices.begin(), devices.end(), device) != devices.end()) continue;
+        devices.push_back(device);
+        MidiOutput::instance().send(device, bytes, length, 0.0);
+    }
+}
 
 void audioThreadMain(NodeGraphSource* data);
 
@@ -701,13 +852,25 @@ void nodeRestart(void* p) {
 
 void nodePlayPause(void* p, bool pause) {
     auto* data = static_cast<NodeGraphSource*>(p);
-    if (data) data->playing.store(!pause);
+    if (!data) return;
+    const bool wasPlaying = data->playing.exchange(!pause);
+    if (pause && wasPlaying) {
+        const uint8_t stop = 0xFC;
+        sendClockControl(data, &stop, 1);
+    } else if (!pause && !wasPlaying) {
+        const uint8_t resume = 0xFB;
+        sendClockControl(data, &resume, 1);
+    }
 }
 
 void nodeStop(void* p) {
     auto* data = static_cast<NodeGraphSource*>(p);
     if (!data) return;
-    data->playing.store(false);
+    const bool wasPlaying = data->playing.exchange(false);
+    if (wasPlaying) {
+        const uint8_t stop = 0xFC;
+        sendClockControl(data, &stop, 1);
+    }
     data->videoTime.store(0.0);
     data->audioTime.store(0.0);
     data->audioClockValid.store(false);
@@ -730,6 +893,13 @@ void nodeSetTime(void* p, int64_t milliseconds) {
     data->audioTime.store(seconds);
     data->audioClockValid.store(false);
     data->resetAudioStates.store(true);
+
+    const double beats = seconds * data->bpm.load() / 60.0;
+    const int sixteenths =
+        std::clamp(static_cast<int>(std::lround(beats * 4.0)), 0, 16383);
+    const uint8_t spp[3] = {0xF2, static_cast<uint8_t>(sixteenths & 0x7F),
+                            static_cast<uint8_t>((sixteenths >> 7) & 0x7F)};
+    sendClockControl(data, spp, 3);
 }
 
 const char* nodeName(void*) { return "Rona Nodes"; }

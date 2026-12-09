@@ -1,4 +1,5 @@
 #include "core/midi_file.h"
+#include "platform/midi_output.h"
 #include "ui/node_editor_window.h"
 
 #include <algorithm>
@@ -583,6 +584,8 @@ private:
                     node.data = core::json{{"path", ""},
                                            {"loop_start", 0.0},
                                            {"loop_end", 1.0}};
+                else if (node.type == "midi_out" || node.type == "midi_clock_out")
+                    node.data = core::json{{"device", ""}};
                 graph_.nodes.push_back(std::move(node));
                 selected_ = graph_.nodes.back().id;
                 if (onSelection_) onSelection_();
@@ -958,6 +961,8 @@ void NodeEditorWindow::addNode(const QString& type) {
         node.data = core::json{{"path", ""},
                                {"loop_start", 0.0},
                                {"loop_end", 1.0}};
+    else if (node.type == "midi_out" || node.type == "midi_clock_out")
+        node.data = core::json{{"device", ""}};
     canvas_->graph().nodes.push_back(std::move(node));
     canvas_->selectNode(canvas_->graph().nodes.back().id);
     refreshNodePanel();
@@ -1047,6 +1052,29 @@ void NodeEditorWindow::refreshNodePanel() {
                     });
             paramForm_->addRow(label, button);
         }
+    }
+
+    if (node->type == "midi_out" || node->type == "midi_clock_out") {
+        auto* device = new QComboBox(this);
+        device->addItem(QStringLiteral("(no device)"), QString());
+        const std::vector<std::string> devices = MidiOutput::instance().devices();
+        const QString saved = node->data.is_object()
+                                  ? QString::fromStdString(
+                                        node->data.value("device", std::string()))
+                                  : QString();
+        for (const std::string& name : devices) {
+            const QString label = QString::fromStdString(name);
+            device->addItem(label, label);
+            if (label == saved) device->setCurrentIndex(device->count() - 1);
+        }
+        connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, device, id = node->id](int) {
+                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        target->data["device"] =
+                            device->currentData().toString().toStdString();
+                    canvas_->notify();
+                });
+        paramForm_->addRow(QStringLiteral("MIDI device"), device);
     }
 
     if (node->type == "midi_clip") {

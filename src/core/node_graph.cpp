@@ -162,6 +162,11 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("original_bpm", "Original BPM", 20.0f, 300.0f, 120.0f),
          floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
          floatParam("pitch", "Pitch", -24.0f, 24.0f, 0.0f)}));
+    out.push_back(audioNode(
+        "midi_out", "MIDI Out", {{"notes", NodePortType::Midi}}, {},
+        {floatParam("channel", "Channel", 1.0f, 16.0f, 1.0f),
+         floatParam("offset_ms", "Offset (ms)", -50.0f, 50.0f, 0.0f)}));
+    out.push_back(audioNode("midi_clock_out", "MIDI Clock Out", {}, {}, {}));
 
     return out;
 }

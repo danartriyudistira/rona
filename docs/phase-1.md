@@ -1492,8 +1492,13 @@ Tahap awal komposisi di dalam node editor:
   MIDI Out belum diimplementasikan.
 - Trigger clip mengaktifkan layer dan menyetel waktu Node source ke posisi project saat
   itu; komposisi tidak di-reset ke nol.
-- Masih kurang: MIDI Out/Clock, audio loop/warp, polyphony, dan sinkronisasi transport
-  sample-accurate.
+- Port MIDI Out dan MIDI Clock sudah tersedia sebagai node:
+  - **MIDI Out** menerima note dari Midi Clip, device/channel per node, offset ms.
+  - **MIDI Clock Out** mengirim 24 PPQN, Start/Stop/Continue, dan Song Position Pointer
+    dari transport project. Hanya satu clock node yang aktif per device (runtime memilih
+    yang pertama).
+  - Device MIDI dipilih dari combo di panel node; daftarnya dari WinMM.
+- Masih kurang: audio loop/warp, polyphony, dan sinkronisasi transport sample-accurate.
 
 ### Gaya slider Resolume
 
