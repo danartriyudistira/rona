@@ -768,61 +768,6 @@ void MainWindow::buildUi() {
     centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
 
-    // Performance strip: master level and A/B crossfader belong with the layers, not in
-    // the monitor panel, so the whole mixing surface is in one place.
-    auto* performance = new QFrame(central);
-    performance->setObjectName(QStringLiteral("performanceStrip"));
-    performance->setStyleSheet(QStringLiteral(
-        "QFrame#performanceStrip{background:#17171A;border:1px solid #232326;"
-        "border-radius:4px;}"));
-    auto* performanceLayout = new QHBoxLayout(performance);
-    performanceLayout->setContentsMargins(8, 3, 8, 3);
-    performanceLayout->setSpacing(8);
-
-    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), performance);
-    masterLabel->setStyleSheet(
-        QStringLiteral("color:#8E8E93;font-size:10px;font-weight:600;border:none;"));
-    performanceLayout->addWidget(masterLabel);
-
-    masterSlider_ = new FlatSlider(Qt::Horizontal, performance);
-    masterSlider_->setRange(0, 100);
-    masterSlider_->setValue(static_cast<int>(comp_.master * 100.0f));
-    masterSlider_->setMinimumWidth(120);
-    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.master = static_cast<float>(v) / 100.0f;
-        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
-    });
-    performanceLayout->addWidget(masterSlider_, 1);
-
-    masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), performance);
-    masterPct_->setFixedWidth(38);
-    masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    masterPct_->setStyleSheet(QStringLiteral("color:#FFFFFF;font-size:10px;border:none;"));
-    performanceLayout->addWidget(masterPct_);
-
-    auto* crossA = new QLabel(QStringLiteral("A"), performance);
-    crossA->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;border:none;"));
-    performanceLayout->addWidget(crossA);
-
-    crossfader_ = new FlatSlider(Qt::Horizontal, performance);
-    crossfader_->setRange(0, 100);
-    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
-    crossfader_->setMinimumWidth(120);
-    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
-    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
-    });
-    crossfader_->installEventFilter(this);
-    performanceLayout->addWidget(crossfader_, 1);
-
-    auto* crossB = new QLabel(QStringLiteral("B"), performance);
-    crossB->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;border:none;"));
-    performanceLayout->addWidget(crossB);
-
-    centralLayout->addWidget(performance);
-
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
     // With no fixed central widget the dock areas share the full window.
@@ -2396,14 +2341,70 @@ void MainWindow::rebuildGrid() {
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(0);
 
-    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL (Esc x2)"), headerContent_);
-    clearAll->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
+    // Top-left corner of the grid header: clear all plus the live master and crossfader,
+    // all on the same line. They stay inside the strip width so the column headers keep
+    // their alignment with the cells below.
+    auto* corner = new QWidget(headerContent_);
+    corner->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
+    corner->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    auto* cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setContentsMargins(6, 4, 6, 4);
+    cornerLayout->setSpacing(6);
+
+    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL"), corner);
+    clearAll->setFixedSize(74, 24);
+    clearAll->setToolTip(QStringLiteral("Clear all layers (Esc x2)"));
     clearAll->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#3A3A39;border:none;color:#C8C8C8;"
-        "font-size:12px;text-align:left;padding-left:8px;}"
+        "QPushButton{background:#2E2E2E;border:1px solid #4A4A4A;border-radius:3px;"
+        "color:#C8C8C8;font-size:9px;}"
         "QPushButton:hover{background:#454545;color:#FFFFFF;}"));
     connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
-    headerLayout->addWidget(clearAll);
+    cornerLayout->addWidget(clearAll);
+
+    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), corner);
+    masterLabel->setStyleSheet(
+        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    cornerLayout->addWidget(masterLabel);
+
+    masterSlider_ = new FlatSlider(Qt::Horizontal, corner);
+    masterSlider_->setRange(0, 100);
+    masterSlider_->setValue(static_cast<int>(comp_.master * 100.0f));
+    masterSlider_->setMinimumWidth(50);
+    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.master = static_cast<float>(v) / 100.0f;
+        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
+    });
+    cornerLayout->addWidget(masterSlider_, 1);
+
+    masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), corner);
+    masterPct_->setFixedWidth(30);
+    masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    masterPct_->setStyleSheet(
+        QStringLiteral("color:#FFFFFF;font-size:9px;background:transparent;"));
+    cornerLayout->addWidget(masterPct_);
+
+    auto* crossA = new QLabel(QStringLiteral("A"), corner);
+    crossA->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    cornerLayout->addWidget(crossA);
+
+    crossfader_ = new FlatSlider(Qt::Horizontal, corner);
+    crossfader_->setRange(0, 100);
+    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
+    crossfader_->setMinimumWidth(50);
+    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
+    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
+    });
+    crossfader_->installEventFilter(this);
+    cornerLayout->addWidget(crossfader_, 1);
+
+    auto* crossB = new QLabel(QStringLiteral("B"), corner);
+    crossB->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    cornerLayout->addWidget(crossB);
+
+    headerLayout->addWidget(corner);
 
     for (int c = 0; c < cols; ++c) {
         auto* header = new ColumnHeader(c, headerContent_);

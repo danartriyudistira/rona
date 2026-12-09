@@ -161,9 +161,10 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
   tab) memakai title bar sebagai header/drag handle. Group dan Effects (masih placeholder)
   tidak dimasukkan ke layout atau menu **Panels**, tetapi dock-nya tetap ada agar layout
   lama dan test float tidak rusak.
-- **Monitor**: tombol Play dan Cue dihapus; strip preview tinggal waktu + scrub. Slider
-  **Master** dan **Crossfader A/B** pindah ke bagian bawah **Layer Control**, sejajar
-  dengan grid layer dan deck, jadi semua kontrol mixing ada di satu tempat.
+- **Monitor**: tombol Play dan Cue dihapus; strip preview tinggal waktu + scrub.
+- **Layer Control**: sel header kiri kini berisi **CLEAR ALL**, **MASTER**, dan
+  **Crossfader A/B** dalam satu baris, sejajar dengan header kolom. Lebar sel tetap
+  sama dengan kolom strip supaya header kolom dan cell di bawahnya tidak bergeser.
 - **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
   berisi clip Cables tetap dibuka dan editornya tetap jalan.
 
