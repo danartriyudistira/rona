@@ -252,6 +252,7 @@ private:
     QComboBox* canvasPreset_ = nullptr;
     /// Layer tab: controls for the selected layer (pan and column-trigger mode are only here).
     QWidget* layerPanel_ = nullptr;
+    QWidget* layerBody_ = nullptr;
     QLabel* layerNameLabel_ = nullptr;
     QComboBox* layerBlendCombo_ = nullptr;
     QSlider* layerOpacitySlider_ = nullptr;

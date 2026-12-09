@@ -468,6 +468,7 @@ public:
             applyOpen(!open_);
             if (onToggle_) onToggle_(open_);
         });
+        applyOpen(true);
     }
 
     /// Programmatic state change; does not notify the toggle callback.
@@ -479,6 +480,7 @@ public:
     }
 
     QVBoxLayout* body() const { return bodyLayout_; }
+    QWidget* bodyWidget() const { return body_; }
 
 private:
     void applyOpen(bool open) {
@@ -1066,11 +1068,10 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
-    auto* canvasTitle = new QLabel(QStringLiteral("Composition"), compPage);
-    canvasTitle->setStyleSheet(
-        QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
-                       "padding:4px 6px;"));
-    compLayout->addWidget(canvasTitle);
+    // Collapsible green sections, like Resolume's inspector groups.
+    auto* canvasSection = new InspectorSection(QStringLiteral("Composition"), compPage);
+    compLayout->addWidget(canvasSection);
+    QVBoxLayout* canvasBody = canvasSection->body();
 
     auto* presetRow = new QHBoxLayout();
     auto* presetLabel = new QLabel(QStringLiteral("Preset"), compPage);
@@ -1086,7 +1087,7 @@ void MainWindow::buildUi() {
     canvasPreset_->addItem(QStringLiteral("Custom"), QVariant());
     presetRow->addWidget(presetLabel);
     presetRow->addWidget(canvasPreset_, 1);
-    compLayout->addLayout(presetRow);
+    canvasBody->addLayout(presetRow);
 
     auto* sizeRow = new QHBoxLayout();
     auto* sizeLabel = new QLabel(QStringLiteral("Size"), compPage);
@@ -1104,7 +1105,7 @@ void MainWindow::buildUi() {
     sizeRow->addWidget(canvasWidth_, 1);
     sizeRow->addWidget(new QLabel(QStringLiteral("x"), compPage));
     sizeRow->addWidget(canvasHeight_, 1);
-    compLayout->addLayout(sizeRow);
+    canvasBody->addLayout(sizeRow);
 
     auto* canvasNote = new QLabel(
         QStringLiteral("Kanvas adalah frame output. Monitor hanya menampilkannya (Fit/Fill); "
@@ -1113,15 +1114,13 @@ void MainWindow::buildUi() {
         compPage);
     canvasNote->setWordWrap(true);
     canvasNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-    compLayout->addWidget(canvasNote);
+    canvasBody->addWidget(canvasNote);
 
     // Audio buses: layers route to a bus (Ableton-style track -> bus -> master). Master is
     // implicit; only the custom buses live here.
-    auto* busTitle = new QLabel(QStringLiteral("Audio Buses"), compPage);
-    busTitle->setStyleSheet(
-        QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
-                       "padding:4px 6px;"));
-    compLayout->addWidget(busTitle);
+    auto* busSection = new InspectorSection(QStringLiteral("Audio Buses"), compPage);
+    compLayout->addWidget(busSection);
+    QVBoxLayout* busBody = busSection->body();
 
     auto* busRow = new QHBoxLayout();
     busList_ = new QListWidget(compPage);
@@ -1136,7 +1135,7 @@ void MainWindow::buildUi() {
     busButtons->addWidget(busRemoveButton_);
     busButtons->addStretch();
     busRow->addLayout(busButtons);
-    compLayout->addLayout(busRow);
+    busBody->addLayout(busRow);
 
     auto* busGrid = new QGridLayout();
     busGrid->setHorizontalSpacing(8);
@@ -1171,7 +1170,7 @@ void MainWindow::buildUi() {
     busMuteCheck_ = new QCheckBox(QStringLiteral("Mute bus"), compPage);
     busMuteCheck_->setStyleSheet(smallStyle);
     busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
-    compLayout->addLayout(busGrid);
+    busBody->addLayout(busGrid);
 
     compLayout->addStretch();
     propertiesTabs_->addTab(compPage, QStringLiteral("Composition"));
@@ -1262,16 +1261,15 @@ void MainWindow::buildUi() {
         pageLayout->setContentsMargins(6, 6, 6, 6);
         pageLayout->setSpacing(4);
 
-        auto* title = new QLabel(QStringLiteral("Layer"), layerPanel_);
-        title->setStyleSheet(
-            QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
-                           "padding:4px 6px;"));
-        pageLayout->addWidget(title);
+        auto* layerSection = new InspectorSection(QStringLiteral("Layer"), layerPanel_);
+        pageLayout->addWidget(layerSection);
+        QVBoxLayout* layerBody = layerSection->body();
+        layerBody_ = layerSection->bodyWidget();
 
         layerNameLabel_ = new QLabel(QStringLiteral("No layer selected"), layerPanel_);
         layerNameLabel_->setStyleSheet(
             QStringLiteral("color:#FFFFFF;font-size:12px;font-weight:600;"));
-        pageLayout->addWidget(layerNameLabel_);
+        layerBody->addWidget(layerNameLabel_);
 
         auto* grid = new QGridLayout();
         grid->setHorizontalSpacing(8);
@@ -1330,7 +1328,7 @@ void MainWindow::buildUi() {
         grid->addWidget(outText, 6, 0);
         grid->addWidget(layerAudioOutCombo_, 6, 1, 1, 2);
 
-        pageLayout->addLayout(grid);
+        layerBody->addLayout(grid);
 
         auto* note = new QLabel(
             QStringLiteral("Pan menggeser audio layer kiri/kanan. Column mengatur apakah "
@@ -1339,7 +1337,7 @@ void MainWindow::buildUi() {
             layerPanel_);
         note->setWordWrap(true);
         note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        pageLayout->addWidget(note);
+        layerBody->addWidget(note);
         pageLayout->addStretch();
         propertiesTabs_->addTab(layerPanel_, QStringLiteral("Layer"));
 
@@ -5682,7 +5680,9 @@ void MainWindow::refreshLayerPanel() {
         }
     }
 
-    layerPanel_->setEnabled(have);
+    // Disable the controls, not the section header: the green panel must stay collapsible
+    // even when no layer is selected.
+    if (layerBody_) layerBody_->setEnabled(have);
     layerNameLabel_->setText(have ? QString::fromStdString(layer.name)
                                   : QStringLiteral("No layer selected"));
     const QSignalBlocker blockOpacity(layerOpacitySlider_);

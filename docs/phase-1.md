@@ -1377,4 +1377,9 @@ OBS:
   tab aktif, status).
 - Berlaku ke seluruh slider: Master, Crossfader, scrub preview, transport clip,
   Opacity/V/A/M/Pan layer, volume/pan bus, serta semua parameter clip.
+- **Semua header panel hijau bisa di-collapse**: Composition, Audio Buses, Layer, dan
+  section-section di tab Clip (Source, Video, Audio, Transport, Transform, Virtual Input).
+  Klik header untuk menutup/membuka isi; status section Clip diingat selama sesi. Header
+  Layer tetap bisa diklik walau tidak ada layer terpilih (hanya kontrol di dalamnya yang
+  disable).
 - Screenshot: `docs/ref/states/clip-sliders.png`, `layer-panel.png`, `audio-buses.png`.
