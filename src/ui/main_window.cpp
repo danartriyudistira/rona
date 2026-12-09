@@ -818,8 +818,9 @@ void MainWindow::buildUi() {
     deckBar->addStretch();
 
     gridHost_ = new QWidget(central);
-    centralLayout->addWidget(gridHost_, 1);
+    centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
+    centralLayout->addStretch(1);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -2379,6 +2380,13 @@ void MainWindow::rebuildGrid() {
     bodyScroll_->setWidget(rowContent_);
     outer->addWidget(bodyScroll_, 1);
 
+    // Layer Control follows its content height: the deck bar sits directly under the last
+    // row, and adding/removing layers grows or shrinks the panel instead of leaving a gap.
+    const int gridContentHeight = metrics::kHeaderHeight + metrics::kGapY + layers *
+                                  metrics::kCellHeight + layers * metrics::kGapY + 32;
+    gridHost_->setMaximumHeight(gridContentHeight);
+    gridHost_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+
     // Indicators for active layers scrolled out of view.
     topIndicator_ = new QLabel(bodyScroll_->viewport());
     bottomIndicator_ = new QLabel(bodyScroll_->viewport());
@@ -2397,7 +2405,24 @@ void MainWindow::rebuildGrid() {
     connect(headerScroll_->horizontalScrollBar(), &QScrollBar::valueChanged,
             bodyScroll_->horizontalScrollBar(), &QScrollBar::setValue);
 
-    if (centralLayout_) centralLayout_->insertWidget(0, gridHost_, 1);
+    if (centralLayout_) {
+        centralLayout_->insertWidget(0, gridHost_, 0);
+        centralLayout_->activate();
+        if (QWidget* content = centralLayout_->parentWidget()) {
+            int deckHeight = 0;
+            for (int i = 1; i < centralLayout_->count(); ++i) {
+                if (QLayoutItem* item = centralLayout_->itemAt(i)) {
+                    if (item->layout()) deckHeight = item->sizeHint().height();
+                }
+            }
+            const QMargins margins = centralLayout_->contentsMargins();
+            const int spacing = centralLayout_->spacing();
+            const int total = margins.top() + margins.bottom() + gridContentHeight +
+                              deckHeight + spacing * 2;
+            content->setMaximumHeight(total);
+            content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+        }
+    }
     QTimer::singleShot(0, this, &MainWindow::updateEdgeIndicators);
 }
 

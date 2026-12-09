@@ -1444,7 +1444,9 @@ dalam satu wadah:
 - Tidak ada central widget tetap: area dock mengisi seluruh jendela, sehingga panel mana
   pun bisa mengambil posisi utama dan sisanya menyesuaikan.
 - Di dalam **Layer Control**, bar deck (`Deck 1` dan tombol `+`) berada di bawah grid clip,
-  mengikuti susunan deck di bagian bawah seperti Arena.
+  mengikuti susunan deck di bagian bawah seperti Arena. Tinggi panel mengikuti jumlah layer
+  (header + baris clip + deck); bila layer bertambah/berkurang panel ikut membesar/mengecil,
+  jadi tidak ada ruang kosong antara baris layer dan deck.
 
 ### Gaya slider Resolume
 
