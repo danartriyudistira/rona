@@ -338,6 +338,16 @@ QString sourceTypeLabel(const core::json& source) {
     return id;
 }
 
+/// Slim dock title bar. The title bar is kept because it is the drag handle for moving a
+/// panel between dock areas and floating it; the style only trims it down so a tabified
+/// panel does not show a second heavy bar above its content.
+void styleDockTitle(QDockWidget* dock) {
+    if (!dock) return;
+    dock->setStyleSheet(QStringLiteral(
+        "QDockWidget::title{background:#26262A;padding:2px 6px;font-size:10px;"
+        "color:#B8B8BE;}"));
+}
+
 /// Sources browser list whose entries can be dragged onto an empty clip cell. The drag
 /// payload is just the OBS source id so the grid does not need the list model.
 class SourceListWidget : public QListWidget {
@@ -758,6 +768,7 @@ void MainWindow::buildUi() {
                             QDockWidget::DockWidgetClosable);
     mixerDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
     mixerDock_->setWidget(central);
+    styleDockTitle(mixerDock_);
     addDockWidget(Qt::LeftDockWidgetArea, mixerDock_);
 
     // Every inspector/browser tab is a dock, so panels can be reordered, tabbed together,
@@ -775,6 +786,7 @@ void MainWindow::buildUi() {
                                QDockWidget::DockWidgetFloatable |
                                QDockWidget::DockWidgetClosable);
     monitorsDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    styleDockTitle(monitorsDock_);
 
     auto* monitors = new QWidget(monitorsDock_);
     auto* monitorLayout = new QVBoxLayout(monitors);
@@ -1449,20 +1461,7 @@ void MainWindow::buildUi() {
                           QDockWidget::DockWidgetClosable);
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setWidget(content);
-        // A tabified panel already shows its title in the tab bar; the extra title bar
-        // only eats vertical space. Restore it while floating so the window can be moved
-        // and closed.
-        auto applyCompactTitleBar = [dock](bool floating) {
-            if (floating) {
-                dock->setTitleBarWidget(nullptr);
-            } else {
-                auto* empty = new QWidget(dock);
-                empty->setFixedHeight(0);
-                dock->setTitleBarWidget(empty);
-            }
-        };
-        applyCompactTitleBar(false);
-        connect(dock, &QDockWidget::topLevelChanged, dock, applyCompactTitleBar);
+        styleDockTitle(dock);
         return dock;
     };
 
