@@ -4604,7 +4604,7 @@ void MainWindow::openProjectPath(const QString& path) {
             clip.source = core::json{{"type", "cables"},
                                      {"id", "browser_source"},
                                      {"settings", std::move(settings)}};
-            placeClipAt(0, 0, std::move(clip));
+            placeClipAt(0, 0, std::move(clip), true);
         });
     }
     // Test hook: show the Composition tab and/or set a canvas size without clicking.
@@ -6786,7 +6786,8 @@ bool MainWindow::placeClip(core::Clip clip) {
     comp_.layers[layer].clips[col] = std::move(clip);
     lastCell_ = std::make_pair(layer, col);
     refreshGrid();
-    trigger(layer, col);
+    // Loading a source into a cell must not start it: the composition monitor stays as it
+    // is until the user triggers the cell.
     rebuildInspector();
     return true;
 }
@@ -6949,7 +6950,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     const std::string localFile = stringSetting(settings, "local_file");
 
     const bool placed = layer >= 0 && column >= 0
-                            ? placeClipAt(layer, column, std::move(clip))
+                            ? placeClipAt(layer, column, std::move(clip), false)
                             : placeClip(std::move(clip));
     if (placed && mediaSource && !localFile.empty()) ensureProxyForLastClip(localFile);
 }
@@ -6959,7 +6960,6 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     if (layer >= static_cast<int>(comp_.layers.size())) return;
 
     int slot = column;
-    int first = -1;
     bool firstFile = true;
     for (const QString& path : paths) {
         const bool media = isMediaFile(path);
@@ -6977,12 +6977,11 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
         core::Clip clip = html ? makeBrowserClip(path)
                                : media ? makeVideoClip(path) : makeImageClip(path);
         if (!placeClipAt(layer, slot, std::move(clip), false)) break;
-        if (first < 0) first = slot;
         if (media) ensureProxyForLastClip(path.toStdString());
         firstFile = false;
         ++slot;
     }
-    if (first >= 0) trigger(layer, first);
+    // No trigger: dropping or adding files preloads the cells only.
 }
 
 void MainWindow::addVideosDialog() {

@@ -1233,3 +1233,11 @@ di layer mana pun jatuh kembali ke composition, sehingga PREVIEW tampak sama den
 Composition/Program. Sekarang klik area kecil/title pada cell langsung menampilkan gambar
 clip tersebut di PREVIEW tanpa memengaruhi output. Scene selection tetap dirender ke
 texture privat dan tidak pernah masuk ke scene output.
+
+### Load source tidak auto-trigger
+
+Menaruh source baru ke cell (Add Media, drop file, File browser, atau source dari tab Sources)
+sekarang hanya **memuat dan menyeleksi** cell. Tidak ada `trigger()` otomatis, jadi
+Composition/Program dan Preview tidak berubah sampai cell diklik. `placeClipAt` default
+`fire=false`; satu-satunya pemanggil yang meminta trigger eksplisit adalah hook uji Cables.
+Clip yang di-load tetap muncul di grid dan mengisi inspector.

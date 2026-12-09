@@ -92,7 +92,7 @@ private:
     void applyColumnLocked(int column);
     void cancelQueuesLocked();
     bool placeClip(core::Clip clip);
-    bool placeClipAt(int layer, int column, core::Clip clip, bool fire = true);
+    bool placeClipAt(int layer, int column, core::Clip clip, bool fire = false);
     LayerStrip* makeLayerStrip(int layer);
     void selectLayer(int layer);
     void selectCell(int layer, int column);
