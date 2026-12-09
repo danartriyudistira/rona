@@ -296,8 +296,10 @@ These stay as brief-defined behaviour with the proposed palette until approved.
 Approved by the user ("semua rekomendasi") on 2026-12-09. Implemented in
 `src/ui/layout_metrics.h`, `layer_strip.*`, `mini_fader.*`, `icon_button.*`,
 `column_header.*`, `clip_cell.*`, `main_window.*` and `theme.*`. `docs/ref/rona-grid.png`
-and `docs/ref/states/` hold the final screenshots. Known deviations are listed at the end
-of `docs/phase-1.md` (flat preview background instead of checkerboard, shorter monitor
-bodies because the pane carries extra transport/master controls, layer/group preview
-approximated with the active clip, gear/autopilot placeholders, transition time edited
-through the T dialog).
+and `docs/ref/states/` hold the final screenshots. The preview source selector was later
+removed on request and replaced by an **Apply Transform** button in the preview title bar;
+Preview always follows the selection (Studio: selection only; Live: selection or
+composition). Known deviations are listed at the end of `docs/phase-1.md` (flat preview
+background instead of checkerboard, shorter monitor bodies because the pane carries extra
+transport/master controls, layer/group preview approximated with the active clip,
+gear/autopilot placeholders, transition time edited through the T dialog).

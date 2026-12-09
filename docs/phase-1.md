@@ -1156,11 +1156,12 @@ palette are in `docs/ref/ui-spec.md`. Final screenshot: `docs/ref/rona-grid.png`
 - Trigger: thumbnail triggers and does not move the preview. `View > Follow triggers`
   enables preview-follow (default off). Column triggers honour `layer.ignore_column` and
   `clip.ignore_column`. Retrigger restarts; empty slots eject through the transition.
-- Preview panel: `Preview Monitor` + source selector (Selected Clip / Layer / Group /
-  Composition / Output), preview transport (Play/Cue/time/scrub; disabled when the clip
-  is live to keep the output untouched), footer Fit/Edit, Composition Monitor, master and
-  crossfader. Live/Studio moved to `View > Studio mode (legacy)`; Take stays only in the
-  legacy Studio layout. Transform gizmo is off until `Edit` is enabled.
+- Preview panel: `Preview Monitor` dengan tombol **Apply Transform** di baris judul
+  (menggantikan dropdown sumber), transport preview (Play/Cue/time/scrub; disable saat clip
+  live agar output tidak tersentuh), footer Live/Studio/Fit/Edit, `Program Monitor`, master
+  dan crossfader. Tidak ada dropdown sumber: preview selalu mengikuti seleksi (Studio hanya
+  seleksi; Live seleksi atau komposisi bila tidak ada seleksi). Transform gizmo mati sampai
+  `Edit` diaktifkan.
 - Browser Sources/Effects/Files moved under the monitors in the right pane, matching the
   reference; the bottom dock is the inspector only.
 
@@ -1207,13 +1208,15 @@ Kontrol mode dikembalikan ke panel (sebelumnya hanya di menu View):
 
 - **Live** dan **Studio** ada di footer **Preview Monitor**, di kanan teks
   `PREVIEW - ...`, sebelum tombol Fit/Edit. Keduanya exclusive.
-- **Take** ada di footer **Composition Monitor** (berubah menjadi **Program Monitor** di
-  Studio), hanya tampil saat Studio. Ctrl+Enter tetap bekerja di Studio.
-- **Live**: preview menampilkan sumber yang dipilih (Selected Clip/Layer) atau Composition
-  sesuai selector; monitor program menampilkan komposisi live. Take disembunyikan.
+- **Apply Transform** ada di baris judul Preview Monitor (menggantikan dropdown sumber).
+  Di Studio tombol ini mengambil transform/komposisi saat ini ke program; di Live tombol
+  disable karena output sudah mengikuti transform secara live. Ctrl+Enter tetap bekerja di
+  Studio.
+- **Live**: preview menampilkan seleksi bila ada, atau komposisi bila tidak ada seleksi.
+  Monitor Composition menampilkan komposisi live.
 - **Studio**: preview **hanya** menampilkan seleksi (clip/layer). Tanpa seleksi panel
-  menampilkan "No selection" (hitam). Selector sumber dinonaktifkan supaya preview tidak
-  berpindah ke komposisi. Monitor program menampilkan snapshot hasil Take; trigger/edit
-  tidak mengubah program sampai Take ditekan. Masuk Studio otomatis men-take komposisi
-  live saat itu.
+  menampilkan "No selection" (hitam). Monitor Program menampilkan snapshot hasil Apply
+  Transform; trigger/edit tidak mengubah program sampai tombol ditekan. Masuk Studio
+  otomatis men-take komposisi live saat itu.
+- Tidak ada lagi dropdown `Selected Clip` / `Selected Layer` / `Composition` di preview.
 - `View > Studio mode` tetap ada dan tersinkron dengan tombol footer.

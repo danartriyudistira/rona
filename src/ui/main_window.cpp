@@ -528,7 +528,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT"))
         resize(1911, 1002);
     else
-        resize(1600, 1000);
+        resize(1900, 990);
 
     const QString autoSource = qEnvironmentVariable("RONA_ADD_SOURCE");
     if (!autoSource.isEmpty())
@@ -799,18 +799,22 @@ void MainWindow::buildUi() {
     auto [previewTitleRow, previewTitleLayout] = makeMonitorTitle(QStringLiteral("Preview Monitor"));
     previewHeader_ = new QLabel(QStringLiteral("Preview Monitor"), previewTitleRow);
     previewHeader_->hide();
-    previewSourceBox_ = new QComboBox(previewTitleRow);
-    previewSourceBox_->addItems({QStringLiteral("Selected Clip"), QStringLiteral("Selected Layer"),
-                                 QStringLiteral("Selected Group"), QStringLiteral("Composition"),
-                                 QStringLiteral("Output")});
-    previewSourceBox_->setFixedSize(118, 19);
-    previewSourceBox_->setStyleSheet(QStringLiteral(
-        "QComboBox{background:#202020;border:1px solid #3A3B3F;border-radius:2px;"
-        "color:#C8C8C8;font-size:10px;padding-left:4px;}"));
-    previewSourceBox_->setToolTip(QStringLiteral("Preview source"));
-    previewTitleLayout->addWidget(previewSourceBox_);
-    connect(previewSourceBox_, &QComboBox::currentIndexChanged, this,
-            [this](int) { applyPreviewSource(); });
+    applyTransformButton_ = new QPushButton(QStringLiteral("Apply Transform"), previewTitleRow);
+    applyTransformButton_->setFixedSize(112, 19);
+    applyTransformButton_->setToolTip(
+        QStringLiteral("Take the current transform into the program (Studio)"));
+    applyTransformButton_->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#202020;border:1px solid #3A3B3F;border-radius:2px;"
+        "color:#C8C8C8;font-size:10px;}"
+        "QPushButton:hover{border-color:#80FFD2;color:#FFFFFF;}"
+        "QPushButton:disabled{color:#6E6E73;border-color:#28282B;}"));
+    applyTransformButton_->setEnabled(false);
+    previewTitleLayout->addWidget(applyTransformButton_);
+    connect(applyTransformButton_, &QPushButton::clicked, this, [this] {
+        if (!studioMode_) return;
+        render::takeProgram(mix_);
+        setStatusNotice(QStringLiteral("Transform applied to program"), 2.0);
+    });
     monitorLayout->addWidget(previewTitleRow);
 
     previewFrame_ = new QFrame(monitors);
@@ -975,19 +979,6 @@ void MainWindow::buildUi() {
     outputRes_->setStyleSheet(
         QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
     outputFooterLayout->addWidget(outputRes_, 1);
-    takeButton_ = new QPushButton(QStringLiteral("Take"), outputFooter);
-    takeButton_->setToolTip(
-        QStringLiteral("Legacy Studio: send PREVIEW to PROGRAM (Ctrl+Enter)"));
-    takeButton_->setFixedSize(42, 18);
-    takeButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
-        "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
-    takeButton_->hide();
-    outputFooterLayout->addWidget(takeButton_);
-    connect(takeButton_, &QPushButton::clicked, this, [this] {
-        render::takeProgram(mix_);
-        setStatusNotice(QStringLiteral("Taken to program"), 2.0);
-    });
     monitorLayout->addWidget(outputFooter);
 
     auto* takeAction = new QAction(this);
@@ -1320,12 +1311,11 @@ void MainWindow::buildUi() {
 }
 
 void MainWindow::applyDefaultSizes() {
-    resizeDocks({monitorsDock_}, {qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 660 : 360},
-                Qt::Horizontal);
+    const bool reference = qEnvironmentVariableIsSet("RONA_REF_LAYOUT");
+    resizeDocks({monitorsDock_}, {reference ? 660 : 640}, Qt::Horizontal);
     resizeDocks({bottomDock_}, {318}, Qt::Vertical);
     if (bottomSplit_) bottomSplit_->setSizes({900, 480});
-    resize(qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 1911 : 1700,
-           qEnvironmentVariableIsSet("RONA_REF_LAYOUT") ? 1002 : 1000);
+    resize(reference ? 1911 : 1900, reference ? 1002 : 990);
 }
 
 void MainWindow::saveLayout() {
@@ -1571,10 +1561,6 @@ void MainWindow::selectLayer(int layer) {
     }
     rebuildInspector();
     refreshGrid();
-    if (previewSourceBox_ && previewSourceBox_->currentIndex() != 1) {
-        const QSignalBlocker block(previewSourceBox_);
-        previewSourceBox_->setCurrentIndex(1);
-    }
     applyPreviewSource();
 }
 
@@ -2350,10 +2336,6 @@ void MainWindow::setPreview(int layer, int column) {
         changed = true;
     }
     if (changed) {
-        if (previewSourceBox_ && previewSourceBox_->currentIndex() != 0) {
-            const QSignalBlocker block(previewSourceBox_);
-            previewSourceBox_->setCurrentIndex(0);
-        }
         rebuildInspector();
         refreshGrid();
         applyPreviewSource();
@@ -2383,33 +2365,26 @@ void MainWindow::setTransformEditing(bool on) {
 
 void MainWindow::applyPreviewSource() {
     if (!clipPreview_) return;
-    const int mode = previewSourceBox_ ? previewSourceBox_->currentIndex() : 0;
-    bool selection = false;
     bool hasPreviewClip = false;
-    QString kind = QStringLiteral("Composition");
     QString clipName;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         hasPreviewClip = mix_.preview.clip.has_value();
-        const bool wantsSelection = mode <= 1 || studioMode_;
-        if (wantsSelection && hasPreviewClip) {
-            selection = true;
-            clipName = QString::fromStdString(mix_.preview.clip->name);
-            kind = mode == 1 ? QStringLiteral("Layer") : QStringLiteral("Clip");
-        } else if (mode == 2) {
-            kind = QStringLiteral("Group");
-        } else if (mode == 4) {
-            kind = QStringLiteral("Output");
-        }
-        if (studioMode_ && !hasPreviewClip) kind = QStringLiteral("No selection");
+        if (hasPreviewClip) clipName = QString::fromStdString(mix_.preview.clip->name);
     }
-    // Studio preview is the selection only; Live follows the selector (selection when
-    // available, composition otherwise).
-    clipPreview_->setSelectionCanvas(studioMode_ || selection);
-    clipPreview_->setProgramCanvas(mode == 4 && studioMode_);
+    // Studio preview is the selection only; Live shows the selection when one exists and
+    // falls back to the composition. There is no source selector any more.
+    clipPreview_->setSelectionCanvas(studioMode_ || hasPreviewClip);
+    clipPreview_->setProgramCanvas(false);
     if (previewInfo_) {
-        QString text = QStringLiteral("PREVIEW - %1").arg(kind);
-        if (!clipName.isEmpty()) text += QStringLiteral(" - %1").arg(clipName);
+        QString text = QStringLiteral("PREVIEW - ");
+        if (hasPreviewClip) {
+            text += QStringLiteral("Selection - %1").arg(clipName);
+        } else if (studioMode_) {
+            text += QStringLiteral("No selection");
+        } else {
+            text += QStringLiteral("Composition");
+        }
         text += QStringLiteral(" - %1x%2").arg(comp_.width).arg(comp_.height);
         previewInfo_->setText(text);
     }
@@ -2865,12 +2840,6 @@ void MainWindow::updateProgramLabel() {
     const QString label = studioMode_ ? QStringLiteral("PROGRAM") : QStringLiteral("COMPOSITION");
     outputRes_->setText(
         QStringLiteral("%1  %2x%3 - %4").arg(label).arg(comp_.width).arg(comp_.height).arg(fit));
-    if (previewInfo_ && previewSourceBox_ && previewSourceBox_->currentIndex() >= 2) {
-        previewInfo_->setText(QStringLiteral("PREVIEW - %1 - %2x%3")
-                                  .arg(previewSourceBox_->currentText())
-                                  .arg(comp_.width)
-                                  .arg(comp_.height));
-    }
 }
 
 void MainWindow::watchCablesExport(const QString& path, uint64_t clipId) {
@@ -3196,7 +3165,7 @@ void MainWindow::setStudioMode(bool on) {
     }
     // Both modes keep PREVIEW and PROGRAM on screen; only PROGRAM's content differs: the taken
     // snapshot in studio, the live canvas in Live.
-    if (takeButton_) takeButton_->setVisible(on);
+    if (applyTransformButton_) applyTransformButton_->setEnabled(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         mix_.studioMode = on;
@@ -3209,19 +3178,6 @@ void MainWindow::setStudioMode(bool on) {
     // so a transform on the preview is visible on the program immediately (Resolume style).
     if (clipPreview_) {
         clipPreview_->setProgramCanvas(false);
-        if (previewSourceBox_) {
-            previewSourceBox_->setEnabled(!on);
-            previewSourceBox_->setToolTip(
-                on ? QStringLiteral("Studio always previews the selected clip or layer")
-                   : QStringLiteral("Preview source"));
-            if (on) {
-                const int target = lastCell_ ? 0 : (selectedLayer_ >= 0 ? 1 : 0);
-                if (previewSourceBox_->currentIndex() != target) {
-                    const QSignalBlocker block(previewSourceBox_);
-                    previewSourceBox_->setCurrentIndex(target);
-                }
-            }
-        }
         applyPreviewSource();
     }
     if (preview_) preview_->setProgramCanvas(on);

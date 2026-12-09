@@ -267,7 +267,7 @@ private:
     int selectedLayer_ = -1;
     int selectedColumn_ = -1;
     bool followTriggers_ = false;
-    QComboBox* previewSourceBox_ = nullptr;
+    QPushButton* applyTransformButton_ = nullptr;
     QLabel* previewInfo_ = nullptr;
     QLabel* monitorFps_ = nullptr;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
@@ -343,7 +343,6 @@ private:
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
-    QPushButton* takeButton_ = nullptr;
     QPushButton* transformButton_ = nullptr;
     QAction* transformEditAction_ = nullptr;
     bool transformEditing_ = false;
