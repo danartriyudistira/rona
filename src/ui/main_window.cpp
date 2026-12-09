@@ -698,6 +698,10 @@ void MainWindow::buildUi() {
             errorColumn_.assign(comp_.layers.size(), std::nullopt);
             previewCell_.reset();
             lastCell_.reset();
+            mix_.activeColumn = -1;
+            mix_.queuedColumn = -1;
+            selectedLayer_ = -1;
+            selectedColumn_ = -1;
             projectPath_.clear();
             ++proxyToken_;
             transportRuntime_.clear();
@@ -724,6 +728,8 @@ void MainWindow::buildUi() {
             mix_.sourceUpdates.clear();
                     render::clearExternalPlayheads();
         }
+        rebuildGrid();
+        refreshGrid();
         rebuildInspector();
         setWindowTitle(QStringLiteral("Rona"));
         syncCanvasSize();
@@ -4989,6 +4995,10 @@ void MainWindow::openProjectPath(const QString& path) {
         mix_.thumbs.clear();
         mix_.previewCommands.clear();
         mix_.sourceUpdates.clear();
+        mix_.activeColumn = -1;
+        mix_.queuedColumn = -1;
+        selectedLayer_ = -1;
+        selectedColumn_ = -1;
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
         lastCell_.reset();
