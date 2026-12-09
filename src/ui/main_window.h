@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QPoint>
 #include <QPointer>
 #include <QStringList>
 #include <cstdint>
@@ -25,6 +26,8 @@ class QFrame;
 class QPushButton;
 class QScreen;
 class QDockWidget;
+class QTabBar;
+class QRubberBand;
 class QTabWidget;
 class QEvent;
 class QScrollArea;
@@ -96,6 +99,14 @@ private:
     void applyDefaultDockLayout();
     /// Brings a dock to the front, activating its tab when it shares an area.
     void showPanelDock(QDockWidget* dock);
+    /// Dock a dragged panel tab: tabify with the dock under the cursor, dock to the nearest
+    /// edge of the window, or float it when dropped outside.
+    void finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos);
+    /// Rubber band showing where a dragged panel tab will land.
+    void updateDockDropBand(QDockWidget* dock, const QPoint& globalPos);
+    /// A tabbed panel shows the tab bar as its only header; a lone dock needs its own
+    /// title bar back so it can still be moved.
+    void refreshDockHeaders();
     bool clipPanelVisible() const;
     void clearAllLayers();
     void applyColumnLocked(int column);
@@ -264,13 +275,20 @@ private:
     QDockWidget* monitorsDock_ = nullptr;
     QVBoxLayout* monitorsLayout_ = nullptr;
     QDockWidget* mixerDock_ = nullptr;
-    QDockWidget* compositionDock_ = nullptr;
-    QDockWidget* layerDock_ = nullptr;
+    QDockWidget* compositionDock_ = nullptr;    QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
     QDockWidget* groupDock_ = nullptr;
     QDockWidget* sourcesDock_ = nullptr;
     QDockWidget* effectsDock_ = nullptr;
     QDockWidget* filesDock_ = nullptr;
+    /// Panel-tab drag state. A tab is the only header of a docked panel, so dragging it is
+    /// what moves the panel between dock areas.
+    QTabBar* dragTabBar_ = nullptr;
+    QDockWidget* dragTabDock_ = nullptr;
+    QPoint dragTabPress_;
+    bool dragTabActive_ = false;
+    QRubberBand* dockDropBand_ = nullptr;
+    QTimer* dockHeaderTimer_ = nullptr;
     /// Composition tab: the project canvas (its size is the output frame).
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;

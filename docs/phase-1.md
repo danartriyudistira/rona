@@ -155,10 +155,12 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
 - **Clip tab**: ringkasan klip di atas (nama, Layer/Column, tipe sumber), seksi **Source**
   terbuka default, **Transport** dan **Transform** tetap terlipat. Tab tidak lagi terlihat
   kosong saat dibuka.
-- **Dock**: title bar tetap ada karena itu pegangan drag untuk memindah panel antar area
-  dock dan melepasnya jadi jendela; tampilannya dibuat tipis supaya tidak terasa seperti
-  bar kedua. Group dan Effects (masih placeholder) tidak dimasukkan ke layout atau menu
-  **Panels**, tetapi dock-nya tetap ada agar layout lama dan test float tidak rusak.
+- **Dock**: tidak ada judul ganda. Panel yang di-tab memakai tab bar sebagai satu-satunya
+  header; drag tab memindah panel ke area lain (tabify dengan panel di bawah kursor) atau
+  melepasnya jadi jendela bila dilepas di luar window. Panel yang berdiri sendiri (tanpa
+  tab) memakai title bar sebagai header/drag handle. Group dan Effects (masih placeholder)
+  tidak dimasukkan ke layout atau menu **Panels**, tetapi dock-nya tetap ada agar layout
+  lama dan test float tidak rusak.
 - **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
   berisi clip Cables tetap dibuka dan editornya tetap jalan.
 

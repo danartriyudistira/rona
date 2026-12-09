@@ -1,6 +1,7 @@
 #include "ui/main_window.h"
 
 #include <QColor>
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -42,6 +43,7 @@
 #include <QSettings>
 #include <QFileSystemWatcher>
 #include <QProcess>
+#include <QRubberBand>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -49,6 +51,7 @@
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
@@ -604,6 +607,13 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::buildUi() {
+    // Dock headers are decided after tab groups settle, so layout changes debounce into a
+    // single refresh instead of racing addDockWidget/tabifyDockWidget.
+    dockHeaderTimer_ = new QTimer(this);
+    dockHeaderTimer_->setSingleShot(true);
+    dockHeaderTimer_->setInterval(30);
+    connect(dockHeaderTimer_, &QTimer::timeout, this, &MainWindow::refreshDockHeaders);
+
     // --- menus ---
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("File"));
     auto* newProjectAction = fileMenu->addAction(QStringLiteral("New"));
@@ -1462,6 +1472,14 @@ void MainWindow::buildUi() {
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setWidget(content);
         styleDockTitle(dock);
+        // Header choice is decided after the layout settles: a tabbed panel shows the tab
+        // bar only, while a lone dock gets its title bar back so it can still be moved.
+        connect(dock, &QDockWidget::topLevelChanged, dock, [this](bool) {
+            if (dockHeaderTimer_) dockHeaderTimer_->start();
+        });
+        connect(dock, &QDockWidget::visibilityChanged, dock, [this](bool) {
+            if (dockHeaderTimer_) dockHeaderTimer_->start();
+        });
         return dock;
     };
 
@@ -1609,12 +1627,166 @@ void MainWindow::applyDefaultDockLayout() {
         if (dock) dock->show();
     compositionDock_->raise();
     sourcesDock_->raise();
+    refreshDockHeaders();
 }
 
 void MainWindow::showPanelDock(QDockWidget* dock) {
     if (!dock) return;
     dock->show();
     dock->raise();
+    if (dockHeaderTimer_) dockHeaderTimer_->start();
+}
+
+void MainWindow::updateDockDropBand(QDockWidget* dock, const QPoint& globalPos) {
+    if (!dock || !dockDropBand_) return;
+    QRect band;
+    bool overSelf =
+        (dock->isVisible() && dock->rect().contains(dock->mapFromGlobal(globalPos)));
+    if (dragTabBar_ && dragTabBar_->isVisible() &&
+        dragTabBar_->rect().contains(dragTabBar_->mapFromGlobal(globalPos)))
+        overSelf = true;
+
+    if (!overSelf) {
+        QDockWidget* target = nullptr;
+        for (QDockWidget* candidate : findChildren<QDockWidget*>()) {
+            if (!candidate || candidate == dock || candidate->isFloating() ||
+                !candidate->isVisible())
+                continue;
+            if (candidate->rect().contains(candidate->mapFromGlobal(globalPos))) {
+                target = candidate;
+                break;
+            }
+        }
+        if (target) {
+            band = QRect(target->mapTo(this, QPoint(0, 0)), target->size());
+        } else if (rect().contains(mapFromGlobal(globalPos))) {
+            const QPoint local = mapFromGlobal(globalPos);
+            const int distances[4] = {local.x(), width() - local.x(), local.y(),
+                                      height() - local.y()};
+            int nearest = 0;
+            for (int i = 1; i < 4; ++i)
+                if (distances[i] < distances[nearest]) nearest = i;
+            switch (nearest) {
+                case 0: band = QRect(0, 0, width() / 4, height()); break;
+                case 1: band = QRect(width() * 3 / 4, 0, width() / 4, height()); break;
+                case 2: band = QRect(0, 0, width(), height() / 4); break;
+                default: band = QRect(0, height() * 3 / 4, width(), height() / 4); break;
+            }
+        }
+    }
+
+    if (band.isNull()) {
+        dockDropBand_->hide();
+    } else {
+        dockDropBand_->setGeometry(band);
+        dockDropBand_->show();
+    }
+}
+
+void MainWindow::finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos) {
+    if (!dock) return;
+    if (!rect().contains(mapFromGlobal(globalPos))) {
+        // Released outside the window: float it there. The native title bar comes back so
+        // the window can be moved and docked again.
+        QPoint target = globalPos - QPoint(dock->width() / 2, 12);
+        if (QScreen* screen = QGuiApplication::screenAt(globalPos)) {
+            const QRect area = screen->availableGeometry();
+            target.setX(std::clamp(target.x(), area.left(),
+                                   std::max(area.left(), area.right() - dock->width() + 1)));
+            target.setY(std::clamp(target.y(), area.top(),
+                                   std::max(area.top(), area.bottom() - dock->height() + 1)));
+        }
+        dock->setFloating(true);
+        dock->setTitleBarWidget(nullptr);
+        dock->move(target);
+        dock->show();
+        dock->raise();
+        refreshDockHeaders();
+        return;
+    }
+
+    bool overSelf =
+        (dock->isVisible() && dock->rect().contains(dock->mapFromGlobal(globalPos)));
+    if (dragTabBar_ && dragTabBar_->isVisible() &&
+        dragTabBar_->rect().contains(dragTabBar_->mapFromGlobal(globalPos)))
+        overSelf = true;
+    if (overSelf) return;
+
+    QDockWidget* target = nullptr;
+    for (QDockWidget* candidate : findChildren<QDockWidget*>()) {
+        if (!candidate || candidate == dock || candidate->isFloating() ||
+            !candidate->isVisible())
+            continue;
+        if (candidate->rect().contains(candidate->mapFromGlobal(globalPos))) {
+            target = candidate;
+            break;
+        }
+    }
+
+    if (target) {
+        const Qt::DockWidgetArea area = dockWidgetArea(target);
+        if (area != Qt::NoDockWidgetArea) {
+            addDockWidget(area, dock);
+            tabifyDockWidget(target, dock);
+            dock->show();
+            dock->raise();
+            refreshDockHeaders();
+            return;
+        }
+    }
+
+    const QPoint local = mapFromGlobal(globalPos);
+    const int distances[4] = {local.x(), width() - local.x(), local.y(),
+                              height() - local.y()};
+    int nearest = 0;
+    for (int i = 1; i < 4; ++i)
+        if (distances[i] < distances[nearest]) nearest = i;
+    static const Qt::DockWidgetArea kAreas[4] = {
+        Qt::LeftDockWidgetArea, Qt::RightDockWidgetArea, Qt::TopDockWidgetArea,
+        Qt::BottomDockWidgetArea};
+    addDockWidget(kAreas[nearest], dock);
+    dock->show();
+    dock->raise();
+    refreshDockHeaders();
+}
+
+void MainWindow::refreshDockHeaders() {
+    if (!compositionDock_) return;
+    const QList<QDockWidget*> docks = {compositionDock_, layerDock_,      clipDock_,
+                                       sourcesDock_,     filesDock_,      groupDock_,
+                                       effectsDock_};
+    for (QDockWidget* dock : docks) {
+        if (!dock) continue;
+        bool tabbed = false;
+        if (!dock->isFloating()) {
+            for (QTabBar* bar : findChildren<QTabBar*>()) {
+                if (!bar || !bar->isVisible() ||
+                    bar->metaObject()->className() != QLatin1String("QMainWindowTabBar"))
+                    continue;
+                bool found = false;
+                for (int i = 0; i < bar->count(); ++i) {
+                    if (bar->tabText(i) == dock->windowTitle()) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) continue;
+                tabbed = bar->count() >= 2;
+                break;
+            }
+        }
+        QWidget* current = dock->titleBarWidget();
+        if (tabbed) {
+            if (!current) {
+                auto* empty = new QWidget(dock);
+                empty->setFixedHeight(0);
+                dock->setTitleBarWidget(empty);
+            }
+        } else if (current) {
+            dock->setTitleBarWidget(nullptr);
+            styleDockTitle(dock);
+        }
+    }
 }
 
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
@@ -1646,6 +1818,7 @@ void MainWindow::restoreLayout() {
         // new panels, so fall back to the factory arrangement.
         if (restoreState(state, kLayoutStateVersion)) layoutRestored_ = true;
     }
+    refreshDockHeaders();
 }
 
 void MainWindow::resetLayout() {
@@ -1671,6 +1844,61 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // A docked panel shows only its tab, so the tab itself is the drag handle. Dragging a
+    // tab moves that panel to another dock area (tabifying with the dock under the cursor)
+    // or floats it when released outside the window.
+    if (auto* bar = qobject_cast<QTabBar*>(watched);
+        bar && bar->metaObject()->className() == QLatin1String("QMainWindowTabBar")) {
+        const auto dockForTab = [this](const QString& title) -> QDockWidget* {
+            for (QDockWidget* dock : findChildren<QDockWidget*>()) {
+                if (!dock || dock->isFloating()) continue;
+                if (dock->windowTitle() == title) return dock;
+            }
+            return nullptr;
+        };
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const int index = bar->tabAt(mouse->position().toPoint());
+                dragTabBar_ = bar;
+                dragTabDock_ = index >= 0 ? dockForTab(bar->tabText(index)) : nullptr;
+                dragTabPress_ = mouse->globalPosition().toPoint();
+                dragTabActive_ = false;
+            }
+        } else if (event->type() == QEvent::MouseMove && watched == dragTabBar_ &&
+                   dragTabDock_) {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->buttons() & Qt::LeftButton) {
+                const QPoint global = mouse->globalPosition().toPoint();
+                if (!dragTabActive_ &&
+                    (global - dragTabPress_).manhattanLength() >=
+                        QApplication::startDragDistance()) {
+                    dragTabActive_ = true;
+                    if (!dockDropBand_) {
+                        dockDropBand_ = new QRubberBand(QRubberBand::Rectangle, this);
+                        dockDropBand_->setStyleSheet(
+                            QStringLiteral("QRubberBand{border:2px solid #80FFD2;"
+                                           "background:rgba(128,255,210,26);}"));
+                    }
+                }
+                if (dragTabActive_) {
+                    updateDockDropBand(dragTabDock_, global);
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && watched == dragTabBar_) {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            QDockWidget* dock = dragTabDock_;
+            const bool dragged = dragTabActive_ && dock != nullptr;
+            const QPoint global = mouse->globalPosition().toPoint();
+            if (dragged) finishDockTabDrag(dock, global);
+            dragTabDock_ = nullptr;
+            dragTabBar_ = nullptr;
+            dragTabActive_ = false;
+            if (dockDropBand_) dockDropBand_->hide();
+            if (dragged) return true;
+        }
+    }
     if (event->type() == QEvent::Wheel) {
         // Any wheel inside the Clip inspector scrolls the panel; it must never change a
         // combo box or spin box value while mixing.
@@ -1682,6 +1910,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     }
+    if (watched == this && event->type() == QEvent::LayoutRequest && dockHeaderTimer_)
+        dockHeaderTimer_->start();
     if (watched == crossfader_ && event->type() == QEvent::MouseButtonDblClick) {
         crossfader_->setValue(50);
         return true;
