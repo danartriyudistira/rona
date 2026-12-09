@@ -1372,8 +1372,11 @@ void MainWindow::clearAllLayers() {
     mix_.preview.clip.reset();
     mix_.preview.generation++;
     previewCell_.reset();
+    mix_.activeColumn = -1;
+    mix_.queuedColumn = -1;
     for (auto& error : errorColumn_) error.reset();
     refreshGrid();
+    if (studioMode_) render::takeProgram(mix_);
     applyPreviewSource();
 }
 LayerStrip* MainWindow::makeLayerStrip(int layer) {
@@ -1582,6 +1585,12 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
         // A structural move cancels pending quantised launches so no queue points at a cell
         // whose content changed.
         cancelQueuesLocked();
+        if (errorColumn_.size() > static_cast<size_t>(fromLayer))
+            errorColumn_[fromLayer].reset();
+        if (errorColumn_.size() > static_cast<size_t>(toLayer))
+            errorColumn_[toLayer].reset();
+        autopilotBags_.erase(fromLayer);
+        autopilotBags_.erase(toLayer);
 
         std::swap(fromClips[fromColumn], toClips[toColumn]);
         if (mix_.layers.size() < comp_.layers.size())
@@ -2109,7 +2118,15 @@ void MainWindow::tick() {
         for (const auto& event : events) {
             if (event.kind == render::MixEventKind::Ended) {
                 handleEndedLocked(event.layer, event.clip_id);
+                if (event.layer < mix_.layers.size() && mix_.layers[event.layer].active) {
+                    const size_t column = *mix_.layers[event.layer].active;
+                    if (event.layer < comp_.layers.size() &&
+                        column < comp_.layers[event.layer].clips.size() &&
+                        comp_.layers[event.layer].clips[column])
+                        setPreview(static_cast<int>(event.layer), static_cast<int>(column));
+                }
                 changed = true;
+                triggeredNow = true;
             } else if (event.kind == render::MixEventKind::Error) {
                 if (event.layer < mix_.layers.size() && event.layer < errorColumn_.size())
                     errorColumn_[event.layer] = mix_.layers[event.layer].active;
@@ -2160,7 +2177,11 @@ void MainWindow::tick() {
                                       : static_cast<double>(clip->autopilot_duration);
             if (length > 0.05 && time_ - rt.active_since >= length) {
                 advanceAutopilotLocked(l, *clip);
+                if (rt.active && *rt.active < comp_.layers[l].clips.size() &&
+                    comp_.layers[l].clips[*rt.active])
+                    setPreview(static_cast<int>(l), static_cast<int>(*rt.active));
                 changed = true;
+                triggeredNow = true;
             }
         }
 
@@ -6923,6 +6944,11 @@ bool MainWindow::placeClip(core::Clip clip) {
     int layer = addLayerBox_ ? addLayerBox_->currentIndex() : 0;
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) layer = 0;
 
+    // A layer may have fewer slots than the composition columns (older projects); loading a
+    // clip must use the existing empty grid slots before adding another column.
+    for (auto& l : comp_.layers)
+        if (l.clips.size() < comp_.columns.size()) l.clips.resize(comp_.columns.size());
+
     int col = firstEmptyColumn(layer);
     if (col < 0) {
         layer = firstLayerWithEmptySlot();
@@ -6940,6 +6966,8 @@ bool MainWindow::placeClip(core::Clip clip) {
     clip.id = comp_.next_id++;
     comp_.layers[layer].clips[col] = std::move(clip);
     lastCell_ = std::make_pair(layer, col);
+    selectedLayer_ = layer;
+    selectedColumn_ = col;
     refreshGrid();
     // Loading a source into a cell must not start it: the composition monitor stays as it
     // is until the user triggers the cell.
@@ -6950,14 +6978,31 @@ bool MainWindow::placeClip(core::Clip clip) {
 bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+    if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return false;
 
     auto& clips = comp_.layers[layer].clips;
-    if (column < 0 || column >= static_cast<int>(clips.size())) return false;
+    if (clips.size() < comp_.columns.size()) clips.resize(comp_.columns.size());
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
 
     clip.id = comp_.next_id++;
     clips[column] = std::move(clip);
+    if (mix_.layers.size() > static_cast<size_t>(layer)) {
+        auto& rt = mix_.layers[layer];
+        if (rt.active == static_cast<size_t>(column)) {
+            // Replacing the playing cell must not silently start the new clip.
+            rt.active.reset();
+            rt.clip_id = 0;
+            rt.generation++;
+        }
+    }
     lastCell_ = std::make_pair(layer, column);
+    selectedLayer_ = layer;
+    selectedColumn_ = column;
+    if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+        previewCell_->second == static_cast<size_t>(column)) {
+        mix_.preview.clip = *clips[column];
+        mix_.preview.generation++;
+    }
     refreshGrid();
     if (fire) trigger(layer, column);
     rebuildInspector();
@@ -7261,6 +7306,7 @@ void MainWindow::clearLayer(int layer) {
         if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
     }
     refreshGrid();
+    if (studioMode_) render::takeProgram(mix_);
 }
 void MainWindow::renameLayer(int layer) {
     QString current;
@@ -7305,6 +7351,7 @@ void MainWindow::ejectLayer(int layer) {
     rt.queuedClear = false;
     if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
     refreshGrid();
+    if (studioMode_) render::takeProgram(mix_);
 }
 
 void MainWindow::clearClip(int layer, int column) {
@@ -7321,8 +7368,17 @@ void MainWindow::clearClip(int layer, int column) {
         }
     }
     clips[column].reset();
+    if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+        previewCell_->second == static_cast<size_t>(column)) {
+        previewCell_.reset();
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+    }
+    if (lastCell_ && lastCell_->first == layer && lastCell_->second == column)
+        lastCell_.reset();
     refreshGrid();
     rebuildInspector();
+    applyPreviewSource();
 }
 
 void MainWindow::copyClip(int layer, int column) {
@@ -7351,6 +7407,13 @@ void MainWindow::pasteClip(int layer, int column) {
     pasted.id = comp_.next_id++;
     clips[column] = pasted;
     lastCell_ = std::make_pair(layer, column);
+    selectedLayer_ = layer;
+    selectedColumn_ = column;
+    if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+        previewCell_->second == static_cast<size_t>(column)) {
+        mix_.preview.clip = pasted;
+        mix_.preview.generation++;
+    }
     std::string file;
     if (pasted.source.contains("settings") && pasted.source["settings"].is_object())
         file = stringSetting(pasted.source["settings"], "local_file");
@@ -7386,6 +7449,13 @@ void MainWindow::duplicateClip(int layer, int column) {
     copy.id = comp_.next_id++;
     comp_.layers[layer].clips[target] = copy;
     lastCell_ = std::make_pair(layer, target);
+    selectedLayer_ = layer;
+    selectedColumn_ = target;
+    if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+        previewCell_->second == static_cast<size_t>(target)) {
+        mix_.preview.clip = copy;
+        mix_.preview.generation++;
+    }
     std::string file;
     if (copy.source.contains("settings") && copy.source["settings"].is_object())
         file = stringSetting(copy.source["settings"], "local_file");

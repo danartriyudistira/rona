@@ -108,7 +108,7 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
     gear_->setToolTip(QStringLiteral("Layer settings"));
     autopilot_->setToolTip(QStringLiteral("Autopilot"));
     prev_->setToolTip(QStringLiteral("Previous clip"));
-    playPause_->setToolTip(QStringLiteral("Play / pause layer"));
+    playPause_->setToolTip(QStringLiteral("Play / restart layer"));
     next_->setToolTip(QStringLiteral("Next clip"));
     connect(next_, &IconButton::clicked, this, &LayerStrip::transportNext);
 

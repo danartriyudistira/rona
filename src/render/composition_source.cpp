@@ -1778,15 +1778,31 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         source = sourceForClip(ctx, clip, time);
     }
 
-    // Nothing isolatable: show the composition so the monitor is never dead.
+    // No selection: the selection preview is black. In Studio the user only sees the
+    // selected source; falling back to the composition here would make PREVIEW look like
+    // PROGRAM even though the footer says "No selection".
     if (!haveClip || !source) {
         if (ctx->selectionItem) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;
             ctx->selectionSource = nullptr;
         }
-        ctx->selectionFrameValid = false;
-        return renderCanvas(ctx);
+        const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+        const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+        if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (!ctx->selectionTr) return nullptr;
+        gs_texture_t* texture = nullptr;
+        gs_texrender_reset(ctx->selectionTr);
+        if (gs_texrender_begin(ctx->selectionTr, width, height)) {
+            vec4 black;
+            vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+            gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+            gs_texrender_end(ctx->selectionTr);
+            texture = gs_texrender_get_texture(ctx->selectionTr);
+        }
+        ctx->selectionFrame = frame;
+        ctx->selectionFrameValid = texture != nullptr;
+        return texture;
     }
 
     if (ctx->selectionSource != source) {
