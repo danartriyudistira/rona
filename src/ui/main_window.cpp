@@ -5845,6 +5845,24 @@ void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
     }
 }
 
+void MainWindow::forgetClipState(uint64_t clipId) {
+    if (clipId == 0) return;
+    thumbs_.erase(clipId);
+    nativeMutedIds_.erase(clipId);
+    nativePan_.erase(clipId);
+    videoSync_.erase(clipId);
+    endedHandled_.erase(clipId);
+    speedChangedAt_.erase(clipId);
+    speedBefore_.erase(clipId);
+    virtualInputs_.erase(clipId);
+    transportRuntime_.erase(clipId);
+    transportRuntime_.erase(clipId | 0x8000000000000000ull);
+    if (scrubClipId_ == clipId) {
+        scrubClipId_ = 0;
+        uiScrubActive_ = false;
+    }
+}
+
 void MainWindow::updateUndoActions() {    if (undoAction_) {
         undoAction_->setEnabled(!undoStack_.empty());
         undoAction_->setText(undoStack_.empty()
@@ -7945,7 +7963,9 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
 
     clip.id = comp_.next_id++;
+    const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
     clips[column] = std::move(clip);
+    forgetClipState(replacedId);
     if (mix_.layers.size() > static_cast<size_t>(layer)) {
         auto& rt = mix_.layers[layer];
         if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
@@ -8322,6 +8342,7 @@ void MainWindow::clearClip(int layer, int column) {
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
     auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size())) return;
+    const uint64_t removedId = clips[column] ? clips[column]->id : 0;
     if (layer < static_cast<int>(mix_.layers.size())) {
         auto& rt = mix_.layers[layer];
         if (rt.active && *rt.active == static_cast<size_t>(column)) {
@@ -8331,6 +8352,7 @@ void MainWindow::clearClip(int layer, int column) {
         }
     }
     clips[column].reset();
+    forgetClipState(removedId);
     if (layer < static_cast<int>(mix_.layers.size())) {
         auto& rt = mix_.layers[layer];
         // A pending launch for this cell must not fire an empty slot.
@@ -8376,7 +8398,9 @@ void MainWindow::pasteClip(int layer, int column) {
         }
     }
     pasted.id = comp_.next_id++;
+    const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
     clips[column] = pasted;
+    forgetClipState(replacedId);
     lastCell_ = std::make_pair(layer, column);
     selectedLayer_ = layer;
     selectedColumn_ = column;

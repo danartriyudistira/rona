@@ -208,6 +208,9 @@ private:
     /// Keeps an internally probed value (media duration) out of the undo history: it is not a
     /// user edit, so the baseline copy absorbs it without pushing a snapshot.
     void absorbUndoMetadata(uint64_t clipId, double mediaSecs);
+    /// Drops per-clip runtime/UI state when the clip is deleted or replaced, so long
+    /// sessions cannot accumulate entries for ids that no longer exist.
+    void forgetClipState(uint64_t clipId);
     static bool sameStructure(const core::Composition& a, const core::Composition& b);
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
