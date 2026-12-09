@@ -62,13 +62,30 @@ FitRegion fitRegion(float canvasW, float canvasH, float viewW, float viewH, FitM
 /// English label for the UI ("Fit", "Fill", "1:1", "Stretch").
 const char* fitModeName(FitMode mode);
 
+/// The transform subset of a clip, without the source JSON/modulation. The render thread
+/// computes geometry from this each frame instead of copying a whole Clip.
+struct ClipGeometry {
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float scale_x = 100.0f;
+    float scale_y = 100.0f;
+    float rotation_z = 0.0f;
+    int width = 0;
+    int height = 0;
+    int resize_mode = 1;
+};
+
 /// Base fit of `sourceW x sourceH` inside `compW x compH` for the clip's resize mode and
 /// box, then the clip's scale and position applied. Rotation is stored, not baked in.
+TransformRect clipItemRect(const ClipGeometry& geometry, float compW, float compH,
+                           float sourceW, float sourceH);
 TransformRect clipItemRect(const Clip& clip, float compW, float compH, float sourceW,
                            float sourceH);
 
 /// The fitted size before the clip's scale, so a scale drag can convert a pixel size back
 /// into a percentage.
+void clipBaseSize(const ClipGeometry& geometry, float compW, float compH, float sourceW,
+                  float sourceH, float& width, float& height);
 void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, float sourceH,
                   float& width, float& height);
 

@@ -50,16 +50,16 @@ const char* fitModeName(FitMode mode) {
     }
 }
 
-void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, float sourceH,
-                  float& width, float& height) {
+void clipBaseSize(const ClipGeometry& geometry, float compW, float compH, float sourceW,
+                  float sourceH, float& width, float& height) {
     width = 0.0f;
     height = 0.0f;
     if (sourceW <= 0.0f || sourceH <= 0.0f || compW <= 0.0f || compH <= 0.0f) return;
 
     // An explicit box wins over the resize mode, like the inspector implies.
-    if (clip.width > 0 || clip.height > 0) {
-        width = static_cast<float>(std::max(clip.width, 0));
-        height = static_cast<float>(std::max(clip.height, 0));
+    if (geometry.width > 0 || geometry.height > 0) {
+        width = static_cast<float>(std::max(geometry.width, 0));
+        height = static_cast<float>(std::max(geometry.height, 0));
         if (width <= 0.0f)
             width = height * sourceW / sourceH;
         else if (height <= 0.0f)
@@ -67,7 +67,7 @@ void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, flo
         return;
     }
 
-    switch (std::clamp(clip.resize_mode, 0, 3)) {
+    switch (std::clamp(geometry.resize_mode, 0, 3)) {
     case 0: { // Fill: cover the canvas, edges cropped
         const float scale = std::max(compW / sourceW, compH / sourceH);
         width = sourceW * scale;
@@ -91,32 +91,55 @@ void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, flo
     }
 
     // Box explicitly sized on one axis only keeps the source aspect.
-    if (clip.width > 0 && clip.height <= 0 && height > 0.0f) {
+    if (geometry.width > 0 && geometry.height <= 0 && height > 0.0f) {
         height = width * sourceH / sourceW;
-    } else if (clip.height > 0 && clip.width <= 0 && width > 0.0f) {
+    } else if (geometry.height > 0 && geometry.width <= 0 && width > 0.0f) {
         width = height * sourceW / sourceH;
     }
 }
 
-TransformRect clipItemRect(const Clip& clip, float compW, float compH, float sourceW,
-                           float sourceH) {
+void clipBaseSize(const Clip& clip, float compW, float compH, float sourceW, float sourceH,
+                  float& width, float& height) {
+    ClipGeometry geometry;
+    geometry.width = clip.width;
+    geometry.height = clip.height;
+    geometry.resize_mode = clip.resize_mode;
+    clipBaseSize(geometry, compW, compH, sourceW, sourceH, width, height);
+}
+
+TransformRect clipItemRect(const ClipGeometry& geometry, float compW, float compH,
+                           float sourceW, float sourceH) {
     TransformRect rect;
     rect.cx = compW * 0.5f;
     rect.cy = compH * 0.5f;
-    rect.rotation = clip.rotation_z;
+    rect.rotation = geometry.rotation_z;
 
     float width = 0.0f;
     float height = 0.0f;
-    clipBaseSize(clip, compW, compH, sourceW, sourceH, width, height);
+    clipBaseSize(geometry, compW, compH, sourceW, sourceH, width, height);
     if (width <= 0.0f || height <= 0.0f) return rect;
 
-    rect.w = width * std::clamp(clip.scale_x, 0.0f, 400.0f) / 100.0f;
-    rect.h = height * std::clamp(clip.scale_y, 0.0f, 400.0f) / 100.0f;
+    rect.w = width * std::clamp(geometry.scale_x, 0.0f, 400.0f) / 100.0f;
+    rect.h = height * std::clamp(geometry.scale_y, 0.0f, 400.0f) / 100.0f;
 
     // Position is a percentage of the composition size, so it is monitor independent.
-    rect.cx += std::clamp(clip.pos_x, -400.0f, 400.0f) * compW / 100.0f;
-    rect.cy += std::clamp(clip.pos_y, -400.0f, 400.0f) * compH / 100.0f;
+    rect.cx += std::clamp(geometry.pos_x, -400.0f, 400.0f) * compW / 100.0f;
+    rect.cy += std::clamp(geometry.pos_y, -400.0f, 400.0f) * compH / 100.0f;
     return rect;
+}
+
+TransformRect clipItemRect(const Clip& clip, float compW, float compH, float sourceW,
+                           float sourceH) {
+    ClipGeometry geometry;
+    geometry.pos_x = clip.pos_x;
+    geometry.pos_y = clip.pos_y;
+    geometry.scale_x = clip.scale_x;
+    geometry.scale_y = clip.scale_y;
+    geometry.rotation_z = clip.rotation_z;
+    geometry.width = clip.width;
+    geometry.height = clip.height;
+    geometry.resize_mode = clip.resize_mode;
+    return clipItemRect(geometry, compW, compH, sourceW, sourceH);
 }
 
 TransformPoint handlePosition(const TransformRect& rect, TransformHandle handle) {

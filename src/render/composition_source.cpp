@@ -59,12 +59,26 @@ struct CompositionStub {
     obs_scene_t* scene = nullptr;
     obs_source_t* sceneSrc = nullptr;
 
+    // Last transform written to a scene item, so a static clip does not call six OBS
+    // setters every frame. Invalidated whenever the item is created or replaced.
+    struct TransformCache {
+        bool valid = false;
+        core::TransformRect rect;
+        float anchorX = 0.0f;
+        float anchorY = 0.0f;
+        bool flipH = false;
+        bool flipV = false;
+        float srcW = 0.0f;
+        float srcH = 0.0f;
+    };
+
     struct LayerSlot {
         obs_sceneitem_t* item = nullptr;
         obs_source_t* source = nullptr;
         uint64_t generation = 0;
         double fadeStart = 0.0;
         double fadeDur = 0.0;
+        TransformCache transformCache;
 
         obs_sceneitem_t* oldItem = nullptr;
         obs_source_t* oldSource = nullptr;
@@ -123,6 +137,7 @@ struct CompositionStub {
     int previewClipResize = -1;
     bool previewFlipH = false;
     bool previewFlipV = false;
+    TransformCache previewTransform;
 
     // Thumbnail capture: an off-screen scene with a single fitted item.
     obs_scene_t* thumbScene = nullptr;
@@ -164,6 +179,7 @@ struct CompositionStub {
     obs_source_t* selectionSceneSrc = nullptr;
     obs_sceneitem_t* selectionItem = nullptr;
     obs_source_t* selectionSource = nullptr;
+    TransformCache selectionTransform;
     gs_texrender_t* selectionTr = nullptr;
     uint64_t selectionFrame = 0;
     bool selectionFrameValid = false;
@@ -759,7 +775,15 @@ core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& cl
         srcH = compH;
     }
 
-    core::Clip animated = clip;
+    core::ClipGeometry geometry;
+    geometry.pos_x = clip.pos_x;
+    geometry.pos_y = clip.pos_y;
+    geometry.scale_x = clip.scale_x;
+    geometry.scale_y = clip.scale_y;
+    geometry.rotation_z = clip.rotation_z;
+    geometry.width = clip.width;
+    geometry.height = clip.height;
+    geometry.resize_mode = clip.resize_mode;
     if (base) {
         // Transform parameters are modulatable like opacity: evaluate on the render thread
         // with the current context, then feed the result into the geometry.
@@ -768,13 +792,13 @@ core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& cl
             if (it == clip.modulation.end()) return fallback;
             return core::evaluateModulation(it->second, *base);
         };
-        animated.pos_x = value("transform/pos_x", clip.pos_x);
-        animated.pos_y = value("transform/pos_y", clip.pos_y);
-        animated.scale_x = value("transform/scale_x", clip.scale_x);
-        animated.scale_y = value("transform/scale_y", clip.scale_y);
-        animated.rotation_z = value("transform/rotation", clip.rotation_z);
+        geometry.pos_x = value("transform/pos_x", clip.pos_x);
+        geometry.pos_y = value("transform/pos_y", clip.pos_y);
+        geometry.scale_x = value("transform/scale_x", clip.scale_x);
+        geometry.scale_y = value("transform/scale_y", clip.scale_y);
+        geometry.rotation_z = value("transform/rotation", clip.rotation_z);
     }
-    return core::clipItemRect(animated, compW, compH, srcW, srcH);
+    return core::clipItemRect(geometry, compW, compH, srcW, srcH);
 }
 
 uint32_t obsAlignment(float anchorX, float anchorY) {
@@ -787,12 +811,15 @@ uint32_t obsAlignment(float anchorX, float anchorY) {
 }
 
 void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Clip& clip,
-                     obs_source_t* source, const core::ModContext* context = nullptr) {
+                     obs_source_t* source, const core::ModContext* context = nullptr,
+                     CompositionStub::TransformCache* cache = nullptr) {
     if (!item) return;
 
     const core::TransformRect rect = clipTransformRect(ctx, clip, source, context);
     if (rect.w <= 0.0f || rect.h <= 0.0f) return;
 
+    const float anchorX = std::clamp(clip.anchor_x, -1.0f, 1.0f);
+    const float anchorY = std::clamp(clip.anchor_y, -1.0f, 1.0f);
     const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
     const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : 720.0f;
 
@@ -803,10 +830,19 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
         srcH = compH;
     }
 
+    if (cache && cache->valid) {
+        const core::TransformRect& prev = cache->rect;
+        if (std::fabs(prev.cx - rect.cx) < 0.01f && std::fabs(prev.cy - rect.cy) < 0.01f &&
+            std::fabs(prev.w - rect.w) < 0.01f && std::fabs(prev.h - rect.h) < 0.01f &&
+            std::fabs(prev.rotation - rect.rotation) < 0.01f &&
+            cache->anchorX == anchorX && cache->anchorY == anchorY &&
+            cache->flipH == clip.flip_h && cache->flipV == clip.flip_v &&
+            std::fabs(cache->srcW - srcW) < 0.01f && std::fabs(cache->srcH - srcH) < 0.01f)
+            return;
+    }
+
     // The anchor is the item's pivot: it sits at the rect's matching corner or edge, which
     // is also what OBS rotates around.
-    const float anchorX = std::clamp(clip.anchor_x, -1.0f, 1.0f);
-    const float anchorY = std::clamp(clip.anchor_y, -1.0f, 1.0f);
     vec2 pos;
     vec2_set(&pos, rect.cx + anchorX * rect.w * 0.5f, rect.cy + anchorY * rect.h * 0.5f);
     obs_sceneitem_set_alignment(item, obsAlignment(anchorX, anchorY));
@@ -819,6 +855,17 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
     obs_sceneitem_set_scale(item, &scale);
     obs_sceneitem_set_rot(item, rect.rotation);
     obs_sceneitem_set_visible(item, true);
+
+    if (cache) {
+        cache->valid = true;
+        cache->rect = rect;
+        cache->anchorX = anchorX;
+        cache->anchorY = anchorY;
+        cache->flipH = clip.flip_h;
+        cache->flipV = clip.flip_v;
+        cache->srcW = srcW;
+        cache->srcH = srcH;
+    }
 }
 
 /// A solid clip drawn into the canvas with the same rect and rotation as a video item, so
@@ -866,6 +913,7 @@ void removeSlotItem(CompositionStub::LayerSlot& slot) {
     slot.lastOldOpacity = -1.0f;
     slot.hasLastBlend = false;
     slot.hasLastChannels = false;
+    slot.transformCache = {};
 }
 
 void startFadeOut(CompositionStub* ctx, CompositionStub::LayerSlot& slot, double now,
@@ -884,6 +932,7 @@ void startFadeOut(CompositionStub* ctx, CompositionStub::LayerSlot& slot, double
     slot.source = nullptr;
     slot.generation = 0;
     slot.lastOldOpacity = -1.0f;
+    slot.transformCache = {};
 }
 
 void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_source_t* source,
@@ -920,6 +969,7 @@ void switchItem(CompositionStub* ctx, CompositionStub::LayerSlot& slot, obs_sour
     slot.hasLastChannels = false;
     slot.lastBlend = blend;
     slot.hasLastBlend = true;
+    slot.transformCache = {};
     slot.triggerTime = now;
 }
 
@@ -1034,6 +1084,7 @@ void stopPreview(CompositionStub* ctx) {
         obs_sceneitem_remove(ctx->previewItem);
         ctx->previewItem = nullptr;
     }
+    ctx->previewTransform = {};
     if (ctx->previewBorrowed) {
         obs_source_release(ctx->previewBorrowed);
         ctx->previewBorrowed = nullptr;
@@ -1092,6 +1143,7 @@ void resetContext(CompositionStub* ctx) {
         obs_sceneitem_remove(ctx->selectionItem);
         ctx->selectionItem = nullptr;
     }
+    ctx->selectionTransform = {};
     ctx->selectionSource = nullptr;
     ctx->selectionFrameValid = false;
     ctx->captured.clear();
@@ -1199,7 +1251,9 @@ void drawPreview(CompositionStub* ctx) {
 
         ctx->previewItem = obs_scene_add(ctx->previewScene, source);
         if (ctx->previewItem) {
-            applyClipBounds(ctx, ctx->previewItem, *view.clip, source);
+            ctx->previewTransform = {};
+            applyClipBounds(ctx, ctx->previewItem, *view.clip, source, nullptr,
+                            &ctx->previewTransform);
             ctx->previewClipW = view.clip->width;
             ctx->previewClipH = view.clip->height;
             ctx->previewClipResize = view.clip->resize_mode;
@@ -1225,7 +1279,8 @@ void drawPreview(CompositionStub* ctx) {
                 transformContext.clipProgress = std::clamp(
                     static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
         }
-        applyClipBounds(ctx, ctx->previewItem, *view.clip, source, &transformContext);
+        applyClipBounds(ctx, ctx->previewItem, *view.clip, source, &transformContext,
+                        &ctx->previewTransform);
         ctx->previewClipW = view.clip->width;
         ctx->previewClipH = view.clip->height;
         ctx->previewClipResize = view.clip->resize_mode;
@@ -1426,7 +1481,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                             static_cast<float>(position) / static_cast<float>(duration),
                             0.0f, 1.0f);
                 }
-                applyClipBounds(ctx, slot.item, *clip, source, &transformContext);
+                applyClipBounds(ctx, slot.item, *clip, source, &transformContext,
+                                &slot.transformCache);
             }
 
             if (media) {
@@ -1668,7 +1724,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                     std::clamp(static_cast<float>(position) / static_cast<float>(duration), 0.0f,
                                1.0f);
         }
-        applyClipBounds(ctx, slot.item, *clip, source, &modContext);
+        applyClipBounds(ctx, slot.item, *clip, source, &modContext,
+                        &slot.transformCache);
 
         float clipOpacity = std::clamp(clip->opacity, 0.0f, 1.0f);
         const auto modulated = clip->modulation.find("video/opacity");
@@ -1798,6 +1855,7 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;
             ctx->selectionSource = nullptr;
+            ctx->selectionTransform = {};
         }
         const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
         const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
@@ -1822,6 +1880,7 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;
         }
+        ctx->selectionTransform = {};
         ctx->selectionSource = nullptr;
         if (source) {
             ctx->selectionItem = obs_scene_add(ctx->selectionScene, source);
@@ -1854,7 +1913,8 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
                     modContext.clipProgress = std::clamp(
                         static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
             }
-            applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext);
+            applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext,
+                            &ctx->selectionTransform);
 
             float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
             const auto modulated = clip.modulation.find("video/opacity");

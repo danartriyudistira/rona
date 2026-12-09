@@ -130,6 +130,17 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
 }
 
 void LayerStrip::setModel(const core::Layer& layer, bool selected, bool active, bool anySolo) {
+    // The grid refreshes every strip on every state change; only repaint when something the
+    // strip shows actually changed.
+    if (model_.name == layer.name && model_.master == layer.master &&
+        model_.volume == layer.volume && model_.opacity == layer.opacity &&
+        model_.blend == layer.blend && model_.bypass == layer.bypass &&
+        model_.solo == layer.solo && model_.crossfade == layer.crossfade &&
+        model_.color == layer.color && model_.transition_secs == layer.transition_secs &&
+        model_.transition_blend == layer.transition_blend && selected_ == selected &&
+        active_ == active && anySolo_ == anySolo)
+        return;
+
     // Copy only the fields the strip draws; a Layer owns its clip list and effects and must
     // not be copied on every grid refresh.
     model_.name = layer.name;

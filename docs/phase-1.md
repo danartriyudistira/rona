@@ -1357,6 +1357,38 @@ master.
 Catatan keputusan: transisi program (fade di output Studio) dan pause layer **tidak**
 dikerjakan sekarang; play/pause tetap hanya pada clip seperti sebelumnya.
 
+### Performance & stability pass
+
+Perbaikan internal tanpa mengubah fitur atau tampilan:
+
+- **Tick 30 Hz tidak lagi menyalin Clip penuh.** `syncAudioEngine`,
+  `enforceUiTransport`, `updateVirtualInput`, `updateClipModulation`,
+  `updateClipTransport`, dan `audioStatusText` memakai pointer ke clip di `comp_`/program
+  snapshot selama satu pass UI; salinan JSON (source, modulation, input recording) tidak
+  dibuat puluhan kali per detik.
+- **Scene audio di-hash.** `engine.setScene()` hanya dipanggil saat spec berubah (atau saat
+  decode masih pending); playback stabil tidak lagi membuat scene/spec baru 30x/detik.
+  Hash mencakup id, generation, path, gain, rate, pitch, trim, offset, clock mode, dan
+  master; posisi playhead tidak di-hash karena engine mengekstrapolasinya sendiri.
+- **Transform scene item di-cache** per slot/preview/selection (rect, anchor, flip, ukuran
+  source). Clip statis tidak lagi memanggil `obs_sceneitem_set_pos/scale/rot/...` enam kali
+  per frame.
+- **`clipTransformRect` tidak menyalin `Clip`.** Geometri memakai `core::ClipGeometry`
+  (subset transform) yang juga diuji setara dengan versi `Clip`.
+- **Grid/strip hemat repaint.** `ClipCell::setClip/setState` dan `LayerStrip::setModel`
+  membandingkan state dulu; `refreshGrid` tidak lagi memicu repaint seluruh grid untuk satu
+  perubahan.
+- **UI yang tidak terlihat tidak di-update tiap tick.** Slider modulasi dan trim hanya
+  diperbarui saat tab Clip aktif; probe durasi media tetap berjalan.
+- **Undo lebih murah.** Pemeriksaan idle dilakukan sebelum snapshot; undo tidak selalu
+  membangun ulang grid (hanya jika jumlah layer/kolom berubah); durasi media yang diprobe
+  diserap ke baseline agar tidak memenuhi riwayat undo.
+- **State per-id dibersihkan saat ganti project**: thumbnail, `endedHandled_`,
+  `videoSync_`, `nativePan_`, speed-history, virtual-input, event/thumb/update queue, dan
+  hash scene. Clip id mulai dari 1 lagi, jadi state lama tidak boleh terbawa.
+- Verifikasi: build bersih, 345 assertion / 39 test case; soak 60 detik stabil (memori
+  plateau), transform/undo/swap/audio tetap berfungsi.
+
 ### Gaya slider Resolume
 
 Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan

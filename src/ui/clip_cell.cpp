@@ -93,6 +93,12 @@ void ClipCell::setGridPosition(int layer, int column) {
 
 void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
                        const QPixmap& thumbnail) {
+    // The grid refreshes every cell on every state change; skipping identical writes avoids
+    // repainting the whole grid for a single trigger or thumbnail.
+    if (hasClip_ == hasClip && name_ == name && kind_ == kind &&
+        thumbnail_.cacheKey() == thumbnail.cacheKey() &&
+        (hasClip || (!preview_ && !selected_ && !error_)))
+        return;
     hasClip_ = hasClip;
     name_ = name;
     kind_ = kind;
@@ -107,6 +113,9 @@ void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
 }
 
 void ClipCell::setState(bool active, bool queued, bool preview, bool selected, bool error) {
+    if (active_ == active && queued_ == queued && preview_ == preview &&
+        selected_ == selected && error_ == error)
+        return;
     active_ = active;
     queued_ = queued;
     preview_ = preview;

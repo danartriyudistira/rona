@@ -170,6 +170,10 @@ private:
     void updateVirtualInput();
     /// " • audio: stretch 0.31x" and friends, for the status bar.
     QString audioStatusText();
+    /// Cached audio readout for the status bar (refreshed a few times a second, not at the
+    /// 30 Hz UI tick) and the state that produced it.
+    QString audioStatusCache_;
+    double audioStatusAt_ = -1.0;
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
     /// native source muted while the engine owns the sound.
     void syncAudioEngine();
@@ -201,6 +205,9 @@ private:
     void redo();
     void restoreUndoState(const UndoState& state);
     void updateUndoActions();
+    /// Keeps an internally probed value (media duration) out of the undo history: it is not a
+    /// user edit, so the baseline copy absorbs it without pushing a snapshot.
+    void absorbUndoMetadata(uint64_t clipId, double mediaSecs);
     static bool sameStructure(const core::Composition& a, const core::Composition& b);
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
@@ -301,6 +308,12 @@ private:
     QLabel* outputRes_ = nullptr;
     bool previewPlaying_ = false;
     bool scrubbing_ = false;
+    /// Cached widget state, so the 30 Hz tick only touches widgets that actually changed.
+    int lastBeatDot_ = -1;
+    int lastMasterPct_ = -1;
+    bool lastPreviewPlaying_ = false;
+    bool lastPreviewControllable_ = true;
+    bool lastPreviewLive_ = true;
     bool livePreview_ = true;
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
@@ -341,6 +354,13 @@ private:
     std::unordered_map<uint64_t, double> speedChangedAt_;
     /// Clips whose native OBS source the audio engine has silenced.
     std::unordered_set<uint64_t> nativeMutedIds_;
+    /// Last balance written to a native source, so the per-tick pass does not touch OBS
+    /// when the pan has not changed.
+    std::unordered_map<uint64_t, float> nativePan_;
+    /// Hash of the last audio scene handed to the engine, so an unchanged scene does not
+    /// allocate a new spec vector and wake the mixer every UI tick.
+    uint64_t lastAudioSceneHash_ = 0;
+    bool audioSceneHashValid_ = false;
     /// Worst video-vs-engine sync error since the last log line, in milliseconds.
     double videoDriftMs_ = 0.0;
     /// Per-clip baseline of the constant OBS pipeline/audio-output offset.

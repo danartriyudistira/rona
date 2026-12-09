@@ -705,6 +705,23 @@ void MainWindow::buildUi() {
             clipboard_.reset();
             render::clearProxies();
             render::AudioEngine::instance().clearCache();
+            audioSceneHashValid_ = false;
+            // Clip ids restart from 1 in a new project; stale per-id state from the previous
+            // project would leak into the new one (thumbnails, ended flags, pan cache).
+            thumbs_.clear();
+            nativeMutedIds_.clear();
+            nativePan_.clear();
+            videoSync_.clear();
+            endedHandled_.clear();
+            speedChangedAt_.clear();
+            speedBefore_.clear();
+            virtualInputs_.clear();
+            audioStatusCache_.clear();
+            audioStatusAt_ = -1.0;
+            mix_.events.clear();
+            mix_.thumbs.clear();
+            mix_.previewCommands.clear();
+            mix_.sourceUpdates.clear();
                     render::clearExternalPlayheads();
         }
         rebuildInspector();
@@ -712,6 +729,7 @@ void MainWindow::buildUi() {
         syncCanvasSize();
         render::takeProgram(mix_);
         registerCablesWatches();
+        applyPreviewSource();
         if (masterSlider_) masterSlider_->setValue(100);
         resetUndoHistory();
     });
@@ -1825,6 +1843,8 @@ void MainWindow::selectLayer(int layer) {
 }
 
 void MainWindow::selectCell(int layer, int column) {
+    const bool sameSelection =
+        lastCell_ && lastCell_->first == layer && lastCell_->second == column;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -1834,7 +1854,7 @@ void MainWindow::selectCell(int layer, int column) {
         selectedLayer_ = layer;
         selectedColumn_ = column;
     }
-    rebuildInspector();
+    if (!sameSelection) rebuildInspector();
     refreshGrid();
 }
 
@@ -2009,7 +2029,6 @@ void MainWindow::swapLayers(int fromLayer, int toLayer) {
                 previewCell_->first = static_cast<size_t>(fromLayer);
         }
     }
-    rebuildGrid();
     refreshGrid();
     rebuildInspector();
     applyPreviewSource();
@@ -2524,13 +2543,21 @@ void MainWindow::tick() {
 
         if (beatDots_[0]) {
             const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
-            for (int i = 0; i < 4; ++i)
-                beatDots_[i]->setStyleSheet(
-                    i == lit ? QStringLiteral("background:#80FFD2;border-radius:4px;")
-                             : QStringLiteral("background:#353538;border-radius:4px;"));
+            if (lit != lastBeatDot_) {
+                for (int i = 0; i < 4; ++i)
+                    beatDots_[i]->setStyleSheet(
+                        i == lit ? QStringLiteral("background:#80FFD2;border-radius:4px;")
+                                 : QStringLiteral("background:#353538;border-radius:4px;"));
+                lastBeatDot_ = lit;
+            }
         }
-        if (masterPct_ && masterSlider_)
-            masterPct_->setText(QStringLiteral("%1%").arg(masterSlider_->value()));
+        if (masterPct_ && masterSlider_) {
+            const int percent = masterSlider_->value();
+            if (percent != lastMasterPct_) {
+                masterPct_->setText(QStringLiteral("%1%").arg(percent));
+                lastMasterPct_ = percent;
+            }
+        }
 
         const auto thumbs = render::takeThumbs(mix_);
         if (!thumbs.empty()) {
@@ -2545,7 +2572,10 @@ void MainWindow::tick() {
 
         previewPlaying_ = mix_.previewPlaying;
         const bool previewControllable = mix_.previewHasClip && !previewLive;
-        if (playPause_) {
+        if (playPause_ &&
+            (lastPreviewPlaying_ != previewPlaying_ ||
+             lastPreviewControllable_ != previewControllable ||
+             lastPreviewLive_ != previewLive)) {
             playPause_->setText(previewPlaying_ ? QStringLiteral("Pause")
                                                 : QStringLiteral("Play"));
             playPause_->setEnabled(previewControllable);
@@ -2553,10 +2583,13 @@ void MainWindow::tick() {
                 previewLive ? QStringLiteral("Preview shares the live decoder; scrub the clip "
                                              "in the Clip panel")
                             : QStringLiteral("Play / pause the preview clip"));
+            if (scrub_) scrub_->setEnabled(previewControllable);
+            if (cueButton_) cueButton_->setEnabled(previewControllable);
+            lastPreviewPlaying_ = previewPlaying_;
+            lastPreviewControllable_ = previewControllable;
+            lastPreviewLive_ = previewLive;
         }
         if (scrub_ && previewTime_) {
-            scrub_->setEnabled(previewControllable);
-            if (cueButton_) cueButton_->setEnabled(previewControllable);
             if (mix_.previewHasClip) {
                 const double duration = static_cast<double>(mix_.previewDurationMs) / 1000.0;
                 const double position =
@@ -2787,6 +2820,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
 
 void MainWindow::setPreview(int layer, int column) {
     bool changed = false;
+    const auto previousCell = lastCell_;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -2807,7 +2841,11 @@ void MainWindow::setPreview(int layer, int column) {
         changed = true;
     }
     if (changed) {
-        rebuildInspector();
+        // Retriggering the same cell does not change any inspector field; rebuilding the
+        // whole Clip panel there is what made fast retriggers feel heavy.
+        const bool sameSelection =
+            previousCell && lastCell_ && *previousCell == *lastCell_;
+        if (!sameSelection) rebuildInspector();
         refreshGrid();
         applyPreviewSource();
     }
@@ -2883,7 +2921,10 @@ float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config
 void MainWindow::updateClipModulation() {
     if ((!clipOpacitySlider_ && !clipSpeedSlider_ && clipInputSliders_.empty()) || !lastCell_)
         return;
-    core::Clip clip;
+    // Effective values are only drawn in the Clip tab; do not repaint hidden sliders at the
+    // 30 Hz tick while the user is working on Composition or Layer.
+    if (!propertiesTabs_ || propertiesTabs_->currentIndex() != 2) return;
+    const core::Clip* clipPtr = nullptr;
     std::array<float, 8> dashboard{};
     double activeSince = -1.0;
     {
@@ -2893,11 +2934,13 @@ void MainWindow::updateClipModulation() {
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        clip = *clips[column];
+        clipPtr = &*clips[column];
         dashboard = comp_.dashboard;
         if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
             activeSince = mix_.layers[layer].active_since;
     }
+    if (!clipPtr) return;
+    const core::Clip& clip = *clipPtr;
 
     core::ModContext context;
     context.time = time_;
@@ -2939,10 +2982,12 @@ void MainWindow::updateVirtualInput() {
 
     struct Target {
         uint64_t id = 0;
-        core::Clip clip;
+        // Pointer into comp_/the preview clip; stable for this UI-thread pass.
+        const core::Clip* clip = nullptr;
         bool preview = false;
     };
     std::vector<Target> targets;
+    targets.reserve(8);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
@@ -2950,14 +2995,15 @@ void MainWindow::updateVirtualInput() {
             const auto& rt = mix_.layers[l];
             if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
             const auto& slot = comp_.layers[l].clips[*rt.active];
-            if (slot) targets.push_back({slot->id, *slot, false});
+            if (slot) targets.push_back({slot->id, &*slot, false});
         }
         if (mix_.preview.clip) {
             const uint64_t previewId = mix_.preview.clip->id;
             const bool alreadyActive =
                 std::any_of(targets.begin(), targets.end(),
                             [&](const Target& t) { return t.id == previewId; });
-            if (!alreadyActive) targets.push_back({previewId, *mix_.preview.clip, true});
+            if (!alreadyActive)
+                targets.push_back({previewId, &*mix_.preview.clip, true});
         }
     }
 
@@ -2969,6 +3015,19 @@ void MainWindow::updateVirtualInput() {
 
     std::unordered_set<uint64_t> seen;
     for (const Target& target : targets) {
+        // Most clips have no virtual mouse/scroll bindings and no recorded take. Do not
+        // acquire their OBS source thirty times a second just to discover that.
+        bool needsInput = target.clip->input_recording.is_object() &&
+                          target.clip->input_recording.value("enabled", false);
+        if (!needsInput) {
+            for (const auto& entry : target.clip->modulation)
+                if (entry.first.rfind("input/", 0) == 0) {
+                    needsInput = true;
+                    break;
+                }
+        }
+        if (!needsInput) continue;
+
         void* live = render::acquireSource(target.id, target.preview);
         if (!live && !target.preview) live = render::acquireSource(target.id, true);
         if (!live) continue;
@@ -3023,7 +3082,7 @@ void MainWindow::updateVirtualInput() {
 
         // A recorded take wins over the sliders, so a performance can be replayed as an
         // animation while the sliders stay untouched.
-        const core::json& recording = target.clip.input_recording;
+        const core::json& recording = target.clip->input_recording;
         const bool hasRecording =
             recording.is_object() && recording.contains("events") &&
             recording["events"].is_array() && !recording["events"].empty() &&
@@ -3057,8 +3116,8 @@ void MainWindow::updateVirtualInput() {
             }
         } else {
             auto value = [&](const char* key, float fallback) {
-                const auto it = target.clip.modulation.find(key);
-                if (it == target.clip.modulation.end()) return fallback;
+                const auto it = target.clip->modulation.find(key);
+                if (it == target.clip->modulation.end()) return fallback;
                 // Timeline runs over each slider's own window, so the context is per key.
                 core::ModContext local = context;
                 local.clipProgress = clipProgressFor(target.id, it->second);
@@ -3663,13 +3722,16 @@ void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modi
         const core::TransformHandle handle = core::hitTest(rect, x, y, tolerance);
         if (handle == core::TransformHandle::None) return;
         transformClipId_ = clip.id;
-        mix_.transformEdit.clip_id = clip.id;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            mix_.transformEdit.clip_id = clip.id;
+            mix_.transformEdit.drag = static_cast<int>(handle);
+        }
         transformDragActive_ = true;
         transformDrag_ = handle;
         transformStartRect_ = rect;
         transformStartX_ = x;
         transformStartY_ = y;
-        mix_.transformEdit.drag = static_cast<int>(handle);
         display->setCursor(cursorForHandle(handle));
     };
 
@@ -3728,7 +3790,10 @@ void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modi
             selected = *clips[hitColumn];
     }
     transformClipId_ = hitId;
-    mix_.transformEdit.clip_id = hitId;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        mix_.transformEdit.clip_id = hitId;
+    }
     startDrag(selected);
 }
 
@@ -3763,7 +3828,10 @@ void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modif
         const core::TransformRect rect = clipTransformRectFor(selected);
         const core::TransformHandle handle =
             core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
-        mix_.transformEdit.hover = static_cast<int>(handle);
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            mix_.transformEdit.hover = static_cast<int>(handle);
+        }
         display->setCursor(cursorForHandle(handle));
         return;
     }
@@ -3791,7 +3859,10 @@ void MainWindow::transformRelease(const QPointF& point) {
     (void)point;
     transformDragActive_ = false;
     transformDrag_ = core::TransformHandle::None;
-    mix_.transformEdit.drag = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        mix_.transformEdit.drag = 0;
+    }
     if (auto* display = editDisplay()) display->setCursor(Qt::ArrowCursor);
 }
 
@@ -3808,14 +3879,17 @@ void MainWindow::syncTransformTarget() {
                 id = clips[column]->id;
         }
     }
-    if (transformClipId_ != id) {
-        transformClipId_ = id;
-        transformDragActive_ = false;
-        transformDrag_ = core::TransformHandle::None;
-        mix_.transformEdit.drag = 0;
-        mix_.transformEdit.hover = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (transformClipId_ != id) {
+            transformClipId_ = id;
+            transformDragActive_ = false;
+            transformDrag_ = core::TransformHandle::None;
+            mix_.transformEdit.drag = 0;
+            mix_.transformEdit.hover = 0;
+        }
+        mix_.transformEdit.clip_id = id;
     }
-    mix_.transformEdit.clip_id = id;
 }
 
 bool MainWindow::previewedClip(core::Clip& out) {
@@ -3848,7 +3922,7 @@ void MainWindow::updateClipTransport() {
     if (!clipTrimBar_ || !lastCell_) return;
     const bool dragging = clipTrimBar_->isDragging();
 
-    core::Clip clip;
+    const core::Clip* clipPtr = nullptr;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const int layer = lastCell_->first;
@@ -3856,8 +3930,10 @@ void MainWindow::updateClipTransport() {
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        clip = *clips[column];
+        clipPtr = &*clips[column];
     }
+    if (!clipPtr) return;
+    const core::Clip& clip = *clipPtr;
 
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
@@ -3880,9 +3956,13 @@ void MainWindow::updateClipTransport() {
                     previewCell_->second == static_cast<size_t>(column))
                     mix_.preview.clip = *clips[column];
             }
+            absorbUndoMetadata(clip.id, liveDuration);
         }
     }
     if (duration <= 0.0) return;
+    // The trim/playhead widgets are only visible in the Clip tab; skip their per-tick
+    // updates while the user is on another tab (the duration probe above still runs).
+    if (!propertiesTabs_ || propertiesTabs_->currentIndex() != 2) return;
 
     const double trimIn =
         clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
@@ -3922,8 +4002,10 @@ void MainWindow::updateClipTransport() {
 }
 
 QString MainWindow::audioStatusText() {
+    if (time_ - audioStatusAt_ < 0.25) return audioStatusCache_;
+    audioStatusAt_ = time_;
     uint64_t clipId = 0;
-    core::Clip clip;
+    const core::Clip* clipPtr = nullptr;
     bool found = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3938,7 +4020,7 @@ QString MainWindow::audioStatusText() {
             const auto& clips = comp_.layers[layer].clips;
             if (rt.active && static_cast<int>(*rt.active) == column &&
                 column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
-                clip = *clips[column];
+                clipPtr = &*clips[column];
                 found = true;
             }
         }
@@ -3947,13 +4029,17 @@ QString MainWindow::audioStatusText() {
                 const auto& rt = mix_.layers[l];
                 const auto& clips = comp_.layers[l].clips;
                 if (!rt.active || *rt.active >= clips.size() || !clips[*rt.active]) continue;
-                clip = *clips[*rt.active];
+                clipPtr = &*clips[*rt.active];
                 found = true;
                 break;
             }
         }
     }
-    if (!found) return QString();
+    if (!found || !clipPtr) {
+        audioStatusCache_.clear();
+        return audioStatusCache_;
+    }
+    const core::Clip& clip = *clipPtr;
     clipId = clip.id;
 
 #if defined(RONA_HAVE_OBS)
@@ -3975,9 +4061,11 @@ QString MainWindow::audioStatusText() {
     } else {
         state = QStringLiteral("GAGAL decode, native (speed %1)").arg(rate, 0, 'f', 2);
     }
-    return QStringLiteral("  •  audio: ") + state;
+    audioStatusCache_ = QStringLiteral("  •  audio: ") + state;
+    return audioStatusCache_;
 #else
-    return QString();
+    audioStatusCache_.clear();
+    return audioStatusCache_;
 #endif
 }
 
@@ -3992,13 +4080,18 @@ void MainWindow::syncAudioEngine() {
     }
 
     struct Pending {
-        core::Clip clip;
+        // The clip lives in comp_ or the program snapshot and stays put while this function
+        // runs (both are UI-thread owned), so a pointer avoids copying the full clip
+        // (including its JSON) thirty times a second.
+        const core::Clip* clip = nullptr;
         uint64_t generation = 0;
         float volume = 1.0f;
         float pan = 0.0f;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
+    pending.reserve(8);
+    active.reserve(8);
     // The engine applies the composition master once per voice. Master and crossfader are
     // performance controls and stay live in Studio too, exactly like ProgramView, so audio
     // and video never disagree while the program is a snapshot.
@@ -4036,7 +4129,7 @@ void MainWindow::syncAudioEngine() {
                 if (liveRt.active && liveRt.active == rt.active)
                     generation = std::max(generation, liveRt.generation);
             }
-            active.push_back({*slot, generation});
+            active.push_back({&*slot, generation});
             // Layer M/A, gate, bus/crossfader, layer+clip pan and clip dB all come from the
             // shared helper. The engine applies the composition master itself, so pass 1.0f
             // here to avoid multiplying it twice.
@@ -4053,7 +4146,7 @@ void MainWindow::syncAudioEngine() {
             // 1x is not silent (the source never renders its own audio).
             const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
             if (nativeMedia || forceStretch || core::clipNeedsStretch(*slot))
-                pending.push_back({*slot, generation, gain.audio, gain.pan});
+                pending.push_back({&*slot, generation, gain.audio, gain.pan});
         }
     }
 
@@ -4062,32 +4155,32 @@ void MainWindow::syncAudioEngine() {
     specs.reserve(pending.size());
     for (const Pending& item : pending) {
         render::AudioClipSpec spec;
-        spec.clipId = item.clip.id;
+        spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        spec.path = clipMediaFile(item.clip);
-        if (item.clip.source.value("id", std::string()) == "rona_media") {
+        spec.path = clipMediaFile(*item.clip);
+        if (item.clip->source.value("id", std::string()) == "rona_media") {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
-            spec.nativeClipId = item.clip.id;
+            spec.nativeClipId = item.clip->id;
             spec.path.clear();
         }
         if (spec.path.empty() && spec.nativeClipId == 0) continue;
 
         // The transport playhead stays the master: the engine extrapolates from this
         // observation and corrects itself on the next one.
-        spec.position = clipMediaPosition(item.clip.id);
+        spec.position = clipMediaPosition(item.clip->id);
         if (spec.nativeClipId != 0) {
             // A native source has no OBS media time; it follows the engine instead. The
             // observation only matters when a voice is (re)seated, and that happens on
             // trigger, where the clip starts at its in point.
-            spec.position = item.clip.in_point > 0.0f ? item.clip.in_point : 0.0;
+            spec.position = item.clip->in_point > 0.0f ? item.clip->in_point : 0.0;
         }
         // Right after a speed change OBS restarts its decoder and its media time dips.
         // Keep the engine on the position captured before the change so the audio does
         // not jump backwards and then forwards again.
-        if (const auto changedAt = speedChangedAt_.find(item.clip.id);
+        if (const auto changedAt = speedChangedAt_.find(item.clip->id);
             spec.nativeClipId == 0 && changedAt != speedChangedAt_.end() &&
             time_ - changedAt->second < 0.8) {
-            const auto before = speedBefore_.find(item.clip.id);
+            const auto before = speedBefore_.find(item.clip->id);
             if (before != speedBefore_.end() && before->second > 0.02) {
                 // Predict where the audio should be now, so the engine does not pull
                 // backwards when the stale observation arrives.
@@ -4096,26 +4189,63 @@ void MainWindow::syncAudioEngine() {
             }
         }
         spec.observedAt = observedAt;
-        spec.in = item.clip.in_point >= 0.0f ? item.clip.in_point : 0.0;
-        spec.out = item.clip.out_point > 0.0f ? item.clip.out_point : 0.0;
-        spec.rate = core::clipPlaybackRate(item.clip);
-        if (item.clip.transport_mode == 2) spec.rate = 0.0f; // manual: frozen frame
-        if (item.clip.direction == 2) spec.rate = 0.0f;      // paused
+        spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
+        spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
+        spec.rate = core::clipPlaybackRate(*item.clip);
+        if (item.clip->transport_mode == 2) spec.rate = 0.0f; // manual: frozen frame
+        if (item.clip->direction == 2) spec.rate = 0.0f;      // paused
         // Diagnostic override, so the rate can be exercised without touching the project.
         if (qEnvironmentVariableIsSet("RONA_AUDIO_RATE"))
             spec.rate = qEnvironmentVariable("RONA_AUDIO_RATE").toFloat();
-        spec.direction = item.clip.direction == 1 ? -1 : 1;
-        spec.pitch = item.clip.pitch;
+        spec.direction = item.clip->direction == 1 ? -1 : 1;
+        spec.pitch = item.clip->pitch;
         spec.volume = item.volume;
         spec.pan = item.pan;
-        spec.avOffsetMs = static_cast<int>(std::lround(item.clip.av_offset_ms));
-        spec.clockMode = static_cast<int>(item.clip.play_mode);
+        spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
+        spec.clockMode = static_cast<int>(item.clip->play_mode);
         specs.push_back(std::move(spec));
     }
 
     // One master: read it from the composition model, the same value the renderer uses.
     const int specCount = static_cast<int>(specs.size());
-    engine.setScene(std::move(specs), master);
+
+    // The engine extrapolates a running voice from its clock; it only reads spec.position
+    // when a voice is (re)seated. Send the scene again when anything else changes, or while
+    // a decode is still pending (so a late voice seats at the current playhead). In steady
+    // playback this skips ~30 scene allocations a second.
+    uint64_t sceneHash = 1469598103934665603ull;
+    auto hashAdd = [&sceneHash](uint64_t value) {
+        sceneHash ^= value + 0x9e3779b97f4a7c15ull;
+        sceneHash *= 1099511628211ull;
+    };
+    auto quantize = [](double value, double scale) {
+        return static_cast<uint64_t>(std::llround(value * scale));
+    };
+    bool pendingAny = false;
+    for (const render::AudioClipSpec& spec : specs) {
+        if (engine.status(spec.clipId).pending) pendingAny = true;
+        hashAdd(spec.clipId);
+        hashAdd(spec.generation);
+        hashAdd(static_cast<uint64_t>(std::hash<std::string>{}(spec.path)));
+        hashAdd(static_cast<uint64_t>(spec.nativeClipId));
+        hashAdd(quantize(spec.volume, 10000.0));
+        hashAdd(quantize(spec.pan, 10000.0));
+        hashAdd(quantize(spec.rate, 10000.0));
+        hashAdd(static_cast<uint64_t>(spec.direction + 2));
+        hashAdd(quantize(spec.pitch, 10000.0));
+        hashAdd(quantize(spec.in, 1000.0));
+        hashAdd(quantize(spec.out, 1000.0));
+        hashAdd(static_cast<uint64_t>(spec.avOffsetMs + 100000));
+        hashAdd(static_cast<uint64_t>(spec.clockMode));
+    }
+    hashAdd(quantize(master, 10000.0));
+
+    if (pendingAny) audioSceneHashValid_ = false;
+    if (!audioSceneHashValid_ || sceneHash != lastAudioSceneHash_) {
+        engine.setScene(std::move(specs), master);
+        lastAudioSceneHash_ = sceneHash;
+        audioSceneHashValid_ = true;
+    }
 
     {
         static double nextLog = 0.0;
@@ -4137,7 +4267,7 @@ void MainWindow::syncAudioEngine() {
             // One line per active clip: enough to see why a clip does or does not take
             // the stretcher (speed/transport mode/direction are the whole decision).
             for (const Pending& item : active) {
-                const core::Clip& clip = item.clip;
+                const core::Clip& clip = *item.clip;
                 const auto head = engine.playhead(clip.id);
                 audioLog("out clip=%llu speed=%.2f mode=%d clock=%d dir=%d need=%d muted=%d "
                          "vol=%.3f pan=%.2f "
@@ -4155,7 +4285,7 @@ void MainWindow::syncAudioEngine() {
             if (mix_.preview.clip) {
                 const bool alsoActive =
                     std::any_of(active.begin(), active.end(), [&](const Pending& item) {
-                        return item.clip.id == mix_.preview.clip->id;
+                        return item.clip->id == mix_.preview.clip->id;
                     });
                 if (!alsoActive) {
                     const core::Clip& clip = *mix_.preview.clip;
@@ -4195,26 +4325,29 @@ void MainWindow::enforceUiTransport() {
         int layer = -1;
         bool preview = false;
         uint64_t generation = 0;
-        core::Clip clip;
+        // Pointer into comp_/the preview clip; both stay alive for this UI-thread pass.
+        const core::Clip* clip = nullptr;
     };
     std::vector<Entry> entries;
+    entries.reserve(8);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const size_t layers = std::min(mix_.layers.size(), comp_.layers.size());
         std::vector<uint64_t> outputIds;
+        outputIds.reserve(8);
         for (size_t l = 0; l < layers; ++l) {
             const auto& rt = mix_.layers[l];
             if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
             const auto& slot = comp_.layers[l].clips[*rt.active];
             if (!slot) continue;
-            entries.push_back({static_cast<int>(l), false, rt.generation, *slot});
+            entries.push_back({static_cast<int>(l), false, rt.generation, &*slot});
             outputIds.push_back(slot->id);
         }
         if (mix_.preview.clip) {
             const uint64_t previewId = mix_.preview.clip->id;
             if (std::find(outputIds.begin(), outputIds.end(), previewId) ==
                 outputIds.end())
-                entries.push_back({-1, true, mix_.preview.generation, *mix_.preview.clip});
+                entries.push_back({-1, true, mix_.preview.generation, &*mix_.preview.clip});
         }
     }
 
@@ -4243,7 +4376,7 @@ void MainWindow::enforceUiTransport() {
 
     std::vector<std::pair<int, uint64_t>> ended;
     for (const Entry& entry : entries) {
-        void* live = render::acquireSource(entry.clip.id, entry.preview);
+        void* live = render::acquireSource(entry.clip->id, entry.preview);
         if (!live) continue;
         auto* source = static_cast<obs_source_t*>(live);
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
@@ -4262,19 +4395,19 @@ void MainWindow::enforceUiTransport() {
             // Mute *and* zero the fader: mute covers the mixer, the fader covers any
             // monitoring path that is post-fader, so no pitch-shifted copy can leak.
             const bool stretched =
-                render::AudioEngine::instance().nativeShouldBeMuted(entry.clip.id);
+                render::AudioEngine::instance().nativeShouldBeMuted(entry.clip->id);
             if (stretched) {
                 if (!obs_source_muted(source)) obs_source_set_muted(source, true);
                 if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
-                if (nativeMutedIds_.insert(entry.clip.id).second) {
+                if (nativeMutedIds_.insert(entry.clip->id).second) {
                     audioLog("native muted clip=%llu (stretcher owns)",
-                             static_cast<unsigned long long>(entry.clip.id));
+                             static_cast<unsigned long long>(entry.clip->id));
                 }
             } else {
                 if (obs_source_muted(source)) obs_source_set_muted(source, false);
-                if (nativeMutedIds_.erase(entry.clip.id) > 0) {
+                if (nativeMutedIds_.erase(entry.clip->id) > 0) {
                     audioLog("native restored clip=%llu (native playback)",
-                             static_cast<unsigned long long>(entry.clip.id));
+                             static_cast<unsigned long long>(entry.clip->id));
                 }
                 if (!obs_source_get_monitoring_enabled(source))
                     obs_source_set_monitoring_enabled(source, true);
@@ -4282,20 +4415,24 @@ void MainWindow::enforceUiTransport() {
                 gain.audio = compMaster;
                 if (entry.layer >= 0 && entry.layer < static_cast<int>(comp_.layers.size())) {
                     gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
-                                           compMaster, &entry.clip, anySolo);
+                                           compMaster, entry.clip, anySolo);
                     gain = core::routeThroughAudioBus(gain, comp_.audio_buses,
                                                       comp_.layers[entry.layer].audio_output);
                 }
                 if (std::fabs(obs_source_get_volume(source) - gain.audio) > 0.002f)
                     obs_source_set_volume(source, gain.audio);
-                obs_source_set_balance_value(source, gain.pan);
+                float& lastPan = nativePan_[entry.clip->id];
+                if (std::fabs(lastPan - gain.pan) > 0.005f) {
+                    obs_source_set_balance_value(source, gain.pan);
+                    lastPan = gain.pan;
+                }
             }
             }
         }
         // The engine owns this clip's playhead: the video follows it, not the other way
         // round. Loop/bounce/trim/scrub are already handled by the clock, so the old
         // per-tick logic below is skipped for this clip.
-        const auto head = render::AudioEngine::instance().playhead(entry.clip.id);
+        const auto head = render::AudioEngine::instance().playhead(entry.clip->id);
         if (head.valid) {
             if (head.velocity == 0.0) {
                 obs_source_media_play_pause(source, true);
@@ -4313,7 +4450,7 @@ void MainWindow::enforceUiTransport() {
                 // the audio it just queued, so a constant offset of a few frames is
                 // normal, not desync. Measure it once per trigger, then only correct what
                 // moves away from that baseline.
-                VideoSync& sync = videoSync_[entry.clip.id];
+                VideoSync& sync = videoSync_[entry.clip->id];
                 if (sync.generation != entry.generation) {
                     sync = VideoSync{};
                     sync.generation = entry.generation;
@@ -4345,7 +4482,7 @@ void MainWindow::enforceUiTransport() {
 
         // The user is dragging the timeline playhead: do not fight the seek with
         // loop-boundary or resume logic until the drag ends.
-        if (uiScrubActive_ && entry.clip.id == scrubClipId_) {
+        if (uiScrubActive_ && entry.clip->id == scrubClipId_) {
             obs_source_release(source);
             continue;
         }
@@ -4356,16 +4493,16 @@ void MainWindow::enforceUiTransport() {
         }
         const double duration = static_cast<double>(durationMs) / 1000.0;
         const double in =
-            entry.clip.in_point >= 0.0f
-                ? std::clamp(static_cast<double>(entry.clip.in_point), 0.0, duration)
+            entry.clip->in_point >= 0.0f
+                ? std::clamp(static_cast<double>(entry.clip->in_point), 0.0, duration)
                 : 0.0;
-        double out = entry.clip.out_point > 0.0f
-                         ? std::clamp(static_cast<double>(entry.clip.out_point), 0.0, duration)
+        double out = entry.clip->out_point > 0.0f
+                         ? std::clamp(static_cast<double>(entry.clip->out_point), 0.0, duration)
                          : duration;
         if (out - in < 0.05) out = std::min(duration, in + 0.05);
 
         const uint64_t key =
-            entry.clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
+            entry.clip->id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
         TransportRuntime& state = transportRuntime_[key];
 
         if (state.generation != entry.generation) {
@@ -4375,67 +4512,67 @@ void MainWindow::enforceUiTransport() {
             state.ended = false;
             state.awaitingIn = false;
         }
-        if (state.playMode != static_cast<int>(entry.clip.play_mode)) {
-            state.playMode = static_cast<int>(entry.clip.play_mode);
+        if (state.playMode != static_cast<int>(entry.clip->play_mode)) {
+            state.playMode = static_cast<int>(entry.clip->play_mode);
             state.manualTime = -1.0;
             state.dirSign = 0;
             state.ended = false;
             state.awaitingIn = false;
         }
-        if (state.direction != entry.clip.direction) {
-            state.direction = entry.clip.direction;
+        if (state.direction != entry.clip->direction) {
+            state.direction = entry.clip->direction;
             state.manualTime = -1.0;
             state.dirSign = 0;
             state.ended = false;
             state.awaitingIn = false;
         }
-        if (state.transportMode != entry.clip.transport_mode) {
-            state.transportMode = entry.clip.transport_mode;
+        if (state.transportMode != entry.clip->transport_mode) {
+            state.transportMode = entry.clip->transport_mode;
             state.ended = false;
             state.awaitingIn = false;
         }
-        if (state.beatLoop != entry.clip.beat_loop) {
-            state.beatLoop = entry.clip.beat_loop;
+        if (state.beatLoop != entry.clip->beat_loop) {
+            state.beatLoop = entry.clip->beat_loop;
             state.ended = false;
             state.awaitingIn = false;
         }
 
         // Only a plain forward timeline loop can use OBS' native looping. Every other
         // mode is driven by our own seek/pause logic.
-        const bool nativeLoop = entry.clip.play_mode == core::PlayMode::Loop &&
-                                entry.clip.direction == 0 &&
-                                (entry.clip.transport_mode == 0 ||
-                                 entry.clip.transport_mode == 1) &&
-                                entry.clip.beat_loop == 0;
+        const bool nativeLoop = entry.clip->play_mode == core::PlayMode::Loop &&
+                                entry.clip->direction == 0 &&
+                                (entry.clip->transport_mode == 0 ||
+                                 entry.clip->transport_mode == 1) &&
+                                entry.clip->beat_loop == 0;
         if (state.nativeLoop < 0 ||
             state.nativeLoop != static_cast<int>(nativeLoop)) {
             state.nativeLoop = nativeLoop ? 1 : 0;
-            const std::string id = entry.clip.source.value("id", std::string());
-            const std::string type = entry.clip.source.value("type", std::string());
+            const std::string id = entry.clip->source.value("id", std::string());
+            const std::string type = entry.clip->source.value("type", std::string());
             if (id == "ffmpeg_source" || type == "video") {
                 core::json settings = core::json::object();
-                if (entry.clip.source.contains("settings") &&
-                    entry.clip.source["settings"].is_object())
-                    settings = entry.clip.source["settings"];
+                if (entry.clip->source.contains("settings") &&
+                    entry.clip->source["settings"].is_object())
+                    settings = entry.clip->source["settings"];
                 if (settings.empty()) {
                     settings["is_local_file"] = true;
                     settings["local_file"] =
-                        entry.clip.source.value("path", std::string());
+                        entry.clip->source.value("path", std::string());
                     settings["hw_decode"] = true;
                     settings["restart_on_activate"] = false;
                 }
                 settings["looping"] = nativeLoop;
                 settings["clear_on_media_end"] = false;
-                settings["speed_percent"] = core::clipSpeedPercent(entry.clip);
+                settings["speed_percent"] = core::clipSpeedPercent(*entry.clip);
                 render::SourceUpdate update;
-                update.clip_id = entry.clip.id;
+                update.clip_id = entry.clip->id;
                 update.id = "ffmpeg_source";
                 update.settings = std::move(settings);
                 render::sendSourceUpdate(mix_, std::move(update));
             }
         }
 
-        if (entry.clip.direction == 2) {
+        if (entry.clip->direction == 2) {
             obs_source_media_play_pause(source, true);
             state.awaitingIn = false;
             state.ended = false;
@@ -4444,7 +4581,7 @@ void MainWindow::enforceUiTransport() {
         }
 
         // Manual clock: hold the current frame and let the trim bar scrub it.
-        if (entry.clip.transport_mode == 2) {
+        if (entry.clip->transport_mode == 2) {
             obs_source_media_play_pause(source, true);
             const double position =
                 static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
@@ -4460,60 +4597,60 @@ void MainWindow::enforceUiTransport() {
         // BPM only sizes the beat-loop segment below.
 
         // Multiplier 0 freezes the clip at its current frame.
-        if (entry.clip.transport_mode == 1 && entry.clip.bpm_multiplier <= 0.0f) {
+        if (entry.clip->transport_mode == 1 && entry.clip->bpm_multiplier <= 0.0f) {
             obs_source_media_play_pause(source, true);
             obs_source_release(source);
             continue;
         }
 
         double effOut = out;
-        if (const double span = beatLoopSpan(entry.clip); span > 0.0)
+        if (const double span = beatLoopSpan(*entry.clip); span > 0.0)
             effOut = std::clamp(in + span, in + 0.05, out);
 
         const bool manual =
-            entry.clip.direction != 0 || entry.clip.play_mode == core::PlayMode::Bounce;
+            entry.clip->direction != 0 || entry.clip->play_mode == core::PlayMode::Bounce;
         if (manual) {
             obs_source_media_play_pause(source, true);
             const double speed = std::clamp(
-                static_cast<double>(core::clipPlaybackRate(entry.clip)), 0.0, 2.0);
+                static_cast<double>(core::clipPlaybackRate(*entry.clip)), 0.0, 2.0);
             if (state.manualTime < in - 0.001 || state.manualTime > effOut + 0.001)
-                state.manualTime = entry.clip.direction == 1 ? effOut : in;
+                state.manualTime = entry.clip->direction == 1 ? effOut : in;
             if (state.dirSign == 0)
                 state.dirSign =
-                    entry.clip.direction == 1
+                    entry.clip->direction == 1
                         ? -1
-                        : (entry.clip.direction == 3 && (std::rand() & 1)) ? -1 : 1;
+                        : (entry.clip->direction == 3 && (std::rand() & 1)) ? -1 : 1;
 
             state.manualTime += state.dirSign * dt * speed;
             if (state.manualTime > effOut) {
-                if (entry.clip.play_mode == core::PlayMode::Bounce) {
+                if (entry.clip->play_mode == core::PlayMode::Bounce) {
                     state.manualTime = effOut;
                     state.dirSign = -1;
-                } else if (entry.clip.play_mode == core::PlayMode::Loop) {
+                } else if (entry.clip->play_mode == core::PlayMode::Loop) {
                     state.manualTime = in;
-                    if (entry.clip.direction == 3)
+                    if (entry.clip->direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
-                } else if (entry.clip.play_mode == core::PlayMode::Random) {
+                } else if (entry.clip->play_mode == core::PlayMode::Random) {
                     const double r =
                         static_cast<double>(std::rand() % 1000) / 1000.0;
                     state.manualTime = in + r * (effOut - in);
-                    if (entry.clip.direction == 3)
+                    if (entry.clip->direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
                 } else {
                     state.manualTime = effOut;
                     if (!state.ended) {
                         state.ended = true;
                         if (!entry.preview && entry.layer >= 0)
-                            ended.emplace_back(entry.layer, entry.clip.id);
+                            ended.emplace_back(entry.layer, entry.clip->id);
                     }
                 }
             } else if (state.manualTime < in) {
-                if (entry.clip.play_mode == core::PlayMode::Bounce) {
+                if (entry.clip->play_mode == core::PlayMode::Bounce) {
                     state.manualTime = in;
                     state.dirSign = 1;
-                } else if (entry.clip.play_mode == core::PlayMode::Loop) {
+                } else if (entry.clip->play_mode == core::PlayMode::Loop) {
                     state.manualTime = effOut;
-                    if (entry.clip.direction == 3)
+                    if (entry.clip->direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
                 } else {
                     state.manualTime = in;
@@ -4538,7 +4675,7 @@ void MainWindow::enforceUiTransport() {
         // Seek once at the boundary; re-seeking every tick restarts decoding and looks
         // chaotic because libobs only seeks to the previous keyframe.
         if (position >= effOut - 0.02) {
-            if (entry.clip.play_mode == core::PlayMode::Loop) {
+            if (entry.clip->play_mode == core::PlayMode::Loop) {
                 obs_source_media_set_time(
                     source, static_cast<int64_t>(std::llround(in * 1000.0)));
                 state.awaitingIn = true;
@@ -4548,7 +4685,7 @@ void MainWindow::enforceUiTransport() {
                 if (after == OBS_MEDIA_STATE_ENDED ||
                     after == OBS_MEDIA_STATE_STOPPED)
                     obs_source_media_play_pause(source, false);
-            } else if (entry.clip.play_mode == core::PlayMode::Random) {
+            } else if (entry.clip->play_mode == core::PlayMode::Random) {
                 const double r =
                     static_cast<double>(std::rand() % 1000) / 1000.0;
                 const double target = in + r * std::max(0.0, effOut - in);
@@ -4565,7 +4702,7 @@ void MainWindow::enforceUiTransport() {
                 obs_source_media_play_pause(source, true);
                 state.ended = true;
                 if (!entry.preview && entry.layer >= 0)
-                    ended.emplace_back(entry.layer, entry.clip.id);
+                    ended.emplace_back(entry.layer, entry.clip->id);
             }
         } else if (position < in - 0.1) {
             if (!state.awaitingIn) {
@@ -4848,6 +4985,10 @@ void MainWindow::openProjectPath(const QString& path) {
         mix_.preview.clip.reset();
         mix_.preview.generation++;
         mix_.resetGeneration++;
+        mix_.events.clear();
+        mix_.thumbs.clear();
+        mix_.previewCommands.clear();
+        mix_.sourceUpdates.clear();
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
         lastCell_.reset();
@@ -4859,6 +5000,18 @@ void MainWindow::openProjectPath(const QString& path) {
     clipboard_.reset();
     render::clearProxies();
     render::AudioEngine::instance().clearCache();
+    audioSceneHashValid_ = false;
+    // Clip ids restart from 1 in a loaded project; clear per-id state from the previous one.
+    thumbs_.clear();
+    nativeMutedIds_.clear();
+    nativePan_.clear();
+    videoSync_.clear();
+    endedHandled_.clear();
+    speedChangedAt_.clear();
+    speedBefore_.clear();
+    virtualInputs_.clear();
+    audioStatusCache_.clear();
+    audioStatusAt_ = -1.0;
                 render::clearExternalPlayheads();
     projectPath_ = path.toStdString();
     // The toolbar master fader writes comp_.master every tick, so a loaded project value
@@ -4870,6 +5023,7 @@ void MainWindow::openProjectPath(const QString& path) {
     refreshGrid();
     lastCell_.reset();
     rebuildInspector();
+    applyPreviewSource();
     syncCanvasSize();
     render::takeProgram(mix_);
     registerCablesWatches();
@@ -4996,8 +5150,6 @@ void MainWindow::openProjectPath(const QString& path) {
     }
 
     // Test hook: undo/redo without synthetic keys, in milliseconds: RONA_UNDO="2500".
-    audioLog("hooks undo='%s' redo='%s'", qgetenv("RONA_UNDO").constData(),
-             qgetenv("RONA_REDO").constData());
     if (const QByteArray ms = qgetenv("RONA_UNDO"); !ms.isEmpty()) {
         QTimer::singleShot(std::max(0, ms.toInt()), this, [this] { undo(); });
     }
@@ -5470,6 +5622,12 @@ void MainWindow::commitUndo() {
     if (QGuiApplication::mouseButtons() &
         (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))
         return;
+    // Cheap idle check first: a full snapshot copies every clip (and its JSON). Most timer
+    // ticks happen while nothing is being edited, so do not allocate in that case.
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (undoBaselineValid_ && comp_ == undoBaseline_.comp) return;
+    }
     UndoState current = captureUndoState();
     if (!undoBaselineValid_) {
         undoBaseline_ = current;
@@ -5527,12 +5685,25 @@ void MainWindow::restoreUndoState(const UndoState& state) {
             }
         }
     }
-    rebuildGrid();
+    // Undo usually restores the same grid shape; recreating every strip and cell there is
+    // both slow and a chance to lose focus. Only rebuild the widgets when the shape changed.
+    const size_t layers = comp_.layers.size();
+    const size_t columns = comp_.columns.size();
+    const bool sameShape = gridHost_ && strips_.size() == layers &&
+                           headers_.size() == columns &&
+                           cells_.size() == layers * columns;
+    if (!sameShape) rebuildGrid();
     refreshGrid();
     rebuildInspector();
     syncCanvasSize();
     if (studioMode_) render::takeProgram(mix_);
     applyPreviewSource();
+    // Playback state jumped: drop per-id sync/rate observations so old bias or a speed
+    // change prediction cannot leak into the restored clip.
+    videoSync_.clear();
+    speedChangedAt_.clear();
+    speedBefore_.clear();
+    audioSceneHashValid_ = false;
 }
 
 void MainWindow::undo() {
@@ -5581,8 +5752,19 @@ void MainWindow::redo() {
     updateUndoActions();
 }
 
-void MainWindow::updateUndoActions() {
-    if (undoAction_) {
+void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
+    if (!undoBaselineValid_ || clipId == 0) return;
+    for (core::Layer& layer : undoBaseline_.comp.layers) {
+        for (auto& slot : layer.clips) {
+            if (!slot || slot->id != clipId) continue;
+            const auto current = slot->media_secs;
+            if (!current || std::fabs(*current - mediaSecs) > 0.001) slot->media_secs = mediaSecs;
+            return;
+        }
+    }
+}
+
+void MainWindow::updateUndoActions() {    if (undoAction_) {
         undoAction_->setEnabled(!undoStack_.empty());
         undoAction_->setText(undoStack_.empty()
                                  ? QStringLiteral("Undo")

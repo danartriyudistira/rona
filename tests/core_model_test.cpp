@@ -1009,6 +1009,43 @@ TEST_CASE("layer and clip pan are clamped to the stereo field") {
     REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-0.25f));
 }
 
+TEST_CASE("clip geometry overload matches the clip-based rect") {
+    Clip clip;
+    clip.pos_x = 12.5f;
+    clip.pos_y = -7.0f;
+    clip.scale_x = 125.0f;
+    clip.scale_y = 80.0f;
+    clip.rotation_z = 33.0f;
+    clip.width = 640;
+    clip.height = 0;
+    clip.resize_mode = 0;
+
+    ClipGeometry geometry;
+    geometry.pos_x = clip.pos_x;
+    geometry.pos_y = clip.pos_y;
+    geometry.scale_x = clip.scale_x;
+    geometry.scale_y = clip.scale_y;
+    geometry.rotation_z = clip.rotation_z;
+    geometry.width = clip.width;
+    geometry.height = clip.height;
+    geometry.resize_mode = clip.resize_mode;
+
+    const TransformRect fromClip = clipItemRect(clip, 1920.0f, 1080.0f, 1280.0f, 720.0f);
+    const TransformRect fromGeometry =
+        clipItemRect(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f);
+    REQUIRE(fromClip.cx == Catch::Approx(fromGeometry.cx));
+    REQUIRE(fromClip.cy == Catch::Approx(fromGeometry.cy));
+    REQUIRE(fromClip.w == Catch::Approx(fromGeometry.w));
+    REQUIRE(fromClip.h == Catch::Approx(fromGeometry.h));
+    REQUIRE(fromClip.rotation == Catch::Approx(fromGeometry.rotation));
+
+    float clipW = 0.0f, clipH = 0.0f, geomW = 0.0f, geomH = 0.0f;
+    clipBaseSize(clip, 1920.0f, 1080.0f, 1280.0f, 720.0f, clipW, clipH);
+    clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
+    REQUIRE(clipW == Catch::Approx(geomW));
+    REQUIRE(clipH == Catch::Approx(geomH));
+}
+
 TEST_CASE("column trigger honours the layer never-ignore override") {
     // Layer determined (0): the clip's own flag decides.
     REQUIRE(columnTriggerApplies(0, false));
