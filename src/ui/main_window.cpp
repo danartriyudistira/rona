@@ -801,7 +801,7 @@ void MainWindow::buildUi() {
     auto* central = new QWidget(this);
     auto* centralLayout = new QVBoxLayout(central);
     centralLayout_ = centralLayout;
-    centralLayout->setContentsMargins(6, 6, 6, 6);
+    centralLayout->setContentsMargins(6, 6, 6, 0);
     centralLayout->setSpacing(6);
 
     auto* deckBar = new QHBoxLayout();
@@ -820,7 +820,6 @@ void MainWindow::buildUi() {
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
-    centralLayout->addStretch(1);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -1630,7 +1629,6 @@ void MainWindow::buildUi() {
         resize(1911, 1002);
         resizeDocks({mixerDock_}, {1240}, Qt::Horizontal);
         resizeDocks({monitorsDock_}, {660}, Qt::Horizontal);
-        resizeDocks({mixerDock_}, {680}, Qt::Vertical);
         resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     }
 }
@@ -1639,7 +1637,6 @@ void MainWindow::applyDefaultSizes() {
     const bool reference = qEnvironmentVariableIsSet("RONA_REF_LAYOUT");
     resizeDocks({mixerDock_}, {reference ? 1240 : 1220}, Qt::Horizontal);
     resizeDocks({monitorsDock_}, {reference ? 660 : 640}, Qt::Horizontal);
-    resizeDocks({mixerDock_}, {reference ? 680 : 660}, Qt::Vertical);
     resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     resizeDocks({monitorsDock_, sourcesDock_}, {reference ? 700 : 680, 220}, Qt::Vertical);
     resize(reference ? 1911 : 1900, reference ? 1002 : 990);
@@ -2371,10 +2368,9 @@ void MainWindow::rebuildGrid() {
         rowWidgets_[layer] = row;
     }
 
-    auto* empty = new QWidget(rowContent_);
-    empty->setMinimumHeight(32);
-    empty->setStyleSheet(QStringLiteral("background:#3A3A39;"));
-    rowsLayout_->addWidget(empty);
+    auto* spacer = new QWidget(rowContent_);
+    spacer->setFixedHeight(0);
+    rowsLayout_->addWidget(spacer);
     rowsLayout_->addStretch();
 
     bodyScroll_->setWidget(rowContent_);
@@ -2383,9 +2379,11 @@ void MainWindow::rebuildGrid() {
     // Layer Control follows its content height: the deck bar sits directly under the last
     // row, and adding/removing layers grows or shrinks the panel instead of leaving a gap.
     const int gridContentHeight = metrics::kHeaderHeight + metrics::kGapY + layers *
-                                  metrics::kCellHeight + layers * metrics::kGapY + 32;
+                                  metrics::kCellHeight + std::max(0, layers - 1) *
+                                  metrics::kGapY;
     gridHost_->setMaximumHeight(gridContentHeight);
     gridHost_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    int contentTotal = 0;
 
     // Indicators for active layers scrolled out of view.
     topIndicator_ = new QLabel(bodyScroll_->viewport());
@@ -2417,11 +2415,27 @@ void MainWindow::rebuildGrid() {
             }
             const QMargins margins = centralLayout_->contentsMargins();
             const int spacing = centralLayout_->spacing();
-            const int total = margins.top() + margins.bottom() + gridContentHeight +
-                              deckHeight + spacing * 2;
-            content->setMaximumHeight(total);
+            const int gaps = std::max(0, centralLayout_->count() - 1);
+            contentTotal = margins.top() + margins.bottom() + gridContentHeight + deckHeight +
+                           spacing * gaps;
+            content->setMaximumHeight(contentTotal);
             content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
         }
+    }
+    // QMainWindow keeps the splitter allocation after a rebuild, which would leave the
+    // stretch below the deck visible. Force the dock back to exactly the content height.
+    if (contentTotal > 0 && mixerDock_) {
+        QTimer::singleShot(0, this, [this, contentTotal] {
+            if (!mixerDock_) return;
+            if (mixerDock_->isFloating()) {
+                mixerDock_->resize(mixerDock_->width(), contentTotal + 26);
+                return;
+            }
+            int chrome = mixerDock_->height();
+            if (mixerDock_->widget()) chrome -= mixerDock_->widget()->height();
+            if (chrome <= 0 || chrome > 60) chrome = 26;
+            resizeDocks({mixerDock_}, {contentTotal + chrome}, Qt::Vertical);
+        });
     }
     QTimer::singleShot(0, this, &MainWindow::updateEdgeIndicators);
 }
