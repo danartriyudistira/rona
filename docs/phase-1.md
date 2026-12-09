@@ -1305,12 +1305,54 @@ fade selesai gambar kembali normal, sementara Preview Monitor tetap menampilkan 
 ### Layer panel: pan, blend, fader, column trigger
 
 Tab **Layer** di panel bawah kini berisi kontrol layer terpilih: Opacity V, Volume A,
-Master M, **Pan** (-100..100, label L/R/C), blend mode, dan mode column trigger
-(Layer Determined / Ignore Column / Never Ignore). Pan menggeser audio layer di stereo field
-dan langsung dipakai engine. Panel ikut ter-update saat fader di layer strip digeser.
+Master M, **Pan** (-100..100, label L/R/C), blend mode, mode column trigger
+(Layer Determined / Ignore Column / Never Ignore), dan **Audio Out** (Master atau bus).
+Pan menggeser audio layer di stereo field dan langsung dipakai engine. Panel ikut
+ter-update saat fader di layer strip digeser.
 
 `ignore_column` layer bernilai 2 (Never Ignore) sekarang benar-benar mengalahkan flag
 `clip.ignore_column`: clip yang meminta di-skip tetap ikut trigger kolom. Logika dipusatkan
 di `core::columnTriggerApplies()` dan diuji di `tests/core_model_test.cpp`. Hook uji tampilan:
 `RONA_LAYER_TAB=<layer>` membuka tab Layer untuk layer tersebut
 (`docs/ref/states/layer-panel.png`).
+
+### Routing audio per layer: bus internal
+
+Model sekarang punya `core::AudioBus { name, volume, pan, mute }` di
+`Composition::audio_buses`. Master bersifat implisit (output 0); setiap layer punya
+`audio_output` 0..N (0 = Master, 1..N = bus). Ini mengikuti pola DAW: track -> bus ->
+master.
+
+- Tab **Composition** punya bagian **AUDIO BUSES**: daftar bus, Add/Remove, nama, volume,
+  pan, dan mute. Bus master tidak bisa dihapus.
+- Tab **Layer** punya **Audio Out** untuk memilih tujuan output layer.
+- `core::routeThroughAudioBus()` mengalikan volume bus dan menambahkan pan bus (di-clamp).
+  Video tidak melewati bus audio. Composition master tetap dikalikan sekali oleh engine.
+- Bus adalah kontrol performance: di Studio, setelan bus yang dipakai adalah komposisi live,
+  sama seperti master dan crossfader, sehingga audio tidak membeku bersama snapshot.
+- Menghapus bus mengembalikan layer yang memakainya ke Master dan menggeser indeks bus
+  sesudahnya. Project lama tanpa `audio_buses`/`audio_output` tetap memuat audio ke Master.
+- Verifikasi: project dengan bus "Drums" volume 0.5 pan -0.5 dan layer di bus itu
+  menghasilkan `vol=0.500 pan=-0.50` dan peak 0.044 vs 0.089 unity (rasio 0.5).
+  Screenshot mixer: `docs/ref/states/audio-buses.png`.
+- Unit test: round-trip bus + layer route, perbaikan indeks di luar jangkauan, volume/pan/mute.
+
+### Undo / redo
+
+- Menu **Edit > Undo/Redo** dan Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y di Windows). Label menu
+  menunjukkan jenis langkah terakhir ("Undo Layout", "Undo Properties").
+- Implementasi snapshot: `UndoState` menyimpan `Composition` (termasuk bus, clip, layer) plus
+  mapping playback (`LayerRuntime`, sel terpilih, sel preview). Riwayat maksimal 40 langkah.
+- Satu gestur = satu langkah: commit terjadi saat mouse dilepas dan lewat timer 500 ms untuk
+  edit keyboard/menu. Selama tombol mouse masih ditekan, timer tidak commit sehingga drag
+  fader/transform tidak menghasilkan puluhan langkah.
+- Edit properti tidak memutar balik playback (layer runtime diambil dari state sekarang);
+  edit struktural (move/swap/delete/paste/layer swap) mengembalikan mapping playback
+  sebelum perubahan.
+- Undo/redo me-rebuild grid, inspector, kanvas, preview, dan di Studio langsung men-take
+  program. Membuka project baru atau **New** membersihkan riwayat.
+- Hook uji: `RONA_UNDO=<ms>` dan `RONA_REDO=<ms>`. Diverifikasi dengan swap clip:
+  move -> undo mengembalikan urutan awal -> redo mengembalikan urutan hasil swap.
+
+Catatan keputusan: transisi program (fade di output Studio) dan pause layer **tidak**
+dikerjakan sekarang; play/pause tetap hanya pada clip seperti sebelumnya.

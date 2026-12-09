@@ -300,9 +300,10 @@ removed on request and replaced by an **Apply Transform** button in the preview 
 Preview always follows the selection (Studio: selection only; Live: selection or
 composition). Trigger clicks now move the preview and program (Studio takes them
 immediately); the small title hit target previews only. The Layer tab now carries pan,
-blend, M/A/V and column-trigger mode, and the live renderer applies the layer/clip
-transition blend during the fade. Known deviations are listed at the end of
-`docs/phase-1.md` (flat preview
+blend, M/A/V, column-trigger mode and audio-bus routing; the Composition tab carries the
+bus mixer; the live renderer applies the layer/clip transition blend during the fade.
+Undo/redo covers structural and property edits via snapshots (Edit menu, Ctrl+Z/Ctrl+Y).
+Known deviations are listed at the end of `docs/phase-1.md` (flat preview
 background instead of checkerboard, shorter monitor bodies because the pane carries extra
 transport/master controls, layer/group preview approximated with the active clip,
 gear/autopilot placeholders, transition time edited through the T dialog).

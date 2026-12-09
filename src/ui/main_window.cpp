@@ -21,6 +21,7 @@
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
@@ -536,6 +537,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         QTimer::singleShot(0, this, [this, autoSource] { addCuratedSource(autoSource); });
 
     if (!layoutRestored_) QTimer::singleShot(0, this, &MainWindow::applyDefaultSizes);
+
+    // Undo: snapshot when a gesture ends (global mouse release) and on a slow timer for
+    // keyboard/menu edits. UndoState copies the document plus the playback mapping.
+    undoBaseline_ = captureUndoState();
+    undoBaselineValid_ = true;
+    auto* undoTimer = new QTimer(this);
+    connect(undoTimer, &QTimer::timeout, this, &MainWindow::commitUndo);
+    undoTimer->start(500);
+    qApp->installEventFilter(this);
 }
 
 MainWindow::~MainWindow() {
@@ -572,6 +582,15 @@ void MainWindow::buildUi() {
     auto* saveAs = fileMenu->addAction(QStringLiteral("Save As..."));
     saveAs->setShortcut(QKeySequence::SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+    QMenu* editMenu = menuBar()->addMenu(QStringLiteral("Edit"));
+    undoAction_ = editMenu->addAction(QStringLiteral("Undo"));
+    undoAction_->setShortcut(QKeySequence::Undo);
+    connect(undoAction_, &QAction::triggered, this, &MainWindow::undo);
+    redoAction_ = editMenu->addAction(QStringLiteral("Redo"));
+    redoAction_->setShortcut(QKeySequence::Redo);
+    connect(redoAction_, &QAction::triggered, this, &MainWindow::redo);
+    undoAction_->setEnabled(false);
+    redoAction_->setEnabled(false);
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
     // --- toolbar ---
@@ -691,6 +710,7 @@ void MainWindow::buildUi() {
         render::takeProgram(mix_);
         registerCablesWatches();
         if (masterSlider_) masterSlider_->setValue(100);
+        resetUndoHistory();
     });
     bar->addWidget(newProject);
 
@@ -1604,6 +1624,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     if (watched == crossfader_ && event->type() == QEvent::MouseButtonDblClick) {
         crossfader_->setValue(50);
         return true;
+    }
+    if (event->type() == QEvent::MouseButtonRelease) {
+        // A drag is one undo step: commit once the gesture is over instead of per value.
+        QTimer::singleShot(0, this, [this] { commitUndo(); });
     }
     return QMainWindow::eventFilter(watched, event);
 }
@@ -4847,8 +4871,10 @@ void MainWindow::openProjectPath(const QString& path) {
     syncCanvasSize();
     render::takeProgram(mix_);
     registerCablesWatches();
-    setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
+    setWindowTitle(QStringLiteral("Rona - %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
+    // A freshly opened project starts with a clean history.
+    resetUndoHistory();
 
     // Test hook: start the first clip of the project immediately, so playback paths can be
     // exercised without driving the grid by hand.
@@ -4967,6 +4993,16 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: undo/redo without synthetic keys, in milliseconds: RONA_UNDO="2500".
+    audioLog("hooks undo='%s' redo='%s'", qgetenv("RONA_UNDO").constData(),
+             qgetenv("RONA_REDO").constData());
+    if (const QByteArray ms = qgetenv("RONA_UNDO"); !ms.isEmpty()) {
+        QTimer::singleShot(std::max(0, ms.toInt()), this, [this] { undo(); });
+    }
+    if (const QByteArray ms = qgetenv("RONA_REDO"); !ms.isEmpty()) {
+        QTimer::singleShot(std::max(0, ms.toInt()), this, [this] { redo(); });
+    }
+
     // Test hook: swap two layers without a synthetic drag: RONA_SWAP_LAYERS="a,b".
     if (const QByteArray swap = qgetenv("RONA_SWAP_LAYERS"); !swap.isEmpty()) {
         QTimer::singleShot(1500, this, [this, swap] {
@@ -4976,7 +5012,8 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
-    if (qEnvironmentVariableIsSet("RONA_OPEN_INTERACT")) {        QTimer::singleShot(1500, this, [this] {
+    if (qEnvironmentVariableIsSet("RONA_OPEN_INTERACT")) {
+        QTimer::singleShot(1500, this, [this] {
             if (!lastCell_) return;
             openInteractWindow(lastCell_->first, lastCell_->second);
         });
@@ -5387,6 +5424,174 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::close);
     outer->addWidget(close, 0, Qt::AlignRight);
     dialog->show();
+}
+
+MainWindow::UndoState MainWindow::captureUndoState() {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    UndoState state;
+    state.comp = comp_;
+    state.layers = mix_.layers;
+    state.lastCell = lastCell_;
+    state.selectedLayer = selectedLayer_;
+    state.selectedColumn = selectedColumn_;
+    return state;
+}
+
+bool MainWindow::sameStructure(const core::Composition& a, const core::Composition& b) {
+    if (a.layers.size() != b.layers.size() || a.columns.size() != b.columns.size())
+        return false;
+    for (size_t i = 0; i < a.layers.size(); ++i) {
+        const auto& clipsA = a.layers[i].clips;
+        const auto& clipsB = b.layers[i].clips;
+        if (clipsA.size() != clipsB.size()) return false;
+        for (size_t c = 0; c < clipsA.size(); ++c) {
+            if (static_cast<bool>(clipsA[c]) != static_cast<bool>(clipsB[c])) return false;
+            if (clipsA[c] && clipsB[c] && clipsA[c]->id != clipsB[c]->id) return false;
+        }
+    }
+    return true;
+}
+
+void MainWindow::resetUndoHistory() {
+    undoStack_.clear();
+    undoLabels_.clear();
+    redoStack_.clear();
+    redoLabels_.clear();
+    undoBaseline_ = captureUndoState();
+    undoBaselineValid_ = true;
+    updateUndoActions();
+}
+
+void MainWindow::commitUndo() {
+    if (applyingUndo_) return;
+    // While a drag is in progress, wait for the release: one gesture must be one undo step.
+    if (QGuiApplication::mouseButtons() &
+        (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))
+        return;
+    UndoState current = captureUndoState();
+    if (!undoBaselineValid_) {
+        undoBaseline_ = current;
+        undoBaselineValid_ = true;
+        return;
+    }
+    if (current.comp == undoBaseline_.comp) return;
+
+    const bool structural = !sameStructure(undoBaseline_.comp, current.comp);
+    UndoState entry = undoBaseline_;
+    if (!structural) {
+        // A property edit does not rewind playback: keep the current transport mapping.
+        entry.layers = current.layers;
+        entry.lastCell = current.lastCell;
+        entry.selectedLayer = current.selectedLayer;
+        entry.selectedColumn = current.selectedColumn;
+    }
+    undoStack_.push_back(std::move(entry));
+    undoLabels_.push_back(structural ? QStringLiteral("Layout")
+                                     : QStringLiteral("Properties"));
+    while (undoStack_.size() > 40) {
+        undoStack_.pop_front();
+        undoLabels_.pop_front();
+    }
+    redoStack_.clear();
+    redoLabels_.clear();
+    undoBaseline_ = current;
+    updateUndoActions();
+}
+
+void MainWindow::restoreUndoState(const UndoState& state) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_ = state.comp;
+        if (state.layers.size() == comp_.layers.size())
+            mix_.layers = state.layers;
+        else
+            mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        selectedLayer_ = state.selectedLayer;
+        selectedColumn_ = state.selectedColumn;
+        lastCell_ = state.lastCell;
+        errorColumn_.assign(comp_.layers.size(), std::nullopt);
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+        previewCell_.reset();
+        if (lastCell_) {
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                auto& clips = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                    mix_.preview.clip = *clips[column];
+                    previewCell_ = lastCell_;
+                }
+            }
+        }
+    }
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    syncCanvasSize();
+    if (studioMode_) render::takeProgram(mix_);
+    applyPreviewSource();
+}
+
+void MainWindow::undo() {
+    if (applyingUndo_) return;
+    UndoState current = captureUndoState();
+    while (!undoStack_.empty()) {
+        UndoState previous = std::move(undoStack_.back());
+        undoStack_.pop_back();
+        const QString label = undoLabels_.back();
+        undoLabels_.pop_back();
+        if (previous.comp == current.comp) continue; // nothing to revert (no-op entry)
+        redoStack_.push_back(std::move(current));
+        redoLabels_.push_back(label);
+        undoBaseline_ = previous;
+        undoBaselineValid_ = true;
+        applyingUndo_ = true;
+        restoreUndoState(previous);
+        applyingUndo_ = false;
+        setStatusNotice(QStringLiteral("Undo: %1").arg(label), 1.5);
+        updateUndoActions();
+        return;
+    }
+    updateUndoActions();
+}
+
+void MainWindow::redo() {
+    if (applyingUndo_) return;
+    UndoState current = captureUndoState();
+    while (!redoStack_.empty()) {
+        UndoState next = std::move(redoStack_.back());
+        redoStack_.pop_back();
+        const QString label = redoLabels_.back();
+        redoLabels_.pop_back();
+        if (next.comp == current.comp) continue;
+        undoStack_.push_back(std::move(current));
+        undoLabels_.push_back(label);
+        undoBaseline_ = next;
+        undoBaselineValid_ = true;
+        applyingUndo_ = true;
+        restoreUndoState(next);
+        applyingUndo_ = false;
+        setStatusNotice(QStringLiteral("Redo: %1").arg(label), 1.5);
+        updateUndoActions();
+        return;
+    }
+    updateUndoActions();
+}
+
+void MainWindow::updateUndoActions() {
+    if (undoAction_) {
+        undoAction_->setEnabled(!undoStack_.empty());
+        undoAction_->setText(undoStack_.empty()
+                                 ? QStringLiteral("Undo")
+                                 : QStringLiteral("Undo %1").arg(undoLabels_.back()));
+    }
+    if (redoAction_) {
+        redoAction_->setEnabled(!redoStack_.empty());
+        redoAction_->setText(redoStack_.empty()
+                                 ? QStringLiteral("Redo")
+                                 : QStringLiteral("Redo %1").arg(redoLabels_.back()));
+    }
 }
 
 void MainWindow::refreshBusPanel() {
@@ -7280,6 +7485,14 @@ void MainWindow::rebuildInspector() {
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
+    if (event->matches(QKeySequence::Undo)) {
+        undo();
+        return;
+    }
+    if (event->matches(QKeySequence::Redo)) {
+        redo();
+        return;
+    }
     if (event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) {
         const int column = event->key() - Qt::Key_1;
         if (column < static_cast<int>(comp_.columns.size())) {

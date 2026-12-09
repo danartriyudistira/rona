@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QStringList>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -183,6 +184,24 @@ private:
     void rebuildInspector();
     void refreshLayerPanel();
     void refreshBusPanel();
+
+    /// Undo/redo: snapshots of the document plus the playback mapping. The editor commits a
+    /// snapshot when a gesture ends (mouse release) and on a timer, so a drag is one step.
+    struct UndoState {
+        core::Composition comp;
+        std::vector<render::LayerRuntime> layers;
+        std::optional<std::pair<int, int>> lastCell;
+        int selectedLayer = -1;
+        int selectedColumn = -1;
+    };
+    UndoState captureUndoState();
+    void commitUndo();
+    void resetUndoHistory();
+    void undo();
+    void redo();
+    void restoreUndoState(const UndoState& state);
+    void updateUndoActions();
+    static bool sameStructure(const core::Composition& a, const core::Composition& b);
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
     void saveProject(bool saveAs);
@@ -377,6 +396,18 @@ private:
     std::unordered_map<QString, uint64_t> cablesWatch_;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
+
+    // Undo history. The baseline is the state after the last committed edit; the timer and
+    // mouse release call commitUndo() so one gesture becomes one undo step.
+    std::deque<UndoState> undoStack_;
+    std::deque<QString> undoLabels_;
+    std::deque<UndoState> redoStack_;
+    std::deque<QString> redoLabels_;
+    UndoState undoBaseline_;
+    bool undoBaselineValid_ = false;
+    bool applyingUndo_ = false;
+    QAction* undoAction_ = nullptr;
+    QAction* redoAction_ = nullptr;
 };
 
 } // namespace rona::ui
