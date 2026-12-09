@@ -143,6 +143,26 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
                             {floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
                              floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
 
+    out.push_back(audioNode(
+        "midi_clip", "Midi Clip", {},
+        {{"midi", NodePortType::Midi}, {"audio", NodePortType::Audio}},
+        {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
+         floatParam("gain", "Preview gain", 0.0f, 1.0f, 0.35f),
+         choiceParam("wave", "Preview wave", {"sine", "saw", "square"}, "sine")}));
+    out.push_back(audioNode(
+        "synth", "Synth", {{"in", NodePortType::Midi}},
+        {{"out", NodePortType::Audio}},
+        {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "saw"),
+         floatParam("attack", "Attack", 0.001f, 2.0f, 0.01f),
+         floatParam("release", "Release", 0.001f, 4.0f, 0.18f),
+         floatParam("gain", "Gain", 0.0f, 1.0f, 0.3f)}));
+    out.push_back(audioNode(
+        "audio_loop", "Audio Loop", {}, {{"out", NodePortType::Audio}},
+        {choiceParam("mode", "Warp mode", {"repitch", "stretch"}, "stretch"),
+         floatParam("original_bpm", "Original BPM", 20.0f, 300.0f, 120.0f),
+         floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
+         floatParam("pitch", "Pitch", -24.0f, 24.0f, 0.0f)}));
+
     return out;
 }
 
@@ -207,11 +227,17 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             node.type = jsonString(item, "type", std::string());
             node.x = jsonFloat(item, "x", 0.0f);
             node.y = jsonFloat(item, "y", 0.0f);
+            node.width = jsonFloat(item, "width", 0.0f);
+            node.height = jsonFloat(item, "height", 0.0f);
             if (const auto params = item.find("params");
                 params != item.end() && params->is_object())
                 node.params = *params;
             else
                 node.params = json::object();
+            if (const auto data = item.find("data"); data != item.end() && data->is_object())
+                node.data = *data;
+            else
+                node.data = json::object();
             if (const NodeTypeSpec* spec = findNodeType(node.type)) {
                 const json defaults = defaultParams(*spec);
                 for (const NodeParamSpec& param : spec->params) {
@@ -243,7 +269,10 @@ json NodeGraph::toJson() const {
                                  {"type", node.type},
                                  {"x", node.x},
                                  {"y", node.y},
-                                 {"params", node.params}});
+                                 {"width", node.width},
+                                 {"height", node.height},
+                                 {"params", node.params},
+                                 {"data", node.data}});
     }
     json cablesJson = json::array();
     for (const NodeGraphCable& cable : cables) {

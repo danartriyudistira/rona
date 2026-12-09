@@ -201,6 +201,16 @@ struct AudioNodeState {
     double envelopeTime = 0.0;
     int lastTrigger = -1;
     uint32_t rng = 0x12345678u;
+    int midiPitch = -1;
+    double midiPhase = 0.0;
+    float midiEnv = 0.0f;
+};
+
+struct MidiPreviewNote {
+    int pitch = 60;
+    double start = 0.0;
+    double length = 0.25;
+    float velocity = 0.8f;
 };
 
 float waveform(const QString& kind, double phase) {
@@ -221,6 +231,22 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
     const NodeGraph& graph = compiled.graph;
     if (states.size() != graph.nodes.size()) states.resize(graph.nodes.size());
     std::vector<float> values(graph.nodes.size(), 0.0f);
+    std::vector<std::vector<MidiPreviewNote>> midiNotes(graph.nodes.size());
+    for (size_t index = 0; index < graph.nodes.size(); ++index) {
+        const core::NodeGraphNode& node = graph.nodes[index];
+        if (node.type != "midi_clip" || !node.data.is_object()) continue;
+        const auto it = node.data.find("notes");
+        if (it == node.data.end() || !it->is_array()) continue;
+        for (const core::json& item : *it) {
+            if (!item.is_object()) continue;
+            MidiPreviewNote note;
+            note.pitch = item.value("pitch", 60);
+            note.start = item.value("start", 0.0);
+            note.length = item.value("length", 0.25);
+            note.velocity = item.value("velocity", 0.8f);
+            midiNotes[index].push_back(note);
+        }
+    }
     double time = startTime;
 
     for (size_t i = 0; i < left.size(); ++i) {
@@ -245,7 +271,45 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             const core::json& params = node.params;
             const float dt = 1.0f / static_cast<float>(sampleRate);
 
-            if (node.type == "lfo") {
+            if (node.type == "midi_clip") {
+                const double lengthBeats =
+                    std::clamp(static_cast<double>(paramFloat(params, "length_beats", 4.0f)),
+                               0.25, 64.0);
+                const double localBeat =
+                    beat - std::floor(beat / lengthBeats) * lengthBeats;
+                int active = -1;
+                int bestPitch = -1;
+                for (size_t n = 0; n < midiNotes[index].size(); ++n) {
+                    const MidiPreviewNote& note = midiNotes[index][n];
+                    if (localBeat >= note.start && localBeat < note.start + note.length &&
+                        note.pitch >= bestPitch) {
+                        active = static_cast<int>(n);
+                        bestPitch = note.pitch;
+                    }
+                }
+                if (active >= 0) {
+                    const MidiPreviewNote& note =
+                        midiNotes[index][static_cast<size_t>(active)];
+                    if (state.midiPitch != note.pitch) {
+                        state.midiPitch = note.pitch;
+                        state.midiPhase = 0.0;
+                        state.midiEnv = 0.0f;
+                    }
+                    const double freq =
+                        440.0 * std::pow(2.0, (note.pitch - 69) / 12.0);
+                    state.midiPhase += freq / static_cast<double>(sampleRate);
+                    state.midiPhase -= std::floor(state.midiPhase);
+                    state.midiEnv = std::min(1.0f, state.midiEnv + dt * 80.0f);
+                    const float gain = paramFloat(params, "gain", 0.35f);
+                    values[index] =
+                        waveform(paramString(params, "wave", "sine"), state.midiPhase) *
+                        gain * note.velocity * state.midiEnv;
+                } else {
+                    state.midiPitch = -1;
+                    state.midiEnv = std::max(0.0f, state.midiEnv - dt * 25.0f);
+                    values[index] = 0.0f;
+                }
+            } else if (node.type == "lfo") {
                 const double rateHz = paramFloat(params, "rate", 0.5f);
                 state.phase += rateHz / sampleRate;
                 state.phase -= std::floor(state.phase);

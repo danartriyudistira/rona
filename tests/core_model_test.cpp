@@ -1054,7 +1054,11 @@ TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
     solid.type = "solid";
     solid.x = 10.0f;
     solid.y = 20.0f;
+    solid.width = 300.0f;
+    solid.height = 160.0f;
     solid.params = json{{"color", "#FF0000"}};
+    solid.data = json{{"notes", json::array({json{{"pitch", 60}, {"start", 0.0},
+                                                  {"length", 1.0}, {"velocity", 0.8}}})}};
     NodeGraphNode blend;
     blend.id = 2;
     blend.type = "blend";
@@ -1074,12 +1078,28 @@ TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
     REQUIRE(decoded.cables.size() == 2);
     REQUIRE(decoded.findNode(2)->type == "blend");
     REQUIRE(decoded.nextNodeId() == 4);
+    REQUIRE(decoded.findNode(1)->width == Catch::Approx(300.0f));
+    REQUIRE(decoded.findNode(1)->height == Catch::Approx(160.0f));
+    REQUIRE(decoded.findNode(1)->data["notes"].size() == 1);
 
     CompiledGraph compiled;
     REQUIRE(compileNodeGraph(decoded, compiled));
     REQUIRE(compiled.order.size() == 3);
     REQUIRE(compiled.inputs[1]["a"] == 0);
     REQUIRE(compiled.inputs[2]["in"] == 1);
+
+    NodeGraph midi;
+    NodeGraphNode midiClip;
+    midiClip.id = 1;
+    midiClip.type = "midi_clip";
+    NodeGraphNode audioOut;
+    audioOut.id = 2;
+    audioOut.type = "audio_output";
+    midi.nodes = {midiClip, audioOut};
+    midi.cables = {NodeGraphCable{1, "audio", 2, "in"}};
+    REQUIRE(compileNodeGraph(midi, compiled));
+    midi.cables = {NodeGraphCable{1, "midi", 2, "in"}};
+    REQUIRE_FALSE(compileNodeGraph(midi, compiled));
 
     NodeGraph cyclic = decoded;
     cyclic.cables.push_back(NodeGraphCable{3, "out", 1, "in"});

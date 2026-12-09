@@ -11,7 +11,7 @@ namespace rona::core {
 
 using json = nlohmann::json;
 
-enum class NodePortType { Texture, Audio, Float };
+enum class NodePortType { Texture, Audio, Float, Midi };
 enum class NodeDomain { Visual, Audio };
 
 struct NodePortSpec {
@@ -53,7 +53,12 @@ struct NodeGraphNode {
     std::string type;
     float x = 0.0f;
     float y = 0.0f;
+    /// Editor-only size. Zero means the type's compact default.
+    float width = 0.0f;
+    float height = 0.0f;
     json params = json::object();
+    /// Structured, type-specific content (MIDI notes, audio-loop markers, ...).
+    json data = json::object();
 };
 
 struct NodeGraphCable {

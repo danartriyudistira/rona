@@ -1482,6 +1482,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                     if (!layer.carry) obs_source_media_restart(source);
                 } else if (nodeGraph && !layer.carry) {
                     obs_source_media_restart(source);
+                    obs_source_media_set_time(
+                        source, static_cast<int64_t>(std::llround(view.time * 1000.0)));
                     obs_source_media_play_pause(source, clip->direction == 2);
                 }
                 changed = true;
@@ -1496,7 +1498,11 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                     if (!keepPlaying) obs_source_media_restart(source);
                 } else if (nodeGraph) {
                     obs_source_media_play_pause(source, clip->direction == 2);
-                    if (clip->direction != 2) obs_source_media_restart(source);
+                    if (clip->direction != 2) {
+                        obs_source_media_restart(source);
+                        obs_source_media_set_time(
+                            source, static_cast<int64_t>(std::llround(view.time * 1000.0)));
+                    }
                 }
             }
 

@@ -1472,6 +1472,26 @@ Tahap pertama preference global sudah aktif.
 - Tahap berikutnya di dialog yang sama: audio input device, MIDI device + mapping,
   content roots (media/HTML/Node patch/ISF), dan plugin paths.
 
+## Node composition (MIDI Clip)
+
+Tahap awal komposisi di dalam node editor:
+
+- Node **Midi Clip** punya editor piano roll langsung di dalam kartu node. Node bisa
+  diperbesar lewat grip kanan-bawah; grid menampilkan note, beat, dan velocity.
+- Klik grid kosong menambah note; klik note memilih/menggeser; klik kanan note menghapus;
+  Delete menghapus note terpilih.
+- Note disimpan di `node.data.notes` (`pitch`, `start`, `length`, `velocity`) dan ikut
+  round-trip graph/project.
+- Port output `midi` dan `audio` tersedia. Untuk sementara port `audio` memutar preview
+  synth monofonik di dalam node, sehingga graph sudah bisa berbunyi tanpa node synth
+  terpisah.
+- Node **Synth**, **Audio Loop**, dan port MIDI siap di graph, tetapi renderer/warp dan
+  MIDI Out belum diimplementasikan.
+- Trigger clip mengaktifkan layer dan menyetel waktu Node source ke posisi project saat
+  itu; komposisi tidak di-reset ke nol.
+- Masih kurang: import `.mid`, MIDI Out/Clock, audio loop/warp, polyphony, dan sinkronisasi
+  transport sample-accurate.
+
 ### Gaya slider Resolume
 
 Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan

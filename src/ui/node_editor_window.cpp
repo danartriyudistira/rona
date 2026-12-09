@@ -35,6 +35,18 @@ constexpr int kCanvasHeight = 950;
 constexpr int kNodeWidth = 184;
 constexpr int kNodeHeader = 28;
 constexpr int kPortRow = 19;
+constexpr int kNodeMinWidth = 160;
+constexpr int kNodeMinHeight = 70;
+
+int defaultNodeWidth(const std::string& type) {
+    return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
+}
+
+int defaultNodeHeight(const std::string& type) {
+    if (type == "midi_clip") return 260;
+    if (type == "audio_loop") return 220;
+    return 0; // computed from ports
+}
 
 QString colorName(const core::json& params, const char* key, const char* fallback) {
     const auto it = params.find(key);
@@ -47,6 +59,7 @@ QString portLabel(core::NodePortType type) {
     switch (type) {
         case core::NodePortType::Texture: return QStringLiteral("video");
         case core::NodePortType::Audio: return QStringLiteral("audio");
+        case core::NodePortType::Midi: return QStringLiteral("midi");
         case core::NodePortType::Float:
         default: return QStringLiteral("float");
     }
@@ -56,6 +69,7 @@ QColor portColor(core::NodePortType type) {
     switch (type) {
         case core::NodePortType::Texture: return QColor("#80FFD2");
         case core::NodePortType::Audio: return QColor("#FF9F0A");
+        case core::NodePortType::Midi: return QColor("#B18CFF");
         case core::NodePortType::Float:
         default: return QColor("#B8B8C0");
     }
@@ -126,6 +140,26 @@ protected:
     void mousePressEvent(QMouseEvent* event) override {
         const QPoint pos = event->pos();
         if (event->button() == Qt::RightButton) {
+            const int nodeIndex = hitNode(pos);
+            if (nodeIndex >= 0 &&
+                graph_.nodes[static_cast<size_t>(nodeIndex)].type == "midi_clip") {
+                const QRect grid =
+                    midiGridRect(nodeRect(static_cast<size_t>(nodeIndex)));
+                if (grid.contains(pos)) {
+                    const int note =
+                        hitMidiNote(graph_.nodes[static_cast<size_t>(nodeIndex)], grid, pos);
+                    if (note >= 0) {
+                        std::vector<MidiNote> notes =
+                            midiNotes(graph_.nodes[static_cast<size_t>(nodeIndex)]);
+                        notes.erase(notes.begin() + note);
+                        writeMidiNotes(graph_.nodes[static_cast<size_t>(nodeIndex)], notes);
+                        selectedNoteNode_ = 0;
+                        selectedNote_ = -1;
+                        changed();
+                        return;
+                    }
+                }
+            }
             showContextMenu(pos, event->globalPosition().toPoint());
             return;
         }
@@ -141,21 +175,83 @@ protected:
             return;
         }
 
+        // Bottom-right grip: resize the node card.
+        for (size_t i = graph_.nodes.size(); i-- > 0;) {
+            const QRect r = nodeRect(i);
+            if (QRect(r.right() - 14, r.bottom() - 14, 14, 14).contains(pos)) {
+                resizingNode_ = static_cast<int>(i);
+                resizeStart_ = pos;
+                resizeStartW_ = r.width();
+                resizeStartH_ = r.height();
+                return;
+            }
+        }
+
         const int nodeIndex = hitNode(pos);
         if (nodeIndex >= 0) {
             const uint32_t id = graph_.nodes[nodeIndex].id;
             if (selected_ != id) {
                 selected_ = id;
+                selectedNoteNode_ = 0;
+                selectedNote_ = -1;
                 if (onSelection_) onSelection_();
             }
+            core::NodeGraphNode& node = graph_.nodes[nodeIndex];
+            if (node.type == "midi_clip") {
+                const QRect grid = midiGridRect(nodeRect(nodeIndex));
+                if (grid.contains(pos)) {
+                    const int steps = midiSteps(node);
+                    const int pitches = kPitchHigh - kPitchLow + 1;
+                    const double stepWidth =
+                        static_cast<double>(grid.width()) / steps;
+                    const double rowHeight =
+                        static_cast<double>(grid.height()) / pitches;
+                    int step = static_cast<int>((pos.x() - grid.left()) / stepWidth);
+                    int row = static_cast<int>((pos.y() - grid.top()) / rowHeight);
+                    step = std::clamp(step, 0, steps - 1);
+                    row = std::clamp(row, 0, pitches - 1);
+                    const int pitch = kPitchHigh - row;
+                    std::vector<MidiNote> notes = midiNotes(node);
+                    int hit = hitMidiNote(node, grid, pos);
+                    if (hit < 0) {
+                        MidiNote note;
+                        note.pitch = pitch;
+                        note.start = step / 4.0;
+                        note.length = 0.25;
+                        notes.push_back(note);
+                        hit = static_cast<int>(notes.size()) - 1;
+                        writeMidiNotes(node, notes);
+                        selectedNoteNode_ = node.id;
+                        selectedNote_ = hit;
+                        midiDragNode_ = static_cast<int>(nodeIndex);
+                        midiDragNote_ = hit;
+                        midiDragStepOffset_ = step;
+                        midiDragPitchOffset_ = pitch;
+                        changed();
+                        return;
+                    }
+                    const MidiNote& note = notes[static_cast<size_t>(hit)];
+                    const int noteStep = static_cast<int>(std::lround(note.start * 4.0));
+                    selectedNoteNode_ = node.id;
+                    selectedNote_ = hit;
+                    midiDragNode_ = static_cast<int>(nodeIndex);
+                    midiDragNote_ = hit;
+                    midiDragStepOffset_ = step - noteStep;
+                    midiDragPitchOffset_ = pitch - note.pitch;
+                    update();
+                    return;
+                }
+            }
             draggingNode_ = nodeIndex;
-            dragOffset_ = pos - QPoint(static_cast<int>(graph_.nodes[nodeIndex].x),
-                                       static_cast<int>(graph_.nodes[nodeIndex].y));
+            dragOffset_ = pos - QPoint(static_cast<int>(node.x),
+                                       static_cast<int>(node.y));
             update();
             return;
         }
 
         selected_ = 0;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
         if (onSelection_) onSelection_();
         update();
     }
@@ -166,10 +262,47 @@ protected:
             update();
             return;
         }
+        if (resizingNode_ >= 0 && resizingNode_ < static_cast<int>(graph_.nodes.size())) {
+            core::NodeGraphNode& node = graph_.nodes[resizingNode_];
+            const QPoint delta = event->pos() - resizeStart_;
+            node.width = std::clamp(static_cast<float>(resizeStartW_ + delta.x()),
+                                    static_cast<float>(kNodeMinWidth),
+                                    static_cast<float>(kCanvasWidth - node.x));
+            node.height = std::clamp(static_cast<float>(resizeStartH_ + delta.y()),
+                                     static_cast<float>(kNodeMinHeight),
+                                     static_cast<float>(kCanvasHeight - node.y));
+            update();
+            return;
+        }
+        if (midiDragNode_ >= 0 && midiDragNode_ < static_cast<int>(graph_.nodes.size()) &&
+            midiDragNote_ >= 0) {
+            core::NodeGraphNode& node = graph_.nodes[midiDragNode_];
+            const QRect grid = midiGridRect(nodeRect(midiDragNode_));
+            const int steps = midiSteps(node);
+            const int pitches = kPitchHigh - kPitchLow + 1;
+            const double stepWidth = static_cast<double>(grid.width()) / steps;
+            const double rowHeight = static_cast<double>(grid.height()) / pitches;
+            int step = static_cast<int>((event->pos().x() - grid.left()) / stepWidth) -
+                       midiDragStepOffset_;
+            int row = static_cast<int>((event->pos().y() - grid.top()) / rowHeight) +
+                      midiDragPitchOffset_;
+            step = std::clamp(step, 0, steps - 1);
+            row = std::clamp(row, 0, pitches - 1);
+            std::vector<MidiNote> notes = midiNotes(node);
+            if (midiDragNote_ < static_cast<int>(notes.size())) {
+                MidiNote& note = notes[static_cast<size_t>(midiDragNote_)];
+                note.start = step / 4.0;
+                note.pitch = std::clamp(kPitchHigh - row, kPitchLow, kPitchHigh);
+                writeMidiNotes(node, notes);
+                update();
+            }
+            return;
+        }
         if (draggingNode_ >= 0 && draggingNode_ < static_cast<int>(graph_.nodes.size())) {
             core::NodeGraphNode& node = graph_.nodes[draggingNode_];
+            const int w = nodeRect(draggingNode_).width();
             node.x = std::clamp(event->pos().x() - dragOffset_.x(), 0,
-                                kCanvasWidth - kNodeWidth);
+                                kCanvasWidth - w);
             node.y = std::clamp(event->pos().y() - dragOffset_.y(), 0,
                                 kCanvasHeight - 60);
             update();
@@ -185,6 +318,17 @@ protected:
             update();
             return;
         }
+        if (resizingNode_ >= 0) {
+            resizingNode_ = -1;
+            changed();
+            return;
+        }
+        if (midiDragNode_ >= 0) {
+            midiDragNode_ = -1;
+            midiDragNote_ = -1;
+            changed();
+            return;
+        }
         if (draggingNode_ >= 0) {
             draggingNode_ = -1;
             changed();
@@ -193,6 +337,19 @@ protected:
 
     void keyPressEvent(QKeyEvent* event) override {
         if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            if (selectedNoteNode_ != 0 && selectedNote_ >= 0) {
+                if (core::NodeGraphNode* node = graph_.findNode(selectedNoteNode_)) {
+                    std::vector<MidiNote> notes = midiNotes(*node);
+                    if (selectedNote_ < static_cast<int>(notes.size())) {
+                        notes.erase(notes.begin() + selectedNote_);
+                        writeMidiNotes(*node, notes);
+                    }
+                }
+                selectedNoteNode_ = 0;
+                selectedNote_ = -1;
+                changed();
+                return;
+            }
             deleteSelected();
             return;
         }
@@ -208,12 +365,97 @@ private:
         core::NodePortType type = core::NodePortType::Float;
     };
 
+    struct MidiNote {
+        int pitch = 60;
+        double start = 0.0;  ///< beats
+        double length = 0.25; ///< beats
+        float velocity = 0.8f;
+    };
+
+    static std::vector<MidiNote> midiNotes(const core::NodeGraphNode& node) {
+        std::vector<MidiNote> notes;
+        if (!node.data.is_object()) return notes;
+        const auto it = node.data.find("notes");
+        if (it == node.data.end() || !it->is_array()) return notes;
+        for (const core::json& item : *it) {
+            if (!item.is_object()) continue;
+            MidiNote note;
+            note.pitch = item.value("pitch", 60);
+            note.start = item.value("start", 0.0);
+            note.length = item.value("length", 0.25);
+            note.velocity = item.value("velocity", 0.8f);
+            notes.push_back(note);
+        }
+        return notes;
+    }
+
+    static void writeMidiNotes(core::NodeGraphNode& node, const std::vector<MidiNote>& notes) {
+        core::json array = core::json::array();
+        for (const MidiNote& note : notes) {
+            array.push_back(core::json{{"pitch", note.pitch},
+                                       {"start", note.start},
+                                       {"length", note.length},
+                                       {"velocity", note.velocity}});
+        }
+        if (!node.data.is_object()) node.data = core::json::object();
+        node.data["notes"] = std::move(array);
+    }
+
+    static double midiLengthBeats(const core::NodeGraphNode& node) {
+        const auto it = node.params.find("length_beats");
+        const double length = it != node.params.end() && it->is_number() ? it->get<double>()
+                                                                         : 4.0;
+        return std::clamp(length, 1.0, 64.0);
+    }
+
+    static int midiSteps(const core::NodeGraphNode& node) {
+        return std::max(4, static_cast<int>(std::lround(midiLengthBeats(node) * 4.0)));
+    }
+
+    static constexpr int kPitchLow = 48;
+    static constexpr int kPitchHigh = 72;
+
+    QRect midiNoteRect(const core::NodeGraphNode& node, const QRect& grid,
+                       const MidiNote& note) const {
+        const int steps = midiSteps(node);
+        const int pitches = kPitchHigh - kPitchLow + 1;
+        const double stepWidth = static_cast<double>(grid.width()) / steps;
+        const double rowHeight = static_cast<double>(grid.height()) / pitches;
+        const int startStep = static_cast<int>(std::lround(note.start * 4.0));
+        const int lengthSteps = std::max(1, static_cast<int>(std::lround(note.length * 4.0)));
+        const int row = kPitchHigh - std::clamp(note.pitch, kPitchLow, kPitchHigh);
+        return QRect(static_cast<int>(grid.left() + startStep * stepWidth),
+                     static_cast<int>(grid.top() + row * rowHeight),
+                     std::max(3, static_cast<int>(lengthSteps * stepWidth)),
+                     std::max(3, static_cast<int>(rowHeight)));
+    }
+
+    int hitMidiNote(const core::NodeGraphNode& node, const QRect& grid,
+                    const QPoint& pos) const {
+        const std::vector<MidiNote> notes = midiNotes(node);
+        for (int i = static_cast<int>(notes.size()) - 1; i >= 0; --i) {
+            if (midiNoteRect(node, grid, notes[static_cast<size_t>(i)]).contains(pos)) return i;
+        }
+        return -1;
+    }
+
     QRect nodeRect(size_t index) const {
         const core::NodeGraphNode& node = graph_.nodes[index];
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         const size_t rows = spec ? std::max(spec->inputs.size(), spec->outputs.size()) : 1;
-        const int height = kNodeHeader + 7 + static_cast<int>(rows) * kPortRow;
-        return QRect(static_cast<int>(node.x), static_cast<int>(node.y), kNodeWidth, height);
+        const int defaultHeight = defaultNodeHeight(node.type);
+        const int computedHeight = kNodeHeader + 7 + static_cast<int>(rows) * kPortRow;
+        const int width = node.width > 0.0f ? static_cast<int>(node.width)
+                                            : defaultNodeWidth(node.type);
+        const int height = node.height > 0.0f
+                               ? static_cast<int>(node.height)
+                               : std::max(computedHeight, defaultHeight);
+        return QRect(static_cast<int>(node.x), static_cast<int>(node.y), width, height);
+    }
+
+    QRect midiGridRect(const QRect& nodeRect) const {
+        return QRect(nodeRect.left() + 8, nodeRect.top() + kNodeHeader + 38,
+                     nodeRect.width() - 16, nodeRect.height() - kNodeHeader - 46);
     }
 
     int hitNode(const QPoint& pos) const {
@@ -304,9 +546,18 @@ private:
                 core::NodeGraphNode node;
                 node.id = graph_.nextNodeId();
                 node.type = type.toStdString();
-                node.x = std::clamp(pos.x(), 0, kCanvasWidth - kNodeWidth);
+                node.width = static_cast<float>(defaultNodeWidth(node.type));
+                node.height = static_cast<float>(defaultNodeHeight(node.type));
+                node.x = std::clamp(pos.x(), 0,
+                                    kCanvasWidth - static_cast<int>(node.width));
                 node.y = std::clamp(pos.y(), 0, kCanvasHeight - 60);
                 node.params = core::defaultParams(*spec);
+                if (node.type == "midi_clip")
+                    node.data = core::json{{"notes", core::json::array()}};
+                else if (node.type == "audio_loop")
+                    node.data = core::json{{"path", ""},
+                                           {"loop_start", 0.0},
+                                           {"loop_end", 1.0}};
                 graph_.nodes.push_back(std::move(node));
                 selected_ = graph_.nodes.back().id;
                 if (onSelection_) onSelection_();
@@ -324,6 +575,46 @@ private:
     void changed() {
         update();
         if (onChanged_) onChanged_();
+    }
+
+    void paintMidiEditor(QPainter& painter, const core::NodeGraphNode& node,
+                         const QRect& rect) {
+        const QRect grid = midiGridRect(rect);
+        if (grid.width() <= 8 || grid.height() <= 8) return;
+
+        painter.fillRect(grid, QColor("#101214"));
+        painter.setPen(QPen(QColor("#24282B"), 1.0));
+        const int steps = midiSteps(node);
+        const int pitches = kPitchHigh - kPitchLow + 1;
+        const double stepWidth = static_cast<double>(grid.width()) / steps;
+        const double rowHeight = static_cast<double>(grid.height()) / pitches;
+        for (int s = 0; s <= steps; ++s) {
+            const int x = static_cast<int>(grid.left() + s * stepWidth);
+            painter.setPen(QPen(s % 4 == 0 ? QColor("#343A3E") : QColor("#202427"), 1.0));
+            painter.drawLine(x, grid.top(), x, grid.bottom());
+        }
+        for (int p = 0; p <= pitches; ++p) {
+            const int y = static_cast<int>(grid.top() + p * rowHeight);
+            const int pitch = kPitchHigh - p;
+            painter.setPen(QPen(pitch % 12 == 0 ? QColor("#343A3E") : QColor("#202427"),
+                                1.0));
+            painter.drawLine(grid.left(), y, grid.right(), y);
+        }
+
+        const std::vector<MidiNote> notes = midiNotes(node);
+        for (size_t i = 0; i < notes.size(); ++i) {
+            const QRect noteRect = midiNoteRect(node, grid, notes[i]);
+            if (!noteRect.intersects(grid)) continue;
+            const bool selected = node.id == selectedNoteNode_ &&
+                                  static_cast<int>(i) == selectedNote_;
+            painter.setPen(QPen(selected ? QColor("#E8FFF8") : QColor("#6D5AA8"), 1.0));
+            painter.setBrush(selected ? QColor("#80FFD2") : QColor("#B18CFF"));
+            painter.drawRoundedRect(noteRect.adjusted(1, 1, -1, -1), 2, 2);
+        }
+        if (notes.empty()) {
+            painter.setPen(QColor("#5A5F63"));
+            painter.drawText(grid, Qt::AlignCenter, QStringLiteral("Click to add notes"));
+        }
     }
 
     void paint() {
@@ -414,6 +705,8 @@ private:
             font.setPixelSize(9);
             painter.setFont(font);
 
+            if (node.type == "midi_clip") paintMidiEditor(painter, node, rect);
+
             for (size_t p = 0; p < spec->inputs.size(); ++p) {
                 const QPoint center(rect.left(), rect.top() + kNodeHeader + 12 +
                                                     static_cast<int>(p) * kPortRow);
@@ -436,6 +729,13 @@ private:
                                  Qt::AlignVCenter | Qt::AlignRight,
                                  QString::fromStdString(spec->outputs[p].name));
             }
+
+            // Resize grip in the bottom-right corner.
+            painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
+            for (int k = 1; k <= 3; ++k) {
+                painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
+                                 rect.right() - 2, rect.bottom() - k * 3);
+            }
         }
     }
 
@@ -453,6 +753,16 @@ private:
     QPoint cableTo_;
     int draggingNode_ = -1;
     QPoint dragOffset_;
+    int resizingNode_ = -1;
+    QPoint resizeStart_;
+    int resizeStartW_ = 0;
+    int resizeStartH_ = 0;
+    int midiDragNode_ = -1;
+    int midiDragNote_ = -1;
+    int midiDragStepOffset_ = 0;
+    int midiDragPitchOffset_ = 0;
+    uint32_t selectedNoteNode_ = 0;
+    int selectedNote_ = -1;
     std::function<void()> onChanged_;
     std::function<void()> onSelection_;
 };
@@ -599,9 +909,17 @@ void NodeEditorWindow::addNode(const QString& type) {
     core::NodeGraphNode node;
     node.id = canvas_->graph().nextNodeId();
     node.type = type.toStdString();
+    node.width = static_cast<float>(defaultNodeWidth(node.type));
+    node.height = static_cast<float>(defaultNodeHeight(node.type));
     node.x = 40.0f + static_cast<float>((canvas_->graph().nodes.size() % 5) * 28);
     node.y = 40.0f + static_cast<float>((canvas_->graph().nodes.size() % 4) * 92);
     node.params = core::defaultParams(*spec);
+    if (node.type == "midi_clip")
+        node.data = core::json{{"notes", core::json::array()}};
+    else if (node.type == "audio_loop")
+        node.data = core::json{{"path", ""},
+                               {"loop_start", 0.0},
+                               {"loop_end", 1.0}};
     canvas_->graph().nodes.push_back(std::move(node));
     canvas_->selectNode(canvas_->graph().nodes.back().id);
     refreshNodePanel();
