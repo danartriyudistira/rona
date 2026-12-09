@@ -1153,9 +1153,12 @@ palette are in `docs/ref/ui-spec.md`. Final screenshot: `docs/ref/rona-grid.png`
 - Selection: `selectedLayer_`, `selectedColumn_`, clip selection (`lastCell_`), plus
   preview selection (`previewCell_`). Header clicks select + trigger a column; layer name
   clicks select + preview the layer; Esc clears preview, Esc twice clears all layers.
-- Trigger: thumbnail triggers and does not move the preview. `View > Follow triggers`
-  enables preview-follow (default off). Column triggers honour `layer.ignore_column` and
-  `clip.ignore_column`. Retrigger restarts; empty slots eject through the transition.
+- Trigger: thumbnail triggers **and** moves the preview to that clip (preview and program
+  follow the trigger; Studio takes it immediately in the same handler). The small title bar
+  stays a preview-only hit target and never changes the program. The old "Follow triggers"
+  option is removed. Column triggers honour `layer.ignore_column` and `clip.ignore_column`
+  and take the program in Studio. Retrigger restarts; empty slots eject through the
+  transition.
 - Preview panel: `Preview Monitor` dengan tombol **Apply Transform** di baris judul
   (menggantikan dropdown sumber), transport preview (Play/Cue/time/scrub; disable saat clip
   live agar output tidak tersentuh), footer Live/Studio/Fit/Edit, `Program Monitor`, master

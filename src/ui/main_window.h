@@ -266,7 +266,6 @@ private:
     std::vector<LayerStrip*> strips_;
     int selectedLayer_ = -1;
     int selectedColumn_ = -1;
-    bool followTriggers_ = false;
     QPushButton* applyTransformButton_ = nullptr;
     QLabel* previewInfo_ = nullptr;
     QLabel* monitorFps_ = nullptr;

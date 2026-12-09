@@ -194,7 +194,6 @@ footer holds Fit and the monitor menu. The brief's header source selector is an
 extension (section 12).
 
 ## 9. Selection model (UI only)
-
 - `selectedClip(layer,column)`, `selectedLayer`, `selectedColumn`, `selectedGroup`.
 - Selecting a clip also marks its layer.
 - Inspector follows the most specific selection: clip > layer > group > composition.
@@ -217,8 +216,8 @@ split. Items marked * are not verifiable from a still screenshot.
 
 | Input | Output | Preview | Selection |
 |---|---|---|---|
-| Click thumbnail | trigger clip | unchanged | clip + layer |
-| Click title (bottom bar) | none | clip | clip + layer |
+| Click thumbnail | trigger clip | follows trigger (preview + program) | clip + layer |
+| Click title (bottom bar) | none | clip only | clip + layer |
 | Shift+click thumbnail | none | clip | clip + layer |
 | Click layer name | none | layer | layer |
 | Click group name | none | group | group |
@@ -299,7 +298,9 @@ Approved by the user ("semua rekomendasi") on 2026-12-09. Implemented in
 and `docs/ref/states/` hold the final screenshots. The preview source selector was later
 removed on request and replaced by an **Apply Transform** button in the preview title bar;
 Preview always follows the selection (Studio: selection only; Live: selection or
-composition). Known deviations are listed at the end of `docs/phase-1.md` (flat preview
+composition). Trigger clicks now move the preview and program (Studio takes them
+immediately); the small title hit target previews only. Known deviations are listed at the
+end of `docs/phase-1.md` (flat preview
 background instead of checkerboard, shorter monitor bodies because the pane carries extra
 transport/master controls, layer/group preview approximated with the active clip,
 gear/autopilot placeholders, transition time edited through the T dialog).

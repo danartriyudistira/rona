@@ -1273,11 +1273,6 @@ void MainWindow::buildUi() {
     studioAction_->setCheckable(true);
     studioAction_->setChecked(studioMode_);
     connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
-    auto* followTriggers = viewMenu->addAction(QStringLiteral("Follow triggers"));
-    followTriggers->setCheckable(true);
-    followTriggers->setChecked(followTriggers_);
-    connect(followTriggers, &QAction::toggled, this,
-            [this](bool on) { followTriggers_ = on; });
     viewMenu->addSeparator();
     auto* outputsAction = viewMenu->addAction(QStringLiteral("Outputs..."));
     connect(outputsAction, &QAction::triggered, this, &MainWindow::showOutputsDialog);
@@ -1979,6 +1974,7 @@ void MainWindow::tick() {
     int activeCount = 0;
     int queuedCount = 0;
     bool previewLive = false;
+    bool triggeredNow = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -2003,6 +1999,7 @@ void MainWindow::tick() {
         if (mix_.queuedColumn >= 0 && clock_.beat() >= mix_.queuedColumnBeat) {
             applyColumnLocked(mix_.queuedColumn);
             changed = true;
+            triggeredNow = true;
         }
 
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
@@ -2014,9 +2011,13 @@ void MainWindow::tick() {
                 rt.generation++;
                 rt.queuedClear = false;
                 changed = true;
+                triggeredNow = true;
             } else if (rt.queued && clock_.beat() >= rt.queued_beat) {
-                applyTriggerLocked(static_cast<int>(l), static_cast<int>(*rt.queued));
+                const int column = static_cast<int>(*rt.queued);
+                applyTriggerLocked(static_cast<int>(l), column);
+                setPreview(static_cast<int>(l), column);
                 changed = true;
+                triggeredNow = true;
             }
             activeCount += rt.active ? 1 : 0;
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
@@ -2105,6 +2106,8 @@ void MainWindow::tick() {
                 previewTime_->setText(QStringLiteral("0.0s / 0.0s"));
             }
         }
+
+        if (studioMode_ && triggeredNow) render::takeProgram(mix_);
     }
 
     if (time_ >= nextFps_) {
@@ -4481,8 +4484,14 @@ void MainWindow::openProjectPath(const QString& path) {
                 }
                 refreshGrid();
             } else if (mode == QStringLiteral("follow")) {
-                followTriggers_ = true;
                 trigger(layer, column);
+            } else if (mode == QStringLiteral("twostep")) {
+                // Trigger one clip, then preview another: program must keep the trigger.
+                selectCell(layer, column);
+                trigger(layer, column);
+                const int other = column > 0 ? column - 1 : column + 1;
+                selectCell(layer, other);
+                setPreview(layer, other);
             }
         });
     }
@@ -7033,6 +7042,7 @@ void MainWindow::trigger(int layer, int column) {
 
     cancelQueuesLocked();
     mix_.activeColumn = -1;
+    bool queued = false;
 
     if (!clips[column]) {
         auto& rt = mix_.layers[layer];
@@ -7047,6 +7057,7 @@ void MainWindow::trigger(int layer, int column) {
                 clips[column]->beat_snap == 0)) {
         applyTriggerLocked(layer, column);
     } else {
+        queued = true;
         auto& rt = mix_.layers[layer];
         rt.queued = static_cast<size_t>(column);
         rt.queued_beat = clips[column]->beat_snap > 0
@@ -7054,10 +7065,10 @@ void MainWindow::trigger(int layer, int column) {
                              : core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
     }
 
-    if (followTriggers_ && clips[column]) {
-        setPreview(layer, column);
-        return;
-    }
+    // A trigger is a switch: the preview follows it immediately, and Studio applies the
+    // result to the program right away. Only the separate preview hit target stays private.
+    if (clips[column]) setPreview(layer, column);
+    if (studioMode_ && !queued) render::takeProgram(mix_);
     refreshGrid();
 }
 
@@ -7098,6 +7109,7 @@ void MainWindow::launchColumn(int column) {
 
     if (comp_.launch_quantise == core::LaunchQuantise::Off) {
         applyColumnLocked(column);
+        if (studioMode_) render::takeProgram(mix_);
     } else {
         const double boundary =
             core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
