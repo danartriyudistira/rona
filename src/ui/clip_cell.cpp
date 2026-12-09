@@ -1,5 +1,7 @@
 #include "ui/clip_cell.h"
 
+#include <QApplication>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
@@ -45,6 +47,10 @@ bool hasSourceMime(const QMimeData* mime) {
     return mime && mime->hasFormat(QLatin1String(kSourceMimeType));
 }
 
+bool hasClipMime(const QMimeData* mime) {
+    return mime && mime->hasFormat(QLatin1String(kClipMimeType));
+}
+
 QColor kindColor(const QString& kind) {
     if (kind == QStringLiteral("GEN")) return QColor("#BF5AF2");
     if (kind == QStringLiteral("IMG")) return QColor("#FF375F");
@@ -78,6 +84,11 @@ ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
         nameEdit_->hide();
         if (!text.isEmpty() && text != name_) emit renameSubmitted(text);
     });
+}
+
+void ClipCell::setGridPosition(int layer, int column) {
+    layer_ = layer;
+    column_ = column;
 }
 
 void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
@@ -184,8 +195,8 @@ void ClipCell::paintEvent(QPaintEvent*) {
         painter.drawRect(thumb.adjusted(1, 1, -1, -1));
     }
     if (dropActive_) {
-        QPen pen(accent, 2);
-        pen.setStyle(Qt::DashLine);
+        QPen pen(dropSwap_ ? token("text.primary") : accent, 2);
+        pen.setStyle(dropSwap_ ? Qt::SolidLine : Qt::DashLine);
         painter.setPen(pen);
         painter.drawRect(thumb.adjusted(1, 1, -1, -1));
     }
@@ -241,13 +252,47 @@ void ClipCell::mousePressEvent(QMouseEvent* event) {
     }
     if (event->button() != Qt::LeftButton) return;
     pressed_ = true;
-    if (regionAt(event->pos()) == Region::Thumbnail) emit triggerPressed();
+    suppressClick_ = false;
+    pressPos_ = event->pos();
+    const Region region = regionAt(event->pos());
+    dragReady_ = hasClip_ && layer_ >= 0 && column_ >= 0 && region == Region::Title;
+    if (region == Region::Thumbnail) emit triggerPressed();
+}
+
+void ClipCell::mouseMoveEvent(QMouseEvent* event) {
+    if (!dragReady_ || !(QGuiApplication::mouseButtons() & Qt::LeftButton)) return;
+    if ((event->pos() - pressPos_).manhattanLength() < QApplication::startDragDistance()) return;
+
+    dragReady_ = false;
+    pressed_ = false;
+    if (!hasClip_ || layer_ < 0 || column_ < 0) return;
+
+    auto* drag = new QDrag(this);
+    auto* mime = new QMimeData();
+    mime->setData(QLatin1String(kClipMimeType),
+                  QByteArray::number(layer_) + "," + QByteArray::number(column_));
+    drag->setMimeData(mime);
+    const QPixmap preview = grab();
+    drag->setPixmap(preview);
+    drag->setHotSpot(event->pos());
+    suppressClick_ = true;
+    drag->exec(Qt::MoveAction);
+    suppressClick_ = true;
+    pressed_ = false;
+    update();
 }
 
 void ClipCell::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
+    if (suppressClick_) {
+        suppressClick_ = false;
+        pressed_ = false;
+        dragReady_ = false;
+        return;
+    }
     const bool wasPressed = pressed_;
     pressed_ = false;
+    dragReady_ = false;
     if (!wasPressed || !rect().contains(event->pos())) return;
     switch (regionAt(event->pos())) {
         case Region::Thumbnail:
@@ -313,36 +358,60 @@ bool ClipCell::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
+    const bool clip = hasClipMime(event->mimeData());
     const bool source = hasSourceMime(event->mimeData());
-    const bool accepted = source ? !hasClip_ : acceptsFiles(event->mimeData());
+    const bool accepted = clip ? true : source ? !hasClip_ : acceptsFiles(event->mimeData());
     if (!accepted) {
         event->ignore();
         return;
     }
     dropActive_ = true;
+    dropSwap_ = clip && hasClip_;
     update();
     event->acceptProposedAction();
 }
 
 void ClipCell::dragMoveEvent(QDragMoveEvent* event) {
+    const bool clip = hasClipMime(event->mimeData());
     const bool source = hasSourceMime(event->mimeData());
-    const bool accepted = source ? !hasClip_ : acceptsFiles(event->mimeData());
+    const bool accepted = clip ? true : source ? !hasClip_ : acceptsFiles(event->mimeData());
     if (!accepted) {
         event->ignore();
         return;
     }
+    dropSwap_ = clip && hasClip_;
     event->acceptProposedAction();
 }
 
 void ClipCell::dragLeaveEvent(QDragLeaveEvent* event) {
     dropActive_ = false;
+    dropSwap_ = false;
     update();
     QWidget::dragLeaveEvent(event);
 }
 
 void ClipCell::dropEvent(QDropEvent* event) {
     dropActive_ = false;
+    dropSwap_ = false;
     update();
+    if (hasClipMime(event->mimeData())) {
+        const QByteArray payload = event->mimeData()->data(QLatin1String(kClipMimeType));
+        const QList<QByteArray> parts = payload.split(',');
+        if (parts.size() == 2) {
+            bool okFrom = false;
+            bool okTo = false;
+            const int fromLayer = parts[0].toInt(&okFrom);
+            const int fromColumn = parts[1].toInt(&okTo);
+            if (okFrom && okTo && layer_ >= 0 && column_ >= 0) {
+                event->setDropAction(Qt::MoveAction);
+                event->accept();
+                emit clipDropped(fromLayer, fromColumn, layer_, column_);
+                return;
+            }
+        }
+        event->ignore();
+        return;
+    }
     if (hasSourceMime(event->mimeData())) {
         const QString id = QString::fromUtf8(event->mimeData()->data(QLatin1String(kSourceMimeType)));
         if (!id.isEmpty()) {

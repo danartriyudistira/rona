@@ -16,6 +16,8 @@ namespace rona::ui {
 
 /// MIME type used when dragging an entry from the Sources browser onto a clip cell.
 inline constexpr char kSourceMimeType[] = "application/x-rona-source";
+/// MIME type used when dragging a clip cell onto another clip cell.
+inline constexpr char kClipMimeType[] = "application/x-rona-clip";
 
 /// One 88 x 88 clip cell: 88 x 68 thumbnail above a 20 px title bar at the bottom.
 /// Custom painted so the hit regions and the measured geometry stay exact.
@@ -24,6 +26,10 @@ class ClipCell : public QWidget {
 
 public:
     explicit ClipCell(QWidget* parent = nullptr);
+
+    void setGridPosition(int layer, int column);
+    int gridLayer() const { return layer_; }
+    int gridColumn() const { return column_; }
 
     void setClip(bool hasClip, const QString& name, const QString& kind,
                  const QPixmap& thumbnail);
@@ -40,10 +46,13 @@ signals:
     void filesDropped(const QStringList& paths);
     void sourceDropped(const QString& id);
     void renameSubmitted(const QString& name);
+    /// Internal move/swap: the clip at from* is dropped on to*.
+    void clipDropped(int fromLayer, int fromColumn, int toLayer, int toColumn);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
@@ -69,9 +78,15 @@ private:
     bool error_ = false;
     bool dimmed_ = false;
     bool dropActive_ = false;
+    bool dropSwap_ = false;
     bool hover_ = false;
     bool pressed_ = false;
     bool renaming_ = false;
+    bool dragReady_ = false;
+    bool suppressClick_ = false;
+    QPoint pressPos_;
+    int layer_ = -1;
+    int column_ = -1;
     int colorTag_ = 0;
     QString name_;
     QString kind_;

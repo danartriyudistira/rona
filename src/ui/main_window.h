@@ -96,6 +96,7 @@ private:
     LayerStrip* makeLayerStrip(int layer);
     void selectLayer(int layer);
     void selectCell(int layer, int column);
+    void moveClip(int fromLayer, int fromColumn, int toLayer, int toColumn);
     void renameLayerTo(int layer, const QString& name);
     void renameClipTo(int layer, int column, const QString& name);
     void showLayerMenu(int layer, const QPoint& globalPos);

@@ -1557,6 +1557,92 @@ void MainWindow::selectCell(int layer, int column) {
     refreshGrid();
 }
 
+void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColumn) {
+    if (fromLayer == toLayer && fromColumn == toColumn) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int layerCount = static_cast<int>(comp_.layers.size());
+        const int columnCount = static_cast<int>(comp_.columns.size());
+        if (fromLayer < 0 || fromLayer >= layerCount || toLayer < 0 || toLayer >= layerCount)
+            return;
+        if (fromColumn < 0 || fromColumn >= columnCount || toColumn < 0 ||
+            toColumn >= columnCount)
+            return;
+
+        auto& fromClips = comp_.layers[fromLayer].clips;
+        auto& toClips = comp_.layers[toLayer].clips;
+        if (fromClips.size() < static_cast<size_t>(columnCount))
+            fromClips.resize(static_cast<size_t>(columnCount));
+        if (toClips.size() < static_cast<size_t>(columnCount))
+            toClips.resize(static_cast<size_t>(columnCount));
+        if (!fromClips[fromColumn]) return;
+
+        // A structural move cancels pending quantised launches so no queue points at a cell
+        // whose content changed.
+        cancelQueuesLocked();
+
+        std::swap(fromClips[fromColumn], toClips[toColumn]);
+        if (mix_.layers.size() < comp_.layers.size())
+            mix_.layers.resize(comp_.layers.size());
+
+        if (fromLayer == toLayer) {
+            auto& rt = mix_.layers[fromLayer];
+            if (rt.active == static_cast<size_t>(fromColumn))
+                rt.active = static_cast<size_t>(toColumn);
+            else if (rt.active == static_cast<size_t>(toColumn))
+                rt.active = static_cast<size_t>(fromColumn);
+            if (rt.active && *rt.active < fromClips.size() && fromClips[*rt.active])
+                rt.clip_id = fromClips[*rt.active]->id;
+            else
+                rt.clip_id = 0;
+        } else {
+            // Cross-layer moves keep the destination layer's output stable: an active source
+            // or destination cell is ejected instead of silently changing what is on screen.
+            auto& srcRt = mix_.layers[fromLayer];
+            auto& dstRt = mix_.layers[toLayer];
+            if (srcRt.active == static_cast<size_t>(fromColumn)) {
+                srcRt.active.reset();
+                srcRt.clip_id = 0;
+                srcRt.generation++;
+            }
+            if (dstRt.active == static_cast<size_t>(toColumn)) {
+                dstRt.active.reset();
+                dstRt.clip_id = 0;
+                dstRt.generation++;
+            }
+        }
+
+        if (previewCell_) {
+            const auto [previewLayer, previewColumn] = *previewCell_;
+            if (previewLayer == static_cast<size_t>(fromLayer) &&
+                previewColumn == static_cast<size_t>(fromColumn)) {
+                previewCell_ = std::make_pair(static_cast<size_t>(toLayer),
+                                              static_cast<size_t>(toColumn));
+            } else if (previewLayer == static_cast<size_t>(toLayer) &&
+                       previewColumn == static_cast<size_t>(toColumn)) {
+                previewCell_ = std::make_pair(static_cast<size_t>(fromLayer),
+                                              static_cast<size_t>(fromColumn));
+            }
+        }
+        lastCell_ = std::make_pair(toLayer, toColumn);
+        selectedLayer_ = toLayer;
+        selectedColumn_ = toColumn;
+
+        if (previewCell_) {
+            const auto& clips = comp_.layers[previewCell_->first].clips;
+            const int column = previewCell_->second;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column])
+                mix_.preview.clip = *clips[column];
+            else
+                mix_.preview.clip.reset();
+            mix_.preview.generation++;
+        }
+    }
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+}
+
 void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
     QMenu menu(this);
     QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
@@ -1702,6 +1788,7 @@ void MainWindow::rebuildGrid() {
 
         for (int c = 0; c < cols; ++c) {
             auto* cell = new ClipCell(row);
+            cell->setGridPosition(layer, c);
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
                 selectCell(layer, c);
                 trigger(layer, c);
@@ -1754,6 +1841,10 @@ void MainWindow::rebuildGrid() {
                         QTimer::singleShot(0, this, [this, id, layer, c] {
                             addCuratedSourceAt(id, layer, c);
                         });
+                    });
+            connect(cell, &ClipCell::clipDropped, this,
+                    [this](int fromLayer, int fromColumn, int toLayer, int toColumn) {
+                        moveClip(fromLayer, fromColumn, toLayer, toColumn);
                     });
             cells_[static_cast<size_t>(layer) * cols + c] = cell;
             rowLayout->addWidget(cell);
@@ -4454,6 +4545,15 @@ void MainWindow::openProjectPath(const QString& path) {
                 selectCell(layer, other);
                 setPreview(layer, other);
             }
+        });
+    }
+
+    // Test hook: move/swap a clip without a synthetic drag: RONA_MOVE_CLIP="fl,fc,tl,tc".
+    if (const QByteArray move = qgetenv("RONA_MOVE_CLIP"); !move.isEmpty()) {
+        QTimer::singleShot(1500, this, [this, move] {
+            const QStringList parts = QString::fromUtf8(move).split(QLatin1Char(','));
+            if (parts.size() != 4) return;
+            moveClip(parts[0].toInt(), parts[1].toInt(), parts[2].toInt(), parts[3].toInt());
         });
     }
 

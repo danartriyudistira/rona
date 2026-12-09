@@ -1241,3 +1241,18 @@ sekarang hanya **memuat dan menyeleksi** cell. Tidak ada `trigger()` otomatis, j
 Composition/Program dan Preview tidak berubah sampai cell diklik. `placeClipAt` default
 `fire=false`; satu-satunya pemanggil yang meminta trigger eksplisit adalah hook uji Cables.
 Clip yang di-load tetap muncul di grid dan mengisi inspector.
+
+### Drag & drop clip antar-cell
+
+- Drag dimulai dari **area kecil/title (preview)**. Klik tetap = preview; geser melewati
+  ambang drag = memindahkan clip. Area thumbnail tetap trigger.
+- Drop ke cell **kosong** = pindah. Drop ke cell **berisi** = tukar isi (swap).
+- Boleh antar-layer. Pada layer yang sama, kalau clip yang dipindah sedang playing, playback
+  mengikuti clip ke kolom barunya; swap memindahkan status playing bersama masing-masing
+  clip. Pada perpindahan antar-layer, cell asal/tujuan yang aktif di-eject agar output tidak
+  diam-diam berganti isi.
+- ID clip, thumbnail, proxy, dan setelan tidak berubah. Queue quantise dibatalkan agar tidak
+  menunjuk cell yang isinya sudah berubah. Seleksi dan preview mengikuti clip yang di-drop.
+- Target cell menampilkan border aksen (kosong) atau putih solid (swap); cell asal memakai
+  ghost thumbnail selama drag. Drop di luar cell atau di cell yang sama dibatalkan.
+- Tidak ada trigger saat move/swap. Hook uji: `RONA_MOVE_CLIP="fl,fc,tl,tc"`.
