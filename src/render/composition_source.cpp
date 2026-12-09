@@ -1374,10 +1374,12 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                                               : layerTransition;
             const core::BlendMode clipBlend = clip->blend.value_or(layer.blend);
             if (slot.source != source) {
+                // A clip that moved between layers is already playing: attaching it to its new
+                // layer must not restart it, or the move would lose the playback position.
                 switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
                 if (media) {
                     applyPlayMode(source, *clip);
-                    obs_source_media_restart(source);
+                    if (!layer.carry) obs_source_media_restart(source);
                 }
                 changed = true;
             } else if (slot.generation != layer.generation) {

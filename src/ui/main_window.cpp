@@ -1584,9 +1584,29 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
             toClips.resize(static_cast<size_t>(columnCount));
         if (!fromClips[fromColumn]) return;
 
-        // A structural move cancels pending quantised launches so no queue points at a cell
-        // whose content changed.
-        cancelQueuesLocked();
+        if (mix_.layers.size() < comp_.layers.size())
+            mix_.layers.resize(comp_.layers.size());
+
+        // A structural move must not leave a queued launch pointing at the wrong cell, but
+        // queues on unrelated layers are not affected and keep counting down. A same-layer
+        // swap follows its content; a cross-layer move drops only the two cells involved.
+        if (fromLayer == toLayer) {
+            auto& rt = mix_.layers[fromLayer];
+            if (rt.queued) {
+                if (*rt.queued == static_cast<size_t>(fromColumn))
+                    rt.queued = static_cast<size_t>(toColumn);
+                else if (*rt.queued == static_cast<size_t>(toColumn))
+                    rt.queued = static_cast<size_t>(fromColumn);
+            }
+        } else {
+            auto cancelLayer = [this](int layer) {
+                if (layer < 0 || layer >= static_cast<int>(mix_.layers.size())) return;
+                mix_.layers[layer].queued.reset();
+                mix_.layers[layer].queuedClear = false;
+            };
+            cancelLayer(fromLayer);
+            cancelLayer(toLayer);
+        }
         if (errorColumn_.size() > static_cast<size_t>(fromLayer))
             errorColumn_[fromLayer].reset();
         if (errorColumn_.size() > static_cast<size_t>(toLayer))
@@ -1595,8 +1615,6 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
         autopilotBags_.erase(toLayer);
 
         std::swap(fromClips[fromColumn], toClips[toColumn]);
-        if (mix_.layers.size() < comp_.layers.size())
-            mix_.layers.resize(comp_.layers.size());
 
         if (fromLayer == toLayer) {
             auto& rt = mix_.layers[fromLayer];
@@ -1609,16 +1627,39 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
             else
                 rt.clip_id = 0;
         } else {
-            // Cross-layer moves keep the destination layer's output stable: an active source
-            // or destination cell is ejected instead of silently changing what is on screen.
+            // Cross-layer moves carry playback with the clip: a playing clip keeps playing on
+            // the layer it was dropped on, and a swapped-out playing clip keeps playing on
+            // the source layer. Clips that were not playing stay silent. This keeps the
+            // audience from losing a clip to a drag, while only one clip plays per layer.
             auto& srcRt = mix_.layers[fromLayer];
             auto& dstRt = mix_.layers[toLayer];
-            if (srcRt.active == static_cast<size_t>(fromColumn)) {
+            const bool fromWasActive =
+                srcRt.active && *srcRt.active == static_cast<size_t>(fromColumn);
+            const bool toWasActive =
+                dstRt.active && *dstRt.active == static_cast<size_t>(toColumn);
+            const double fromSince = srcRt.active_since;
+            const double toSince = dstRt.active_since;
+            const uint64_t movedId = toClips[toColumn] ? toClips[toColumn]->id : 0;
+            const uint64_t otherId = fromClips[fromColumn] ? fromClips[fromColumn]->id : 0;
+
+            if (toWasActive) {
+                srcRt.active = static_cast<size_t>(fromColumn);
+                srcRt.clip_id = otherId;
+                srcRt.active_since = toSince;
+                srcRt.carry_id = otherId;
+                srcRt.generation++;
+            } else if (fromWasActive) {
                 srcRt.active.reset();
                 srcRt.clip_id = 0;
                 srcRt.generation++;
             }
-            if (dstRt.active == static_cast<size_t>(toColumn)) {
+            if (fromWasActive) {
+                dstRt.active = static_cast<size_t>(toColumn);
+                dstRt.clip_id = movedId;
+                dstRt.active_since = fromSince;
+                dstRt.carry_id = movedId;
+                dstRt.generation++;
+            } else if (toWasActive) {
                 dstRt.active.reset();
                 dstRt.clip_id = 0;
                 dstRt.generation++;
@@ -7024,6 +7065,7 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
     clips[column] = std::move(clip);
     if (mix_.layers.size() > static_cast<size_t>(layer)) {
         auto& rt = mix_.layers[layer];
+        if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
         if (rt.active == static_cast<size_t>(column)) {
             // Replacing the playing cell must not silently start the new clip.
             rt.active.reset();
@@ -7404,6 +7446,11 @@ void MainWindow::clearClip(int layer, int column) {
         }
     }
     clips[column].reset();
+    if (layer < static_cast<int>(mix_.layers.size())) {
+        auto& rt = mix_.layers[layer];
+        // A pending launch for this cell must not fire an empty slot.
+        if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
+    }
     if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
         previewCell_->second == static_cast<size_t>(column)) {
         previewCell_.reset();
@@ -7433,12 +7480,15 @@ void MainWindow::pasteClip(int layer, int column) {
     auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size())) return;
     core::Clip pasted = *clipboard_;
-    if (clips[column] && mix_.layers.size() > static_cast<size_t>(layer) &&
-        mix_.layers[layer].active &&
-        *mix_.layers[layer].active == static_cast<size_t>(column)) {
-        mix_.layers[layer].active.reset();
-        mix_.layers[layer].clip_id = 0;
-        mix_.layers[layer].generation++;
+    if (mix_.layers.size() > static_cast<size_t>(layer)) {
+        auto& rt = mix_.layers[layer];
+        // The cell content changes, so a pending launch of the old clip is dropped.
+        if (rt.queued && *rt.queued == static_cast<size_t>(column)) rt.queued.reset();
+        if (clips[column] && rt.active && *rt.active == static_cast<size_t>(column)) {
+            rt.active.reset();
+            rt.clip_id = 0;
+            rt.generation++;
+        }
     }
     pasted.id = comp_.next_id++;
     clips[column] = pasted;

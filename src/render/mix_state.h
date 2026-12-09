@@ -20,6 +20,9 @@ struct LayerRuntime {
     bool queuedClear = false;     ///< empty column slot: clear this layer at the boundary
     double queued_beat = 0.0;     ///< beat at which the queued launch fires
     double active_since = 0.0;    ///< time the active clip started (envelope trigger)
+    /// Clip id whose playback is being carried to this layer by a cross-layer move. The
+    /// renderer consumes it once: it must attach without restarting the media.
+    uint64_t carry_id = 0;
 };
 
 enum class MixEventKind { Ended, Error };
@@ -130,6 +133,8 @@ struct LayerView {
     bool solo = false;
     std::optional<core::Clip> clip; ///< active clip, if any
     uint64_t generation = 0;
+    /// The clip is being carried from another layer: attach without restarting playback.
+    bool carry = false;
     float crossfadeGain = 1.0f;
     /// Final gains from core::layerGain(). The renderer and the audio engine use these and
     /// never re-derive the fader/gate/crossfader math themselves.
@@ -177,10 +182,16 @@ inline MixView takeView(MixState& state) {
         lv.solo = layer.solo;
 
         if (i < state.layers.size()) {
-            const LayerRuntime& rt = state.layers[i];
+            LayerRuntime& rt = state.layers[i];
             lv.generation = rt.generation;
             if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
                 lv.clip = layer.clips[*rt.active];
+            if (rt.carry_id != 0) {
+                // A cross-layer move asked for this clip to keep playing: the first frame that
+                // renders it attaches the source without a restart.
+                lv.carry = lv.clip && lv.clip->id == rt.carry_id;
+                rt.carry_id = 0;
+            }
         }
 
         const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;
