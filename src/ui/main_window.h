@@ -335,17 +335,13 @@ private:
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;
-    QPushButton* playPause_ = nullptr;
-    QPushButton* cueButton_ = nullptr;
     QSlider* scrub_ = nullptr;
     QLabel* previewTime_ = nullptr;
     QLabel* outputRes_ = nullptr;
-    bool previewPlaying_ = false;
     bool scrubbing_ = false;
     /// Cached widget state, so the 30 Hz tick only touches widgets that actually changed.
     int lastBeatDot_ = -1;
     int lastMasterPct_ = -1;
-    bool lastPreviewPlaying_ = false;
     bool lastPreviewControllable_ = true;
     bool lastPreviewLive_ = true;
     bool livePreview_ = true;

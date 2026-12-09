@@ -768,6 +768,61 @@ void MainWindow::buildUi() {
     centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
 
+    // Performance strip: master level and A/B crossfader belong with the layers, not in
+    // the monitor panel, so the whole mixing surface is in one place.
+    auto* performance = new QFrame(central);
+    performance->setObjectName(QStringLiteral("performanceStrip"));
+    performance->setStyleSheet(QStringLiteral(
+        "QFrame#performanceStrip{background:#17171A;border:1px solid #232326;"
+        "border-radius:4px;}"));
+    auto* performanceLayout = new QHBoxLayout(performance);
+    performanceLayout->setContentsMargins(8, 3, 8, 3);
+    performanceLayout->setSpacing(8);
+
+    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), performance);
+    masterLabel->setStyleSheet(
+        QStringLiteral("color:#8E8E93;font-size:10px;font-weight:600;border:none;"));
+    performanceLayout->addWidget(masterLabel);
+
+    masterSlider_ = new FlatSlider(Qt::Horizontal, performance);
+    masterSlider_->setRange(0, 100);
+    masterSlider_->setValue(static_cast<int>(comp_.master * 100.0f));
+    masterSlider_->setMinimumWidth(120);
+    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.master = static_cast<float>(v) / 100.0f;
+        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
+    });
+    performanceLayout->addWidget(masterSlider_, 1);
+
+    masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), performance);
+    masterPct_->setFixedWidth(38);
+    masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    masterPct_->setStyleSheet(QStringLiteral("color:#FFFFFF;font-size:10px;border:none;"));
+    performanceLayout->addWidget(masterPct_);
+
+    auto* crossA = new QLabel(QStringLiteral("A"), performance);
+    crossA->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;border:none;"));
+    performanceLayout->addWidget(crossA);
+
+    crossfader_ = new FlatSlider(Qt::Horizontal, performance);
+    crossfader_->setRange(0, 100);
+    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
+    crossfader_->setMinimumWidth(120);
+    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
+    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
+    });
+    crossfader_->installEventFilter(this);
+    performanceLayout->addWidget(crossfader_, 1);
+
+    auto* crossB = new QLabel(QStringLiteral("B"), performance);
+    crossB->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;border:none;"));
+    performanceLayout->addWidget(crossB);
+
+    centralLayout->addWidget(performance);
+
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
     // With no fixed central widget the dock areas share the full window.
@@ -867,30 +922,19 @@ void MainWindow::buildUi() {
     previewFrameLayout->addWidget(clipPreview_);
     monitorLayout->addWidget(previewFrame_, 1);
 
-    // Preview transport: controls only the preview clip. A clip that is also live in the
-    // output shares its decoder with the program, so those controls are disabled to keep
-    // scrubbing out of the output (see the clip panel transport for live clips).
+    // Preview seek strip. Play/pause belongs to the clip panel transport; the monitor only
+    // shows what is on screen and lets you scrub it.
     auto* previewTransport = new QWidget(monitors);
     previewTransport->setFixedHeight(24);
     previewTransport->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* previewTransportLayout = new QHBoxLayout(previewTransport);
     previewTransportLayout->setContentsMargins(6, 2, 6, 2);
     previewTransportLayout->setSpacing(4);
-    playPause_ = new QPushButton(QStringLiteral("Play"), previewTransport);
-    playPause_->setFixedSize(44, 18);
-    playPause_->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#202020;border:1px solid #3A3B3F;border-radius:2px;"
-        "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
-    cueButton_ = new QPushButton(QStringLiteral("Cue"), previewTransport);
-    cueButton_->setFixedSize(34, 18);
-    cueButton_->setStyleSheet(playPause_->styleSheet());
     previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), previewTransport);
     previewTime_->setStyleSheet(
         QStringLiteral("color:#C8C8C8;font-size:10px;background:transparent;"));
     scrub_ = new FlatSlider(Qt::Horizontal, previewTransport);
     scrub_->setRange(0, 1000);
-    previewTransportLayout->addWidget(playPause_);
-    previewTransportLayout->addWidget(cueButton_);
     previewTransportLayout->addWidget(previewTime_);
     previewTransportLayout->addWidget(scrub_, 1);
     monitorLayout->addWidget(previewTransport);
@@ -911,18 +955,6 @@ void MainWindow::buildUi() {
         (void)fn;
 #endif
     };
-    connect(playPause_, &QPushButton::clicked, this, [previewControl] {
-        previewControl([](void* raw) {
-            auto* source = static_cast<obs_source_t*>(raw);
-            const bool playing = obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
-            obs_source_media_play_pause(source, playing);
-        });
-    });
-    connect(cueButton_, &QPushButton::clicked, this, [previewControl] {
-        previewControl([](void* raw) {
-            obs_source_media_restart(static_cast<obs_source_t*>(raw));
-        });
-    });
     connect(scrub_, &QSlider::sliderPressed, this, [this] { scrubbing_ = true; });
     connect(scrub_, &QSlider::sliderReleased, this, [this] { scrubbing_ = false; });
     connect(scrub_, &QSlider::valueChanged, this, [this, previewControl](int value) {
@@ -1016,50 +1048,6 @@ void MainWindow::buildUi() {
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
-
-    monitorLayout->addSpacing(6);
-    auto* masterRow = new QHBoxLayout();
-    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), monitors);
-    masterLabel->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:12px;"));
-    masterPct_ = new QLabel(QStringLiteral("100%"), monitors);
-    masterPct_->setStyleSheet(QStringLiteral("color:#FFFFFF;font-size:12px;"));
-    masterRow->addWidget(masterLabel);
-    masterRow->addStretch();
-    masterRow->addWidget(masterPct_);
-    auto* masterWrap = new QWidget(monitors);
-    auto* masterWrapLayout = new QVBoxLayout(masterWrap);
-    masterWrapLayout->setContentsMargins(8, 0, 8, 0);
-    masterWrapLayout->setSpacing(2);
-    masterWrapLayout->addLayout(masterRow);
-    masterSlider_ = new FlatSlider(Qt::Horizontal, masterWrap);
-    masterSlider_->setRange(0, 100);
-    masterSlider_->setValue(100);
-    connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.master = static_cast<float>(v) / 100.0f;
-        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
-    });
-    masterWrapLayout->addWidget(masterSlider_);
-    monitorLayout->addWidget(masterWrap);
-
-    auto* crossWrap = new QWidget(monitors);
-    auto* crossWrapLayout = new QVBoxLayout(crossWrap);
-    crossWrapLayout->setContentsMargins(8, 2, 8, 8);
-    crossWrapLayout->setSpacing(2);
-    auto* crossLabel = new QLabel(QStringLiteral("A   CROSSFADER   B"), crossWrap);
-    crossLabel->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:12px;"));
-    crossWrapLayout->addWidget(crossLabel);
-    crossfader_ = new FlatSlider(Qt::Horizontal, crossWrap);
-    crossfader_->setRange(0, 100);
-    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
-    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
-    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
-    });
-    crossfader_->installEventFilter(this);
-    crossWrapLayout->addWidget(crossfader_);
-    monitorLayout->addWidget(crossWrap);
 
     monitorsDock_->setWidget(monitors);
     addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
@@ -2894,22 +2882,14 @@ void MainWindow::tick() {
             gotThumbs = true;
         }
 
-        previewPlaying_ = mix_.previewPlaying;
         const bool previewControllable = mix_.previewHasClip && !previewLive;
-        if (playPause_ &&
-            (lastPreviewPlaying_ != previewPlaying_ ||
-             lastPreviewControllable_ != previewControllable ||
-             lastPreviewLive_ != previewLive)) {
-            playPause_->setText(previewPlaying_ ? QStringLiteral("Pause")
-                                                : QStringLiteral("Play"));
-            playPause_->setEnabled(previewControllable);
-            playPause_->setToolTip(
+        if (scrub_ &&
+            (lastPreviewControllable_ != previewControllable || lastPreviewLive_ != previewLive)) {
+            scrub_->setEnabled(previewControllable);
+            scrub_->setToolTip(
                 previewLive ? QStringLiteral("Preview shares the live decoder; scrub the clip "
                                              "in the Clip panel")
-                            : QStringLiteral("Play / pause the preview clip"));
-            if (scrub_) scrub_->setEnabled(previewControllable);
-            if (cueButton_) cueButton_->setEnabled(previewControllable);
-            lastPreviewPlaying_ = previewPlaying_;
+                            : QStringLiteral("Scrub the preview clip"));
             lastPreviewControllable_ = previewControllable;
             lastPreviewLive_ = previewLive;
         }
