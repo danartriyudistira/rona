@@ -1386,8 +1386,13 @@ Perbaikan internal tanpa mengubah fitur atau tampilan:
 - **State per-id dibersihkan saat ganti project**: thumbnail, `endedHandled_`,
   `videoSync_`, `nativePan_`, speed-history, virtual-input, event/thumb/update queue, dan
   hash scene. Clip id mulai dari 1 lagi, jadi state lama tidak boleh terbawa.
+- **Bug yang ditemukan saat audit**: `New` tidak me-refresh grid; Open/New tidak mereset
+  kolom aktif/antrean (launch lama bisa jalan di project baru); BPM/quantise tidak
+  dipulihkan dan BPM tidak tersimpan; toolbar crossfader tidak mengikuti project; undo
+  master langsung tertimpa tick; state per-clip tidak dibuang saat clip dihapus/diganti.
+  Semua sudah diperbaiki.
 - Verifikasi: build bersih, 345 assertion / 39 test case; soak 60 detik stabil (memori
-  plateau), transform/undo/swap/audio tetap berfungsi.
+  plateau), transform/undo/swap/audio/HTML tetap berfungsi.
 
 ### Gaya slider Resolume
 
