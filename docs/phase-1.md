@@ -1200,3 +1200,20 @@ berbeda: Inter sekitar 8-10% lebih lebar daripada font UI Resolume (mis. "Column
 54 px vs 50 px, "Layer 3" 44 px vs 37 px); guardrail melarang memakai font Resolume,
 jadi Inter dipertahankan. Selisih yang tersisa adalah chrome RONA (toolbar/deck/panel
 dock), lebar glyph, dan deviasi yang sudah dicatat di atas; geometri komponen 0 px.
+
+### Live / Studio / Take pada panel monitor
+
+Kontrol mode dikembalikan ke panel (sebelumnya hanya di menu View):
+
+- **Live** dan **Studio** ada di footer **Preview Monitor**, di kanan teks
+  `PREVIEW - ...`, sebelum tombol Fit/Edit. Keduanya exclusive.
+- **Take** ada di footer **Composition Monitor** (berubah menjadi **Program Monitor** di
+  Studio), hanya tampil saat Studio. Ctrl+Enter tetap bekerja di Studio.
+- **Live**: preview menampilkan sumber yang dipilih (Selected Clip/Layer) atau Composition
+  sesuai selector; monitor program menampilkan komposisi live. Take disembunyikan.
+- **Studio**: preview **hanya** menampilkan seleksi (clip/layer). Tanpa seleksi panel
+  menampilkan "No selection" (hitam). Selector sumber dinonaktifkan supaya preview tidak
+  berpindah ke komposisi. Monitor program menampilkan snapshot hasil Take; trigger/edit
+  tidak mengubah program sampai Take ditekan. Masuk Studio otomatis men-take komposisi
+  live saat itu.
+- `View > Studio mode` tetap ada dan tersinkron dengan tombol footer.

@@ -338,6 +338,7 @@ private:
     uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
     QLabel* previewHeader_ = nullptr;
+    QLabel* programTitle_ = nullptr;
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;

@@ -769,10 +769,8 @@ void MainWindow::buildUi() {
     // Legacy Live/Studio controls stay available from the View menu, not the default layout.
     liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
     liveButton_->setCheckable(true);
-    liveButton_->hide();
     studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
     studioButton_->setCheckable(true);
-    studioButton_->hide();
     auto* modeGroup = new QButtonGroup(this);
     modeGroup->setExclusive(true);
     modeGroup->addButton(liveButton_, 0);
@@ -790,6 +788,7 @@ void MainWindow::buildUi() {
         layout->setContentsMargins(8, 0, 8, 0);
         layout->setSpacing(6);
         auto* label = new QLabel(text, row);
+        label->setObjectName(QStringLiteral("monitorTitle"));
         label->setAlignment(Qt::AlignCenter);
         label->setStyleSheet(QStringLiteral("color:#E8E8E8;font-size:12px;background:transparent;"));
         layout->addWidget(label, 1);
@@ -904,6 +903,17 @@ void MainWindow::buildUi() {
     previewInfo_->setStyleSheet(
         QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
     previewFooterLayout->addWidget(previewInfo_, 1);
+    for (QPushButton* button : {liveButton_, studioButton_}) {
+        button->setFixedHeight(18);
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
+            "color:#C8C8C8;font-size:10px;padding:0 6px;}"
+            "QPushButton:checked{border-color:#80FFD2;color:#80FFD2;}"));
+    }
+    studioButton_->setFixedWidth(48);
+    liveButton_->setFixedWidth(38);
+    previewFooterLayout->addWidget(liveButton_);
+    previewFooterLayout->addWidget(studioButton_);
     auto* fitButton = new QPushButton(QStringLiteral("Fit"), previewFooter);
     fitButton->setFixedSize(42, 18);
     fitButton->setStyleSheet(QStringLiteral(
@@ -937,6 +947,7 @@ void MainWindow::buildUi() {
 
     // Composition (output) monitor.
     auto [outputTitleRow, outputTitleLayout] = makeMonitorTitle(QStringLiteral("Composition Monitor"));
+    programTitle_ = outputTitleRow->findChild<QLabel*>(QStringLiteral("monitorTitle"));
     monitorFps_ = new QLabel(QStringLiteral("- fps"), outputTitleRow);
     monitorFps_->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:11px;background:transparent;"));
     outputTitleLayout->addWidget(monitorFps_);
@@ -1267,7 +1278,7 @@ void MainWindow::buildUi() {
     // --- View menu and layout defaults ---
     viewMenu->addAction(monitorsDock_->toggleViewAction());
     viewMenu->addAction(bottomDock_->toggleViewAction());
-    studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode (legacy)"));
+    studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode"));
     studioAction_->setCheckable(true);
     studioAction_->setChecked(studioMode_);
     connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
@@ -2370,25 +2381,31 @@ void MainWindow::setTransformEditing(bool on) {
     }
 }
 
-void MainWindow::applyPreviewSource() {    if (!clipPreview_) return;
+void MainWindow::applyPreviewSource() {
+    if (!clipPreview_) return;
     const int mode = previewSourceBox_ ? previewSourceBox_->currentIndex() : 0;
     bool selection = false;
+    bool hasPreviewClip = false;
     QString kind = QStringLiteral("Composition");
     QString clipName;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (mode <= 1 && mix_.preview.clip) {
+        hasPreviewClip = mix_.preview.clip.has_value();
+        const bool wantsSelection = mode <= 1 || studioMode_;
+        if (wantsSelection && hasPreviewClip) {
             selection = true;
             clipName = QString::fromStdString(mix_.preview.clip->name);
-            kind = mode == 0 ? QStringLiteral("Clip") : QStringLiteral("Layer");
+            kind = mode == 1 ? QStringLiteral("Layer") : QStringLiteral("Clip");
         } else if (mode == 2) {
             kind = QStringLiteral("Group");
         } else if (mode == 4) {
             kind = QStringLiteral("Output");
         }
+        if (studioMode_ && !hasPreviewClip) kind = QStringLiteral("No selection");
     }
-    const bool showSelection = selection && !studioMode_ && mode <= 1;
-    clipPreview_->setSelectionCanvas(showSelection);
+    // Studio preview is the selection only; Live follows the selector (selection when
+    // available, composition otherwise).
+    clipPreview_->setSelectionCanvas(studioMode_ || selection);
     clipPreview_->setProgramCanvas(mode == 4 && studioMode_);
     if (previewInfo_) {
         QString text = QStringLiteral("PREVIEW - %1").arg(kind);
@@ -2845,8 +2862,9 @@ void MainWindow::updateProgramLabel() {
     if (!outputRes_) return;
     const QString fit = QString::fromLatin1(
         core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
+    const QString label = studioMode_ ? QStringLiteral("PROGRAM") : QStringLiteral("COMPOSITION");
     outputRes_->setText(
-        QStringLiteral("COMPOSITION  %1x%2 - %3").arg(comp_.width).arg(comp_.height).arg(fit));
+        QStringLiteral("%1  %2x%3 - %4").arg(label).arg(comp_.width).arg(comp_.height).arg(fit));
     if (previewInfo_ && previewSourceBox_ && previewSourceBox_->currentIndex() >= 2) {
         previewInfo_->setText(QStringLiteral("PREVIEW - %1 - %2x%3")
                                   .arg(previewSourceBox_->currentText())
@@ -3191,9 +3209,26 @@ void MainWindow::setStudioMode(bool on) {
     // so a transform on the preview is visible on the program immediately (Resolume style).
     if (clipPreview_) {
         clipPreview_->setProgramCanvas(false);
+        if (previewSourceBox_) {
+            previewSourceBox_->setEnabled(!on);
+            previewSourceBox_->setToolTip(
+                on ? QStringLiteral("Studio always previews the selected clip or layer")
+                   : QStringLiteral("Preview source"));
+            if (on) {
+                const int target = lastCell_ ? 0 : (selectedLayer_ >= 0 ? 1 : 0);
+                if (previewSourceBox_->currentIndex() != target) {
+                    const QSignalBlocker block(previewSourceBox_);
+                    previewSourceBox_->setCurrentIndex(target);
+                }
+            }
+        }
         applyPreviewSource();
     }
     if (preview_) preview_->setProgramCanvas(on);
+    if (programTitle_)
+        programTitle_->setText(on ? QStringLiteral("Program Monitor")
+                                  : QStringLiteral("Composition Monitor"));
+    updateProgramLabel();
     for (OutputWindow* output : outputs_)
         if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);
     if (on) {
