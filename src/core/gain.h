@@ -45,4 +45,18 @@ inline LayerGain layerGain(const Layer& layer, const Crossfader& crossfader, flo
     return gain;
 }
 
+/// Applies the layer's audio bus routing to a gain. Output 0 is the master (implicit, unity);
+/// 1..N selects `buses[output - 1]`. Only audio volume and pan are affected: video does not
+/// pass through audio buses. The composition master is still applied once by the engine.
+inline LayerGain routeThroughAudioBus(const LayerGain& gain,
+                                      const std::vector<AudioBus>& buses,
+                                      size_t output) {
+    if (output == 0 || output > buses.size()) return gain;
+    const AudioBus& bus = buses[output - 1];
+    LayerGain routed = gain;
+    routed.audio *= bus.mute ? 0.0f : std::clamp(bus.volume, 0.0f, 1.0f);
+    routed.pan = std::clamp(gain.pan + bus.pan, -1.0f, 1.0f);
+    return routed;
+}
+
 } // namespace rona::core

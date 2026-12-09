@@ -850,6 +850,7 @@ TEST_CASE("layer control fields round-trip and default for legacy projects") {
     layer.transition_blend = BlendMode::Screen;
     layer.ignore_column = 1;
     layer.color = 4;
+    layer.audio_output = 2;
 
     const json encoded = layer;
     const auto back = encoded.get<Layer>();
@@ -861,6 +862,7 @@ TEST_CASE("layer control fields round-trip and default for legacy projects") {
     REQUIRE(*back.transition_blend == BlendMode::Screen);
     REQUIRE(back.ignore_column == 1);
     REQUIRE(back.color == 4);
+    REQUIRE(back.audio_output == 2);
 
     const json legacy = {{"name", "Old"}, {"opacity", 0.5f}};
     const auto old = legacy.get<Layer>();
@@ -870,6 +872,45 @@ TEST_CASE("layer control fields round-trip and default for legacy projects") {
     REQUIRE_FALSE(old.transition_blend.has_value());
     REQUIRE(old.ignore_column == 0);
     REQUIRE(old.color == 0);
+    REQUIRE(old.audio_output == 0);
+}
+
+TEST_CASE("audio bus routing scales volume and pan") {
+    const std::vector<AudioBus> buses = {AudioBus{"Drums", 0.5f, -0.25f, false},
+                                         AudioBus{"Muted", 1.0f, 0.0f, true}};
+    LayerGain gain;
+    gain.audio = 0.8f;
+    gain.pan = 0.2f;
+
+    // Master (0) and an unknown index leave the gain untouched.
+    REQUIRE(routeThroughAudioBus(gain, buses, 0).audio == Catch::Approx(0.8f));
+    REQUIRE(routeThroughAudioBus(gain, buses, 3).audio == Catch::Approx(0.8f));
+    REQUIRE(routeThroughAudioBus(gain, buses, 0).pan == Catch::Approx(0.2f));
+
+    const LayerGain drums = routeThroughAudioBus(gain, buses, 1);
+    REQUIRE(drums.audio == Catch::Approx(0.4f));
+    REQUIRE(drums.pan == Catch::Approx(-0.05f));
+
+    const LayerGain muted = routeThroughAudioBus(gain, buses, 2);
+    REQUIRE(muted.audio == Catch::Approx(0.0f));
+
+    // Pan is clamped after the bus offset.
+    gain.pan = 0.9f;
+    REQUIRE(routeThroughAudioBus(gain, buses, 1).pan == Catch::Approx(0.65f));
+
+    // The composition round-trips buses and repairs an out-of-range layer route.
+    Composition comp;
+    comp.audio_buses = buses;
+    comp.layers.resize(1);
+    comp.layers[0].audio_output = 2;
+    const json encoded = comp;
+    const auto back = encoded.get<Composition>();
+    REQUIRE(back.audio_buses == buses);
+    REQUIRE(back.layers[0].audio_output == 2);
+
+    comp.layers[0].audio_output = 5;
+    const auto repaired = json(comp).get<Composition>();
+    REQUIRE(repaired.layers[0].audio_output == 0);
 }
 
 TEST_CASE("layer gain combines M, A, V, gate and crossfader") {

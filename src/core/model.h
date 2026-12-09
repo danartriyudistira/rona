@@ -205,6 +205,17 @@ struct Crossfader {
     bool operator==(const Crossfader&) const = default;
 };
 
+/// An internal audio bus (Ableton-style group channel). Layers route their audio here and
+/// the bus sums into the composition master. Master itself is implicit (output index 0) and
+/// is not stored as a bus.
+struct AudioBus {
+    std::string name = "Bus";
+    float volume = 1.0f;
+    float pan = 0.0f;
+    bool mute = false;
+    bool operator==(const AudioBus&) const = default;
+};
+
 struct Layer {
     std::string name;
     float opacity = 1.0f; ///< V: video opacity
@@ -219,6 +230,8 @@ struct Layer {
     /// nullopt = use the layer's compositing blend during the transition.
     std::optional<BlendMode> transition_blend;
     int ignore_column = 0; ///< 0 layer determined, 1 ignore, 2 never ignore
+    /// Audio routing: 0 = master, 1..N = Composition::audio_buses[n - 1].
+    size_t audio_output = 0;
     int color = 0;         ///< 0..5 colour tag
     Modulation opacity_mod{};
     Effect transform = default_transform();
@@ -247,6 +260,8 @@ struct Composition {
     size_t current_deck = 0;
     std::vector<LayerGroup> groups;
     Crossfader crossfader{};
+    /// Internal audio buses. Layers route to one with Layer::audio_output (1-based).
+    std::vector<AudioBus> audio_buses;
     float reactivity = 1.0f;
     LaunchQuantise launch_quantise = LaunchQuantise::Off;
     /// Eight global dashboard macros, 0..1, usable as modulation sources.
@@ -275,6 +290,8 @@ void to_json(json& j, const LayerGroup& v);
 void from_json(const json& j, LayerGroup& v);
 void to_json(json& j, const Crossfader& v);
 void from_json(const json& j, Crossfader& v);
+void to_json(json& j, const AudioBus& v);
+void from_json(const json& j, AudioBus& v);
 void to_json(json& j, const Layer& v);
 void from_json(const json& j, Layer& v);
 void to_json(json& j, const Composition& v);

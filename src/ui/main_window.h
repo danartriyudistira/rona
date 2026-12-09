@@ -40,6 +40,9 @@ class QPoint;
 class QKeyEvent;
 class QPushButton;
 class QSlider;
+class QListWidget;
+class QLineEdit;
+class QCheckBox;
 class QTimer;
 class QWidget;
 
@@ -179,6 +182,7 @@ private:
     void openHtmlSettings(int layer, int column);
     void rebuildInspector();
     void refreshLayerPanel();
+    void refreshBusPanel();
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
     void saveProject(bool saveAs);
@@ -237,6 +241,15 @@ private:
     QSlider* layerPanSlider_ = nullptr;
     QLabel* layerPanLabel_ = nullptr;
     QComboBox* layerColumnCombo_ = nullptr;
+    QComboBox* layerAudioOutCombo_ = nullptr;
+    /// Composition tab: internal audio buses (track -> bus -> master routing).
+    QListWidget* busList_ = nullptr;
+    QLineEdit* busNameEdit_ = nullptr;
+    QSlider* busVolumeSlider_ = nullptr;
+    QSlider* busPanSlider_ = nullptr;
+    QLabel* busPanLabel_ = nullptr;
+    QCheckBox* busMuteCheck_ = nullptr;
+    QPushButton* busRemoveButton_ = nullptr;
     QWidget* clipBody_ = nullptr;
     QVBoxLayout* clipForm_ = nullptr;
     QLabel* clipSelection_ = nullptr;

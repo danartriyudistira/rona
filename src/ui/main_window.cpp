@@ -1092,8 +1092,128 @@ void MainWindow::buildUi() {
     canvasNote->setWordWrap(true);
     canvasNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     compLayout->addWidget(canvasNote);
+
+    // Audio buses: layers route to a bus (Ableton-style track -> bus -> master). Master is
+    // implicit; only the custom buses live here.
+    auto* busTitle = new QLabel(QStringLiteral("AUDIO BUSES"), compPage);
+    busTitle->setStyleSheet(
+        QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+    compLayout->addWidget(busTitle);
+
+    auto* busRow = new QHBoxLayout();
+    busList_ = new QListWidget(compPage);
+    busList_->setFixedHeight(54);
+    busRow->addWidget(busList_, 1);
+    auto* busButtons = new QVBoxLayout();
+    auto* busAdd = new QPushButton(QStringLiteral("Add"), compPage);
+    busAdd->setFixedWidth(58);
+    busRemoveButton_ = new QPushButton(QStringLiteral("Remove"), compPage);
+    busRemoveButton_->setFixedWidth(58);
+    busButtons->addWidget(busAdd);
+    busButtons->addWidget(busRemoveButton_);
+    busButtons->addStretch();
+    busRow->addLayout(busButtons);
+    compLayout->addLayout(busRow);
+
+    auto* busGrid = new QGridLayout();
+    busGrid->setHorizontalSpacing(8);
+    busGrid->setVerticalSpacing(3);
+    const QString smallStyle = QStringLiteral("color:#8E8E93;font-size:10px;");
+    busNameEdit_ = new QLineEdit(compPage);
+    busNameEdit_->setPlaceholderText(QStringLiteral("Bus name"));
+    busGrid->addWidget(busNameEdit_, 0, 0, 1, 3);
+
+    auto* busVolumeText = new QLabel(QStringLiteral("Vol"), compPage);
+    busVolumeText->setFixedWidth(30);
+    busVolumeText->setStyleSheet(smallStyle);
+    busVolumeSlider_ = new QSlider(Qt::Horizontal, compPage);
+    busVolumeSlider_->setRange(0, 100);
+    busVolumeSlider_->setValue(100);
+    busGrid->addWidget(busVolumeText, 1, 0);
+    busGrid->addWidget(busVolumeSlider_, 1, 1, 1, 2);
+
+    auto* busPanText = new QLabel(QStringLiteral("Pan"), compPage);
+    busPanText->setFixedWidth(30);
+    busPanText->setStyleSheet(smallStyle);
+    busPanSlider_ = new QSlider(Qt::Horizontal, compPage);
+    busPanSlider_->setRange(-100, 100);
+    busPanLabel_ = new QLabel(QStringLiteral("C"), compPage);
+    busPanLabel_->setFixedWidth(34);
+    busPanLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    busPanLabel_->setStyleSheet(smallStyle);
+    busGrid->addWidget(busPanText, 2, 0);
+    busGrid->addWidget(busPanSlider_, 2, 1);
+    busGrid->addWidget(busPanLabel_, 2, 2);
+
+    busMuteCheck_ = new QCheckBox(QStringLiteral("Mute bus"), compPage);
+    busMuteCheck_->setStyleSheet(smallStyle);
+    busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
+    compLayout->addLayout(busGrid);
+
     compLayout->addStretch();
     propertiesTabs_->addTab(compPage, QStringLiteral("Composition"));
+
+    auto editBus = [this](const std::function<void(core::AudioBus&)>& fn) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int row = busList_ ? busList_->currentRow() : -1;
+        if (row < 0 || row >= static_cast<int>(comp_.audio_buses.size())) return;
+        fn(comp_.audio_buses[row]);
+    };
+    connect(busAdd, &QPushButton::clicked, this, [this] {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            core::AudioBus bus;
+            bus.name = QStringLiteral("Bus %1").arg(comp_.audio_buses.size() + 1).toStdString();
+            comp_.audio_buses.push_back(bus);
+        }
+        refreshBusPanel();
+        refreshLayerPanel();
+        setStatusNotice(QStringLiteral("Audio bus added"), 1.5);
+    });
+    connect(busRemoveButton_, &QPushButton::clicked, this, [this] {
+        int removed = -1;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const int row = busList_ ? busList_->currentRow() : -1;
+            if (row < 0 || row >= static_cast<int>(comp_.audio_buses.size())) return;
+            comp_.audio_buses.erase(comp_.audio_buses.begin() + row);
+            removed = row + 1; // 1-based route index
+            for (core::Layer& layer : comp_.layers) {
+                if (layer.audio_output == static_cast<size_t>(removed))
+                    layer.audio_output = 0;
+                else if (layer.audio_output > static_cast<size_t>(removed))
+                    layer.audio_output--;
+            }
+        }
+        refreshBusPanel();
+        refreshLayerPanel();
+        setStatusNotice(QStringLiteral("Audio bus removed; its layers route to Master"), 2.0);
+    });
+    connect(busList_, &QListWidget::currentRowChanged, this,
+            [this](int) { refreshBusPanel(); });
+    connect(busNameEdit_, &QLineEdit::editingFinished, this, [this, editBus] {
+        const QString name = busNameEdit_->text().trimmed();
+        if (name.isEmpty()) return;
+        editBus([&name](core::AudioBus& bus) { bus.name = name.toStdString(); });
+        refreshBusPanel();
+        refreshLayerPanel();
+    });
+    connect(busVolumeSlider_, &QSlider::valueChanged, this, [this, editBus](int value) {
+        editBus([value](core::AudioBus& bus) { bus.volume = static_cast<float>(value) / 100.0f; });
+    });
+    connect(busPanSlider_, &QSlider::valueChanged, this, [this, editBus](int value) {
+        editBus([value](core::AudioBus& bus) { bus.pan = static_cast<float>(value) / 100.0f; });
+        if (busPanLabel_)
+            busPanLabel_->setText(value == 0 ? QStringLiteral("C")
+                                             : QStringLiteral("%1%2")
+                                                   .arg(value < 0 ? QStringLiteral("L")
+                                                                  : QStringLiteral("R"))
+                                                   .arg(std::abs(value)));
+    });
+    connect(busMuteCheck_, &QCheckBox::toggled, this, [this, editBus](bool on) {
+        editBus([on](core::AudioBus& bus) { bus.mute = on; });
+        refreshBusPanel();
+    });
 
     connect(canvasWidth_, &QSpinBox::editingFinished, this,
             [this] { setCanvasSize(canvasWidth_->value(), canvasHeight_->value()); });
@@ -1178,6 +1298,14 @@ void MainWindow::buildUi() {
         grid->addWidget(columnText, 5, 0);
         grid->addWidget(layerColumnCombo_, 5, 1, 1, 2);
 
+        auto* outText = new QLabel(QStringLiteral("Audio Out"), layerPanel_);
+        outText->setFixedWidth(52);
+        outText->setStyleSheet(labelStyle);
+        layerAudioOutCombo_ = new QComboBox(layerPanel_);
+        layerAudioOutCombo_->addItem(QStringLiteral("Master"), 0);
+        grid->addWidget(outText, 6, 0);
+        grid->addWidget(layerAudioOutCombo_, 6, 1, 1, 2);
+
         pageLayout->addLayout(grid);
 
         auto* note = new QLabel(
@@ -1230,6 +1358,13 @@ void MainWindow::buildUi() {
                 [this, editLayer](int index) {
                     editLayer([index](core::Layer& l) { l.ignore_column = index; });
                     refreshGrid();
+                });
+        connect(layerAudioOutCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, editLayer](int index) {
+                    const int output = layerAudioOutCombo_->itemData(index).toInt();
+                    editLayer([output](core::Layer& l) {
+                        l.audio_output = static_cast<size_t>(std::max(0, output));
+                    });
                 });
     }
 
@@ -3879,8 +4014,12 @@ void MainWindow::syncAudioEngine() {
             // Layer M/A, gate, bus/crossfader, layer+clip pan and clip dB all come from the
             // shared helper. The engine applies the composition master itself, so pass 1.0f
             // here to avoid multiplying it twice.
-            const core::LayerGain gain = core::layerGain(
+            const core::LayerGain baseGain = core::layerGain(
                 audioComp->layers[l], performanceCrossfader, 1.0f, &*slot, anySolo);
+            // Route into the layer's audio bus. Bus settings are performance controls, so they
+            // come from the live composition even when the program is a Studio snapshot.
+            const core::LayerGain gain = core::routeThroughAudioBus(
+                baseGain, comp_.audio_buses, audioComp->layers[l].audio_output);
             active.back().volume = gain.audio;
             active.back().pan = gain.pan;
             // Native clips always get an engine voice: the engine owns the playhead, so
@@ -4118,6 +4257,8 @@ void MainWindow::enforceUiTransport() {
                 if (entry.layer >= 0 && entry.layer < static_cast<int>(comp_.layers.size())) {
                     gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
                                            compMaster, &entry.clip, anySolo);
+                    gain = core::routeThroughAudioBus(gain, comp_.audio_buses,
+                                                      comp_.layers[entry.layer].audio_output);
                 }
                 if (std::fabs(obs_source_get_volume(source) - gain.audio) > 0.002f)
                     obs_source_set_volume(source, gain.audio);
@@ -5248,13 +5389,75 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     dialog->show();
 }
 
+void MainWindow::refreshBusPanel() {
+    if (!busList_) return;
+    std::vector<core::AudioBus> buses;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        buses = comp_.audio_buses;
+    }
+
+    const int previous = busList_->currentRow();
+    {
+        const QSignalBlocker blockList(busList_);
+        busList_->clear();
+        for (const core::AudioBus& bus : buses) {
+            QString text = QString::fromStdString(bus.name);
+            if (bus.mute) text += QStringLiteral(" (muted)");
+            busList_->addItem(text);
+        }
+        if (!buses.empty()) {
+            const int row = std::clamp(previous < 0 ? 0 : previous, 0,
+                                       static_cast<int>(buses.size()) - 1);
+            busList_->setCurrentRow(row);
+        }
+    }
+
+    const int row = busList_->currentRow();
+    const bool have = row >= 0 && row < static_cast<int>(buses.size());
+    busNameEdit_->setEnabled(have);
+    busVolumeSlider_->setEnabled(have);
+    busPanSlider_->setEnabled(have);
+    busMuteCheck_->setEnabled(have);
+    if (busRemoveButton_) busRemoveButton_->setEnabled(have);
+
+    const QSignalBlocker blockName(busNameEdit_);
+    const QSignalBlocker blockVolume(busVolumeSlider_);
+    const QSignalBlocker blockPan(busPanSlider_);
+    const QSignalBlocker blockMute(busMuteCheck_);
+    if (!have) {
+        busNameEdit_->clear();
+        busVolumeSlider_->setValue(100);
+        busPanSlider_->setValue(0);
+        busMuteCheck_->setChecked(false);
+        if (busPanLabel_) busPanLabel_->setText(QStringLiteral("C"));
+        return;
+    }
+
+    const core::AudioBus& bus = buses[row];
+    busNameEdit_->setText(QString::fromStdString(bus.name));
+    busVolumeSlider_->setValue(
+        std::clamp(static_cast<int>(std::lround(bus.volume * 100.0f)), 0, 100));
+    const int pan = std::clamp(static_cast<int>(std::lround(bus.pan * 100.0f)), -100, 100);
+    busPanSlider_->setValue(pan);
+    if (busPanLabel_)
+        busPanLabel_->setText(pan == 0 ? QStringLiteral("C")
+                                       : QStringLiteral("%1%2")
+                                             .arg(pan < 0 ? QStringLiteral("L")
+                                                          : QStringLiteral("R"))
+                                             .arg(std::abs(pan)));
+    busMuteCheck_->setChecked(bus.mute);
+}
+
 void MainWindow::refreshLayerPanel() {
     if (!layerPanel_ || !layerNameLabel_) return;
 
     core::Layer layer;
+    std::vector<core::AudioBus> buses;
     bool have = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        buses = comp_.audio_buses;
         if (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size())) {
             // Copy only the fields the panel shows; a Layer owns its clips and effects.
             const core::Layer& src = comp_.layers[selectedLayer_];
@@ -5265,6 +5468,7 @@ void MainWindow::refreshLayerPanel() {
             layer.pan = src.pan;
             layer.blend = src.blend;
             layer.ignore_column = src.ignore_column;
+            layer.audio_output = src.audio_output;
             have = true;
         }
     }
@@ -5296,10 +5500,22 @@ void MainWindow::refreshLayerPanel() {
                                                .arg(std::abs(pan)));
     layerBlendCombo_->setCurrentIndex(std::clamp(static_cast<int>(layer.blend), 0, 8));
     layerColumnCombo_->setCurrentIndex(std::clamp(layer.ignore_column, 0, 2));
+    if (layerAudioOutCombo_) {
+        const QSignalBlocker blockOut(layerAudioOutCombo_);
+        layerAudioOutCombo_->clear();
+        layerAudioOutCombo_->addItem(QStringLiteral("Master"), 0);
+        for (size_t i = 0; i < buses.size(); ++i)
+            layerAudioOutCombo_->addItem(QString::fromStdString(buses[i].name),
+                                         static_cast<int>(i + 1));
+        const int index = layerAudioOutCombo_->findData(
+            static_cast<int>(std::min<size_t>(layer.audio_output, buses.size() + 1)));
+        layerAudioOutCombo_->setCurrentIndex(index >= 0 ? index : 0);
+    }
 }
 
 void MainWindow::rebuildInspector() {
     refreshLayerPanel();
+    refreshBusPanel();
     if (!clipForm_ || !clipSelection_) return;
 
     while (QLayoutItem* item = clipForm_->takeAt(0)) {

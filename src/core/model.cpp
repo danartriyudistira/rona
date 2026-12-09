@@ -337,6 +337,20 @@ void from_json(const json& j, Crossfader& v) {
     v.curve = crossfade_curve_from(value_or<std::string>(j, "curve", "linear"));
 }
 
+// --- AudioBus -------------------------------------------------------------
+
+void to_json(json& j, const AudioBus& v) {
+    j = json{{"name", v.name}, {"volume", v.volume}, {"pan", v.pan}, {"mute", v.mute}};
+}
+
+void from_json(const json& j, AudioBus& v) {
+    v = AudioBus{};
+    v.name = value_or<std::string>(j, "name", "Bus");
+    v.volume = value_or<float>(j, "volume", 1.0f);
+    v.pan = value_or<float>(j, "pan", 0.0f);
+    v.mute = value_or<bool>(j, "mute", false);
+}
+
 // --- Layer ----------------------------------------------------------------
 
 void to_json(json& j, const Layer& v) {
@@ -356,6 +370,7 @@ void to_json(json& j, const Layer& v) {
               v.transition_blend ? json(std::string(to_string(*v.transition_blend)))
                                  : json(nullptr)},
              {"ignore_column", v.ignore_column},
+             {"audio_output", v.audio_output},
              {"color", v.color},
              {"opacity_mod", v.opacity_mod},
              {"transform", v.transform},
@@ -378,6 +393,7 @@ void from_json(const json& j, Layer& v) {
     if (const auto it = j.find("transition_blend"); it != j.end() && it->is_string())
         v.transition_blend = blend_mode_from(it->get<std::string>());
     v.ignore_column = value_or<int>(j, "ignore_column", 0);
+    v.audio_output = value_or<size_t>(j, "audio_output", 0);
     v.color = value_or<int>(j, "color", 0);
     // M/A/V were added after the first project format, so old projects default to unity.
     v.master = value_or<float>(j, "master", 1.0f);
@@ -419,6 +435,7 @@ void to_json(json& j, const Composition& v) {
              {"current_deck", v.current_deck},
              {"groups", v.groups},
              {"crossfader", v.crossfader},
+             {"audio_buses", v.audio_buses},
              {"reactivity", v.reactivity},
              {"launch_quantise", std::string(to_string(v.launch_quantise))},
              {"dashboard", v.dashboard},
@@ -449,6 +466,10 @@ void from_json(const json& j, Composition& v) {
         v.groups = it->get<std::vector<LayerGroup>>();
     if (const auto it = j.find("crossfader"); it != j.end() && it->is_object())
         v.crossfader = it->get<Crossfader>();
+    if (const auto it = j.find("audio_buses"); it != j.end() && it->is_array())
+        v.audio_buses = it->get<std::vector<AudioBus>>();
+    for (Layer& layer : v.layers)
+        if (layer.audio_output > v.audio_buses.size()) layer.audio_output = 0;
     v.reactivity = value_or<float>(j, "reactivity", 1.0f);
     v.launch_quantise =
         launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));
