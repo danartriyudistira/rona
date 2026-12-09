@@ -97,12 +97,12 @@ void TrimBar::paintEvent(QPaintEvent*) {
 
     // In/out handles. In = cyan, out = magenta so the trim bounds stay readable even
     // when the playhead sits on top of them.
-    painter.setPen(QPen(QColor("#4FE6DA"), 3.0));
+    painter.setPen(QPen(QColor("#80FFD2"), 3.0));
     painter.drawLine(QPointF(xFor(in_), track.top()), QPointF(xFor(in_), track.bottom()));
     painter.setPen(QPen(QColor("#FF6EC7"), 3.0));
     painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor("#4FE6DA"));
+    painter.setBrush(QColor("#80FFD2"));
     painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 4.0, 6.0, 5.0));
     painter.setBrush(QColor("#FF6EC7"));
     painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 1.0, 6.0, 5.0));

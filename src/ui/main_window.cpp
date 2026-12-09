@@ -446,16 +446,16 @@ public:
         outer->setSpacing(2);
 
         header_ = new QToolButton(this);
-        header_->setText(title.toUpper());
+        header_->setText(title);
         header_->setCheckable(false);
-        header_->setArrowType(Qt::DownArrow);
+        header_->setArrowType(Qt::RightArrow);
         header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         header_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         header_->setCursor(Qt::PointingHandCursor);
         header_->setStyleSheet(QStringLiteral(
-            "QToolButton{border:none;border-bottom:1px solid #232326;background:transparent;"
-            "color:#8E8E93;font-size:10px;font-weight:600;letter-spacing:1px;padding:3px 0;}"
-            "QToolButton:hover{color:#80FFD2;}"));
+            "QToolButton{border:none;border-bottom:1px solid #2A3A33;background:#1E2B25;"
+            "color:#C8C8C8;font-size:11px;font-weight:600;padding:5px 4px;text-align:left;}"
+            "QToolButton:hover{background:#24352D;color:#E8FFF8;}"));
         outer->addWidget(header_);
 
         body_ = new QWidget(this);
@@ -1066,9 +1066,10 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
-    auto* canvasTitle = new QLabel(QStringLiteral("CANVAS"), compPage);
+    auto* canvasTitle = new QLabel(QStringLiteral("Composition"), compPage);
     canvasTitle->setStyleSheet(
-        QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+        QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
+                       "padding:4px 6px;"));
     compLayout->addWidget(canvasTitle);
 
     auto* presetRow = new QHBoxLayout();
@@ -1116,9 +1117,10 @@ void MainWindow::buildUi() {
 
     // Audio buses: layers route to a bus (Ableton-style track -> bus -> master). Master is
     // implicit; only the custom buses live here.
-    auto* busTitle = new QLabel(QStringLiteral("AUDIO BUSES"), compPage);
+    auto* busTitle = new QLabel(QStringLiteral("Audio Buses"), compPage);
     busTitle->setStyleSheet(
-        QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+        QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
+                       "padding:4px 6px;"));
     compLayout->addWidget(busTitle);
 
     auto* busRow = new QHBoxLayout();
@@ -1260,9 +1262,10 @@ void MainWindow::buildUi() {
         pageLayout->setContentsMargins(6, 6, 6, 6);
         pageLayout->setSpacing(4);
 
-        auto* title = new QLabel(QStringLiteral("LAYER"), layerPanel_);
+        auto* title = new QLabel(QStringLiteral("Layer"), layerPanel_);
         title->setStyleSheet(
-            QStringLiteral("color:#8E8E93;font-size:10px;letter-spacing:1px;"));
+            QStringLiteral("color:#C8C8C8;font-size:11px;font-weight:600;background:#1E2B25;"
+                           "padding:4px 6px;"));
         pageLayout->addWidget(title);
 
         layerNameLabel_ = new QLabel(QStringLiteral("No layer selected"), layerPanel_);

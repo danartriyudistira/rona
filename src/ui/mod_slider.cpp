@@ -47,7 +47,7 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
 class ParamSliderBar : public QWidget {
 public:
     explicit ParamSliderBar(QWidget* parent = nullptr) : QWidget(parent) {
-        setMinimumHeight(20);
+        setMinimumHeight(22);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -101,20 +101,20 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const QRectF track(1.0, 1.0, width() - 2.0, height() - 2.0);
-        // Resolume-style flat bar: no border, a dark track, a solid accent fill and a thin
-        // marker at the base value.
+        // Resolume parameter bar: near-black rounded track, a dark grey filled segment and a
+        // mint marker at the value. The accent is the marker, not the fill.
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#26262A"));
-        painter.drawRoundedRect(track, 2.0, 2.0);
+        painter.setBrush(QColor("#141414"));
+        painter.drawRoundedRect(track, 4.0, 4.0);
 
         if (trigger_) {
             // A held trigger reads as pressed: the whole body lights up.
             if (base_ > minimum_ + 0.001f) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor(128, 255, 210, 180));
-                painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 1.0, 1.0);
+                painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
             }
-            painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#D8D8DC"));
+            painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#8E8E93"));
             QFont font = painter.font();
             font.setPixelSize(11);
             font.setBold(true);
@@ -129,25 +129,21 @@ protected:
         QRectF fill = track.adjusted(1.0, 1.0, -1.0, -1.0);
         fill.setWidth((track.width() - 2.0) * baseRatio);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(128, 255, 210, 150));
-        painter.drawRoundedRect(fill, 1.0, 1.0);
+        painter.setBrush(QColor("#2C2C2C"));
+        painter.drawRoundedRect(fill, 3.0, 3.0);
         const double baseX = track.left() + track.width() * baseRatio;
-        painter.setPen(QPen(QColor("#F2F2F7"), 2.0));
+        painter.setPen(QPen(QColor("#80FFD2"), 3.0));
         painter.drawLine(QPointF(baseX, track.top() + 2.0),
                          QPointF(baseX, track.bottom() - 2.0));
 
         if (!label_.isEmpty()) {
             QFont font = painter.font();
             font.setPixelSize(10);
-            font.setBold(true);
+            font.setBold(false);
             painter.setFont(font);
-            const QRectF textRect = track.adjusted(8.0, 0.0, -8.0, 0.0);
-            // A one-pixel shadow keeps the label readable over the green fill.
-            painter.setPen(QColor(0, 0, 0, 130));
-            painter.drawText(textRect.translated(1.0, 1.0), Qt::AlignLeft | Qt::AlignVCenter,
-                             label_);
-            painter.setPen(QColor("#F2F2F7"));
-            painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, label_);
+            painter.setPen(QColor("#8E8E93"));
+            painter.drawText(track.adjusted(8.0, 0.0, -8.0, 0.0),
+                             Qt::AlignLeft | Qt::AlignVCenter, label_);
         }
 
         if (showRange_) {
@@ -320,7 +316,7 @@ protected:
             else
                 path.lineTo(point);
         }
-        painter.setPen(QPen(QColor("#4FE6DA"), 1.5));
+        painter.setPen(QPen(QColor("#80FFD2"), 1.5));
         painter.drawPath(path);
     }
 
@@ -354,7 +350,7 @@ protected:
             QRectF fill = bar.adjusted(1, 1, -1, -1);
             fill.setWidth(fill.width() * level);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor("#4FE6DA"));
+            painter.setBrush(QColor("#80FFD2"));
             painter.drawRoundedRect(fill, 2.0, 2.0);
         }
     }
@@ -450,8 +446,26 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     expandButton_->setToolTip(QStringLiteral("Show modulation"));
     expandButton_->setStyleSheet(QStringLiteral(
         "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
-        "QToolButton:hover{color:#4FE6DA;}"));
+        "QToolButton:hover{color:#80FFD2;}"));
     row->addWidget(expandButton_);
+
+    auto makeNudge = [this, row](const QString& text, float direction, const QString& tip) {
+        auto* button = new QToolButton(this);
+        button->setFixedSize(15, 22);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;color:#6E6E73;"
+            "font-size:11px;padding:0;}"
+            "QToolButton:hover{background:#1E1E1E;color:#C8C8C8;border-radius:2px;}"));
+        connect(button, &QToolButton::clicked, this, [this, direction] {
+            setBase(config_.base + direction * step_, true);
+        });
+        row->addWidget(button);
+        return button;
+    };
+    minusButton_ = makeNudge(QStringLiteral("-"), -1.0f, QStringLiteral("Decrease"));
+    plusButton_ = makeNudge(QStringLiteral("+"), 1.0f, QStringLiteral("Increase"));
 
     bar_ = new ParamSliderBar(this);
     row->addWidget(bar_, 1);
@@ -461,10 +475,11 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     valueEdit_->setFixedWidth(60);
     valueEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     valueEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit{border:none;background:transparent;color:#F2F2F7;font-size:10px;"
+        "QLineEdit{border:none;background:transparent;color:#8E8E93;font-size:10px;"
         "padding:0 2px;}"
-        "QLineEdit:hover{background:#1A1A1C;border-radius:2px;}"
-        "QLineEdit:focus{background:#101012;border:1px solid #80FFD2;border-radius:2px;}"));
+        "QLineEdit:hover{background:#1A1A1A;color:#C8C8C8;border-radius:2px;}"
+        "QLineEdit:focus{background:#101012;color:#F2F2F7;border:1px solid #80FFD2;"
+        "border-radius:2px;}"));
     valueEdit_->setToolTip(QStringLiteral("Double-click to type a value"));
     valueEdit_->installEventFilter(this);
     connect(valueEdit_, &QLineEdit::editingFinished, this, [this] {
@@ -487,7 +502,7 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     resetButton_->setToolTip(QStringLiteral("Reset to default"));
     resetButton_->setStyleSheet(QStringLiteral(
         "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
-        "QToolButton:hover{color:#4FE6DA;}"));
+        "QToolButton:hover{color:#80FFD2;}"));
     row->addWidget(resetButton_);
 
     outer->addLayout(row);
@@ -511,7 +526,7 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     polarityButton_->setToolTip(QStringLiteral("Bipolar / unipolar"));
     polarityButton_->setStyleSheet(QStringLiteral(
         "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:11px;}QToolButton:hover{color:#4FE6DA;}"));
+        "color:#D8D8DC;font-size:11px;}QToolButton:hover{color:#80FFD2;}"));
     header->addWidget(polarityButton_);
     drawerLayout->addLayout(header);
 
@@ -577,6 +592,7 @@ void ModSlider::setDisplay(float multiplier, const QString& suffix) {
 void ModSlider::setRange(float minimum, float maximum) {
     minimum_ = minimum;
     maximum_ = maximum;
+    step_ = (maximum_ - minimum_) > 10.0f ? 1.0f : 0.01f;
     if (config_.min == 0.0f && config_.max == 1.0f) {
         config_.min = minimum;
         config_.max = maximum;
@@ -590,6 +606,8 @@ void ModSlider::setRange(float minimum, float maximum) {
     bar_->setRangeHandles(config_.modMin, config_.modMax);
     updateValueText();
 }
+
+void ModSlider::setStep(float step) { step_ = std::max(0.0001f, std::fabs(step)); }
 
 void ModSlider::setDefaultValue(float value) {
     defaultValue_ = std::clamp(value, minimum_, maximum_);
@@ -682,7 +700,7 @@ void ModSlider::updateModeButton() {
     const bool modulated = config_.mode != core::ModMode::Basic;
     const QString name = QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]);
     modeButton_->setText(name + QStringLiteral("  v"));
-    const QString color = modulated ? QStringLiteral("#4FE6DA") : QStringLiteral("#8E8E93");
+    const QString color = modulated ? QStringLiteral("#80FFD2") : QStringLiteral("#8E8E93");
     const QString background = modulated ? QStringLiteral("#132320") : QStringLiteral("#101012");
     modeButton_->setStyleSheet(
         QStringLiteral("QToolButton{border:1px solid %1;border-radius:3px;"
@@ -732,11 +750,11 @@ void ModSlider::updateBadge() {
     const bool modulated = config_.mode != core::ModMode::Basic;
     expandButton_->setStyleSheet(
         modulated ? QStringLiteral("QToolButton{border:none;background:transparent;"
-                                   "color:#4FE6DA;font-size:12px;}"
+                                   "color:#80FFD2;font-size:12px;}"
                                    "QToolButton:hover{color:#8EF6EC;}")
                   : QStringLiteral("QToolButton{border:none;background:transparent;"
                                    "color:#6E6E73;font-size:12px;}"
-                                   "QToolButton:hover{color:#4FE6DA;}"));
+                                   "QToolButton:hover{color:#80FFD2;}"));
     expandButton_->setToolTip(
         modulated ? QStringLiteral("Modulated (%1)").arg(
                         QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]))
@@ -827,9 +845,9 @@ void ModSlider::rebuildBody() {
             button->setMinimumWidth(30);
             const bool active = std::fabs(current - value) < 0.001f;
             button->setStyleSheet(
-                active ? QStringLiteral("QToolButton{border:1px solid #4FE6DA;"
+                active ? QStringLiteral("QToolButton{border:1px solid #80FFD2;"
                                         "border-radius:3px;background:#132320;"
-                                        "color:#4FE6DA;font-size:9px;padding:0 3px;}")
+                                        "color:#80FFD2;font-size:9px;padding:0 3px;}")
                        : QStringLiteral("QToolButton{border:1px solid #26262A;"
                                         "border-radius:3px;background:#101012;"
                                         "color:#8E8E93;font-size:9px;padding:0 3px;}"

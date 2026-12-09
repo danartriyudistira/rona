@@ -32,6 +32,8 @@ public:
     void setLabel(const QString& text);
     void setDisplay(float multiplier, const QString& suffix);
     void setRange(float minimum, float maximum);
+    /// Value added by the +/- buttons. Defaults to 1 for wide ranges and 0.01 for unit ones.
+    void setStep(float step);
     void setDefaultValue(float value);
     /// Turns the bar into a momentary trigger button: pressing sends the maximum, releasing
     /// sends 0. Used for parameters that read as "held" (the virtual mouse clicks). The
@@ -67,6 +69,8 @@ private:
 
     ParamSliderBar* bar_ = nullptr;
     QToolButton* expandButton_ = nullptr;
+    QToolButton* minusButton_ = nullptr;
+    QToolButton* plusButton_ = nullptr;
     QLineEdit* valueEdit_ = nullptr;
     QToolButton* resetButton_ = nullptr;
 
@@ -79,6 +83,7 @@ private:
     float minimum_ = 0.0f;
     float maximum_ = 1.0f;
     float displayScale_ = 1.0f;
+    float step_ = 0.01f;
     float defaultValue_ = 0.0f;
     float effective_ = 0.0f;
     QString suffix_;

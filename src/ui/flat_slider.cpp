@@ -8,6 +8,9 @@ namespace rona::ui {
 FlatSlider::FlatSlider(Qt::Orientation orientation, QWidget* parent)
     : QSlider(orientation, parent) {
     setCursor(Qt::PointingHandCursor);
+    // The QSS groove is 20 px tall; ask Qt for that much room so compact grids cannot
+    // squeeze the bar into a thin line.
+    setMinimumHeight(20);
 }
 
 void FlatSlider::setValueFromPosition(qreal position) {

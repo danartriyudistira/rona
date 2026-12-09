@@ -1359,17 +1359,22 @@ dikerjakan sekarang; play/pause tetap hanya pada clip seperti sebelumnya.
 
 ### Gaya slider Resolume
 
-Semua slider RONA sekarang memakai bahasa visual Resolume, bukan OBS:
+Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan
+OBS:
 
-- **QSlider** (master, crossfader, scrub, layer V/A/M/pan, bus volume/pan) memakai track
-  datar 10 px tanpa border, isi aksen `#80FFD2`, dan handle tipis 3 px berwarna terang.
-  Tidak ada lagi groove 6 px dengan handle kotak abu-abu.
-- **ModSlider** (parameter clip: opacity, position, scale, rotation, speed, dan input
-  virtual) memakai bar datar 20 px: track gelap, isi aksen solid, marker putih di nilai
-  base, needle modulasi tipis, label di dalam bar dengan bayangan 1 px agar tetap terbaca,
-  dan field nilai tanpa kotak (hanya bergaris saat fokus). Range handle modulasi tetap
-  tersedia sebagai tick kecil.
+- **Slider bar** (QSlider dan ModSlider): track near-black `#141414` dengan sudut 4 px,
+  segmen terisi abu gelap `#2C2C2C`, dan **marker mint 3 px** `#80FFD2` di posisi nilai.
+  Tidak ada fill hijau penuh atau handle kotak abu-abu seperti OBS.
+- **ModSlider** (parameter Clip: opacity, position, scale, rotation, speed, input virtual):
+  bar 20 px dengan label di dalam bar, nilai abu-abu di kanan, tombol `-` / `+` untuk
+  menaik-turunkan nilai (step 1 untuk rentang lebar, 0.01 untuk rentang 0..1), dan `R`
+  untuk reset. Needle modulasi tetap tipis di atas marker base.
 - **`ui::FlatSlider`** (subclass QSlider) membuat seluruh track bisa diklik dan langsung
-  di-drag, seperti bar Resolume; tidak perlu menangkap handle 3 px atau memakai page-step
-  bawaan Qt.
+  di-drag, seperti parameter bar Resolume; tidak perlu menangkap handle 3 px.
+- **Palette**: panel bawah `#171717`, header section hijau gelap `#1E2B25` dengan teks
+  terang dan tab terpilih hijau, teks utama `#D8D8D8`, nilai `#8E8E93`, tombol/field
+  `#1E1E1E` dengan border `#2E2E2E`, dan aksen tunggal mint `#80FFD2` (marker slider,
+  tab aktif, status).
+- Berlaku ke seluruh slider: Master, Crossfader, scrub preview, transport clip,
+  Opacity/V/A/M/Pan layer, volume/pan bus, serta semua parameter clip.
 - Screenshot: `docs/ref/states/clip-sliders.png`, `layer-panel.png`, `audio-buses.png`.

@@ -155,8 +155,8 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     favoriteButton_->setStyleSheet(QStringLiteral(
         "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
         "color:#6E6E73;font-size:12px;}"
-        "QToolButton:hover{color:#4FE6DA;}"
-        "QToolButton:checked{color:#4FE6DA;background:#132320;border-color:#4FE6DA;}"));
+        "QToolButton:hover{color:#80FFD2;}"
+        "QToolButton:checked{color:#80FFD2;background:#132320;border-color:#80FFD2;}"));
     favoritesHeader->addWidget(favoritesLabel, 1);
     favoritesHeader->addWidget(favoriteButton_);
     sideLayout->addLayout(favoritesHeader);
@@ -191,7 +191,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     const QString navStyle = QStringLiteral(
         "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
         "color:#D8D8DC;font-size:10px;padding:2px 7px;}"
-        "QToolButton:hover{color:#4FE6DA;border-color:#4FE6DA;}");
+        "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}");
     back->setStyleSheet(navStyle);
     up->setStyleSheet(navStyle);
     home->setStyleSheet(navStyle);
