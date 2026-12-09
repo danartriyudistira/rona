@@ -3838,9 +3838,11 @@ void MainWindow::syncAudioEngine() {
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
-    // The engine applies the composition master once per voice; read it from the same
-    // composition the layers come from so a Studio snapshot cannot mix the two.
+    // The engine applies the composition master once per voice. Master and crossfader are
+    // performance controls and stay live in Studio too, exactly like ProgramView, so audio
+    // and video never disagree while the program is a snapshot.
     float master = comp_.master;
+    core::Crossfader performanceCrossfader = comp_.crossfader;
     // Diagnostic switch: force every clip through the stretcher so the audio path can be
     // validated without changing the project's speed.
     const bool forceStretch = qEnvironmentVariableIsSet("RONA_AUDIO_STRETCH");
@@ -3855,7 +3857,8 @@ void MainWindow::syncAudioEngine() {
             audioComp = &mix_.program.comp;
             audioLayers = &mix_.program.layers;
         }
-        master = audioComp->master;
+        master = comp_.master;
+        performanceCrossfader = comp_.crossfader;
         bool anySolo = false;
         for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
         const size_t layers = std::min(audioLayers->size(), audioComp->layers.size());
@@ -3877,7 +3880,7 @@ void MainWindow::syncAudioEngine() {
             // shared helper. The engine applies the composition master itself, so pass 1.0f
             // here to avoid multiplying it twice.
             const core::LayerGain gain = core::layerGain(
-                audioComp->layers[l], audioComp->crossfader, 1.0f, &*slot, anySolo);
+                audioComp->layers[l], performanceCrossfader, 1.0f, &*slot, anySolo);
             active.back().volume = gain.audio;
             active.back().pan = gain.pan;
             // Native clips always get an engine voice: the engine owns the playhead, so
