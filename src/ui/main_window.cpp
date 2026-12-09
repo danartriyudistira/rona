@@ -68,6 +68,7 @@
 #include <mutex>
 
 #include "core/playback.h"
+#include "core/gain.h"
 #include "core/project.h"
 #include "core/transform.h"
 #include "media/proxy.h"
@@ -689,6 +690,7 @@ void MainWindow::buildUi() {
         syncCanvasSize();
         render::takeProgram(mix_);
         registerCablesWatches();
+        if (masterSlider_) masterSlider_->setValue(100);
     });
     bar->addWidget(newProject);
 
@@ -3668,9 +3670,14 @@ void MainWindow::syncAudioEngine() {
     struct Pending {
         core::Clip clip;
         uint64_t generation = 0;
+        float volume = 1.0f;
+        float pan = 0.0f;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
+    // The engine applies the composition master once per voice; read it from the same
+    // composition the layers come from so a Studio snapshot cannot mix the two.
+    float master = comp_.master;
     // Diagnostic switch: force every clip through the stretcher so the audio path can be
     // validated without changing the project's speed.
     const bool forceStretch = qEnvironmentVariableIsSet("RONA_AUDIO_STRETCH");
@@ -3685,6 +3692,9 @@ void MainWindow::syncAudioEngine() {
             audioComp = &mix_.program.comp;
             audioLayers = &mix_.program.layers;
         }
+        master = audioComp->master;
+        bool anySolo = false;
+        for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
         const size_t layers = std::min(audioLayers->size(), audioComp->layers.size());
         for (size_t l = 0; l < layers; ++l) {
             const auto& rt = (*audioLayers)[l];
@@ -3700,12 +3710,19 @@ void MainWindow::syncAudioEngine() {
                     generation = std::max(generation, liveRt.generation);
             }
             active.push_back({*slot, generation});
+            // Layer M/A, gate, bus/crossfader, layer+clip pan and clip dB all come from the
+            // shared helper. The engine applies the composition master itself, so pass 1.0f
+            // here to avoid multiplying it twice.
+            const core::LayerGain gain = core::layerGain(
+                audioComp->layers[l], audioComp->crossfader, 1.0f, &*slot, anySolo);
+            active.back().volume = gain.audio;
+            active.back().pan = gain.pan;
             // Native clips always get an engine voice: the engine owns the playhead, so
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
             const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
             if (nativeMedia || forceStretch || core::clipNeedsStretch(*slot))
-                pending.push_back({*slot, generation});
+                pending.push_back({*slot, generation, gain.audio, gain.pan});
         }
     }
 
@@ -3758,19 +3775,14 @@ void MainWindow::syncAudioEngine() {
             spec.rate = qEnvironmentVariable("RONA_AUDIO_RATE").toFloat();
         spec.direction = item.clip.direction == 1 ? -1 : 1;
         spec.pitch = item.clip.pitch;
-        spec.volume = std::pow(10.0f, item.clip.volume_db / 20.0f);
-        spec.pan = item.clip.pan;
+        spec.volume = item.volume;
+        spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip.av_offset_ms));
         spec.clockMode = static_cast<int>(item.clip.play_mode);
         specs.push_back(std::move(spec));
     }
 
     // One master: read it from the composition model, the same value the renderer uses.
-    float master = 1.0f;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        master = comp_.master;
-    }
     const int specCount = static_cast<int>(specs.size());
     engine.setScene(std::move(specs), master);
 
@@ -3778,9 +3790,10 @@ void MainWindow::syncAudioEngine() {
         static double nextLog = 0.0;
         if (time_ >= nextLog) {
             nextLog = time_ + 1.0;
-            audioLog("need=%d specs=%d voices=%d peak=%.3f offset=%.0fms",
+            audioLog("need=%d specs=%d voices=%d peak=%.3f offset=%.0fms master=%.3f",
                      static_cast<int>(pending.size()), specCount,
-                     engine.activeVoices(), engine.peak(), engine.takeMaxOffsetMs());
+                     engine.activeVoices(), engine.peak(), engine.takeMaxOffsetMs(),
+                     static_cast<double>(master));
             const auto bus = engine.busDiagnostics();
             audioLog("video drift max=%.0fms", videoDriftMs_);
             videoDriftMs_ = 0.0;
@@ -3796,11 +3809,12 @@ void MainWindow::syncAudioEngine() {
                 const core::Clip& clip = item.clip;
                 const auto head = engine.playhead(clip.id);
                 audioLog("out clip=%llu speed=%.2f mode=%d clock=%d dir=%d need=%d muted=%d "
+                         "vol=%.3f pan=%.2f "
                          "pos=%.2f vel=%.2f out=%.2f ended=%d",
                          static_cast<unsigned long long>(clip.id), clip.speed,
                          clip.transport_mode, static_cast<int>(clip.play_mode), clip.direction,
                          core::clipNeedsStretch(clip) ? 1 : 0,
-                         engine.nativeShouldBeMuted(clip.id) ? 1 : 0,
+                         engine.nativeShouldBeMuted(clip.id) ? 1 : 0, item.volume, item.pan,
                          head.seconds, head.velocity, static_cast<double>(clip.out_point),
                          engine.status(clip.id).ended ? 1 : 0);
             }
@@ -3874,9 +3888,11 @@ void MainWindow::enforceUiTransport() {
     }
 
     float compMaster = 1.0f;
+    bool anySolo = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         compMaster = comp_.master;
+        for (const core::Layer& layer : comp_.layers) anySolo = anySolo || layer.solo;
     }
 
     const double now = time_;
@@ -3902,6 +3918,14 @@ void MainWindow::enforceUiTransport() {
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
         // it here on the UI thread rather than in the render thread that creates sources.
         if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+            if (entry.preview) {
+                // A preview-only clip must never be monitored: it is not part of the output.
+                if (obs_source_get_monitoring_enabled(source))
+                    obs_source_set_monitoring_enabled(source, false);
+                if (!obs_source_muted(source)) obs_source_set_muted(source, true);
+                if (obs_source_get_volume(source) > 0.0001f)
+                    obs_source_set_volume(source, 0.0f);
+            } else {
             // When the stretcher owns (or is about to own) this clip's audio, the native
             // source has to stay silent or the two paths would play on top of each other.
             // Mute *and* zero the fader: mute covers the mixer, the fader covers any
@@ -3923,9 +3947,16 @@ void MainWindow::enforceUiTransport() {
                 }
                 if (!obs_source_get_monitoring_enabled(source))
                     obs_source_set_monitoring_enabled(source, true);
-                const float gain = compMaster;
-                if (std::fabs(obs_source_get_volume(source) - gain) > 0.002f)
-                    obs_source_set_volume(source, gain);
+                core::LayerGain gain;
+                gain.audio = compMaster;
+                if (entry.layer >= 0 && entry.layer < static_cast<int>(comp_.layers.size())) {
+                    gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
+                                           compMaster, &entry.clip, anySolo);
+                }
+                if (std::fabs(obs_source_get_volume(source) - gain.audio) > 0.002f)
+                    obs_source_set_volume(source, gain.audio);
+                obs_source_set_balance_value(source, gain.pan);
+            }
             }
         }
         // The engine owns this clip's playhead: the video follows it, not the other way
@@ -4497,6 +4528,11 @@ void MainWindow::openProjectPath(const QString& path) {
     render::AudioEngine::instance().clearCache();
                 render::clearExternalPlayheads();
     projectPath_ = path.toStdString();
+    // The toolbar master fader writes comp_.master every tick, so a loaded project value
+    // must be pushed into the slider or the next tick would replace it with the old one.
+    if (masterSlider_)
+        masterSlider_->setValue(
+            std::clamp(static_cast<int>(std::lround(comp_.master * 100.0f)), 0, 100));
     rebuildGrid();
     refreshGrid();
     lastCell_.reset();
