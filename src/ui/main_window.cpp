@@ -634,7 +634,11 @@ void MainWindow::buildUi() {
     bpmBox_->setDecimals(1);
     bpmBox_->setValue(clock_.bpm());
     bpmBox_->setFixedWidth(72);
-    connect(bpmBox_, &QDoubleSpinBox::valueChanged, this, [this](double v) { clock_.set_bpm(static_cast<float>(v)); });
+    connect(bpmBox_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+        clock_.set_bpm(static_cast<float>(v));
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.bpm = static_cast<float>(v);
+    });
     bar->addWidget(bpmBox_);
 
     auto* bpmUp = new QPushButton(QStringLiteral("+"), this);
@@ -737,6 +741,19 @@ void MainWindow::buildUi() {
         registerCablesWatches();
         applyPreviewSource();
         if (masterSlider_) masterSlider_->setValue(100);
+        if (crossfader_) {
+            const QSignalBlocker block(crossfader_);
+            crossfader_->setValue(50);
+        }
+        clock_.set_bpm(comp_.bpm);
+        if (bpmBox_) {
+            const QSignalBlocker block(bpmBox_);
+            bpmBox_->setValue(comp_.bpm);
+        }
+        if (quantiseBox_) {
+            const QSignalBlocker block(quantiseBox_);
+            quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
+        }
         resetUndoHistory();
     });
     bar->addWidget(newProject);
@@ -2088,6 +2105,18 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
 
 void MainWindow::rebuildGrid() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+
+    // The Add Media layer picker follows the project's layer count on load/new.
+    if (addLayerBox_) {
+        const int previous = addLayerBox_->currentIndex();
+        const QSignalBlocker block(addLayerBox_);
+        addLayerBox_->clear();
+        for (size_t i = 0; i < comp_.layers.size(); ++i)
+            addLayerBox_->addItem(QStringLiteral("Layer %1").arg(i + 1));
+        if (addLayerBox_->count() > 0)
+            addLayerBox_->setCurrentIndex(
+                std::clamp(previous, 0, addLayerBox_->count() - 1));
+    }
 
     const int layers = static_cast<int>(comp_.layers.size());
     const int cols = static_cast<int>(comp_.columns.size());
@@ -5029,6 +5058,22 @@ void MainWindow::openProjectPath(const QString& path) {
     if (masterSlider_)
         masterSlider_->setValue(
             std::clamp(static_cast<int>(std::lround(comp_.master * 100.0f)), 0, 100));
+    if (crossfader_) {
+        const QSignalBlocker block(crossfader_);
+        crossfader_->setValue(std::clamp(
+            static_cast<int>(std::lround(comp_.crossfader.position * 100.0f)), 0, 100));
+    }
+    // BPM and launch quantise are project fields too; the toolbar widgets must follow the
+    // loaded values instead of keeping the previous project's.
+    clock_.set_bpm(comp_.bpm);
+    if (bpmBox_) {
+        const QSignalBlocker block(bpmBox_);
+        bpmBox_->setValue(comp_.bpm);
+    }
+    if (quantiseBox_) {
+        const QSignalBlocker block(quantiseBox_);
+        quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
+    }
     rebuildGrid();
     refreshGrid();
     lastCell_.reset();
@@ -5694,6 +5739,32 @@ void MainWindow::restoreUndoState(const UndoState& state) {
                 }
             }
         }
+    }
+    // The toolbar faders are authoritative (the tick writes comp_.master from the slider).
+    // Pull them back to the restored value so an undo of a master/crossfader move sticks.
+    if (masterSlider_) {
+        const int percent =
+            std::clamp(static_cast<int>(std::lround(comp_.master * 100.0f)), 0, 100);
+        const QSignalBlocker block(masterSlider_);
+        masterSlider_->setValue(percent);
+        lastMasterPct_ = percent;
+        if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(percent));
+    }
+    if (crossfader_) {
+        const int position =
+            std::clamp(static_cast<int>(std::lround(comp_.crossfader.position * 100.0f)), 0,
+                       100);
+        const QSignalBlocker block(crossfader_);
+        crossfader_->setValue(position);
+    }
+    clock_.set_bpm(comp_.bpm);
+    if (bpmBox_) {
+        const QSignalBlocker block(bpmBox_);
+        bpmBox_->setValue(comp_.bpm);
+    }
+    if (quantiseBox_) {
+        const QSignalBlocker block(quantiseBox_);
+        quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
     }
     // Undo usually restores the same grid shape; recreating every strip and cell there is
     // both slow and a chance to lose focus. Only rebuild the widgets when the shape changed.
@@ -7474,6 +7545,10 @@ void MainWindow::rebuildInspector() {
         nudgeUp->setStyleSheet(playbackStyle);
         auto nudgeBpm = [this](float delta) {
             clock_.set_bpm(clock_.bpm() + delta);
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                comp_.bpm = clock_.bpm();
+            }
             if (bpmBox_) {
                 const QSignalBlocker block(bpmBox_);
                 bpmBox_->setValue(clock_.bpm());
