@@ -4480,6 +4480,15 @@ void MainWindow::openProjectPath(const QString& path) {
                     comp_.launch_quantise = core::LaunchQuantise::Bar;
                 }
                 trigger(layer, column);
+            } else if (mode == QStringLiteral("queuedhold")) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    if (mix_.layers.size() <= static_cast<size_t>(layer))
+                        mix_.layers.resize(layer + 1);
+                    mix_.layers[layer].queued = static_cast<size_t>(column);
+                    mix_.layers[layer].queued_beat = 1.0e9;
+                }
+                refreshGrid();
             } else if (mode == QStringLiteral("follow")) {
                 followTriggers_ = true;
                 trigger(layer, column);
