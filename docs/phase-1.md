@@ -1249,10 +1249,15 @@ Clip yang di-load tetap muncul di grid dan mengisi inspector.
 - Drop ke cell **kosong** = pindah. Drop ke cell **berisi** = tukar isi (swap).
 - Boleh antar-layer. Pada layer yang sama, kalau clip yang dipindah sedang playing, playback
   mengikuti clip ke kolom barunya; swap memindahkan status playing bersama masing-masing
-  clip. Pada perpindahan antar-layer, cell asal/tujuan yang aktif di-eject agar output tidak
-  diam-diam berganti isi.
-- ID clip, thumbnail, proxy, dan setelan tidak berubah. Queue quantise dibatalkan agar tidak
-  menunjuk cell yang isinya sudah berubah. Seleksi dan preview mengikuti clip yang di-drop.
+  clip. Pada perpindahan antar-layer, **playback ikut pindah**: clip yang sedang playing
+  tetap playing di layer tujuan (tanpa restart, posisi media berlanjut), dan clip yang
+  tertukar tetap playing di layer asal. Hanya cell yang tidak sedang playing yang tetap
+  diam. Satu layer tetap hanya memutar satu clip, jadi clip lain di layer tujuan yang
+  sedang aktif akan ter-eject bila clip yang dipindah mengambil alih layer itu.
+- ID clip, thumbnail, proxy, dan setelan tidak berubah. Queue quantise di layer lain tidak
+  diganggu: pada perpindahan dalam satu layer, antrean cell ikut pindah/tertukar; pada
+  perpindahan antar-layer hanya antrean dua layer yang terlibat yang dibatalkan. Queue
+  cell yang dihapus/di-replace juga dibatalkan agar tidak memicu cell kosong.
 - Target cell menampilkan border aksen (kosong) atau putih solid (swap); cell asal memakai
   ghost thumbnail selama drag. Drop di luar cell atau di cell yang sama dibatalkan.
 - Tidak ada trigger saat move/swap. Hook uji: `RONA_MOVE_CLIP="fl,fc,tl,tc"`.
@@ -1268,3 +1273,44 @@ Clip yang di-load tetap muncul di grid dan mengisi inspector.
 - ID clip, proxy, dan setelan tidak berubah. UI di-rebuild setelah swap karena urutan layer
   berubah.
 - Hook uji: `RONA_SWAP_LAYERS="a,b"`.
+
+### Audio layer: M / A / gate / bus / pan
+
+`core::layerGain()` sekarang menjadi satu-satunya sumber gain untuk video **dan** audio.
+Engine stretcher memakai `gain.audio` (M, A, bypass, solo, bus A/B, crossfader, volume clip
+dB) dan `gain.pan` (pan layer + pan clip). Composition master tetap dikalikan sekali oleh
+engine (`setScene`), jadi helper dipanggil dengan `compMaster = 1` di jalur itu. Jalur source
+native (media yang tidak di-stretch) memakai `obs_source_set_volume` dan
+`obs_source_set_balance_value` dari hasil helper yang sama. Clip yang hanya ada di PREVIEW
+di-mute dan volume-nya dinolkan supaya tidak ikut terdengar.
+
+Master fader toolbar adalah nilai authoritative; saat project di-load, slider disinkronkan
+ke `composition.master` agar tick berikutnya tidak menimpa nilai project dengan 100%.
+
+Verifikasi: project uji dengan master 0.8, layer volume 0.5, clip -6 dB, pan layer -0.5 dan
+clip +0.2 menghasilkan `vol=0.251 pan=-0.30` di `cache/logs/audio.log`, dan peak output
+0.018 vs 0.089 pada unity (rasio 0.2 = 0.8 x 0.5 x 0.5012).
+
+### Transition blend
+
+`LayerView` membawa `transition_blend` (opsional). Selama fade in (`fadeStart` ..
+`fadeStart + fadeDur`), item masuk dikomposit dengan blend transisi: clip override dulu,
+lalu layer, lalu blend normal. Setelah fade selesai, blend layer/clip dipulihkan. Mode yang
+didukung level 2: Alpha/Normal, Add, Screen, Multiply; Push/Wipe/Zoom/Cube tidak dipakai.
+Verifikasi: project dengan `transition_secs 3` dan `transition_blend multiply` — pada 1.4 s
+setelah trigger, Composition Monitor hitam (multiply di atas kanvas hitam), lalu setelah
+fade selesai gambar kembali normal, sementara Preview Monitor tetap menampilkan source
+(`docs/ref/states/transition-blend-mid.png` dan `transition-blend-after.png`).
+
+### Layer panel: pan, blend, fader, column trigger
+
+Tab **Layer** di panel bawah kini berisi kontrol layer terpilih: Opacity V, Volume A,
+Master M, **Pan** (-100..100, label L/R/C), blend mode, dan mode column trigger
+(Layer Determined / Ignore Column / Never Ignore). Pan menggeser audio layer di stereo field
+dan langsung dipakai engine. Panel ikut ter-update saat fader di layer strip digeser.
+
+`ignore_column` layer bernilai 2 (Never Ignore) sekarang benar-benar mengalahkan flag
+`clip.ignore_column`: clip yang meminta di-skip tetap ikut trigger kolom. Logika dipusatkan
+di `core::columnTriggerApplies()` dan diuji di `tests/core_model_test.cpp`. Hook uji tampilan:
+`RONA_LAYER_TAB=<layer>` membuka tab Layer untuk layer tersebut
+(`docs/ref/states/layer-panel.png`).

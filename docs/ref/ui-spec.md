@@ -299,8 +299,10 @@ and `docs/ref/states/` hold the final screenshots. The preview source selector w
 removed on request and replaced by an **Apply Transform** button in the preview title bar;
 Preview always follows the selection (Studio: selection only; Live: selection or
 composition). Trigger clicks now move the preview and program (Studio takes them
-immediately); the small title hit target previews only. Known deviations are listed at the
-end of `docs/phase-1.md` (flat preview
+immediately); the small title hit target previews only. The Layer tab now carries pan,
+blend, M/A/V and column-trigger mode, and the live renderer applies the layer/clip
+transition blend during the fade. Known deviations are listed at the end of
+`docs/phase-1.md` (flat preview
 background instead of checkerboard, shorter monitor bodies because the pane carries extra
 transport/master controls, layer/group preview approximated with the active clip,
 gear/autopilot placeholders, transition time edited through the T dialog).
