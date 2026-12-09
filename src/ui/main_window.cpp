@@ -820,7 +820,18 @@ void MainWindow::buildUi() {
 
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 1);
-    setCentralWidget(central);
+
+    // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
+    // the whole layer-control surface can be moved, floated or tabbed with the monitors.
+    // With no fixed central widget the dock areas share the full window.
+    mixerDock_ = new QDockWidget(QStringLiteral("Layer Control"), this);
+    mixerDock_->setObjectName(QStringLiteral("mixerDock"));
+    mixerDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                            QDockWidget::DockWidgetFloatable |
+                            QDockWidget::DockWidgetClosable);
+    mixerDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    mixerDock_->setWidget(central);
+    addDockWidget(Qt::LeftDockWidgetArea, mixerDock_);
 
     // Every inspector/browser tab is a dock, so panels can be reordered, tabbed together,
     // floated, or moved to any edge. The splitter between dock areas is the drag handle.
@@ -1583,8 +1594,8 @@ void MainWindow::buildUi() {
     // --- View menu and layout defaults ---
     auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
     for (QDockWidget* dock :
-         {monitorsDock_, compositionDock_, layerDock_, clipDock_, groupDock_, sourcesDock_,
-          effectsDock_, filesDock_}) {
+         {mixerDock_, monitorsDock_, compositionDock_, layerDock_, clipDock_, groupDock_,
+          sourcesDock_, effectsDock_, filesDock_}) {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
         panelsMenu->addAction(dock->toggleViewAction());
@@ -1616,38 +1627,44 @@ void MainWindow::buildUi() {
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
         resize(1911, 1002);
+        resizeDocks({mixerDock_}, {1240}, Qt::Horizontal);
         resizeDocks({monitorsDock_}, {660}, Qt::Horizontal);
+        resizeDocks({mixerDock_}, {680}, Qt::Vertical);
         resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     }
 }
 
 void MainWindow::applyDefaultSizes() {
     const bool reference = qEnvironmentVariableIsSet("RONA_REF_LAYOUT");
+    resizeDocks({mixerDock_}, {reference ? 1240 : 1220}, Qt::Horizontal);
     resizeDocks({monitorsDock_}, {reference ? 660 : 640}, Qt::Horizontal);
-    resizeDocks({monitorsDock_, sourcesDock_}, {reference ? 700 : 680, 220}, Qt::Vertical);
+    resizeDocks({mixerDock_}, {reference ? 680 : 660}, Qt::Vertical);
     resizeDocks({compositionDock_}, {318}, Qt::Vertical);
+    resizeDocks({monitorsDock_, sourcesDock_}, {reference ? 700 : 680, 220}, Qt::Vertical);
     resize(reference ? 1911 : 1900, reference ? 1002 : 990);
 }
 
 void MainWindow::applyDefaultDockLayout() {
-    const QList<QDockWidget*> docks = {monitorsDock_, compositionDock_, layerDock_,
-                                       clipDock_,    groupDock_,       sourcesDock_,
-                                       effectsDock_, filesDock_};
+    const QList<QDockWidget*> docks = {mixerDock_,    monitorsDock_, compositionDock_,
+                                       layerDock_,    clipDock_,     groupDock_,
+                                       sourcesDock_, effectsDock_, filesDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         dock->setFloating(false);
         removeDockWidget(dock);
     }
 
-    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
-    addDockWidget(Qt::BottomDockWidgetArea, compositionDock_);
-    addDockWidget(Qt::BottomDockWidgetArea, layerDock_);
-    addDockWidget(Qt::BottomDockWidgetArea, clipDock_);
-    addDockWidget(Qt::BottomDockWidgetArea, groupDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, mixerDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, compositionDock_);
+    splitDockWidget(mixerDock_, compositionDock_, Qt::Vertical);
+    addDockWidget(Qt::LeftDockWidgetArea, layerDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, clipDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, groupDock_);
     tabifyDockWidget(compositionDock_, layerDock_);
     tabifyDockWidget(layerDock_, clipDock_);
     tabifyDockWidget(clipDock_, groupDock_);
 
+    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
     addDockWidget(Qt::RightDockWidgetArea, sourcesDock_);
     splitDockWidget(monitorsDock_, sourcesDock_, Qt::Vertical);
     tabifyDockWidget(sourcesDock_, effectsDock_);
@@ -1668,7 +1685,7 @@ void MainWindow::showPanelDock(QDockWidget* dock) {
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
 void MainWindow::saveLayout() {
-    static constexpr int kLayoutStateVersion = 2;
+    static constexpr int kLayoutStateVersion = 3;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -1680,7 +1697,7 @@ void MainWindow::saveLayout() {
 }
 
 void MainWindow::restoreLayout() {
-    static constexpr int kLayoutStateVersion = 2;
+    static constexpr int kLayoutStateVersion = 3;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -5350,7 +5367,8 @@ void MainWindow::openProjectPath(const QString& path) {
     if (const QByteArray name = qgetenv("RONA_DOCK_FLOAT"); !name.isEmpty()) {
         QTimer::singleShot(1400, this, [this, name] {
             QDockWidget* dock = nullptr;
-            if (name == "monitors") dock = monitorsDock_;
+            if (name == "mixer") dock = mixerDock_;
+            else if (name == "monitors") dock = monitorsDock_;
             else if (name == "composition") dock = compositionDock_;
             else if (name == "layer") dock = layerDock_;
             else if (name == "clip") dock = clipDock_;

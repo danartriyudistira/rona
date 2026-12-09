@@ -261,6 +261,7 @@ private:
 
     QDockWidget* monitorsDock_ = nullptr;
     QVBoxLayout* monitorsLayout_ = nullptr;
+    QDockWidget* mixerDock_ = nullptr;
     QDockWidget* compositionDock_ = nullptr;
     QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
