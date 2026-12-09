@@ -1174,3 +1174,29 @@ transition time is edited from the T dialog, not a visible spin box.
 Verified with `RONA_REF_LAYOUT=1` (1911x1002 reference layout) and
 `RONA_UI_PROBE="layer,column,mode"` (mode: trigger, preview, layer, column, bypass, solo,
 queued, follow). `scripts/build.ps1` clean; `rona-tests.exe` 320 assertions / 36 cases.
+
+### Verifikasi metrik terhadap referensi
+
+Diukur ulang dari `docs/ref/rona-grid.png` (1927x1041, UI 100%) dan dibandingkan dengan
+`docs/ref/resolume-layout.png` setelah mengurangkan offset chrome RONA (x=14, y=150):
+
+| Komponen | Referensi | RONA | Delta |
+|---|---|---|---|
+| Layer strip | 422 | 422 | 0 |
+| B / S | 47 x 44 | 47 x 44 | 0 |
+| Fader M / A / V | 20 / 19 / 19 x 67 | 20 / 19 / 19 x 67 | 0 |
+| Layer monitor | 90 x 67 | 90 x 67 | 0 |
+| Sel | 88 x 88 | 88 x 88 | 0 |
+| Thumbnail | 88 x 68 | 88 x 68 | 0 |
+| Title + gap | 20 + 3 | 20 + 3 | 0 |
+| Cell gap x / pitch | 2 / 90 | 2 / 90 | 0 |
+| Row pitch | 91 | 91 | 0 |
+| Header | 21 + 20 | 21 + 20 | 0 |
+| Radius sel | 0 | 0 | 0 |
+
+Warna sampel identik: `#3A3A39`, `#191817`, `#292929`, `#80FFD2`, `#925372`, `#4D8C75`
+(Delta-E 0). Tinggi glyph 9 px dan ukuran 12 px sama dengan referensi. Keluarga font
+berbeda: Inter sekitar 8-10% lebih lebar daripada font UI Resolume (mis. "Column 2"
+54 px vs 50 px, "Layer 3" 44 px vs 37 px); guardrail melarang memakai font Resolume,
+jadi Inter dipertahankan. Selisih yang tersisa adalah chrome RONA (toolbar/deck/panel
+dock), lebar glyph, dan deviasi yang sudah dicatat di atas; geometri komponen 0 px.
