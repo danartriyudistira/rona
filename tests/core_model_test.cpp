@@ -5,6 +5,7 @@
 
 #include "core/gain.h"
 #include "core/model.h"
+#include "core/node_graph.h"
 #include "core/playback.h"
 #include "core/project.h"
 #include "core/transform.h"
@@ -1044,6 +1045,112 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
+    NodeGraph graph;
+    NodeGraphNode solid;
+    solid.id = 1;
+    solid.type = "solid";
+    solid.x = 10.0f;
+    solid.y = 20.0f;
+    solid.params = json{{"color", "#FF0000"}};
+    NodeGraphNode blend;
+    blend.id = 2;
+    blend.type = "blend";
+    blend.x = 200.0f;
+    blend.y = 20.0f;
+    NodeGraphNode output;
+    output.id = 3;
+    output.type = "output";
+    output.x = 400.0f;
+    output.y = 20.0f;
+    graph.nodes = {solid, blend, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "a"}, NodeGraphCable{2, "out", 3, "in"}};
+
+    const json encoded = graph.toJson();
+    const NodeGraph decoded = NodeGraph::fromJson(encoded);
+    REQUIRE(decoded.nodes.size() == 3);
+    REQUIRE(decoded.cables.size() == 2);
+    REQUIRE(decoded.findNode(2)->type == "blend");
+    REQUIRE(decoded.nextNodeId() == 4);
+
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(decoded, compiled));
+    REQUIRE(compiled.order.size() == 3);
+    REQUIRE(compiled.inputs[1]["a"] == 0);
+    REQUIRE(compiled.inputs[2]["in"] == 1);
+
+    NodeGraph cyclic = decoded;
+    cyclic.cables.push_back(NodeGraphCable{3, "out", 1, "in"});
+    REQUIRE_FALSE(compileNodeGraph(cyclic, compiled));
+
+    NodeGraph wrongType;
+    NodeGraphNode lfo;
+    lfo.id = 1;
+    lfo.type = "lfo";
+    NodeGraphNode outNode;
+    outNode.id = 2;
+    outNode.type = "output";
+    wrongType.nodes = {lfo, outNode};
+    wrongType.cables = {NodeGraphCable{1, "out", 2, "in"}};
+    REQUIRE_FALSE(compileNodeGraph(wrongType, compiled));
+
+    NodeGraph unknownPort = decoded;
+    unknownPort.cables.clear();
+    unknownPort.cables.push_back(NodeGraphCable{1, "nope", 3, "in"});
+    REQUIRE_FALSE(compileNodeGraph(unknownPort, compiled));
+
+    const NodeGraph defaultGraph = NodeGraph::createDefault();
+    REQUIRE(compileNodeGraph(defaultGraph, compiled));
+    REQUIRE(findNodeType("oscillator") != nullptr);
+    REQUIRE(defaultParams(*findNodeType("oscillator")).contains("freq"));
+
+    // A hand-edited or corrupted graph must be ignored, not throw.
+    const NodeGraph malformed = NodeGraph::fromJson(
+        json{{"version", "one"},
+             {"nodes", json::array({json{{"id", "x"}, {"type", 3}}})},
+             {"cables", json::array({json{{"from", "a"}, {"to", nullptr}}})}});
+    REQUIRE(malformed.nodes.empty());
+    REQUIRE(malformed.cables.empty());
+}
+
+TEST_CASE("node graph source settings survive project save/load") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-node-graph-project";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path project = dir / "nodes.syntetika";
+
+    Composition comp = Composition::create_default();
+    Clip clip;
+    clip.id = 91;
+    clip.name = "Nodes";
+    clip.source = json{{"type", "obs"},
+                       {"id", "rona_nodes"},
+                       {"settings",
+                        json{{"graph", NodeGraph::createDefault().toJson()},
+                             {"width", 640},
+                             {"height", 360}}}};
+    comp.layers[0].clips[0] = clip;
+
+    const auto saved = saveProject(project.string(), comp);
+    REQUIRE(saved.ok);
+
+    Composition loaded;
+    const auto result = loadProject(project.string(), loaded);
+    REQUIRE(result.ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    const json& source = loaded.layers[0].clips[0]->source;
+    REQUIRE(source.value("id", std::string()) == "rona_nodes");
+    const json& settings = source["settings"];
+    REQUIRE(settings["graph"].is_object());
+    const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+    REQUIRE(graph.nodes.size() == 2);
+    REQUIRE(graph.cables.size() == 1);
+    REQUIRE(graph.findNode(1)->type == "solid");
+    REQUIRE(settings.value("width", 0) == 640);
 }
 
 TEST_CASE("column trigger honours the layer never-ignore override") {

@@ -1,0 +1,373 @@
+#include "core/node_graph.h"
+
+#include <algorithm>
+#include <queue>
+#include <unordered_set>
+
+namespace rona::core {
+namespace {
+
+NodeParamSpec floatParam(const char* key, const char* label, float minimum, float maximum,
+                         float value) {
+    NodeParamSpec p;
+    p.key = key;
+    p.label = label;
+    p.type = NodeParamSpec::Type::Float;
+    p.minimum = minimum;
+    p.maximum = maximum;
+    p.default_value = value;
+    return p;
+}
+
+NodeParamSpec colorParam(const char* key, const char* label, const char* value) {
+    NodeParamSpec p;
+    p.key = key;
+    p.label = label;
+    p.type = NodeParamSpec::Type::Color;
+    p.default_text = value;
+    return p;
+}
+
+NodeParamSpec choiceParam(const char* key, const char* label, std::vector<std::string> choices,
+                          const char* value) {
+    NodeParamSpec p;
+    p.key = key;
+    p.label = label;
+    p.type = NodeParamSpec::Type::Choice;
+    p.choices = std::move(choices);
+    p.default_text = value;
+    return p;
+}
+
+NodeTypeSpec visualNode(std::string type, std::string label,
+                        std::vector<NodePortSpec> inputs,
+                        std::vector<NodePortSpec> outputs = {{"out", NodePortType::Texture}},
+                        std::vector<NodeParamSpec> params = {}) {
+    NodeTypeSpec spec;
+    spec.type = std::move(type);
+    spec.label = std::move(label);
+    spec.domain = NodeDomain::Visual;
+    spec.inputs = std::move(inputs);
+    spec.outputs = std::move(outputs);
+    spec.params = std::move(params);
+    return spec;
+}
+
+NodeTypeSpec audioNode(std::string type, std::string label,
+                       std::vector<NodePortSpec> inputs,
+                       std::vector<NodePortSpec> outputs = {{"out", NodePortType::Audio}},
+                       std::vector<NodeParamSpec> params = {}) {
+    NodeTypeSpec spec;
+    spec.type = std::move(type);
+    spec.label = std::move(label);
+    spec.domain = NodeDomain::Audio;
+    spec.inputs = std::move(inputs);
+    spec.outputs = std::move(outputs);
+    spec.params = std::move(params);
+    return spec;
+}
+
+std::vector<NodeTypeSpec> buildNodeTypes() {
+    std::vector<NodeTypeSpec> out;
+
+    out.push_back(visualNode("solid", "Solid", {},
+                             {{"out", NodePortType::Texture}},
+                             {colorParam("color", "Color", "#80FFD2")}));
+    out.push_back(visualNode(
+        "gradient", "Gradient", {},
+        {{"out", NodePortType::Texture}},
+        {colorParam("color_a", "Color A", "#101314"), colorParam("color_b", "Color B", "#80FFD2"),
+         floatParam("angle", "Angle", 0.0f, 360.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "noise", "Noise", {},
+        {{"out", NodePortType::Texture}},
+        {colorParam("tint", "Tint", "#FFFFFF"), floatParam("scale", "Scale", 0.2f, 8.0f, 1.0f),
+         floatParam("speed", "Speed", 0.0f, 4.0f, 0.2f)}));
+    out.push_back(visualNode(
+        "shape", "Shape", {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("shape", "Shape", {"circle", "rect"}, "circle"),
+         colorParam("color", "Color", "#80FFD2"), floatParam("size", "Size", 0.02f, 1.0f, 0.5f)}));
+    out.push_back(visualNode(
+        "transform", "Transform", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("pos_x", "Position X", -100.0f, 100.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -100.0f, 100.0f, 0.0f),
+         floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
+         floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "blend", "Blend",
+        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"normal", "add", "screen", "multiply"}, "normal"),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
+                             {{"out", NodePortType::Texture}}));
+
+    out.push_back(audioNode(
+        "oscillator", "Oscillator",
+        {{"freq", NodePortType::Float}, {"gain", NodePortType::Float}},
+        {{"out", NodePortType::Audio}},
+        {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "sine"),
+         floatParam("freq", "Frequency", 20.0f, 4000.0f, 220.0f),
+         floatParam("gain", "Gain", 0.0f, 1.0f, 0.4f)}));
+    out.push_back(audioNode("noise", "Noise", {},
+                            {{"out", NodePortType::Audio}},
+                            {floatParam("gain", "Gain", 0.0f, 1.0f, 0.15f)}));
+    out.push_back(audioNode(
+        "filter", "Filter", {{"in", NodePortType::Audio}, {"cutoff", NodePortType::Float}},
+        {{"out", NodePortType::Audio}},
+        {floatParam("cutoff", "Cutoff", 40.0f, 12000.0f, 1400.0f)}));
+    out.push_back(audioNode(
+        "envelope", "Envelope", {},
+        {{"out", NodePortType::Float}},
+        {floatParam("attack", "Attack", 0.001f, 2.0f, 0.01f),
+         floatParam("decay", "Decay", 0.001f, 4.0f, 0.18f),
+         floatParam("sustain", "Sustain", 0.0f, 1.0f, 0.65f),
+         floatParam("release", "Release", 0.001f, 4.0f, 0.25f),
+         floatParam("beats", "Beats/Trigger", 0.25f, 16.0f, 1.0f)}));
+    out.push_back(audioNode(
+        "lfo", "LFO", {},
+        {{"out", NodePortType::Float}},
+        {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "sine"),
+         floatParam("rate", "Rate", 0.05f, 20.0f, 0.5f),
+         floatParam("depth", "Depth", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(audioNode(
+        "gain", "Gain / Pan", {{"in", NodePortType::Audio}, {"gain", NodePortType::Float},
+                               {"pan", NodePortType::Float}},
+        {{"out", NodePortType::Audio}},
+        {floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
+         floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
+    out.push_back(audioNode("audio_output", "Audio Output", {{"in", NodePortType::Audio}},
+                            {{"out", NodePortType::Audio}},
+                            {floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
+                             floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
+
+    return out;
+}
+
+float jsonFloat(const json& object, const char* key, float fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number()) return fallback;
+    return it->get<float>();
+}
+
+std::string jsonString(const json& object, const char* key, const std::string& fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_string()) return fallback;
+    return it->get<std::string>();
+}
+
+uint32_t jsonUInt(const json& object, const char* key, uint32_t fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer()) return fallback;
+    const long long value = it->get<long long>();
+    return value > 0 ? static_cast<uint32_t>(value) : fallback;
+}
+
+} // namespace
+
+const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
+    static const std::vector<NodeTypeSpec> types = buildNodeTypes();
+    return types;
+}
+
+const NodeTypeSpec* findNodeType(const std::string& type) {
+    for (const NodeTypeSpec& spec : nodeTypeSpecs())
+        if (spec.type == type) return &spec;
+    return nullptr;
+}
+
+json defaultParams(const NodeTypeSpec& spec) {
+    json params = json::object();
+    for (const NodeParamSpec& param : spec.params) {
+        switch (param.type) {
+            case NodeParamSpec::Type::Float: params[param.key] = param.default_value; break;
+            case NodeParamSpec::Type::Color:
+            case NodeParamSpec::Type::Choice: params[param.key] = param.default_text; break;
+        }
+    }
+    return params;
+}
+
+NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
+    NodeGraph graph;
+    if (error) error->clear();
+    if (!value.is_object()) {
+        if (error) *error = "graph must be an object";
+        return graph;
+    }
+    if (const auto it = value.find("version"); it != value.end() && it->is_number_integer())
+        graph.version = it->get<int>();
+    if (const auto it = value.find("nodes"); it != value.end() && it->is_array()) {
+        for (const json& item : *it) {
+            if (!item.is_object()) continue;
+            NodeGraphNode node;
+            node.id = jsonUInt(item, "id", 0);
+            node.type = jsonString(item, "type", std::string());
+            node.x = jsonFloat(item, "x", 0.0f);
+            node.y = jsonFloat(item, "y", 0.0f);
+            if (const auto params = item.find("params");
+                params != item.end() && params->is_object())
+                node.params = *params;
+            else
+                node.params = json::object();
+            if (const NodeTypeSpec* spec = findNodeType(node.type)) {
+                const json defaults = defaultParams(*spec);
+                for (const NodeParamSpec& param : spec->params) {
+                    if (!node.params.contains(param.key) && defaults.contains(param.key))
+                        node.params[param.key] = defaults[param.key];
+                }
+            }
+            if (node.id != 0 && !node.type.empty()) graph.nodes.push_back(std::move(node));
+        }
+    }
+    if (const auto it = value.find("cables"); it != value.end() && it->is_array()) {
+        for (const json& item : *it) {
+            if (!item.is_object()) continue;
+            NodeGraphCable cable;
+            cable.from = jsonUInt(item, "from", 0);
+            cable.from_port = jsonString(item, "from_port", std::string());
+            cable.to = jsonUInt(item, "to", 0);
+            cable.to_port = jsonString(item, "to_port", std::string());
+            if (cable.from != 0 && cable.to != 0) graph.cables.push_back(std::move(cable));
+        }
+    }
+    return graph;
+}
+
+json NodeGraph::toJson() const {
+    json nodesJson = json::array();
+    for (const NodeGraphNode& node : nodes) {
+        nodesJson.push_back(json{{"id", node.id},
+                                 {"type", node.type},
+                                 {"x", node.x},
+                                 {"y", node.y},
+                                 {"params", node.params}});
+    }
+    json cablesJson = json::array();
+    for (const NodeGraphCable& cable : cables) {
+        cablesJson.push_back(json{{"from", cable.from},
+                                  {"from_port", cable.from_port},
+                                  {"to", cable.to},
+                                  {"to_port", cable.to_port}});
+    }
+    return json{{"version", version}, {"nodes", nodesJson}, {"cables", cablesJson}};
+}
+
+const NodeGraphNode* NodeGraph::findNode(uint32_t id) const {
+    for (const NodeGraphNode& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
+NodeGraphNode* NodeGraph::findNode(uint32_t id) {
+    for (NodeGraphNode& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
+uint32_t NodeGraph::nextNodeId() const {
+    uint32_t maxId = 0;
+    for (const NodeGraphNode& node : nodes) maxId = std::max(maxId, node.id);
+    return maxId + 1;
+}
+
+NodeGraph NodeGraph::createDefault() {
+    NodeGraph graph;
+    NodeGraphNode solid;
+    solid.id = 1;
+    solid.type = "solid";
+    solid.x = 80.0f;
+    solid.y = 80.0f;
+    solid.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    output.x = 400.0f;
+    output.y = 120.0f;
+    graph.nodes = {solid, output};
+    graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    return graph;
+}
+
+bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error) {
+    if (error) error->clear();
+    out = CompiledGraph{};
+    out.graph = graph;
+
+    std::unordered_set<uint32_t> ids;
+    for (size_t i = 0; i < graph.nodes.size(); ++i) {
+        const NodeGraphNode& node = graph.nodes[i];
+        if (node.id == 0) {
+            if (error) *error = "node id 0";
+            return false;
+        }
+        if (!ids.insert(node.id).second) {
+            if (error) *error = "duplicate node id " + std::to_string(node.id);
+            return false;
+        }
+        if (!findNodeType(node.type)) {
+            if (error) *error = "unknown node type " + node.type;
+            return false;
+        }
+        out.index_by_id[node.id] = i;
+    }
+
+    std::unordered_set<std::string> occupiedInputs;
+    std::vector<int> indegree(graph.nodes.size(), 0);
+    std::vector<std::vector<size_t>> edges(graph.nodes.size());
+    for (const NodeGraphCable& cable : graph.cables) {
+        const auto fromIt = out.index_by_id.find(cable.from);
+        const auto toIt = out.index_by_id.find(cable.to);
+        if (fromIt == out.index_by_id.end() || toIt == out.index_by_id.end()) {
+            if (error) *error = "cable references a missing node";
+            return false;
+        }
+        const NodeGraphNode& fromNode = graph.nodes[fromIt->second];
+        const NodeGraphNode& toNode = graph.nodes[toIt->second];
+        const NodeTypeSpec* fromSpec = findNodeType(fromNode.type);
+        const NodeTypeSpec* toSpec = findNodeType(toNode.type);
+        const NodePortSpec* fromPort = nullptr;
+        for (const NodePortSpec& port : fromSpec->outputs)
+            if (port.name == cable.from_port) fromPort = &port;
+        const NodePortSpec* toPort = nullptr;
+        for (const NodePortSpec& port : toSpec->inputs)
+            if (port.name == cable.to_port) toPort = &port;
+        if (!fromPort || !toPort) {
+            if (error) *error = "cable references a missing port";
+            return false;
+        }
+        if (fromPort->type != toPort->type) {
+            if (error) *error = "cable type mismatch";
+            return false;
+        }
+        const std::string inputKey =
+            std::to_string(cable.to) + "/" + cable.to_port;
+        if (!occupiedInputs.insert(inputKey).second) {
+            if (error) *error = "input already connected: " + inputKey;
+            return false;
+        }
+        out.inputs[toIt->second][cable.to_port] = fromIt->second;
+        edges[fromIt->second].push_back(toIt->second);
+        ++indegree[toIt->second];
+    }
+
+    std::queue<size_t> ready;
+    for (size_t i = 0; i < indegree.size(); ++i)
+        if (indegree[i] == 0) ready.push(i);
+    while (!ready.empty()) {
+        const size_t index = ready.front();
+        ready.pop();
+        out.order.push_back(index);
+        for (size_t next : edges[index])
+            if (--indegree[next] == 0) ready.push(next);
+    }
+    if (out.order.size() != graph.nodes.size()) {
+        if (error) *error = "graph contains a cycle";
+        return false;
+    }
+    return true;
+}
+
+} // namespace rona::core

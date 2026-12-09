@@ -67,6 +67,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/html_server.h
     src/render/native_audio.cpp
     src/render/native_audio.h
+    src/render/node_graph_source.cpp
+    src/render/node_graph_source.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/column_header.cpp
@@ -80,6 +82,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
     src/ui/mod_slider.cpp
+    src/ui/node_editor_window.cpp
+    src/ui/node_editor_window.h
     src/ui/output_window.cpp
     src/ui/output_window.h
     src/ui/preview_display.cpp
@@ -106,6 +110,7 @@ add_library(rona-core STATIC
     src/core/types.cpp
     src/core/model.cpp
     src/core/modulation.cpp
+    src/core/node_graph.cpp
     src/core/playback.cpp
     src/core/project.cpp
     src/core/transform.cpp

@@ -70,6 +70,7 @@
 
 #include "core/playback.h"
 #include "core/gain.h"
+#include "core/node_graph.h"
 #include "core/project.h"
 #include "core/transform.h"
 #include "media/proxy.h"
@@ -86,6 +87,7 @@
 #include "ui/column_header.h"
 #include "ui/layout_metrics.h"
 #include "ui/mod_slider.h"
+#include "ui/node_editor_window.h"
 #include "ui/output_window.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
@@ -313,6 +315,7 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"},       {"Media (native)", "rona_media"},         {"Image", "image_source"},
     {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
     {"HTML", "browser_source"},           {"Cables", "cables"},
+    {"Nodes", "rona_nodes"},
     {"Camera", "dshow_input"},
     {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
     {"Game Capture", "game_capture"},
@@ -690,6 +693,7 @@ void MainWindow::buildUi() {
     auto* newProject = new QPushButton(QStringLiteral("New"), this);
     newProject->setToolTip(QStringLiteral("Reset to an empty set"));
     connect(newProject, &QPushButton::clicked, this, [this] {
+        closeNodeEditor();
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             comp_ = core::Composition::create_default();
@@ -4467,6 +4471,8 @@ void MainWindow::enforceUiTransport() {
         // The engine owns this clip's playhead: the video follows it, not the other way
         // round. Loop/bounce/trim/scrub are already handled by the clock, so the old
         // per-tick logic below is skipped for this clip.
+        if (entry.clip->source.value("id", std::string()) == "rona_nodes")
+            obs_source_media_play_pause(source, entry.clip->direction == 2);
         const auto head = render::AudioEngine::instance().playhead(entry.clip->id);
         if (head.valid) {
             if (head.velocity == 0.0) {
@@ -5013,6 +5019,7 @@ void MainWindow::openProjectPath(const QString& path) {
     }
     std::fprintf(stderr, "rona: opened %s (%zu layers)\n", path.toUtf8().constData(),
                  loaded.layers.size());
+    closeNodeEditor();
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = std::move(loaded);
@@ -5252,6 +5259,30 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: open the node editor for the first Nodes clip, so the graph canvas can be
+    // inspected without driving the inspector by hand.
+    if (qEnvironmentVariableIsSet("RONA_OPEN_NODES")) {
+        QTimer::singleShot(1500, this, [this] {
+            int foundLayer = -1;
+            int foundColumn = -1;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (size_t l = 0; l < comp_.layers.size() && foundLayer < 0; ++l) {
+                    const auto& clips = comp_.layers[l].clips;
+                    for (size_t c = 0; c < clips.size(); ++c) {
+                        if (!clips[c]) continue;
+                        if (clips[c]->source.value("id", std::string()) != "rona_nodes")
+                            continue;
+                        foundLayer = static_cast<int>(l);
+                        foundColumn = static_cast<int>(c);
+                        break;
+                    }
+                }
+            }
+            if (foundLayer >= 0) openNodeEditor(foundLayer, foundColumn);
+        });
+    }
+
     // Test hook: show the Clip tab, so the inspector can be inspected without clicking.
     if (qEnvironmentVariableIsSet("RONA_CLIP_TAB")) {
         QTimer::singleShot(1200, this, [this] {
@@ -5449,6 +5480,88 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::closeNodeEditor() {
+    if (nodeEditor_) {
+        nodeEditor_->close();
+        nodeEditor_ = nullptr;
+    }
+    nodeEditorClipId_ = 0;
+}
+
+void MainWindow::openNodeEditor(int layer, int column) {
+    core::NodeGraph graph;
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        const core::Clip& clip = *clips[column];
+        clipId = clip.id;
+        if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
+            const core::json& settings = clip.source["settings"];
+            if (settings.contains("graph")) {
+                if (settings["graph"].is_object()) {
+                    graph = core::NodeGraph::fromJson(settings["graph"]);
+                } else if (settings["graph"].is_string()) {
+                    const core::json parsed = core::json::parse(
+                        settings["graph"].get<std::string>(), nullptr, false);
+                    if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
+                }
+            }
+        }
+    }
+    if (clipId == 0) return;
+    if (graph.nodes.empty()) graph = core::NodeGraph::createDefault();
+
+    closeNodeEditor();
+    auto* editor = new NodeEditorWindow(graph, this);
+    editor->setAttribute(Qt::WA_DeleteOnClose);
+    nodeEditor_ = editor;
+    nodeEditorClipId_ = clipId;
+    editor->setOnChanged([this, clipId](const core::NodeGraph& changed) {
+        core::json settings = core::json::object();
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (core::Layer& layer : comp_.layers) {
+                for (auto& slot : layer.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    settings = slot->source.contains("settings") &&
+                                       slot->source["settings"].is_object()
+                                   ? slot->source["settings"]
+                                   : core::json::object();
+                    settings["graph"] = changed.toJson();
+                    settings["bpm"] = comp_.bpm;
+                    settings["speed_percent"] = core::clipSpeedPercent(*slot);
+                    slot->source["settings"] = settings;
+                    if (previewCell_ && mix_.preview.clip &&
+                        mix_.preview.clip->id == clipId)
+                        mix_.preview.clip = *slot;
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        if (!found) {
+            closeNodeEditor();
+            return;
+        }
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_nodes";
+        update.settings = std::move(settings);
+        render::sendSourceUpdate(mix_, std::move(update));
+        if (std::getenv("RONA_NODES_DEBUG"))
+            std::fprintf(stderr, "rona-nodes editor change clip=%llu\n",
+                         static_cast<unsigned long long>(clipId));
+        refreshGrid();
+        applyPreviewSource();
+    });
+    editor->show();
 }
 
 void MainWindow::openHtmlSettings(int layer, int column) {
@@ -5714,6 +5827,7 @@ void MainWindow::commitUndo() {
 }
 
 void MainWindow::restoreUndoState(const UndoState& state) {
+    std::vector<render::SourceUpdate> nodeUpdates;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = state.comp;
@@ -5721,6 +5835,24 @@ void MainWindow::restoreUndoState(const UndoState& state) {
             mix_.layers = state.layers;
         else
             mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        // Restoring a snapshot swaps the clip JSON back; node graphs are a source setting,
+        // so the live source must be told or it keeps rendering the undone graph.
+        for (const core::Layer& layer : comp_.layers) {
+            for (const auto& slot : layer.clips) {
+                if (!slot) continue;
+                if (slot->source.value("id", std::string()) != "rona_nodes") continue;
+                render::SourceUpdate update;
+                update.clip_id = slot->id;
+                update.id = "rona_nodes";
+                update.settings = slot->source.contains("settings") &&
+                                          slot->source["settings"].is_object()
+                                      ? slot->source["settings"]
+                                      : core::json::object();
+                update.settings["bpm"] = comp_.bpm;
+                update.settings["speed_percent"] = core::clipSpeedPercent(*slot);
+                nodeUpdates.push_back(std::move(update));
+            }
+        }
         selectedLayer_ = state.selectedLayer;
         selectedColumn_ = state.selectedColumn;
         lastCell_ = state.lastCell;
@@ -5740,6 +5872,8 @@ void MainWindow::restoreUndoState(const UndoState& state) {
             }
         }
     }
+    for (render::SourceUpdate& update : nodeUpdates)
+        render::sendSourceUpdate(mix_, std::move(update));
     // The toolbar faders are authoritative (the tick writes comp_.master from the slider).
     // Pull them back to the restored value so an undo of a master/crossfader move sticks.
     if (masterSlider_) {
@@ -5789,6 +5923,7 @@ void MainWindow::restoreUndoState(const UndoState& state) {
 
 void MainWindow::undo() {
     if (applyingUndo_) return;
+    closeNodeEditor();
     UndoState current = captureUndoState();
     while (!undoStack_.empty()) {
         UndoState previous = std::move(undoStack_.back());
@@ -5812,6 +5947,7 @@ void MainWindow::undo() {
 
 void MainWindow::redo() {
     if (applyingUndo_) return;
+    closeNodeEditor();
     UndoState current = captureUndoState();
     while (!redoStack_.empty()) {
         UndoState next = std::move(redoStack_.back());
@@ -5847,6 +5983,7 @@ void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
 
 void MainWindow::forgetClipState(uint64_t clipId) {
     if (clipId == 0) return;
+    if (clipId == nodeEditorClipId_) closeNodeEditor();
     thumbs_.erase(clipId);
     nativeMutedIds_.erase(clipId);
     nativePan_.erase(clipId);
@@ -7031,6 +7168,16 @@ void MainWindow::rebuildInspector() {
         addRow(src, QStringLiteral("Color"), colorEdit);
         addInt(src, QStringLiteral("Width"), "width", 1280, 16, 7680);
         addInt(src, QStringLiteral("Height"), "height", 720, 16, 4320);
+    } else if (sourceId == QStringLiteral("rona_nodes")) {
+        addNote(src, QStringLiteral(
+                        "Node graph source. Edit the graph to build visuals and sound; the "
+                        "result is mixed through the layer like any other clip."));
+        auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
+        connect(edit, &QPushButton::clicked, this,
+                [this, layer, column] { openNodeEditor(layer, column); });
+        addRow(src, QStringLiteral("Graph"), edit);
+        addInt(src, QStringLiteral("Width"), "width", 1280, 16, 4096);
+        addInt(src, QStringLiteral("Height"), "height", 720, 16, 4096);
     } else if (sourceId == QStringLiteral("dshow_input")) {
         addText(src, QStringLiteral("Device ID"), "video_device_id", QString());
         addNote(src, QStringLiteral(
@@ -8108,6 +8255,15 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["width"] = 1280;
         settings["height"] = 720;
         name = QStringLiteral("Color");
+    } else if (id == QStringLiteral("rona_nodes")) {
+        source["type"] = "obs";
+        source["id"] = "rona_nodes";
+        settings["graph"] = core::NodeGraph::createDefault().toJson();
+        settings["width"] = 1280;
+        settings["height"] = 720;
+        settings["bpm"] = comp_.bpm;
+        settings["speed_percent"] = 100;
+        name = QStringLiteral("Nodes");
     } else if (id == QStringLiteral("monitor_capture")) {
         settings["capture_cursor"] = true;
         settings["method"] = 0;
@@ -8343,6 +8499,7 @@ void MainWindow::clearClip(int layer, int column) {
     auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size())) return;
     const uint64_t removedId = clips[column] ? clips[column]->id : 0;
+    if (removedId != 0 && nodeEditorClipId_ == removedId) closeNodeEditor();
     if (layer < static_cast<int>(mix_.layers.size())) {
         auto& rt = mix_.layers[layer];
         if (rt.active && *rt.active == static_cast<size_t>(column)) {

@@ -25,11 +25,13 @@
 #endif
 
 #include "core/model.h"
+#include "core/node_graph.h"
 #include "core/transform.h"
 #include "render/audio_engine.h"
 #include "render/html_server.h"
 #include "render/media_source.h"
 #include "render/mix_state.h"
+#include "render/node_graph_source.h"
 #endif
 
 namespace rona::render {
@@ -423,6 +425,25 @@ obs_data_t* buildSourceSettings(const core::json& source) {
     } else if (type == "obs" || type == "cables") {
         const auto it = source.find("settings");
         if (it != source.end()) applyJsonSettings(settings, *it);
+        if (source.value("id", std::string()) == "rona_nodes") {
+            // OBS data cannot carry arrays of objects; the graph travels as one JSON string.
+            std::string graphText = core::NodeGraph::createDefault().toJson().dump();
+            if (it != source.end() && it->is_object()) {
+                const auto graphIt = it->find("graph");
+                if (graphIt != it->end()) {
+                    if (graphIt->is_object()) graphText = graphIt->dump();
+                    else if (graphIt->is_string()) graphText = graphIt->get<std::string>();
+                }
+                if (it->contains("width")) obs_data_set_int(settings, "width", (*it)["width"]);
+                if (it->contains("height"))
+                    obs_data_set_int(settings, "height", (*it)["height"]);
+            }
+            obs_data_set_string(settings, "graph", graphText.c_str());
+            if (!obs_data_has_user_value(settings, "width"))
+                obs_data_set_int(settings, "width", 1280);
+            if (!obs_data_has_user_value(settings, "height"))
+                obs_data_set_int(settings, "height", 720);
+        }
     }
 
     return settings;
@@ -450,6 +471,11 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
         }
     }
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
+    if (id == "rona_nodes") {
+        if (clip) obs_data_set_int(settings, "speed_percent", core::clipSpeedPercent(*clip));
+        const double bpm = g_mix && g_mix->comp ? g_mix->comp->bpm : 120.0;
+        obs_data_set_double(settings, "bpm", bpm);
+    }
     if (id == "rona_media" && clip) {
         // Rona's own decoder needs the transport-owned values; OBS's ffmpeg_source reads
         // them from its own media interface instead.
@@ -653,11 +679,15 @@ ThumbEvent makeHtmlPoster(uint64_t clipId) {
 }
 
 void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now) {
+    const char* sourceType = obs_source_get_id(source);
+    // Node graphs are edited live; a stale thumbnail would hide the new picture for up to
+    // the regular refresh interval. Other sources keep the cheaper cadence.
+    const double interval =
+        sourceType && std::strcmp(sourceType, "rona_nodes") == 0 ? 1.0 : 5.0;
     const auto found = ctx->captured.find(clipId);
-    if (found != ctx->captured.end() && now - found->second < 5.0) return;
+    if (found != ctx->captured.end() && now - found->second < interval) return;
     ctx->captured[clipId] = now;
 
-    const char* sourceType = obs_source_get_id(source);
     if (sourceType && std::strcmp(sourceType, "browser_source") == 0) {
         if (!ctx->htmlPosters.insert(clipId).second) return;
         if (g_mix) {
@@ -1064,6 +1094,20 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
             }
         }
         obs_data_t* data = obs_source_get_settings(source);
+        if (update.id == "rona_nodes") {
+            const auto graphIt = settings.find("graph");
+            if (graphIt != settings.end() && graphIt->is_object())
+                settings["graph"] = graphIt->dump();
+            // A graph edit changes the picture; let the next tick recapture the thumbnail
+            // instead of waiting for the periodic refresh.
+            ctx->captured.erase(update.clip_id);
+            if (std::getenv("RONA_NODES_DEBUG"))
+                std::fprintf(stderr, "rona-nodes source update clip=%llu graph=%zu bytes\n",
+                             static_cast<unsigned long long>(update.clip_id),
+                             settings.contains("graph") && settings["graph"].is_string()
+                                 ? settings["graph"].get<std::string>().size()
+                                 : 0u);
+        }
         applyJsonSettings(data, settings);
         obs_source_update(source, data);
         obs_data_release(data);
@@ -1421,6 +1465,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id);
+            const bool nodeGraph = id == "rona_nodes";
 
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -1435,6 +1480,9 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 if (media) {
                     applyPlayMode(source, *clip);
                     if (!layer.carry) obs_source_media_restart(source);
+                } else if (nodeGraph && !layer.carry) {
+                    obs_source_media_restart(source);
+                    obs_source_media_play_pause(source, clip->direction == 2);
                 }
                 changed = true;
             } else if (slot.generation != layer.generation) {
@@ -1446,6 +1494,9 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                         clip->play_mode_away != core::PlayModeAway::Restart &&
                         obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
                     if (!keepPlaying) obs_source_media_restart(source);
+                } else if (nodeGraph) {
+                    obs_source_media_play_pause(source, clip->direction == 2);
+                    if (clip->direction != 2) obs_source_media_restart(source);
                 }
             }
 
@@ -2430,6 +2481,7 @@ void registerSources() {
     obs_register_source(&kCompositionInfo);
     obs_register_source(&kAudioBusInfo);
     registerMediaSource();
+    registerNodeGraphSource();
 #endif
 }
 

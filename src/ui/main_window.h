@@ -58,6 +58,7 @@ class ModSlider;
 class TrimBar;
 class LayerStrip;
 class ColumnHeader;
+class NodeEditorWindow;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -185,6 +186,8 @@ private:
     /// Everything the HTML source can configure, in one popup: URL, CSS, frame size, FPS,
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
+    void openNodeEditor(int layer, int column);
+    void closeNodeEditor();
     void rebuildInspector();
     void refreshLayerPanel();
     void refreshBusPanel();
@@ -415,6 +418,8 @@ private:
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;
+    QPointer<NodeEditorWindow> nodeEditor_;
+    uint64_t nodeEditorClipId_ = 0;
     /// Cables: reload the browser page when the exported HTML changes on disk.
     QFileSystemWatcher* cablesWatcher_ = nullptr;
     std::unordered_map<QString, uint64_t> cablesWatch_;

@@ -1,0 +1,91 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace rona::core {
+
+using json = nlohmann::json;
+
+enum class NodePortType { Texture, Audio, Float };
+enum class NodeDomain { Visual, Audio };
+
+struct NodePortSpec {
+    std::string name;
+    NodePortType type = NodePortType::Float;
+};
+
+struct NodeParamSpec {
+    enum class Type { Float, Color, Choice };
+    std::string key;
+    std::string label;
+    Type type = Type::Float;
+    float minimum = 0.0f;
+    float maximum = 1.0f;
+    float default_value = 0.0f;
+    std::string default_text;
+    std::vector<std::string> choices;
+};
+
+struct NodeTypeSpec {
+    std::string type;
+    std::string label;
+    NodeDomain domain = NodeDomain::Visual;
+    std::vector<NodePortSpec> inputs;
+    std::vector<NodePortSpec> outputs;
+    std::vector<NodeParamSpec> params;
+};
+
+/// All node types available to Rona Nodes. Kept in core so the editor, renderer and audio
+/// runtime agree without duplicating metadata.
+const std::vector<NodeTypeSpec>& nodeTypeSpecs();
+const NodeTypeSpec* findNodeType(const std::string& type);
+
+/// Builds the default parameter object for a node type.
+json defaultParams(const NodeTypeSpec& spec);
+
+struct NodeGraphNode {
+    uint32_t id = 0;
+    std::string type;
+    float x = 0.0f;
+    float y = 0.0f;
+    json params = json::object();
+};
+
+struct NodeGraphCable {
+    uint32_t from = 0;
+    std::string from_port;
+    uint32_t to = 0;
+    std::string to_port;
+};
+
+struct NodeGraph {
+    int version = 1;
+    std::vector<NodeGraphNode> nodes;
+    std::vector<NodeGraphCable> cables;
+
+    static NodeGraph fromJson(const json& value, std::string* error = nullptr);
+    json toJson() const;
+    const NodeGraphNode* findNode(uint32_t id) const;
+    NodeGraphNode* findNode(uint32_t id);
+    uint32_t nextNodeId() const;
+    /// A new graph with a Solid and an Output node, so a fresh source renders something.
+    static NodeGraph createDefault();
+};
+
+/// Compiled view of a graph: validated cables and a topological evaluation order.
+struct CompiledGraph {
+    NodeGraph graph;
+    std::vector<size_t> order; ///< node indices in dependency order
+    std::unordered_map<uint32_t, size_t> index_by_id;
+    /// to node index -> input port -> source node index
+    std::unordered_map<size_t, std::unordered_map<std::string, size_t>> inputs;
+};
+
+bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error = nullptr);
+
+} // namespace rona::core

@@ -1394,6 +1394,35 @@ Perbaikan internal tanpa mengubah fitur atau tampilan:
 - Verifikasi: build bersih, 345 assertion / 39 test case; soak 60 detik stabil (memori
   plateau), transform/undo/swap/audio/HTML tetap berfungsi.
 
+## Rona Nodes (MVP)
+
+Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam satu clip.
+
+- **Model**: `src/core/node_graph.{h,cpp}` menyimpan graph sebagai JSON
+  (`version`, `nodes`, `cables`) di `clip.source.settings.graph`. Metadata tipe node,
+  default parameter, validasi port/tipe, deteksi cycle, dan urutan topologis ada di core;
+  editor dan runtime memakai metadata yang sama.
+- **Node visual**: Solid, Gradient, Noise, Shape, Transform, Blend, Output. Renderer CPU
+  memakai QPainter/QImage dan hasilnya di-upload ke tekstur OBS (`GS_BGRA`).
+- **Node audio**: Oscillator, Noise, Filter, Envelope, LFO, Gain/Pan, Audio Output. Audio
+  dirender per blok 1024 frame dan dikirim lewat `obs_source_output_audio`, sehingga ikut
+  jalur monitoring/volume/pan OBS yang sama dengan sumber lain.
+- **Editor**: dari inspector Clip, tombol **Edit Nodes...** membuka jendela mengambang.
+  Klik kanan untuk menambah node, drag node, tarik dari port output ke input, Delete untuk
+  menghapus, dan panel kanan untuk parameter (float, pilihan, warna). Setiap perubahan
+  langsung ditulis ke clip, dikirim sebagai `SourceUpdate`, dan me-refresh thumbnail.
+- **Transport**: trigger/restart clip merestart graph; play/pause mengikuti transport clip.
+  Waktu visual mengikuti jam audio saat audio aktif, jadi animasi dan suara tetap sinkron.
+- **Undo/load**: graph ikut snapshot undo dan round-trip `.syntetika`. Undo/redo/Open/New
+  menutup editor dan mengirim graph hasil restore ke sumber live.
+- **Batasan MVP**: renderer visual masih CPU (graph berat bisa turun di bawah 60 fps),
+  audio monofonik, belum ada MIDI/3D/VST/ISF/`.inf`, dan belum ada node mixer multi-output.
+  Ini disengaja: fondasi graph, editor, persistensi, dan routing audio sudah jalan.
+- **Verifikasi**: graph Solid dan graph campuran (Gradient + Noise + Blend + Shape +
+  Transform) tampil di Preview/Composition; Oscillator 440 Hz melalui Filter/Audio Output
+  terukur peak 0.400 dan ~445 Hz; edit warna lewat editor langsung mengubah preview;
+  undo mengembalikan graph dan menutup editor. Build bersih, **370 assertion / 41 test case**.
+
 ### Gaya slider Resolume
 
 Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan

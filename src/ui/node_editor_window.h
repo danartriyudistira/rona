@@ -1,0 +1,44 @@
+#pragma once
+
+#include <functional>
+
+#include <QDialog>
+
+#include "core/node_graph.h"
+
+class QComboBox;
+class QFormLayout;
+class QLabel;
+class QPushButton;
+class QWidget;
+
+namespace rona::ui {
+
+class NodeCanvas;
+
+/// Floating node editor for one `rona_nodes` clip. Edits a local graph and reports every
+/// change through a callback; the host writes it into the clip and the live source.
+class NodeEditorWindow : public QDialog {
+public:
+    explicit NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent = nullptr);
+
+    using ChangeCallback = std::function<void(const core::NodeGraph&)>;
+    void setOnChanged(ChangeCallback callback);
+
+    core::NodeGraph graph() const;
+    void setGraph(const core::NodeGraph& graph);
+
+private:
+    void addNode(const QString& type);
+    void deleteSelected();
+    void refreshNodePanel();
+    void notifyChanged();
+
+    NodeCanvas* canvas_ = nullptr;
+    QComboBox* typeCombo_ = nullptr;
+    QLabel* nodeTitle_ = nullptr;
+    QFormLayout* paramForm_ = nullptr;
+    ChangeCallback onChanged_;
+};
+
+} // namespace rona::ui
