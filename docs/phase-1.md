@@ -145,6 +145,22 @@ dilipat) diterapkan ke tab **Clip**:
 - Tab Clip otomatis terbuka saat clip dipilih; scroll selalu kembali ke atas.
 - Env bantu: `RONA_BROWSER_URL=file:///...` memuat halaman uji saat start.
 
+## UI minimalism - selesai
+
+Pembersihan tampilan sebelum melanjutkan audio loop/warp:
+
+- **Toolbar**: pil `AUDIO/MIDI/MAP/LINK/CLOCK` yang disabled dan tombol `Mapping` dihapus.
+  `New/Open/Save/Save As` hanya ada di menu **File** (Ctrl+N/O/S). `Output`, `Fullscreen`
+  (F11), dan `Settings` (Ctrl+,) tetap satu-satunya aksi toolbar di kanan.
+- **Clip tab**: ringkasan klip di atas (nama, Layer/Column, tipe sumber), seksi **Source**
+  terbuka default, **Transport** dan **Transform** tetap terlipat. Tab tidak lagi terlihat
+  kosong saat dibuka.
+- **Dock**: panel yang di-tab tidak menampilkan title bar kedua; title bar kembali saat
+  panel di-float. Group dan Effects (masih placeholder) tidak dimasukkan ke layout atau
+  menu **Panels**, tetapi dock-nya tetap ada agar layout lama dan test float tidak rusak.
+- **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
+  berisi clip Cables tetap dibuka dan editornya tetap jalan.
+
 ## Preview interaktif (Browser) — selesai
 
 - `PreviewDisplay` meneruskan mouse press/release/move, wheel, keyboard, dan focus ke sumber

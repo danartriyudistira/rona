@@ -317,13 +317,26 @@ struct CuratedSource {
 constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"},       {"Media (native)", "rona_media"},         {"Image", "image_source"},
     {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
-    {"HTML", "browser_source"},           {"Cables", "cables"},
+    {"HTML", "browser_source"},
     {"Nodes", "rona_nodes"},
     {"Camera", "dshow_input"},
     {"Audio Input", "wasapi_input_capture"},
     {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
     {"Game Capture", "game_capture"},
 };
+
+/// Human label for a clip source, used by the compact Clip summary.
+QString sourceTypeLabel(const core::json& source) {
+    if (!source.is_object()) return QString();
+    const QString id = QString::fromStdString(source.value("id", std::string()));
+    const QString type = QString::fromStdString(source.value("type", std::string()));
+    for (const CuratedSource& entry : kCuratedSources)
+        if (id == QLatin1String(entry.id)) return QString::fromLatin1(entry.label);
+    if (type == QStringLiteral("cables")) return QStringLiteral("Cables");
+    if (type == QStringLiteral("isf")) return QStringLiteral("ISF");
+    if (!type.isEmpty()) return type.left(1).toUpper() + type.mid(1);
+    return id;
+}
 
 /// Sources browser list whose entries can be dragged onto an empty clip cell. The drag
 /// payload is just the OBS source id so the grid does not need the list model.
@@ -583,6 +596,10 @@ MainWindow::~MainWindow() {
 void MainWindow::buildUi() {
     // --- menus ---
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("File"));
+    auto* newProjectAction = fileMenu->addAction(QStringLiteral("New"));
+    newProjectAction->setShortcut(QKeySequence::New);
+    connect(newProjectAction, &QAction::triggered, this, &MainWindow::resetProject);
+    fileMenu->addSeparator();
     auto* open = fileMenu->addAction(QStringLiteral("Open..."));
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, &MainWindow::openProject);
@@ -601,10 +618,6 @@ void MainWindow::buildUi() {
     connect(redoAction_, &QAction::triggered, this, &MainWindow::redo);
     undoAction_->setEnabled(false);
     redoAction_->setEnabled(false);
-    editMenu->addSeparator();
-    auto* preferencesAction = editMenu->addAction(QStringLiteral("Preferences..."));
-    preferencesAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
-    connect(preferencesAction, &QAction::triggered, this, &MainWindow::openPreferences);
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
     // --- toolbar ---
@@ -623,16 +636,6 @@ void MainWindow::buildUi() {
     auto* compName = new QLabel(QString::fromStdString(comp_.name), this);
     compName->setStyleSheet(QStringLiteral("color:#8E8E93;padding-right:8px;"));
     bar->addWidget(compName);
-
-    bar->addSeparator();
-    for (const char* name : {"AUDIO", "MIDI", "MAP", "LINK", "CLOCK"}) {
-        auto* button = new QPushButton(QString::fromLatin1(name), this);
-        button->setCheckable(true);
-        button->setEnabled(false);
-        button->setToolTip(QStringLiteral("Belum aktif di build ini"));
-        button->setStyleSheet(QStringLiteral("QPushButton{padding:2px 6px;font-size:9px;}"));
-        bar->addWidget(button);
-    }
 
     bar->addSeparator();
     auto* bpmDown = new QPushButton(QStringLiteral("-"), this);
@@ -698,89 +701,6 @@ void MainWindow::buildUi() {
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     bar->addWidget(spacer);
 
-    auto* newProject = new QPushButton(QStringLiteral("New"), this);
-    newProject->setToolTip(QStringLiteral("Reset to an empty set"));
-    connect(newProject, &QPushButton::clicked, this, [this] {
-        closeNodeEditor();
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_ = core::Composition::create_default();
-            comp_.width = 1920;
-            comp_.height = 1080;
-            mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
-            mix_.preview.clip.reset();
-            mix_.preview.generation++;
-            mix_.resetGeneration++;
-            errorColumn_.assign(comp_.layers.size(), std::nullopt);
-            previewCell_.reset();
-            lastCell_.reset();
-            mix_.activeColumn = -1;
-            mix_.queuedColumn = -1;
-            selectedLayer_ = -1;
-            selectedColumn_ = -1;
-            projectPath_.clear();
-            ++proxyToken_;
-            transportRuntime_.clear();
-            autopilotBags_.clear();
-            clipboard_.reset();
-            render::clearProxies();
-            render::AudioEngine::instance().clearCache();
-            audioSceneHashValid_ = false;
-            // Clip ids restart from 1 in a new project; stale per-id state from the previous
-            // project would leak into the new one (thumbnails, ended flags, pan cache).
-            thumbs_.clear();
-            nativeMutedIds_.clear();
-            nativePan_.clear();
-            videoSync_.clear();
-            endedHandled_.clear();
-            speedChangedAt_.clear();
-            speedBefore_.clear();
-            virtualInputs_.clear();
-            audioStatusCache_.clear();
-            audioStatusAt_ = -1.0;
-            mix_.events.clear();
-            mix_.thumbs.clear();
-            mix_.previewCommands.clear();
-            mix_.sourceUpdates.clear();
-                    render::clearExternalPlayheads();
-        }
-        rebuildGrid();
-        refreshGrid();
-        rebuildInspector();
-        setWindowTitle(QStringLiteral("Rona"));
-        syncCanvasSize();
-        render::takeProgram(mix_);
-        registerCablesWatches();
-        applyPreviewSource();
-        if (masterSlider_) masterSlider_->setValue(100);
-        if (crossfader_) {
-            const QSignalBlocker block(crossfader_);
-            crossfader_->setValue(50);
-        }
-        clock_.set_bpm(comp_.bpm);
-        if (bpmBox_) {
-            const QSignalBlocker block(bpmBox_);
-            bpmBox_->setValue(comp_.bpm);
-        }
-        if (quantiseBox_) {
-            const QSignalBlocker block(quantiseBox_);
-            quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
-        }
-        resetUndoHistory();
-    });
-    bar->addWidget(newProject);
-
-    auto* openButton = new QPushButton(QStringLiteral("Open..."), this);
-    connect(openButton, &QPushButton::clicked, this, &MainWindow::openProject);
-    bar->addWidget(openButton);
-
-    auto* saveButton = new QPushButton(QStringLiteral("Save"), this);
-    connect(saveButton, &QPushButton::clicked, this, [this] { saveProject(false); });
-    bar->addWidget(saveButton);
-
-    auto* saveAsButton = new QPushButton(QStringLiteral("Save As..."), this);
-    connect(saveAsButton, &QPushButton::clicked, this, [this] { saveProject(true); });
-    bar->addWidget(saveAsButton);
 
     bar->addSeparator();
     auto* outputButton = new QPushButton(QStringLiteral("Output"), this);
@@ -791,18 +711,16 @@ void MainWindow::buildUi() {
 
     auto* fullscreenButton = new QPushButton(QStringLiteral("Fullscreen"), this);
     fullscreenButton->setToolTip(
-        QStringLiteral("Toggle a fullscreen program output on this screen (Esc closes)"));
+        QStringLiteral("Toggle a fullscreen program output on this screen (F11, Esc closes)"));
+    fullscreenButton->setShortcut(QKeySequence(Qt::Key_F11));
     connect(fullscreenButton, &QPushButton::clicked, this,
             &MainWindow::togglePrimaryFullscreen);
     bar->addWidget(fullscreenButton);
 
-    auto* mappingButton = new QPushButton(QStringLiteral("Mapping"), this);
-    mappingButton->setEnabled(false);
-    mappingButton->setToolTip(QStringLiteral("Slice mapping belum aktif di build ini"));
-    bar->addWidget(mappingButton);
-
     auto* settingsButton = new QPushButton(QStringLiteral("Settings"), this);
-    settingsButton->setToolTip(QStringLiteral("Audio, MIDI, content and plugin preferences"));
+    settingsButton->setToolTip(
+        QStringLiteral("Audio, MIDI, content and plugin preferences (Ctrl+,)"));
+    settingsButton->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openPreferences);
     bar->addWidget(settingsButton);
 
@@ -1531,6 +1449,20 @@ void MainWindow::buildUi() {
                           QDockWidget::DockWidgetClosable);
         dock->setAllowedAreas(Qt::AllDockWidgetAreas);
         dock->setWidget(content);
+        // A tabified panel already shows its title in the tab bar; the extra title bar
+        // only eats vertical space. Restore it while floating so the window can be moved
+        // and closed.
+        auto applyCompactTitleBar = [dock](bool floating) {
+            if (floating) {
+                dock->setTitleBarWidget(nullptr);
+            } else {
+                auto* empty = new QWidget(dock);
+                empty->setFixedHeight(0);
+                dock->setTitleBarWidget(empty);
+            }
+        };
+        applyCompactTitleBar(false);
+        connect(dock, &QDockWidget::topLevelChanged, dock, applyCompactTitleBar);
         return dock;
     };
 
@@ -1547,6 +1479,11 @@ void MainWindow::buildUi() {
         makePanelDock(QStringLiteral("Effects"), QStringLiteral("effectsDock"), effectsPage);
     filesDock_ =
         makePanelDock(QStringLiteral("Files"), QStringLiteral("filesDock"), filesPage);
+    // Group and Effects are still placeholders. Keeping the docks alive lets old layouts
+    // and the float test hook reach them, but they must stay out of sight: a parented
+    // QDockWidget that is never added to the main window paints itself over the menu bar.
+    groupDock_->hide();
+    effectsDock_->hide();
 
     // --- status bar ---
     status_ = new QLabel(QStringLiteral("Ready"), this);
@@ -1603,8 +1540,8 @@ void MainWindow::buildUi() {
     // --- View menu and layout defaults ---
     auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
     for (QDockWidget* dock :
-         {mixerDock_, monitorsDock_, compositionDock_, layerDock_, clipDock_, groupDock_,
-          sourcesDock_, effectsDock_, filesDock_}) {
+         {mixerDock_, monitorsDock_, compositionDock_, layerDock_, clipDock_,
+          sourcesDock_, filesDock_}) {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
         panelsMenu->addAction(dock->toggleViewAction());
@@ -1614,11 +1551,6 @@ void MainWindow::buildUi() {
     studioAction_->setChecked(studioMode_);
     connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
     viewMenu->addSeparator();
-    auto* outputsAction = viewMenu->addAction(QStringLiteral("Outputs..."));
-    connect(outputsAction, &QAction::triggered, this, &MainWindow::showOutputsDialog);
-    auto* fullscreenAction = viewMenu->addAction(QStringLiteral("Fullscreen Output"));
-    fullscreenAction->setShortcut(QKeySequence(Qt::Key_F11));
-    connect(fullscreenAction, &QAction::triggered, this, &MainWindow::togglePrimaryFullscreen);
     auto* safeAreaAction = viewMenu->addAction(QStringLiteral("Safe Area Guide"));
     safeAreaAction->setCheckable(true);
     connect(safeAreaAction, &QAction::toggled, this, [this](bool on) {
@@ -1653,8 +1585,8 @@ void MainWindow::applyDefaultSizes() {
 
 void MainWindow::applyDefaultDockLayout() {
     const QList<QDockWidget*> docks = {mixerDock_,    monitorsDock_, compositionDock_,
-                                       layerDock_,    clipDock_,     groupDock_,
-                                       sourcesDock_, effectsDock_, filesDock_};
+                                       layerDock_,    clipDock_,
+                                       sourcesDock_, filesDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         dock->setFloating(false);
@@ -1666,16 +1598,13 @@ void MainWindow::applyDefaultDockLayout() {
     splitDockWidget(mixerDock_, compositionDock_, Qt::Vertical);
     addDockWidget(Qt::LeftDockWidgetArea, layerDock_);
     addDockWidget(Qt::LeftDockWidgetArea, clipDock_);
-    addDockWidget(Qt::LeftDockWidgetArea, groupDock_);
     tabifyDockWidget(compositionDock_, layerDock_);
     tabifyDockWidget(layerDock_, clipDock_);
-    tabifyDockWidget(clipDock_, groupDock_);
 
     addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
     addDockWidget(Qt::RightDockWidgetArea, sourcesDock_);
     splitDockWidget(monitorsDock_, sourcesDock_, Qt::Vertical);
-    tabifyDockWidget(sourcesDock_, effectsDock_);
-    tabifyDockWidget(effectsDock_, filesDock_);
+    tabifyDockWidget(sourcesDock_, filesDock_);
 
     for (QDockWidget* dock : docks)
         if (dock) dock->show();
@@ -1692,7 +1621,7 @@ void MainWindow::showPanelDock(QDockWidget* dock) {
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
 void MainWindow::saveLayout() {
-    static constexpr int kLayoutStateVersion = 3;
+    static constexpr int kLayoutStateVersion = 4;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -1704,7 +1633,7 @@ void MainWindow::saveLayout() {
 }
 
 void MainWindow::restoreLayout() {
-    static constexpr int kLayoutStateVersion = 3;
+    static constexpr int kLayoutStateVersion = 4;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -5134,6 +5063,75 @@ void MainWindow::openInteractWindow(int layer, int column, bool record) {
 #endif
 }
 
+void MainWindow::resetProject() {
+    closeNodeEditor();
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_ = core::Composition::create_default();
+        comp_.width = 1920;
+        comp_.height = 1080;
+        mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+        mix_.resetGeneration++;
+        errorColumn_.assign(comp_.layers.size(), std::nullopt);
+        previewCell_.reset();
+        lastCell_.reset();
+        mix_.activeColumn = -1;
+        mix_.queuedColumn = -1;
+        selectedLayer_ = -1;
+        selectedColumn_ = -1;
+        projectPath_.clear();
+        ++proxyToken_;
+        transportRuntime_.clear();
+        autopilotBags_.clear();
+        clipboard_.reset();
+        render::clearProxies();
+        render::AudioEngine::instance().clearCache();
+        audioSceneHashValid_ = false;
+        // Clip ids restart from 1 in a new project; stale per-id state from the previous
+        // project would leak into the new one (thumbnails, ended flags, pan cache).
+        thumbs_.clear();
+        nativeMutedIds_.clear();
+        nativePan_.clear();
+        videoSync_.clear();
+        endedHandled_.clear();
+        speedChangedAt_.clear();
+        speedBefore_.clear();
+        virtualInputs_.clear();
+        audioStatusCache_.clear();
+        audioStatusAt_ = -1.0;
+        mix_.events.clear();
+        mix_.thumbs.clear();
+        mix_.previewCommands.clear();
+        mix_.sourceUpdates.clear();
+                render::clearExternalPlayheads();
+    }
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    setWindowTitle(QStringLiteral("Rona"));
+    syncCanvasSize();
+    render::takeProgram(mix_);
+    registerCablesWatches();
+    applyPreviewSource();
+    if (masterSlider_) masterSlider_->setValue(100);
+    if (crossfader_) {
+        const QSignalBlocker block(crossfader_);
+        crossfader_->setValue(50);
+    }
+    clock_.set_bpm(comp_.bpm);
+    if (bpmBox_) {
+        const QSignalBlocker block(bpmBox_);
+        bpmBox_->setValue(comp_.bpm);
+    }
+    if (quantiseBox_) {
+        const QSignalBlocker block(quantiseBox_);
+        quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
+    }
+    resetUndoHistory();
+}
+
 void MainWindow::openProject() {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Open project"), QString(),
@@ -6389,12 +6387,14 @@ void MainWindow::rebuildInspector() {
         target->addLayout(row);
     };
 
-    auto addSection = [this](const QString& title) {
+    auto addSection = [this](const QString& title, bool openByDefault = false) {
         auto* section = new InspectorSection(title, clipBody_);
         const std::string key = title.toStdString();
         const auto stored = inspectorSectionOpen_.find(key);
-        // Closed by default: the panel opens as a compact list of section headers.
-        section->setOpen(stored == inspectorSectionOpen_.end() ? false : stored->second);
+        // Sections stay folded unless the user opened them; the source section is the one
+        // exception because it holds everything a clip actually is.
+        section->setOpen(stored == inspectorSectionOpen_.end() ? openByDefault
+                                                               : stored->second);
         section->setToggleCallback(
             [this, key](bool open) { inspectorSectionOpen_[key] = open; });
         clipForm_->addWidget(section);
@@ -6532,11 +6532,40 @@ void MainWindow::rebuildInspector() {
                   : QString();
     const bool audioOnly = mediaClip && isAudioFile(mediaPath);
 
+    // Compact header: what is selected, at a glance. The section headers below stay
+    // collapsed until opened, so without this the tab looked empty.
+    {
+        auto* summary = new QWidget(clipBody_);
+        summary->setStyleSheet(QStringLiteral(
+            "QWidget{background:transparent;border-bottom:1px solid #232326;}"));
+        auto* summaryLayout = new QVBoxLayout(summary);
+        summaryLayout->setContentsMargins(2, 0, 2, 5);
+        summaryLayout->setSpacing(1);
+        auto* nameLabel = new QLabel(
+            clip.name.empty() ? QStringLiteral("Untitled clip")
+                              : QString::fromStdString(clip.name),
+            summary);
+        nameLabel->setStyleSheet(QStringLiteral("color:#E8E8EC;font-size:12px;font-weight:600;"));
+        nameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        summaryLayout->addWidget(nameLabel);
+        const QString sourceLabel = sourceTypeLabel(clip.source);
+        const QString clipName =
+            clip.name.empty() ? QString() : QString::fromStdString(clip.name);
+        QString meta = QStringLiteral("Layer %1 · Column %2").arg(layer + 1).arg(column + 1);
+        if (!sourceLabel.isEmpty() && sourceLabel.compare(clipName, Qt::CaseInsensitive) != 0)
+            meta += QStringLiteral(" · ") + sourceLabel;
+        auto* metaLabel = new QLabel(meta, summary);
+        metaLabel->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        summaryLayout->addWidget(metaLabel);
+        clipForm_->addWidget(summary);
+    }
+
     // Requested order: Source, Transport, Transform. Trigger and Autopilot live on the
     // grid/column controls, not in the clip panel.
     InspectorSection* sourceSection = addSection(
         mediaClip ? (audioOnly ? QStringLiteral("Audio") : QStringLiteral("Video"))
-                  : QStringLiteral("Source"));
+                  : QStringLiteral("Source"),
+        true);
     QVBoxLayout* src = sourceSection->body();
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     InspectorSection* transformSection =

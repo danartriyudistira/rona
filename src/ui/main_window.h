@@ -222,6 +222,7 @@ private:
     static bool sameStructure(const core::Composition& a, const core::Composition& b);
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
+    void resetProject();
     void saveProject(bool saveAs);
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
