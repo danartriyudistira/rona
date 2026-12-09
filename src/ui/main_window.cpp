@@ -936,17 +936,6 @@ void MainWindow::buildUi() {
         fitButton->setText(QString::fromLatin1(core::fitModeName(next)));
     });
     previewFooterLayout->addWidget(fitButton);
-    transformButton_ = new QPushButton(QStringLiteral("Edit"), previewFooter);
-    transformButton_->setCheckable(true);
-    transformButton_->setFixedSize(42, 18);
-    transformButton_->setToolTip(QStringLiteral("Edit transform in the preview monitor"));
-    transformButton_->setStyleSheet(QStringLiteral(
-        "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
-        "color:#C8C8C8;font-size:10px;}QPushButton:checked{border-color:#80FFD2;color:#80FFD2;}"
-        "QPushButton:hover{border-color:#80FFD2;}"));
-    connect(transformButton_, &QPushButton::toggled, this,
-            [this](bool on) { setTransformEditing(on); });
-    previewFooterLayout->addWidget(transformButton_);
     monitorLayout->addWidget(previewFooter);
 
     // Composition (output) monitor.
@@ -1285,11 +1274,6 @@ void MainWindow::buildUi() {
         if (clipPreview_) clipPreview_->setShowSafeArea(on);
         if (preview_) preview_->setShowSafeArea(on);
     });
-    transformEditAction_ = viewMenu->addAction(QStringLiteral("Edit Transform (Preview)"));
-    transformEditAction_->setCheckable(true);
-    transformEditAction_->setChecked(transformEditing_);
-    connect(transformEditAction_, &QAction::toggled, this,
-            [this](bool on) { setTransformEditing(on); });
     viewMenu->addSeparator();
     auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
@@ -2345,27 +2329,6 @@ void MainWindow::setPreview(int layer, int column) {
     }
 }
 
-void MainWindow::setTransformEditing(bool on) {
-    transformEditing_ = on;
-    if (clipPreview_) clipPreview_->setTransformEditing(on);
-    if (transformButton_ && transformButton_->isChecked() != on) {
-        const QSignalBlocker block(transformButton_);
-        transformButton_->setChecked(on);
-    }
-    if (transformEditAction_ && transformEditAction_->isChecked() != on) {
-        const QSignalBlocker block(transformEditAction_);
-        transformEditAction_->setChecked(on);
-    }
-    if (!on) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        mix_.transformEdit.drag = 0;
-        mix_.transformEdit.hover = 0;
-        transformDragActive_ = false;
-        transformDrag_ = core::TransformHandle::None;
-        if (clipPreview_) clipPreview_->setCursor(Qt::ArrowCursor);
-    }
-}
-
 void MainWindow::applyPreviewSource() {
     if (!clipPreview_) return;
     bool hasPreviewClip = false;
@@ -3175,7 +3138,7 @@ void MainWindow::setStudioMode(bool on) {
         mix_.transformEdit.drag = 0;
         mix_.transformEdit.hover = 0;
     }
-    if (clipPreview_) clipPreview_->setTransformEditing(transformEditing_);
+    if (clipPreview_) clipPreview_->setTransformEditing(on);
     if (preview_) preview_->setTransformEditing(false);
     // In studio the program monitor shows the taken snapshot; in Live it is the live canvas,
     // so a transform on the preview is visible on the program immediately (Resolume style).
@@ -3357,9 +3320,7 @@ void MainWindow::syncTransformTarget() {
         if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()) &&
             layer < static_cast<int>(mix_.layers.size())) {
             const auto& clips = comp_.layers[layer].clips;
-            const auto& runtime = mix_.layers[layer];
-            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
-                runtime.active && *runtime.active == static_cast<size_t>(column))
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column])
                 id = clips[column]->id;
         }
     }

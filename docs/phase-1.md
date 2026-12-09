@@ -1161,10 +1161,10 @@ palette are in `docs/ref/ui-spec.md`. Final screenshot: `docs/ref/rona-grid.png`
   transition.
 - Preview panel: `Preview Monitor` dengan tombol **Apply Transform** di baris judul
   (menggantikan dropdown sumber), transport preview (Play/Cue/time/scrub; disable saat clip
-  live agar output tidak tersentuh), footer Live/Studio/Fit/Edit, `Program Monitor`, master
+  live agar output tidak tersentuh), footer Live/Studio/Fit, `Program Monitor`, master
   dan crossfader. Tidak ada dropdown sumber: preview selalu mengikuti seleksi (Studio hanya
-  seleksi; Live seleksi atau komposisi bila tidak ada seleksi). Transform gizmo mati sampai
-  `Edit` diaktifkan.
+  seleksi; Live seleksi atau komposisi bila tidak ada seleksi). Studio adalah mode edit:
+  gizmo transform aktif otomatis di Studio dan mati di Live; tidak ada tombol Edit.
 - Browser Sources/Effects/Files moved under the monitors in the right pane, matching the
   reference; the bottom dock is the inspector only.
 
@@ -1210,7 +1210,8 @@ dock), lebar glyph, dan deviasi yang sudah dicatat di atas; geometri komponen 0 
 Kontrol mode dikembalikan ke panel (sebelumnya hanya di menu View):
 
 - **Live** dan **Studio** ada di footer **Preview Monitor**, di kanan teks
-  `PREVIEW - ...`, sebelum tombol Fit/Edit. Keduanya exclusive.
+  `PREVIEW - ...`, sebelum tombol Fit. Keduanya exclusive. **Studio = edit**: gizmo
+  transform aktif otomatis di Studio, tidak ada di Live.
 - **Apply Transform** ada di baris judul Preview Monitor (menggantikan dropdown sumber).
   Di Studio tombol ini mengambil transform/komposisi saat ini ke program; di Live tombol
   disable karena output sudah mengikuti transform secara live. Ctrl+Enter tetap bekerja di
@@ -1218,8 +1219,8 @@ Kontrol mode dikembalikan ke panel (sebelumnya hanya di menu View):
 - **Live**: preview menampilkan seleksi bila ada, atau komposisi bila tidak ada seleksi.
   Monitor Composition menampilkan komposisi live.
 - **Studio**: preview **hanya** menampilkan seleksi (clip/layer). Tanpa seleksi panel
-  menampilkan "No selection" (hitam). Monitor Program menampilkan snapshot hasil Apply
-  Transform; trigger/edit tidak mengubah program sampai tombol ditekan. Masuk Studio
-  otomatis men-take komposisi live saat itu.
+  menampilkan "No selection" (hitam). Trigger clip langsung di-take ke program; perubahan
+  transform menunggu **Apply Transform**. Masuk Studio otomatis men-take komposisi live
+  saat itu.
 - Tidak ada lagi dropdown `Selected Clip` / `Selected Layer` / `Composition` di preview.
 - `View > Studio mode` tetap ada dan tersinkron dengan tombol footer.

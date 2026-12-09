@@ -214,8 +214,7 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
         return;
     if (self->transformEditing_) {
         render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
-        render::drawTransformOverlay(region, self->viewW_, self->viewH_,
-                                     self->selectionCanvas_);
+        render::drawTransformOverlay(region, self->viewW_, self->viewH_, false);
     }
 #endif
 }

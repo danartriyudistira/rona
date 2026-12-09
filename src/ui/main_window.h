@@ -101,7 +101,6 @@ private:
     void showLayerMenu(int layer, const QPoint& globalPos);
     void layerTransportStep(int layer, int direction);
     void applyPreviewSource();
-    void setTransformEditing(bool on);
     void updateEdgeIndicators();
     void buildUi();
     void rebuildGrid();
@@ -342,9 +341,6 @@ private:
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
-    QPushButton* transformButton_ = nullptr;
-    QAction* transformEditAction_ = nullptr;
-    bool transformEditing_ = false;
     QAction* studioAction_ = nullptr;
     bool studioMode_ = false; // Live is the default mode
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
