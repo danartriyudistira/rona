@@ -1423,6 +1423,26 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   terukur peak 0.400 dan ~445 Hz; edit warna lewat editor langsung mengubah preview;
   undo mengembalikan graph dan menutup editor. Build bersih, **370 assertion / 41 test case**.
 
+## Layout panel dockable
+
+Semua panel inspector dan browser sekarang berupa `QDockWidget` mandiri, bukan lagi tab di
+dalam satu wadah:
+
+- **Composition, Layer, Clip, Group, Sources, Effects, Files, dan Monitors** bisa di-drag
+  lewat title bar atau tab-nya, dipindah ke sisi mana pun (kiri/kanan/atas/bawah), ditabung
+  dengan panel lain, dijadikan jendela mengambang, atau ditutup.
+- **View > Panels** berisi toggle untuk setiap panel; panel yang tertutup bisa dibuka lagi
+  dari sana.
+- **View > Reset layout** mengembalikan susunan pabrik: monitor di kanan, browser di bawah
+  monitor, inspector di bawah grid.
+- Batas antar-area dock bisa di-drag untuk mengatur lebar/tinggi; kursor berubah saat
+  berada di separator.
+- Layout disimpan otomatis saat aplikasi ditutup ke
+  `%APPDATA%/Rona/layout.ini` dan dipulihkan saat dibuka. Versi state dinaikkan ke 2, jadi
+  file layout lama (sebelum panel dockable) diabaikan dan diganti susunan default.
+- Grid clip dan deck bar tetap menjadi area kerja utama; panel lain bebas ditata di
+  sekelilingnya.
+
 ### Gaya slider Resolume
 
 Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan

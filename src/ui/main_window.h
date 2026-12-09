@@ -25,7 +25,6 @@ class QFrame;
 class QPushButton;
 class QScreen;
 class QDockWidget;
-class QSplitter;
 class QTabWidget;
 class QEvent;
 class QScrollArea;
@@ -93,6 +92,11 @@ private:
     void saveLayout();
     void restoreLayout();
     void applyDefaultSizes();
+    /// Arranges every panel in its factory position (used by Reset layout).
+    void applyDefaultDockLayout();
+    /// Brings a dock to the front, activating its tab when it shares an area.
+    void showPanelDock(QDockWidget* dock);
+    bool clipPanelVisible() const;
     void clearAllLayers();
     void applyColumnLocked(int column);
     void cancelQueuesLocked();
@@ -257,16 +261,21 @@ private:
 
     QDockWidget* monitorsDock_ = nullptr;
     QVBoxLayout* monitorsLayout_ = nullptr;
-    QDockWidget* bottomDock_ = nullptr;
-    QTabWidget* propertiesTabs_ = nullptr;
+    QDockWidget* compositionDock_ = nullptr;
+    QDockWidget* layerDock_ = nullptr;
+    QDockWidget* clipDock_ = nullptr;
+    QDockWidget* groupDock_ = nullptr;
+    QDockWidget* sourcesDock_ = nullptr;
+    QDockWidget* effectsDock_ = nullptr;
+    QDockWidget* filesDock_ = nullptr;
     /// Composition tab: the project canvas (its size is the output frame).
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;
     QComboBox* canvasPreset_ = nullptr;
     /// Layer tab: controls for the selected layer (pan and column-trigger mode are only here).
     QWidget* layerPanel_ = nullptr;
-    QWidget* layerBody_ = nullptr;
-    QLabel* layerNameLabel_ = nullptr;
+    QWidget* groupPanel_ = nullptr;
+    QWidget* layerBody_ = nullptr;    QLabel* layerNameLabel_ = nullptr;
     QComboBox* layerBlendCombo_ = nullptr;
     QSlider* layerOpacitySlider_ = nullptr;
     QSlider* layerVolumeSlider_ = nullptr;
@@ -301,8 +310,6 @@ private:
     QComboBox* clipMultiplierCombo_ = nullptr;
     QSlider* clipPositionSlider_ = nullptr;
     QComboBox* clipCueCombo_ = nullptr;
-    QTabWidget* browserTabs_ = nullptr;
-    QSplitter* bottomSplit_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;

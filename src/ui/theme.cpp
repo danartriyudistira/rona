@@ -62,8 +62,12 @@ QWidget { color: #D8D8D8; }
 QMainWindow, QDialog { background: #141414; }
 QToolBar { background: #1A1A1C; border: none; border-bottom: 1px solid #28282B; spacing: 6px; padding: 4px 8px; }
 QToolBar QLabel { color: #8E8E93; }
-QDockWidget { color: #8E8E93; titlebar-close-icon: none; titlebar-normal-icon: none; }
+QDockWidget { color: #8E8E93; }
 QDockWidget::title { background: #1A1A1C; padding: 4px 8px; border-bottom: 1px solid #28282B; }
+QDockWidget::close-button, QDockWidget::float-button { background: transparent; border: none; }
+QDockWidget::close-button:hover, QDockWidget::float-button:hover { background: #2A2A2A; }
+QMainWindow::separator { background: #101012; width: 4px; height: 4px; }
+QMainWindow::separator:hover { background: #80FFD2; }
 QStatusBar { background: #1A1A1C; color: #8E8E93; border-top: 1px solid #28282B; }
 QStatusBar QLabel { color: #8E8E93; }
 QPushButton { background: #1E1E1E; border: 1px solid #2E2E2E; border-radius: 3px; padding: 3px 8px; }

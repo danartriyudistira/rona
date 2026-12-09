@@ -48,7 +48,6 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStandardItemModel>
-#include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTimer>
@@ -823,12 +822,21 @@ void MainWindow::buildUi() {
     centralLayout->addWidget(gridHost_, 1);
     setCentralWidget(central);
 
+    // Every inspector/browser tab is a dock, so panels can be reordered, tabbed together,
+    // floated, or moved to any edge. The splitter between dock areas is the drag handle.
+    setDockNestingEnabled(true);
+    setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks |
+                   QMainWindow::AllowTabbedDocks);
+    setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+
     // --- right monitors dock ---
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     monitorsDock_ = new QDockWidget(QStringLiteral("Monitors"), this);
     monitorsDock_->setObjectName(QStringLiteral("monitorsDock"));
-    monitorsDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
-    monitorsDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    monitorsDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                               QDockWidget::DockWidgetFloatable |
+                               QDockWidget::DockWidgetClosable);
+    monitorsDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
 
     auto* monitors = new QWidget(monitorsDock_);
     auto* monitorLayout = new QVBoxLayout(monitors);
@@ -1094,21 +1102,15 @@ void MainWindow::buildUi() {
     monitorLayout->addWidget(crossWrap);
 
     monitorsDock_->setWidget(monitors);
-    monitorsDock_->setTitleBarWidget(new QWidget(monitorsDock_));
     addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
 
 
-    // --- bottom dock: properties | browser ---
-    bottomDock_ = new QDockWidget(QStringLiteral("Panels"), this);
-    bottomDock_->setObjectName(QStringLiteral("bottomDock"));
-    bottomDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
-    bottomDock_->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
-
-    bottomSplit_ = new QSplitter(Qt::Horizontal, bottomDock_);
-    propertiesTabs_ = new QTabWidget(bottomSplit_);
+    // --- inspector and browser panels ---
+    // Each tab is its own dock; the default arrangement below tabifies them like the old
+    // QTabWidget layout, but any panel can now be dragged out on its own.
 
     // --- Composition tab: the project canvas ---
-    auto* compPage = new QWidget(propertiesTabs_);
+    auto* compPage = new QWidget(this);
     auto* compLayout = new QVBoxLayout(compPage);
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
@@ -1218,7 +1220,7 @@ void MainWindow::buildUi() {
     busBody->addLayout(busGrid);
 
     compLayout->addStretch();
-    propertiesTabs_->addTab(compPage, QStringLiteral("Composition"));
+    // (the Composition panel becomes a dock after all pages are built)
 
     auto editBus = [this](const std::function<void(core::AudioBus&)>& fn) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -1301,7 +1303,7 @@ void MainWindow::buildUi() {
             });
 
     {
-        layerPanel_ = new QWidget(propertiesTabs_);
+        layerPanel_ = new QWidget(this);
         auto* pageLayout = new QVBoxLayout(layerPanel_);
         pageLayout->setContentsMargins(6, 6, 6, 6);
         pageLayout->setSpacing(4);
@@ -1384,7 +1386,7 @@ void MainWindow::buildUi() {
         note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
         layerBody->addWidget(note);
         pageLayout->addStretch();
-        propertiesTabs_->addTab(layerPanel_, QStringLiteral("Layer"));
+        // (the Layer panel becomes a dock below)
 
         auto editLayer = [this](const std::function<void(core::Layer&)>& fn) {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -1435,7 +1437,7 @@ void MainWindow::buildUi() {
                 });
     }
 
-    auto* clipPage = new QWidget(propertiesTabs_);
+    auto* clipPage = new QWidget(this);
     auto* clipLayout = new QVBoxLayout(clipPage);
     clipLayout->setContentsMargins(6, 6, 6, 6);
     clipSelection_ = new QLabel(QStringLiteral("No clip selected"), clipPage);
@@ -1451,21 +1453,19 @@ void MainWindow::buildUi() {
     clipForm_->setSpacing(5);
     clipScroll->setWidget(clipBody_);
     clipLayout->addWidget(clipScroll, 1);
-    propertiesTabs_->addTab(clipPage, QStringLiteral("Clip"));
+    // (the Clip panel becomes a dock below)
 
     {
-        auto* page = new QWidget(propertiesTabs_);
+        auto* page = new QWidget(this);
         auto* pageLayout = new QVBoxLayout(page);
         auto* placeholder = new QLabel(QStringLiteral("Group controls"), page);
         placeholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
         pageLayout->addWidget(placeholder);
         pageLayout->addStretch();
-        propertiesTabs_->addTab(page, QStringLiteral("Group"));
+        groupPanel_ = page;
     }
 
-    browserTabs_ = new QTabWidget();
-
-    auto* sourcesPage = new QWidget(browserTabs_);
+    auto* sourcesPage = new QWidget(this);
     auto* sourcesLayout = new QVBoxLayout(sourcesPage);
     sourcesLayout->setContentsMargins(6, 6, 6, 6);
     auto* sourcesHint =
@@ -1486,36 +1486,47 @@ void MainWindow::buildUi() {
         if (item) addCuratedSource(item->data(Qt::UserRole).toString());
     });
     sourcesLayout->addWidget(sourceList, 1);
-    browserTabs_->addTab(sourcesPage, QStringLiteral("Sources"));
 
-    auto* effectsPage = new QWidget(browserTabs_);
+    auto* effectsPage = new QWidget(this);
     auto* effectsLayout = new QVBoxLayout(effectsPage);
     auto* effectsPlaceholder = new QLabel(QStringLiteral("Effects browser"), effectsPage);
     effectsPlaceholder->setStyleSheet(QStringLiteral("color:#6E6E73;"));
     effectsLayout->addWidget(effectsPlaceholder);
     effectsLayout->addStretch();
-    browserTabs_->addTab(effectsPage, QStringLiteral("Effects"));
 
-    auto* filesPage = new FileBrowser(browserTabs_);
+    auto* filesPage = new FileBrowser(this);
     filesPage->setOnFileActivated([this](const QString& path) {
         if (isMediaFile(path))
             addVideo(path);
         else if (isImageFile(path))
             placeClip(makeImageClip(path));
     });
-    browserTabs_->addTab(filesPage, QStringLiteral("Files"));
 
-    bottomSplit_->addWidget(propertiesTabs_);
-    bottomSplit_->setSizes({900, 480});
-    if (monitorsLayout_) {
-        browserTabs_->setMinimumHeight(150);
-        browserTabs_->setMaximumHeight(220);
-        browserTabs_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        monitorsLayout_->addWidget(browserTabs_, 0);
-    }
-    bottomDock_->setWidget(bottomSplit_);
-    bottomDock_->setTitleBarWidget(new QWidget(bottomDock_));
-    addDockWidget(Qt::BottomDockWidgetArea, bottomDock_);
+    auto makePanelDock = [this](const QString& title, const QString& objectName,
+                                QWidget* content) {
+        auto* dock = new QDockWidget(title, this);
+        dock->setObjectName(objectName);
+        dock->setFeatures(QDockWidget::DockWidgetMovable |
+                          QDockWidget::DockWidgetFloatable |
+                          QDockWidget::DockWidgetClosable);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        dock->setWidget(content);
+        return dock;
+    };
+
+    compositionDock_ = makePanelDock(QStringLiteral("Composition"),
+                                     QStringLiteral("compositionDock"), compPage);
+    layerDock_ =
+        makePanelDock(QStringLiteral("Layer"), QStringLiteral("layerDock"), layerPanel_);
+    clipDock_ = makePanelDock(QStringLiteral("Clip"), QStringLiteral("clipDock"), clipPage);
+    groupDock_ =
+        makePanelDock(QStringLiteral("Group"), QStringLiteral("groupDock"), groupPanel_);
+    sourcesDock_ =
+        makePanelDock(QStringLiteral("Sources"), QStringLiteral("sourcesDock"), sourcesPage);
+    effectsDock_ =
+        makePanelDock(QStringLiteral("Effects"), QStringLiteral("effectsDock"), effectsPage);
+    filesDock_ =
+        makePanelDock(QStringLiteral("Files"), QStringLiteral("filesDock"), filesPage);
 
     // --- status bar ---
     status_ = new QLabel(QStringLiteral("Ready"), this);
@@ -1570,8 +1581,14 @@ void MainWindow::buildUi() {
 #endif
 
     // --- View menu and layout defaults ---
-    viewMenu->addAction(monitorsDock_->toggleViewAction());
-    viewMenu->addAction(bottomDock_->toggleViewAction());
+    auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
+    for (QDockWidget* dock :
+         {monitorsDock_, compositionDock_, layerDock_, clipDock_, groupDock_, sourcesDock_,
+          effectsDock_, filesDock_}) {
+        if (!dock) continue;
+        dock->toggleViewAction()->setText(dock->windowTitle());
+        panelsMenu->addAction(dock->toggleViewAction());
+    }
     studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode"));
     studioAction_->setCheckable(true);
     studioAction_->setChecked(studioMode_);
@@ -1593,35 +1610,77 @@ void MainWindow::buildUi() {
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
 
     rebuildGrid();
+    applyDefaultDockLayout();
     applyDefaultSizes();
     restoreLayout();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
         resize(1911, 1002);
         resizeDocks({monitorsDock_}, {660}, Qt::Horizontal);
-        resizeDocks({bottomDock_}, {318}, Qt::Vertical);
+        resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     }
 }
 
 void MainWindow::applyDefaultSizes() {
     const bool reference = qEnvironmentVariableIsSet("RONA_REF_LAYOUT");
     resizeDocks({monitorsDock_}, {reference ? 660 : 640}, Qt::Horizontal);
-    resizeDocks({bottomDock_}, {318}, Qt::Vertical);
-    if (bottomSplit_) bottomSplit_->setSizes({900, 480});
+    resizeDocks({monitorsDock_, sourcesDock_}, {reference ? 700 : 680, 220}, Qt::Vertical);
+    resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     resize(reference ? 1911 : 1900, reference ? 1002 : 990);
 }
 
+void MainWindow::applyDefaultDockLayout() {
+    const QList<QDockWidget*> docks = {monitorsDock_, compositionDock_, layerDock_,
+                                       clipDock_,    groupDock_,       sourcesDock_,
+                                       effectsDock_, filesDock_};
+    for (QDockWidget* dock : docks) {
+        if (!dock) continue;
+        dock->setFloating(false);
+        removeDockWidget(dock);
+    }
+
+    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, compositionDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, layerDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, clipDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, groupDock_);
+    tabifyDockWidget(compositionDock_, layerDock_);
+    tabifyDockWidget(layerDock_, clipDock_);
+    tabifyDockWidget(clipDock_, groupDock_);
+
+    addDockWidget(Qt::RightDockWidgetArea, sourcesDock_);
+    splitDockWidget(monitorsDock_, sourcesDock_, Qt::Vertical);
+    tabifyDockWidget(sourcesDock_, effectsDock_);
+    tabifyDockWidget(effectsDock_, filesDock_);
+
+    for (QDockWidget* dock : docks)
+        if (dock) dock->show();
+    compositionDock_->raise();
+    sourcesDock_->raise();
+}
+
+void MainWindow::showPanelDock(QDockWidget* dock) {
+    if (!dock) return;
+    dock->show();
+    dock->raise();
+}
+
+bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
+
 void MainWindow::saveLayout() {
+    static constexpr int kLayoutStateVersion = 2;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
                                .string()),
                        QSettings::IniFormat);
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
-    settings.setValue(QStringLiteral("state"), saveState());
+    settings.setValue(QStringLiteral("stateVersion"), kLayoutStateVersion);
+    settings.setValue(QStringLiteral("state"), saveState(kLayoutStateVersion));
 }
 
 void MainWindow::restoreLayout() {
+    static constexpr int kLayoutStateVersion = 2;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -1630,8 +1689,10 @@ void MainWindow::restoreLayout() {
     if (settings.contains(QStringLiteral("geometry")))
         restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     if (settings.contains(QStringLiteral("state"))) {
-        restoreState(settings.value(QStringLiteral("state")).toByteArray());
-        layoutRestored_ = true;
+        const QByteArray state = settings.value(QStringLiteral("state")).toByteArray();
+        // Older layout files predate the per-panel docks; restoring them would hide the
+        // new panels, so fall back to the factory arrangement.
+        if (restoreState(state, kLayoutStateVersion)) layoutRestored_ = true;
     }
 }
 
@@ -1643,9 +1704,10 @@ void MainWindow::resetLayout() {
                        QSettings::IniFormat);
     settings.remove(QStringLiteral("geometry"));
     settings.remove(QStringLiteral("state"));
+    settings.remove(QStringLiteral("stateVersion"));
+    applyDefaultDockLayout();
     applyDefaultSizes();
-    if (monitorsDock_) monitorsDock_->show();
-    if (bottomDock_) bottomDock_->show();
+    layoutRestored_ = false;
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -2960,9 +3022,9 @@ float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config
 void MainWindow::updateClipModulation() {
     if ((!clipOpacitySlider_ && !clipSpeedSlider_ && clipInputSliders_.empty()) || !lastCell_)
         return;
-    // Effective values are only drawn in the Clip tab; do not repaint hidden sliders at the
-    // 30 Hz tick while the user is working on Composition or Layer.
-    if (!propertiesTabs_ || propertiesTabs_->currentIndex() != 2) return;
+    // Effective values are only drawn in the Clip panel; do not repaint hidden sliders at
+    // the 30 Hz tick while the user is working on Composition or Layer.
+    if (!clipPanelVisible()) return;
     const core::Clip* clipPtr = nullptr;
     std::array<float, 8> dashboard{};
     double activeSince = -1.0;
@@ -3999,9 +4061,9 @@ void MainWindow::updateClipTransport() {
         }
     }
     if (duration <= 0.0) return;
-    // The trim/playhead widgets are only visible in the Clip tab; skip their per-tick
-    // updates while the user is on another tab (the duration probe above still runs).
-    if (!propertiesTabs_ || propertiesTabs_->currentIndex() != 2) return;
+    // The trim/playhead widgets are only visible in the Clip panel; skip their per-tick
+    // updates while the user is on another panel (the duration probe above still runs).
+    if (!clipPanelVisible()) return;
 
     const double trimIn =
         clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
@@ -5283,10 +5345,31 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: float a panel without dragging, to check the dock shell/layout state.
+    // RONA_DOCK_FLOAT="monitors|composition|layer|clip|group|sources|effects|files".
+    if (const QByteArray name = qgetenv("RONA_DOCK_FLOAT"); !name.isEmpty()) {
+        QTimer::singleShot(1400, this, [this, name] {
+            QDockWidget* dock = nullptr;
+            if (name == "monitors") dock = monitorsDock_;
+            else if (name == "composition") dock = compositionDock_;
+            else if (name == "layer") dock = layerDock_;
+            else if (name == "clip") dock = clipDock_;
+            else if (name == "group") dock = groupDock_;
+            else if (name == "sources") dock = sourcesDock_;
+            else if (name == "effects") dock = effectsDock_;
+            else if (name == "files") dock = filesDock_;
+            if (!dock) return;
+            dock->setFloating(true);
+            dock->move(80, 80);
+            dock->resize(420, 520);
+            dock->show();
+        });
+    }
+
     // Test hook: show the Clip tab, so the inspector can be inspected without clicking.
     if (qEnvironmentVariableIsSet("RONA_CLIP_TAB")) {
         QTimer::singleShot(1200, this, [this] {
-            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
+            showPanelDock(clipDock_);
             if (clipScroll_ && clipScroll_->verticalScrollBar())
                 clipScroll_->verticalScrollBar()->setValue(
                     clipScroll_->verticalScrollBar()->maximum());
@@ -5406,14 +5489,14 @@ void MainWindow::openProjectPath(const QString& path) {
     // Test hook: show the Composition tab and/or set a canvas size without clicking.
     if (qEnvironmentVariableIsSet("RONA_COMP_TAB")) {
         QTimer::singleShot(800, this, [this] {
-            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(0);
+            showPanelDock(compositionDock_);
         });
     }
     // Test hook: show the Layer tab (value is the layer index to select first).
     if (const QByteArray layerTab = qgetenv("RONA_LAYER_TAB"); !layerTab.isEmpty()) {
         QTimer::singleShot(900, this, [this, layerTab] {
             selectLayer(layerTab.toInt());
-            if (propertiesTabs_) propertiesTabs_->setCurrentIndex(1);
+            showPanelDock(layerDock_);
         });
     }
     if (const QByteArray canvas = qgetenv("RONA_CANVAS"); !canvas.isEmpty()) {
@@ -6205,11 +6288,11 @@ void MainWindow::rebuildInspector() {
 
     clipSelection_->setVisible(false);
 
-    // Show the clip tab only when the selection actually changes; otherwise the inspector
-    // rebuild (canvas change, autopilot refresh) would steal the tab from Composition.
+    // Show the clip panel only when the selection actually changes; otherwise the inspector
+    // rebuild (canvas change, autopilot refresh) would steal focus from another panel.
     if (clip.id != inspectorClipId_) {
         inspectorClipId_ = clip.id;
-        if (propertiesTabs_) propertiesTabs_->setCurrentIndex(2);
+        showPanelDock(clipDock_);
     }
 
     auto addRow = [this](QVBoxLayout* target, const QString& label, QWidget* widget) {
