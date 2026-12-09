@@ -797,7 +797,7 @@ void MainWindow::buildUi() {
     settingsButton->setToolTip(QStringLiteral("Belum aktif di build ini"));
     bar->addWidget(settingsButton);
 
-    // --- central: deck bar + grid ---
+    // --- central: grid + deck bar (deck tabs sit below the clips, like Arena) ---
     auto* central = new QWidget(this);
     auto* centralLayout = new QVBoxLayout(central);
     centralLayout_ = centralLayout;
@@ -816,10 +816,10 @@ void MainWindow::buildUi() {
     addDeck->setFixedWidth(28);
     deckBar->addWidget(addDeck);
     deckBar->addStretch();
-    centralLayout->addLayout(deckBar);
 
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 1);
+    centralLayout->addLayout(deckBar);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -2397,7 +2397,7 @@ void MainWindow::rebuildGrid() {
     connect(headerScroll_->horizontalScrollBar(), &QScrollBar::valueChanged,
             bodyScroll_->horizontalScrollBar(), &QScrollBar::setValue);
 
-    if (centralLayout_) centralLayout_->addWidget(gridHost_, 1);
+    if (centralLayout_) centralLayout_->insertWidget(0, gridHost_, 1);
     QTimer::singleShot(0, this, &MainWindow::updateEdgeIndicators);
 }
 

@@ -1443,6 +1443,8 @@ dalam satu wadah:
   file layout lama (sebelum semua panel dockable) diabaikan dan diganti susunan default.
 - Tidak ada central widget tetap: area dock mengisi seluruh jendela, sehingga panel mana
   pun bisa mengambil posisi utama dan sisanya menyesuaikan.
+- Di dalam **Layer Control**, bar deck (`Deck 1` dan tombol `+`) berada di bawah grid clip,
+  mengikuti susunan deck di bagian bawah seperti Arena.
 
 ### Gaya slider Resolume
 
