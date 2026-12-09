@@ -1256,3 +1256,15 @@ Clip yang di-load tetap muncul di grid dan mengisi inspector.
 - Target cell menampilkan border aksen (kosong) atau putih solid (swap); cell asal memakai
   ghost thumbnail selama drag. Drop di luar cell atau di cell yang sama dibatalkan.
 - Tidak ada trigger saat move/swap. Hook uji: `RONA_MOVE_CLIP="fl,fc,tl,tc"`.
+
+### Swap layer via drag
+
+- Drag dari **name bar layer** ke name bar layer lain = tukar seluruh layer (nama, warna,
+  blend, fader, efek, clips, dan runtime/playback). Bukan sekadar memindah satu clip.
+- Playback mengikuti layer content: kalau layer yang dipindah sedang playing, clip tetap
+  playing di posisi barunya. Seleksi dan preview ikut ke posisi layer baru.
+- Queue quantise dibatalkan; tidak ada trigger saat swap. Target strip diberi border putih
+  selama drag; drop ke strip yang sama dibatalkan.
+- ID clip, proxy, dan setelan tidak berubah. UI di-rebuild setelah swap karena urutan layer
+  berubah.
+- Hook uji: `RONA_SWAP_LAYERS="a,b"`.

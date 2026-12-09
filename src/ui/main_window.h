@@ -97,6 +97,7 @@ private:
     void selectLayer(int layer);
     void selectCell(int layer, int column);
     void moveClip(int fromLayer, int fromColumn, int toLayer, int toColumn);
+    void swapLayers(int fromLayer, int toLayer);
     void renameLayerTo(int layer, const QString& name);
     void renameClipTo(int layer, int column, const QString& name);
     void showLayerMenu(int layer, const QPoint& globalPos);

@@ -1,5 +1,11 @@
 #include "ui/layer_strip.h"
 
+#include <QApplication>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHelpEvent>
@@ -7,6 +13,7 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
@@ -49,6 +56,10 @@ QColor tint(const QColor& c, int alpha) {
     return out;
 }
 
+bool hasLayerMime(const QMimeData* mime) {
+    return mime && mime->hasFormat(QLatin1String(kLayerMimeType));
+}
+
 void drawCaret(QPainter& painter, const QRect& rect, const QColor& colour) {
     painter.setPen(Qt::NoPen);
     painter.setBrush(colour);
@@ -63,8 +74,9 @@ void drawCaret(QPainter& painter, const QRect& rect, const QColor& colour) {
 LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(layer) {
     setFixedSize(metrics::kStripWidth, metrics::kStripControlHeight + 1 + metrics::kStripNameHeight);
     setAttribute(Qt::WA_Hover, true);
+    setAcceptDrops(true);
     setMouseTracking(true);
-    setCursor(Qt::ArrowCursor);
+    setCursor(Qt::PointingHandCursor);
 
     masterFader_ = new MiniFader(MiniFader::Role::Master, this);
     masterFader_->setGeometry(145, 0, 20, metrics::kStripControlHeight);
@@ -178,7 +190,7 @@ QString LayerStrip::tooltipFor(Region region) const {
         case Region::Transport: return QStringLiteral("Layer transport");
         case Region::Transition: return QStringLiteral("Transition time");
         case Region::TransitionBlend: return QStringLiteral("Transition blend");
-        case Region::Name: return QStringLiteral("Select layer (double-click to rename)");
+        case Region::Name: return QStringLiteral("Select layer (double-click to rename, drag to swap)");
         case Region::Color: return QStringLiteral("Layer color");
         case Region::BusA: return QStringLiteral("Crossfader bus A");
         case Region::BusB: return QStringLiteral("Crossfader bus B");
@@ -308,6 +320,11 @@ void LayerStrip::paintEvent(QPaintEvent*) {
         painter.fillRect(QRect(0, 0, width(), metrics::kStripControlHeight),
                          QColor(0, 0, 0, 90));
     }
+    if (dropActive_) {
+        painter.setPen(QPen(token("text.primary"), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(rect().adjusted(1, 1, -1, -1));
+    }
 }
 
 void LayerStrip::mousePressEvent(QMouseEvent* event) {
@@ -315,14 +332,53 @@ void LayerStrip::mousePressEvent(QMouseEvent* event) {
         emit layerMenuRequested(event->globalPosition().toPoint());
         return;
     }
-    if (event->button() == Qt::LeftButton) pressed_ = regionAt(event->pos());
+    if (event->button() == Qt::LeftButton) {
+        pressed_ = regionAt(event->pos());
+        pressPos_ = event->pos();
+        dragReady_ = pressed_ == Region::Name && layer_ >= 0 && !renaming_;
+        suppressClick_ = false;
+    }
+}
+
+void LayerStrip::mouseMoveEvent(QMouseEvent* event) {
+    const Region region = regionAt(event->pos());
+    if (region != hovered_) {
+        hovered_ = region;
+        update();
+    }
+    if (!dragReady_ || !(QGuiApplication::mouseButtons() & Qt::LeftButton)) return;
+    if ((event->pos() - pressPos_).manhattanLength() < QApplication::startDragDistance()) return;
+
+    dragReady_ = false;
+    pressed_ = Region::None;
+    if (layer_ < 0) return;
+
+    auto* drag = new QDrag(this);
+    auto* mime = new QMimeData();
+    mime->setData(QLatin1String(kLayerMimeType), QByteArray::number(layer_));
+    drag->setMimeData(mime);
+    const QPixmap preview = grab();
+    drag->setPixmap(preview);
+    drag->setHotSpot(event->pos());
+    suppressClick_ = true;
+    drag->exec(Qt::MoveAction);
+    suppressClick_ = true;
+    pressed_ = Region::None;
+    update();
 }
 
 void LayerStrip::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
+    if (suppressClick_) {
+        suppressClick_ = false;
+        dragReady_ = false;
+        pressed_ = Region::None;
+        return;
+    }
     const Region region = regionAt(event->pos());
     const Region pressed = pressed_;
     pressed_ = Region::None;
+    dragReady_ = false;
     if (region != pressed) return;
     if (region != Region::None && region != Region::Name) emit selectRequested();
     switch (region) {
@@ -385,18 +441,66 @@ void LayerStrip::mouseDoubleClickEvent(QMouseEvent* event) {
     }
 }
 
-void LayerStrip::mouseMoveEvent(QMouseEvent* event) {
-    const Region region = regionAt(event->pos());
-    if (region != hovered_) {
-        hovered_ = region;
-        update();
-    }
-}
-
 void LayerStrip::leaveEvent(QEvent* event) {
     hovered_ = Region::None;
     update();
     QWidget::leaveEvent(event);
+}
+
+void LayerStrip::dragEnterEvent(QDragEnterEvent* event) {
+    if (!hasLayerMime(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+    const int from = event->mimeData()->data(QLatin1String(kLayerMimeType)).toInt();
+    if (from < 0 || from == layer_) {
+        event->ignore();
+        return;
+    }
+    dropActive_ = true;
+    update();
+    event->acceptProposedAction();
+}
+
+void LayerStrip::dragMoveEvent(QDragMoveEvent* event) {
+    if (!hasLayerMime(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+    const int from = event->mimeData()->data(QLatin1String(kLayerMimeType)).toInt();
+    if (from < 0 || from == layer_) {
+        event->ignore();
+        dropActive_ = false;
+        update();
+        return;
+    }
+    dropActive_ = true;
+    update();
+    event->acceptProposedAction();
+}
+
+void LayerStrip::dragLeaveEvent(QDragLeaveEvent* event) {
+    dropActive_ = false;
+    update();
+    QWidget::dragLeaveEvent(event);
+}
+
+void LayerStrip::dropEvent(QDropEvent* event) {
+    dropActive_ = false;
+    update();
+    if (!hasLayerMime(event->mimeData())) {
+        event->ignore();
+        return;
+    }
+    bool ok = false;
+    const int from = event->mimeData()->data(QLatin1String(kLayerMimeType)).toInt(&ok);
+    if (!ok || from < 0 || from == layer_) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(Qt::MoveAction);
+    event->accept();
+    emit layerDropped(from, layer_);
 }
 
 bool LayerStrip::event(QEvent* event) {

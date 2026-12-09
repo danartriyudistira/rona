@@ -1450,6 +1450,8 @@ LayerStrip* MainWindow::makeLayerStrip(int layer) {
             [this, layer] { layerTransportStep(layer, -1); });
     connect(strip, &LayerStrip::transportNext, this,
             [this, layer] { layerTransportStep(layer, 1); });
+    connect(strip, &LayerStrip::layerDropped, this,
+            [this](int from, int to) { swapLayers(from, to); });
     connect(strip, &LayerStrip::transportPlayPause, this, [this, layer] {
         int active = -1;
         {
@@ -1638,6 +1640,50 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
             mix_.preview.generation++;
         }
     }
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+}
+
+void MainWindow::swapLayers(int fromLayer, int toLayer) {
+    if (fromLayer == toLayer) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int layerCount = static_cast<int>(comp_.layers.size());
+        if (fromLayer < 0 || fromLayer >= layerCount || toLayer < 0 || toLayer >= layerCount)
+            return;
+
+        cancelQueuesLocked();
+        std::swap(comp_.layers[fromLayer], comp_.layers[toLayer]);
+        if (mix_.layers.size() < comp_.layers.size())
+            mix_.layers.resize(comp_.layers.size());
+        std::swap(mix_.layers[fromLayer], mix_.layers[toLayer]);
+
+        if (errorColumn_.size() < comp_.layers.size())
+            errorColumn_.resize(comp_.layers.size(), std::nullopt);
+        std::swap(errorColumn_[fromLayer], errorColumn_[toLayer]);
+        autopilotBags_.erase(fromLayer);
+        autopilotBags_.erase(toLayer);
+
+        if (selectedLayer_ == fromLayer)
+            selectedLayer_ = toLayer;
+        else if (selectedLayer_ == toLayer)
+            selectedLayer_ = fromLayer;
+
+        if (lastCell_) {
+            if (lastCell_->first == fromLayer)
+                lastCell_->first = toLayer;
+            else if (lastCell_->first == toLayer)
+                lastCell_->first = fromLayer;
+        }
+        if (previewCell_) {
+            if (previewCell_->first == static_cast<size_t>(fromLayer))
+                previewCell_->first = static_cast<size_t>(toLayer);
+            else if (previewCell_->first == static_cast<size_t>(toLayer))
+                previewCell_->first = static_cast<size_t>(fromLayer);
+        }
+    }
+    rebuildGrid();
     refreshGrid();
     rebuildInspector();
     applyPreviewSource();
@@ -4554,6 +4600,15 @@ void MainWindow::openProjectPath(const QString& path) {
             const QStringList parts = QString::fromUtf8(move).split(QLatin1Char(','));
             if (parts.size() != 4) return;
             moveClip(parts[0].toInt(), parts[1].toInt(), parts[2].toInt(), parts[3].toInt());
+        });
+    }
+
+    // Test hook: swap two layers without a synthetic drag: RONA_SWAP_LAYERS="a,b".
+    if (const QByteArray swap = qgetenv("RONA_SWAP_LAYERS"); !swap.isEmpty()) {
+        QTimer::singleShot(1500, this, [this, swap] {
+            const QStringList parts = QString::fromUtf8(swap).split(QLatin1Char(','));
+            if (parts.size() != 2) return;
+            swapLayers(parts[0].toInt(), parts[1].toInt());
         });
     }
 

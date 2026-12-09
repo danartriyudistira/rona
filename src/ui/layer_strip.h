@@ -1,13 +1,20 @@
 #pragma once
 
 #include <QPixmap>
+#include <QPoint>
 #include <QWidget>
 
 #include "core/model.h"
 
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QLineEdit;
 
 namespace rona::ui {
+
+inline constexpr char kLayerMimeType[] = "application/x-rona-layer";
 
 class MiniFader;
 class IconButton;
@@ -46,6 +53,8 @@ signals:
     void transportPrevious();
     void transportPlayPause();
     void transportNext();
+    /// Internal layer drag: fromLayer was dropped on this strip (toLayer).
+    void layerDropped(int fromLayer, int toLayer);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -54,6 +63,10 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
     bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -95,6 +108,10 @@ private:
     Region pressed_ = Region::None;
     Region hovered_ = Region::None;
     bool renaming_ = false;
+    bool dragReady_ = false;
+    bool suppressClick_ = false;
+    bool dropActive_ = false;
+    QPoint pressPos_;
     QPixmap monitor_;
 
     MiniFader* masterFader_ = nullptr;
