@@ -1356,3 +1356,20 @@ master.
 
 Catatan keputusan: transisi program (fade di output Studio) dan pause layer **tidak**
 dikerjakan sekarang; play/pause tetap hanya pada clip seperti sebelumnya.
+
+### Gaya slider Resolume
+
+Semua slider RONA sekarang memakai bahasa visual Resolume, bukan OBS:
+
+- **QSlider** (master, crossfader, scrub, layer V/A/M/pan, bus volume/pan) memakai track
+  datar 10 px tanpa border, isi aksen `#80FFD2`, dan handle tipis 3 px berwarna terang.
+  Tidak ada lagi groove 6 px dengan handle kotak abu-abu.
+- **ModSlider** (parameter clip: opacity, position, scale, rotation, speed, dan input
+  virtual) memakai bar datar 20 px: track gelap, isi aksen solid, marker putih di nilai
+  base, needle modulasi tipis, label di dalam bar dengan bayangan 1 px agar tetap terbaca,
+  dan field nilai tanpa kotak (hanya bergaris saat fokus). Range handle modulasi tetap
+  tersedia sebagai tick kecil.
+- **`ui::FlatSlider`** (subclass QSlider) membuat seluruh track bisa diklik dan langsung
+  di-drag, seperti bar Resolume; tidak perlu menangkap handle 3 px atau memakai page-step
+  bawaan Qt.
+- Screenshot: `docs/ref/states/clip-sliders.png`, `layer-panel.png`, `audio-buses.png`.

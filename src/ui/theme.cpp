@@ -77,15 +77,19 @@ QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
 }
 QComboBox:hover, QDoubleSpinBox:hover { border-color: #4a4a4f; }
 QComboBox QAbstractItemView { background: #1A1A1C; border: 1px solid #353538; selection-background-color: #2C2C2F; }
-QSlider::groove:horizontal { height: 6px; background: #0D0D0E; border: 1px solid #28282B; border-radius: 3px; }
-QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 3px; background: #8E8E93; }
-QSlider::sub-page:horizontal { background: #80FFD2; border-radius: 3px; }
-QSlider::handle:horizontal:hover { background: #F2F2F7; }
-QSlider::groove:vertical { width: 6px; background: #0D0D0E; border: 1px solid #28282B; border-radius: 3px; }
-QSlider::handle:vertical { height: 12px; margin: 0 -4px; border-radius: 3px; background: #8E8E93; }
-QSlider::sub-page:vertical { background: #0D0D0E; border-radius: 3px; }
-QSlider::add-page:vertical { background: #80FFD2; border-radius: 3px; }
-QSlider::handle:vertical:hover { background: #F2F2F7; }
+QSlider { background: transparent; }
+QSlider::groove:horizontal { height: 10px; background: #26262A; border: none; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: #80FFD2; border-radius: 2px; }
+QSlider::add-page:horizontal { background: #2E2E31; border-radius: 2px; }
+QSlider::handle:horizontal { width: 3px; margin: -1px 0; border: none; border-radius: 1px; background: #F2F2F7; }
+QSlider::handle:horizontal:hover { background: #FFFFFF; }
+QSlider::handle:horizontal:disabled { background: #6E6E73; }
+QSlider::groove:vertical { width: 10px; background: #26262A; border: none; border-radius: 2px; }
+QSlider::sub-page:vertical { background: #2E2E31; border-radius: 2px; }
+QSlider::add-page:vertical { background: #80FFD2; border-radius: 2px; }
+QSlider::handle:vertical { height: 3px; margin: 0 -1px; border: none; border-radius: 1px; background: #F2F2F7; }
+QSlider::handle:vertical:hover { background: #FFFFFF; }
+QSlider::handle:vertical:disabled { background: #6E6E73; }
 QTabWidget::pane { border: 1px solid #28282B; top: -1px; }
 QTabBar::tab { background: #161618; color: #8E8E93; padding: 5px 12px; border: 1px solid #28282B; border-bottom: none; }
 QTabBar::tab:selected { background: #1A1A1C; color: #F2F2F7; border-top: 2px solid #80FFD2; }

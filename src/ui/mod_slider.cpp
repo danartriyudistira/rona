@@ -47,7 +47,7 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
 class ParamSliderBar : public QWidget {
 public:
     explicit ParamSliderBar(QWidget* parent = nullptr) : QWidget(parent) {
-        setMinimumHeight(24);
+        setMinimumHeight(20);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -101,16 +101,18 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const QRectF track(1.0, 1.0, width() - 2.0, height() - 2.0);
-        painter.setPen(QPen(QColor("#26262A"), 1.0));
-        painter.setBrush(QColor("#101012"));
-        painter.drawRoundedRect(track, 4.0, 4.0);
+        // Resolume-style flat bar: no border, a dark track, a solid accent fill and a thin
+        // marker at the base value.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#26262A"));
+        painter.drawRoundedRect(track, 2.0, 2.0);
 
         if (trigger_) {
             // A held trigger reads as pressed: the whole body lights up.
             if (base_ > minimum_ + 0.001f) {
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor(79, 230, 218, 110));
-                painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
+                painter.setBrush(QColor(128, 255, 210, 180));
+                painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 1.0, 1.0);
             }
             painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#D8D8DC"));
             QFont font = painter.font();
@@ -127,17 +129,25 @@ protected:
         QRectF fill = track.adjusted(1.0, 1.0, -1.0, -1.0);
         fill.setWidth((track.width() - 2.0) * baseRatio);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(79, 230, 218, 62));
-        painter.drawRoundedRect(fill, 3.0, 3.0);
+        painter.setBrush(QColor(128, 255, 210, 150));
+        painter.drawRoundedRect(fill, 1.0, 1.0);
+        const double baseX = track.left() + track.width() * baseRatio;
+        painter.setPen(QPen(QColor("#F2F2F7"), 2.0));
+        painter.drawLine(QPointF(baseX, track.top() + 2.0),
+                         QPointF(baseX, track.bottom() - 2.0));
 
         if (!label_.isEmpty()) {
-            painter.setPen(QColor("#D8D8DC"));
             QFont font = painter.font();
             font.setPixelSize(10);
             font.setBold(true);
             painter.setFont(font);
-            painter.drawText(track.adjusted(8.0, 0.0, -8.0, 0.0),
-                             Qt::AlignLeft | Qt::AlignVCenter, label_);
+            const QRectF textRect = track.adjusted(8.0, 0.0, -8.0, 0.0);
+            // A one-pixel shadow keeps the label readable over the green fill.
+            painter.setPen(QColor(0, 0, 0, 130));
+            painter.drawText(textRect.translated(1.0, 1.0), Qt::AlignLeft | Qt::AlignVCenter,
+                             label_);
+            painter.setPen(QColor("#F2F2F7"));
+            painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, label_);
         }
 
         if (showRange_) {
@@ -167,13 +177,13 @@ protected:
             const double ratio =
                 std::clamp((effective_ - minimum_) / span, 0.0, 1.0);
             const double x = track.left() + track.width() * ratio;
-            // ParamBar-style live line along the bottom, plus the needle.
-            QRectF live(track.left() + 1.0, track.bottom() - 3.0,
-                        (track.width() - 2.0) * ratio, 2.0);
+            // Modulation feedback: a thin live line along the bottom plus the needle.
+            QRectF live(track.left() + 1.0, track.bottom() - 2.0,
+                        (track.width() - 2.0) * ratio, 1.0);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor("#4FE6DA"));
+            painter.setBrush(QColor("#80FFD2"));
             painter.drawRect(live);
-            painter.setPen(QPen(QColor("#4FE6DA"), 2.0));
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
             painter.drawLine(QPointF(x, track.top() + 2.0),
                              QPointF(x, track.bottom() - 2.0));
         }
@@ -448,11 +458,13 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
 
     valueEdit_ = new QLineEdit(this);
     valueEdit_->setReadOnly(true);
-    valueEdit_->setFixedWidth(66);
+    valueEdit_->setFixedWidth(60);
     valueEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     valueEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:10px;padding:0 4px;}"));
+        "QLineEdit{border:none;background:transparent;color:#F2F2F7;font-size:10px;"
+        "padding:0 2px;}"
+        "QLineEdit:hover{background:#1A1A1C;border-radius:2px;}"
+        "QLineEdit:focus{background:#101012;border:1px solid #80FFD2;border-radius:2px;}"));
     valueEdit_->setToolTip(QStringLiteral("Double-click to type a value"));
     valueEdit_->installEventFilter(this);
     connect(valueEdit_, &QLineEdit::editingFinished, this, [this] {

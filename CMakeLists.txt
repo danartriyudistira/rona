@@ -75,6 +75,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/mini_fader.cpp
     src/ui/file_browser.cpp
     src/ui/file_browser.h
+    src/ui/flat_slider.cpp
+    src/ui/flat_slider.h
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
     src/ui/mod_slider.cpp

@@ -80,6 +80,7 @@
 #include "render/media_source.h"
 #include "ui/clip_cell.h"
 #include "ui/file_browser.h"
+#include "ui/flat_slider.h"
 #include "ui/interact_window.h"
 #include "ui/layer_strip.h"
 #include "ui/column_header.h"
@@ -871,7 +872,7 @@ void MainWindow::buildUi() {
     previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), previewTransport);
     previewTime_->setStyleSheet(
         QStringLiteral("color:#C8C8C8;font-size:10px;background:transparent;"));
-    scrub_ = new QSlider(Qt::Horizontal, previewTransport);
+    scrub_ = new FlatSlider(Qt::Horizontal, previewTransport);
     scrub_->setRange(0, 1000);
     previewTransportLayout->addWidget(playPause_);
     previewTransportLayout->addWidget(cueButton_);
@@ -1015,7 +1016,7 @@ void MainWindow::buildUi() {
     masterWrapLayout->setContentsMargins(8, 0, 8, 0);
     masterWrapLayout->setSpacing(2);
     masterWrapLayout->addLayout(masterRow);
-    masterSlider_ = new QSlider(Qt::Horizontal, masterWrap);
+    masterSlider_ = new FlatSlider(Qt::Horizontal, masterWrap);
     masterSlider_->setRange(0, 100);
     masterSlider_->setValue(100);
     connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
@@ -1033,7 +1034,7 @@ void MainWindow::buildUi() {
     auto* crossLabel = new QLabel(QStringLiteral("A   CROSSFADER   B"), crossWrap);
     crossLabel->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:12px;"));
     crossWrapLayout->addWidget(crossLabel);
-    crossfader_ = new QSlider(Qt::Horizontal, crossWrap);
+    crossfader_ = new FlatSlider(Qt::Horizontal, crossWrap);
     crossfader_->setRange(0, 100);
     crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
     crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
@@ -1146,7 +1147,7 @@ void MainWindow::buildUi() {
     auto* busVolumeText = new QLabel(QStringLiteral("Vol"), compPage);
     busVolumeText->setFixedWidth(30);
     busVolumeText->setStyleSheet(smallStyle);
-    busVolumeSlider_ = new QSlider(Qt::Horizontal, compPage);
+    busVolumeSlider_ = new FlatSlider(Qt::Horizontal, compPage);
     busVolumeSlider_->setRange(0, 100);
     busVolumeSlider_->setValue(100);
     busGrid->addWidget(busVolumeText, 1, 0);
@@ -1155,7 +1156,7 @@ void MainWindow::buildUi() {
     auto* busPanText = new QLabel(QStringLiteral("Pan"), compPage);
     busPanText->setFixedWidth(30);
     busPanText->setStyleSheet(smallStyle);
-    busPanSlider_ = new QSlider(Qt::Horizontal, compPage);
+    busPanSlider_ = new FlatSlider(Qt::Horizontal, compPage);
     busPanSlider_->setRange(-100, 100);
     busPanLabel_ = new QLabel(QStringLiteral("C"), compPage);
     busPanLabel_->setFixedWidth(34);
@@ -1279,7 +1280,7 @@ void MainWindow::buildUi() {
             auto* text = new QLabel(label, layerPanel_);
             text->setFixedWidth(52);
             text->setStyleSheet(labelStyle);
-            slider = new QSlider(Qt::Horizontal, layerPanel_);
+            slider = new FlatSlider(Qt::Horizontal, layerPanel_);
             slider->setRange(minimum, maximum);
             slider->setValue(value);
             grid->addWidget(text, row, 0);
@@ -6950,7 +6951,7 @@ void MainWindow::rebuildInspector() {
         auto* positionLabel = new QLabel(QStringLiteral("Position"), clipBody_);
         positionLabel->setFixedWidth(56);
         positionLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        clipPositionSlider_ = new QSlider(Qt::Horizontal, clipBody_);
+        clipPositionSlider_ = new FlatSlider(Qt::Horizontal, clipBody_);
         clipPositionSlider_->setRange(0, 1000);
         clipPositionSlider_->setValue(
             static_cast<int>(duration > 0.0 ? playhead / duration * 1000.0 : 0.0));
