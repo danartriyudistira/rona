@@ -88,6 +88,7 @@
 #include "ui/mod_slider.h"
 #include "ui/node_editor_window.h"
 #include "ui/output_window.h"
+#include "ui/preferences_dialog.h"
 #include "ui/preview_display.h"
 #include "ui/theme.h"
 #include "ui/trim_bar.h"
@@ -596,6 +597,10 @@ void MainWindow::buildUi() {
     connect(redoAction_, &QAction::triggered, this, &MainWindow::redo);
     undoAction_->setEnabled(false);
     redoAction_->setEnabled(false);
+    editMenu->addSeparator();
+    auto* preferencesAction = editMenu->addAction(QStringLiteral("Preferences..."));
+    preferencesAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
+    connect(preferencesAction, &QAction::triggered, this, &MainWindow::openPreferences);
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
     // --- toolbar ---
@@ -793,8 +798,8 @@ void MainWindow::buildUi() {
     bar->addWidget(mappingButton);
 
     auto* settingsButton = new QPushButton(QStringLiteral("Settings"), this);
-    settingsButton->setEnabled(false);
-    settingsButton->setToolTip(QStringLiteral("Belum aktif di build ini"));
+    settingsButton->setToolTip(QStringLiteral("Audio, MIDI, content and plugin preferences"));
+    connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openPreferences);
     bar->addWidget(settingsButton);
 
     // --- central: grid + deck bar (deck tabs sit below the clips, like Arena) ---
@@ -5377,6 +5382,11 @@ void MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: open Preferences, so the audio device list can be inspected headlessly.
+    if (qEnvironmentVariableIsSet("RONA_OPEN_PREFERENCES")) {
+        QTimer::singleShot(1200, this, [this] { openPreferences(); });
+    }
+
     // Test hook: open the node editor for the first Nodes clip, so the graph canvas can be
     // inspected without driving the inspector by hand.
     if (qEnvironmentVariableIsSet("RONA_OPEN_NODES")) {
@@ -5620,6 +5630,11 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+}
+
+void MainWindow::openPreferences() {
+    PreferencesDialog dialog(this);
+    dialog.exec();
 }
 
 void MainWindow::closeNodeEditor() {

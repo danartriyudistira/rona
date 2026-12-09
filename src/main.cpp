@@ -5,6 +5,7 @@
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
+#include "platform/preferences.h"
 #include "render/audio_engine.h"
 #include "render/composition_source.h"
 #include "ui/main_window.h"
@@ -22,6 +23,7 @@ int main(int argc, char** argv) {
 
     rona::ui::applyTheme(app);
     rona::Paths::ensure();
+    rona::Preferences::instance().load();
 
     rona::ObsHost host;
     const bool obs = host.start();

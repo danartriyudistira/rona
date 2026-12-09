@@ -1448,6 +1448,24 @@ dalam satu wadah:
   (header + baris clip + deck); bila layer bertambah/berkurang panel ikut membesar/mengecil,
   jadi tidak ada ruang kosong antara baris layer dan deck.
 
+## Preferences & audio device
+
+Tahap pertama preference global sudah aktif.
+
+- Tombol **Settings** di toolbar dan menu **Edit > Preferences...** (`Ctrl+,`) membuka
+  dialog Preferences.
+- **Audio**: pilih device output/monitoring OBS yang dipakai untuk mendengar Rona, tombol
+  **Refresh**, dan **Test tone** (sine 440 Hz lewat bus AudioEngine). Perubahan device
+  langsung berlaku; OBS me-reset monitor aktif sehingga bisa ada klik singkat.
+- Pilihan disimpan di `%APPDATA%/Rona/preferences.json` dan dipakai lagi saat aplikasi
+  dibuka. Kalau device tersimpan tidak tersambung, dialog meminta memilih device lain dan
+  startup kembali ke default.
+- `RONA_MONITOR_DEVICE` masih menimpa preference untuk pengujian.
+- Preference ini terpisah dari `layout.ini`: layout dock tetap diurus Qt, preference
+  menyimpan hal machine-local.
+- Tahap berikutnya di dialog yang sama: audio input device, MIDI device + mapping,
+  content roots (media/HTML/Node patch/ISF), dan plugin paths.
+
 ### Gaya slider Resolume
 
 Semua slider RONA memakai bahasa visual Resolume (referensi: panel Clip Arena/Wire), bukan

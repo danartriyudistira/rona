@@ -191,6 +191,7 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void openNodeEditor(int layer, int column);
+    void openPreferences();
     void closeNodeEditor();
     void rebuildInspector();
     void refreshLayerPanel();

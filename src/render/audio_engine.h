@@ -74,6 +74,12 @@ public:
     void shutdown();
     bool running() const;
 
+    /// Routes OBS monitoring to a specific output device. Empty/invalid ids are ignored.
+    /// OBS resets every active monitor when the device changes, so this may click briefly.
+    bool setMonitoringDevice(const std::string& name, const std::string& id);
+    /// Short sine through the engine bus, for the Preferences "Test" button.
+    void playTestTone();
+
     /// Replaces the set of stretches clips. Called from the UI thread every tick.
     void setScene(std::vector<AudioClipSpec> clips, float master);
 

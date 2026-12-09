@@ -57,6 +57,8 @@ endif()
 qt_add_executable(rona WIN32    src/main.cpp
     src/platform/obs_host.cpp
     src/platform/paths.cpp
+    src/platform/preferences.cpp
+    src/platform/preferences.h
     src/render/mix_state.h
     src/render/composition_source.cpp
     src/render/audio_engine.cpp
@@ -86,6 +88,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/node_editor_window.h
     src/ui/output_window.cpp
     src/ui/output_window.h
+    src/ui/preferences_dialog.cpp
+    src/ui/preferences_dialog.h
     src/ui/preview_display.cpp
     src/ui/theme.cpp
     src/ui/trim_bar.cpp

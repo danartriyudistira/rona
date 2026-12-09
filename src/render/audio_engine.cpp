@@ -19,6 +19,7 @@
 #include "media/audio_pcm.h"
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
+#include "platform/preferences.h"
 #include "render/native_audio.h"
 #include "render/media_source.h"
 
@@ -80,8 +81,8 @@ public:
         }
         // Monitoring is created on the calling thread's COM apartment (WASAPI needs it),
         // so the engine is started from the Qt main thread.
-        // RONA_MONITOR_DEVICE=<substring> routes monitoring to a specific device; used to
-        // send it into a virtual cable that can be recorded.
+        // RONA_MONITOR_DEVICE=<substring> still overrides the saved preference for tests.
+        bool deviceSelected = false;
         if (const char* want = std::getenv("RONA_MONITOR_DEVICE")) {
             struct Match {
                 const char* want;
@@ -98,8 +99,32 @@ public:
                     return true;
                 },
                 &match);
+            deviceSelected = match.picked != nullptr;
             std::fprintf(stderr, "rona-audio monitor device: %s\n",
                          match.picked ? match.picked : "not found, using default");
+        }
+
+        if (!deviceSelected) {
+            const AudioPreferences& audio = Preferences::instance().audio;
+            if (!audio.monitorDeviceId.empty()) {
+                struct Match {
+                    const std::string* id;
+                    const char* picked;
+                } match{&audio.monitorDeviceId, nullptr};
+                obs_enum_audio_monitoring_devices(
+                    [](void* data, const char* name, const char* id) -> bool {
+                        auto* m = static_cast<Match*>(data);
+                        if (id && m->id->compare(id) == 0 && name) {
+                            m->picked = name;
+                            obs_set_audio_monitoring_device(name, id);
+                            return false;
+                        }
+                        return true;
+                    },
+                    &match);
+                std::fprintf(stderr, "rona-audio saved monitor device: %s\n",
+                             match.picked ? match.picked : "not found, using default");
+            }
         }
         obs_source_set_monitoring_enabled(bus_, true);
         obs_source_set_volume(bus_, 1.0f);
@@ -144,6 +169,18 @@ public:
     }
 
     bool running() const { return running_.load(); }
+
+    bool setMonitoringDevice(const std::string& name, const std::string& id) {
+        if (name.empty() || id.empty()) return false;
+        if (!obs_set_audio_monitoring_device(name.c_str(), id.c_str())) return false;
+        monitorDevice_ = name;
+        return true;
+    }
+
+    void playTestTone() {
+        testTonePhase_.store(0.0);
+        testToneSamples_.store(kSampleRate);
+    }
 
     void setScene(std::vector<AudioClipSpec> clips, float master) {
         std::vector<std::string> paths;
@@ -326,6 +363,26 @@ private:
                 std::fill(mixL.begin(), mixL.end(), 0.0f);
                 std::fill(mixR.begin(), mixR.end(), 0.0f);
             }
+
+            // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
+            // is audible even when no clip is playing.
+            int toneFrames = testToneSamples_.load(std::memory_order_relaxed);
+            if (toneFrames > 0) {
+                const int frames = std::min(toneFrames, kBlockFrames);
+                double phase = testTonePhase_.load(std::memory_order_relaxed);
+                const double step = 440.0 / static_cast<double>(kSampleRate);
+                for (int i = 0; i < frames; ++i) {
+                    const float sample =
+                        0.16f * static_cast<float>(std::sin(phase * 6.283185307179586));
+                    mixL[static_cast<size_t>(i)] += sample;
+                    mixR[static_cast<size_t>(i)] += sample;
+                    phase += step;
+                    if (phase >= 1.0) phase -= 1.0;
+                }
+                testTonePhase_.store(phase, std::memory_order_relaxed);
+                testToneSamples_.fetch_sub(frames, std::memory_order_relaxed);
+            }
+
             pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp);
 
             timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
@@ -660,6 +717,8 @@ private:
     std::atomic<uint64_t> pushedTs_{0};
     mutable std::atomic<double> lastConsumed_{0.0};
     std::string monitorDevice_;
+    std::atomic<int> testToneSamples_{0};
+    std::atomic<double> testTonePhase_{0.0};
 
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
@@ -711,6 +770,22 @@ bool AudioEngine::running() const {
     return engine().running();
 #else
     return false;
+#endif
+}
+
+bool AudioEngine::setMonitoringDevice(const std::string& name, const std::string& id) {
+#if defined(RONA_HAVE_OBS)
+    return engine().setMonitoringDevice(name, id);
+#else
+    (void)name;
+    (void)id;
+    return false;
+#endif
+}
+
+void AudioEngine::playTestTone() {
+#if defined(RONA_HAVE_OBS)
+    engine().playTestTone();
 #endif
 }
 
