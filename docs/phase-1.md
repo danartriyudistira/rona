@@ -170,6 +170,27 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
 - **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
   berisi clip Cables tetap dibuka dan editornya tetap jalan.
 
+## Plugin Cables Standalone - selesai
+
+Cables diperlakukan sebagai plugin, bukan source bawaan:
+
+- Katalog bawaan menunjuk rilis resmi GitHub `cables-gl/cables_electron` 0.12.1
+  (MIT), asset Windows `cables-0.12.1-win-x64.zip` (~315 MB) dengan SHA-256 yang
+  dipatok. Isi ZIP portable dan menaruh `cables.exe` di root.
+- Preferences > **Plugins**: status, versi, publisher, lisensi, ukuran, progress
+  download, cancel, Disable, Remove, dan Reveal folder.
+- Enable pertama kali mengunduh ZIP lewat Qt Network, memverifikasi SHA-256,
+  mengekstrak otomatis ke `<Rona>/plugins/cables/`, menulis `plugin.json`, lalu
+  mengaktifkan plugin. Tidak ada extract/install manual.
+- Plugin nonaktif secara default. Reminder sekali per versi; project lama dengan
+  clip Cables tetap dibuka dan menawarkan Enable.
+- Cables baru muncul di **Sources** setelah plugin terinstal dan aktif. Project
+  lama yang sudah berisi clip Cables tetap dirender.
+- `installer/plugins/cables/` bisa diisi ZIP hasil ekstrak untuk instalasi offline;
+  build menyalinnya ke samping `rona.exe`. Jika kosong, RONA mengunduh.
+- Fallback lama tetap dibaca: `cables.ini` dan `C:\Program Files\cables\cables.exe`.
+- `.syntetika` tetap membawa `cables_patch` dan export HTML beserta asetnya.
+
 ## Preview interaktif (Browser) — selesai
 
 - `PreviewDisplay` meneruskan mouse press/release/move, wheel, keyboard, dan focus ke sumber

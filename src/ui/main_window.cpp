@@ -78,6 +78,7 @@
 #include "core/transform.h"
 #include "media/proxy.h"
 #include "platform/paths.h"
+#include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
@@ -333,12 +334,31 @@ QString sourceTypeLabel(const core::json& source) {
     if (!source.is_object()) return QString();
     const QString id = QString::fromStdString(source.value("id", std::string()));
     const QString type = QString::fromStdString(source.value("type", std::string()));
-    for (const CuratedSource& entry : kCuratedSources)
-        if (id == QLatin1String(entry.id)) return QString::fromLatin1(entry.label);
     if (type == QStringLiteral("cables")) return QStringLiteral("Cables");
     if (type == QStringLiteral("isf")) return QStringLiteral("ISF");
+    for (const CuratedSource& entry : kCuratedSources)
+        if (id == QLatin1String(entry.id)) return QString::fromLatin1(entry.label);
     if (!type.isEmpty()) return type.left(1).toUpper() + type.mid(1);
     return id;
+}
+
+/// Catalogue offered in Sources and the Add-source menu. Cables only appears after its
+/// plugin has been downloaded and enabled.
+std::vector<CuratedSource> availableSources() {
+    std::vector<CuratedSource> sources;
+    const PluginManager& plugins = PluginManager::instance();
+    const bool cables = plugins.isInstalled(QStringLiteral("cables")) &&
+                        plugins.isEnabled(QStringLiteral("cables"));
+    bool cablesAdded = false;
+    for (const CuratedSource& entry : kCuratedSources) {
+        sources.push_back(entry);
+        if (cables && !cablesAdded && QLatin1String(entry.id) == QLatin1String("rona_nodes")) {
+            sources.push_back({"Cables", "cables"});
+            cablesAdded = true;
+        }
+    }
+    if (cables && !cablesAdded) sources.push_back({"Cables", "cables"});
+    return sources;
 }
 
 /// Slim dock title bar. The title bar is kept because it is the drag handle for moving a
@@ -412,13 +432,24 @@ QString cablesSettingsFile() {
 }
 
 QString cablesAppPath() {
-    QSettings settings(cablesSettingsFile(), QSettings::IniFormat);
-    return settings.value(QStringLiteral("app")).toString();
-}
+    const QString override = qEnvironmentVariable("RONA_CABLES_EXE");
+    if (!override.isEmpty() && QFileInfo::exists(override)) return override;
 
-void setCablesAppPath(const QString& path) {
+    PluginManager& plugins = PluginManager::instance();
+    if (plugins.isEnabled(QStringLiteral("cables"))) {
+        const QString bundled = plugins.executablePath(QStringLiteral("cables"));
+        if (!bundled.isEmpty()) return bundled;
+    }
+
+    // Legacy manual installs keep working: the old cables.ini override and the default
+    // Program Files location are only consulted when the plugin itself is unavailable.
     QSettings settings(cablesSettingsFile(), QSettings::IniFormat);
-    settings.setValue(QStringLiteral("app"), path);
+    const QString saved = settings.value(QStringLiteral("app")).toString();
+    if (!saved.isEmpty() && QFileInfo::exists(saved)) return saved;
+
+    const QString legacy = QStringLiteral("C:/Program Files/cables/cables.exe");
+    if (QFileInfo::exists(legacy)) return legacy;
+    return {};
 }
 
 std::string fileUrl(const QString& path) {
@@ -560,6 +591,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &MainWindow::tick);
     timer_->start(33);
+
+    QTimer::singleShot(1800, this, [this] { remindCablesPlugin(); });
 
     refreshGrid();
     setWindowTitle(QStringLiteral("Rona"));
@@ -1366,19 +1399,20 @@ void MainWindow::buildUi() {
                    sourcesPage);
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);
-    auto* sourceList = new SourceListWidget(sourcesPage);
-    sourceList->setDragEnabled(true);
-    sourceList->setDragDropMode(QAbstractItemView::DragOnly);
-    sourceList->setDefaultDropAction(Qt::CopyAction);
-    sourceList->setDragDropOverwriteMode(false);
-    for (const auto& entry : kCuratedSources) {
-        auto* item = new QListWidgetItem(QString::fromLatin1(entry.label), sourceList);
-        item->setData(Qt::UserRole, QString::fromLatin1(entry.id));
-    }
-    connect(sourceList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+    sourceList_ = new SourceListWidget(sourcesPage);
+    sourceList_->setDragEnabled(true);
+    sourceList_->setDragDropMode(QAbstractItemView::DragOnly);
+    sourceList_->setDefaultDropAction(Qt::CopyAction);
+    sourceList_->setDragDropOverwriteMode(false);
+    refreshSourceList();
+    connect(sourceList_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
         if (item) addCuratedSource(item->data(Qt::UserRole).toString());
     });
-    sourcesLayout->addWidget(sourceList, 1);
+    sourcesLayout->addWidget(sourceList_, 1);
+    connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this, [this] {
+        refreshSourceList();
+        rebuildInspector();
+    });
 
     auto* effectsPage = new QWidget(this);
     auto* effectsLayout = new QVBoxLayout(effectsPage);
@@ -1568,6 +1602,15 @@ void MainWindow::showPanelDock(QDockWidget* dock) {
     dock->show();
     dock->raise();
     if (dockHeaderTimer_) dockHeaderTimer_->start();
+}
+
+void MainWindow::refreshSourceList() {
+    if (!sourceList_) return;
+    sourceList_->clear();
+    for (const CuratedSource& entry : availableSources()) {
+        auto* item = new QListWidgetItem(QString::fromLatin1(entry.label), sourceList_);
+        item->setData(Qt::UserRole, QString::fromLatin1(entry.id));
+    }
 }
 
 void MainWindow::updateDockDropBand(QDockWidget* dock, const QPoint& globalPos) {
@@ -2974,7 +3017,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         // Empty slot: offer the same source types as the Sources browser, loaded straight
         // into this cell instead of the first free slot of the selected layer.
         QMenu* add = menu.addMenu(QStringLiteral("Add source"));
-        for (const auto& entry : kCuratedSources) {
+        for (const CuratedSource& entry : availableSources()) {
             QAction* action = add->addAction(QString::fromLatin1(entry.label));
             action->setData(QString::fromLatin1(entry.id));
         }
@@ -5606,6 +5649,9 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_OPEN_PREFERENCES")) {
         QTimer::singleShot(1200, this, [this] { openPreferences(); });
     }
+    if (qEnvironmentVariableIsSet("RONA_OPEN_PLUGINS")) {
+        QTimer::singleShot(1200, this, [this] { openPluginPreferences(); });
+    }
 
     // Test hook: open the node editor for the first Nodes clip, so the graph canvas can be
     // inspected without driving the inspector by hand.
@@ -5855,6 +5901,38 @@ void MainWindow::saveProject(bool saveAs) {
 void MainWindow::openPreferences() {
     PreferencesDialog dialog(this);
     dialog.exec();
+}
+
+void MainWindow::openPluginPreferences() {
+    PreferencesDialog dialog(this);
+    dialog.showPluginsTab();
+    dialog.exec();
+}
+
+void MainWindow::remindCablesPlugin() {
+    // Automated runs (screenshots, smoke tests) must never stop on a modal reminder.
+    if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER") ||
+        qEnvironmentVariableIsSet("RONA_NO_PLUGIN_REMINDER"))
+        return;
+    PluginManager& plugins = PluginManager::instance();
+    const PluginCatalogEntry* entry = plugins.find(QStringLiteral("cables"));
+    if (!entry) return;
+    if (plugins.isEnabled(entry->id) || plugins.wasReminded(entry->id)) return;
+    plugins.markReminded(entry->id);
+
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("Cables Standalone"));
+    box.setText(QStringLiteral("Plugin Cables Standalone belum aktif."));
+    box.setInformativeText(
+        QStringLiteral("Aktifkan untuk mengunduh Cables %1 (~315 MB) dari GitHub resmi "
+                       "cables.gl. Setelah aktif, Cables muncul di Sources dan bisa dipakai "
+                       "untuk mengedit patch.")
+            .arg(entry->version));
+    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+    box.setDefaultButton(QMessageBox::Yes);
+    box.button(QMessageBox::Yes)->setText(QStringLiteral("Enable now"));
+    box.button(QMessageBox::No)->setText(QStringLiteral("Later"));
+    if (box.exec() == QMessageBox::Yes) openPluginPreferences();
 }
 
 void MainWindow::closeNodeEditor() {
@@ -7124,17 +7202,32 @@ void MainWindow::rebuildInspector() {
                                              QStringLiteral("No patch file"));
         addRow(src, QStringLiteral("Patch"), patchRow.wrap);
 
-        auto* appRow = new QWidget(clipBody_);
-        auto* appLayout = new QHBoxLayout(appRow);
-        appLayout->setContentsMargins(0, 0, 0, 0);
-        appLayout->setSpacing(4);
-        auto* appEdit = new QLineEdit(QDir::toNativeSeparators(cablesAppPath()), appRow);
-        appEdit->setPlaceholderText(QStringLiteral("Cables Standalone (.exe)"));
-        auto* appBrowse = new QPushButton(QStringLiteral("…"), appRow);
-        appBrowse->setFixedWidth(28);
-        appLayout->addWidget(appEdit, 1);
-        appLayout->addWidget(appBrowse);
-        addRow(src, QStringLiteral("Cables app"), appRow);
+        auto* pluginRow = new QWidget(clipBody_);
+        auto* pluginLayout = new QHBoxLayout(pluginRow);
+        pluginLayout->setContentsMargins(0, 0, 0, 0);
+        pluginLayout->setSpacing(4);
+        PluginManager& plugins = PluginManager::instance();
+        const bool pluginInstalled = plugins.isInstalled(QStringLiteral("cables"));
+        const bool pluginEnabled = plugins.isEnabled(QStringLiteral("cables"));
+        const QString pluginPath = plugins.executablePath(QStringLiteral("cables"));
+        auto* pluginLabel = new QLabel(
+            pluginEnabled
+                ? QStringLiteral("Cables 0.12.1 \u00b7 %1").arg(
+                      QDir::toNativeSeparators(pluginPath))
+                : (pluginInstalled ? QStringLiteral("Installed, disabled")
+                                   : QStringLiteral("Not installed")),
+            pluginRow);
+        pluginLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:9px;"));
+        pluginLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto* pluginButton = new QPushButton(
+            pluginEnabled ? QStringLiteral("Plugins\u2026") : QStringLiteral("Enable\u2026"),
+            pluginRow);
+        pluginButton->setFixedHeight(22);
+        pluginLayout->addWidget(pluginLabel, 1);
+        pluginLayout->addWidget(pluginButton);
+        addRow(src, QStringLiteral("Plugin"), pluginRow);
+        connect(pluginButton, &QPushButton::clicked, this,
+                [this] { openPluginPreferences(); });
 
         auto* buttonRow = new QHBoxLayout();
         buttonRow->setSpacing(4);
@@ -7175,36 +7268,18 @@ void MainWindow::rebuildInspector() {
                     applyValues(core::json{{"cables_patch", file.toStdString()}});
                     patchRow.edit->setText(QDir::toNativeSeparators(file));
                 });
-        auto applyAppPath = [appEdit](const QString& path) {
-            if (path.trimmed().isEmpty()) return;
-            setCablesAppPath(path.trimmed());
-            appEdit->setText(QDir::toNativeSeparators(path.trimmed()));
-        };
-        connect(appEdit, &QLineEdit::editingFinished, this, [applyAppPath, appEdit] {
-            applyAppPath(appEdit->text());
-        });
-        connect(appBrowse, &QPushButton::clicked, this, [this, applyAppPath] {
-            const QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Cables Standalone app"), QString(),
-                QStringLiteral("Applications (*.exe);;All files (*)"));
-            if (!file.isEmpty()) applyAppPath(file);
-        });
         connect(reloadButton, &QPushButton::clicked, this, [this, applyValues] {
             applyValues(core::json::object());
             setStatusNotice(QStringLiteral("Reloading Cables export"), 2.0);
         });
         connect(editorButton, &QPushButton::clicked, this, [this, patchPath] {
-            QString app = cablesAppPath();
+            const QString app = cablesAppPath();
             if (app.isEmpty() || !QFileInfo::exists(app)) {
-                const QString picked = QFileDialog::getOpenFileName(
-                    this, QStringLiteral("Cables Standalone app"), QString(),
-                    QStringLiteral("Applications (*.exe);;All files (*)"));
-                if (picked.isEmpty()) {
-                    setStatusNotice(QStringLiteral("Set the Cables Standalone path first"), 4.0);
-                    return;
-                }
-                setCablesAppPath(picked);
-                app = picked;
+                setStatusNotice(
+                    QStringLiteral("Cables plugin belum aktif. Aktifkan di Settings > Plugins."),
+                    4.0);
+                openPluginPreferences();
+                return;
             }
             QStringList args;
             if (!patchPath.isEmpty() && QFileInfo::exists(patchPath)) args << patchPath;

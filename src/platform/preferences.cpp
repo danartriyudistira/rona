@@ -11,7 +11,7 @@
 namespace rona {
 namespace {
 
-constexpr int kPreferencesVersion = 1;
+constexpr int kPreferencesVersion = 2;
 
 std::string jsonString(const nlohmann::json& object, const char* key) {
     if (!object.is_object()) return {};
@@ -34,6 +34,7 @@ std::string Preferences::filePath() {
 
 void Preferences::load() {
     audio = {};
+    plugins.clear();
     version = kPreferencesVersion;
 
     std::ifstream input(filePath(), std::ios::binary);
@@ -53,6 +54,18 @@ void Preferences::load() {
             if (const auto monitor = it->find("monitorInputs");
                 monitor != it->end() && monitor->is_boolean())
                 audio.monitorInputs = monitor->get<bool>();
+        }
+        if (const auto it = root.find("plugins"); it != root.end() && it->is_object()) {
+            for (const auto& [id, value] : it->items()) {
+                if (!value.is_object()) continue;
+                PluginPreferences state;
+                if (const auto enabled = value.find("enabled");
+                    enabled != value.end() && enabled->is_boolean())
+                    state.enabled = enabled->get<bool>();
+                state.version = jsonString(value, "version");
+                state.remindedVersion = jsonString(value, "remindedVersion");
+                plugins[id] = state;
+            }
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "rona: preferences load failed: %s\n", error.what());
@@ -75,6 +88,15 @@ bool Preferences::save() const {
     nlohmann::json root = nlohmann::json::object();
     root["version"] = kPreferencesVersion;
     root["audio"] = std::move(audioJson);
+    nlohmann::json pluginsJson = nlohmann::json::object();
+    for (const auto& [id, state] : plugins) {
+        nlohmann::json pluginJson = nlohmann::json::object();
+        pluginJson["enabled"] = state.enabled;
+        pluginJson["version"] = state.version;
+        pluginJson["remindedVersion"] = state.remindedVersion;
+        pluginsJson[id] = std::move(pluginJson);
+    }
+    root["plugins"] = std::move(pluginsJson);
 
     const fs::path temporary = path.string() + ".tmp";
     {

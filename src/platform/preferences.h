@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 
 namespace rona {
@@ -15,6 +16,13 @@ struct AudioPreferences {
     bool monitorInputs = false;
 };
 
+struct PluginPreferences {
+    bool enabled = false;
+    std::string version;
+    /// Last catalogue version the startup reminder was shown for, so it does not nag.
+    std::string remindedVersion;
+};
+
 class Preferences {
 public:
     static Preferences& instance();
@@ -24,8 +32,9 @@ public:
     /// Writes atomically; returns false when the file cannot be replaced.
     bool save() const;
 
-    int version = 1;
+    int version = 2;
     AudioPreferences audio;
+    std::map<std::string, PluginPreferences> plugins;
 
     static std::string filePath();
 };

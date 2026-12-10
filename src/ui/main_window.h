@@ -99,6 +99,8 @@ private:
     void applyDefaultDockLayout();
     /// Brings a dock to the front, activating its tab when it shares an area.
     void showPanelDock(QDockWidget* dock);
+    /// Rebuilds the Sources list from the built-in catalogue plus enabled plugins.
+    void refreshSourceList();
     /// Dock a dragged panel tab: tabify with the dock under the cursor, dock to the nearest
     /// edge of the window, or float it when dropped outside.
     void finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos);
@@ -235,6 +237,9 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
+    void openPluginPreferences();
+    /// One-time nudge to download/enable the Cables plugin.
+    void remindCablesPlugin();
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -281,6 +286,7 @@ private:
     QDockWidget* sourcesDock_ = nullptr;
     QDockWidget* effectsDock_ = nullptr;
     QDockWidget* filesDock_ = nullptr;
+    QListWidget* sourceList_ = nullptr;
     /// Panel-tab drag state. A tab is the only header of a docked panel, so dragging it is
     /// what moves the panel between dock areas.
     QTabBar* dragTabBar_ = nullptr;
