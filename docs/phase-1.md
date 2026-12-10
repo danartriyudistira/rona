@@ -203,6 +203,8 @@ Cables diperlakukan sebagai plugin, bukan source bawaan:
 - Project yang menyimpan halaman HTML sebagai path relatif sekarang di-resolve kembali
   ke file hasil ekstraksi saat dibuka (sebelumnya hanya URL `file://` yang ditulis ulang).
 - Plugin Cables hanya perlu untuk mengedit patch lewat tombol **Editor**.
+- Clip Cables sekarang memakai **Virtual Input** yang sama dengan HTML: Scroll, Mouse X/Y,
+  dan Click left/middle/right, termasuk rekaman gerakan mouse.
 
 ## Preview interaktif (Browser) — selesai
 

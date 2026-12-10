@@ -18,7 +18,9 @@ Cara mencoba:
 1. Buka file `.syntetika` ini di Rona.
 2. Trigger clip `GltfLoader Example` di Layer 1 / Column 1.
 3. Preview dan Composition Monitor langsung menampilkan model 3D.
-4. Panel **Clip > Source** menampilkan **Export** ke file HTML yang sudah diekstrak Rona
+4. Panel **Clip > Virtual Input** menyediakan Scroll, Mouse X/Y, dan tombol klik
+   seperti clip HTML; nilainya bisa dianimasikan lewat modulasi.
+5. Panel **Clip > Source** menampilkan **Export** ke file HTML yang sudah diekstrak Rona
    ke cache project.
 
 Untuk mengedit patch:
