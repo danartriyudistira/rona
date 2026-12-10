@@ -1072,11 +1072,17 @@ TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
     output.y = 20.0f;
     graph.nodes = {solid, blend, output};
     graph.cables = {NodeGraphCable{1, "out", 2, "a"}, NodeGraphCable{2, "out", 3, "in"}};
+    graph.view.pan_x = 123.5f;
+    graph.view.pan_y = -45.0f;
+    graph.view.zoom = 1.75f;
 
     const json encoded = graph.toJson();
     const NodeGraph decoded = NodeGraph::fromJson(encoded);
     REQUIRE(decoded.nodes.size() == 3);
     REQUIRE(decoded.cables.size() == 2);
+    REQUIRE(decoded.view.pan_x == Catch::Approx(123.5f));
+    REQUIRE(decoded.view.pan_y == Catch::Approx(-45.0f));
+    REQUIRE(decoded.view.zoom == Catch::Approx(1.75f));
     REQUIRE(decoded.findNode(2)->type == "blend");
     REQUIRE(decoded.nextNodeId() == 4);
     REQUIRE(decoded.findNode(1)->width == Catch::Approx(300.0f));

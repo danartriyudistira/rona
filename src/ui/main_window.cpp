@@ -5504,7 +5504,7 @@ void MainWindow::resetProject() {
 void MainWindow::openProject() {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Open project"), QString(),
-        QStringLiteral("Syntetika project (*.syntetika);;All files (*)"));
+        QStringLiteral("Rona project (*.rona *.syntetika);;All files (*)"));
     if (path.isEmpty()) return;
     openProjectPath(path);
 }
@@ -5988,11 +5988,12 @@ void MainWindow::saveProject(bool saveAs) {
     QString path = QString::fromStdString(projectPath_);
     if (saveAs || path.isEmpty()) {
         path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("Save project"), QStringLiteral("Untitled.syntetika"),
-            QStringLiteral("Syntetika project (*.syntetika)"));
+            this, QStringLiteral("Save project"), QStringLiteral("Untitled.rona"),
+            QStringLiteral("Rona project (*.rona *.syntetika)"));
         if (path.isEmpty()) return;
-        if (!path.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
-            path += QStringLiteral(".syntetika");
+        if (!path.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive) &&
+            !path.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
+            path += QStringLiteral(".rona");
     }
 
     core::Composition snapshot;

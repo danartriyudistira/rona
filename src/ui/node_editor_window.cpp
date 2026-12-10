@@ -10,6 +10,7 @@
 
 #include <QColorDialog>
 #include <QBrush>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -29,8 +30,11 @@
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <optional>
+#include <tuple>
+#include <unordered_set>
 
 namespace rona::ui {
 namespace {
@@ -118,9 +122,18 @@ class NodeCanvas : public QWidget {
 public:
     NodeCanvas(const core::NodeGraph& graph, QWidget* parent = nullptr)
         : QWidget(parent), graph_(graph) {
-        setMinimumSize(kCanvasWidth, kCanvasHeight);
+        setMinimumSize(0, 0);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
+        pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
+        zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
+        viewSaveTimer_ = new QTimer(this);
+        viewSaveTimer_->setSingleShot(true);
+        connect(viewSaveTimer_, &QTimer::timeout, this, [this] {
+            syncView();
+            changed();
+        });
     }
 
     core::NodeGraph& graph() { return graph_; }
@@ -131,68 +144,342 @@ public:
         onSelection_ = std::move(callback);
     }
     void selectNode(uint32_t id) {
+        selection_.clear();
+        if (id != 0) selection_.insert(id);
         selected_ = id;
         if (onSelection_) onSelection_();
         update();
     }
     void setGraph(const core::NodeGraph& graph) {
         graph_ = graph;
+        pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
+        zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
+        selection_.clear();
         selected_ = 0;
         if (onSelection_) onSelection_();
         update();
     }
+    void notify() { syncView(); changed(); }
+    void refresh() { update(); }
+    void saveViewport() { syncView(); changed(); }
+    void deleteSelectedNodes() { deleteSelected(); }
+    void frameAllNodes() { frameAll(); }
+    void frameSelectedNodes() { frameSelected(); }
+
+    QPointF toGraph(const QPoint& screen) const {
+        return (QPointF(screen) - pan_) / zoom_;
+    }
+    QPointF toScreen(const QPointF& graph) const { return graph * zoom_ + pan_; }
+    QTransform viewTransform() const {
+        QTransform transform;
+        transform.translate(pan_.x(), pan_.y());
+        transform.scale(zoom_, zoom_);
+        return transform;
+    }
+
+    void syncView() {
+        graph_.view.pan_x = static_cast<float>(pan_.x());
+        graph_.view.pan_y = static_cast<float>(pan_.y());
+        graph_.view.zoom = static_cast<float>(zoom_);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override { paint(); }
+
+    void beginPan(const QPoint& screen) {
+        panning_ = true;
+        panStartScreen_ = screen;
+        panStart_ = pan_;
+        setCursor(Qt::ClosedHandCursor);
+    }
+
+    void finishMarquee() {
+        const QPointF a = toGraph(marqueeStartScreen_);
+        const QPointF b = toGraph(marqueeEndScreen_);
+        const QRectF area = QRectF(a, b).normalized();
+        std::unordered_set<uint32_t> picked;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (nodeRect(i).intersects(area.toAlignedRect()))
+                picked.insert(graph_.nodes[i].id);
+        }
+        selection_ = std::move(picked);
+        selected_ = selection_.empty() ? 0 : *selection_.begin();
+        selectedCable_ = -1;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
+        if (onSelection_) onSelection_();
+    }
+
+    QRectF selectionBounds() const {
+        QRectF bounds;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (!selection_.count(graph_.nodes[i].id)) continue;
+            bounds = bounds.isNull() ? QRectF(nodeRect(i)) : bounds.united(QRectF(nodeRect(i)));
+        }
+        return bounds;
+    }
+
+    void frameRect(const QRectF& bounds) {
+        if (bounds.isEmpty()) return;
+        const double margin = 48.0;
+        const double zoomX = (width() - margin * 2.0) / std::max(1.0, bounds.width());
+        const double zoomY = (height() - margin * 2.0) / std::max(1.0, bounds.height());
+        zoom_ = std::clamp(std::min({zoomX, zoomY, 1.5}), 0.25, 2.5);
+        pan_ = QPointF(width() * 0.5, height() * 0.5) - bounds.center() * zoom_;
+        syncView();
+        if (viewSaveTimer_) viewSaveTimer_->start(150);
+        update();
+    }
+
+    void frameAll() {
+        QRectF bounds;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i)
+            bounds = bounds.isNull() ? QRectF(nodeRect(i)) : bounds.united(QRectF(nodeRect(i)));
+        frameRect(bounds);
+    }
+
+    void frameSelected() {
+        const QRectF bounds = selectionBounds();
+        if (!bounds.isEmpty()) frameRect(bounds);
+    }
+
+    bool nodeLocked(const core::NodeGraphNode& node) const {
+        return node.data.is_object() && node.data.value("lock", false);
+    }
+
+    void duplicateSelection() {
+        if (selection_.empty()) return;
+        std::unordered_map<uint32_t, uint32_t> copies;
+        std::vector<core::NodeGraphNode> pending;
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (!selection_.count(node.id)) continue;
+            core::NodeGraphNode copy = node;
+            copy.id = graph_.nextNodeId();
+            copy.x += 28.0f;
+            copy.y += 28.0f;
+            copies[node.id] = copy.id;
+            pending.push_back(std::move(copy));
+        }
+        for (core::NodeGraphNode& copy : pending)
+            graph_.nodes.push_back(std::move(copy));
+        std::vector<core::NodeGraphCable> added;
+        for (const core::NodeGraphCable& cable : graph_.cables) {
+            const auto from = copies.find(cable.from);
+            const auto to = copies.find(cable.to);
+            if (from == copies.end() || to == copies.end()) continue;
+            core::NodeGraphCable copy = cable;
+            copy.from = from->second;
+            copy.to = to->second;
+            added.push_back(std::move(copy));
+        }
+        graph_.cables.insert(graph_.cables.end(), added.begin(), added.end());
+        selection_.clear();
+        for (const auto& [oldId, newId] : copies) {
+            (void)oldId;
+            selection_.insert(newId);
+        }
+        selected_ = selection_.empty() ? 0 : *selection_.begin();
+        if (onSelection_) onSelection_();
+        changed();
+    }
+
     void deleteSelected() {
-        if (selected_ == 0) return;
-        const uint32_t id = selected_;
+        std::unordered_set<uint32_t> ids = selection_;
+        if (ids.empty() && selected_ != 0) ids.insert(selected_);
+        if (ids.empty()) return;
         graph_.nodes.erase(std::remove_if(graph_.nodes.begin(), graph_.nodes.end(),
-                                          [id](const core::NodeGraphNode& n) { return n.id == id; }),
+                                          [&](const core::NodeGraphNode& n) {
+                                              return ids.count(n.id) != 0;
+                                          }),
                            graph_.nodes.end());
-        graph_.cables.erase(
-            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
-                           [id](const core::NodeGraphCable& c) {
-                               return c.from == id || c.to == id;
-                           }),
-            graph_.cables.end());
+        graph_.cables.erase(std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                                           [&](const core::NodeGraphCable& c) {
+                                               return ids.count(c.from) != 0 ||
+                                                      ids.count(c.to) != 0;
+                                           }),
+                            graph_.cables.end());
+        selection_.clear();
         selected_ = 0;
         selectedCable_ = -1;
         if (onSelection_) onSelection_();
         changed();
     }
-    void notify() { changed(); }
-    void refresh() { update(); }
 
-protected:
-    void paintEvent(QPaintEvent*) override { paint(); }
+    void insertNodeOnCable(int nodeIndex, int cableIndex) {
+        if (nodeIndex < 0 || nodeIndex >= static_cast<int>(graph_.nodes.size())) return;
+        if (cableIndex < 0 || cableIndex >= static_cast<int>(graph_.cables.size())) return;
+        const core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(nodeIndex)];
+        const core::NodeGraphCable cable = graph_.cables[static_cast<size_t>(cableIndex)];
+        if (cable.from == node.id || cable.to == node.id) return;
+        const core::NodeTypeSpec* nodeSpec = core::findNodeType(node.type);
+        const auto fromIndex = nodeIndexFor(cable.from);
+        const auto toIndex = nodeIndexFor(cable.to);
+        if (!nodeSpec || !fromIndex || !toIndex) return;
+        const core::NodeTypeSpec* fromSpec =
+            core::findNodeType(graph_.nodes[*fromIndex].type);
+        const core::NodeTypeSpec* toSpec =
+            core::findNodeType(graph_.nodes[*toIndex].type);
+        if (!fromSpec || !toSpec) return;
+
+        core::NodePortType sourceType = core::NodePortType::Float;
+        for (const core::NodePortSpec& port : fromSpec->outputs)
+            if (port.name == cable.from_port) sourceType = port.type;
+        core::NodePortType targetType = core::NodePortType::Float;
+        for (const core::NodePortSpec& port : toSpec->inputs)
+            if (port.name == cable.to_port) targetType = port.type;
+
+        const core::NodePortSpec* input = nullptr;
+        for (const core::NodePortSpec& port : nodeSpec->inputs)
+            if (port.type == sourceType) {
+                input = &port;
+                break;
+            }
+        const core::NodePortSpec* output = nullptr;
+        for (const core::NodePortSpec& port : nodeSpec->outputs)
+            if (port.type == targetType) {
+                output = &port;
+                break;
+            }
+        if (!input || !output) return;
+
+        graph_.cables.erase(graph_.cables.begin() + cableIndex);
+        graph_.cables.push_back(core::NodeGraphCable{cable.from, cable.from_port, node.id,
+                                                     input->name});
+        graph_.cables.push_back(core::NodeGraphCable{node.id, output->name, cable.to,
+                                                     cable.to_port});
+    }
+
+    void disconnectSelection() {
+        std::unordered_set<uint32_t> ids = selection_;
+        if (ids.empty() && selected_ != 0) ids.insert(selected_);
+        if (ids.empty()) return;
+        graph_.cables.erase(std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                                           [&](const core::NodeGraphCable& c) {
+                                               return ids.count(c.from) != 0 ||
+                                                      ids.count(c.to) != 0;
+                                           }),
+                            graph_.cables.end());
+        changed();
+    }
+
+    void showContextMenu(const QPoint& pos, const QPoint& global) {
+        QMenu menu(this);
+        const int nodeIndex = hitNode(pos);
+        const int cableIndex = nodeIndex < 0 ? cableAt(pos) : -1;
+        if (nodeIndex >= 0) {
+            const uint32_t id = graph_.nodes[static_cast<size_t>(nodeIndex)].id;
+            if (!selection_.count(id)) {
+                selection_.clear();
+                selection_.insert(id);
+                selected_ = id;
+                if (onSelection_) onSelection_();
+            }
+            const core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(nodeIndex)];
+            QAction* bypass = menu.addAction(QStringLiteral("Bypass"));
+            bypass->setCheckable(true);
+            bypass->setChecked(node.data.is_object() && node.data.value("bypass", false));
+            connect(bypass, &QAction::triggered, this, [this, id](bool on) {
+                if (core::NodeGraphNode* target = graph_.findNode(id)) {
+                    if (!target->data.is_object()) target->data = core::json::object();
+                    target->data["bypass"] = on;
+                    changed();
+                }
+            });
+            QAction* lock = menu.addAction(QStringLiteral("Lock position"));
+            lock->setCheckable(true);
+            lock->setChecked(node.data.is_object() && node.data.value("lock", false));
+            connect(lock, &QAction::triggered, this, [this, id](bool on) {
+                if (core::NodeGraphNode* target = graph_.findNode(id)) {
+                    if (!target->data.is_object()) target->data = core::json::object();
+                    target->data["lock"] = on;
+                    changed();
+                }
+            });
+            menu.addSeparator();
+            QAction* duplicate = menu.addAction(QStringLiteral("Duplicate"));
+            connect(duplicate, &QAction::triggered, this, [this] { duplicateSelection(); });
+            QAction* disconnect = menu.addAction(QStringLiteral("Disconnect wires"));
+            connect(disconnect, &QAction::triggered, this,
+                    [this] { disconnectSelection(); });
+            QAction* remove = menu.addAction(QStringLiteral("Delete"));
+            connect(remove, &QAction::triggered, this, [this] { deleteSelected(); });
+        } else if (cableIndex >= 0) {
+            selectedCable_ = cableIndex;
+            update();
+            QAction* disconnect = menu.addAction(QStringLiteral("Disconnect wire"));
+            connect(disconnect, &QAction::triggered, this, [this, cableIndex] {
+                if (cableIndex < 0 ||
+                    cableIndex >= static_cast<int>(graph_.cables.size()))
+                    return;
+                graph_.cables.erase(graph_.cables.begin() + cableIndex);
+                selectedCable_ = -1;
+                changed();
+            });
+        } else {
+            QMenu* add = menu.addMenu(QStringLiteral("Add node"));
+            for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
+                QAction* action = add->addAction(QString::fromStdString(spec.label));
+                const QString type = QString::fromStdString(spec.type);
+                connect(action, &QAction::triggered, this, [this, type, pos] {
+                    const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
+                    if (!spec) return;
+                    core::NodeGraphNode node;
+                    node.id = graph_.nextNodeId();
+                    node.type = type.toStdString();
+                    node.width = static_cast<float>(defaultNodeWidth(node.type));
+                    node.height = static_cast<float>(defaultNodeHeight(node.type));
+                    node.x = static_cast<float>(pos.x());
+                    node.y = static_cast<float>(pos.y());
+                    node.params = core::defaultParams(*spec);
+                    if (node.type == "midi_clip")
+                        node.data = core::json{{"notes", core::json::array()}};
+                    else if (node.type == "audio_loop")
+                        node.data = core::json{{"path", ""},
+                                               {"loop_start", 0.0},
+                                               {"loop_end", 1.0}};
+                    else if (node.type == "midi_out" || node.type == "midi_clock_out")
+                        node.data = core::json{{"device", ""}};
+                    graph_.nodes.push_back(std::move(node));
+                    selection_.clear();
+                    selection_.insert(graph_.nodes.back().id);
+                    selected_ = graph_.nodes.back().id;
+                    if (onSelection_) onSelection_();
+                    changed();
+                });
+            }
+        }
+        menu.exec(global);
+    }
 
     void mousePressEvent(QMouseEvent* event) override {
-        const QPoint pos = event->pos();
+        setFocus(Qt::MouseFocusReason);
+        const QPoint screen = event->pos();
+        const QPoint pos = toGraph(screen).toPoint();
+
         if (event->button() == Qt::RightButton) {
-            const int nodeIndex = hitNode(pos);
-            if (nodeIndex >= 0 &&
-                graph_.nodes[static_cast<size_t>(nodeIndex)].type == "midi_clip") {
-                const QRect grid =
-                    midiGridRect(nodeRect(static_cast<size_t>(nodeIndex)));
-                if (grid.contains(pos)) {
-                    const int note =
-                        hitMidiNote(graph_.nodes[static_cast<size_t>(nodeIndex)], grid, pos);
-                    if (note >= 0) {
-                        std::vector<MidiNote> notes =
-                            midiNotes(graph_.nodes[static_cast<size_t>(nodeIndex)]);
-                        notes.erase(notes.begin() + note);
-                        writeMidiNotes(graph_.nodes[static_cast<size_t>(nodeIndex)], notes);
-                        selectedNoteNode_ = 0;
-                        selectedNote_ = -1;
-                        changed();
-                        return;
-                    }
-                }
+            rightPending_ = true;
+            rightMoved_ = false;
+            rightPressScreen_ = screen;
+            rightPressNode_ = hitNode(pos);
+            rightPressCable_ = rightPressNode_ < 0 ? cableAt(pos) : -1;
+            return;
+        }
+        if (event->button() == Qt::MiddleButton) {
+            middlePressScreen_ = screen;
+            middleCable_ = cableAt(pos);
+            if (middleCable_ < 0) {
+                beginPan(screen);
+            } else {
+                middlePanning_ = true;
             }
-            showContextMenu(pos, event->globalPosition().toPoint());
             return;
         }
         if (event->button() != Qt::LeftButton) return;
+        if (spaceHeld_) {
+            beginPan(screen);
+            return;
+        }
 
-        // Header flags: B = bypass, V = view, L = lock.
         const int flagsNode = hitNode(pos);
         if (flagsNode >= 0) {
             const QRect rect = nodeRect(static_cast<size_t>(flagsNode));
@@ -208,11 +495,26 @@ protected:
         }
 
         const PortHit port = hitPort(pos);
+        if (cableDrag_ && port.valid && !port.output) {
+            connectPorts(port);
+            cableDrag_ = false;
+            cableDragTarget_ = PortHit{};
+            update();
+            return;
+        }
+        if (cableDrag_ && !port.valid) {
+            cableDrag_ = false;
+            cableDragTarget_ = PortHit{};
+            update();
+            return;
+        }
         if (port.valid && port.output) {
             cableDrag_ = true;
+            cableDragMoved_ = false;
+            cableDragTarget_ = PortHit{};
             cableFromNode_ = graph_.nodes[port.nodeIndex].id;
             cableFromPort_ = port.port;
-            cableTo_ = pos;
+            cableTo_ = toGraph(screen);
             update();
             return;
         }
@@ -220,6 +522,7 @@ protected:
         if (hoverCable_ < 0) hoverCable_ = cableAt(pos);
         if (hoverCable_ >= 0) {
             selectedCable_ = hoverCable_;
+            selection_.clear();
             selected_ = 0;
             selectedNoteNode_ = 0;
             selectedNote_ = -1;
@@ -228,7 +531,6 @@ protected:
             return;
         }
 
-        // Bottom-right grip: resize the node card.
         for (size_t i = graph_.nodes.size(); i-- > 0;) {
             const QRect r = nodeRect(i);
             if (QRect(r.right() - 14, r.bottom() - 14, 14, 14).contains(pos)) {
@@ -244,12 +546,34 @@ protected:
         if (nodeIndex >= 0) {
             selectedCable_ = -1;
             const uint32_t id = graph_.nodes[nodeIndex].id;
-            if (selected_ != id) {
-                selected_ = id;
+            const bool additive =
+                event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
+            if (additive) {
+                if (selection_.count(id))
+                    selection_.erase(id);
+                else
+                    selection_.insert(id);
+                if (selection_.empty())
+                    selected_ = 0;
+                else if (!selection_.count(id))
+                    selected_ = *selection_.begin();
+                else
+                    selected_ = id;
                 selectedNoteNode_ = 0;
                 selectedNote_ = -1;
                 if (onSelection_) onSelection_();
+                update();
+                return;
             }
+            if (!selection_.count(id)) {
+                selection_.clear();
+                selection_.insert(id);
+                selectedNoteNode_ = 0;
+                selectedNote_ = -1;
+            }
+            selected_ = id;
+            if (onSelection_) onSelection_();
+
             core::NodeGraphNode& node = graph_.nodes[nodeIndex];
             if (node.type == "midi_clip") {
                 const QRect grid = midiGridRect(nodeRect(nodeIndex));
@@ -257,10 +581,8 @@ protected:
                     const int steps = midiSteps(node);
                     const auto [low, high] = midiPitchRange(node);
                     const int pitches = high - low + 1;
-                    const double stepWidth =
-                        static_cast<double>(grid.width()) / steps;
-                    const double rowHeight =
-                        static_cast<double>(grid.height()) / pitches;
+                    const double stepWidth = static_cast<double>(grid.width()) / steps;
+                    const double rowHeight = static_cast<double>(grid.height()) / pitches;
                     int step = static_cast<int>((pos.x() - grid.left()) / stepWidth);
                     int row = static_cast<int>((pos.y() - grid.top()) / rowHeight);
                     step = std::clamp(step, 0, steps - 1);
@@ -297,36 +619,95 @@ protected:
                     return;
                 }
             }
+
+            if (nodeLocked(node)) {
+                draggingNode_ = -1;
+                update();
+                return;
+            }
+            dragStartGraph_ = toGraph(screen);
+            dragNodes_.clear();
+            for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+                if (!selection_.count(graph_.nodes[i].id)) continue;
+                dragNodes_.emplace_back(static_cast<int>(i), graph_.nodes[i].x,
+                                        graph_.nodes[i].y);
+            }
             draggingNode_ = nodeIndex;
-            dragOffset_ = pos - QPoint(static_cast<int>(node.x),
-                                       static_cast<int>(node.y));
+            dragMoved_ = false;
             update();
             return;
         }
 
+        if (event->modifiers() & Qt::ShiftModifier) {
+            marqueeActive_ = true;
+            marqueeStartScreen_ = screen;
+            marqueeEndScreen_ = screen;
+            update();
+            return;
+        }
+
+        selection_.clear();
         selected_ = 0;
         selectedCable_ = -1;
         selectedNoteNode_ = 0;
         selectedNote_ = -1;
         if (onSelection_) onSelection_();
+        beginPan(screen);
         update();
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        const QPoint screen = event->pos();
+        const QPoint pos = toGraph(screen).toPoint();
+
+        if (rightPending_) {
+            if (!rightMoved_ &&
+                (screen - rightPressScreen_).manhattanLength() > 4) {
+                rightMoved_ = true;
+                if (rightPressNode_ < 0 && rightPressCable_ < 0) {
+                    marqueeActive_ = true;
+                    marqueeStartScreen_ = rightPressScreen_;
+                    marqueeEndScreen_ = screen;
+                }
+            }
+            if (marqueeActive_) {
+                marqueeEndScreen_ = screen;
+                update();
+                return;
+            }
+        }
+        if (panning_) {
+            pan_ = panStart_ + QPointF(screen - panStartScreen_);
+            update();
+            return;
+        }
+        if (middlePanning_) {
+            if ((screen - middlePressScreen_).manhattanLength() > 4) {
+                panning_ = true;
+                panStartScreen_ = screen;
+                panStart_ = pan_;
+                middlePanning_ = false;
+                setCursor(Qt::ClosedHandCursor);
+            }
+            return;
+        }
         if (cableDrag_) {
-            cableTo_ = event->pos();
+            cableDragMoved_ = true;
+            cableDragTarget_ = hitPort(pos);
+            cableTo_ = cableDragTarget_.valid ? portCenter(cableDragTarget_)
+                                              : toGraph(screen);
             update();
             return;
         }
         if (resizingNode_ >= 0 && resizingNode_ < static_cast<int>(graph_.nodes.size())) {
             core::NodeGraphNode& node = graph_.nodes[resizingNode_];
-            const QPoint delta = event->pos() - resizeStart_;
+            const QPoint delta = pos - resizeStart_;
             node.width = std::clamp(static_cast<float>(resizeStartW_ + delta.x()),
                                     static_cast<float>(kNodeMinWidth),
-                                    static_cast<float>(kCanvasWidth - node.x));
+                                    static_cast<float>(kCanvasWidth));
             node.height = std::clamp(static_cast<float>(resizeStartH_ + delta.y()),
                                      static_cast<float>(kNodeMinHeight),
-                                     static_cast<float>(kCanvasHeight - node.y));
+                                     static_cast<float>(kCanvasHeight));
             update();
             return;
         }
@@ -339,9 +720,9 @@ protected:
             const int pitches = high - low + 1;
             const double stepWidth = static_cast<double>(grid.width()) / steps;
             const double rowHeight = static_cast<double>(grid.height()) / pitches;
-            int step = static_cast<int>((event->pos().x() - grid.left()) / stepWidth) -
+            int step = static_cast<int>((pos.x() - grid.left()) / stepWidth) -
                        midiDragStepOffset_;
-            int row = static_cast<int>((event->pos().y() - grid.top()) / rowHeight) +
+            int row = static_cast<int>((pos.y() - grid.top()) / rowHeight) +
                       midiDragPitchOffset_;
             step = std::clamp(step, 0, steps - 1);
             row = std::clamp(row, 0, pitches - 1);
@@ -355,43 +736,94 @@ protected:
             }
             return;
         }
-        if (draggingNode_ >= 0 && draggingNode_ < static_cast<int>(graph_.nodes.size())) {
-            core::NodeGraphNode& node = graph_.nodes[draggingNode_];
-            if (node.data.is_object() && node.data.value("lock", false)) return;
-            const int w = nodeRect(draggingNode_).width();
-            node.x = std::clamp(event->pos().x() - dragOffset_.x(), 0,
-                                kCanvasWidth - w);
-            node.y = std::clamp(event->pos().y() - dragOffset_.y(), 0,
-                                kCanvasHeight - 60);
+        if (draggingNode_ >= 0) {
+            const QPointF delta = toGraph(screen) - dragStartGraph_;
+            if (delta.manhattanLength() > 0.01) dragMoved_ = true;
+            for (const auto& [index, startX, startY] : dragNodes_) {
+                if (index < 0 || index >= static_cast<int>(graph_.nodes.size())) continue;
+                core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(index)];
+                if (nodeLocked(node)) continue;
+                node.x = std::clamp(startX + static_cast<float>(delta.x()), -100000.0f,
+                                    100000.0f);
+                node.y = std::clamp(startY + static_cast<float>(delta.y()), -100000.0f,
+                                    100000.0f);
+            }
             update();
             return;
         }
 
-        const int hover = hitNode(event->pos());
+        const int hover = hitNode(pos);
         if (hover != hoverNode_) {
             hoverNode_ = hover;
             update();
         }
-        const int cable = hover < 0 ? cableAt(event->pos()) : -1;
+        const int cable = hover < 0 ? cableAt(pos) : -1;
         if (cable != hoverCable_) {
             hoverCable_ = cable;
             update();
         }
-        if (hitPort(event->pos()).valid) {
+        if (hitPort(pos).valid) {
             setCursor(Qt::CrossCursor);
         } else if (cable >= 0) {
             setCursor(Qt::PointingHandCursor);
+        } else if (spaceHeld_) {
+            setCursor(Qt::OpenHandCursor);
         } else {
             setCursor(Qt::ArrowCursor);
         }
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
+        const QPoint screen = event->pos();
+        const QPoint pos = toGraph(screen).toPoint();
+
+        if (event->button() == Qt::RightButton) {
+            rightPending_ = false;
+            if (marqueeActive_) {
+                marqueeActive_ = false;
+                finishMarquee();
+                update();
+                return;
+            }
+            showContextMenu(pos, event->globalPosition().toPoint());
+            return;
+        }
+        if (event->button() == Qt::MiddleButton) {
+            if (!panning_ && middleCable_ >= 0 && cableAt(pos) == middleCable_) {
+                graph_.cables.erase(graph_.cables.begin() + middleCable_);
+                selectedCable_ = -1;
+                changed();
+            }
+            panning_ = false;
+            middlePanning_ = false;
+            middleCable_ = -1;
+            setCursor(spaceHeld_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+            return;
+        }
         if (event->button() != Qt::LeftButton) return;
+
+        if (panning_) {
+            panning_ = false;
+            setCursor(spaceHeld_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+            if (viewSaveTimer_) viewSaveTimer_->start(150);
+            return;
+        }
+        if (marqueeActive_) {
+            marqueeActive_ = false;
+            finishMarquee();
+            update();
+            return;
+        }
         if (cableDrag_) {
-            const PortHit target = hitPort(event->pos());
-            if (target.valid && !target.output) connectPorts(target);
-            cableDrag_ = false;
+            const PortHit target = hitPort(pos);
+            if (target.valid && !target.output) {
+                connectPorts(target);
+                cableDrag_ = false;
+                cableDragTarget_ = PortHit{};
+            } else if (cableDragMoved_) {
+                cableDrag_ = false;
+                cableDragTarget_ = PortHit{};
+            }
             update();
             return;
         }
@@ -407,12 +839,47 @@ protected:
             return;
         }
         if (draggingNode_ >= 0) {
+            if (dragMoved_ && dragNodes_.size() == 1) {
+                const int index = std::get<0>(dragNodes_.front());
+                if (index >= 0 && index < static_cast<int>(graph_.nodes.size())) {
+                    const int cableIndex = cableAt(nodeRect(index).center());
+                    if (cableIndex >= 0) insertNodeOnCable(index, cableIndex);
+                }
+            }
             draggingNode_ = -1;
-            changed();
+            dragNodes_.clear();
+            if (dragMoved_) changed();
+            dragMoved_ = false;
+            return;
         }
     }
 
+    void wheelEvent(QWheelEvent* event) override {
+        const QPoint screen = event->position().toPoint();
+        const QPointF anchor = toGraph(screen);
+        const double factor = std::pow(1.0016, static_cast<double>(event->angleDelta().y()));
+        zoom_ = std::clamp(zoom_ * factor, 0.25, 2.5);
+        pan_ = QPointF(screen) - anchor * zoom_;
+        syncView();
+        if (viewSaveTimer_) viewSaveTimer_->start(200);
+        update();
+        event->accept();
+    }
+
     void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Space) {
+            spaceHeld_ = true;
+            setCursor(Qt::OpenHandCursor);
+            return;
+        }
+        if (event->key() == Qt::Key_H) {
+            frameAll();
+            return;
+        }
+        if (event->key() == Qt::Key_F) {
+            frameSelected();
+            return;
+        }
         if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
             if (selectedCable_ >= 0 &&
                 selectedCable_ < static_cast<int>(graph_.cables.size())) {
@@ -438,6 +905,15 @@ protected:
             return;
         }
         QWidget::keyPressEvent(event);
+    }
+
+    void keyReleaseEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Space) {
+            spaceHeld_ = false;
+            setCursor(Qt::ArrowCursor);
+            return;
+        }
+        QWidget::keyReleaseEvent(event);
     }
 
 private:
@@ -617,6 +1093,20 @@ private:
         return true;
     }
 
+    QPointF portCenter(const PortHit& hit) const {
+        if (!hit.valid || hit.nodeIndex >= graph_.nodes.size()) return {};
+        const core::NodeGraphNode& node = graph_.nodes[hit.nodeIndex];
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec) return {};
+        int row = 0;
+        const auto& ports = hit.output ? spec->outputs : spec->inputs;
+        for (size_t i = 0; i < ports.size(); ++i)
+            if (ports[i].name == hit.port) row = static_cast<int>(i);
+        const QRect rect = nodeRect(hit.nodeIndex);
+        return QPointF(hit.output ? rect.right() : rect.left(),
+                       rect.top() + kNodeHeader + 12 + row * kPortRow);
+    }
+
     int cableAt(const QPoint& pos) const {
         for (size_t i = 0; i < graph_.cables.size(); ++i) {
             QPoint from;
@@ -699,53 +1189,6 @@ private:
         changed();
     }
 
-    void showContextMenu(const QPoint& pos, const QPoint& global) {
-        const int nodeIndex = hitNode(pos);
-        if (nodeIndex >= 0) {
-            const uint32_t id = graph_.nodes[nodeIndex].id;
-            if (selected_ != id) {
-                selected_ = id;
-                if (onSelection_) onSelection_();
-            }
-        }
-        QMenu menu(this);
-        QMenu* add = menu.addMenu(QStringLiteral("Add node"));
-        for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
-            QAction* action = add->addAction(QString::fromStdString(spec.label));
-            const QString type = QString::fromStdString(spec.type);
-            connect(action, &QAction::triggered, this, [this, type, pos] {
-                const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
-                if (!spec) return;
-                core::NodeGraphNode node;
-                node.id = graph_.nextNodeId();
-                node.type = type.toStdString();
-                node.width = static_cast<float>(defaultNodeWidth(node.type));
-                node.height = static_cast<float>(defaultNodeHeight(node.type));
-                node.x = std::clamp(pos.x(), 0,
-                                    kCanvasWidth - static_cast<int>(node.width));
-                node.y = std::clamp(pos.y(), 0, kCanvasHeight - 60);
-                node.params = core::defaultParams(*spec);
-                if (node.type == "midi_clip")
-                    node.data = core::json{{"notes", core::json::array()}};
-                else if (node.type == "audio_loop")
-                    node.data = core::json{{"path", ""},
-                                           {"loop_start", 0.0},
-                                           {"loop_end", 1.0}};
-                else if (node.type == "midi_out" || node.type == "midi_clock_out")
-                    node.data = core::json{{"device", ""}};
-                graph_.nodes.push_back(std::move(node));
-                selected_ = graph_.nodes.back().id;
-                if (onSelection_) onSelection_();
-                changed();
-            });
-        }
-        if (selected_ != 0) {
-            menu.addSeparator();
-            QAction* remove = menu.addAction(QStringLiteral("Delete node"));
-            connect(remove, &QAction::triggered, this, [this] { deleteSelected(); });
-        }
-        menu.exec(global);
-    }
 
     void changed() {
         update();
@@ -798,16 +1241,24 @@ private:
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.fillRect(rect(), QColor("#0F1113"));
 
-        for (int x = 0; x < width(); x += 24) {
-            const bool major = x % 120 == 0;
-            painter.setPen(QPen(major ? QColor("#262A2E") : QColor("#191C1F"), 1.0));
-            painter.drawLine(x, 0, x, height());
-        }
-        for (int y = 0; y < height(); y += 24) {
-            const bool major = y % 120 == 0;
-            painter.setPen(QPen(major ? QColor("#262A2E") : QColor("#191C1F"), 1.0));
-            painter.drawLine(0, y, width(), y);
-        }
+        const auto drawGrid = [&](double spacing, const QColor& color) {
+            const double step = spacing * zoom_;
+            if (step < 4.0) return;
+            painter.setPen(QPen(color, 1.0));
+            double offset = std::fmod(pan_.x(), step);
+            if (offset < 0.0) offset += step;
+            for (double x = offset; x < width(); x += step)
+                painter.drawLine(QPointF(x, 0.0), QPointF(x, height()));
+            offset = std::fmod(pan_.y(), step);
+            if (offset < 0.0) offset += step;
+            for (double y = offset; y < height(); y += step)
+                painter.drawLine(QPointF(0.0, y), QPointF(width(), y));
+        };
+        drawGrid(24.0, QColor("#191C1F"));
+        drawGrid(120.0, QColor("#262A2E"));
+
+        painter.save();
+        painter.setTransform(viewTransform());
 
         // Cables first, so nodes sit on top of the wires.
         for (size_t i = 0; i < graph_.cables.size(); ++i) {
@@ -862,8 +1313,10 @@ private:
                 const QPoint a(rect.right(), rect.top() + kNodeHeader + 12 +
                                                     row * kPortRow);
                 QPainterPath path(a);
-                const int bend = std::max(40, std::abs(cableTo_.x() - a.x()) / 2);
-                path.cubicTo(a + QPoint(bend, 0), cableTo_ - QPoint(bend, 0), cableTo_);
+                const int bend = std::max(
+                    40, static_cast<int>(std::abs(cableTo_.x() - a.x()) / 2.0));
+                path.cubicTo(a + QPointF(bend, 0), cableTo_ - QPointF(bend, 0),
+                             cableTo_);
                 painter.setPen(QPen(portColor(type), 2.0, Qt::DashLine));
                 painter.drawPath(path);
                 painter.setPen(Qt::NoPen);
@@ -877,11 +1330,10 @@ private:
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
-            const bool selected = node.id == selected_;
+            const bool selected =
+                selection_.count(node.id) != 0 || node.id == selected_;
             const bool hovered = static_cast<int>(i) == hoverNode_;
             const bool bypass = node.data.is_object() && node.data.value("bypass", false);
-            const bool view = node.data.is_object() && node.data.value("view", false);
-            const bool locked = node.data.is_object() && node.data.value("lock", false);
             const QColor accent = nodeAccent(node.type);
 
             painter.save();
@@ -1007,7 +1459,7 @@ private:
                                    rect.bottom() - kNodeFooter + 1,
                                    rect.width() / 2 - 22, kNodeFooter - 1),
                              Qt::AlignVCenter | Qt::AlignRight,
-                             QStringLiteral("%1 in ? %2 out")
+                             QStringLiteral("%1 in / %2 out")
                                  .arg(static_cast<int>(spec->inputs.size()))
                                  .arg(static_cast<int>(spec->outputs.size())));
 
@@ -1020,6 +1472,15 @@ private:
             }
             painter.restore();
         }
+        painter.restore();
+
+        if (marqueeActive_) {
+            const QRectF selectionRect =
+                QRectF(marqueeStartScreen_, marqueeEndScreen_).normalized();
+            painter.setPen(QPen(QColor("#80FFD2"), 1.0, Qt::DashLine));
+            painter.setBrush(QColor(128, 255, 210, 28));
+            painter.drawRect(selectionRect);
+        }
     }
 
     std::optional<size_t> nodeIndexFor(uint32_t id) const {
@@ -1030,13 +1491,37 @@ private:
 
     core::NodeGraph graph_;
     uint32_t selected_ = 0;
+    std::unordered_set<uint32_t> selection_;
     int hoverNode_ = -1;
     int hoverCable_ = -1;
     int selectedCable_ = -1;
+    QPointF pan_{0.0, 0.0};
+    double zoom_ = 1.0;
+    QTimer* viewSaveTimer_ = nullptr;
+    bool panning_ = false;
+    bool spaceHeld_ = false;
+    QPoint panStartScreen_;
+    QPointF panStart_;
+    bool marqueeActive_ = false;
+    QPoint marqueeStartScreen_;
+    QPoint marqueeEndScreen_;
+    bool rightPending_ = false;
+    bool rightMoved_ = false;
+    QPoint rightPressScreen_;
+    int rightPressNode_ = -1;
+    int rightPressCable_ = -1;
+    bool middlePanning_ = false;
+    int middleCable_ = -1;
+    QPoint middlePressScreen_;
+    std::vector<std::tuple<int, float, float>> dragNodes_;
+    QPointF dragStartGraph_;
     bool cableDrag_ = false;
+    bool cableDragMoved_ = false;
+    bool dragMoved_ = false;
+    PortHit cableDragTarget_;
     uint32_t cableFromNode_ = 0;
     std::string cableFromPort_;
-    QPoint cableTo_;
+    QPointF cableTo_;
     int draggingNode_ = -1;
     QPoint dragOffset_;
     int resizingNode_ = -1;
@@ -1104,8 +1589,25 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         "QPushButton:hover{background:#262829;}"));
     connect(deleteButton, &QPushButton::clicked, this, [this] { deleteSelected(); });
     bar->addWidget(deleteButton);
-    auto* hint = new QLabel(QStringLiteral("Drag from an output port to an input port"),
-                            this);
+
+    auto* homeButton = new QPushButton(QStringLiteral("Home"), this);
+    homeButton->setToolTip(QStringLiteral("Frame all nodes (H)"));
+    homeButton->setStyleSheet(deleteButton->styleSheet());
+    connect(homeButton, &QPushButton::clicked, this,
+            [this] { canvas_->frameAllNodes(); });
+    bar->addWidget(homeButton);
+
+    auto* frameButton = new QPushButton(QStringLiteral("Frame"), this);
+    frameButton->setToolTip(QStringLiteral("Frame selected nodes (F)"));
+    frameButton->setStyleSheet(deleteButton->styleSheet());
+    connect(frameButton, &QPushButton::clicked, this,
+            [this] { canvas_->frameSelectedNodes(); });
+    bar->addWidget(frameButton);
+
+    auto* hint = new QLabel(
+        QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
+                       "drag port to port"),
+        this);
     hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     bar->addWidget(hint, 2);
     root->addLayout(bar);
@@ -1113,11 +1615,10 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     auto* body = new QHBoxLayout();
     body->setSpacing(8);
     canvas_ = new NodeCanvas(graph, this);
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidget(canvas_);
-    body->addWidget(scroll, 1);
+    body->addWidget(canvas_, 1);
+    if (qEnvironmentVariableIsSet("RONA_NODES_FRAME")) {
+        QTimer::singleShot(400, canvas_, [this] { canvas_->frameAllNodes(); });
+    }
 
     auto* side = new QWidget(this);
     side->setObjectName(QStringLiteral("nodeSide"));
@@ -1201,6 +1702,12 @@ void NodeEditorWindow::setGraph(const core::NodeGraph& graph) {
     refreshNodePanel();
 }
 
+void NodeEditorWindow::closeEvent(QCloseEvent* event) {
+    // Persist pan/zoom with the patch even when the user closes without touching a node.
+    if (canvas_) canvas_->saveViewport();
+    QDialog::closeEvent(event);
+}
+
 void NodeEditorWindow::addNode(const QString& type) {
     const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
     if (!spec) return;
@@ -1227,7 +1734,7 @@ void NodeEditorWindow::addNode(const QString& type) {
 }
 
 void NodeEditorWindow::deleteSelected() {
-    canvas_->deleteSelected();
+    canvas_->deleteSelectedNodes();
     refreshNodePanel();
 }
 

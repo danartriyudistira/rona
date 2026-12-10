@@ -68,10 +68,18 @@ struct NodeGraphCable {
     std::string to_port;
 };
 
+struct NodeGraphView {
+    float pan_x = 0.0f;
+    float pan_y = 0.0f;
+    float zoom = 1.0f;
+};
+
 struct NodeGraph {
     int version = 1;
     std::vector<NodeGraphNode> nodes;
     std::vector<NodeGraphCable> cables;
+    /// Editor viewport, persisted with the patch so a project reopens where it was left.
+    NodeGraphView view;
 
     static NodeGraph fromJson(const json& value, std::string* error = nullptr);
     json toJson() const;

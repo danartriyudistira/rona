@@ -209,6 +209,30 @@ Mengadopsi bahasa visual TouchDesigner tanpa menyalin kepadatannya:
   Delete menghapusnya.
 - Grid minor/major lebih halus; node terpilih mendapat glow tipis.
 
+## Node Editor: viewport & interaksi - selesai
+
+Kontrol mouse dan viewport disamakan dengan ritme TouchDesigner:
+
+- **Pan**: drag kiri di kanvas kosong; middle-drag; atau Space + drag kiri. 1:1 mengikuti
+  kursor dan tidak menggeser node.
+- **Zoom**: wheel di kanvas, berpusat di kursor (`0.25x`?`2.5x`). Rumus anchor menjaga
+  titik di bawah kursor tetap.
+- **Frame**: tombol **Home** / `H` untuk semua node, **Frame** / `F` untuk node terpilih.
+- **Seleksi**: klik kiri memilih; Shift/Ctrl + klik menambah/mengurangi; shift-drag kiri
+  di area kosong atau right-drag untuk marquee.
+- **Drag node**: node terpilih bergerak bersama; snap posisi disimpan di graph. Flag
+  `lock` mencegah drag.
+- **Kabel**: drag output ke input, atau klik output lalu klik input. Hover menebalkan,
+  klik memilih, `Delete` menghapus. Middle-click kabel memutus; context menu wire juga
+  menyediakan Disconnect.
+- **Context menu**: right-click node untuk Bypass/Lock/Duplicate/Disconnect/Delete;
+  right-click kanvas kosong untuk Add node di posisi kursor.
+- **Insert operator**: drag satu node ke atas kabel lalu lepas; node disisipkan ke jalur
+  sinyal jika ada port input/output yang kompatibel.
+- **Persistence**: posisi `x/y`, kabel, dan viewport (`view.pan_x`, `view.pan_y`,
+  `view.zoom`) disimpan di graph JSON. File proyek bisa `.rona` (alias lama
+  `.syntetika`); keduanya dibuka oleh Rona.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

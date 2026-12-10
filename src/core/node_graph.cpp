@@ -253,6 +253,11 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             if (node.id != 0 && !node.type.empty()) graph.nodes.push_back(std::move(node));
         }
     }
+    if (const auto view = value.find("view"); view != value.end() && view->is_object()) {
+        graph.view.pan_x = jsonFloat(*view, "pan_x", 0.0f);
+        graph.view.pan_y = jsonFloat(*view, "pan_y", 0.0f);
+        graph.view.zoom = std::clamp(jsonFloat(*view, "zoom", 1.0f), 0.25f, 2.5f);
+    }
     if (const auto it = value.find("cables"); it != value.end() && it->is_array()) {
         for (const json& item : *it) {
             if (!item.is_object()) continue;
@@ -286,7 +291,13 @@ json NodeGraph::toJson() const {
                                   {"to", cable.to},
                                   {"to_port", cable.to_port}});
     }
-    return json{{"version", version}, {"nodes", nodesJson}, {"cables", cablesJson}};
+    json viewJson = json{{"pan_x", view.pan_x},
+                         {"pan_y", view.pan_y},
+                         {"zoom", view.zoom}};
+    return json{{"version", version},
+                {"nodes", nodesJson},
+                {"cables", cablesJson},
+                {"view", std::move(viewJson)}};
 }
 
 const NodeGraphNode* NodeGraph::findNode(uint32_t id) const {
