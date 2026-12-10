@@ -56,6 +56,7 @@ NodeTypeSpec visualNode(std::string type, std::string label,
     spec.type = std::move(type);
     spec.label = std::move(label);
     spec.domain = NodeDomain::Visual;
+    spec.category = NodeCategory::Visual;
     spec.inputs = std::move(inputs);
     spec.outputs = std::move(outputs);
     spec.params = std::move(params);
@@ -70,6 +71,7 @@ NodeTypeSpec audioNode(std::string type, std::string label,
     spec.type = std::move(type);
     spec.label = std::move(label);
     spec.domain = NodeDomain::Audio;
+    spec.category = NodeCategory::Audio;
     spec.inputs = std::move(inputs);
     spec.outputs = std::move(outputs);
     spec.params = std::move(params);
@@ -147,7 +149,7 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "sine"),
          floatParam("freq", "Frequency", 20.0f, 4000.0f, 220.0f),
          floatParam("gain", "Gain", 0.0f, 1.0f, 0.4f)}));
-    out.push_back(audioNode("noise", "Noise", {},
+    out.push_back(audioNode("audio_noise", "Noise (Audio)", {},
                             {{"out", NodePortType::Audio}},
                             {floatParam("gain", "Gain", 0.0f, 1.0f, 0.15f)}));
     out.push_back(audioNode(
@@ -185,6 +187,7 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
          floatParam("gain", "Preview gain", 0.0f, 1.0f, 0.35f),
          choiceParam("wave", "Preview wave", {"sine", "saw", "square"}, "sine")}));
+    out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
         "synth", "Synth", {{"in", NodePortType::Midi}},
         {{"out", NodePortType::Audio}},
@@ -202,7 +205,9 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         "midi_out", "MIDI Out", {{"notes", NodePortType::Midi}}, {},
         {floatParam("channel", "Channel", 1.0f, 16.0f, 1.0f),
          floatParam("offset_ms", "Offset (ms)", -50.0f, 50.0f, 0.0f)}));
+    out.back().category = NodeCategory::Midi;
     out.push_back(audioNode("midi_clock_out", "MIDI Clock Out", {}, {}, {}));
+    out.back().category = NodeCategory::Midi;
 
     return out;
 }
@@ -237,6 +242,15 @@ const NodeTypeSpec* findNodeType(const std::string& type) {
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         if (spec.type == type) return &spec;
     return nullptr;
+}
+
+const char* nodeCategoryLabel(NodeCategory category) {
+    switch (category) {
+        case NodeCategory::Visual: return "VIS";
+        case NodeCategory::Audio: return "AUD";
+        case NodeCategory::Midi: return "MIDI";
+    }
+    return "VIS";
 }
 
 json defaultParams(const NodeTypeSpec& spec) {

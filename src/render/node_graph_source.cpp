@@ -575,7 +575,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 state.phase += static_cast<double>(freq) / sampleRate;
                 state.phase -= std::floor(state.phase);
                 values[index] = waveform(wave, state.phase) * gain;
-            } else if (node.type == "noise") {
+            } else if (node.type == "audio_noise") {
                 state.rng ^= state.rng << 13;
                 state.rng ^= state.rng >> 17;
                 state.rng ^= state.rng << 5;

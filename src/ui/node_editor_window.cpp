@@ -20,6 +20,7 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
@@ -32,6 +33,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStandardItemModel>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -91,25 +93,42 @@ QColor portColor(core::NodePortType type) {
 
 QString nodeTitle(const core::NodeTypeSpec& spec) { return QString::fromStdString(spec.label); }
 
-/// Node family accent, TouchDesigner-style: the border/header colour tells the operator
-/// family apart before reading the label.
-QColor nodeAccent(const std::string& type) {
-    if (type == "midi_clip" || type == "midi_out" || type == "midi_clock_out")
-        return QColor("#B18CFF");
-    if (type == "audio_output") return QColor("#80FFD2");
-    if (type == "envelope" || type == "lfo") return QColor("#6EC6FF");
-    if (type == "audio_loop") return QColor("#FF7A90");
+/// Category accent, TouchDesigner-style: border, header tint and badge use the same
+/// colour, so the operator family is readable before the label is.
+QColor categoryColor(core::NodeCategory category) {
+    switch (category) {
+        case core::NodeCategory::Visual: return QColor("#FFB454");
+        case core::NodeCategory::Audio: return QColor("#6EA8FF");
+        case core::NodeCategory::Midi: return QColor("#B18CFF");
+    }
     return QColor("#FFB454");
 }
 
-QString nodeFamily(const std::string& type) {
-    if (type == "midi_clip" || type == "midi_out" || type == "midi_clock_out")
-        return QStringLiteral("MIDI");
-    if (type == "audio_output") return QStringLiteral("OUT");
-    if (type == "envelope" || type == "lfo") return QStringLiteral("CTRL");
-    if (type == "audio_loop") return QStringLiteral("LOOP");
-    return QStringLiteral("AUDIO");
+QString categoryTitle(core::NodeCategory category) {
+    switch (category) {
+        case core::NodeCategory::Visual: return QStringLiteral("Visual");
+        case core::NodeCategory::Audio: return QStringLiteral("Audio");
+        case core::NodeCategory::Midi: return QStringLiteral("MIDI");
+    }
+    return QStringLiteral("Visual");
 }
+
+/// Small colour dot used as the icon in the Add node menus and the type combo.
+QIcon categoryDot(core::NodeCategory category) {
+    QPixmap pixmap(10, 10);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QColor(12, 14, 16, 190), 1.0));
+    painter.setBrush(categoryColor(category));
+    painter.drawEllipse(QRectF(1.0, 1.0, 8.0, 8.0));
+    painter.end();
+    return QIcon(pixmap);
+}
+
+constexpr core::NodeCategory kCategoryOrder[] = {core::NodeCategory::Visual,
+                                                 core::NodeCategory::Audio,
+                                                 core::NodeCategory::Midi};
 
 QString readableOn(const QString& color) {
     const QColor parsed(color);
@@ -625,8 +644,16 @@ protected:
             });
         } else {
             QMenu* add = menu.addMenu(QStringLiteral("Add node"));
+            std::unordered_map<core::NodeCategory, QMenu*> groups;
+            for (const core::NodeCategory category : kCategoryOrder) {
+                QMenu* group = add->addMenu(categoryTitle(category));
+                group->setIcon(categoryDot(category));
+                groups.emplace(category, group);
+            }
             for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
-                QAction* action = add->addAction(QString::fromStdString(spec.label));
+                QMenu* group = groups.count(spec.category) ? groups[spec.category] : add;
+                QAction* action = group->addAction(categoryDot(spec.category),
+                                                   QString::fromStdString(spec.label));
                 const QString type = QString::fromStdString(spec.type);
                 connect(action, &QAction::triggered, this, [this, type, pos] {
                     const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
@@ -1544,7 +1571,7 @@ private:
                 selection_.count(node.id) != 0 || node.id == selected_;
             const bool hovered = static_cast<int>(i) == hoverNode_;
             const bool bypass = node.data.is_object() && node.data.value("bypass", false);
-            const QColor accent = nodeAccent(node.type);
+            const QColor accent = categoryColor(spec->category);
 
             painter.save();
             if (bypass) painter.setOpacity(0.5);
@@ -1658,11 +1685,31 @@ private:
                 }
             }
 
+            // Category badge, so the group is readable from the card itself.
+            QFont badgeFont = font;
+            badgeFont.setPixelSize(6);
+            badgeFont.setBold(true);
+            painter.setFont(badgeFont);
+            const QString badge =
+                QString::fromLatin1(core::nodeCategoryLabel(spec->category));
+            const QRect badgeRect(rect.left() + 7, rect.bottom() - kNodeFooter + 3,
+                                  painter.fontMetrics().horizontalAdvance(badge) + 8,
+                                  kNodeFooter - 6);
+            QColor badgeFill = accent;
+            badgeFill.setAlpha(48);
+            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.0));
+            painter.setBrush(badgeFill);
+            painter.drawRoundedRect(badgeRect, 2, 2);
+            painter.setPen(accent);
+            painter.drawText(badgeRect, Qt::AlignCenter, badge);
+
             font.setPixelSize(7);
+            font.setBold(false);
             painter.setFont(font);
             painter.setPen(QColor("#6F757C"));
-            painter.drawText(QRect(rect.left() + 8, rect.bottom() - kNodeFooter + 1,
-                                   rect.width() / 2, kNodeFooter - 1),
+            const int typeLeft = badgeRect.right() + 6;
+            painter.drawText(QRect(typeLeft, rect.bottom() - kNodeFooter + 1,
+                                   rect.right() - typeLeft - 62, kNodeFooter - 1),
                              Qt::AlignVCenter | Qt::AlignLeft,
                              QString::fromStdString(node.type));
             painter.drawText(QRect(rect.left() + rect.width() / 2,
@@ -1780,9 +1827,26 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         "border-radius:3px;padding:2px 6px;}"
         "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;"
         "selection-background-color:#2A4A47;}"));
-    for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs())
-        typeCombo_->addItem(QString::fromStdString(spec.label),
-                            QString::fromStdString(spec.type));
+    for (const core::NodeCategory category : kCategoryOrder) {
+        typeCombo_->addItem(categoryTitle(category));
+        if (auto* model = qobject_cast<QStandardItemModel*>(typeCombo_->model())) {
+            if (QStandardItem* header = model->item(typeCombo_->count() - 1)) {
+                header->setFlags(Qt::NoItemFlags);
+                header->setForeground(categoryColor(category));
+                QFont headerFont = header->font();
+                headerFont.setBold(true);
+                header->setFont(headerFont);
+            }
+        }
+        for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
+            if (spec.category != category) continue;
+            typeCombo_->addItem(categoryDot(category),
+                                QStringLiteral("   ") + QString::fromStdString(spec.label),
+                                QString::fromStdString(spec.type));
+        }
+    }
+    // Land on the first real node rather than on a group header.
+    if (typeCombo_->count() > 1) typeCombo_->setCurrentIndex(1);
     bar->addWidget(typeCombo_, 1);
     auto* addButton = new QPushButton(QStringLiteral("Add"), this);
     addButton->setStyleSheet(QStringLiteral(

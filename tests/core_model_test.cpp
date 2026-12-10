@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 #include "core/gain.h"
 #include "core/model.h"
@@ -1046,6 +1047,42 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("node types are grouped by category with unique ids") {
+    std::set<std::string> ids;
+    std::set<NodeCategory> categories;
+    for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
+        REQUIRE(ids.insert(spec.type).second);
+        if (spec.domain == NodeDomain::Visual)
+            REQUIRE(spec.category == NodeCategory::Visual);
+        else
+            REQUIRE((spec.category == NodeCategory::Audio ||
+                     spec.category == NodeCategory::Midi));
+        categories.insert(spec.category);
+    }
+    REQUIRE(categories.size() == 3);
+
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Visual)) == "VIS");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Audio)) == "AUD");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Midi)) == "MIDI");
+
+    // The audio noise node used to share the visual one's id, so it could never resolve.
+    REQUIRE(findNodeType("noise") != nullptr);
+    REQUIRE(findNodeType("noise")->domain == NodeDomain::Visual);
+    REQUIRE(findNodeType("audio_noise") != nullptr);
+    REQUIRE(findNodeType("audio_noise")->domain == NodeDomain::Audio);
+    REQUIRE(findNodeType("audio_noise")->category == NodeCategory::Audio);
+
+    int midi = 0;
+    for (const NodeTypeSpec& spec : nodeTypeSpecs())
+        midi += spec.category == NodeCategory::Midi ? 1 : 0;
+    REQUIRE(midi == 3);
+    REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("midi_clock_out")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("output")->category == NodeCategory::Visual);
+    REQUIRE(findNodeType("particle_morph")->category == NodeCategory::Visual);
 }
 
 TEST_CASE("image node feeds pictures into the graph") {

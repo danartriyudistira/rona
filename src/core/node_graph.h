@@ -14,6 +14,10 @@ using json = nlohmann::json;
 enum class NodePortType { Texture, Audio, Float, Midi };
 enum class NodeDomain { Visual, Audio };
 
+/// Coarse operator family. The editor groups the picker by this and colours the node
+/// frames with it; MIDI nodes are audio-domain nodes that deserve their own group.
+enum class NodeCategory { Visual, Audio, Midi };
+
 struct NodePortSpec {
     std::string name;
     NodePortType type = NodePortType::Float;
@@ -36,6 +40,7 @@ struct NodeTypeSpec {
     std::string type;
     std::string label;
     NodeDomain domain = NodeDomain::Visual;
+    NodeCategory category = NodeCategory::Visual;
     std::vector<NodePortSpec> inputs;
     std::vector<NodePortSpec> outputs;
     std::vector<NodeParamSpec> params;
@@ -45,6 +50,10 @@ struct NodeTypeSpec {
 /// runtime agree without duplicating metadata.
 const std::vector<NodeTypeSpec>& nodeTypeSpecs();
 const NodeTypeSpec* findNodeType(const std::string& type);
+
+/// Short label for a category ("VIS", "AUD", "MIDI"), shared by the picker and the
+/// node cards so both always agree.
+const char* nodeCategoryLabel(NodeCategory category);
 
 /// Builds the default parameter object for a node type.
 json defaultParams(const NodeTypeSpec& spec);

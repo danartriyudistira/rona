@@ -209,6 +209,27 @@ Mengadopsi bahasa visual TouchDesigner tanpa menyalin kepadatannya:
   Delete menghapusnya.
 - Grid minor/major lebih halus; node terpilih mendapat glow tipis.
 
+## Node dikelompokkan per domain - selesai
+
+Node sekarang punya kategori eksplisit di core (`NodeCategory`: Visual, Audio, MIDI), jadi
+editor tidak lagi menebak warna dari nama tipe.
+
+- **Warna aksen** per domain, dipakai di strip kiri, tint header, border saat hover/select,
+  dan glow seleksi: Visual amber `#FFB454`, Audio biru `#6EA8FF`, MIDI ungu `#B18CFF`.
+  Badan kartu tetap gelap supaya teks dan port tetap terbaca.
+- **Badge kategori** di footer kartu (`VIS` / `AUD` / `MIDI`) sewarna aksen, di samping id
+  tipe. Port tetap memakai warna tipe port (video/audio/midi).
+- **Picker bergrup**: combo di toolbar menampilkan header grup Visual/Audio/MIDI (tidak
+  bisa dipilih) dengan titik warna, dan menu klik kanan **Add node** berisi submenu per
+  domain, masing-masing dengan ikon warna yang sama.
+- **Perbaikan id ganda**: node audio noise kini `audio_noise` ("Noise (Audio)"). Sebelumnya
+  id `noise` dipakai dua kali sehingga `findNodeType("noise")` selalu mengembalikan node
+  visual dan Noise audio tidak pernah bisa dipakai. Project lama tidak terpengaruh karena
+  node `noise` lama memang selalu ter-resolve ke node visual.
+- **Test**: setiap tipe punya kategori yang cocok dengan domainnya, semua id unik, tiga
+  node MIDI berkategori MIDI, dan `audio_noise` terpisah dari `noise`.
+- Kategori tidak disimpan ke `.rona` (turunan dari tipe node), jadi format project tetap.
+
 ## Node Editor: viewport & interaksi - selesai
 
 Kontrol mouse dan viewport disamakan dengan ritme TouchDesigner:
