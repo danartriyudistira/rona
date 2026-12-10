@@ -38,6 +38,7 @@ private:
     void refreshNodePanel();
     void notifyChanged();
     void importMidi(uint32_t nodeId);
+    void chooseImage(uint32_t nodeId);
     bool applyMidiFile(uint32_t nodeId, const QString& path);
 
     NodeCanvas* canvas_ = nullptr;

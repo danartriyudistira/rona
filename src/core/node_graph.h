@@ -20,13 +20,14 @@ struct NodePortSpec {
 };
 
 struct NodeParamSpec {
-    enum class Type { Float, Color, Choice };
+    enum class Type { Float, Color, Choice, Bool };
     std::string key;
     std::string label;
     Type type = Type::Float;
     float minimum = 0.0f;
     float maximum = 1.0f;
     float default_value = 0.0f;
+    bool default_bool = false;
     std::string default_text;
     std::vector<std::string> choices;
 };

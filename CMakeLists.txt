@@ -75,6 +75,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/native_audio.h
     src/render/node_graph_source.cpp
     src/render/node_graph_source.h
+    src/render/particle_morph.cpp
+    src/render/particle_morph.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/column_header.cpp

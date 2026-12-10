@@ -79,7 +79,8 @@ int main(int argc, char** argv) {
         window.show();
         if (argc > 1) {
             const QString argument = QString::fromLocal8Bit(argv[1]);
-            if (argument.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
+            if (argument.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive) ||
+                argument.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive))
                 window.openProjectPath(argument);
             else
                 window.addVideo(argument);

@@ -1529,8 +1529,9 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   (`version`, `nodes`, `cables`) di `clip.source.settings.graph`. Metadata tipe node,
   default parameter, validasi port/tipe, deteksi cycle, dan urutan topologis ada di core;
   editor dan runtime memakai metadata yang sama.
-- **Node visual**: Solid, Gradient, Noise, Shape, Transform, Blend, Output. Renderer CPU
-  memakai QPainter/QImage dan hasilnya di-upload ke tekstur OBS (`GS_BGRA`).
+- **Node visual**: Solid, Gradient, Noise, Shape, Image, Particle Morph, Transform, Blend,
+  Output. Renderer CPU memakai QPainter/QImage dan hasilnya di-upload ke tekstur OBS
+  (`GS_BGRA`).
 - **Node audio**: Oscillator, Noise, Filter, Envelope, LFO, Gain/Pan, Audio Output. Audio
   dirender per blok 1024 frame dan dikirim lewat `obs_source_output_audio`, sehingga ikut
   jalur monitoring/volume/pan OBS yang sama dengan sumber lain.
@@ -1549,6 +1550,43 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   Transform) tampil di Preview/Composition; Oscillator 440 Hz melalui Filter/Audio Output
   terukur peak 0.400 dan ~445 Hz; edit warna lewat editor langsung mengubah preview;
   undo mengembalikan graph dan menutup editor. Build bersih, **370 assertion / 41 test case**.
+
+## Particle Morph (modul efek pasir) - selesai
+
+Node visual `particle_morph` memecah satu gambar menjadi butiran pasir, menerbangkannya,
+lalu menyusunnya kembali menjadi gambar kedua. Referensinya editor Particle Morph zlabz
+("pictures that blow away"), termasuk parameter Gerakan/Perjalanan/Lapisan yang sama.
+
+- **Sumber gambar**: node baru **Image** memuat file `.png/.jpg/.webp/.bmp/.gif` dari
+  Inspector node ("Choose image..."). Mode `fit` = `cover`, `contain`, atau `stretch`.
+  File di-cache dan otomatis dimuat ulang kalau ukuran/mtime-nya berubah. Kalau port `a`
+  dan `b` tidak disambung, modul memakai target bawaan (donut -> bintang) supaya tetap
+  bisa dipakai/dilihat tanpa gambar.
+- **Cara kerja**: kedua gambar diambil sampelnya pada grid 2 px (hanya piksel yang cukup
+  pekat), lalu setiap butiran dipasangkan ke titik terdekat di gambar tujuan memakai grid
+  spasial 8 px (mode `nearest`) atau ke titik acak yang sudah diacak (mode `new_place`).
+  Butiran bergerak dengan busur angin, parallax kedalaman, dan easing asimetris; siklus
+  A -> B -> A berjalan terus (ping-pong) sehingga aman untuk loop VJ.
+- **Gerakan**: `Blow strength` (kekuatan tiupan), `Kick speed` (kecepatan tendang/lepas),
+  `Gather speed` (kecepatan kumpul), `Depth` (kedalaman z untuk ukuran/parallax),
+  `Line angle` (arah tiupan + streak garis), plus `Particles`, `Grain size`, `Cycle speed`,
+  `Glow`, `Seed`.
+- **Perjalanan**: `nearest` = butiran pindah sependek mungkin (gambar tetap terbaca),
+  `new_place` = butiran terbang ke posisi baru yang acak.
+- **Lapisan**: `Trackers` (penanda bernomor + label `Z=`), `Hairline` (streak garis tipis),
+  `Planes` (butiran digambar sebagai bidang kecil, bukan titik), `Lines` (garis penghubung
+  antar penanda), `Ruler` (penggaris di tepi bawah), dan `Tracker density` (`sparse` /
+  `dense`). Dua penanda dapat label `LAMP X=.. Y=.. Z=..` dengan glow, seperti referensi.
+- **Warna**: `Tint` mengalikan warna butiran, `Backdrop` + `Backdrop alpha` mengisi latar.
+- **Persistensi**: seluruh parameter ada di `graph.nodes[].params` dan path gambar di
+  `graph.nodes[].data.path`; ikut `.rona`/`.syntetika`, undo, dan round-trip.
+- **Performa**: renderer tetap CPU seperti node visual lain. Diukur di laptop uji
+  (i5-10310U): 5000 butiran ~12-15 ms di 960x540 dan ~25-27 ms di 1280x720; 12000 butiran
+  di 1280x720 ~30-36 ms. Tabel pasir di-cache selama gambarnya tidak berubah, jadi biaya
+  tiap frame tinggal menggambar. Kalau butuh 60 fps di mesin kecil, turunkan resolusi
+  source Nodes (mis. 960x540) atau `Particles`; set `RONA_NODES_DEBUG=1` untuk melihat
+  waktu render per frame di stderr.
+- **Contoh**: `examples/particle-morph.rona` (target bawaan, tanpa file eksternal).
 
 ## Layout panel dockable
 

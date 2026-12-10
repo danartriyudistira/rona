@@ -11,10 +11,12 @@
 #include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QBrush>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -639,6 +641,8 @@ protected:
                     node.params = core::defaultParams(*spec);
                     if (node.type == "midi_clip")
                         node.data = core::json{{"notes", core::json::array()}};
+                    else if (node.type == "image")
+                        node.data = core::json{{"path", ""}};
                     else if (node.type == "audio_loop")
                         node.data = core::json{{"path", ""},
                                                {"loop_start", 0.0},
@@ -1884,6 +1888,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 if (ok) spin->setValue(number);
             } else if (auto* combo = findChild<QComboBox*>(name)) {
                 combo->setCurrentText(value);
+            } else if (auto* check = findChild<QCheckBox*>(name)) {
+                check->setChecked(value != QStringLiteral("0") &&
+                                  value.compare(QStringLiteral("false"), Qt::CaseInsensitive) != 0);
             } else if (core::NodeGraphNode* node = canvas_->graph().findNode(id)) {
                 if (std::getenv("RONA_NODES_DEBUG"))
                     std::fprintf(stderr, "rona-nodes editor probe set %s=%s\n",
@@ -1938,6 +1945,8 @@ void NodeEditorWindow::addNode(const QString& type) {
     node.params = core::defaultParams(*spec);
     if (node.type == "midi_clip")
         node.data = core::json{{"notes", core::json::array()}};
+    else if (node.type == "image")
+        node.data = core::json{{"path", ""}};
     else if (node.type == "audio_loop")
         node.data = core::json{{"path", ""},
                                {"loop_start", 0.0},
@@ -1987,6 +1996,35 @@ void NodeEditorWindow::refreshNodePanel() {
             slider->setObjectName(
                 QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
             paramForm_->addRow(label, slider);
+        } else if (param.type == core::NodeParamSpec::Type::Bool) {
+            auto* check = new QCheckBox(this);
+            check->setObjectName(
+                QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
+            check->setChecked(params.value(param.key, param.default_bool));
+            check->setStyleSheet(QStringLiteral(
+                "QCheckBox{color:#D8D8D8;font-size:10px;spacing:6px;}"
+                "QCheckBox::indicator{width:26px;height:13px;border-radius:6px;"
+                "background:#26292C;border:1px solid #343638;}"
+                "QCheckBox::indicator:checked{background:#3E9E88;border:1px solid #4FB79E;}"));
+            check->setToolTip(QStringLiteral("Right-click resets to %1")
+                                  .arg(param.default_bool ? QStringLiteral("on")
+                                                          : QStringLiteral("off")));
+            connect(check, &QCheckBox::toggled, this,
+                    [this, id = node->id, key = param.key](bool value) {
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            target->params[key] = value;
+                        canvas_->notify();
+                    });
+            check->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(check, &QWidget::customContextMenuRequested, this,
+                    [this, check, id = node->id, key = param.key,
+                     fallback = param.default_bool](const QPoint&) {
+                        check->setChecked(fallback);
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            target->params[key] = fallback;
+                        canvas_->notify();
+                    });
+            paramForm_->addRow(label, check);
         } else if (param.type == core::NodeParamSpec::Type::Choice) {
             auto* combo = new QComboBox(this);
             combo->setObjectName(
@@ -2057,6 +2095,27 @@ void NodeEditorWindow::refreshNodePanel() {
         }
     }
 
+    if (node->type == "image") {
+        const QString path = node->data.is_object()
+                                 ? QString::fromStdString(
+                                       node->data.value("path", std::string()))
+                                 : QString();
+        auto* choose = new QPushButton(QStringLiteral("Choose image..."), this);
+        choose->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+            "border-radius:3px;padding:3px 8px;}"
+            "QPushButton:hover{background:#262829;}"));
+        connect(choose, &QPushButton::clicked, this,
+                [this, id = node->id] { chooseImage(id); });
+        paramForm_->addRow(QStringLiteral("Picture"), choose);
+        auto* name = new QLabel(path.isEmpty() ? QStringLiteral("(none)")
+                                               : QFileInfo(path).fileName(),
+                                this);
+        name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        name->setWordWrap(true);
+        paramForm_->addRow(QString(), name);
+    }
+
     if (node->type == "midi_out" || node->type == "midi_clock_out") {
         auto* device = new QComboBox(this);
         device->addItem(QStringLiteral("(no device)"), QString());
@@ -2095,6 +2154,19 @@ void NodeEditorWindow::refreshNodePanel() {
         });
         paramForm_->addRow(QString(), clear);
     }
+}
+
+void NodeEditorWindow::chooseImage(uint32_t nodeId) {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose image"), QString(),
+        QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"));
+    if (path.isEmpty()) return;
+    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    if (!node || node->type != "image") return;
+    if (!node->data.is_object()) node->data = core::json::object();
+    node->data["path"] = path.toStdString();
+    refreshNodePanel();
+    canvas_->notify();
 }
 
 void NodeEditorWindow::importMidi(uint32_t nodeId) {

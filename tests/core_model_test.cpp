@@ -1048,6 +1048,92 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     REQUIRE(clipH == Catch::Approx(geomH));
 }
 
+TEST_CASE("image node feeds pictures into the graph") {
+    const NodeTypeSpec* spec = findNodeType("image");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Visual);
+    REQUIRE(spec->inputs.empty());
+    REQUIRE(spec->outputs.size() == 1);
+    REQUIRE(spec->outputs[0].type == NodePortType::Texture);
+
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["fit"].get<std::string>() == "cover");
+
+    NodeGraph graph;
+    NodeGraphNode image;
+    image.id = 1;
+    image.type = "image";
+    image.params = defaults;
+    image.data = json{{"path", "C:/pictures/a.png"}};
+    NodeGraphNode morph;
+    morph.id = 2;
+    morph.type = "particle_morph";
+    morph.params = defaultParams(*findNodeType("particle_morph"));
+    NodeGraphNode output;
+    output.id = 3;
+    output.type = "output";
+    graph.nodes = {image, morph, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "a"}, NodeGraphCable{2, "out", 3, "in"}};
+
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.order.size() == 3);
+    REQUIRE(compiled.inputs[1]["a"] == 0);
+
+    const NodeGraph decoded = NodeGraph::fromJson(graph.toJson());
+    REQUIRE(decoded.nodes[0].data["path"].get<std::string>() == "C:/pictures/a.png");
+}
+
+TEST_CASE("particle morph node exposes the module parameters") {
+    const NodeTypeSpec* spec = findNodeType("particle_morph");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Visual);
+    REQUIRE(spec->inputs.size() == 2);
+    REQUIRE(spec->inputs[0].name == "a");
+    REQUIRE(spec->inputs[1].name == "b");
+    REQUIRE(spec->outputs.size() == 1);
+    REQUIRE(spec->outputs[0].type == NodePortType::Texture);
+
+    const json defaults = defaultParams(*spec);
+    for (const char* key : {"particles", "size", "blow", "kick", "gather", "depth", "angle",
+                            "travel", "speed", "glow", "seed", "backdrop_opacity"})
+        REQUIRE(defaults.contains(key));
+    REQUIRE(defaults["blow"].get<float>() == Catch::Approx(80.0f));
+    REQUIRE(defaults["kick"].get<float>() == Catch::Approx(99.0f));
+    REQUIRE(defaults["gather"].get<float>() == Catch::Approx(33.0f));
+    REQUIRE(defaults["depth"].get<float>() == Catch::Approx(80.0f));
+    REQUIRE(defaults["angle"].get<float>() == Catch::Approx(99.0f));
+    REQUIRE(defaults["travel"].get<std::string>() == "nearest");
+    REQUIRE(defaults["density"].get<std::string>() == "dense");
+
+    for (const char* key : {"trackers", "hairline", "planes", "lines"})
+        REQUIRE(defaults[key].is_boolean());
+    REQUIRE(defaults["trackers"].get<bool>());
+    REQUIRE(defaults["hairline"].get<bool>());
+    REQUIRE(defaults["planes"].get<bool>());
+    REQUIRE(defaults["lines"].get<bool>());
+    REQUIRE_FALSE(defaults["ruler"].get<bool>());
+
+    NodeGraph graph;
+    NodeGraphNode morph;
+    morph.id = 1;
+    morph.type = "particle_morph";
+    morph.params = defaults;
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    graph.nodes = {morph, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.order.size() == 2);
+
+    const NodeGraph decoded = NodeGraph::fromJson(graph.toJson());
+    REQUIRE(decoded.nodes.size() == 2);
+    REQUIRE(decoded.nodes[0].params["planes"].get<bool>());
+    REQUIRE(decoded.nodes[0].params["travel"].get<std::string>() == "nearest");
+}
+
 TEST_CASE("node graph round-trips, compiles and rejects invalid cables") {
     NodeGraph graph;
     NodeGraphNode solid;

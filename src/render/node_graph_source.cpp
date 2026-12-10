@@ -23,6 +23,8 @@
 #include <QBrush>
 #include <QColor>
 #include <QImage>
+#include <QImageReader>
+#include <QFileInfo>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -30,6 +32,7 @@
 
 #include "core/node_graph.h"
 #include "platform/midi_output.h"
+#include "render/particle_morph.h"
 
 namespace rona::render {
 namespace {
@@ -56,6 +59,11 @@ QString paramString(const core::json& params, const char* key, const char* fallb
                                                  : QString::fromUtf8(fallback);
 }
 
+bool paramBool(const core::json& params, const char* key, bool fallback) {
+    const auto it = params.find(key);
+    return it != params.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
 QColor paramColor(const core::json& params, const char* key, const char* fallback) {
     QColor color(paramString(params, key, fallback));
     return color.isValid() ? color : QColor(fallback);
@@ -79,6 +87,25 @@ QImage makeNoiseTile(uint32_t seed) {
         }
     }
     return tile;
+}
+
+/// Pictures for the Image node are loaded once and kept; a graph re-renders every frame
+/// and re-reading the file would stall the video thread. The key includes size and mtime,
+/// so replacing the file on disk picks it up without a restart.
+QImage cachedPicture(const QString& path) {
+    static std::unordered_map<std::string, QImage> cache;
+    if (path.isEmpty()) return QImage();
+    const QFileInfo info(path);
+    const std::string key = path.toStdString() + "|" +
+                            std::to_string(info.size()) + "|" +
+                            std::to_string(info.lastModified().toMSecsSinceEpoch());
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    QImage image;
+    if (!image.load(path)) image = QImage();
+    if (cache.size() > 8) cache.clear();
+    cache.emplace(key, image);
+    return image;
 }
 
 QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int width,
@@ -177,6 +204,76 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     painter.setCompositionMode(QPainter::CompositionMode_Multiply);
                 painter.setOpacity(clamp(paramFloat(params, "opacity", 1.0f), 0.0f, 1.0f));
                 painter.drawImage(0, 0, b);
+            }
+        } else if (node.type == "image") {
+            const QString path = node.data.is_object()
+                                     ? QString::fromStdString(
+                                           node.data.value("path", std::string()))
+                                     : QString();
+            const QImage picture = cachedPicture(path);
+            if (!picture.isNull()) {
+                const QString fit = paramString(params, "fit", "cover");
+                QRectF target(0, 0, width, height);
+                if (fit != QStringLiteral("stretch")) {
+                    const double sx = static_cast<double>(width) / picture.width();
+                    const double sy = static_cast<double>(height) / picture.height();
+                    const double scale = fit == QStringLiteral("contain")
+                                             ? std::min(sx, sy)
+                                             : std::max(sx, sy);
+                    const double w = picture.width() * scale;
+                    const double h = picture.height() * scale;
+                    target = QRectF((width - w) * 0.5, (height - h) * 0.5, w, h);
+                }
+                painter.setClipRect(output.rect());
+                painter.drawImage(target, picture);
+                painter.setClipping(false);
+            }
+        } else if (node.type == "particle_morph") {
+            ParticleMorphSettings settings;
+            settings.count = static_cast<int>(
+                std::lround(paramFloat(params, "particles", 7000.0f)));
+            settings.size = paramFloat(params, "size", 2.2f);
+            settings.blow = paramFloat(params, "blow", 80.0f);
+            settings.kick = paramFloat(params, "kick", 99.0f);
+            settings.gather = paramFloat(params, "gather", 33.0f);
+            settings.depth = paramFloat(params, "depth", 80.0f);
+            settings.angle = paramFloat(params, "angle", 99.0f);
+            settings.nearest =
+                paramString(params, "travel", "nearest") != QStringLiteral("new_place");
+            settings.speed = paramFloat(params, "speed", 0.16f);
+            settings.glow = paramFloat(params, "glow", 0.45f);
+            settings.trackers = paramBool(params, "trackers", true);
+            settings.hairline = paramBool(params, "hairline", true);
+            settings.planes = paramBool(params, "planes", true);
+            settings.lines = paramBool(params, "lines", true);
+            settings.ruler = paramBool(params, "ruler", false);
+            settings.dense =
+                paramString(params, "density", "dense") != QStringLiteral("sparse");
+            settings.tint = paramColor(params, "tint", "#FFFFFF");
+            settings.backdrop = paramColor(params, "backdrop", "#000000");
+            settings.backdropOpacity =
+                paramFloat(params, "backdrop_opacity", 0.0f);
+            settings.seed = static_cast<uint32_t>(
+                std::max(0.0f, paramFloat(params, "seed", 7.0f)));
+            // An unwired port must stay null so the module can use its built-in targets;
+            // an empty frame would read as "a picture with nothing in it".
+            auto wiredImage = [&](const char* port) -> QImage {
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt == compiled.inputs.end()) return QImage();
+                if (nodeIt->second.find(port) == nodeIt->second.end()) return QImage();
+                return inputImage(port);
+            };
+            const auto morphStart = std::chrono::steady_clock::now();
+            const QImage morphFrame = renderParticleMorph(settings, wiredImage("a"),
+                                                          wiredImage("b"), time, width, height);
+            painter.drawImage(0, 0, morphFrame);
+            static const bool logTiming = std::getenv("RONA_NODES_DEBUG") != nullptr;
+            if (logTiming) {
+                const auto morphEnd = std::chrono::steady_clock::now();
+                std::fprintf(stderr, "particle-morph %.1f ms grains=%d\n",
+                             std::chrono::duration<double, std::milli>(morphEnd - morphStart)
+                                 .count(),
+                             settings.count);
             }
         } else if (node.type == "output") {
             painter.end();

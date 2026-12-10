@@ -19,6 +19,15 @@ NodeParamSpec floatParam(const char* key, const char* label, float minimum, floa
     return p;
 }
 
+NodeParamSpec boolParam(const char* key, const char* label, bool value) {
+    NodeParamSpec p;
+    p.key = key;
+    p.label = label;
+    p.type = NodeParamSpec::Type::Bool;
+    p.default_bool = value;
+    return p;
+}
+
 NodeParamSpec colorParam(const char* key, const char* label, const char* value) {
     NodeParamSpec p;
     p.key = key;
@@ -101,6 +110,33 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         {{"out", NodePortType::Texture}},
         {choiceParam("mode", "Mode", {"normal", "add", "screen", "multiply"}, "normal"),
          floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(visualNode(
+        "image", "Image", {}, {{"out", NodePortType::Texture}},
+        {choiceParam("fit", "Fit", {"cover", "contain", "stretch"}, "cover")}));
+    out.push_back(visualNode(
+        "particle_morph", "Particle Morph",
+        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("particles", "Particles", 500.0f, 30000.0f, 5000.0f),
+         floatParam("size", "Grain size", 0.6f, 9.0f, 2.2f),
+         floatParam("blow", "Blow strength", 0.0f, 100.0f, 80.0f),
+         floatParam("kick", "Kick speed", 0.0f, 100.0f, 99.0f),
+         floatParam("gather", "Gather speed", 0.0f, 100.0f, 33.0f),
+         floatParam("depth", "Depth", 0.0f, 100.0f, 80.0f),
+         floatParam("angle", "Line angle", 0.0f, 360.0f, 99.0f),
+         choiceParam("travel", "Travel", {"nearest", "new_place"}, "nearest"),
+         floatParam("speed", "Cycle speed", 0.02f, 1.0f, 0.16f),
+         floatParam("glow", "Glow", 0.0f, 1.0f, 0.45f),
+         boolParam("trackers", "Trackers", true),
+         boolParam("hairline", "Hairline", true),
+         boolParam("planes", "Planes", true),
+         boolParam("lines", "Lines", true),
+         boolParam("ruler", "Ruler", false),
+         choiceParam("density", "Tracker density", {"sparse", "dense"}, "dense"),
+         colorParam("tint", "Tint", "#FFFFFF"),
+         colorParam("backdrop", "Backdrop", "#000000"),
+         floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
+         floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
 
@@ -210,6 +246,7 @@ json defaultParams(const NodeTypeSpec& spec) {
             case NodeParamSpec::Type::Float: params[param.key] = param.default_value; break;
             case NodeParamSpec::Type::Color:
             case NodeParamSpec::Type::Choice: params[param.key] = param.default_text; break;
+            case NodeParamSpec::Type::Bool: params[param.key] = param.default_bool; break;
         }
     }
     return params;
