@@ -748,6 +748,7 @@ protected:
         if (port.valid && port.output) {
             cableDrag_ = true;
             cableDragMoved_ = false;
+            cableRewire_ = -1;
             cableDragTarget_ = PortHit{};
             cableFromNode_ = graph_.nodes[port.nodeIndex].id;
             cableFromPort_ = port.port;
@@ -756,14 +757,25 @@ protected:
             return;
         }
 
-        if (hoverCable_ < 0) hoverCable_ = cableAt(pos);
-        if (hoverCable_ >= 0) {
-            selectedCable_ = hoverCable_;
+        const int cableIndex = hoverCable_ >= 0 ? hoverCable_ : cableAt(pos);
+        if (cableIndex >= 0 && cableIndex < static_cast<int>(graph_.cables.size())) {
+            const core::NodeGraphCable cable = graph_.cables[static_cast<size_t>(cableIndex)];
+            selectedCable_ = cableIndex;
             selection_.clear();
             selected_ = 0;
             selectedNoteNode_ = 0;
             selectedNote_ = -1;
             if (onSelection_) onSelection_();
+            // Pressing a wire and dragging pulls its source end, so the cable can be
+            // repointed to another input instead of just sitting there highlighted.
+            cableDrag_ = true;
+            cableDragMoved_ = false;
+            cableDragTarget_ = PortHit{};
+            cableRewire_ = cableIndex;
+            cableRewireCable_ = cable;
+            cableFromNode_ = cable.from;
+            cableFromPort_ = cable.from_port;
+            cableTo_ = toGraph(screen);
             update();
             return;
         }
@@ -1053,14 +1065,40 @@ protected:
         }
         if (cableDrag_) {
             const PortHit target = hitPort(pos);
+            const bool rewiring = cableRewire_ >= 0;
+            const core::NodeGraphCable previous = cableRewireCable_;
             if (target.valid && !target.output) {
                 connectPorts(target);
-                cableDrag_ = false;
-                cableDragTarget_ = PortHit{};
-            } else if (cableDragMoved_) {
-                cableDrag_ = false;
-                cableDragTarget_ = PortHit{};
+                selectedCable_ = -1;
+                if (rewiring && target.nodeIndex < graph_.nodes.size()) {
+                    const uint32_t targetId = graph_.nodes[target.nodeIndex].id;
+                    const bool sameTarget =
+                        previous.to == targetId && previous.to_port == target.port;
+                    const bool connected = std::any_of(
+                        graph_.cables.begin(), graph_.cables.end(),
+                        [&](const core::NodeGraphCable& c) {
+                            return c.from == previous.from &&
+                                   c.from_port == previous.from_port && c.to == targetId &&
+                                   c.to_port == target.port;
+                        });
+                    if (connected && !sameTarget) {
+                        graph_.cables.erase(
+                            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                                           [&](const core::NodeGraphCable& c) {
+                                               return c.from == previous.from &&
+                                                      c.from_port == previous.from_port &&
+                                                      c.to == previous.to &&
+                                                      c.to_port == previous.to_port;
+                                           }),
+                            graph_.cables.end());
+                        changed();
+                    }
+                }
             }
+            cableDrag_ = false;
+            cableDragTarget_ = PortHit{};
+            cableRewire_ = -1;
+            cableRewireCable_ = core::NodeGraphCable{};
             update();
             return;
         }
@@ -1390,7 +1428,10 @@ private:
     }
 
     void connectPorts(const PortHit& target) {
-        if (target.nodeIndex == cableFromNode_) return;
+        if (target.nodeIndex >= graph_.nodes.size()) return;
+        // Compare ids, not indices: node ids and vector indices drift apart as soon as a
+        // node is deleted, which used to reject valid connections.
+        if (graph_.nodes[target.nodeIndex].id == cableFromNode_) return;
         const PortHit from = [&] {
             for (size_t i = 0; i < graph_.nodes.size(); ++i) {
                 if (graph_.nodes[i].id != cableFromNode_) continue;
@@ -1510,20 +1551,23 @@ private:
             const QColor base = portColor(type);
 
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(QColor("#090A0B"), selected ? 6.0 : hovered ? 5.0 : 4.0));
+            painter.setPen(QPen(QColor("#090A0B"), 4.0));
             painter.drawPath(path);
 
+            // Selection stays inside the cable's own colour: a white slab across the
+            // canvas reads as a stray shape rather than as "this wire is selected".
             if (hovered || selected) {
-                QColor glow = selected ? QColor("#FFFFFF") : base;
-                glow.setAlpha(selected ? 90 : 65);
-                painter.setPen(QPen(glow, selected ? 10.0 : 8.0));
+                QColor glow = selected ? base.lighter(125) : base;
+                glow.setAlpha(selected ? 80 : 55);
+                painter.setPen(QPen(glow, selected ? 7.5 : 6.0));
                 painter.drawPath(path);
             }
 
-            QColor line = selected ? QColor("#FFFFFF") : base;
-            if (hovered && !selected) line = line.lighter(135);
-            QPen pen(line, selected ? 3.0 : type == core::NodePortType::Float ? 1.6 : 2.4);
-            if (type == core::NodePortType::Float) pen.setStyle(Qt::DashLine);
+            QColor line = base;
+            if (selected) line = QColor("#F4FFFC");
+            else if (hovered) line = base.lighter(135);
+            QPen pen(line, selected ? 2.6 : type == core::NodePortType::Float ? 1.6 : 2.4);
+            if (type == core::NodePortType::Float && !selected) pen.setStyle(Qt::DashLine);
             painter.setPen(pen);
             painter.drawPath(path);
 
@@ -1774,6 +1818,8 @@ private:
     QPointF dragStartGraph_;
     bool cableDrag_ = false;
     bool cableDragMoved_ = false;
+    int cableRewire_ = -1;
+    core::NodeGraphCable cableRewireCable_;
     bool dragMoved_ = false;
     PortHit cableDragTarget_;
     uint32_t cableFromNode_ = 0;
@@ -1880,7 +1926,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
 
     auto* hint = new QLabel(
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
-                       "drag port to port"),
+                       "drag port to port  ·  drag a wire to rewire"),
         this);
     hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     bar->addWidget(hint, 2);

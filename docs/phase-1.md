@@ -246,6 +246,14 @@ Kontrol mouse dan viewport disamakan dengan ritme TouchDesigner:
 - **Kabel**: drag output ke input, atau klik output lalu klik input. Hover menebalkan,
   klik memilih, `Delete` menghapus. Middle-click kabel memutus; context menu wire juga
   menyediakan Disconnect.
+- **Rewire**: menekan kabel lalu men-drag akan menarik ujung sumbernya; lepas di input
+  lain untuk memindahkan koneksi, lepas di area kosong tidak mengubah apa pun. Klik tanpa
+  drag hanya memilih.
+- **Seleksi kabel** memakai garis putih tipis (2.6 px) dengan glow sewarna kabel, bukan
+  slab putih lebar, supaya tidak terlihat seperti bentuk asing di canvas.
+- **Perbaikan koneksi**: pencarian port sumber kini membandingkan **id node**, bukan
+  index. Sebelumnya drop ke node yang kebetulan index-nya sama dengan id sumber ditolak
+  diam-diam.
 - **Context menu**: right-click node untuk Bypass/Lock/Duplicate/Disconnect/Delete;
   right-click kanvas kosong untuk Add node di posisi kursor.
 - **Insert operator**: drag satu node ke atas kabel lalu lepas; node disisipkan ke jalur
