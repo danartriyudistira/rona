@@ -193,6 +193,22 @@ Cables diperlakukan sebagai plugin, bukan source bawaan:
 - Fallback lama tetap dibaca: `cables.ini` dan `C:\Program Files\cables\cables.exe`.
 - `.syntetika` tetap membawa `cables_patch` dan export HTML beserta asetnya.
 
+## Node editor visual pass - selesai
+
+Mengadopsi bahasa visual TouchDesigner tanpa menyalin kepadatannya:
+
+- **Keluarga node** diberi warna: MIDI ungu, audio amber, control biru, output teal,
+  audio loop merah muda. Border dan header memakai warna keluarga.
+- **Header** berisi judul, tiga flag kecil **B/V/L** (bypass, view, lock), dan aksen
+  kiri. Flag bisa diklik; bypass meredupkan node, lock mencegah drag.
+- **Port** digambar sebagai soket kotak: terisi bila terhubung, kosong bila belum.
+  Label port hanya muncul saat node dipilih atau di-hover agar canvas tidak ramai.
+- **Footer** menampilkan tipe operator (`midi_clip`) dan jumlah port (`1 in ? 0 out`).
+- **Kabel** memakai underlay gelap + warna tipe, lebih tebal untuk audio/video,
+  putus-putus untuk float/control. Hover menebalkan kabel; klik memilih kabel,
+  Delete menghapusnya.
+- Grid minor/major lebih halus; node terpilih mendapat glow tipis.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

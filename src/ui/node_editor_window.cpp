@@ -23,6 +23,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -37,7 +38,8 @@ namespace {
 constexpr int kCanvasWidth = 1500;
 constexpr int kCanvasHeight = 950;
 constexpr int kNodeWidth = 184;
-constexpr int kNodeHeader = 28;
+constexpr int kNodeHeader = 30;
+constexpr int kNodeFooter = 16;
 constexpr int kPortRow = 19;
 constexpr int kNodeMinWidth = 160;
 constexpr int kNodeMinHeight = 70;
@@ -80,6 +82,26 @@ QColor portColor(core::NodePortType type) {
 }
 
 QString nodeTitle(const core::NodeTypeSpec& spec) { return QString::fromStdString(spec.label); }
+
+/// Node family accent, TouchDesigner-style: the border/header colour tells the operator
+/// family apart before reading the label.
+QColor nodeAccent(const std::string& type) {
+    if (type == "midi_clip" || type == "midi_out" || type == "midi_clock_out")
+        return QColor("#B18CFF");
+    if (type == "audio_output") return QColor("#80FFD2");
+    if (type == "envelope" || type == "lfo") return QColor("#6EC6FF");
+    if (type == "audio_loop") return QColor("#FF7A90");
+    return QColor("#FFB454");
+}
+
+QString nodeFamily(const std::string& type) {
+    if (type == "midi_clip" || type == "midi_out" || type == "midi_clock_out")
+        return QStringLiteral("MIDI");
+    if (type == "audio_output") return QStringLiteral("OUT");
+    if (type == "envelope" || type == "lfo") return QStringLiteral("CTRL");
+    if (type == "audio_loop") return QStringLiteral("LOOP");
+    return QStringLiteral("AUDIO");
+}
 
 QString readableOn(const QString& color) {
     const QColor parsed(color);
@@ -132,6 +154,7 @@ public:
                            }),
             graph_.cables.end());
         selected_ = 0;
+        selectedCable_ = -1;
         if (onSelection_) onSelection_();
         changed();
     }
@@ -169,12 +192,38 @@ protected:
         }
         if (event->button() != Qt::LeftButton) return;
 
+        // Header flags: B = bypass, V = view, L = lock.
+        const int flagsNode = hitNode(pos);
+        if (flagsNode >= 0) {
+            const QRect rect = nodeRect(static_cast<size_t>(flagsNode));
+            const char* keys[] = {"bypass", "view", "lock"};
+            for (int f = 0; f < 3; ++f) {
+                if (!flagRect(rect, f).contains(pos)) continue;
+                core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(flagsNode)];
+                if (!node.data.is_object()) node.data = core::json::object();
+                node.data[keys[f]] = !node.data.value(keys[f], false);
+                changed();
+                return;
+            }
+        }
+
         const PortHit port = hitPort(pos);
         if (port.valid && port.output) {
             cableDrag_ = true;
             cableFromNode_ = graph_.nodes[port.nodeIndex].id;
             cableFromPort_ = port.port;
             cableTo_ = pos;
+            update();
+            return;
+        }
+
+        if (hoverCable_ < 0) hoverCable_ = cableAt(pos);
+        if (hoverCable_ >= 0) {
+            selectedCable_ = hoverCable_;
+            selected_ = 0;
+            selectedNoteNode_ = 0;
+            selectedNote_ = -1;
+            if (onSelection_) onSelection_();
             update();
             return;
         }
@@ -193,6 +242,7 @@ protected:
 
         const int nodeIndex = hitNode(pos);
         if (nodeIndex >= 0) {
+            selectedCable_ = -1;
             const uint32_t id = graph_.nodes[nodeIndex].id;
             if (selected_ != id) {
                 selected_ = id;
@@ -255,6 +305,7 @@ protected:
         }
 
         selected_ = 0;
+        selectedCable_ = -1;
         selectedNoteNode_ = 0;
         selectedNote_ = -1;
         if (onSelection_) onSelection_();
@@ -306,12 +357,32 @@ protected:
         }
         if (draggingNode_ >= 0 && draggingNode_ < static_cast<int>(graph_.nodes.size())) {
             core::NodeGraphNode& node = graph_.nodes[draggingNode_];
+            if (node.data.is_object() && node.data.value("lock", false)) return;
             const int w = nodeRect(draggingNode_).width();
             node.x = std::clamp(event->pos().x() - dragOffset_.x(), 0,
                                 kCanvasWidth - w);
             node.y = std::clamp(event->pos().y() - dragOffset_.y(), 0,
                                 kCanvasHeight - 60);
             update();
+            return;
+        }
+
+        const int hover = hitNode(event->pos());
+        if (hover != hoverNode_) {
+            hoverNode_ = hover;
+            update();
+        }
+        const int cable = hover < 0 ? cableAt(event->pos()) : -1;
+        if (cable != hoverCable_) {
+            hoverCable_ = cable;
+            update();
+        }
+        if (hitPort(event->pos()).valid) {
+            setCursor(Qt::CrossCursor);
+        } else if (cable >= 0) {
+            setCursor(Qt::PointingHandCursor);
+        } else {
+            setCursor(Qt::ArrowCursor);
         }
     }
 
@@ -343,6 +414,13 @@ protected:
 
     void keyPressEvent(QKeyEvent* event) override {
         if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            if (selectedCable_ >= 0 &&
+                selectedCable_ < static_cast<int>(graph_.cables.size())) {
+                graph_.cables.erase(graph_.cables.begin() + selectedCable_);
+                selectedCable_ = -1;
+                changed();
+                return;
+            }
             if (selectedNoteNode_ != 0 && selectedNote_ >= 0) {
                 if (core::NodeGraphNode* node = graph_.findNode(selectedNoteNode_)) {
                     std::vector<MidiNote> notes = midiNotes(*node);
@@ -470,7 +548,8 @@ private:
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         const size_t rows = spec ? std::max(spec->inputs.size(), spec->outputs.size()) : 1;
         const int defaultHeight = defaultNodeHeight(node.type);
-        const int computedHeight = kNodeHeader + 7 + static_cast<int>(rows) * kPortRow;
+        const int computedHeight =
+            kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + kNodeFooter;
         const int width = node.width > 0.0f ? static_cast<int>(node.width)
                                             : defaultNodeWidth(node.type);
         const int height = node.height > 0.0f
@@ -481,7 +560,75 @@ private:
 
     QRect midiGridRect(const QRect& nodeRect) const {
         return QRect(nodeRect.left() + 8, nodeRect.top() + kNodeHeader + 38,
-                     nodeRect.width() - 16, nodeRect.height() - kNodeHeader - 46);
+                     nodeRect.width() - 16,
+                     nodeRect.height() - kNodeHeader - 46 - kNodeFooter);
+    }
+
+    static QRect flagRect(const QRect& nodeRect, int index) {
+        constexpr int size = 13;
+        constexpr int gap = 4;
+        constexpr int margin = 7;
+        const int start = nodeRect.right() - margin - (3 * size + 2 * gap);
+        return QRect(start + index * (size + gap), nodeRect.top() + 7, size, 14);
+    }
+
+    bool portConnected(uint32_t nodeId, const std::string& port, bool output) const {
+        for (const core::NodeGraphCable& cable : graph_.cables) {
+            if (output) {
+                if (cable.from == nodeId && cable.from_port == port) return true;
+            } else if (cable.to == nodeId && cable.to_port == port) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool cableGeometry(const core::NodeGraphCable& cable, QPoint* from, QPoint* to,
+                       QPainterPath* path, core::NodePortType* type) const {
+        const auto fromIndex = nodeIndexFor(cable.from);
+        const auto toIndex = nodeIndexFor(cable.to);
+        if (!fromIndex || !toIndex) return false;
+        const core::NodeTypeSpec* fromSpec =
+            core::findNodeType(graph_.nodes[*fromIndex].type);
+        const core::NodeTypeSpec* toSpec =
+            core::findNodeType(graph_.nodes[*toIndex].type);
+        if (!fromSpec || !toSpec) return false;
+        int fromRow = 0;
+        int toRow = 0;
+        core::NodePortType foundType = core::NodePortType::Float;
+        for (size_t i = 0; i < fromSpec->outputs.size(); ++i) {
+            if (fromSpec->outputs[i].name == cable.from_port) {
+                fromRow = static_cast<int>(i);
+                foundType = fromSpec->outputs[i].type;
+            }
+        }
+        for (size_t i = 0; i < toSpec->inputs.size(); ++i) {
+            if (toSpec->inputs[i].name == cable.to_port) toRow = static_cast<int>(i);
+        }
+        const QRect fromRect = nodeRect(*fromIndex);
+        const QRect toRect = nodeRect(*toIndex);
+        *from = QPoint(fromRect.right(), fromRect.top() + kNodeHeader + 12 +
+                                            fromRow * kPortRow);
+        *to = QPoint(toRect.left(), toRect.top() + kNodeHeader + 12 + toRow * kPortRow);
+        path->moveTo(*from);
+        const int bend = std::max(40, std::abs(to->x() - from->x()) / 2);
+        path->cubicTo(*from + QPoint(bend, 0), *to - QPoint(bend, 0), *to);
+        *type = foundType;
+        return true;
+    }
+
+    int cableAt(const QPoint& pos) const {
+        for (size_t i = 0; i < graph_.cables.size(); ++i) {
+            QPoint from;
+            QPoint to;
+            QPainterPath path;
+            core::NodePortType type = core::NodePortType::Float;
+            if (!cableGeometry(graph_.cables[i], &from, &to, &path, &type)) continue;
+            QPainterPathStroker stroker;
+            stroker.setWidth(9.0);
+            if (stroker.createStroke(path).contains(pos)) return static_cast<int>(i);
+        }
+        return -1;
     }
 
     int hitNode(const QPoint& pos) const {
@@ -649,42 +796,53 @@ private:
     void paint() {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.fillRect(rect(), QColor("#121314"));
+        painter.fillRect(rect(), QColor("#0F1113"));
 
-        painter.setPen(QPen(QColor("#1E2020"), 1.0));
-        for (int x = 0; x < width(); x += 24) painter.drawLine(x, 0, x, height());
-        for (int y = 0; y < height(); y += 24) painter.drawLine(0, y, width(), y);
+        for (int x = 0; x < width(); x += 24) {
+            const bool major = x % 120 == 0;
+            painter.setPen(QPen(major ? QColor("#262A2E") : QColor("#191C1F"), 1.0));
+            painter.drawLine(x, 0, x, height());
+        }
+        for (int y = 0; y < height(); y += 24) {
+            const bool major = y % 120 == 0;
+            painter.setPen(QPen(major ? QColor("#262A2E") : QColor("#191C1F"), 1.0));
+            painter.drawLine(0, y, width(), y);
+        }
 
         // Cables first, so nodes sit on top of the wires.
-        for (const core::NodeGraphCable& cable : graph_.cables) {
-            const auto fromIndex = nodeIndexFor(cable.from);
-            const auto toIndex = nodeIndexFor(cable.to);
-            if (!fromIndex || !toIndex) continue;
-            const core::NodeTypeSpec* fromSpec =
-                core::findNodeType(graph_.nodes[*fromIndex].type);
-            const core::NodeTypeSpec* toSpec = core::findNodeType(graph_.nodes[*toIndex].type);
-            if (!fromSpec || !toSpec) continue;
-            int fromRow = 0;
-            int toRow = 0;
+        for (size_t i = 0; i < graph_.cables.size(); ++i) {
+            const core::NodeGraphCable& cable = graph_.cables[i];
+            QPoint from;
+            QPoint to;
+            QPainterPath path;
             core::NodePortType type = core::NodePortType::Float;
-            for (size_t i = 0; i < fromSpec->outputs.size(); ++i)
-                if (fromSpec->outputs[i].name == cable.from_port) {
-                    fromRow = static_cast<int>(i);
-                    type = fromSpec->outputs[i].type;
-                }
-            for (size_t i = 0; i < toSpec->inputs.size(); ++i)
-                if (toSpec->inputs[i].name == cable.to_port) toRow = static_cast<int>(i);
-            const QRect fromRect = nodeRect(*fromIndex);
-            const QRect toRect = nodeRect(*toIndex);
-            const QPoint a(fromRect.right(), fromRect.top() + kNodeHeader + 12 +
-                                                fromRow * kPortRow);
-            const QPoint b(toRect.left(), toRect.top() + kNodeHeader + 12 + toRow * kPortRow);
-            QPainterPath path(a);
-            const int bend = std::max(40, std::abs(b.x() - a.x()) / 2);
-            path.cubicTo(a + QPoint(bend, 0), b - QPoint(bend, 0), b);
-            painter.setPen(QPen(portColor(type), 2.0));
+            if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
+            const bool hovered = static_cast<int>(i) == hoverCable_;
+            const bool selected = static_cast<int>(i) == selectedCable_;
+            const QColor base = portColor(type);
+
             painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor("#090A0B"), selected ? 6.0 : hovered ? 5.0 : 4.0));
             painter.drawPath(path);
+
+            if (hovered || selected) {
+                QColor glow = selected ? QColor("#FFFFFF") : base;
+                glow.setAlpha(selected ? 90 : 65);
+                painter.setPen(QPen(glow, selected ? 10.0 : 8.0));
+                painter.drawPath(path);
+            }
+
+            QColor line = selected ? QColor("#FFFFFF") : base;
+            if (hovered && !selected) line = line.lighter(135);
+            QPen pen(line, selected ? 3.0 : type == core::NodePortType::Float ? 1.6 : 2.4);
+            if (type == core::NodePortType::Float) pen.setStyle(Qt::DashLine);
+            painter.setPen(pen);
+            painter.drawPath(path);
+
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(line);
+            painter.drawEllipse(from, 3, 3);
+            painter.drawEllipse(to, 3, 3);
         }
 
         if (cableDrag_) {
@@ -693,16 +851,24 @@ private:
                 const core::NodeTypeSpec* spec =
                     core::findNodeType(graph_.nodes[*fromIndex].type);
                 int row = 0;
+                core::NodePortType type = core::NodePortType::Float;
                 if (spec)
                     for (size_t i = 0; i < spec->outputs.size(); ++i)
-                        if (spec->outputs[i].name == cableFromPort_) row = static_cast<int>(i);
+                        if (spec->outputs[i].name == cableFromPort_) {
+                            row = static_cast<int>(i);
+                            type = spec->outputs[i].type;
+                        }
                 const QRect rect = nodeRect(*fromIndex);
-                const QPoint a(rect.right(), rect.top() + kNodeHeader + 12 + row * kPortRow);
+                const QPoint a(rect.right(), rect.top() + kNodeHeader + 12 +
+                                                    row * kPortRow);
                 QPainterPath path(a);
                 const int bend = std::max(40, std::abs(cableTo_.x() - a.x()) / 2);
                 path.cubicTo(a + QPoint(bend, 0), cableTo_ - QPoint(bend, 0), cableTo_);
-                painter.setPen(QPen(QColor("#80FFD2"), 1.5, Qt::DashLine));
+                painter.setPen(QPen(portColor(type), 2.0, Qt::DashLine));
                 painter.drawPath(path);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(portColor(type));
+                painter.drawEllipse(a, 4, 4);
             }
         }
 
@@ -712,59 +878,147 @@ private:
             if (!spec) continue;
             const QRect rect = nodeRect(i);
             const bool selected = node.id == selected_;
-            painter.setPen(QPen(selected ? QColor("#80FFD2") : QColor("#343638"),
-                                selected ? 2.0 : 1.0));
-            painter.setBrush(QColor("#1B1C1D"));
-            painter.drawRoundedRect(rect, 5, 5);
+            const bool hovered = static_cast<int>(i) == hoverNode_;
+            const bool bypass = node.data.is_object() && node.data.value("bypass", false);
+            const bool view = node.data.is_object() && node.data.value("view", false);
+            const bool locked = node.data.is_object() && node.data.value("lock", false);
+            const QColor accent = nodeAccent(node.type);
 
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor("#1E2B25"));
-            painter.drawRoundedRect(QRect(rect.left(), rect.top(), rect.width(), kNodeHeader),
-                                    5, 5);
-            painter.fillRect(QRect(rect.left(), rect.top() + kNodeHeader - 4, rect.width(), 4),
-                             QColor("#1E2B25"));
-            painter.setPen(QColor("#D8D8D8"));
+            painter.save();
+            if (bypass) painter.setOpacity(0.5);
+
+            if (selected) {
+                QColor glow = accent;
+                glow.setAlpha(55);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(glow);
+                painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 8, 8);
+            }
+
+            painter.setPen(QPen(selected ? accent
+                                        : hovered ? accent.darker(115)
+                                                  : QColor("#2B2F34"),
+                                selected ? 2.0 : 1.2));
+            painter.setBrush(QColor("#17191C"));
+            painter.drawRoundedRect(rect, 6, 6);
+
+            // Header tint, clipped to the rounded frame.
+            QPainterPath clip;
+            clip.addRoundedRect(rect, 6, 6);
+            painter.save();
+            painter.setClipPath(clip);
+            QColor headerTint = accent;
+            headerTint.setAlpha(bypass ? 18 : 40);
+            painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), kNodeHeader),
+                             headerTint);
+            painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()),
+                             QColor(accent.red(), accent.green(), accent.blue(),
+                                    bypass ? 90 : 200));
+            QColor footerFill("#111315");
+            painter.fillRect(QRect(rect.left(), rect.bottom() - kNodeFooter + 1,
+                                   rect.width(), kNodeFooter - 1),
+                             footerFill);
+            painter.restore();
+
+            painter.setPen(QPen(QColor("#24272B"), 1.0));
+            painter.drawLine(rect.left() + 3, rect.bottom() - kNodeFooter,
+                             rect.right(), rect.bottom() - kNodeFooter);
+
             QFont font = painter.font();
             font.setPixelSize(11);
             font.setBold(true);
             painter.setFont(font);
-            painter.drawText(rect.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                             nodeTitle(*spec));
-            font.setBold(false);
-            font.setPixelSize(9);
+            painter.setPen(bypass ? QColor("#8A8F96") : QColor("#E4E7EA"));
+            const QString title = painter.fontMetrics().elidedText(
+                nodeTitle(*spec), Qt::ElideRight, rect.width() - 66);
+            painter.drawText(QRect(rect.left() + 11, rect.top(), rect.width() - 58,
+                                   kNodeHeader),
+                             Qt::AlignVCenter | Qt::AlignLeft, title);
+
+            const char* flagKeys[] = {"bypass", "view", "lock"};
+            const char* flagLabels[] = {"B", "V", "L"};
+            font.setBold(true);
+            font.setPixelSize(7);
             painter.setFont(font);
+            for (int f = 0; f < 3; ++f) {
+                const QRect flag = flagRect(rect, f);
+                const bool active = node.data.is_object() &&
+                                    node.data.value(flagKeys[f], false);
+                painter.setPen(QPen(active ? accent : QColor("#343A40"), 1.0));
+                painter.setBrush(active ? QColor(accent.red(), accent.green(),
+                                                 accent.blue(), 210)
+                                        : QColor("#202429"));
+                painter.drawRoundedRect(flag, 2, 2);
+                painter.setPen(active ? QColor("#0C0E10") : QColor("#8A9097"));
+                painter.drawText(flag, Qt::AlignCenter, QString::fromLatin1(flagLabels[f]));
+            }
 
             if (node.type == "midi_clip") paintMidiEditor(painter, node, rect);
 
+            const bool showLabels = selected || hovered;
+            font.setBold(false);
+            font.setPixelSize(9);
+            painter.setFont(font);
             for (size_t p = 0; p < spec->inputs.size(); ++p) {
                 const QPoint center(rect.left(), rect.top() + kNodeHeader + 12 +
                                                     static_cast<int>(p) * kPortRow);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(portColor(spec->inputs[p].type));
-                painter.drawEllipse(center, 4, 4);
-                painter.setPen(QColor("#8E8E93"));
-                painter.drawText(QRect(rect.left() + 9, center.y() - 8, rect.width() - 30, 16),
-                                 Qt::AlignVCenter | Qt::AlignLeft,
-                                 QString::fromStdString(spec->inputs[p].name));
+                const bool connected = portConnected(node.id, spec->inputs[p].name, false);
+                const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
+                painter.setPen(QPen(portColor(spec->inputs[p].type), 1.4));
+                painter.setBrush(connected
+                                     ? portColor(spec->inputs[p].type)
+                                     : QColor("#101214"));
+                painter.drawRoundedRect(socket, 2, 2);
+                if (showLabels) {
+                    painter.setPen(QColor("#A7ADB4"));
+                    painter.drawText(QRect(rect.left() + 12, center.y() - 8,
+                                           rect.width() - 32, 16),
+                                     Qt::AlignVCenter | Qt::AlignLeft,
+                                     QString::fromStdString(spec->inputs[p].name));
+                }
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
                 const QPoint center(rect.right(), rect.top() + kNodeHeader + 12 +
                                                      static_cast<int>(p) * kPortRow);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(portColor(spec->outputs[p].type));
-                painter.drawEllipse(center, 4, 4);
-                painter.setPen(QColor("#8E8E93"));
-                painter.drawText(QRect(rect.left() + 30, center.y() - 8, rect.width() - 39, 16),
-                                 Qt::AlignVCenter | Qt::AlignRight,
-                                 QString::fromStdString(spec->outputs[p].name));
+                const bool connected = portConnected(node.id, spec->outputs[p].name, true);
+                const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
+                painter.setPen(QPen(portColor(spec->outputs[p].type), 1.4));
+                painter.setBrush(connected
+                                     ? portColor(spec->outputs[p].type)
+                                     : QColor("#101214"));
+                painter.drawRoundedRect(socket, 2, 2);
+                if (showLabels) {
+                    painter.setPen(QColor("#A7ADB4"));
+                    painter.drawText(QRect(rect.left() + 30, center.y() - 8,
+                                           rect.width() - 42, 16),
+                                     Qt::AlignVCenter | Qt::AlignRight,
+                                     QString::fromStdString(spec->outputs[p].name));
+                }
             }
 
-            // Resize grip in the bottom-right corner.
-            painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
-            for (int k = 1; k <= 3; ++k) {
-                painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
-                                 rect.right() - 2, rect.bottom() - k * 3);
+            font.setPixelSize(7);
+            painter.setFont(font);
+            painter.setPen(QColor("#6F757C"));
+            painter.drawText(QRect(rect.left() + 8, rect.bottom() - kNodeFooter + 1,
+                                   rect.width() / 2, kNodeFooter - 1),
+                             Qt::AlignVCenter | Qt::AlignLeft,
+                             QString::fromStdString(node.type));
+            painter.drawText(QRect(rect.left() + rect.width() / 2,
+                                   rect.bottom() - kNodeFooter + 1,
+                                   rect.width() / 2 - 22, kNodeFooter - 1),
+                             Qt::AlignVCenter | Qt::AlignRight,
+                             QStringLiteral("%1 in ? %2 out")
+                                 .arg(static_cast<int>(spec->inputs.size()))
+                                 .arg(static_cast<int>(spec->outputs.size())));
+
+            if (selected || hovered) {
+                painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
+                for (int k = 1; k <= 3; ++k) {
+                    painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
+                                     rect.right() - 2, rect.bottom() - k * 3);
+                }
             }
+            painter.restore();
         }
     }
 
@@ -776,6 +1030,9 @@ private:
 
     core::NodeGraph graph_;
     uint32_t selected_ = 0;
+    int hoverNode_ = -1;
+    int hoverCable_ = -1;
+    int selectedCable_ = -1;
     bool cableDrag_ = false;
     uint32_t cableFromNode_ = 0;
     std::string cableFromPort_;
