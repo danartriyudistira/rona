@@ -189,6 +189,25 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     elseif(WIN32)
         message(WARNING "vendor/obs/qt missing; run scripts/bootstrap-obs.ps1")
     endif()
+
+    # OBS's Qt runtime ships platform/image plugins but not the TLS backend. Rona's
+    # plugin downloader needs it, so deploy Schannel (system TLS, no OpenSSL DLLs).
+    if(WIN32)
+        get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)
+        if(_rona_qmake)
+            get_filename_component(_rona_qt_bin "${_rona_qmake}" DIRECTORY)
+            set(_rona_qt_tls "${_rona_qt_bin}/../plugins/tls")
+            if(EXISTS "${_rona_qt_tls}/qschannelbackend.dll")
+                add_custom_command(TARGET rona POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                            "$<TARGET_FILE_DIR:rona>/tls"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                            "${_rona_qt_tls}/qschannelbackend.dll"
+                            "$<TARGET_FILE_DIR:rona>/tls/"
+                    COMMENT "Deploying the Qt Schannel TLS backend")
+            endif()
+        endif()
+    endif()
 else()
     message(WARNING "Rona: building UI shell only (run scripts/bootstrap-obs.ps1 first)")
 endif()

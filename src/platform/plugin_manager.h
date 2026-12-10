@@ -40,6 +40,9 @@ public:
 
     QString rootDir() const;
     QString pluginDir(const QString& id) const;
+    /// Short extraction folder on the same drive as the app. Cables ships paths close to
+    /// the Windows MAX_PATH limit, so unpacking directly into a deep install path fails.
+    QString stagingDir(const QString& id) const;
     /// Empty when the plugin is not installed or its executable is missing.
     QString executablePath(const QString& id) const;
     bool isInstalled(const QString& id) const;

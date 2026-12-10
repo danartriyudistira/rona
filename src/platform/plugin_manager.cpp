@@ -13,6 +13,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include <miniz.h>
@@ -66,6 +67,25 @@ QString PluginManager::rootDir() const {
 
 QString PluginManager::pluginDir(const QString& id) const {
     return rootDir() + QLatin1Char('/') + id;
+}
+
+QString PluginManager::stagingDir(const QString& id) const {
+    // Keep the staging path short so the deep node_modules folders in the Cables archive
+    // stay under the Windows MAX_PATH limit while extracting. It has to be on the same
+    // drive as the plugin folder so the final rename stays a fast same-volume move.
+    const QString pluginParent = QFileInfo(pluginDir(id)).absolutePath();
+    const QString driveRoot =
+        pluginParent.size() >= 2 && pluginParent.at(1) == QLatin1Char(':')
+            ? pluginParent.left(3)
+            : QDir::rootPath();
+    const QString preferred = QDir::cleanPath(driveRoot + QStringLiteral("RonaPluginTemp/") + id);
+    if (QDir().mkpath(preferred) || QFileInfo(preferred).isDir()) return preferred;
+
+    const QString fallback =
+        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) +
+        QStringLiteral("/Rona/p/") + id;
+    QDir().mkpath(fallback);
+    return QDir::cleanPath(fallback);
 }
 
 QString PluginManager::executablePath(const QString& id) const {
@@ -159,6 +179,7 @@ bool PluginManager::extractArchive(const QString& archivePath, const QString& ta
 
     QDir().mkpath(targetDir);
     const QString root = QDir(targetDir).absolutePath();
+    const bool debug = qEnvironmentVariableIsSet("RONA_CABLES_DEBUG");
     const mz_uint count = mz_zip_reader_get_num_files(&archive);
     for (mz_uint i = 0; i < count; ++i) {
         mz_zip_archive_file_stat stat{};
@@ -178,6 +199,10 @@ bool PluginManager::extractArchive(const QString& archivePath, const QString& ta
         }
         QDir().mkpath(QFileInfo(target).absolutePath());
         const QByteArray targetPath = QDir::toNativeSeparators(target).toUtf8();
+        if (debug)
+            std::fprintf(stderr, "rona-cables: extract %u/%u %s (%llu)\n", i + 1, count,
+                         name.toUtf8().constData(),
+                         static_cast<unsigned long long>(stat.m_uncomp_size));
         if (!mz_zip_reader_extract_to_file(&archive, i, targetPath.constData(), 0)) {
             mz_zip_reader_end(&archive);
             if (error)
@@ -211,7 +236,7 @@ bool PluginManager::installFromBundled(const QString& id, QString* error) {
         QCoreApplication::applicationDirPath() + QStringLiteral("/installer/plugins/") + id;
     if (!QFileInfo(source).isDir()) return false;
 
-    const QString temporary = pluginDir(id) + QStringLiteral(".tmp");
+    const QString temporary = stagingDir(id);
     QDir(temporary).removeRecursively();
     QDir().mkpath(temporary);
 
@@ -305,11 +330,18 @@ void PluginManager::downloadAndInstall(
             downloadFile_ = nullptr;
         }
         if (!reply) return;
+        const bool debug = qEnvironmentVariableIsSet("RONA_CABLES_DEBUG");
         if (reply->error() != QNetworkReply::NoError) {
+            if (debug)
+                std::fprintf(stderr, "rona-cables: download error: %s\n",
+                             reply->errorString().toUtf8().constData());
             QFile::remove(pendingArchive_);
             finishDownload(false, reply->errorString());
             return;
         }
+        if (debug)
+            std::fprintf(stderr, "rona-cables: download finished, archive %lld bytes\n",
+                         static_cast<long long>(QFileInfo(pendingArchive_).size()));
 
         QFile archive(pendingArchive_);
         if (!archive.open(QIODevice::ReadOnly)) {
@@ -325,6 +357,9 @@ void PluginManager::downloadAndInstall(
         }
         archive.close();
         const QString digest = QString::fromLatin1(hash.result().toHex());
+        if (debug)
+            std::fprintf(stderr, "rona-cables: sha256 %s expected %s\n",
+                         digest.toUtf8().constData(), expectedHash.toUtf8().constData());
         if (digest.compare(expectedHash, Qt::CaseInsensitive) != 0) {
             QFile::remove(pendingArchive_);
             finishDownload(false,
@@ -332,27 +367,37 @@ void PluginManager::downloadAndInstall(
             return;
         }
 
-        const QString temporary = pluginDir(pendingId_) + QStringLiteral(".tmp");
+        const QString temporary = stagingDir(pendingId_);
         QDir(temporary).removeRecursively();
         QString error;
+        if (debug) std::fprintf(stderr, "rona-cables: extracting to %s\n", temporary.toUtf8().constData());
         if (!extractArchive(pendingArchive_, temporary, &error)) {
+            if (debug)
+                std::fprintf(stderr, "rona-cables: extract failed: %s\n",
+                             error.toUtf8().constData());
             QDir(temporary).removeRecursively();
             QFile::remove(pendingArchive_);
             finishDownload(false, error);
             return;
         }
         if (!writeManifest(*entry, temporary)) {
+            if (debug) std::fprintf(stderr, "rona-cables: manifest write failed\n");
             QDir(temporary).removeRecursively();
             QFile::remove(pendingArchive_);
             finishDownload(false, QStringLiteral("plugin.json tidak bisa ditulis."));
             return;
         }
+        if (debug) std::fprintf(stderr, "rona-cables: manifest written, moving into place\n");
         if (!moveIntoPlace(temporary, pluginDir(pendingId_), &error)) {
+            if (debug)
+                std::fprintf(stderr, "rona-cables: move failed: %s\n",
+                             error.toUtf8().constData());
             QDir(temporary).removeRecursively();
             QFile::remove(pendingArchive_);
             finishDownload(false, error);
             return;
         }
+        if (debug) std::fprintf(stderr, "rona-cables: installed\n");
         QFile::remove(pendingArchive_);
 
         Preferences::instance().plugins[pendingId_.toStdString()].enabled = true;
