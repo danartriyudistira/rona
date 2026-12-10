@@ -7202,6 +7202,31 @@ void MainWindow::rebuildInspector() {
                                              QStringLiteral("No patch file"));
         addRow(src, QStringLiteral("Patch"), patchRow.wrap);
 
+        const bool remoteCables = currentUrl.startsWith(QStringLiteral("http://")) ||
+                                  currentUrl.startsWith(QStringLiteral("https://"));
+        auto* urlWrap = new QWidget(clipBody_);
+        auto* urlLayout = new QHBoxLayout(urlWrap);
+        urlLayout->setContentsMargins(0, 0, 0, 0);
+        urlLayout->setSpacing(4);
+        auto* urlEdit = new QLineEdit(remoteCables ? currentUrl : QString(), urlWrap);
+        urlEdit->setPlaceholderText(QStringLiteral("https://cables.gl/view/…"));
+        urlEdit->setToolTip(
+            QStringLiteral("Public Cables view URL. Leave empty when using a local export."));
+        urlLayout->addWidget(urlEdit, 1);
+        addRow(src, QStringLiteral("URL"), urlWrap);
+        connect(urlEdit, &QLineEdit::editingFinished, this,
+                [this, applyValues, urlEdit, exportRow] {
+                    const QString text = urlEdit->text().trimmed();
+                    if (!text.startsWith(QStringLiteral("http://")) &&
+                        !text.startsWith(QStringLiteral("https://")))
+                        return;
+                    applyValues(core::json{{"url", text.toStdString()},
+                                           {"local_file", false},
+                                           {"cables_export", ""}});
+                    exportRow.edit->clear();
+                    setStatusNotice(QStringLiteral("Cables view URL attached"), 3.0);
+                });
+
         auto* pluginRow = new QWidget(clipBody_);
         auto* pluginLayout = new QHBoxLayout(pluginRow);
         pluginLayout->setContentsMargins(0, 0, 0, 0);
@@ -7243,7 +7268,7 @@ void MainWindow::rebuildInspector() {
         src->addLayout(buttonRow);
 
         connect(exportRow.browse, &QPushButton::clicked, this,
-                [this, applyValues, exportRow, clipId = clip.id] {
+                [this, applyValues, exportRow, urlEdit, clipId = clip.id] {
                     QString start;
                     if (!exportRow.edit->text().isEmpty()) {
                         start = QFileInfo(exportRow.edit->text()).absolutePath();
@@ -7256,6 +7281,7 @@ void MainWindow::rebuildInspector() {
                                            {"local_file", true},
                                            {"cables_export", file.toStdString()}});
                     exportRow.edit->setText(QDir::toNativeSeparators(file));
+                    urlEdit->clear();
                     watchCablesExport(QFileInfo(file).absoluteFilePath(), clipId);
                     setStatusNotice(QStringLiteral("Cables export attached"), 3.0);
                 });

@@ -191,6 +191,19 @@ Cables diperlakukan sebagai plugin, bukan source bawaan:
 - Fallback lama tetap dibaca: `cables.ini` dan `C:\Program Files\cables\cables.exe`.
 - `.syntetika` tetap membawa `cables_patch` dan export HTML beserta asetnya.
 
+## Contoh Cables: GltfLoader - selesai
+
+`examples/cables-gltf-loader.syntetika` memakai patch publik
+[GltfLoader Example](https://cables.gl/edit/Wy3aN4):
+
+- Export HTML Cables beserta `DamagedHelmet.glb`, `js/patch.js`, dan aset lain ikut
+  dipaketkan ke `.syntetika`; clip tampil offline tanpa plugin.
+- Panel Clip menambah baris **URL** untuk memutar patch publik lewat
+  `https://cables.gl/view/<id>`; mengisi URL akan melepas export lokal.
+- Project yang menyimpan halaman HTML sebagai path relatif sekarang di-resolve kembali
+  ke file hasil ekstraksi saat dibuka (sebelumnya hanya URL `file://` yang ditulis ulang).
+- Plugin Cables hanya perlu untuk mengedit patch lewat tombol **Editor**.
+
 ## Preview interaktif (Browser) — selesai
 
 - `PreviewDisplay` meneruskan mouse press/release/move, wheel, keyboard, dan focus ke sumber

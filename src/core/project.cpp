@@ -160,6 +160,13 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
                 if (isFileUrl(current)) {
                     const auto found = mapping.find(fileUrlToPath(current));
                     if (found != mapping.end()) *url = pathToFileUrl(found->second);
+                } else if (!current.empty() &&
+                           current.find("://") == std::string::npos &&
+                           current.rfind("data:", 0) != 0) {
+                    // Saved projects store a packaged page as a project-relative path
+                    // (`folder/index.html`). Resolve it back to the extracted file.
+                    const auto found = mapping.find(current);
+                    if (found != mapping.end()) *url = pathToFileUrl(found->second);
                 }
             }
         }
