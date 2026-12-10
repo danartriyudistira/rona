@@ -7415,7 +7415,8 @@ void MainWindow::rebuildInspector() {
                 return;
             }
             QStringList args;
-            if (!patchPath.isEmpty() && QFileInfo::exists(patchPath)) args << patchPath;
+            if (!patchPath.isEmpty() && QFileInfo::exists(patchPath))
+                args << QStringLiteral("--patch=%1").arg(patchPath);
             if (!QProcess::startDetached(app, args)) {
                 setStatusNotice(QStringLiteral("Could not start Cables: %1").arg(app), 5.0);
                 return;

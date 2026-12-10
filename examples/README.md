@@ -10,8 +10,9 @@ Contoh integrasi Cables di Rona, memakai patch publik
   dan aset lainnya di dalam paket `.syntetika`.
 - Jadi contoh ini **offline**: tidak perlu internet dan tidak perlu plugin Cables untuk
   memutar clip.
-- Plugin Cables Standalone hanya dibutuhkan untuk mengedit patch lewat tombol **Editor**
-  (setelah file `.cables` di-attach di panel Clip > Patch).
+- Patch `.cables` juga ikut dipaketkan, jadi tombol **Editor** langsung membuka
+  `GltfLoader.cables` dengan semua node-nya di Cables Standalone.
+- Plugin Cables Standalone dibutuhkan untuk mengedit patch tersebut.
 
 Cara mencoba:
 
@@ -25,7 +26,11 @@ Cara mencoba:
 
 Untuk mengedit patch:
 
-1. Buka `GltfLoader.cables` dari folder patch Cables Anda di Cables Standalone.
-2. Simpan/ekspor ulang ke HTML.
-3. Di Rona, panel Clip > **Patch** untuk attach file `.cables`, dan **Export** untuk
-   attach HTML hasil ekspor.
+1. Klik **Editor** di panel Clip. Cables Standalone terbuka dengan patch yang sudah
+   diekstrak dari project.
+2. Edit node, lalu simpan/ekspor ulang ke HTML.
+3. Di Rona, **Reload export** memuat ulang hasil ekspor.
+
+Catatan: patch asli menunjuk `DamagedHelmet.glb` di folder
+`Visual Asset/GLTF` pada mesin ini. Kalau project dipindah ke mesin lain, buka patch
+di Cables dan arahkan ulang port `glb File` ke `GltfLoaderPatch/assets/DamagedHelmet.glb`.
