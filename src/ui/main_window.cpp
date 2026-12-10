@@ -344,8 +344,18 @@ QString sourceTypeLabel(const core::json& source) {
     return id;
 }
 
-/// Catalogue offered in Sources and the Add-source menu. Cables only appears after its
-/// plugin has been downloaded and enabled.
+/// Sources whose content always comes from a file. They stay in the label table so
+/// existing clips still read "Media File", "Media (native)" and "Image", but they are
+/// not offered in the Sources browser: files are added by dropping them on the Files
+/// panel or a clip cell.
+bool isFileLoadedSource(const char* id) {
+    return QLatin1String(id) == QLatin1String("ffmpeg_source") ||
+           QLatin1String(id) == QLatin1String("rona_media") ||
+           QLatin1String(id) == QLatin1String("image_source");
+}
+
+/// Catalogue offered in Sources and the Add-source menu. File-loaded sources are skipped;
+/// Cables only appears after its plugin has been downloaded and enabled.
 std::vector<CuratedSource> availableSources() {
     std::vector<CuratedSource> sources;
     const PluginManager& plugins = PluginManager::instance();
@@ -354,6 +364,7 @@ std::vector<CuratedSource> availableSources() {
                         plugins.isEnabled(QStringLiteral("cables"));
     bool cablesAdded = false;
     for (const CuratedSource& entry : kCuratedSources) {
+        if (isFileLoadedSource(entry.id)) continue;
         sources.push_back(entry);
         if (cables && !cablesAdded && QLatin1String(entry.id) == QLatin1String("rona_nodes")) {
             sources.push_back({"Cables", "cables"});
@@ -1398,7 +1409,8 @@ void MainWindow::buildUi() {
     auto* sourcesLayout = new QVBoxLayout(sourcesPage);
     sourcesLayout->setContentsMargins(6, 6, 6, 6);
     auto* sourcesHint =
-        new QLabel(QStringLiteral("Double-click to add a source clip · drag one onto an empty cell"),
+        new QLabel(QStringLiteral("Double-click to add · drag onto an empty cell · "
+                                  "media and images come from Files"),
                    sourcesPage);
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);

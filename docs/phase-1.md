@@ -99,8 +99,10 @@ save/load (pilar 5).
   (forward compatible) karena `obs-browser` diimpor terhadap Qt 6.11. `obs-frontend-api.dll`
   ikut dibawa. `scripts/bootstrap-obs.ps1` mengekstrak `vendor/obs/qt`; CMake menyalinnya
   setelah stage.
-- Tab **Sources** menampilkan daftar: Media File, Image, Text, Color, Browser, Camera,
-  Window/Monitor/Game Capture. Dobel-klik menambahkan clip ke layer terpilih.
+- Tab **Sources** hanya menampilkan sumber yang tidak berasal dari file: Text, Color,
+  HTML, Nodes, Camera, Audio Input, Window/Monitor/Game Capture. Media, gambar, dan file
+  HTML dimuat lewat tab **Files** (dobel-klik atau drag ke sel). Dobel-klik item Sources
+  menambahkan clip ke layer terpilih.
 - Browser default memakai `data:text/html,...` sehingga langsung tampil.
 - Gate: media, image, text, color, browser semuanya tampil dan tidak gagal modul.
 
@@ -619,8 +621,9 @@ Bukti: `docs/phase-1-preview.png`.
   file dialog menaruh clip langsung di sel itu, bukan di kolom kosong pertama layer aktif.
 - **Drag dari tab Sources** ke sel kosong: item daftar membawa MIME
   `application/x-rona-source` berisi id OBS; sel kosong menerimanya dan memanggil
-  `addCuratedSourceAt` (Media File tetap membuka dialog file). Sel yang sudah terisi
-  menolak drop source agar tidak menimpa clip.
+  `addCuratedSourceAt`. Media/gambar tidak ada di daftar itu, jadi file tetap masuk lewat
+  drag dari Explorer atau tab Files. Sel yang sudah terisi menolak drop source agar tidak
+  menimpa clip.
 - **Drag & drop** file dari Explorer ke sel mana pun: video
   (`mov/mp4/m4v/mkv/webm/avi/mxf`) menjadi `ffmpeg_source`, gambar
   (`png/jpg/jpeg/gif/webp/bmp`) menjadi `image_source`. File tambahan mengisi sel kosong
