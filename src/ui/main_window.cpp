@@ -57,6 +57,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
@@ -3738,6 +3739,116 @@ void MainWindow::reloadCablesForPath(const QString& path) {
         cablesWatcher_->addPath(path);
 }
 
+void MainWindow::watchCablesFolder(const QString& path, uint64_t clipId) {
+    if (path.isEmpty() || clipId == 0 || !QFileInfo(path).isDir()) return;
+    if (!cablesWatcher_) {
+        cablesWatcher_ = new QFileSystemWatcher(this);
+        connect(cablesWatcher_, &QFileSystemWatcher::fileChanged, this,
+                [this](const QString& changed) { reloadCablesForPath(changed); });
+        connect(cablesWatcher_, &QFileSystemWatcher::directoryChanged, this,
+                [this](const QString& changed) { scanCablesFolder(changed); });
+    }
+    cablesFolderWatch_[path] = clipId;
+    if (!cablesWatcher_->directories().contains(path)) cablesWatcher_->addPath(path);
+    QTimer::singleShot(0, this, [this, path] { scanCablesFolder(path); });
+}
+
+void MainWindow::scanCablesFolder(const QString& path) {
+    const auto it = cablesFolderWatch_.find(path);
+    if (it == cablesFolderWatch_.end()) return;
+    const uint64_t clipId = it->second;
+
+    QDir dir(path);
+    if (!dir.exists()) return;
+
+    QString html;
+    const QString index = dir.absoluteFilePath(QStringLiteral("index.html"));
+    if (QFileInfo::exists(index)) html = index;
+    if (html.isEmpty()) {
+        for (const QFileInfo& info :
+             dir.entryInfoList({QStringLiteral("*.html"), QStringLiteral("*.htm")},
+                               QDir::Files, QDir::Time)) {
+            html = info.absoluteFilePath();
+            break;
+        }
+    }
+    QString patch;
+    for (const QFileInfo& info :
+         dir.entryInfoList({QStringLiteral("*.cables")}, QDir::Files, QDir::Time)) {
+        patch = info.absoluteFilePath();
+        break;
+    }
+    if (html.isEmpty() && patch.isEmpty()) return;
+
+    core::json settings;
+    bool found = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (const auto& layer : comp_.layers) {
+            for (const auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                settings = slot->source.value("settings", core::json::object());
+                found = true;
+            }
+        }
+    }
+    if (!found) return;
+
+    bool changed = false;
+    if (!html.isEmpty()) {
+        const QString current = QString::fromStdString(
+            settings.value("cables_export", std::string()));
+        if (current.isEmpty() ||
+            QFileInfo(current).absoluteFilePath() != QFileInfo(html).absoluteFilePath()) {
+            settings["cables_export"] = html.toStdString();
+            settings["url"] = fileUrl(html);
+            settings["local_file"] = true;
+            changed = true;
+        }
+    }
+    if (!patch.isEmpty()) {
+        const QString current =
+            QString::fromStdString(settings.value("cables_patch", std::string()));
+        if (current.isEmpty() ||
+            QFileInfo(current).absoluteFilePath() != QFileInfo(patch).absoluteFilePath()) {
+            settings["cables_patch"] = patch.toStdString();
+            changed = true;
+        }
+    }
+    if (!changed) return;
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (auto& layer : comp_.layers) {
+            for (auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                if (!slot->source.contains("settings") ||
+                    !slot->source["settings"].is_object())
+                    slot->source["settings"] = core::json::object();
+                slot->source["settings"] = settings;
+            }
+        }
+    }
+    render::SourceUpdate update;
+    update.clip_id = clipId;
+    update.id = "browser_source";
+    update.settings = settings;
+    render::sendSourceUpdate(mix_, std::move(update));
+    if (!html.isEmpty()) watchCablesExport(html, clipId);
+    if (lastCell_) {
+        uint64_t selected = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const auto& clips = comp_.layers[lastCell_->first].clips;
+            if (lastCell_->second >= 0 &&
+                lastCell_->second < static_cast<int>(clips.size()) && clips[lastCell_->second])
+                selected = clips[lastCell_->second]->id;
+        }
+        if (selected == clipId) rebuildInspector();
+    }
+    setStatusNotice(QStringLiteral("Cables patch/export updated from folder"), 2.0);
+}
+
 void MainWindow::registerCablesWatches() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     for (const auto& layer : comp_.layers) {
@@ -3751,6 +3862,9 @@ void MainWindow::registerCablesWatches() {
             if (path.isEmpty())
                 path = QString::fromStdString(settings.value("cables_export", std::string()));
             watchCablesExport(path, slot->id);
+            const QString folder =
+                QString::fromStdString(settings.value("cables_folder", std::string()));
+            if (!folder.isEmpty()) watchCablesFolder(folder, slot->id);
         }
     }
 }
@@ -7308,6 +7422,44 @@ void MainWindow::rebuildInspector() {
         const PathRow patchRow = makePathRow(QDir::toNativeSeparators(patchPath),
                                              QStringLiteral("No patch file"));
         addRow(src, QStringLiteral("Patch"), patchRow.wrap);
+
+        // A new Cables clip gets its own workspace. Saving a `.cables` patch or exporting
+        // `index.html` there attaches both automatically; no manual file picking.
+        const bool hasMedia = !exportPath.isEmpty() || !patchPath.isEmpty();
+        QString workspace = QString::fromStdString(settings.value("cables_folder", ""));
+        if (workspace.isEmpty() && !hasMedia) {
+            workspace = Paths::contentDir() + QStringLiteral("/Cables/") +
+                        QUuid::createUuid().toString(QUuid::WithoutBraces);
+            QDir().mkpath(workspace);
+            applyValues(core::json{{"cables_folder", workspace.toStdString()}});
+        }
+        if (!workspace.isEmpty()) {
+            auto* folderWrap = new QWidget(clipBody_);
+            auto* folderLayout = new QHBoxLayout(folderWrap);
+            folderLayout->setContentsMargins(0, 0, 0, 0);
+            folderLayout->setSpacing(4);
+            auto* folderEdit =
+                new QLineEdit(QDir::toNativeSeparators(workspace), folderWrap);
+            folderEdit->setReadOnly(true);
+            auto* reveal = new QPushButton(QStringLiteral("Reveal"), folderWrap);
+            auto* scan = new QPushButton(QStringLiteral("Scan"), folderWrap);
+            reveal->setFixedHeight(22);
+            scan->setFixedHeight(22);
+            folderLayout->addWidget(folderEdit, 1);
+            folderLayout->addWidget(reveal);
+            folderLayout->addWidget(scan);
+            addRow(src, QStringLiteral("Folder"), folderWrap);
+            connect(reveal, &QPushButton::clicked, this, [workspace] {
+                QDesktopServices::openUrl(QUrl::fromLocalFile(workspace));
+            });
+            connect(scan, &QPushButton::clicked, this, [this, workspace] {
+                scanCablesFolder(workspace);
+            });
+            watchCablesFolder(workspace, clip.id);
+            addNote(src, QStringLiteral(
+                             "Simpan patch .cables dan export HTML (index.html) ke folder "
+                             "ini. Rona memuat patch dan output secara otomatis."));
+        }
 
         const bool remoteCables = currentUrl.startsWith(QStringLiteral("http://")) ||
                                   currentUrl.startsWith(QStringLiteral("https://"));

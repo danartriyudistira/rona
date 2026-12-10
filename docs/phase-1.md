@@ -206,6 +206,14 @@ Cables diperlakukan sebagai plugin, bukan source bawaan:
   argumen `--patch=<file>`; contoh GltfLoader ikut membawa `.cables` sehingga node langsung
   terbuka.
 - Clip Cables sekarang memakai **Virtual Input** yang sama dengan HTML: Scroll, Mouse X/Y,
+- Clip Cables baru mendapat **workspace** di `Documents/Rona/Cables/<uuid>/`. Panel
+  menampilkan Folder (Reveal/Scan). Saat user menyimpan `.cables` dan export
+  `index.html` ke folder itu, RONA meng-attach patch dan output secara otomatis
+  (folder watcher), lalu ikut memaketkan keduanya saat project disimpan.
+- Editor membuka patch yang sudah ter-attach dengan `--patch=`. Untuk clip baru yang
+  belum punya patch, Cables terbuka kosong; user membuat node lalu menyimpan/export
+  ke workspace. Cables Standalone tidak menyediakan output video eksternal, jadi
+  RONA menampilkan HTML hasil export, bukan frame live dari editor.
   dan Click left/middle/right, termasuk rekaman gerakan mouse.
 
 ## Preview interaktif (Browser) — selesai

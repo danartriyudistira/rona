@@ -157,6 +157,10 @@ private:
     /// Cables clips: reload the exported page when the file changes (editor workflow).
     void watchCablesExport(const QString& path, uint64_t clipId);
     void reloadCablesForPath(const QString& path);
+    /// Watch a per-clip Cables workspace: when the user saves a `.cables` patch or exports
+    /// `index.html` there, attach both to the clip automatically.
+    void watchCablesFolder(const QString& path, uint64_t clipId);
+    void scanCablesFolder(const QString& path);
     void registerCablesWatches();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
@@ -453,6 +457,7 @@ private:
     /// Cables: reload the browser page when the exported HTML changes on disk.
     QFileSystemWatcher* cablesWatcher_ = nullptr;
     std::unordered_map<QString, uint64_t> cablesWatch_;
+    std::unordered_map<QString, uint64_t> cablesFolderWatch_;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 
