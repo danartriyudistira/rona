@@ -1442,6 +1442,8 @@ void MainWindow::buildUi() {
             addVideo(path);
         else if (isImageFile(path))
             placeClip(makeImageClip(path));
+        else if (isHtmlFile(path))
+            placeClip(makeBrowserClip(path));
     });
 
     auto makePanelDock = [this](const QString& title, const QString& objectName,
