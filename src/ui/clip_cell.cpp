@@ -320,7 +320,11 @@ void ClipCell::mouseReleaseEvent(QMouseEvent* event) {
 
 void ClipCell::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
-    if (regionAt(event->pos()) == Region::Title) startRename();
+    switch (regionAt(event->pos())) {
+        case Region::Thumbnail: emit openRequested(); break;
+        case Region::Title: startRename(); break;
+        default: break;
+    }
 }
 
 void ClipCell::enterEvent(QEnterEvent* event) {

@@ -1476,9 +1476,9 @@ void MainWindow::buildUi() {
     status_ = new QLabel(QStringLiteral("Ready"), this);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
-        QStringLiteral("1-9 columns  ·  click triggers  ·  Live: edits go to output  ·  Studio: "
-                       "Take (Ctrl+Enter) sends preview to program  ·  right-click empty cell to "
-                       "add a source"),
+        QStringLiteral("1-9 columns  ·  click triggers  ·  double-click clip to edit  ·  "
+                       "Live: edits go to output  ·  Studio: Take (Ctrl+Enter) sends preview to "
+                       "program  ·  right-click empty cell to add a source"),
         this);
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -2546,6 +2546,8 @@ void MainWindow::rebuildGrid() {
                         selectCell(layer, c);
                         showClipMenu(layer, c, pos);
                     });
+            connect(cell, &ClipCell::openRequested, this,
+                    [this, layer, c] { openClipEditor(layer, c); });
             connect(cell, &ClipCell::filesDropped, this,
                     [this, layer, c](const QStringList& paths) {
                         addFilesAt(paths, layer, c);
@@ -6059,6 +6061,31 @@ void MainWindow::closeNodeEditor() {
         nodeEditor_ = nullptr;
     }
     nodeEditorClipId_ = 0;
+}
+
+void MainWindow::openClipEditor(int layer, int column) {
+    std::string sourceId;
+    std::string sourceType;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        const core::Clip& clip = *clips[column];
+        sourceId = clip.source.value("id", std::string());
+        sourceType = clip.source.value("type", std::string());
+    }
+    if (sourceId == "rona_nodes") {
+        openNodeEditor(layer, column);
+        return;
+    }
+    if (sourceId == "browser_source" || sourceType == "cables") {
+        openHtmlSettings(layer, column);
+        return;
+    }
+    // No dedicated editor for this kind: bring its clip inspector forward.
+    selectCell(layer, column);
+    rebuildInspector();
 }
 
 void MainWindow::openNodeEditor(int layer, int column) {

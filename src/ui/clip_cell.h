@@ -40,6 +40,8 @@ public:
 signals:
     void playClicked();
     void previewClicked();
+    /// Double-click on the thumbnail: open the clip's editor (Nodes graph, HTML page...).
+    void openRequested();
     void menuRequested(const QPoint& globalPos);
     void triggerPressed();
     void triggerReleased();

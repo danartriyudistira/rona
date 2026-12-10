@@ -760,7 +760,7 @@ diatur per slider di drawer Timeline: **Length** (default 4 detik, 0,1-120 s, di
 sebagai `timeline_seconds`). Slider di panel juga ikut menampilkan nilai efektif, bukan
 hanya nilai dasar.
 
-**Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse�* membuka interact window dalam
+**Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse* membuka interact window dalam
 mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke
 clip sebagai `input_recording` dan diputar ulang sebagai animasi looping. Rekaman
 mengalahkan slider selama aktif (checkbox *Putar rekaman* / *Loop rekaman*).
@@ -937,8 +937,8 @@ Karena itu file HTML lokal sekarang **dilayani oleh server HTTP kecil milik Rona
 (`src/render/html_server.cpp`, `127.0.0.1` port acak) dan sebuah skrip disuntikkan sebelum
 `</head>`:
 
-- `GET /t/<token>/<file>` � file halaman + aset relatifnya, dari folder file itu sendiri.
-- `GET /sse/<token>?id=<clip>` � EventSource; Rona mengirim `data: <0..1>` setiap nilai
+- `GET /t/<token>/<file>` → file halaman + aset relatifnya, dari folder file itu sendiri.
+- `GET /sse/<token>?id=<clip>` → EventSource; Rona mengirim `data: <0..1>` setiap nilai
   berubah, dan sekali lagi saat halaman (re)connect.
 
 Halaman menerima:
@@ -1014,7 +1014,7 @@ pojok kiri atas panel dan menimpa judul section. Sekarang hanya dibuat untuk med
 
 Resize / Box W/H tetap menjadi **fit dasar**; transform bekerja di atasnya (posisi, skala,
 rotasi, anchor). Semua nilai sudah ada di model dan tersimpan di project, jadi tidak ada
-field baru � renderer-nya yang sekarang memakainya.
+field baru → renderer-nya yang sekarang memakainya.
 
 ### Nilai
 
@@ -1535,7 +1535,7 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
 - **Node audio**: Oscillator, Noise, Filter, Envelope, LFO, Gain/Pan, Audio Output. Audio
   dirender per blok 1024 frame dan dikirim lewat `obs_source_output_audio`, sehingga ikut
   jalur monitoring/volume/pan OBS yang sama dengan sumber lain.
-- **Editor**: dari inspector Clip, tombol **Edit Nodes...** membuka jendela mengambang.
+- **Editor**: klik dua kali clip di grid, atau tombol **Edit Nodes...** di inspector Clip, membuka jendela mengambang. Double-click pada judul clip tetap mengganti nama.
   Klik kanan untuk menambah node, drag node, tarik dari port output ke input, Delete untuk
   menghapus, dan panel kanan untuk parameter (float, pilihan, warna). Setiap perubahan
   langsung ditulis ke clip, dikirim sebagai `SourceUpdate`, dan me-refresh thumbnail.
