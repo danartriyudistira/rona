@@ -9,6 +9,7 @@
 #include <functional>
 
 #include <QColorDialog>
+#include <QContextMenuEvent>
 #include <QBrush>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -28,6 +29,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -115,6 +117,204 @@ QString readableOn(const QString& color) {
                              255.0;
     return luminance > 0.55 ? QStringLiteral("#101012") : QStringLiteral("#F5F5F5");
 }
+
+/// Readout precision: tight ranges keep one decimal, wide ranges fewer.
+int decimalsFor(double minimum, double maximum) {
+    const double span = std::abs(maximum - minimum);
+    return span <= 20.0 ? 0 : span <= 200.0 ? 1 : 2;
+}
+
+/// Parameter bar: pressing anywhere drags the value relatively, so a double-click
+/// (used for typing) never jumps the value first.
+class SliderBar : public QSlider {
+public:
+    explicit SliderBar(QWidget* parent = nullptr) : QSlider(Qt::Horizontal, parent) {
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) {
+            event->ignore();
+            return;
+        }
+        dragging_ = true;
+        pressX_ = event->pos().x();
+        pressValue_ = value();
+        event->accept();
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!dragging_) {
+            event->ignore();
+            return;
+        }
+        const int span = maximum() - minimum();
+        const double width = std::max(1, this->width() - 10);
+        const int delta = static_cast<int>(
+            std::lround((event->pos().x() - pressX_) * span / width));
+        setValue(std::clamp(pressValue_ + delta, minimum(), maximum()));
+        event->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        dragging_ = false;
+        event->accept();
+    }
+    /// Wheel stays with the canvas, so hovering the panel never nudges a value.
+    void wheelEvent(QWheelEvent* event) override { event->ignore(); }
+
+private:
+    bool dragging_ = false;
+    int pressX_ = 0;
+    int pressValue_ = 0;
+};
+
+/// TouchDesigner-like parameter row: a slider with a numeric readout. Double-click
+/// anywhere on the row for precise typing; right-click restores the default.
+class ParamSlider : public QWidget {
+public:
+    ParamSlider(QWidget* parent, double minimum, double maximum, double value,
+                double defaultValue, std::function<void(double)> onChange)
+        : QWidget(parent),
+          minimum_(minimum),
+          maximum_(maximum),
+          defaultValue_(defaultValue),
+          value_(std::clamp(value, minimum, maximum)),
+          onChange_(std::move(onChange)) {
+        auto* layout = new QHBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(6);
+        slider_ = new SliderBar(this);
+        slider_->setRange(0, 1000);
+        slider_->setMinimumHeight(18);
+        slider_->setStyleSheet(QStringLiteral(
+            "QSlider{background:transparent;}"
+            "QSlider::groove:horizontal{height:4px;background:#23262A;"
+            "border:1px solid #2C3034;border-radius:2px;}"
+            "QSlider::sub-page:horizontal{background:#3E9E88;border-radius:2px;}"
+            "QSlider::handle:horizontal{width:6px;margin:-6px 0;background:#D6DDDF;"
+            "border:1px solid #0C0E10;border-radius:1px;}"
+            "QSlider::handle:horizontal:hover{background:#FFFFFF;}"));
+        valueLabel_ = new QLabel(this);
+        valueLabel_->setFixedWidth(58);
+        valueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valueLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        layout->addWidget(slider_, 1);
+        layout->addWidget(valueLabel_);
+        slider_->installEventFilter(this);
+        valueLabel_->installEventFilter(this);
+        setContextMenuPolicy(Qt::NoContextMenu);
+        setToolTip(QStringLiteral("Drag to adjust  ?  double-click to type  ?  "
+                                 "right-click to reset (default %1)")
+                       .arg(QString::number(defaultValue_, 'f', decimalsFor(minimum_, maximum_))));
+        updateUi(false);
+        connect(slider_, &QSlider::valueChanged, this, [this](int position) {
+            value_ = fromSlider(position);
+            valueLabel_->setText(format(value_));
+            if (onChange_) onChange_(value_);
+        });
+    }
+
+    void setValue(double value, bool notify = true) {
+        value_ = std::clamp(value, minimum_, maximum_);
+        updateUi(notify);
+    }
+    double value() const { return value_; }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == editor_ && event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent*>(event)->key();
+            if (key == Qt::Key_Escape) {
+                cancelEdit();
+                return true;
+            }
+            if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+                commitEdit();
+                return true;
+            }
+        }
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            beginEdit();
+            return true;
+        }
+        if (event->type() == QEvent::ContextMenu) {
+            reset();
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+    void mouseDoubleClickEvent(QMouseEvent*) override { beginEdit(); }
+    void contextMenuEvent(QContextMenuEvent*) override { reset(); }
+
+private:
+    int toSlider(double value) const {
+        const double span = std::max(1e-9, maximum_ - minimum_);
+        return std::clamp(static_cast<int>(std::lround((value - minimum_) / span * 1000.0)),
+                          0, 1000);
+    }
+    double fromSlider(int position) const {
+        return minimum_ + (maximum_ - minimum_) * position / 1000.0;
+    }
+    QString format(double value) const {
+        return QString::number(value, 'f', decimalsFor(minimum_, maximum_));
+    }
+    void updateUi(bool notify) {
+        const QSignalBlocker block(slider_);
+        slider_->setValue(toSlider(value_));
+        valueLabel_->setText(format(value_));
+        if (notify && onChange_) onChange_(value_);
+    }
+    void reset() {
+        value_ = defaultValue_;
+        updateUi(true);
+    }
+    void beginEdit() {
+        if (editor_) return;
+        auto* editor = new QDoubleSpinBox(this);
+        editor_ = editor;
+        editor->setRange(minimum_, maximum_);
+        editor->setDecimals(3);
+        // Always accept a typed period, whatever the OS decimal separator is.
+        editor->setLocale(QLocale::c());
+        editor->setValue(value_);
+        editor->setGeometry(0, 0, width(), height());
+        editor->setAlignment(Qt::AlignRight);
+        editor->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        editor->setStyleSheet(QStringLiteral(
+            "QDoubleSpinBox{background:#0F1113;color:#E4E7EA;padding:2px;"
+            "border:1px solid #80FFD2;font-size:11px;}"));
+        editor->installEventFilter(this);
+        editor->show();
+        editor->setFocus();
+        editor->selectAll();
+        connect(editor, &QDoubleSpinBox::editingFinished, this, [this] { commitEdit(); });
+    }
+    void commitEdit() {
+        if (!editor_) return;
+        QDoubleSpinBox* editor = editor_;
+        editor_ = nullptr;
+        setValue(editor->value());
+        editor->deleteLater();
+        slider_->setFocus(Qt::OtherFocusReason);
+    }
+    void cancelEdit() {
+        if (!editor_) return;
+        QDoubleSpinBox* editor = editor_;
+        editor_ = nullptr;
+        editor->deleteLater();
+        slider_->setFocus(Qt::OtherFocusReason);
+    }
+
+    QSlider* slider_ = nullptr;
+    QLabel* valueLabel_ = nullptr;
+    QDoubleSpinBox* editor_ = nullptr;
+    double minimum_ = 0.0;
+    double maximum_ = 1.0;
+    double defaultValue_ = 0.0;
+    double value_ = 0.0;
+    std::function<void(double)> onChange_;
+};
 
 } // namespace
 
@@ -1661,7 +1861,18 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             const QString value = spec.mid(equals + 1);
             canvas_->selectNode(id);
             const QString name = QStringLiteral("param_%1").arg(key);
-            if (auto* spin = findChild<QDoubleSpinBox*>(name)) {
+            ParamSlider* slider = nullptr;
+            for (QWidget* candidate : findChildren<QWidget*>(name)) {
+                if (auto* typed = dynamic_cast<ParamSlider*>(candidate)) {
+                    slider = typed;
+                    break;
+                }
+            }
+            if (slider) {
+                bool ok = false;
+                const double number = value.toDouble(&ok);
+                if (ok) slider->setValue(number);
+            } else if (auto* spin = findChild<QDoubleSpinBox*>(name)) {
                 bool ok = false;
                 const double number = value.toDouble(&ok);
                 if (ok) spin->setValue(number);
@@ -1759,20 +1970,17 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* label = new QLabel(QString::fromStdString(param.label), this);
         label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
         if (param.type == core::NodeParamSpec::Type::Float) {
-            auto* spin = new QDoubleSpinBox(this);
-            spin->setObjectName(QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
-            spin->setRange(param.minimum, param.maximum);
-            spin->setDecimals(3);
-            spin->setSingleStep(
-                std::max(0.001, (param.maximum - param.minimum) / 200.0));
-            spin->setValue(params.value(param.key, param.default_value));
-            connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this, id = node->id, key = param.key](double value) {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
-                            target->params[key] = value;
-                        canvas_->notify();
-                    });
-            paramForm_->addRow(label, spin);
+            auto* slider = new ParamSlider(
+                this, param.minimum, param.maximum,
+                params.value(param.key, param.default_value), param.default_value,
+                [this, id = node->id, key = param.key](double value) {
+                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        target->params[key] = value;
+                    canvas_->notify();
+                });
+            slider->setObjectName(
+                QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
+            paramForm_->addRow(label, slider);
         } else if (param.type == core::NodeParamSpec::Type::Choice) {
             auto* combo = new QComboBox(this);
             combo->setObjectName(
@@ -1786,6 +1994,16 @@ void NodeEditorWindow::refreshNodePanel() {
                     [this, id = node->id, key = param.key](const QString& value) {
                         if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
                             target->params[key] = value.toStdString();
+                        canvas_->notify();
+                    });
+            combo->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(combo, &QWidget::customContextMenuRequested, this,
+                    [this, combo, id = node->id, key = param.key,
+                     fallback = param.default_text](const QPoint&) {
+                        const QString text = QString::fromStdString(fallback);
+                        combo->setCurrentText(text);
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            target->params[key] = fallback;
                         canvas_->notify();
                     });
             paramForm_->addRow(label, combo);
@@ -1812,6 +2030,21 @@ void NodeEditorWindow::refreshNodePanel() {
                                                   .arg(text, readableOn(text)));
                         if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
                             target->params[key] = text.toStdString();
+                        canvas_->notify();
+                    });
+            button->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(button, &QWidget::customContextMenuRequested, this,
+                    [this, button, id = node->id, key = param.key,
+                     fallback = param.default_text](const QPoint&) {
+                        const QString text = QString::fromStdString(fallback);
+                        button->setText(text);
+                        button->setStyleSheet(QStringLiteral(
+                                                  "QPushButton{background:%1;color:%2;"
+                                                  "border:1px solid #444;border-radius:3px;"
+                                                  "padding:3px;}")
+                                                  .arg(text, readableOn(text)));
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            target->params[key] = fallback;
                         canvas_->notify();
                     });
             paramForm_->addRow(label, button);

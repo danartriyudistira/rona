@@ -7,6 +7,7 @@
 #include "core/node_graph.h"
 
 class QComboBox;
+class QCloseEvent;
 class QFormLayout;
 class QLabel;
 class QPushButton;
@@ -27,6 +28,9 @@ public:
 
     core::NodeGraph graph() const;
     void setGraph(const core::NodeGraph& graph);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     void addNode(const QString& type);

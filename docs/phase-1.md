@@ -233,6 +233,16 @@ Kontrol mouse dan viewport disamakan dengan ritme TouchDesigner:
   `view.zoom`) disimpan di graph JSON. File proyek bisa `.rona` (alias lama
   `.syntetika`); keduanya dibuka oleh Rona.
 
+### Panel parameter (inspector kanan)
+
+- Parameter angka memakai slider + angka di kanan, bukan spin box permanen.
+- Drag di mana pun pada bar mengubah nilai secara relatif (tidak melompat saat
+  diklik), sehingga double-click tidak mengubah nilai lebih dulu.
+- **Double-click** pada bar/angka membuka editor angka sebaris; `Enter` menyimpan,
+  `Esc` membatalkan. Pemisah desimal selalu titik, apa pun locale Windows.
+- **Klik kanan** mengembalikan parameter ke nilai default (angka, pilihan, warna).
+- Wheel di panel tidak mengubah nilai, jadi scroll tidak pernah "merusak" preset.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source
