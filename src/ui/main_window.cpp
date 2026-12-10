@@ -81,6 +81,7 @@
 #include "platform/paths.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
+#include "ui/feature_flags.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
 #include "render/html_server.h"
@@ -348,7 +349,8 @@ QString sourceTypeLabel(const core::json& source) {
 std::vector<CuratedSource> availableSources() {
     std::vector<CuratedSource> sources;
     const PluginManager& plugins = PluginManager::instance();
-    const bool cables = plugins.isInstalled(QStringLiteral("cables")) &&
+    const bool cables = kCablesEnabled &&
+                        plugins.isInstalled(QStringLiteral("cables")) &&
                         plugins.isEnabled(QStringLiteral("cables"));
     bool cablesAdded = false;
     for (const CuratedSource& entry : kCuratedSources) {
@@ -6024,6 +6026,7 @@ void MainWindow::openPluginPreferences() {
 }
 
 void MainWindow::remindCablesPlugin() {
+    if (!kCablesEnabled) return;
     // Automated runs (screenshots, smoke tests) must never stop on a modal reminder.
     if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER") ||
         qEnvironmentVariableIsSet("RONA_NO_PLUGIN_REMINDER"))
@@ -7383,8 +7386,8 @@ void MainWindow::rebuildInspector() {
                     : QStringLiteral("Belum ada rekaman. Buka jendela interaktif lalu rekam."));
     };
 
-    // --- Cables: exported standalone page + external node editor -----------------
-    if (cablesSource) {
+    // --- Cables: parked until the workflow is finalised (see feature_flags.h) ----
+    if (cablesSource && kCablesEnabled) {
         QString exportPath;
         const QString currentUrl = QString::fromStdString(settings.value("url", std::string()));
         if (currentUrl.startsWith(QStringLiteral("file:")))
@@ -7596,7 +7599,7 @@ void MainWindow::rebuildInspector() {
         addFlipRow(src);
         addVideoExtras(src);
     }
-    if (cablesSource) addVirtualInput();
+    if (cablesSource && kCablesEnabled) addVirtualInput();
 
     if (std::getenv("RONA_INSPECT_DUMP")) {
         std::fprintf(stderr, "inspector dump for clip %llu\n",

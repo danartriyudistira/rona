@@ -25,6 +25,7 @@
 #include "platform/paths.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
+#include "ui/feature_flags.h"
 #include "render/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -160,84 +161,86 @@ PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
     tabs_->addTab(audioPage, QStringLiteral("Audio"));
 
     // --- Plugins -----------------------------------------------------------
-    pluginsPage_ = new QWidget(tabs_);
-    auto* pluginsLayout = new QVBoxLayout(pluginsPage_);
-    pluginsLayout->setContentsMargins(10, 10, 10, 10);
-    pluginsLayout->setSpacing(8);
+    if (kCablesEnabled) {
+        pluginsPage_ = new QWidget(tabs_);
+        auto* pluginsLayout = new QVBoxLayout(pluginsPage_);
+        pluginsLayout->setContentsMargins(10, 10, 10, 10);
+        pluginsLayout->setSpacing(8);
 
-    pluginTitle_ = new QLabel(QStringLiteral("Cables Standalone"), pluginsPage_);
-    pluginTitle_->setStyleSheet(
-        QStringLiteral("color:#E8FFF8;font-size:14px;font-weight:600;"));
-    pluginsLayout->addWidget(pluginTitle_);
+        pluginTitle_ = new QLabel(QStringLiteral("Cables Standalone"), pluginsPage_);
+        pluginTitle_->setStyleSheet(
+            QStringLiteral("color:#E8FFF8;font-size:14px;font-weight:600;"));
+        pluginsLayout->addWidget(pluginTitle_);
 
-    pluginState_ = new QLabel(pluginsPage_);
-    pluginState_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
-    pluginsLayout->addWidget(pluginState_);
+        pluginState_ = new QLabel(pluginsPage_);
+        pluginState_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
+        pluginsLayout->addWidget(pluginState_);
 
-    pluginDetail_ = new QLabel(pluginsPage_);
-    pluginDetail_->setWordWrap(true);
-    pluginDetail_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-    pluginsLayout->addWidget(pluginDetail_);
+        pluginDetail_ = new QLabel(pluginsPage_);
+        pluginDetail_->setWordWrap(true);
+        pluginDetail_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        pluginsLayout->addWidget(pluginDetail_);
 
-    pluginProgress_ = new QProgressBar(pluginsPage_);
-    pluginProgress_->setRange(0, 100);
-    pluginProgress_->setTextVisible(true);
-    pluginProgress_->hide();
-    pluginsLayout->addWidget(pluginProgress_);
+        pluginProgress_ = new QProgressBar(pluginsPage_);
+        pluginProgress_->setRange(0, 100);
+        pluginProgress_->setTextVisible(true);
+        pluginProgress_->hide();
+        pluginsLayout->addWidget(pluginProgress_);
 
-    auto* pluginButtons = new QHBoxLayout();
-    pluginButtons->setSpacing(6);
-    pluginEnable_ = new QPushButton(pluginsPage_);
-    pluginDisable_ = new QPushButton(QStringLiteral("Disable"), pluginsPage_);
-    pluginCancel_ = new QPushButton(QStringLiteral("Cancel"), pluginsPage_);
-    pluginReveal_ = new QPushButton(QStringLiteral("Reveal folder"), pluginsPage_);
-    pluginRemove_ = new QPushButton(QStringLiteral("Remove"), pluginsPage_);
-    pluginButtons->addWidget(pluginEnable_);
-    pluginButtons->addWidget(pluginDisable_);
-    pluginButtons->addWidget(pluginCancel_);
-    pluginButtons->addWidget(pluginReveal_);
-    pluginButtons->addWidget(pluginRemove_);
-    pluginButtons->addStretch();
-    pluginsLayout->addLayout(pluginButtons);
+        auto* pluginButtons = new QHBoxLayout();
+        pluginButtons->setSpacing(6);
+        pluginEnable_ = new QPushButton(pluginsPage_);
+        pluginDisable_ = new QPushButton(QStringLiteral("Disable"), pluginsPage_);
+        pluginCancel_ = new QPushButton(QStringLiteral("Cancel"), pluginsPage_);
+        pluginReveal_ = new QPushButton(QStringLiteral("Reveal folder"), pluginsPage_);
+        pluginRemove_ = new QPushButton(QStringLiteral("Remove"), pluginsPage_);
+        pluginButtons->addWidget(pluginEnable_);
+        pluginButtons->addWidget(pluginDisable_);
+        pluginButtons->addWidget(pluginCancel_);
+        pluginButtons->addWidget(pluginReveal_);
+        pluginButtons->addWidget(pluginRemove_);
+        pluginButtons->addStretch();
+        pluginsLayout->addLayout(pluginButtons);
 
-    pluginError_ = new QLabel(pluginsPage_);
-    pluginError_->setWordWrap(true);
-    pluginError_->setStyleSheet(QStringLiteral("color:#FF9F0A;font-size:10px;"));
-    pluginsLayout->addWidget(pluginError_);
+        pluginError_ = new QLabel(pluginsPage_);
+        pluginError_->setWordWrap(true);
+        pluginError_->setStyleSheet(QStringLiteral("color:#FF9F0A;font-size:10px;"));
+        pluginsLayout->addWidget(pluginError_);
 
-    auto* pluginNote = new QLabel(
-        QStringLiteral("Cables diunduh dari rilis GitHub resmi cables.gl saat diaktifkan, "
-                       "lalu diekstrak otomatis ke folder plugins Rona. Tidak perlu extract "
-                       "atau installer manual. Windows SmartScreen bisa muncul saat pertama "
-                       "menjalankan cables.exe karena file belum ditandatangani."),
-        pluginsPage_);
-    pluginNote->setWordWrap(true);
-    pluginNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-    pluginsLayout->addWidget(pluginNote);
-    pluginsLayout->addStretch();
+        auto* pluginNote = new QLabel(
+            QStringLiteral("Cables diunduh dari rilis GitHub resmi cables.gl saat diaktifkan, "
+                           "lalu diekstrak otomatis ke folder plugins Rona. Tidak perlu extract "
+                           "atau installer manual. Windows SmartScreen bisa muncul saat pertama "
+                           "menjalankan cables.exe karena file belum ditandatangani."),
+            pluginsPage_);
+        pluginNote->setWordWrap(true);
+        pluginNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        pluginsLayout->addWidget(pluginNote);
+        pluginsLayout->addStretch();
 
-    connect(pluginEnable_, &QPushButton::clicked, this, [this] { setCablesEnabled(true); });
-    connect(pluginDisable_, &QPushButton::clicked, this, [this] { setCablesEnabled(false); });
-    connect(pluginCancel_, &QPushButton::clicked, this,
-            [] { PluginManager::instance().cancelDownload(); });
-    connect(pluginReveal_, &QPushButton::clicked, this, [] {
-        QDesktopServices::openUrl(
-            QUrl::fromLocalFile(PluginManager::instance().rootDir()));
-    });
-    connect(pluginRemove_, &QPushButton::clicked, this, [this] {
-        const auto answer = QMessageBox::question(
-            this, QStringLiteral("Remove plugin"),
-            QStringLiteral("Hapus plugin Cables dari folder Rona?"));
-        if (answer != QMessageBox::Yes) return;
-        PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
-        QDir(PluginManager::instance().pluginDir(QStringLiteral("cables")))
-            .removeRecursively();
-        PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
-    });
+        connect(pluginEnable_, &QPushButton::clicked, this, [this] { setCablesEnabled(true); });
+        connect(pluginDisable_, &QPushButton::clicked, this, [this] { setCablesEnabled(false); });
+        connect(pluginCancel_, &QPushButton::clicked, this,
+                [] { PluginManager::instance().cancelDownload(); });
+        connect(pluginReveal_, &QPushButton::clicked, this, [] {
+            QDesktopServices::openUrl(
+                QUrl::fromLocalFile(PluginManager::instance().rootDir()));
+        });
+        connect(pluginRemove_, &QPushButton::clicked, this, [this] {
+            const auto answer = QMessageBox::question(
+                this, QStringLiteral("Remove plugin"),
+                QStringLiteral("Hapus plugin Cables dari folder Rona?"));
+            if (answer != QMessageBox::Yes) return;
+            PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
+            QDir(PluginManager::instance().pluginDir(QStringLiteral("cables")))
+                .removeRecursively();
+            PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
+        });
 
-    tabs_->addTab(pluginsPage_, QStringLiteral("Plugins"));
-    connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this,
-            [this] { refreshPluginPage(); });
+        tabs_->addTab(pluginsPage_, QStringLiteral("Plugins"));
+        connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this,
+                [this] { refreshPluginPage(); });
+    }
     root->addWidget(tabs_, 1);
 
     auto* dialogButtons = new QDialogButtonBox(
@@ -363,6 +366,7 @@ void PreferencesDialog::showPluginsTab() {
 }
 
 void PreferencesDialog::refreshPluginPage() {
+    if (!pluginsPage_) return;
     PluginManager& manager = PluginManager::instance();
     const PluginCatalogEntry* entry = manager.find(QStringLiteral("cables"));
     if (!entry) return;

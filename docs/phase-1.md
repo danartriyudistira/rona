@@ -193,6 +193,10 @@ Cables diperlakukan sebagai plugin, bukan source bawaan:
 
 ## Contoh Cables: GltfLoader - selesai
 
+**Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source
+Cables, tab Plugins, Editor, workspace, dan reminder disembunyikan. Kode, plugin manager,
+dan dukungan project lama tetap ada untuk pengembangan berikutnya.
+
 `examples/cables-gltf-loader.syntetika` memakai patch publik
 [GltfLoader Example](https://cables.gl/edit/Wy3aN4):
 

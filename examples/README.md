@@ -1,3 +1,7 @@
+> **Status:** fitur Cables sedang diparkir (`src/ui/feature_flags.h`, `kCablesEnabled = false`).
+> Project contoh tetap disimpan untuk pengembangan berikutnya; clip Cables lama masih
+> dirender, tetapi entry Sources/Editor/plugin disembunyikan.
+
 # Rona examples
 
 ## `cables-gltf-loader.syntetika`
