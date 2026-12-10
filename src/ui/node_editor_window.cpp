@@ -118,10 +118,16 @@ QString readableOn(const QString& color) {
     return luminance > 0.55 ? QStringLiteral("#101012") : QStringLiteral("#F5F5F5");
 }
 
-/// Readout precision: tight ranges keep one decimal, wide ranges fewer.
+/// Readout precision: counts and wide ranges stay whole, musical fractions keep digits.
 int decimalsFor(double minimum, double maximum) {
     const double span = std::abs(maximum - minimum);
-    return span <= 20.0 ? 0 : span <= 200.0 ? 1 : 2;
+    const bool integral = std::abs(minimum - std::llround(minimum)) < 1e-6 &&
+                          std::abs(maximum - std::llround(maximum)) < 1e-6;
+    if (integral && span >= 4.0) return 0;
+    if (span >= 100.0) return 0;
+    if (span >= 10.0) return 1;
+    if (span >= 1.0) return 2;
+    return 3;
 }
 
 /// Parameter bar: pressing anywhere drags the value relatively, so a double-click
