@@ -155,6 +155,8 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
 - **Clip tab**: ringkasan klip di atas (nama, Layer/Column, tipe sumber), seksi **Source**
   terbuka default, **Transport** dan **Transform** tetap terlipat. Tab tidak lagi terlihat
   kosong saat dibuka.
+- **Clip Source**: kontrol video generik (Resize, Flip, R/G/B/A, Box W/H, Blend)
+  dipindah ke drawer **Transform** yang terlipat, jadi Source tetap ringkas.
 - **Dock**: tidak ada judul ganda. Panel yang di-tab memakai tab bar sebagai satu-satunya
   header; drag tab memindah panel ke area lain (tabify dengan panel di bawah kursor) atau
   melepasnya jadi jendela bila dilepas di luar window. Panel yang berdiri sendiri (tanpa

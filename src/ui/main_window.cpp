@@ -7595,9 +7595,11 @@ void MainWindow::rebuildInspector() {
         addNote(src, QStringLiteral("Audio-only media. Video controls are hidden; use "
                                     "Transport for trim, loop and beat sync."));
     } else if (!htmlSource) {
-        addResizeRow(src);
-        addFlipRow(src);
-        addVideoExtras(src);
+        if (xform) {
+            addResizeRow(xform);
+            addFlipRow(xform);
+            addVideoExtras(xform);
+        }
     }
     if (cablesSource && kCablesEnabled) addVirtualInput();
 
@@ -7707,9 +7709,11 @@ void MainWindow::rebuildInspector() {
         });
         src->addWidget(openInteract);
 
-        addResizeRow(src);
-        addFlipRow(src);
-        addBlendRow(src);
+        if (xform) {
+            addResizeRow(xform);
+            addFlipRow(xform);
+            addBlendRow(xform);
+        }
 
         // Everything else the HTML source can do lives in this popup, so the panel above
         // stays a short, ordered list.
