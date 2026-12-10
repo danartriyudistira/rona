@@ -224,9 +224,9 @@ PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
         QDesktopServices::openUrl(
             QUrl::fromLocalFile(PluginManager::instance().rootDir()));
     });
-    connect(pluginRemove_, &QPushButton::clicked, this, [] {
+    connect(pluginRemove_, &QPushButton::clicked, this, [this] {
         const auto answer = QMessageBox::question(
-            nullptr, QStringLiteral("Remove plugin"),
+            this, QStringLiteral("Remove plugin"),
             QStringLiteral("Hapus plugin Cables dari folder Rona?"));
         if (answer != QMessageBox::Yes) return;
         PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
