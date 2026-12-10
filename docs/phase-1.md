@@ -100,11 +100,11 @@ save/load (pilar 5).
   ikut dibawa. `scripts/bootstrap-obs.ps1` mengekstrak `vendor/obs/qt`; CMake menyalinnya
   setelah stage.
 - Tab **Sources** hanya menampilkan sumber yang tidak berasal dari file: Text, Color,
-  HTML, Nodes, Camera, Audio Input, Window/Monitor/Game Capture. Dobel-klik item Sources
-  menambahkan clip ke layer terpilih.
+  Website, Nodes, Camera, Audio Input, Window/Monitor/Game Capture. Dobel-klik item
+  Sources menambahkan clip ke layer terpilih.
 - Tab **Files** memuat video, audio (mp3/wav/ogg/aac/flac/m4a/opus), gambar, dan `.html`:
-  dobel-klik atau drag ke sel. HTML dibuka sebagai browser clip dengan URL file lokal.
-  Entri **HTML** di Sources tetap ada untuk membuat halaman dari URL, bukan file.
+  dobel-klik atau drag ke sel. File `.html` dibuka sebagai browser clip dengan URL file
+  lokal. Entri **Website** di Sources dipakai untuk memuat halaman dari URL, bukan file.
 - Browser default memakai `data:text/html,...` sehingga langsung tampil.
 - Gate: media, image, text, color, browser semuanya tampil dan tidak gagal modul.
 
@@ -118,7 +118,7 @@ sebagai aksi utama:
 
 | Sumber | Patch file | Parameter |
 |---|---|---|
-| Browser | HTML | URL, CSS, width/height, FPS, custom FPS, restart, shutdown |
+| Website | `.html` / URL | URL, CSS, width/height, FPS, custom FPS, restart, shutdown |
 | Media | video | path, loop, restart, hardware decode, clear on end, close when inactive |
 | Image | gambar | path, unload |
 | Text | font (TTF/OTF) | teks, font face, ukuran, warna |

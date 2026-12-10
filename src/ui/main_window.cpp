@@ -199,7 +199,7 @@ QString kindOf(const core::json& source) {
         if (id == "image_source") return QStringLiteral("IMG");
         if (id == "dshow_input") return QStringLiteral("CAM");
         if (id == "wasapi_input_capture") return QStringLiteral("MIC");
-        if (id == "browser_source") return QStringLiteral("HTML");
+        if (id == "browser_source") return QStringLiteral("WEB");
         if (id == "text_ft2_source_v2" || id == "text_gdiplus_v3")
             return QStringLiteral("TXT");
         if (id.find("capture") != std::string::npos) return QStringLiteral("CAP");
@@ -323,7 +323,7 @@ struct CuratedSource {
 constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"},       {"Media (native)", "rona_media"},         {"Image", "image_source"},
     {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
-    {"HTML", "browser_source"},
+    {"Website", "browser_source"},
     {"Nodes", "rona_nodes"},
     {"Camera", "dshow_input"},
     {"Audio Input", "wasapi_input_capture"},
@@ -6227,7 +6227,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
 
     auto* dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(QStringLiteral("HTML Settings"));
+    dialog->setWindowTitle(QStringLiteral("Website Settings"));
     dialog->resize(430, 680);
     auto* outer = new QVBoxLayout(dialog);
     outer->setContentsMargins(0, 0, 0, 8);
@@ -7720,7 +7720,7 @@ void MainWindow::rebuildInspector() {
         pathLayout->setContentsMargins(0, 0, 0, 0);
         pathLayout->setSpacing(4);
         auto* pathEdit = new QLineEdit(location, pathWrap);
-        pathEdit->setPlaceholderText(QStringLiteral("HTML file or URL"));
+        pathEdit->setPlaceholderText(QStringLiteral("Website URL or .html file"));
         pathLayout->addWidget(pathEdit, 1);
         auto* browseButton = new QPushButton(QStringLiteral("…"), pathWrap);
         browseButton->setFixedWidth(28);
@@ -7759,7 +7759,7 @@ void MainWindow::rebuildInspector() {
 
         // Everything else the HTML source can do lives in this popup, so the panel above
         // stays a short, ordered list.
-        auto* settingsButton = new QPushButton(QStringLiteral("HTML Settings…"), clipBody_);
+        auto* settingsButton = new QPushButton(QStringLiteral("Website Settings…"), clipBody_);
         settingsButton->setMinimumHeight(27);
         src->addWidget(settingsButton);
         connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
@@ -8935,8 +8935,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
             local = testUrl.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive);
         } else {
             QMessageBox box(this);
-            box.setWindowTitle(QStringLiteral("HTML source"));
-            box.setText(QStringLiteral("Tambahkan HTML dari mana?"));
+            box.setWindowTitle(QStringLiteral("Website"));
+            box.setText(QStringLiteral("Tambahkan Website dari mana?"));
             QPushButton* fromFile =
                 box.addButton(QStringLiteral("File .html…"), QMessageBox::AcceptRole);
             QPushButton* fromUrl =
@@ -8945,7 +8945,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
             box.exec();
             if (box.clickedButton() == fromFile) {
                 const QString file = QFileDialog::getOpenFileName(
-                    this, QStringLiteral("Pilih HTML"), QString(),
+                    this, QStringLiteral("Pilih file website"), QString(),
                     QStringLiteral("HTML (*.html *.htm);;All files (*)"));
                 if (file.isEmpty()) return;
                 target = QString::fromStdString(fileUrl(file));
@@ -8954,11 +8954,11 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
             } else if (box.clickedButton() == fromUrl) {
                 bool ok = false;
                 const QString url = QInputDialog::getText(
-                    this, QStringLiteral("URL HTML"), QStringLiteral("URL"),
+                    this, QStringLiteral("Website URL"), QStringLiteral("URL"),
                     QLineEdit::Normal, QStringLiteral("https://"), &ok);
                 if (!ok || url.trimmed().isEmpty()) return;
                 target = url.trimmed();
-                name = QStringLiteral("HTML");
+                name = QStringLiteral("Website");
             }
         }
         settings["url"] = target.toStdString();
@@ -8970,7 +8970,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["shutdown_when_not_visible"] = true;
         settings["restart_when_active"] = true;
         settings["reroute_audio"] = false;
-        if (name == id) name = QStringLiteral("HTML");
+        if (name == id) name = QStringLiteral("Website");
     } else if (id == QStringLiteral("text_ft2_source_v2")) {
         settings["text"] = "Rona";
         settings["font"] = core::json{{"face", "Segoe UI"}, {"size", 72}, {"flags", 0}};
