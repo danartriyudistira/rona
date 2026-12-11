@@ -1594,8 +1594,10 @@ diedit dan dimodulasi tanpa membuka Node Editor.
   untuk menampilkan/menyembunyikan parameter itu di Clip panel. Daftar pin disimpan di
   graph (`"exposed": [{"node": 1, "key": "size"}]`), ikut `.rona`, undo, dan round-trip.
   Referensi ke node/parameter yang sudah tidak ada dibuang saat load.
-- **Clip panel**: section **Parameters** berisi satu `ModSlider` per parameter yang
-  di-pin (Float; tipe lain menyusul). Slider dikelompokkan per node dengan header kecil
+- **Clip panel**: section **Parameters** menampilkan setiap parameter yang di-pin dengan
+  kontrol sesuai tipenya: Float -> `ModSlider` (dengan laci modulasi), Choice -> combo,
+  Text -> field teks, Bool -> checkbox, Color -> tombol swatch yang membuka color picker.
+  Hanya Float yang punya modulasi; tipe lain diedit langsung. Slider dikelompokkan per node dengan header kecil
   (nama node, mis. **Text**, **Particle Morph**) supaya asal parameter jelas tanpa
   mengulang nama node di setiap label; tooltip tiap slider menyebut node dan id-nya.
   Kalau ada dua node bertipe sama, header diberi id (mis. "Text 2"). Panel di-rebuild

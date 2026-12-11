@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QSize>
@@ -8127,8 +8128,7 @@ void MainWindow::rebuildInspector() {
                     const core::NodeParamSpec* paramSpec = nullptr;
                     for (const core::NodeParamSpec& candidate : nodeSpec->params)
                         if (candidate.key == entry.key) paramSpec = &candidate;
-                    if (!paramSpec || paramSpec->type != core::NodeParamSpec::Type::Float)
-                        continue;
+                    if (!paramSpec) continue;
 
                     if (!headerAdded) {
                         auto* header = new QLabel(headerText, clipBody_);
@@ -8139,46 +8139,126 @@ void MainWindow::rebuildInspector() {
                         headerAdded = true;
                     }
 
+                    const QString rowLabel = QString::fromStdString(paramSpec->label);
                     const std::string modKey =
                         "param/" + std::to_string(entry.node) + ":" + entry.key;
-                    core::ModConfig config;
-                    const auto stored = clip.modulation.find(modKey);
-                    if (stored != clip.modulation.end()) {
-                        config = stored->second;
-                    } else {
-                        config.base =
-                            node->params.value(entry.key, paramSpec->default_value);
-                        config.min = paramSpec->minimum;
-                        config.max = paramSpec->maximum;
-                        config.modMin = config.min;
-                        config.modMax = config.max;
-                    }
-
-                    auto* slider = new ModSlider(clipBody_);
-                    slider->setLabel(QString::fromStdString(paramSpec->label));
-                    slider->setToolTip(
-                        QStringLiteral("%1 (node %2) \u00b7 %3")
-                            .arg(headerText)
-                            .arg(entry.node)
-                            .arg(QString::fromStdString(paramSpec->label)));
-                    slider->setRange(paramSpec->minimum, paramSpec->maximum);
-                    slider->setDefaultValue(paramSpec->default_value);
-                    slider->setConfig(config);
-                    slider->setOnChange([editGraph, updateClipProps, modKey, entry](
-                                            const core::ModConfig& cfg) {
-                        editGraph([entry, cfg](core::NodeGraph& g) {
+                    const core::json& current = node->params;
+                    auto setParam = [editGraph, entry](const core::json& value) {
+                        editGraph([entry, value](core::NodeGraph& g) {
                             if (core::NodeGraphNode* target = g.findNode(entry.node))
-                                target->params[entry.key] = cfg.base;
+                                target->params[entry.key] = value;
                         });
-                        updateClipProps([modKey, cfg](core::Clip& c) {
-                            c.modulation[modKey] = cfg;
+                    };
+
+                    // Floats get the full modulation row; the other types get the control
+                    // that matches how they are edited in the node panel.
+                    if (paramSpec->type == core::NodeParamSpec::Type::Float) {
+                        core::ModConfig config;
+                        const auto stored = clip.modulation.find(modKey);
+                        if (stored != clip.modulation.end()) {
+                            config = stored->second;
+                        } else {
+                            config.base =
+                                current.value(entry.key, paramSpec->default_value);
+                            config.min = paramSpec->minimum;
+                            config.max = paramSpec->maximum;
+                            config.modMin = config.min;
+                            config.modMax = config.max;
+                        }
+
+                        auto* slider = new ModSlider(clipBody_);
+                        slider->setLabel(rowLabel);
+                        slider->setToolTip(QStringLiteral("%1 (node %2) \u00b7 %3")
+                                               .arg(headerText)
+                                               .arg(entry.node)
+                                               .arg(rowLabel));
+                        slider->setRange(paramSpec->minimum, paramSpec->maximum);
+                        slider->setDefaultValue(paramSpec->default_value);
+                        slider->setConfig(config);
+                        slider->setOnChange([editGraph, updateClipProps, modKey, entry](
+                                                const core::ModConfig& cfg) {
+                            editGraph([entry, cfg](core::NodeGraph& g) {
+                                if (core::NodeGraphNode* target = g.findNode(entry.node))
+                                    target->params[entry.key] = cfg.base;
+                            });
+                            updateClipProps([modKey, cfg](core::Clip& c) {
+                                c.modulation[modKey] = cfg;
+                            });
                         });
-                    });
-                    paramBody->addWidget(slider);
-                    clipInputSliders_.emplace_back(modKey, slider);
+                        paramBody->addWidget(slider);
+                        clipInputSliders_.emplace_back(modKey, slider);
+                    } else if (paramSpec->type == core::NodeParamSpec::Type::Choice) {
+                        auto* combo = new QComboBox(clipBody_);
+                        for (const std::string& choice : paramSpec->choices)
+                            combo->addItem(QString::fromStdString(choice));
+                        combo->setCurrentText(QString::fromStdString(
+                            current.value(entry.key, paramSpec->default_text)));
+                        connect(combo, &QComboBox::currentTextChanged, this,
+                                [setParam](const QString& text) {
+                                    setParam(core::json(text.toStdString()));
+                                });
+                        addRow(paramBody, rowLabel, combo);
+                    } else if (paramSpec->type == core::NodeParamSpec::Type::Text) {
+                        auto* edit = new QLineEdit(
+                            QString::fromStdString(
+                                current.value(entry.key, paramSpec->default_text)),
+                            clipBody_);
+                        edit->setStyleSheet(QStringLiteral(
+                            "QLineEdit{background:#0F1113;color:#E4E7EA;"
+                            "border:1px solid #343638;border-radius:3px;"
+                            "padding:2px 4px;font-size:11px;}"
+                            "QLineEdit:focus{border:1px solid #80FFD2;}"));
+                        connect(edit, &QLineEdit::editingFinished, this,
+                                [edit, setParam] {
+                                    setParam(core::json(edit->text().toStdString()));
+                                });
+                        addRow(paramBody, rowLabel, edit);
+                    } else if (paramSpec->type == core::NodeParamSpec::Type::Bool) {
+                        auto* check = new QCheckBox(clipBody_);
+                        check->setChecked(current.value(entry.key, paramSpec->default_bool));
+                        check->setStyleSheet(QStringLiteral(
+                            "QCheckBox::indicator{width:16px;height:16px;"
+                            "border-radius:3px;background:#26292C;"
+                            "border:1px solid #343638;}"
+                            "QCheckBox::indicator:checked{background:#3E9E88;"
+                            "border:1px solid #4FB79E;}"));
+                        connect(check, &QCheckBox::toggled, this, [setParam](bool on) {
+                            setParam(core::json(on));
+                        });
+                        addRow(paramBody, rowLabel, check);
+                    } else {
+                        const QString hex = QString::fromStdString(
+                            current.value(entry.key, paramSpec->default_text));
+                        auto* swatch = new QPushButton(hex, clipBody_);
+                        const auto paintSwatch = [swatch](const QString& value) {
+                            const QColor color(value);
+                            const double luminance =
+                                (0.299 * color.red() + 0.587 * color.green() +
+                                 0.114 * color.blue()) /
+                                255.0;
+                            swatch->setText(value);
+                            swatch->setStyleSheet(
+                                QStringLiteral("QPushButton{background:%1;color:%2;"
+                                               "border:1px solid #444;border-radius:3px;"
+                                               "padding:3px;font-size:10px;}")
+                                    .arg(value, luminance > 0.55 ? QStringLiteral("#101012")
+                                                                 : QStringLiteral("#F5F5F5")));
+                        };
+                        paintSwatch(hex);
+                        connect(swatch, &QPushButton::clicked, this,
+                                [this, swatch, paintSwatch, hex, setParam] {
+                                    const QColor chosen =
+                                        QColorDialog::getColor(QColor(hex), this);
+                                    if (!chosen.isValid()) return;
+                                    paintSwatch(chosen.name());
+                                    setParam(core::json(chosen.name().toStdString()));
+                                });
+                        addRow(paramBody, rowLabel, swatch);
+                    }
                     ++pinned;
                 }
             }
+
             paramSection->setVisible(pinned > 0);
         }
     } else if (sourceId == QStringLiteral("wasapi_input_capture")) {
