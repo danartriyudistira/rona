@@ -1049,14 +1049,21 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     REQUIRE(clipH == Catch::Approx(geomH));
 }
 
-TEST_CASE("typography node carries text, font and motion parameters") {
-    const NodeTypeSpec* spec = findNodeType("typography");
+TEST_CASE("text node carries text, font and motion parameters") {
+    const NodeTypeSpec* spec = findNodeType("text");
     REQUIRE(spec != nullptr);
     REQUIRE(spec->domain == NodeDomain::Visual);
     REQUIRE(spec->category == NodeCategory::Visual);
+    REQUIRE(spec->label == "Text");
     REQUIRE(spec->inputs.empty());
     REQUIRE(spec->outputs.size() == 1);
     REQUIRE(spec->outputs[0].type == NodePortType::Texture);
+
+    // Projects saved while the node was called "typography" keep their text node.
+    const json legacy = json{{"nodes", json::array({json{{"id", 1}, {"type", "typography"}}})}};
+    const NodeGraph migrated = NodeGraph::fromJson(legacy);
+    REQUIRE(migrated.nodes.size() == 1);
+    REQUIRE(migrated.nodes[0].type == "text");
 
     const json defaults = defaultParams(*spec);
     REQUIRE(defaults["text"].is_string());
@@ -1073,7 +1080,7 @@ TEST_CASE("typography node carries text, font and motion parameters") {
     NodeGraph graph;
     NodeGraphNode type;
     type.id = 1;
-    type.type = "typography";
+    type.type = "text";
     type.params = defaults;
     type.params["text"] = "HALO\nDUNIA";
     type.params["motion"] = "wave";

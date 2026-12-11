@@ -322,7 +322,10 @@ struct CuratedSource {
 
 constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"},       {"Media (native)", "rona_media"},         {"Image", "image_source"},
-    {"Text", "text_ft2_source_v2"},          {"Color", "color_source"},
+    // Legacy OBS text keeps its label for old clips but is hidden from the picker; new
+    // text clips are Nodes clips driven by the native Text node.
+    {"Text", "text_ft2_source_v2"},
+    {"Text", "rona_text"},                   {"Color", "color_source"},
     {"Website", "browser_source"},
     {"Nodes", "rona_nodes"},
     {"Camera", "dshow_input"},
@@ -338,6 +341,8 @@ QString sourceTypeLabel(const core::json& source) {
     const QString type = QString::fromStdString(source.value("type", std::string()));
     if (type == QStringLiteral("cables")) return QStringLiteral("Cables");
     if (type == QStringLiteral("isf")) return QStringLiteral("ISF");
+    if (source.contains("label") && source["label"].is_string())
+        return QString::fromStdString(source["label"].get<std::string>());
     for (const CuratedSource& entry : kCuratedSources)
         if (id == QLatin1String(entry.id)) return QString::fromLatin1(entry.label);
     if (!type.isEmpty()) return type.left(1).toUpper() + type.mid(1);
@@ -354,6 +359,11 @@ bool isFileLoadedSource(const char* id) {
            QLatin1String(id) == QLatin1String("image_source");
 }
 
+/// Entries that only exist so old clips keep a readable label.
+bool isLegacySource(const char* id) {
+    return QLatin1String(id) == QLatin1String("text_ft2_source_v2");
+}
+
 /// Catalogue offered in Sources and the Add-source menu. File-loaded sources are skipped;
 /// Cables only appears after its plugin has been downloaded and enabled.
 std::vector<CuratedSource> availableSources() {
@@ -364,7 +374,7 @@ std::vector<CuratedSource> availableSources() {
                         plugins.isEnabled(QStringLiteral("cables"));
     bool cablesAdded = false;
     for (const CuratedSource& entry : kCuratedSources) {
-        if (isFileLoadedSource(entry.id)) continue;
+        if (isFileLoadedSource(entry.id) || isLegacySource(entry.id)) continue;
         sources.push_back(entry);
         if (cables && !cablesAdded && QLatin1String(entry.id) == QLatin1String("rona_nodes")) {
             sources.push_back({"Cables", "cables"});
@@ -8971,6 +8981,31 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["restart_when_active"] = true;
         settings["reroute_audio"] = false;
         if (name == id) name = QStringLiteral("Website");
+    } else if (id == QStringLiteral("rona_text")) {
+        core::NodeGraph graph;
+        core::NodeGraphNode textNode;
+        textNode.id = 1;
+        textNode.type = "text";
+        if (const core::NodeTypeSpec* spec = core::findNodeType("text"))
+            textNode.params = core::defaultParams(*spec);
+        textNode.x = 70.0f;
+        textNode.y = 100.0f;
+        core::NodeGraphNode outNode;
+        outNode.id = 2;
+        outNode.type = "output";
+        outNode.x = 400.0f;
+        outNode.y = 120.0f;
+        graph.nodes = {textNode, outNode};
+        graph.cables.push_back(core::NodeGraphCable{1, "out", 2, "in"});
+        source["type"] = "obs";
+        source["id"] = "rona_nodes";
+        source["label"] = "Text";
+        settings["graph"] = graph.toJson();
+        settings["width"] = 1280;
+        settings["height"] = 720;
+        settings["bpm"] = comp_.bpm;
+        settings["speed_percent"] = 100;
+        name = QStringLiteral("Text");
     } else if (id == QStringLiteral("text_ft2_source_v2")) {
         settings["text"] = "Rona";
         settings["font"] = core::json{{"face", "Segoe UI"}, {"size", 72}, {"flags", 0}};

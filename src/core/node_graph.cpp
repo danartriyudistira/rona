@@ -149,7 +149,7 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
          floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
     out.push_back(visualNode(
-        "typography", "Typography", {}, {{"out", NodePortType::Texture}},
+        "text", "Text", {}, {{"out", NodePortType::Texture}},
         {textParam("text", "Text", "RONA"),
          textParam("font", "Font", "Segoe UI"),
          floatParam("size", "Size", 10.0f, 400.0f, 140.0f),
@@ -309,6 +309,8 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             NodeGraphNode node;
             node.id = jsonUInt(item, "id", 0);
             node.type = jsonString(item, "type", std::string());
+            // Projects saved while the node was called "typography" keep working.
+            if (node.type == "typography") node.type = "text";
             node.x = jsonFloat(item, "x", 0.0f);
             node.y = jsonFloat(item, "y", 0.0f);
             node.width = jsonFloat(item, "width", 0.0f);
