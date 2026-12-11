@@ -12,6 +12,9 @@ Empat generator native di satu layer (kolom 1-4), mengikuti gaya browser source 
 - **Checker** - node `checker`.
 - **Test Card** - node `testcard` (bars, grid, lingkaran, label resolusi).
 - **Strobe** - node `strobe`, fase mengikuti beat project.
+- Canvas contoh 1920x1080, tetapi clip disimpan 1280x720: saat dibuka RONA menaikkan
+  ukuran source ke resolusi composition (tanpa upscale) dan Clip panel menampilkan
+  1920x1080.
 
 Buka tab **Sources**: family yang sama (Solid Color, Gradient, Checker, Lines, Rings,
 Spiral, Test Card, Strobe, Static, Text) bisa dipakai langsung, lengkap dengan preset.

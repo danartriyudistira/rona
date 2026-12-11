@@ -125,6 +125,7 @@ endif()
 add_library(rona-core STATIC
     src/core/code_document.cpp
     src/core/source_catalog.cpp
+    src/core/source_size.cpp
     src/core/types.cpp
     src/core/model.cpp
     src/core/modulation.cpp

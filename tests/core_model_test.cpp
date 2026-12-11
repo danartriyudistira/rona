@@ -12,6 +12,7 @@
 #include "core/playback.h"
 #include "core/project.h"
 #include "core/source_catalog.h"
+#include "core/source_size.h"
 #include "core/transform.h"
 #include "core/tempo.h"
 #include "media/audio_cache.h"
@@ -1049,6 +1050,32 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("internal sources follow the composition resolution") {
+    const char* following[] = {"rona_nodes", "rona_text", "browser_source", "color_source"};
+    for (const char* id : following) REQUIRE(sourceFollowsCanvas(id));
+    REQUIRE_FALSE(sourceFollowsCanvas("ffmpeg_source"));
+    REQUIRE_FALSE(sourceFollowsCanvas("image_source"));
+
+    json source{{"id", "rona_nodes"}, {"settings", json{{"width", 1280}, {"height", 720}}}};
+    REQUIRE(applyCanvasSize(source, 1920, 1080));
+    REQUIRE(source["settings"]["width"] == 1920);
+    REQUIRE(source["settings"]["height"] == 1080);
+    REQUIRE_FALSE(applyCanvasSize(source, 1920, 1080));
+
+    Clip clip;
+    clip.source = json{{"id", "browser_source"}, {"settings", json::object()}};
+    REQUIRE(applyCanvasSize(clip, 1080, 1920));
+    REQUIRE(clip.source["settings"]["width"] == 1080);
+    REQUIRE(clip.source["settings"]["height"] == 1920);
+
+    // Media keeps its own pixel size: the transform fits it to the canvas instead.
+    Clip media;
+    media.source = json{{"id", "ffmpeg_source"}, {"settings", json{{"width", 640}}}};
+    REQUIRE_FALSE(applyCanvasSize(media, 1920, 1080));
+    REQUIRE(media.source["settings"]["width"] == 640);
+    REQUIRE_FALSE(media.source["settings"].contains("height"));
 }
 
 TEST_CASE("source families describe valid, unique node generators") {

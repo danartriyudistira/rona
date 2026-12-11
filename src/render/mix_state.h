@@ -8,6 +8,7 @@
 
 #include "core/gain.h"
 #include "core/model.h"
+#include "core/source_size.h"
 
 namespace rona::render {
 
@@ -184,8 +185,13 @@ inline MixView takeView(MixState& state) {
         if (i < state.layers.size()) {
             LayerRuntime& rt = state.layers[i];
             lv.generation = rt.generation;
-            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
+            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active]) {
                 lv.clip = layer.clips[*rt.active];
+                // Sources render at the composition resolution so nothing is upscaled; the
+                // project values are kept in sync by the UI, this is the render-time guard.
+                core::applyCanvasSize(*lv.clip, static_cast<int>(state.comp->width),
+                                      static_cast<int>(state.comp->height));
+            }
             if (rt.carry_id != 0) {
                 // A cross-layer move asked for this clip to keep playing: the first frame that
                 // renders it attaches the source without a restart.
@@ -264,8 +270,13 @@ inline ProgramView takeProgramView(MixState& state) {
 
         if (i < state.program.layers.size()) {
             const LayerRuntime& rt = state.program.layers[i];
-            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active])
+            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active]) {
                 lv.clip = layer.clips[*rt.active];
+                // Sources render at the composition resolution so nothing is upscaled; the
+                // project values are kept in sync by the UI, this is the render-time guard.
+                core::applyCanvasSize(*lv.clip, static_cast<int>(state.program.comp.width),
+                                      static_cast<int>(state.program.comp.height));
+            }
         }
 
         const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;

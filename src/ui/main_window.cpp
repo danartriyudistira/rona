@@ -83,6 +83,7 @@
 #include "media/proxy.h"
 #include "platform/paths.h"
 #include "core/source_catalog.h"
+#include "core/source_size.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "ui/feature_flags.h"
@@ -568,13 +569,13 @@ core::Clip makeImageClip(const QString& path) {
 }
 
 /// Local .html file dropped on a cell: a browser clip pointing at that file.
-core::Clip makeBrowserClip(const QString& path) {
+core::Clip makeBrowserClip(const QString& path, int width, int height) {
     core::Clip clip;
     clip.name = QFileInfo(path).completeBaseName().toStdString();
     core::json settings{{"url", fileUrl(path)},
                         {"local_file", true},
-                        {"width", 1280},
-                        {"height", 720},
+                        {"width", width},
+                        {"height", height},
                         {"fps_custom", false},
                         {"fps", 30},
                         {"shutdown_when_not_visible", true},
@@ -1543,7 +1544,8 @@ void MainWindow::buildUi() {
         else if (isImageFile(path))
             placeClip(makeImageClip(path));
         else if (isHtmlFile(path))
-            placeClip(makeBrowserClip(path));
+            placeClip(makeBrowserClip(path, static_cast<int>(comp_.width),
+                                      static_cast<int>(comp_.height)));
     });
 
     auto makePanelDock = [this](const QString& title, const QString& objectName,
@@ -4449,6 +4451,9 @@ void MainWindow::setCanvasSize(int width, int height) {
                             std::max(1, static_cast<int>(std::lround(slot->height * sy)));
                 }
             }
+            for (auto& layer : comp_.layers)
+                for (auto& slot : layer.clips)
+                    if (slot) core::applyCanvasSize(*slot, width, height);
             if (mix_.preview.clip) {
                 for (const auto& layer : comp_.layers)
                     for (const auto& slot : layer.clips)
@@ -4459,6 +4464,27 @@ void MainWindow::setCanvasSize(int width, int height) {
         }
     }
     if (!changed) return;
+
+    // Live sources keep their old texture until told otherwise; queue the new size for every
+    // clip that renders at the canvas resolution.
+    std::vector<render::SourceUpdate> updates;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (const auto& layer : comp_.layers) {
+            for (const auto& slot : layer.clips) {
+                if (!slot) continue;
+                const std::string id = slot->source.value("id", std::string());
+                if (!core::sourceFollowsCanvas(id)) continue;
+                render::SourceUpdate update;
+                update.clip_id = slot->id;
+                update.id = id;
+                update.settings = slot->source.value("settings", core::json::object());
+                updates.push_back(std::move(update));
+            }
+        }
+    }
+    for (render::SourceUpdate& update : updates)
+        render::sendSourceUpdate(mix_, std::move(update));
 
     syncCanvasSize();
     refreshGrid();
@@ -5869,6 +5895,11 @@ void MainWindow::openProjectPath(const QString& path) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = std::move(loaded);
+        for (auto& layer : comp_.layers)
+            for (auto& slot : layer.clips)
+                if (slot)
+                    core::applyCanvasSize(*slot, static_cast<int>(comp_.width),
+                                          static_cast<int>(comp_.height));
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
@@ -9707,8 +9738,9 @@ void MainWindow::addFamilyAt(const QString& familyId, const QString& presetId, i
                              int column) {
     const core::SourceFamily* family = core::findSourceFamily(familyId.toStdString());
     if (!family) return;
-    core::json settings =
-        core::familySettings(*family, presetId.toStdString(), comp_.bpm, 1280, 720);
+    core::json settings = core::familySettings(*family, presetId.toStdString(), comp_.bpm,
+                                               static_cast<int>(comp_.width),
+                                               static_cast<int>(comp_.height));
     core::json source{{"id", "rona_nodes"},
                       {"type", "obs"},
                       {"label", family->name},
@@ -9848,8 +9880,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         source["id"] = "browser_source";
         settings["url"] = blankCablesPage().toStdString();
         settings["local_file"] = false;
-        settings["width"] = 1280;
-        settings["height"] = 720;
+        settings["width"] = static_cast<int>(comp_.width);
+        settings["height"] = static_cast<int>(comp_.height);
         settings["fps_custom"] = false;
         settings["fps"] = 30;
         settings["shutdown_when_not_visible"] = true;
@@ -9911,8 +9943,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         }
         settings["url"] = target.toStdString();
         settings["local_file"] = local;
-        settings["width"] = 1280;
-        settings["height"] = 720;
+        settings["width"] = static_cast<int>(comp_.width);
+        settings["height"] = static_cast<int>(comp_.height);
         settings["fps_custom"] = false;
         settings["fps"] = 30;
         settings["shutdown_when_not_visible"] = true;
@@ -9950,8 +9982,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         source["id"] = "rona_nodes";
         source["label"] = "Text";
         settings["graph"] = graph.toJson();
-        settings["width"] = 1280;
-        settings["height"] = 720;
+        settings["width"] = static_cast<int>(comp_.width);
+        settings["height"] = static_cast<int>(comp_.height);
         settings["bpm"] = comp_.bpm;
         settings["speed_percent"] = 100;
         name = QStringLiteral("Text");
@@ -9962,15 +9994,15 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         name = QStringLiteral("Text");
     } else if (id == QStringLiteral("color_source")) {
         settings["color"] = static_cast<long long>(0xFF00AAFFull);
-        settings["width"] = 1280;
-        settings["height"] = 720;
+        settings["width"] = static_cast<int>(comp_.width);
+        settings["height"] = static_cast<int>(comp_.height);
         name = QStringLiteral("Color");
     } else if (id == QStringLiteral("rona_nodes")) {
         source["type"] = "obs";
         source["id"] = "rona_nodes";
         settings["graph"] = core::NodeGraph::createDefault().toJson();
-        settings["width"] = 1280;
-        settings["height"] = 720;
+        settings["width"] = static_cast<int>(comp_.width);
+        settings["height"] = static_cast<int>(comp_.height);
         settings["bpm"] = comp_.bpm;
         settings["speed_percent"] = 100;
         name = QStringLiteral("Nodes");
@@ -10059,7 +10091,9 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             if (slot >= static_cast<int>(clips.size())) break;
         }
 
-        core::Clip clip = html ? makeBrowserClip(path)
+        core::Clip clip = html
+                               ? makeBrowserClip(path, static_cast<int>(comp_.width),
+                                                 static_cast<int>(comp_.height))
                                : media ? makeVideoClip(path) : makeImageClip(path);
         if (!placeClipAt(layer, slot, std::move(clip), false)) break;
         if (media) ensureProxyForLastClip(path.toStdString());

@@ -1874,8 +1874,17 @@ satu family adalah satu engine generator, preset hanya mengganti nilai parameter
     backdrop alpha.
   - `strobe`: warna, background, beats per flash, duty, softness, invert; fase dari beat
     project sehingga sync BPM.
+- **Resolusi mengikuti canvas**: semua source yang merender gambarnya sendiri
+  (`rona_nodes`, `rona_text`, `browser_source`, `color_source`) memakai resolusi
+  composition, bukan 720p tetap. Ukuran disinkronkan saat project dimuat, saat clip dibuat,
+  dan saat canvas diubah (`setCanvasSize`); render juga memaksa lewat
+  `core::applyCanvasSize` di `takeView`/`takeProgramView`, jadi clip lama atau hasil paste
+  tetap 1:1 tanpa upscale. Source file (video/gambar) tidak diubah: tetap mengandalkan fit
+  transform. Contoh `video-sources.rona` menyimpan clip di 1280x720 dengan canvas
+  1920x1080; saat dibuka Clip panel menunjukkan 1920x1080 dan tidak ada penskalaan.
+  Konsekuensi: biaya node naik mengikuti piksel (1080p sekitar 2.25x 720p).
 - **Contoh**: `examples/video-sources.rona` (satu layer, empat kolom: Lines, Checker,
-  Test Card, Strobe).
+  Test Card, Strobe; canvas 1920x1080).
 - **Performa terukur** (1280x720, satu clip, i5-10310U): semua sumber node memakai
   ~100-115% satu core (Solid 103%, Lines 114%, Checker 114%, Test Card 101%; baseline UI
   kosong 12-21%), jadi biayanya berasal dari render frame penuh + upload QImage, bukan dari
