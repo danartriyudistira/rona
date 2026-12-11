@@ -4,6 +4,15 @@
 
 # Rona examples
 
+## `effects.rona`
+
+Enam clip Test Card di satu layer, masing-masing memakai satu efek clip:
+
+- Color Punch (Bright.Contrast), Blur Wide, Bloom Subtle, Displace, Delay RGB, Colorize.
+- Pilih clip, buka tab **Effects** di kanan, dobel-klik efek lain untuk menambah; rantai efek
+  dan slider-nya ada di section **Effects** pada panel Clip.
+- Bypass lewat checkbox di kartu efek, atur urutan dengan tombol panah, hapus dengan x.
+
 ## `video-sources.rona`
 
 Empat generator native di satu layer (kolom 1-4), mengikuti gaya browser source Resolume:

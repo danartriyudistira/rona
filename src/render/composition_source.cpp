@@ -28,6 +28,7 @@
 #include "core/node_graph.h"
 #include "core/transform.h"
 #include "render/audio_engine.h"
+#include "render/effect_filter.h"
 #include "render/html_server.h"
 #include "render/media_source.h"
 #include "render/mix_state.h"
@@ -1264,6 +1265,7 @@ void drawPreview(CompositionStub* ctx) {
 
     obs_source_t* borrowed = acquireOutputSource(view.clip->id);
     obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
+    if (source) syncClipEffects(source, view.clip->effects);
     if (!source) {
         stopPreview(ctx);
         return;
@@ -1455,6 +1457,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             slot.generation = 0;
         } else if (isObsClip(clip->source)) {
             obs_source_t* source = sourceForClip(ctx, *clip, view.time);
+            if (source) syncClipEffects(source, clip->effects);
             if (!source) {
                 if (slot.item) {
                     startFadeOut(ctx, slot, view.time, 0.0);
@@ -2488,6 +2491,7 @@ void registerSources() {
     obs_register_source(&kAudioBusInfo);
     registerMediaSource();
     registerNodeGraphSource();
+    registerEffectFilter();
 #endif
 }
 

@@ -1,0 +1,383 @@
+#include "render/effect_filter.h"
+
+#if defined(RONA_HAVE_OBS)
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <obs.h>
+#include <graphics/graphics.h>
+#include <util/platform.h>
+
+#include "core/effect_catalog.h"
+
+namespace rona::render {
+namespace {
+
+constexpr const char* kEffectId = "rona_fx";
+constexpr const char* kEffectName = "Rona FX";
+
+/// One shared fragment shader; `fx_kind` selects the branch. A single effect avoids
+/// recompiling shaders when the chain changes, and every kind has its own uniform branch.
+constexpr const char* kEffectSource = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform int fx_kind;
+uniform float mix_amount;
+uniform float p0;
+uniform float p1;
+uniform float p2;
+uniform float p3;
+uniform float p4;
+uniform float p5;
+uniform float p6;
+uniform float p7;
+uniform float time;
+uniform float2 texel;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv  = v_in.uv;
+    return v_out;
+}
+
+float3 rgb2hsv(float3 c)
+{
+    float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    float4 p = lerp(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = lerp(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+float3 hsv2rgb(float3 c)
+{
+    float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    float3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
+}
+
+float4 PSFx(VertData v_in) : TARGET
+{
+    float2 uv = v_in.uv;
+    float4 src = image.Sample(textureSampler, uv);
+    float4 dst = src;
+
+    if (fx_kind == 0) {
+        // Bright.Contrast: brightness, contrast, saturation, hue.
+        float3 c = src.rgb + p0;
+        c = (c - 0.5) * p1 + 0.5;
+        float luma = dot(c, float3(0.299, 0.587, 0.114));
+        c = lerp(float3(luma, luma, luma), c, p2);
+        float3 hsv = rgb2hsv(saturate(c));
+        hsv.x = frac(hsv.x + p3 / 360.0);
+        dst.rgb = saturate(hsv2rgb(hsv));
+    } else if (fx_kind == 1) {
+        // Blur: 12 taps on a circle plus a weighted centre.
+        float4 sum = src * 2.0;
+        float weight = 2.0;
+        float2 radius = texel * p0;
+        for (int i = 0; i < 12; ++i) {
+            float angle = 6.2831853 * (float(i) / 12.0);
+            float2 offset = float2(cos(angle), sin(angle)) * radius;
+            sum += image.Sample(textureSampler, uv + offset);
+            weight += 1.0;
+        }
+        dst = sum / weight;
+    } else if (fx_kind == 2) {
+        // Bloom: accumulate samples above the threshold, add them back.
+        float2 radius = texel * p2;
+        float3 glow = float3(0.0, 0.0, 0.0);
+        for (int i = 0; i < 12; ++i) {
+            float angle = 6.2831853 * (float(i) / 12.0);
+            float2 offset = float2(cos(angle), sin(angle)) * radius;
+            float3 sampleColor = image.Sample(textureSampler, uv + offset).rgb;
+            glow += max(sampleColor - p0, float3(0.0, 0.0, 0.0));
+        }
+        dst.rgb = saturate(src.rgb + glow * (p1 / 8.0));
+    } else if (fx_kind == 3) {
+        // Delay RGB: red and blue sampled at opposite offsets.
+        float2 offset = texel * float2(p0, p1) * p2;
+        dst.r = image.Sample(textureSampler, uv + offset).r;
+        dst.b = image.Sample(textureSampler, uv - offset).b;
+    } else if (fx_kind == 4) {
+        // Displace: two travelling sine waves along a rotated axis.
+        float angle = radians(p3);
+        float2 axis = float2(cos(angle), sin(angle));
+        float2 q = float2(dot(uv, float2(-axis.y, axis.x)), dot(uv, axis));
+        float2 offset = float2(sin(q.y * p1 * 6.2831853 + time * p2 * 6.2831853),
+                               cos(q.x * p1 * 6.2831853 + time * p2 * 6.2831853)) * p0;
+        dst = image.Sample(textureSampler, uv + offset);
+    } else if (fx_kind == 5) {
+        // Colorize: map luminance onto a tint at the chosen hue.
+        float luma = dot(src.rgb, float3(0.299, 0.587, 0.114));
+        float3 tint = hsv2rgb(float3(frac(p0 / 360.0), saturate(p1), 1.0));
+        dst.rgb = lerp(src.rgb, tint * luma, saturate(p2));
+    }
+
+    return lerp(src, dst, saturate(mix_amount));
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSFx(v_in);
+    }
+}
+)";
+
+struct FxData {
+    obs_source_t* source = nullptr; ///< the filter source (not owned)
+    int kind = 0;
+    float params[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float mix = 1.0f;
+    bool enabled = true;
+};
+
+gs_effect_t* g_fx = nullptr;
+bool g_fxTried = false;
+
+gs_effect_t* sharedEffect() {
+    if (g_fxTried) return g_fx;
+    g_fxTried = true;
+    char* errors = nullptr;
+    g_fx = gs_effect_create(kEffectSource, "rona_fx.effect", &errors);
+    if (!g_fx && errors)
+        std::fprintf(stderr, "rona-fx: shader compile failed: %s\n", errors);
+    if (errors) bfree(errors);
+    return g_fx;
+}
+
+/// Shader branch for a kind; must match the `fx_kind` numbers in the shader above.
+int kindIndex(const std::string& kind) {
+    if (kind == "bright_contrast") return 0;
+    if (kind == "blur") return 1;
+    if (kind == "bloom") return 2;
+    if (kind == "rgb_delay") return 3;
+    if (kind == "displace") return 4;
+    if (kind == "colorize") return 5;
+    return 0;
+}
+
+void fillSettings(obs_data_t* settings, const core::Effect& effect) {
+    const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
+    obs_data_set_string(settings, "kind", effect.kind.c_str());
+    obs_data_set_double(settings, "mix", effect.mix.value);
+    obs_data_set_bool(settings, "enabled", effect.enabled);
+    for (int i = 0; i < 8; ++i) {
+        float value = 0.0f;
+        if (spec && i < static_cast<int>(spec->params.size())) {
+            const auto found = effect.params.find(spec->params[i].key);
+            if (found != effect.params.end()) value = found->second.value;
+        }
+        const std::string key = "p" + std::to_string(i);
+        obs_data_set_double(settings, key.c_str(), value);
+    }
+}
+
+void readData(FxData* data, obs_data_t* settings) {
+    if (!data || !settings) return;
+    data->kind = kindIndex(obs_data_get_string(settings, "kind"));
+    data->mix = static_cast<float>(obs_data_get_double(settings, "mix"));
+    data->enabled = obs_data_get_bool(settings, "enabled");
+    for (int i = 0; i < 8; ++i) {
+        const std::string key = "p" + std::to_string(i);
+        data->params[i] = static_cast<float>(obs_data_get_double(settings, key.c_str()));
+    }
+}
+
+void* fxCreate(obs_data_t* settings, obs_source_t* source) {
+    auto* data = new FxData();
+    data->source = source;
+    readData(data, settings);
+    return data;
+}
+
+void fxDestroy(void* p) { delete static_cast<FxData*>(p); }
+
+void fxUpdate(void* p, obs_data_t* settings) { readData(static_cast<FxData*>(p), settings); }
+
+void fxDefaults(obs_data_t* settings) {
+    obs_data_set_default_string(settings, "kind", "bright_contrast");
+    obs_data_set_default_double(settings, "mix", 1.0);
+    obs_data_set_default_bool(settings, "enabled", true);
+    for (int i = 0; i < 8; ++i) {
+        const std::string key = "p" + std::to_string(i);
+        obs_data_set_default_double(settings, key.c_str(), 0.0);
+    }
+}
+
+void fxRender(void* p, gs_effect_t*) {
+    auto* data = static_cast<FxData*>(p);
+    if (!data || !data->source) return;
+    obs_source_t* filter = data->source;
+    const bool began =
+        obs_source_process_filter_begin(filter, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING);
+    static const bool debug = std::getenv("RONA_FX_DEBUG") != nullptr;
+    if (debug) {
+        static int logged = 0;
+        if (++logged % 120 == 0)
+            std::fprintf(stderr, "rona-fx: render kind=%d mix=%.2f enabled=%d begin=%d\n",
+                         data->kind, data->mix, data->enabled ? 1 : 0, began ? 1 : 0);
+    }
+    if (!began) return;
+
+    gs_effect_t* fx = sharedEffect();
+    if (!fx) {
+        obs_source_process_filter_end(filter, obs_get_base_effect(OBS_EFFECT_DEFAULT), 0, 0);
+        return;
+    }
+
+    uint32_t width = obs_source_get_base_width(filter);
+    uint32_t height = obs_source_get_base_height(filter);
+    if (width == 0 || height == 0) {
+        obs_source_t* parent = obs_filter_get_parent(filter);
+        width = parent ? obs_source_get_base_width(parent) : 0;
+        height = parent ? obs_source_get_base_height(parent) : 0;
+    }
+    width = std::max<uint32_t>(1, width);
+    height = std::max<uint32_t>(1, height);
+
+    gs_effect_set_int(gs_effect_get_param_by_name(fx, "fx_kind"), data->kind);
+    // A disabled effect returns the input untouched, even if libobs still renders it.
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "mix_amount"),
+                        data->enabled ? data->mix : 0.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "time"),
+                        static_cast<float>(os_gettime_ns() / 1000000000.0));
+    vec2 texel;
+    vec2_set(&texel, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
+    gs_effect_set_vec2(gs_effect_get_param_by_name(fx, "texel"), &texel);
+    for (int i = 0; i < 8; ++i) {
+        const std::string key = "p" + std::to_string(i);
+        gs_effect_set_float(gs_effect_get_param_by_name(fx, key.c_str()), data->params[i]);
+    }
+
+    obs_source_process_filter_end(filter, fx, width, height);
+}
+
+void collectFilter(obs_source_t* parent, obs_source_t* filter, void* param) {
+    (void)parent;
+    auto* out = static_cast<std::vector<obs_source_t*>*>(param);
+    if (filter && std::strcmp(obs_source_get_id(filter), kEffectId) == 0)
+        out->push_back(filter);
+}
+
+std::string chainSignature(const std::vector<core::Effect>& effects) {
+    std::string signature;
+    for (const core::Effect& effect : effects) {
+        signature += effect.kind;
+        signature += effect.enabled ? '1' : '0';
+        signature += std::to_string(effect.mix.value);
+        const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
+        if (spec) {
+            for (const core::EffectParamSpec& param : spec->params) {
+                const auto found = effect.params.find(param.key);
+                signature += std::to_string(found != effect.params.end() ? found->second.value
+                                                                        : param.default_value);
+            }
+        }
+        signature += '|';
+    }
+    return signature;
+}
+
+std::mutex g_syncMutex;
+std::unordered_map<obs_source_t*, std::string> g_signatures;
+
+} // namespace
+
+void registerEffectFilter() {
+    obs_source_info info{};
+    info.id = kEffectId;
+    info.type = OBS_SOURCE_TYPE_FILTER;
+    info.output_flags = OBS_SOURCE_VIDEO;
+    info.get_name = [](void*) -> const char* { return kEffectName; };
+    info.create = fxCreate;
+    info.destroy = fxDestroy;
+    info.update = fxUpdate;
+    info.get_defaults = fxDefaults;
+    info.video_render = fxRender;
+    obs_register_source(&info);
+}
+
+void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effects) {
+    if (!source) return;
+    const std::string signature = chainSignature(effects);
+    {
+        std::lock_guard<std::mutex> lock(g_syncMutex);
+        const auto found = g_signatures.find(source);
+        if (found != g_signatures.end() && found->second == signature && effects.empty())
+            return;
+        if (found != g_signatures.end() && found->second == signature) return;
+        if (g_signatures.size() > 512) g_signatures.clear();
+        g_signatures[source] = signature;
+    }
+
+    std::vector<obs_source_t*> current;
+    obs_source_enum_filters(source, collectFilter, &current);
+
+    bool structural = current.size() != effects.size();
+    if (!structural) {
+        for (size_t i = 0; i < effects.size(); ++i) {
+            obs_data_t* settings = obs_source_get_settings(current[i]);
+            const std::string kind = obs_data_get_string(settings, "kind");
+            obs_data_release(settings);
+            if (kind != effects[i].kind) {
+                structural = true;
+                break;
+            }
+        }
+    }
+
+    if (structural) {
+        for (obs_source_t* filter : current) obs_source_filter_remove(source, filter);
+        current.clear();
+        for (size_t i = 0; i < effects.size(); ++i) {
+            obs_data_t* settings = obs_data_create();
+            fillSettings(settings, effects[i]);
+            obs_source_t* filter = obs_source_create_private(kEffectId, kEffectName, settings);
+            obs_data_release(settings);
+            if (!filter) continue;
+            obs_source_filter_add(source, filter);
+            obs_source_filter_set_index(source, filter, i);
+            obs_source_set_enabled(filter, effects[i].enabled);
+            obs_source_release(filter);
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < effects.size(); ++i) {
+        obs_source_t* filter = current[i];
+        obs_data_t* settings = obs_source_get_settings(filter);
+        fillSettings(settings, effects[i]);
+        obs_source_update(filter, settings);
+        obs_data_release(settings);
+        obs_source_set_enabled(filter, effects[i].enabled);
+        obs_source_filter_set_index(source, filter, i);
+    }
+}
+
+} // namespace rona::render
+#endif

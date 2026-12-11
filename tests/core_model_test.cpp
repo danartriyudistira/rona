@@ -13,6 +13,7 @@
 #include "core/project.h"
 #include "core/source_catalog.h"
 #include "core/source_size.h"
+#include "core/effect_catalog.h"
 #include "core/transform.h"
 #include "core/tempo.h"
 #include "media/audio_cache.h"
@@ -1050,6 +1051,72 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("effect catalogue is consistent") {
+    const auto& specs = effectSpecs();
+    REQUIRE(specs.size() >= 6);
+    std::set<std::string> kinds;
+    for (const EffectSpec& spec : specs) {
+        REQUIRE(kinds.insert(spec.kind).second);
+        REQUIRE(!spec.label.empty());
+        REQUIRE(!spec.category.empty());
+        std::set<std::string> keys;
+        for (const EffectParamSpec& param : spec.params) {
+            REQUIRE(keys.insert(param.key).second);
+            REQUIRE(param.minimum <= param.default_value);
+            REQUIRE(param.default_value <= param.maximum);
+            REQUIRE(param.minimum < param.maximum);
+        }
+        std::set<std::string> presetIds;
+        for (const EffectPresetSpec& preset : spec.presets) {
+            REQUIRE(presetIds.insert(preset.id).second);
+            for (const auto& [key, value] : preset.values) {
+                INFO("effect " << spec.kind << " preset " << preset.id << " key " << key);
+                REQUIRE(keys.count(key) == 1);
+                const EffectParamSpec* found = nullptr;
+                for (const EffectParamSpec& param : spec.params)
+                    if (param.key == key) found = &param;
+                REQUIRE(found != nullptr);
+                REQUIRE(found->minimum <= value);
+                REQUIRE(value <= found->maximum);
+            }
+        }
+    }
+    REQUIRE(findEffectSpec("blur") != nullptr);
+    REQUIRE(findEffectSpec("nope") == nullptr);
+}
+
+TEST_CASE("effect instances start from defaults or a preset and round-trip") {
+    const EffectSpec* blur = findEffectSpec("blur");
+    REQUIRE(blur != nullptr);
+    const Effect plain = makeEffect(*blur);
+    REQUIRE(plain.kind == "blur");
+    REQUIRE(plain.enabled);
+    REQUIRE(plain.mix.value == 1.0f);
+    REQUIRE(plain.params.at("radius").value == 8.0f);
+
+    const Effect wide = makeEffect(*blur, "wide");
+    REQUIRE(wide.params.at("radius").value == 24.0f);
+
+    const json encoded = wide;
+    const Effect decoded = encoded.get<Effect>();
+    REQUIRE(decoded.kind == "blur");
+    REQUIRE(decoded.params.at("radius").value == 24.0f);
+    REQUIRE(decoded.mix.value == 1.0f);
+
+    Clip clip;
+    clip.name = "With effects";
+    clip.effects.push_back(wide);
+    Effect contrast = makeEffect(*findEffectSpec("bright_contrast"), "mono");
+    contrast.enabled = false;
+    clip.effects.push_back(contrast);
+    const json clipJson = clip;
+    REQUIRE(clipJson["effects"].size() == 2);
+    const Clip back = clipJson.get<Clip>();
+    REQUIRE(back.effects.size() == 2);
+    REQUIRE(back.effects[0].kind == "blur");
+    REQUIRE_FALSE(back.effects[1].enabled);
 }
 
 TEST_CASE("internal sources follow the composition resolution") {

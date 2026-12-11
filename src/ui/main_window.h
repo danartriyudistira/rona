@@ -90,6 +90,11 @@ public:
     void saveSourcePreset(int layer, int column);
     void filterSourceTree(const QString& text);
     void showSourceTreeMenu(const QPoint& position);
+    /// Rebuilds the Effects browser from the core effect catalogue.
+    void refreshEffectList();
+    void filterEffectTree(const QString& text);
+    /// Adds an effect (or one of its presets) to the clip selected in the grid.
+    void addEffectToSelectedClip(const QString& kind, const QString& presetId);
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
@@ -313,6 +318,8 @@ private:
     QDockWidget* filesDock_ = nullptr;
     QTreeWidget* sourceList_ = nullptr;
     QLineEdit* sourceSearch_ = nullptr;
+    QTreeWidget* effectList_ = nullptr;
+    QLineEdit* effectSearch_ = nullptr;
     /// Panel-tab drag state. A tab is the only header of a docked panel, so dragging it is
     /// what moves the panel between dock areas.
     QTabBar* dragTabBar_ = nullptr;

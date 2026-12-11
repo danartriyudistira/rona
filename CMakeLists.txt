@@ -65,6 +65,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/midi_output.h
     src/render/mix_state.h
     src/render/composition_source.cpp
+    src/render/effect_filter.cpp
+    src/render/effect_filter.h
     src/render/audio_engine.cpp
     src/render/audio_engine.h
     src/render/media_source.cpp
@@ -124,6 +126,7 @@ endif()
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
     src/core/code_document.cpp
+    src/core/effect_catalog.cpp
     src/core/source_catalog.cpp
     src/core/source_size.cpp
     src/core/types.cpp

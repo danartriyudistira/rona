@@ -1896,3 +1896,34 @@ satu family adalah satu engine generator, preset hanya mengganti nilai parameter
 - **Belum**: bridge parameter/BPM/FFT untuk halaman HTML dan family WebGL (Abstract Field,
   Feedback, gLTF, Meteaballs, dll). Itu fase berikutnya; family native dipilih lebih dulu
   karena bisa dibuat tanpa CEF.
+
+## Effects panel dan clip effects - selesai (fase 1)
+
+Tab **Effects** kini berisi browser efek dan setiap clip punya rantai efek di panel Clip.
+
+- **Engine**: filter OBS privat `rona_fx` (GPU shader) ditempel ke source clip. Satu shader
+  dengan `fx_kind`, parameter `p0..p7`, `time`, `texel`, dan `mix`. Efek menerapkan input ->
+  output dan mencampur dengan `Mix`, jadi bypass/mix konsisten di semua jenis. Efek berjalan
+  **sebelum** filter opacity/channel ("Rona Look") supaya opacity tetap final.
+- **Sinkronisasi**: `syncClipEffects(source, clip.effects)` dipanggil tiap frame pada jalur
+  output dan preview. Rantai hanya dibuat/diubah saat struktur atau nilainya berubah;
+  perubahan slider hanya meng-update filter yang sudah ada. `RONA_FX_DEBUG=1` mencetak
+  status render tiap 120 frame.
+- **Browser**: section VIDEO EFFECTS, family bisa dibuka untuk preset (Blur -> Tight/Soft/
+  Wide, Bright.Contrast -> Punchy/Mono/Faded, dst), kotak **Search effects**, tombol **+**.
+  Dobel-klik menambahkan ke clip yang sedang dipilih (Layer/Column di grid).
+- **Rantai di Clip panel**: section **Effects** menampilkan jumlah efek dan kartu per efek:
+  checkbox bypass, tombol naik/turun/remove, slider parameter, dan **Mix**.
+  Tombol **Add effect...** membuka tab Effects. Semua edit lewat `updateClipProps`, jadi
+  tidak me-restart media dan langsung terlihat di preview/output; undo mengikuti snapshot
+  yang sudah ada.
+- **Efek gelombang pertama**: Bright.Contrast (brightness/contrast/saturation/hue), Blur,
+  Bloom, Delay RGB, Displace (ripple/waves/glitch), Colorize (warm/cold/duotone).
+- **Data**: memakai `Clip::effects` yang sudah ada (`kind`, `enabled`, `params`, `mix`) dan
+  tersimpan di `.rona` tanpa perubahan format. Registry ada di
+  `core/effect_catalog.*`; renderer di `render/effect_filter.*`.
+- **Batas fase ini**: baru scope **clip**. Efek layer/group/composition, preset efek user,
+  drag efek ke clip/layer, dan modulasi parameter efek (BPM/FFT) belum; efek Depth*/
+  Background Removal butuh model depth/segmentasi dan ditunda.
+- **Contoh**: `examples/effects.rona` (satu layer, enam kolom: Color Punch, Blur Wide,
+  Bloom Subtle, Displace, Delay RGB, Colorize).
