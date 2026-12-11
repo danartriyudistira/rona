@@ -8097,49 +8097,87 @@ void MainWindow::rebuildInspector() {
             };
 
             int pinned = 0;
+            // Group sliders by node with a small header, so the owner is obvious without
+            // repeating the node name in every label.
+            std::vector<uint32_t> nodeOrder;
             for (const core::NodeGraphExposed& entry : graph.exposed) {
-                const core::NodeGraphNode* node = graph.findNode(entry.node);
+                if (std::find(nodeOrder.begin(), nodeOrder.end(), entry.node) ==
+                    nodeOrder.end())
+                    nodeOrder.push_back(entry.node);
+            }
+            for (const uint32_t nodeId : nodeOrder) {
+                const core::NodeGraphNode* node = graph.findNode(nodeId);
                 if (!node) continue;
                 const core::NodeTypeSpec* nodeSpec = core::findNodeType(node->type);
                 if (!nodeSpec) continue;
-                const core::NodeParamSpec* paramSpec = nullptr;
-                for (const core::NodeParamSpec& candidate : nodeSpec->params)
-                    if (candidate.key == entry.key) paramSpec = &candidate;
-                if (!paramSpec || paramSpec->type != core::NodeParamSpec::Type::Float)
-                    continue;
 
-                const std::string modKey =
-                    "param/" + std::to_string(entry.node) + ":" + entry.key;
-                core::ModConfig config;
-                const auto stored = clip.modulation.find(modKey);
-                if (stored != clip.modulation.end()) {
-                    config = stored->second;
-                } else {
-                    config.base = node->params.value(entry.key, paramSpec->default_value);
-                    config.min = paramSpec->minimum;
-                    config.max = paramSpec->maximum;
-                    config.modMin = config.min;
-                    config.modMax = config.max;
+                int sameLabel = 0;
+                for (const uint32_t other : nodeOrder) {
+                    const core::NodeGraphNode* peer = graph.findNode(other);
+                    const core::NodeTypeSpec* peerSpec =
+                        peer ? core::findNodeType(peer->type) : nullptr;
+                    if (peerSpec && peerSpec->label == nodeSpec->label) ++sameLabel;
                 }
+                QString headerText = QString::fromStdString(nodeSpec->label);
+                if (sameLabel > 1) headerText += QStringLiteral(" %1").arg(nodeId);
 
-                auto* slider = new ModSlider(clipBody_);
-                slider->setLabel(QString::fromStdString(paramSpec->label));
-                slider->setRange(paramSpec->minimum, paramSpec->maximum);
-                slider->setDefaultValue(paramSpec->default_value);
-                slider->setConfig(config);
-                slider->setOnChange([editGraph, updateClipProps, modKey, entry](
-                                        const core::ModConfig& cfg) {
-                    editGraph([entry, cfg](core::NodeGraph& g) {
-                        if (core::NodeGraphNode* target = g.findNode(entry.node))
-                            target->params[entry.key] = cfg.base;
+                bool headerAdded = false;
+                for (const core::NodeGraphExposed& entry : graph.exposed) {
+                    if (entry.node != nodeId) continue;
+                    const core::NodeParamSpec* paramSpec = nullptr;
+                    for (const core::NodeParamSpec& candidate : nodeSpec->params)
+                        if (candidate.key == entry.key) paramSpec = &candidate;
+                    if (!paramSpec || paramSpec->type != core::NodeParamSpec::Type::Float)
+                        continue;
+
+                    if (!headerAdded) {
+                        auto* header = new QLabel(headerText, clipBody_);
+                        header->setStyleSheet(QStringLiteral(
+                            "color:#80FFD2;font-size:9px;font-weight:600;"
+                            "padding-top:4px;"));
+                        paramBody->addWidget(header);
+                        headerAdded = true;
+                    }
+
+                    const std::string modKey =
+                        "param/" + std::to_string(entry.node) + ":" + entry.key;
+                    core::ModConfig config;
+                    const auto stored = clip.modulation.find(modKey);
+                    if (stored != clip.modulation.end()) {
+                        config = stored->second;
+                    } else {
+                        config.base =
+                            node->params.value(entry.key, paramSpec->default_value);
+                        config.min = paramSpec->minimum;
+                        config.max = paramSpec->maximum;
+                        config.modMin = config.min;
+                        config.modMax = config.max;
+                    }
+
+                    auto* slider = new ModSlider(clipBody_);
+                    slider->setLabel(QString::fromStdString(paramSpec->label));
+                    slider->setToolTip(
+                        QStringLiteral("%1 (node %2) \u00b7 %3")
+                            .arg(headerText)
+                            .arg(entry.node)
+                            .arg(QString::fromStdString(paramSpec->label)));
+                    slider->setRange(paramSpec->minimum, paramSpec->maximum);
+                    slider->setDefaultValue(paramSpec->default_value);
+                    slider->setConfig(config);
+                    slider->setOnChange([editGraph, updateClipProps, modKey, entry](
+                                            const core::ModConfig& cfg) {
+                        editGraph([entry, cfg](core::NodeGraph& g) {
+                            if (core::NodeGraphNode* target = g.findNode(entry.node))
+                                target->params[entry.key] = cfg.base;
+                        });
+                        updateClipProps([modKey, cfg](core::Clip& c) {
+                            c.modulation[modKey] = cfg;
+                        });
                     });
-                    updateClipProps([modKey, cfg](core::Clip& c) {
-                        c.modulation[modKey] = cfg;
-                    });
-                });
-                paramBody->addWidget(slider);
-                clipInputSliders_.emplace_back(modKey, slider);
-                ++pinned;
+                    paramBody->addWidget(slider);
+                    clipInputSliders_.emplace_back(modKey, slider);
+                    ++pinned;
+                }
             }
             paramSection->setVisible(pinned > 0);
         }

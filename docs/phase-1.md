@@ -1595,9 +1595,12 @@ diedit dan dimodulasi tanpa membuka Node Editor.
   graph (`"exposed": [{"node": 1, "key": "size"}]`), ikut `.rona`, undo, dan round-trip.
   Referensi ke node/parameter yang sudah tidak ada dibuang saat load.
 - **Clip panel**: section **Parameters** berisi satu `ModSlider` per parameter yang
-  di-pin (Float; tipe lain menyusul). Panel di-rebuild otomatis begitu daftar pin berubah
-  dan sekali lagi saat jendela Node Editor ditutup, jadi slider langsung muncul tanpa
-  perlu memilih ulang clip. Drag = ubah nilai dasar; nilai itu langsung ditulis
+  di-pin (Float; tipe lain menyusul). Slider dikelompokkan per node dengan header kecil
+  (nama node, mis. **Text**, **Particle Morph**) supaya asal parameter jelas tanpa
+  mengulang nama node di setiap label; tooltip tiap slider menyebut node dan id-nya.
+  Kalau ada dua node bertipe sama, header diberi id (mis. "Text 2"). Panel di-rebuild
+  otomatis begitu daftar pin berubah dan sekali lagi saat jendela Node Editor ditutup,
+  jadi slider langsung muncul tanpa perlu memilih ulang clip. Drag = ubah nilai dasar; nilai itu langsung ditulis
   ke node di graph. Laci modulasi tiap slider sama dengan slider lain: BPM sync, Timeline,
   Envelope, FFT, Dashboard, MIDI/OSC/DMX.
 - **Modulasi**: config disimpan per parameter sebagai
