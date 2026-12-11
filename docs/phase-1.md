@@ -1563,9 +1563,9 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   (`version`, `nodes`, `cables`) di `clip.source.settings.graph`. Metadata tipe node,
   default parameter, validasi port/tipe, deteksi cycle, dan urutan topologis ada di core;
   editor dan runtime memakai metadata yang sama.
-- **Node visual**: Solid, Gradient, Noise, Shape, Image, Particle Morph, Transform, Blend,
-  Output. Renderer CPU memakai QPainter/QImage dan hasilnya di-upload ke tekstur OBS
-  (`GS_BGRA`).
+- **Node visual**: Solid, Gradient, Noise, Shape, Image, Typography, Particle Morph,
+  Transform, Blend, Output. Renderer CPU memakai QPainter/QImage dan hasilnya di-upload ke
+  tekstur OBS (`GS_BGRA`).
 - **Node audio**: Oscillator, Noise, Filter, Envelope, LFO, Gain/Pan, Audio Output. Audio
   dirender per blok 1024 frame dan dikirim lewat `obs_source_output_audio`, sehingga ikut
   jalur monitoring/volume/pan OBS yang sama dengan sumber lain.
@@ -1584,6 +1584,28 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   Transform) tampil di Preview/Composition; Oscillator 440 Hz melalui Filter/Audio Output
   terukur peak 0.400 dan ~445 Hz; edit warna lewat editor langsung mengubah preview;
   undo mengembalikan graph dan menutup editor. Build bersih, **370 assertion / 41 test case**.
+
+## Typography (node teks) - fase 0-1 selesai
+
+Node visual `typography` menggambar teks beranimasi langsung di dalam graph, jadi bisa
+dirangkai ke Blend, Transform, atau Particle Morph. Fase ini mencakup layout, isi, dan
+gerakan; lapisan gaya (gradient, glow, extrude, tekstur) menyusul.
+
+- **Parameter**: `Text`, `Font` (QFontComboBox), `Size` (px di 720p, ikut skala frame),
+  `Weight`, `Tracking` (per mille em), `Leading`, `Align` (left/center/right), `Fill`,
+  `Motion`, `Speed`, `Stagger`, `Amount`, `BPM sync`.
+- **Motion**: `stagger` (huruf naik berurutan lalu bersih dan ulang), `typewriter`
+  (per huruf + caret), `wave`, `jitter`, `marquee`, `flip`, `orbit`. `BPM sync` memakai
+  beat project sebagai basis waktu, bukan detik.
+- **Mesin**: `QTextLayout` untuk shaping/kerning, `QRawFont::pathForGlyph` untuk path tiap
+  glyph, lalu path itu digambar ulang dengan transform per huruf. Layout di-cache per
+  (teks, font, ukuran, tracking, leading, align), jadi biaya tiap frame hanya fill path.
+- **Tipe parameter baru**: `NodeParamSpec::Type::Text` (string) dengan editor `QLineEdit`;
+  klik kanan mengembalikan teks default. Font memakai combo font sistem.
+- **Multi-baris**: layout mendukung `\n` (dari JSON/nanti editor multi-baris); field
+  inspector saat ini satu baris.
+- **Contoh**: `examples/typography.rona` (teks RONA, motion stagger).
+- **Performa**: 60 fps pada 960x540 dengan teks pendek (glyph cache aktif).
 
 ## Particle Morph (modul efek pasir) - selesai
 

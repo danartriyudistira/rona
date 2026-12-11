@@ -24,7 +24,7 @@ struct NodePortSpec {
 };
 
 struct NodeParamSpec {
-    enum class Type { Float, Color, Choice, Bool };
+    enum class Type { Float, Color, Choice, Bool, Text };
     std::string key;
     std::string label;
     Type type = Type::Float;

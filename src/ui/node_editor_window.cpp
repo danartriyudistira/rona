@@ -18,8 +18,10 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFontComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QLineEdit>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
@@ -2001,6 +2003,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             } else if (auto* check = findChild<QCheckBox*>(name)) {
                 check->setChecked(value != QStringLiteral("0") &&
                                   value.compare(QStringLiteral("false"), Qt::CaseInsensitive) != 0);
+            } else if (auto* edit = findChild<QLineEdit*>(name)) {
+                edit->setText(value);
+                QMetaObject::invokeMethod(edit, "editingFinished");
             } else if (core::NodeGraphNode* node = canvas_->graph().findNode(id)) {
                 if (std::getenv("RONA_NODES_DEBUG"))
                     std::fprintf(stderr, "rona-nodes editor probe set %s=%s\n",
@@ -2161,6 +2166,59 @@ void NodeEditorWindow::refreshNodePanel() {
                         canvas_->notify();
                     });
             paramForm_->addRow(label, combo);
+        } else if (param.type == core::NodeParamSpec::Type::Text) {
+            const QString value = QString::fromStdString(
+                params.value(param.key, param.default_text));
+            const QString name =
+                QStringLiteral("param_%1").arg(QString::fromStdString(param.key));
+            if (param.key == "font") {
+                auto* fonts = new QFontComboBox(this);
+                fonts->setObjectName(name);
+                fonts->setCurrentFont(QFont(value));
+                fonts->setStyleSheet(QStringLiteral(
+                    "QFontComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
+                    "border-radius:3px;padding:2px 6px;font-size:11px;}"));
+                connect(fonts, &QFontComboBox::currentFontChanged, this,
+                        [this, id = node->id, key = param.key](const QFont& chosen) {
+                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                                target->params[key] = chosen.family().toStdString();
+                            canvas_->notify();
+                        });
+                fonts->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(fonts, &QWidget::customContextMenuRequested, this,
+                        [this, fonts, id = node->id, key = param.key,
+                         fallback = param.default_text](const QPoint&) {
+                            fonts->setCurrentFont(QFont(QString::fromStdString(fallback)));
+                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                                target->params[key] = fallback;
+                            canvas_->notify();
+                        });
+                paramForm_->addRow(label, fonts);
+            } else {
+                auto* edit = new QLineEdit(value, this);
+                edit->setObjectName(name);
+                edit->setStyleSheet(QStringLiteral(
+                    "QLineEdit{background:#0F1113;color:#E4E7EA;border:1px solid #343638;"
+                    "border-radius:3px;padding:2px 4px;font-size:11px;}"
+                    "QLineEdit:focus{border:1px solid #80FFD2;}"));
+                connect(edit, &QLineEdit::editingFinished, this,
+                        [this, edit, id = node->id, key = param.key] {
+                            if (core::NodeGraphNode* target =
+                                    canvas_->graph().findNode(id))
+                                target->params[key] = edit->text().toStdString();
+                            canvas_->notify();
+                        });
+                edit->setContextMenuPolicy(Qt::CustomContextMenu);
+                connect(edit, &QWidget::customContextMenuRequested, this,
+                        [this, edit, id = node->id, key = param.key,
+                         fallback = param.default_text](const QPoint&) {
+                            edit->setText(QString::fromStdString(fallback));
+                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                                target->params[key] = fallback;
+                            canvas_->notify();
+                        });
+                paramForm_->addRow(label, edit);
+            }
         } else {
             const QString value = QString::fromStdString(
                 params.value(param.key, param.default_text));

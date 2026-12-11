@@ -28,6 +28,15 @@ NodeParamSpec boolParam(const char* key, const char* label, bool value) {
     return p;
 }
 
+NodeParamSpec textParam(const char* key, const char* label, const char* value) {
+    NodeParamSpec p;
+    p.key = key;
+    p.label = label;
+    p.type = NodeParamSpec::Type::Text;
+    p.default_text = value;
+    return p;
+}
+
 NodeParamSpec colorParam(const char* key, const char* label, const char* value) {
     NodeParamSpec p;
     p.key = key;
@@ -139,6 +148,24 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          colorParam("backdrop", "Backdrop", "#000000"),
          floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
          floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
+    out.push_back(visualNode(
+        "typography", "Typography", {}, {{"out", NodePortType::Texture}},
+        {textParam("text", "Text", "RONA"),
+         textParam("font", "Font", "Segoe UI"),
+         floatParam("size", "Size", 10.0f, 400.0f, 140.0f),
+         floatParam("weight", "Weight", 100.0f, 900.0f, 700.0f),
+         floatParam("tracking", "Tracking", -50.0f, 200.0f, 0.0f),
+         floatParam("leading", "Leading", 0.6f, 2.0f, 1.05f),
+         choiceParam("align", "Align", {"left", "center", "right"}, "center"),
+         colorParam("fill", "Fill", "#FFFFFF"),
+         choiceParam("motion", "Motion",
+                     {"none", "stagger", "typewriter", "wave", "jitter", "marquee", "flip",
+                      "orbit"},
+                     "none"),
+         floatParam("speed", "Speed", 0.05f, 3.0f, 0.6f),
+         floatParam("stagger", "Stagger", 0.0f, 1.0f, 0.35f),
+         floatParam("amount", "Amount", 0.0f, 100.0f, 40.0f),
+         boolParam("bpm_sync", "BPM sync", false)}));
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
 
@@ -261,6 +288,7 @@ json defaultParams(const NodeTypeSpec& spec) {
             case NodeParamSpec::Type::Color:
             case NodeParamSpec::Type::Choice: params[param.key] = param.default_text; break;
             case NodeParamSpec::Type::Bool: params[param.key] = param.default_bool; break;
+            case NodeParamSpec::Type::Text: params[param.key] = param.default_text; break;
         }
     }
     return params;

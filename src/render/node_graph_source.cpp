@@ -33,6 +33,7 @@
 #include "core/node_graph.h"
 #include "platform/midi_output.h"
 #include "render/particle_morph.h"
+#include "render/typography.h"
 
 namespace rona::render {
 namespace {
@@ -228,6 +229,33 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 painter.drawImage(target, picture);
                 painter.setClipping(false);
             }
+        } else if (node.type == "typography") {
+            TypographySettings type;
+            type.text = paramString(params, "text", "RONA");
+            type.font = paramString(params, "font", "Segoe UI");
+            type.size = paramFloat(params, "size", 140.0f);
+            type.weight = paramFloat(params, "weight", 700.0f);
+            type.tracking = paramFloat(params, "tracking", 0.0f);
+            type.leading = paramFloat(params, "leading", 1.05f);
+            const QString align = paramString(params, "align", "center");
+            type.align = align == QStringLiteral("left")
+                             ? 0
+                             : align == QStringLiteral("right") ? 2 : 1;
+            type.fill = paramColor(params, "fill", "#FFFFFF");
+            static const char* kMotions[] = {"none", "stagger",  "typewriter", "wave",
+                                             "jitter", "marquee", "flip",   "orbit"};
+            const QString motion = paramString(params, "motion", "none");
+            type.motion = 0;
+            for (int i = 0; i < 8; ++i)
+                if (motion == QLatin1String(kMotions[i])) {
+                    type.motion = i;
+                    break;
+                }
+            type.speed = paramFloat(params, "speed", 0.6f);
+            type.stagger = paramFloat(params, "stagger", 0.35f);
+            type.amount = paramFloat(params, "amount", 40.0f);
+            type.bpmSync = paramBool(params, "bpm_sync", false);
+            painter.drawImage(0, 0, renderTypography(type, time, beat, width, height));
         } else if (node.type == "particle_morph") {
             ParticleMorphSettings settings;
             settings.count = static_cast<int>(

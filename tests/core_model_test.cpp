@@ -1049,6 +1049,49 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     REQUIRE(clipH == Catch::Approx(geomH));
 }
 
+TEST_CASE("typography node carries text, font and motion parameters") {
+    const NodeTypeSpec* spec = findNodeType("typography");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Visual);
+    REQUIRE(spec->category == NodeCategory::Visual);
+    REQUIRE(spec->inputs.empty());
+    REQUIRE(spec->outputs.size() == 1);
+    REQUIRE(spec->outputs[0].type == NodePortType::Texture);
+
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["text"].is_string());
+    REQUIRE(defaults["text"].get<std::string>() == "RONA");
+    REQUIRE(defaults["font"].get<std::string>() == "Segoe UI");
+    REQUIRE(defaults["motion"].get<std::string>() == "none");
+    REQUIRE(defaults["align"].get<std::string>() == "center");
+    REQUIRE(defaults["size"].get<float>() == Catch::Approx(140.0f));
+    REQUIRE(defaults["weight"].get<float>() == Catch::Approx(700.0f));
+    REQUIRE(defaults["speed"].get<float>() == Catch::Approx(0.6f));
+    REQUIRE_FALSE(defaults["bpm_sync"].get<bool>());
+
+    // Edited text must survive the project round-trip.
+    NodeGraph graph;
+    NodeGraphNode type;
+    type.id = 1;
+    type.type = "typography";
+    type.params = defaults;
+    type.params["text"] = "HALO\nDUNIA";
+    type.params["motion"] = "wave";
+    type.params["size"] = 96.0f;
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    graph.nodes = {type, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    const NodeGraph decoded = NodeGraph::fromJson(graph.toJson());
+    REQUIRE(decoded.nodes[0].params["text"].get<std::string>() == "HALO\nDUNIA");
+    REQUIRE(decoded.nodes[0].params["motion"].get<std::string>() == "wave");
+    REQUIRE(decoded.nodes[0].params["size"].get<float>() == Catch::Approx(96.0f));
+}
+
 TEST_CASE("node types are grouped by category with unique ids") {
     std::set<std::string> ids;
     std::set<NodeCategory> categories;
