@@ -1563,8 +1563,8 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   (`version`, `nodes`, `cables`) di `clip.source.settings.graph`. Metadata tipe node,
   default parameter, validasi port/tipe, deteksi cycle, dan urutan topologis ada di core;
   editor dan runtime memakai metadata yang sama.
-- **Node visual**: Solid, Gradient, Noise, Shape, Image, Text, Particle Morph, Transform,
-  Blend, Output. Renderer CPU memakai QPainter/QImage dan hasilnya di-upload ke
+- **Node visual**: Solid, Gradient, Noise, Shape, Image, Text, Hyper Cube, Particle Morph,
+  Transform, Blend, Output. Renderer CPU memakai QPainter/QImage dan hasilnya di-upload ke
   tekstur OBS (`GS_BGRA`).
 - **Node audio**: Oscillator, Noise, Filter, Envelope, LFO, Gain/Pan, Audio Output. Audio
   dirender per blok 1024 frame dan dikirim lewat `obs_source_output_audio`, sehingga ikut
@@ -1613,6 +1613,28 @@ diedit dan dimodulasi tanpa membuka Node Editor.
   di-stub 0 (mode FFT bisa dipilih tapi belum ada analyzer yang mengisi level), sedangkan
   BPM, Timeline, Envelope, Dashboard, dan kontrol eksternal sudah berfungsi.
 - **Test**: exposed parameter round-trip, idempotensi, dan pemangkasan referensi stale.
+
+## Hyper Cube (tesseract) - selesai
+
+Node visual `hypercube` adalah port dari komponen TouchDesigner **hyperCube**
+(`collection-master`): tesseract 16 titik dengan 24 quad, diputar di empat dimensi lalu
+diproyeksikan ke layar.
+
+- **Geometri**: 16 vertex `(?0.5, ?0.5, ?0.5, ?0.5)` dan 24 quad, sama dengan tabel
+  `points`/`primitives` di file `.tox`. Edge diturunkan dari quad (32 rusuk unik).
+- **Rotasi**: bidang 4D XW/YW/ZW (parameter Hyper X/Y/Z) plus rotasi 3D X/Y/Z, semuanya
+  dianimasikan oleh `Speed` (BPM sync memakai beat project sebagai basis waktu).
+- **Proyeksi**: perspektif 4D (`d / (d - w)`) lalu kamera 3D (`camZ / (camZ - z)`),
+  dengan `Distance` dan `Scale` mengatur jarak kamera dan ukuran di frame.
+- **Tampilan**: quad transparan (Face alpha) digambar belakang-depan, wireframe lebih
+  terang dengan glow berlapis, opsi vertex dots, warna dan backdrop sendiri.
+- **Parameter**: 3D X/Y/Z, Hyper X/Y/Z, Speed, Distance, Scale, Line width, Face alpha,
+  Glow, Edges, Faces, Vertex dots, BPM sync, Color, Backdrop/alpha.
+- **Contoh**: `examples/hypercube.rona` (Speed dan Glow sudah di-pin ke Clip panel).
+- **Catatan**: jaringan TD aslinya berbasis SOP/CHOP (`points`/`primitives`, rotation
+  chops, `chopto`, `datto`, wireframe/phong, render). Rona belum punya SOP/CHOP, jadi
+  modul ini mereproduksi geometri dan matematikanya sebagai satu node native, bukan graph
+  1:1 dari operator TD.
 
 ## Text (node teks) - fase 0-1 selesai
 

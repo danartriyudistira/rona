@@ -33,6 +33,7 @@
 #include "core/node_graph.h"
 #include "platform/midi_output.h"
 #include "render/particle_morph.h"
+#include "render/hypercube.h"
 #include "render/typography.h"
 
 namespace rona::render {
@@ -229,6 +230,28 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 painter.drawImage(target, picture);
                 painter.setClipping(false);
             }
+        } else if (node.type == "hypercube") {
+            HyperCubeSettings cube;
+            cube.rot3dX = paramFloat(params, "rot3d_x", 190.0f);
+            cube.rot3dY = paramFloat(params, "rot3d_y", -70.0f);
+            cube.rot3dZ = paramFloat(params, "rot3d_z", 160.0f);
+            cube.hyperX = paramFloat(params, "hyper_x", 180.0f);
+            cube.hyperY = paramFloat(params, "hyper_y", 490.0f);
+            cube.hyperZ = paramFloat(params, "hyper_z", 120.0f);
+            cube.speed = paramFloat(params, "speed", 1.0f);
+            cube.distance = paramFloat(params, "distance", 4.2f);
+            cube.scale = paramFloat(params, "scale", 100.0f);
+            cube.lineWidth = paramFloat(params, "line_width", 2.0f);
+            cube.faceAlpha = paramFloat(params, "face_alpha", 0.73f);
+            cube.glow = paramFloat(params, "glow", 0.45f);
+            cube.edges = paramBool(params, "edges", true);
+            cube.faces = paramBool(params, "faces", true);
+            cube.dots = paramBool(params, "dots", false);
+            cube.bpmSync = paramBool(params, "bpm_sync", false);
+            cube.color = paramColor(params, "color", "#5DFF00");
+            cube.backdrop = paramColor(params, "backdrop", "#000000");
+            cube.backdropOpacity = paramFloat(params, "backdrop_opacity", 0.0f);
+            painter.drawImage(0, 0, renderHyperCube(cube, time, beat, width, height));
         } else if (node.type == "text") {
             TypographySettings type;
             type.text = paramString(params, "text", "RONA");

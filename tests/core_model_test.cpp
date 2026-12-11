@@ -1049,6 +1049,40 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     REQUIRE(clipH == Catch::Approx(geomH));
 }
 
+TEST_CASE("hyper cube node exposes the tesseract controls") {
+    const NodeTypeSpec* spec = findNodeType("hypercube");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Visual);
+    REQUIRE(spec->outputs.size() == 1);
+
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["rot3d_x"].get<float>() == Catch::Approx(190.0f));
+    REQUIRE(defaults["rot3d_y"].get<float>() == Catch::Approx(-70.0f));
+    REQUIRE(defaults["rot3d_z"].get<float>() == Catch::Approx(160.0f));
+    REQUIRE(defaults["hyper_x"].get<float>() == Catch::Approx(180.0f));
+    REQUIRE(defaults["hyper_y"].get<float>() == Catch::Approx(490.0f));
+    REQUIRE(defaults["hyper_z"].get<float>() == Catch::Approx(120.0f));
+    REQUIRE(defaults["distance"].get<float>() == Catch::Approx(4.2f));
+    REQUIRE(defaults["speed"].get<float>() == Catch::Approx(1.0f));
+    REQUIRE(defaults["edges"].get<bool>());
+    REQUIRE(defaults["faces"].get<bool>());
+    REQUIRE_FALSE(defaults["dots"].get<bool>());
+    REQUIRE(defaults["color"].get<std::string>() == "#5DFF00");
+
+    NodeGraph graph;
+    NodeGraphNode cube;
+    cube.id = 1;
+    cube.type = "hypercube";
+    cube.params = defaults;
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    graph.nodes = {cube, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(graph, compiled));
+}
+
 TEST_CASE("exposed node parameters round-trip and prune stale entries") {
     NodeGraph graph;
     NodeGraphNode text;

@@ -149,6 +149,27 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
          floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
     out.push_back(visualNode(
+        "hypercube", "Hyper Cube", {}, {{"out", NodePortType::Texture}},
+        {floatParam("rot3d_x", "3D X", -360.0f, 360.0f, 190.0f),
+         floatParam("rot3d_y", "3D Y", -360.0f, 360.0f, -70.0f),
+         floatParam("rot3d_z", "3D Z", -360.0f, 360.0f, 160.0f),
+         floatParam("hyper_x", "Hyper X", 0.0f, 720.0f, 180.0f),
+         floatParam("hyper_y", "Hyper Y", 0.0f, 720.0f, 490.0f),
+         floatParam("hyper_z", "Hyper Z", 0.0f, 720.0f, 120.0f),
+         floatParam("speed", "Speed", 0.0f, 4.0f, 1.0f),
+         floatParam("distance", "Distance", 1.0f, 12.0f, 4.2f),
+         floatParam("scale", "Scale", 10.0f, 200.0f, 100.0f),
+         floatParam("line_width", "Line width", 0.2f, 8.0f, 2.0f),
+         floatParam("face_alpha", "Face alpha", 0.0f, 1.0f, 0.73f),
+         floatParam("glow", "Glow", 0.0f, 1.0f, 0.45f),
+         boolParam("edges", "Edges", true),
+         boolParam("faces", "Faces", true),
+         boolParam("dots", "Vertex dots", false),
+         boolParam("bpm_sync", "BPM sync", false),
+         colorParam("color", "Color", "#5DFF00"),
+         colorParam("backdrop", "Backdrop", "#000000"),
+         floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f)}));
+    out.push_back(visualNode(
         "text", "Text", {}, {{"out", NodePortType::Texture}},
         {textParam("text", "Text", "RONA"),
          textParam("font", "Font", "Segoe UI"),

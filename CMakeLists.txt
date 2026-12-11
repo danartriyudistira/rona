@@ -79,6 +79,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/particle_morph.h
     src/render/typography.cpp
     src/render/typography.h
+    src/render/hypercube.cpp
+    src/render/hypercube.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
     src/ui/column_header.cpp
