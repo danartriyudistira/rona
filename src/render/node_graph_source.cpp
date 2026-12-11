@@ -229,7 +229,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 painter.drawImage(target, picture);
                 painter.setClipping(false);
             }
-        } else if (node.type == "typography") {
+        } else if (node.type == "text") {
             TypographySettings type;
             type.text = paramString(params, "text", "RONA");
             type.font = paramString(params, "font", "Segoe UI");
