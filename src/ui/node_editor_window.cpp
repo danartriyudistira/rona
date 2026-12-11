@@ -36,6 +36,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStandardItemModel>
+#include <QToolButton>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -2097,8 +2098,31 @@ void NodeEditorWindow::refreshNodePanel() {
 
     for (const core::NodeParamSpec& param : spec->params) {
         const core::json& params = node->params;
-        auto* label = new QLabel(QString::fromStdString(param.label), this);
-        label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        // Every row can be pinned: pinned parameters appear in the clip panel as sliders
+        // with the full modulation drawer.
+        auto* label = new QWidget(this);
+        auto* labelLayout = new QHBoxLayout(label);
+        labelLayout->setContentsMargins(0, 0, 0, 0);
+        labelLayout->setSpacing(4);
+        auto* pin = new QToolButton(label);
+        pin->setCheckable(true);
+        pin->setChecked(canvas_->graph().isExposed(node->id, param.key));
+        pin->setFixedSize(13, 13);
+        pin->setCursor(Qt::PointingHandCursor);
+        pin->setToolTip(QStringLiteral("Show this parameter in the Clip panel"));
+        pin->setStyleSheet(QStringLiteral(
+            "QToolButton{border:1px solid #3A3F44;border-radius:6px;background:#1B1E21;}"
+            "QToolButton:hover{border-color:#80FFD2;}"
+            "QToolButton:checked{background:#80FFD2;border-color:#80FFD2;}"));
+        connect(pin, &QToolButton::toggled, this,
+                [this, id = node->id, key = param.key](bool on) {
+                    canvas_->graph().setExposed(id, key, on);
+                    canvas_->notify();
+                });
+        auto* labelText = new QLabel(QString::fromStdString(param.label), label);
+        labelText->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        labelLayout->addWidget(pin);
+        labelLayout->addWidget(labelText, 1);
         if (param.type == core::NodeParamSpec::Type::Float) {
             auto* slider = new ParamSlider(
                 this, param.minimum, param.maximum,

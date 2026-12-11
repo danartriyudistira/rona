@@ -334,6 +334,25 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             if (node.id != 0 && !node.type.empty()) graph.nodes.push_back(std::move(node));
         }
     }
+    if (const auto items = value.find("exposed"); items != value.end() && items->is_array()) {
+        for (const json& item : *items) {
+            if (!item.is_object()) continue;
+            NodeGraphExposed entry;
+            entry.node = jsonUInt(item, "node", 0);
+            entry.key = jsonString(item, "key", std::string());
+            if (entry.node == 0 || entry.key.empty()) continue;
+            // Drop references to nodes or parameters that no longer exist.
+            const NodeGraphNode* node = graph.findNode(entry.node);
+            if (!node) continue;
+            const NodeTypeSpec* spec = findNodeType(node->type);
+            bool known = false;
+            if (spec)
+                for (const NodeParamSpec& param : spec->params)
+                    if (param.key == entry.key) known = true;
+            if (!known) continue;
+            graph.exposed.push_back(std::move(entry));
+        }
+    }
     if (const auto view = value.find("view"); view != value.end() && view->is_object()) {
         graph.view.pan_x = jsonFloat(*view, "pan_x", 0.0f);
         graph.view.pan_y = jsonFloat(*view, "pan_y", 0.0f);
@@ -351,6 +370,25 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
         }
     }
     return graph;
+}
+
+bool NodeGraph::isExposed(uint32_t node, const std::string& key) const {
+    for (const NodeGraphExposed& entry : exposed)
+        if (entry.node == node && entry.key == key) return true;
+    return false;
+}
+
+void NodeGraph::setExposed(uint32_t node, const std::string& key, bool expose) {
+    if (node == 0 || key.empty()) return;
+    if (expose) {
+        if (!isExposed(node, key)) exposed.push_back(NodeGraphExposed{node, key});
+        return;
+    }
+    exposed.erase(std::remove_if(exposed.begin(), exposed.end(),
+                                 [&](const NodeGraphExposed& entry) {
+                                     return entry.node == node && entry.key == key;
+                                 }),
+                  exposed.end());
 }
 
 json NodeGraph::toJson() const {
@@ -372,12 +410,16 @@ json NodeGraph::toJson() const {
                                   {"to", cable.to},
                                   {"to_port", cable.to_port}});
     }
+    json exposedJson = json::array();
+    for (const NodeGraphExposed& entry : exposed)
+        exposedJson.push_back(json{{"node", entry.node}, {"key", entry.key}});
     json viewJson = json{{"pan_x", view.pan_x},
                          {"pan_y", view.pan_y},
                          {"zoom", view.zoom}};
     return json{{"version", version},
                 {"nodes", nodesJson},
                 {"cables", cablesJson},
+                {"exposed", std::move(exposedJson)},
                 {"view", std::move(viewJson)}};
 }
 

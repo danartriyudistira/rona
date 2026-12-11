@@ -1049,6 +1049,42 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     REQUIRE(clipH == Catch::Approx(geomH));
 }
 
+TEST_CASE("exposed node parameters round-trip and prune stale entries") {
+    NodeGraph graph;
+    NodeGraphNode text;
+    text.id = 1;
+    text.type = "text";
+    text.params = defaultParams(*findNodeType("text"));
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    graph.nodes = {text, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+
+    graph.setExposed(1, "size", true);
+    graph.setExposed(1, "speed", true);
+    graph.setExposed(1, "size", true);  // idempotent
+    REQUIRE(graph.exposed.size() == 2);
+    REQUIRE(graph.isExposed(1, "size"));
+    graph.setExposed(1, "size", false);
+    REQUIRE_FALSE(graph.isExposed(1, "size"));
+    REQUIRE(graph.exposed.size() == 1);
+
+    const NodeGraph decoded = NodeGraph::fromJson(graph.toJson());
+    REQUIRE(decoded.exposed.size() == 1);
+    REQUIRE(decoded.exposed[0].node == 1);
+    REQUIRE(decoded.exposed[0].key == "speed");
+
+    // Unknown nodes and parameters are dropped on load instead of breaking the clip panel.
+    json raw = graph.toJson();
+    raw["exposed"] = json::array({json{{"node", 1}, {"key", "size"}},
+                                  json{{"node", 99}, {"key", "size"}},
+                                  json{{"node", 1}, {"key", "nope"}}});
+    const NodeGraph pruned = NodeGraph::fromJson(raw);
+    REQUIRE(pruned.exposed.size() == 1);
+    REQUIRE(pruned.exposed[0].key == "size");
+}
+
 TEST_CASE("text node carries text, font and motion parameters") {
     const NodeTypeSpec* spec = findNodeType("text");
     REQUIRE(spec != nullptr);

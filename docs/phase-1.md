@@ -1585,6 +1585,28 @@ Sumber native `rona_nodes` ("Nodes") menggabungkan graph visual dan audio dalam 
   terukur peak 0.400 dan ~445 Hz; edit warna lewat editor langsung mengubah preview;
   undo mengembalikan graph dan menutup editor. Build bersih, **370 assertion / 41 test case**.
 
+## Parameter stream (pin node parameter ke Clip panel) - selesai
+
+Parameter node bisa "di-pin" supaya muncul sebagai slider di panel Clip, sehingga bisa
+diedit dan dimodulasi tanpa membuka Node Editor.
+
+- **Pin**: setiap baris parameter di Node Editor punya titik kecil di kiri label. Klik
+  untuk menampilkan/menyembunyikan parameter itu di Clip panel. Daftar pin disimpan di
+  graph (`"exposed": [{"node": 1, "key": "size"}]`), ikut `.rona`, undo, dan round-trip.
+  Referensi ke node/parameter yang sudah tidak ada dibuang saat load.
+- **Clip panel**: section **Parameters** berisi satu `ModSlider` per parameter yang
+  di-pin (Float; tipe lain menyusul). Drag = ubah nilai dasar; nilai itu langsung ditulis
+  ke node di graph. Laci modulasi tiap slider sama dengan slider lain: BPM sync, Timeline,
+  Envelope, FFT, Dashboard, MIDI/OSC/DMX.
+- **Modulasi**: config disimpan per parameter sebagai
+  `Clip::modulation["param/<nodeId>:<key>"]`. Setiap tick, nilai efektif dihitung dengan
+  `evaluateModulation` lalu dikirim ke source Nodes sebagai graph sementara (nilai dasar di
+  project tidak ditimpa). Saat mode kembali ke Basic, slider menulis nilai dasar ke graph.
+- **Batas**: hanya parameter Float yang bisa di-pin pada versi ini; input FFT masih
+  di-stub 0 (mode FFT bisa dipilih tapi belum ada analyzer yang mengisi level), sedangkan
+  BPM, Timeline, Envelope, Dashboard, dan kontrol eksternal sudah berfungsi.
+- **Test**: exposed parameter round-trip, idempotensi, dan pemangkasan referensi stale.
+
 ## Text (node teks) - fase 0-1 selesai
 
 Node visual `text` menggambar teks beranimasi langsung di dalam graph, jadi bisa dirangkai

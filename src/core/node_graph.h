@@ -84,10 +84,19 @@ struct NodeGraphView {
     float zoom = 1.0f;
 };
 
+/// A node parameter surfaced in the clip panel ("parameter stream"). The graph stores the
+/// reference only: the node type owns the range, the clip owns base value and modulation.
+struct NodeGraphExposed {
+    uint32_t node = 0;
+    std::string key;
+};
+
 struct NodeGraph {
     int version = 1;
     std::vector<NodeGraphNode> nodes;
     std::vector<NodeGraphCable> cables;
+    /// Parameters the user chose to control from the clip panel.
+    std::vector<NodeGraphExposed> exposed;
     /// Editor viewport, persisted with the patch so a project reopens where it was left.
     NodeGraphView view;
 
@@ -96,6 +105,8 @@ struct NodeGraph {
     const NodeGraphNode* findNode(uint32_t id) const;
     NodeGraphNode* findNode(uint32_t id);
     uint32_t nextNodeId() const;
+    bool isExposed(uint32_t node, const std::string& key) const;
+    void setExposed(uint32_t node, const std::string& key, bool exposed);
     /// A new graph with a Solid and an Output node, so a fresh source renders something.
     static NodeGraph createDefault();
 };

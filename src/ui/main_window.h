@@ -186,6 +186,8 @@ private:
     /// Select the grid cell that holds `clipId`, so the inspector follows the preview.
     void selectClipById(uint64_t clipId);
     void updateClipModulation();
+    /// Pushes modulated values of pinned node parameters into the live Nodes sources.
+    void updateNodeParamStream();
     void updateClipTransport();
     void enforceUiTransport();
     /// Drives the virtual mouse (sliders or a recorded take) for interactive sources.

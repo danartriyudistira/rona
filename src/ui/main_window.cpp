@@ -3003,6 +3003,7 @@ void MainWindow::tick() {
     if (changed || gotThumbs) refreshGrid();
 
     updateClipModulation();
+    updateNodeParamStream();
     updateVirtualInput();
     syncTransformTarget();
     updateClipTransport();
@@ -3346,6 +3347,124 @@ void MainWindow::updateClipModulation() {
         core::ModContext local = context;
         local.clipProgress = clipProgressFor(clip.id, it->second);
         slider->setEffective(core::evaluateModulation(it->second, local));
+    }
+}
+
+void MainWindow::updateNodeParamStream() {
+    struct Target {
+        uint64_t id = 0;
+        core::json settings;
+        core::NodeGraph graph;
+        std::vector<std::pair<std::string, core::ModConfig>> mods;
+        double activeSince = -1.0;
+    };
+    std::vector<Target> targets;
+    std::array<float, 8> dashboard{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        dashboard = comp_.dashboard;
+        auto collect = [&](const core::Clip& clip, double activeSince) {
+            if (clip.source.value("id", std::string()) != "rona_nodes") return;
+            for (const Target& taken : targets)
+                if (taken.id == clip.id) return;
+            if (!clip.source.contains("settings") ||
+                !clip.source["settings"].is_object())
+                return;
+            const core::json& settings = clip.source["settings"];
+            core::NodeGraph graph;
+            if (settings.contains("graph")) {
+                if (settings["graph"].is_object()) {
+                    graph = core::NodeGraph::fromJson(settings["graph"]);
+                } else if (settings["graph"].is_string()) {
+                    const core::json parsed = core::json::parse(
+                        settings["graph"].get<std::string>(), nullptr, false);
+                    if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
+                }
+            }
+            if (graph.exposed.empty()) return;
+            Target target;
+            target.id = clip.id;
+            target.graph = graph;
+            target.settings = settings;
+            target.activeSince = activeSince;
+            for (const core::NodeGraphExposed& entry : graph.exposed) {
+                const std::string key =
+                    "param/" + std::to_string(entry.node) + ":" + entry.key;
+                const auto it = clip.modulation.find(key);
+                if (it == clip.modulation.end() ||
+                    it->second.mode == core::ModMode::Basic)
+                    continue;
+                target.mods.emplace_back(key, it->second);
+            }
+            if (target.mods.empty()) return;
+            targets.push_back(std::move(target));
+        };
+
+        if (previewCell_ && mix_.preview.clip) {
+            double since = -1.0;
+            const int layer = previewCell_->first;
+            if (layer >= 0 && layer < static_cast<int>(mix_.layers.size()) &&
+                mix_.layers[static_cast<size_t>(layer)].active)
+                since = mix_.layers[static_cast<size_t>(layer)].active_since;
+            collect(*mix_.preview.clip, since);
+        }
+        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+            if (!mix_.layers[l].active) continue;
+            const auto& clips = comp_.layers[l].clips;
+            const size_t index = *mix_.layers[l].active;
+            if (index >= clips.size() || !clips[index]) continue;
+            collect(*clips[index], mix_.layers[l].active_since);
+        }
+        if (lastCell_) {
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                    double since = -1.0;
+                    if (layer < static_cast<int>(mix_.layers.size()) &&
+                        mix_.layers[static_cast<size_t>(layer)].active)
+                        since = mix_.layers[static_cast<size_t>(layer)].active_since;
+                    collect(*clips[column], since);
+                }
+            }
+        }
+    }
+    if (targets.empty()) return;
+
+    core::ModContext context;
+    context.time = time_;
+    context.beat = clock_.beat();
+    context.dashboard = dashboard;
+
+    for (Target& target : targets) {
+        core::NodeGraph mutated = target.graph;
+        for (const auto& [key, config] : target.mods) {
+            const size_t colon = key.find(':');
+            if (colon == std::string::npos || colon <= 6) continue;
+            uint32_t nodeId = 0;
+            try {
+                nodeId = static_cast<uint32_t>(std::stoul(key.substr(6, colon - 6)));
+            } catch (...) {
+                continue;
+            }
+            const std::string paramKey = key.substr(colon + 1);
+            core::ModContext local = context;
+            local.envelopeElapsed =
+                target.activeSince >= 0.0 ? time_ - target.activeSince : -1.0;
+            local.clipProgress = clipProgressFor(target.id, config);
+            const float value = core::evaluateModulation(config, local);
+            if (core::NodeGraphNode* node = mutated.findNode(nodeId))
+                node->params[paramKey] = value;
+        }
+        core::json settings = target.settings;
+        settings["graph"] = mutated.toJson();
+        settings["bpm"] = comp_.bpm;
+        render::SourceUpdate update;
+        update.clip_id = target.id;
+        update.id = "rona_nodes";
+        update.settings = std::move(settings);
+        render::sendSourceUpdate(mix_, std::move(update));
     }
 }
 
@@ -7024,6 +7143,11 @@ void MainWindow::rebuildInspector() {
                   : QStringLiteral("Source"),
         true);
     QVBoxLayout* src = sourceSection->body();
+    // Node parameters pinned in the editor show up here, so they can be edited and
+    // modulated from the clip panel without opening the Node Editor.
+    InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), true);
+    paramSection->setVisible(false);
+    QVBoxLayout* paramBody = paramSection->body();
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     InspectorSection* transformSection =
         audioOnly ? nullptr : addSection(QStringLiteral("Transform"));
@@ -7904,6 +8028,113 @@ void MainWindow::rebuildInspector() {
         addRow(src, QStringLiteral("Graph"), edit);
         addInt(src, QStringLiteral("Width"), "width", 1280, 16, 4096);
         addInt(src, QStringLiteral("Height"), "height", 720, 16, 4096);
+
+        core::NodeGraph graph;
+        if (settings.contains("graph")) {
+            if (settings["graph"].is_object()) {
+                graph = core::NodeGraph::fromJson(settings["graph"]);
+            } else if (settings["graph"].is_string()) {
+                const core::json parsed = core::json::parse(
+                    settings["graph"].get<std::string>(), nullptr, false);
+                if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
+            }
+        }
+        if (!graph.exposed.empty()) {
+            // Re-read the graph inside the edit so two sliders never overwrite each other
+            // with a stale copy.
+            auto editGraph = [this, layer, column](
+                                 const std::function<void(core::NodeGraph&)>& mutate) {
+                core::json settingsOut;
+                uint64_t clipId = 0;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                    auto& clips = comp_.layers[layer].clips;
+                    if (column < 0 || column >= static_cast<int>(clips.size()) ||
+                        !clips[column])
+                        return;
+                    core::Clip& target = *clips[column];
+                    clipId = target.id;
+                    core::json current =
+                        target.source.contains("settings") &&
+                                target.source["settings"].is_object()
+                            ? target.source["settings"]
+                            : core::json::object();
+                    core::NodeGraph live;
+                    if (current.contains("graph")) {
+                        if (current["graph"].is_object()) {
+                            live = core::NodeGraph::fromJson(current["graph"]);
+                        } else if (current["graph"].is_string()) {
+                            const core::json parsed = core::json::parse(
+                                current["graph"].get<std::string>(), nullptr, false);
+                            if (!parsed.is_discarded())
+                                live = core::NodeGraph::fromJson(parsed);
+                        }
+                    }
+                    mutate(live);
+                    current["graph"] = live.toJson();
+                    current["bpm"] = comp_.bpm;
+                    target.source["settings"] = current;
+                    settingsOut = current;
+                    if (previewCell_ && mix_.preview.clip &&
+                        mix_.preview.clip->id == clipId)
+                        mix_.preview.clip = target;
+                }
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_nodes";
+                update.settings = std::move(settingsOut);
+                render::sendSourceUpdate(mix_, std::move(update));
+                applyPreviewSource();
+            };
+
+            int pinned = 0;
+            for (const core::NodeGraphExposed& entry : graph.exposed) {
+                const core::NodeGraphNode* node = graph.findNode(entry.node);
+                if (!node) continue;
+                const core::NodeTypeSpec* nodeSpec = core::findNodeType(node->type);
+                if (!nodeSpec) continue;
+                const core::NodeParamSpec* paramSpec = nullptr;
+                for (const core::NodeParamSpec& candidate : nodeSpec->params)
+                    if (candidate.key == entry.key) paramSpec = &candidate;
+                if (!paramSpec || paramSpec->type != core::NodeParamSpec::Type::Float)
+                    continue;
+
+                const std::string modKey =
+                    "param/" + std::to_string(entry.node) + ":" + entry.key;
+                core::ModConfig config;
+                const auto stored = clip.modulation.find(modKey);
+                if (stored != clip.modulation.end()) {
+                    config = stored->second;
+                } else {
+                    config.base = node->params.value(entry.key, paramSpec->default_value);
+                    config.min = paramSpec->minimum;
+                    config.max = paramSpec->maximum;
+                    config.modMin = config.min;
+                    config.modMax = config.max;
+                }
+
+                auto* slider = new ModSlider(clipBody_);
+                slider->setLabel(QString::fromStdString(paramSpec->label));
+                slider->setRange(paramSpec->minimum, paramSpec->maximum);
+                slider->setDefaultValue(paramSpec->default_value);
+                slider->setConfig(config);
+                slider->setOnChange([editGraph, updateClipProps, modKey, entry](
+                                        const core::ModConfig& cfg) {
+                    editGraph([entry, cfg](core::NodeGraph& g) {
+                        if (core::NodeGraphNode* target = g.findNode(entry.node))
+                            target->params[entry.key] = cfg.base;
+                    });
+                    updateClipProps([modKey, cfg](core::Clip& c) {
+                        c.modulation[modKey] = cfg;
+                    });
+                });
+                paramBody->addWidget(slider);
+                clipInputSliders_.emplace_back(modKey, slider);
+                ++pinned;
+            }
+            paramSection->setVisible(pinned > 0);
+        }
     } else if (sourceId == QStringLiteral("wasapi_input_capture")) {
         addText(src, QStringLiteral("Device ID"), "device_id", QString());
         const AudioPreferences& audio = Preferences::instance().audio;
