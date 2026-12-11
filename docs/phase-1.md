@@ -104,7 +104,8 @@ save/load (pilar 5).
   Sources menambahkan clip ke layer terpilih.
 - Tab **Files** memuat video, audio (mp3/wav/ogg/aac/flac/m4a/opus), gambar, dan `.html`:
   dobel-klik atau drag ke sel. File `.html` dibuka sebagai browser clip dengan URL file
-  lokal. Entri **Website** di Sources dipakai untuk memuat halaman dari URL, bukan file.
+  lokal. Entri **Website** di Sources menawarkan **Kode (HTML/CSS/JS)**, **File .html**,
+  **URL**, atau halaman kosong; mode kode menyimpan ketiga bagian di dalam project.
 - Browser default memakai `data:text/html,...` sehingga langsung tampil.
 - Gate: media, image, text, color, browser semuanya tampil dan tidak gagal modul.
 
@@ -118,7 +119,7 @@ sebagai aksi utama:
 
 | Sumber | Patch file | Parameter |
 |---|---|---|
-| Website | `.html` / URL | URL, CSS, width/height, FPS, custom FPS, restart, shutdown |
+| Website | `.html` / URL / kode | tab Code (HTML, CSS, JS) + URL, CSS, width/height, FPS, custom FPS, restart, shutdown |
 | Media | video | path, loop, restart, hardware decode, clear on end, close when inactive |
 | Image | gambar | path, unload |
 | Text | font (TTF/OTF) | teks, font face, ukuran, warna |
@@ -1800,3 +1801,40 @@ OBS:
   Layer tetap bisa diklik walau tidak ada layer terpilih (hanya kontrol di dalamnya yang
   disable).
 - Screenshot: `docs/ref/states/clip-sliders.png`, `layer-panel.png`, `audio-buses.png`.
+
+## Website code mode (CodePen-style) - selesai
+
+Sumber **Website** bisa memuat halaman yang ditulis langsung di project: tiga editor
+(HTML, CSS, JS) tanpa file sementara, ditambah tab **URL / File** yang lama. Dialog
+dibuka dari Source > **Settings** pada clip Website.
+
+- **Penyajian**: halaman dibangun `core::buildCodeDocument` lalu disajikan dari memori
+  oleh server HTTP lokal Rona di `/code/<token>?v=<versi>`. Tidak ada file di disk (folder
+  cache/sandbox tidak dipakai). `syncCodePages()` mendaftarkan semua halaman kode setelah
+  project dimuat dan setelah clip dibuat, jadi clip langsung punya URL saat di-trigger.
+- **Editor**: `ui::CodeEditor` (QPlainTextEdit) dengan gutter nomor baris, highlight
+  HTML/CSS/JS sederhana, Tab = dua spasi, Shift+Tab mengurangi indentasi, Ctrl+Enter =
+  Run, dan scroll selalu mulai di kiri-atas. Tiga editor berbagi splitter horizontal.
+- **Live**: checkbox **Live** menerapkan perubahan 450 ms setelah mengetik berhenti.
+  Setiap apply menaikkan `code_version`; URL memakai `?v=` baru sehingga obs-browser
+  benar-benar memuat ulang halaman. **Run** memaksa reload, **Open in browser** membuka
+  URL yang sama di browser sistem, **Reset template** mengembalikan contoh bawaan.
+- **Console**: skrip kecil disuntikkan sebelum `</head>` (jadi sudah aktif sebelum skrip
+  halaman berjalan) yang membungkus `console.log/warn/error` dan `window.onerror`, lalu
+  POST ke `/log/<token>`. Dialog mem-poll daftar itu (400 ms), menampilkannya di panel
+  Consol di bawah editor, dan tombol **Clear** mengosongkannya. Baris error menyertakan
+  berkas dan nomor baris halaman.
+- **Data project**: `settings.mode = "code"`, `settings.code = {html, css, js}`,
+  `settings.code_token`, `settings.code_version`. `settings.url` selalu ditulis ulang ke
+  URL server saat halaman didaftarkan. Kalau URL di tab URL/File diubah, `mode` kembali
+  ke `"url"` supaya halaman eksternal tidak tertimpa kode tersimpan.
+- **Builder**: fragmen HTML dibungkus dokumen minimal (body transparan, tanpa margin,
+  `overflow:hidden`) agar clip bisa ditumpuk; dokumen penuh (`<!doctype`/`<html`)
+  mempertahankan head/body-nya dan hanya menerima `<style>` di akhir head serta
+  `<script>` sebelum `</body>`. String `</script>` di dalam JS di-escape agar tidak
+  menutup blok skrip.
+- **Batas**: ini editor kode, bukan CodePen penuh (tidak ada preprocessor SASS/Babel,
+  panel tab terpisah, atau share online). CSS halaman di-inject apa adanya.
+- **Test**: `tests/core_model_test.cpp` menguji pembungkusan fragmen, injeksi ke dokumen
+  penuh, dan escape `</script>`.
+- **Contoh**: `examples/website-code.rona` (jam besar + `console.log`).

@@ -4,6 +4,18 @@
 
 # Rona examples
 
+## `website-code.rona`
+
+Contoh sumber **Website** mode kode (HTML/CSS/JS di dalam project, tanpa file di disk).
+
+- Satu clip Website pada Layer 1 / Column 1 dengan jam besar dan `console.log`.
+- Buka Source > **Settings**: tab **Code** berisi tiga editor (HTML, CSS, JS), tab
+  **URL / File** tetap tersedia untuk halaman eksternal.
+- **Live** menerapkan perubahan 450 ms setelah berhenti mengetik; **Run** (Ctrl+Enter di
+  editor) memuat ulang sekarang. Halaman disajikan dari memori lewat server lokal Rona
+  (`/code/<token>`), jadi tidak ada file sementara.
+- **Console** di bawah editor menampilkan `console.log`, warning, dan error halaman.
+
 ## `cables-gltf-loader.syntetika`
 
 Contoh integrasi Cables di Rona, memakai patch publik

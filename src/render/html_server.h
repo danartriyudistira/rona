@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rona::render::html {
 
@@ -23,6 +24,16 @@ int port();
 /// directory as the root for its relative resources. Returns the URL, or an empty string
 /// when the server is not running or the file is not a local path.
 std::string serve(uint64_t clipId, const std::string& localFile);
+
+/// Registers an inline CodePen-style page for a clip (HTML/CSS/JS kept in the project, no
+/// files on disk) and returns its URL. `version` goes into the query so an edit reloads
+/// the browser source instead of showing the previous document.
+std::string serveCode(uint64_t clipId, const std::string& token, const std::string& html,
+                      const std::string& css, const std::string& js, uint64_t version);
+
+/// Console lines posted by an inline page, oldest first.
+std::vector<std::string> logs(uint64_t clipId);
+void clearLogs(uint64_t clipId);
 
 /// Absolute local path behind a clip's served URL, or an empty string when it is not served.
 std::string localFile(uint64_t clipId);

@@ -55,6 +55,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
+#include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
 #include <QUrl>
@@ -88,6 +89,7 @@
 #include "render/html_server.h"
 #include "render/media_source.h"
 #include "ui/clip_cell.h"
+#include "ui/code_editor.h"
 #include "ui/file_browser.h"
 #include "ui/flat_slider.h"
 #include "ui/interact_window.h"
@@ -436,6 +438,57 @@ QString blankHtmlPage() {
     return QStringLiteral(
         "data:text/html,<body style='margin:0;background:%230E0E10;color:%234FE6DA;"
         "font:48px sans-serif;display:grid;place-items:center'>Rona HTML</body>");
+}
+
+/// CodePen-style starting point for an inline Website source.
+QString codeTemplateHtml() {
+    return QStringLiteral(R"(<div class="stage">
+  <h1>RONA</h1>
+  <p>HTML &middot; CSS &middot; JS</p>
+</div>)");
+}
+
+QString codeTemplateCss() {
+    return QStringLiteral(R"(html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", sans-serif;
+}
+.stage {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+h1 {
+  margin: 0;
+  font-size: 96px;
+  letter-spacing: 6px;
+  background: linear-gradient(90deg, #80FFD2, #6EC6FF);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+p {
+  margin: 8px 0 0;
+  letter-spacing: 3px;
+  color: #8E8E93;
+  font-size: 14px;
+  text-transform: uppercase;
+})");
+}
+
+QString codeTemplateJs() {
+    return QStringLiteral(R"(const stage = document.querySelector('.stage');
+let t = 0;
+setInterval(() => {
+  t += 0.016;
+  stage.style.transform = `rotate(${Math.sin(t) * 3}deg)`;
+}, 16);
+console.log('website code running');)");
 }
 
 /// Placeholder page for a Cables clip before an export is attached. A data: URL is passed to
@@ -5695,6 +5748,9 @@ void MainWindow::openProjectPath(const QString& path) {
     render::clearProxies();
     render::AudioEngine::instance().clearCache();
     audioSceneHashValid_ = false;
+    // Inline Website pages are served from memory; register the loaded code before any
+    // clip is triggered so the browser source has something to load.
+    syncCodePages();
     // Clip ids restart from 1 in a loaded project; clear per-id state from the previous one.
     thumbs_.clear();
     nativeMutedIds_.clear();
@@ -6369,6 +6425,12 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     dialog->resize(430, 680);
     auto* outer = new QVBoxLayout(dialog);
     outer->setContentsMargins(0, 0, 0, 8);
+    auto* tabs = new QTabWidget(dialog);
+    tabs->setStyleSheet(QStringLiteral(
+        "QTabBar::tab{background:#17191C;color:#9AA0A6;padding:6px 14px;"
+        "border:1px solid #2A2E32;border-bottom:none;}"
+        "QTabBar::tab:selected{background:#1E2B25;color:#E8FFF8;}"));
+    outer->addWidget(tabs, 1);
     auto* scroll = new QScrollArea(dialog);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -6377,7 +6439,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     body->setContentsMargins(12, 12, 12, 12);
     body->setSpacing(8);
     scroll->setWidget(host);
-    outer->addWidget(scroll, 1);
+    tabs->addTab(scroll, QStringLiteral("URL / File"));
 
     auto group = [host, body](const QString& title) {
         auto* label = new QLabel(title, host);
@@ -6437,7 +6499,9 @@ void MainWindow::openHtmlSettings(int layer, int column) {
         // One update, and only when the page really changes: a browser source reloads on
         // any url edit, so a focus-out must not cost a reload.
         if (target == savedLocation) return;
-        applyValues(core::json{{"local_file", !remote}, {"url", target}});
+        // Editing the address leaves the inline CodePen page: without this the project would
+        // keep serving its stored code and silently ignore the new URL on the next load.
+        applyValues(core::json{{"local_file", !remote}, {"url", target}, {"mode", "url"}});
     });
     row(QStringLiteral("URL"), url);
 
@@ -6491,6 +6555,163 @@ void MainWindow::openHtmlSettings(int layer, int column) {
               [](core::Clip& c, int v) { c.width = v; });
     boxNumber(QStringLiteral("Box H"), clip.height, 4320,
               [](core::Clip& c, int v) { c.height = v; });
+
+    // --- CodePen-style inline page (HTML / CSS / JS) ------------------------
+    core::json code = settings.contains("code") && settings["code"].is_object()
+                          ? settings["code"]
+                          : core::json::object();
+    std::string codeToken = settings.value("code_token", std::string());
+    if (codeToken.empty())
+        codeToken = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+    const uint64_t codeClipId = clip.id;
+
+    auto* codePage = new QWidget(dialog);
+    auto* codeLayout = new QVBoxLayout(codePage);
+    codeLayout->setContentsMargins(8, 8, 8, 8);
+    codeLayout->setSpacing(6);
+
+    auto* codeBar = new QHBoxLayout();
+    codeBar->setSpacing(6);
+    auto* liveBox = new QCheckBox(QStringLiteral("Live"), codePage);
+    liveBox->setChecked(true);
+    liveBox->setToolTip(QStringLiteral("Apply 450 ms after you stop typing"));
+    auto* runButton = new QPushButton(QStringLiteral("Run"), codePage);
+    runButton->setToolTip(QStringLiteral("Reload the page now (Ctrl+Enter in an editor)"));
+    auto* openButton = new QPushButton(QStringLiteral("Open in browser"), codePage);
+    auto* resetButton = new QPushButton(QStringLiteral("Reset template"), codePage);
+    auto* codeStatus = new QLabel(codePage);
+    codeStatus->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    codeBar->addWidget(liveBox);
+    codeBar->addWidget(runButton);
+    codeBar->addWidget(openButton);
+    codeBar->addWidget(resetButton);
+    codeBar->addStretch(1);
+    codeBar->addWidget(codeStatus);
+    codeLayout->addLayout(codeBar);
+
+    auto* editorSplit = new QSplitter(Qt::Horizontal, codePage);
+    editorSplit->setChildrenCollapsible(false);
+    auto* htmlEditor = new CodeEditor(CodeLanguage::Html, editorSplit);
+    auto* cssEditor = new CodeEditor(CodeLanguage::Css, editorSplit);
+    auto* jsEditor = new CodeEditor(CodeLanguage::Js, editorSplit);
+    htmlEditor->setPlainText(QString::fromStdString(
+        code.value("html", codeTemplateHtml().toStdString())));
+    cssEditor->setPlainText(QString::fromStdString(
+        code.value("css", codeTemplateCss().toStdString())));
+    jsEditor->setPlainText(QString::fromStdString(
+        code.value("js", codeTemplateJs().toStdString())));
+    editorSplit->addWidget(htmlEditor);
+    editorSplit->addWidget(cssEditor);
+    editorSplit->addWidget(jsEditor);
+    editorSplit->setSizes({400, 400, 400});
+    codeLayout->addWidget(editorSplit, 1);
+
+    auto* consoleBar = new QHBoxLayout();
+    auto* consoleTitle = new QLabel(QStringLiteral("Console"), codePage);
+    consoleTitle->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;font-weight:600;"));
+    auto* consoleClear = new QPushButton(QStringLiteral("Clear"), codePage);
+    consoleBar->addWidget(consoleTitle);
+    consoleBar->addStretch(1);
+    consoleBar->addWidget(consoleClear);
+    codeLayout->addLayout(consoleBar);
+    auto* console = new QPlainTextEdit(codePage);
+    console->setReadOnly(true);
+    console->setMaximumBlockCount(400);
+    console->setMaximumHeight(120);
+    QFont consoleFont(QStringLiteral("Consolas"));
+    consoleFont.setStyleHint(QFont::Monospace);
+    consoleFont.setPixelSize(11);
+    console->setFont(consoleFont);
+    console->setStyleSheet(QStringLiteral(
+        "QPlainTextEdit{background:#0E1012;color:#B8C0C4;border:1px solid #2A2E32;}")); 
+    console->setPlaceholderText(QStringLiteral("console.log / errors from the page"));
+    codeLayout->addWidget(console);
+
+    auto lastSignature = std::make_shared<QString>();
+    auto codeVersion = std::make_shared<uint64_t>(
+        static_cast<uint64_t>(settings.value("code_version", 1)));
+
+    auto applyCode = [this, applyValues, codeClipId, codeToken, htmlEditor, cssEditor,
+                      jsEditor, codeStatus, lastSignature, codeVersion](bool force) {
+        const QString html = htmlEditor->toPlainText();
+        const QString css = cssEditor->toPlainText();
+        const QString js = jsEditor->toPlainText();
+        const QString signature = html + QChar(0x1f) + css + QChar(0x1f) + js;
+        if (!force && *lastSignature == signature) return std::string();
+        *lastSignature = signature;
+        ++(*codeVersion);
+        const std::string url = render::html::serveCode(
+            codeClipId, codeToken, html.toStdString(), css.toStdString(), js.toStdString(),
+            *codeVersion);
+        // Without the local server there is no page to point the source at; keep the old one.
+        if (url.empty()) return std::string();
+        applyValues(core::json{{"mode", "code"},
+                               {"code", core::json{{"html", html.toStdString()},
+                                                   {"css", css.toStdString()},
+                                                   {"js", js.toStdString()}}},
+                               {"code_token", codeToken},
+                               {"code_version", *codeVersion},
+                               {"url", url},
+                               {"local_file", false}});
+        if (codeStatus)
+            codeStatus->setText(QStringLiteral("%1 KB  \u00b7  v%2")
+                                    .arg((html.size() + css.size() + js.size()) / 1024.0, 0,
+                                         'f', 1)
+                                    .arg(*codeVersion));
+        return url;
+    };
+
+    auto* debounce = new QTimer(dialog);
+    debounce->setSingleShot(true);
+    debounce->setInterval(450);
+    QObject::connect(debounce, &QTimer::timeout, dialog, [applyCode] { applyCode(false); });
+    for (CodeEditor* editor : {htmlEditor, cssEditor, jsEditor}) {
+        QObject::connect(editor, &QPlainTextEdit::textChanged, debounce, [debounce, liveBox] {
+            if (liveBox->isChecked()) debounce->start();
+        });
+        QObject::connect(editor, &CodeEditor::runRequested, dialog,
+                         [applyCode] { applyCode(true); });
+    }
+    QObject::connect(runButton, &QPushButton::clicked, dialog,
+                     [applyCode] { applyCode(true); });
+    QObject::connect(openButton, &QPushButton::clicked, dialog, [this, applyCode] {
+        const std::string url = applyCode(true);
+        if (!url.empty()) QDesktopServices::openUrl(QUrl(QString::fromStdString(url)));
+    });
+    QObject::connect(resetButton, &QPushButton::clicked, dialog,
+                     [htmlEditor, cssEditor, jsEditor] {
+                         htmlEditor->setPlainText(codeTemplateHtml());
+                         cssEditor->setPlainText(codeTemplateCss());
+                         jsEditor->setPlainText(codeTemplateJs());
+                     });
+
+    auto shownLogs = std::make_shared<int>(0);
+    auto* poll = new QTimer(dialog);
+    poll->setInterval(400);
+    QObject::connect(poll, &QTimer::timeout, dialog,
+                     [console, codeClipId, shownLogs] {
+                         const std::vector<std::string> lines = render::html::logs(codeClipId);
+                         if (static_cast<int>(lines.size()) < *shownLogs) *shownLogs = 0;
+                         for (size_t i = static_cast<size_t>(*shownLogs); i < lines.size(); ++i)
+                             console->appendPlainText(QString::fromStdString(lines[i]));
+                         if (static_cast<int>(lines.size()) > *shownLogs) {
+                             *shownLogs = static_cast<int>(lines.size());
+                             console->verticalScrollBar()->setValue(
+                                 console->verticalScrollBar()->maximum());
+                         }
+                     });
+    poll->start();
+    QObject::connect(consoleClear, &QPushButton::clicked, dialog,
+                     [console, codeClipId, shownLogs] {
+                         console->clear();
+                         render::html::clearLogs(codeClipId);
+                         *shownLogs = 0;
+                     });
+
+    tabs->insertTab(0, codePage, QStringLiteral("Code"));
+    const bool codeMode = settings.value("mode", std::string("url")) == "code";
+    tabs->setCurrentIndex(codeMode ? 0 : 1);
+    dialog->resize(1120, 720);
 
     auto* close = new QPushButton(QStringLiteral("Close"), dialog);
     QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::close);
@@ -9296,6 +9517,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     } else if (id == QStringLiteral("browser_source")) {
         QString target = blankHtmlPage();
         bool local = false;
+        bool codePage = false;
         const QString testUrl = qEnvironmentVariable("RONA_BROWSER_URL");
         if (!testUrl.isEmpty()) {
             target = testUrl;
@@ -9308,6 +9530,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
                 box.addButton(QStringLiteral("File .html…"), QMessageBox::AcceptRole);
             QPushButton* fromUrl =
                 box.addButton(QStringLiteral("URL…"), QMessageBox::ActionRole);
+            QPushButton* fromCode = box.addButton(
+                QStringLiteral("Kode (HTML/CSS/JS)"), QMessageBox::ActionRole);
             box.addButton(QStringLiteral("Halaman kosong"), QMessageBox::RejectRole);
             box.exec();
             if (box.clickedButton() == fromFile) {
@@ -9318,6 +9542,9 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
                 target = QString::fromStdString(fileUrl(file));
                 local = true;
                 name = QFileInfo(file).completeBaseName();
+            } else if (box.clickedButton() == fromCode) {
+                codePage = true;
+                name = QStringLiteral("Website");
             } else if (box.clickedButton() == fromUrl) {
                 bool ok = false;
                 const QString url = QInputDialog::getText(
@@ -9336,6 +9563,17 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["fps"] = 30;
         settings["shutdown_when_not_visible"] = true;
         settings["restart_when_active"] = true;
+        if (codePage) {
+            // CodePen-style page: HTML/CSS/JS live in the project, served by Rona.
+            settings["mode"] = "code";
+            settings["local_file"] = false;
+            settings["code"] = core::json{{"html", codeTemplateHtml().toStdString()},
+                                          {"css", codeTemplateCss().toStdString()},
+                                          {"js", codeTemplateJs().toStdString()}};
+            settings["code_token"] =
+                QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+            settings["code_version"] = 1;
+        }
         settings["reroute_audio"] = false;
         if (name == id) name = QStringLiteral("Website");
     } else if (id == QStringLiteral("rona_text")) {
@@ -9412,6 +9650,40 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
                             ? placeClipAt(layer, column, std::move(clip), false)
                             : placeClip(std::move(clip));
     if (placed && mediaSource && !localFile.empty()) ensureProxyForLastClip(localFile);
+    syncCodePages();
+}
+
+void MainWindow::syncCodePages() {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    for (core::Layer& layer : comp_.layers) {
+        for (auto& slot : layer.clips) {
+            if (!slot) continue;
+            core::Clip& clip = *slot;
+            if (clip.source.value("id", std::string()) != "browser_source") continue;
+            if (!clip.source.contains("settings") || !clip.source["settings"].is_object())
+                continue;
+            core::json& settings = clip.source["settings"];
+            if (settings.value("mode", std::string("url")) != "code") continue;
+
+            std::string token = settings.value("code_token", std::string());
+            if (token.empty()) {
+                token = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+                settings["code_token"] = token;
+            }
+            const core::json code = settings.contains("code") && settings["code"].is_object()
+                                        ? settings["code"]
+                                        : core::json::object();
+            const uint64_t version =
+                static_cast<uint64_t>(settings.value("code_version", 1));
+            const std::string url = render::html::serveCode(
+                clip.id, token, code.value("html", std::string()),
+                code.value("css", std::string()), code.value("js", std::string()), version);
+            if (!url.empty()) {
+                settings["url"] = url;
+                settings["local_file"] = false;
+            }
+        }
+    }
 }
 
 void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {

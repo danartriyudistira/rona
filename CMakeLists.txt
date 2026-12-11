@@ -83,6 +83,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/hypercube.h
     src/media/proxy.cpp
     src/ui/clip_cell.cpp
+    src/ui/code_editor.cpp
+    src/ui/code_editor.h
     src/ui/column_header.cpp
     src/ui/icon_button.cpp
     src/ui/layer_strip.cpp
@@ -121,6 +123,7 @@ endif()
 
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
+    src/core/code_document.cpp
     src/core/types.cpp
     src/core/model.cpp
     src/core/modulation.cpp

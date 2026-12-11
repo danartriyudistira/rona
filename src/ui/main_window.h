@@ -189,6 +189,9 @@ private:
     void updateClipModulation();
     /// Pushes modulated values of pinned node parameters into the live Nodes sources.
     void updateNodeParamStream();
+    /// Registers every inline Website page (HTML/CSS/JS in the project) with the local
+    /// server and points its clip at the current port. Called after load and creation.
+    void syncCodePages();
     /// Pinned parameters of the graph currently open in the Node Editor, used to rebuild
     /// the clip panel only when the pin list actually changes.
     std::vector<core::NodeGraphExposed> nodeEditorExposed_;

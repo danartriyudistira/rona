@@ -1,5 +1,7 @@
 #include "render/html_server.h"
 
+#include "core/code_document.h"
+
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
@@ -12,6 +14,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
+#include <deque>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -30,9 +34,17 @@ struct Entry {
     std::string token; ///< random id, so only pages we loaded can fetch their resources
 };
 
+struct CodePage {
+    uint64_t clipId = 0;
+    std::string document;
+};
+
 std::mutex g_mutex;
 std::unordered_map<uint64_t, Entry> g_entries;
 std::unordered_map<uint64_t, double> g_scroll;
+/// Inline pages keyed by token, plus the console lines their pages posted back.
+std::unordered_map<std::string, CodePage> g_code;
+std::unordered_map<uint64_t, std::deque<std::string>> g_logs;
 
 /// Sockets waiting for scroll values. Touched only on the thread that owns the server.
 struct Subscriber {
@@ -89,6 +101,22 @@ QByteArray scrollScript(const Entry& entry) {
     script += "document.dispatchEvent(new CustomEvent('ronascroll',";
     script += "{detail:{fraction:f,y:f*max}}));};";
     script += "})();";
+    return script;
+}
+
+/// Wraps console.log/warn/error and window.onerror, and posts each line back to the
+/// editor's console panel. Kept inline: it must run before the page's own scripts.
+QByteArray consoleBridge(const std::string& token) {
+    QByteArray script = "<script>(function(){var t=";
+    script += QByteArray::fromStdString(token).prepend('"').append('"');
+    script += ";function send(k,a){try{var m=k+': '+Array.prototype.map.call(a,function(v){"
+              "try{return typeof v==='object'?JSON.stringify(v):String(v)}catch(e){return "
+              "String(v)}}).join(' ');fetch('/log/'+t+'?m='+encodeURIComponent(m));}catch(e){}}"
+              "['log','warn','error'].forEach(function(k){var o=console[k];console[k]=function(){"
+              "send(k,arguments);o.apply(console,arguments);};});"
+              "window.addEventListener('error',function(e){send('error',[e.message+' ('+("
+              "e.filename||'')+':'+(e.lineno||0)+')']);});})();</";
+    script += "script>";
     return script;
 }
 
@@ -166,6 +194,14 @@ private:
             target.truncate(question);
         }
 
+        if (target.startsWith("/code/")) {
+            serveCodePage(socket, target.mid(6));
+            return;
+        }
+        if (target.startsWith("/log/")) {
+            handleLog(socket, target.mid(5), query);
+            return;
+        }
         if (target.startsWith("/sse/")) {
             serveEvents(socket, target.mid(5), query);
             return;
@@ -213,6 +249,39 @@ private:
         for (const auto& [id, entry] : g_entries)
             if (entry.token == token) return entry;
         return {};
+    }
+
+    static void serveCodePage(QTcpSocket* socket, const QByteArray& token) {
+        std::string document;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const auto it = g_code.find(token.toStdString());
+            if (it != g_code.end()) document = it->second.document;
+        }
+        if (document.empty()) {
+            respondText(socket, "404 Not Found", "unknown page");
+            return;
+        }
+        respond(socket, "200 OK", "text/html; charset=utf-8",
+                QByteArray::fromStdString(document));
+    }
+
+    static void handleLog(QTcpSocket* socket, const QByteArray& token, const QByteArray& query) {
+        QByteArray message;
+        for (const QByteArray& pair : query.split('&')) {
+            if (!pair.startsWith("m=")) continue;
+            message = QUrl::fromPercentEncoding(pair.mid(2)).toUtf8();
+        }
+        if (!message.isEmpty()) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const auto page = g_code.find(token.toStdString());
+            if (page != g_code.end()) {
+                auto& lines = g_logs[page->second.clipId];
+                lines.push_back(message.toStdString());
+                while (lines.size() > 200) lines.pop_front();
+            }
+        }
+        respondText(socket, "204 No Content", "");
     }
 
     static void serveEvents(QTcpSocket* socket, const QByteArray& token, const QByteArray& query) {
@@ -327,6 +396,8 @@ void stop() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_entries.clear();
     g_scroll.clear();
+    g_code.clear();
+    g_logs.clear();
 }
 
 bool running() { return g_server != nullptr; }
@@ -366,6 +437,44 @@ std::string serve(uint64_t clipId, const std::string& localFile) {
     std::fprintf(stderr, "rona-html: clip %llu served as %s\n",
                  static_cast<unsigned long long>(clipId), url.c_str());
     return url;
+}
+
+std::string serveCode(uint64_t clipId, const std::string& token, const std::string& html,
+                      const std::string& css, const std::string& js, uint64_t version) {
+    if (!g_server || clipId == 0 || token.empty()) return {};
+    std::string document = core::buildCodeDocument(html, css, js);
+    // The console bridge must exist before the page's own scripts run, otherwise the
+    // first console.log of the page is sent to a console object that is not wrapped yet.
+    const std::string bridge = consoleBridge(token).toStdString();
+    std::string lower = document;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t headEnd = lower.find("</head>");
+    if (headEnd != std::string::npos)
+        document.insert(headEnd, bridge);
+    else
+        document = bridge + document;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_code[token] = CodePage{clipId, std::move(document)};
+    }
+    const std::string url = "http://127.0.0.1:" + std::to_string(g_port) + "/code/" + token +
+                            "?v=" + std::to_string(version);
+    std::fprintf(stderr, "rona-html: clip %llu inline page %s\n",
+                 static_cast<unsigned long long>(clipId), url.c_str());
+    return url;
+}
+
+std::vector<std::string> logs(uint64_t clipId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_logs.find(clipId);
+    if (it == g_logs.end()) return {};
+    return std::vector<std::string>(it->second.begin(), it->second.end());
+}
+
+void clearLogs(uint64_t clipId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_logs.erase(clipId);
 }
 
 std::string localFile(uint64_t clipId) {

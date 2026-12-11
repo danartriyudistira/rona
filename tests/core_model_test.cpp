@@ -6,6 +6,7 @@
 
 #include "core/gain.h"
 #include "core/model.h"
+#include "core/code_document.h"
 #include "core/midi_file.h"
 #include "core/node_graph.h"
 #include "core/playback.h"
@@ -1047,6 +1048,28 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("code document builder wraps fragments and injects into full pages") {
+    const std::string fragment =
+        buildCodeDocument("<h1>Hi</h1>", "h1{color:red}", "console.log(1)");
+    REQUIRE(fragment.rfind("<!doctype html>", 0) == 0);
+    REQUIRE(fragment.find("<style>") != std::string::npos);
+    REQUIRE(fragment.find("h1{color:red}") != std::string::npos);
+    REQUIRE(fragment.find("<script>") != std::string::npos);
+    REQUIRE(fragment.find("console.log(1)") != std::string::npos);
+    REQUIRE(fragment.find("<h1>Hi</h1>") < fragment.find("<script>"));
+
+    const std::string full = buildCodeDocument(
+        "<!doctype html><html><head><title>x</title></head><body><p>y</p></body></html>",
+        "body{margin:0}", "let a=1;");
+    REQUIRE(full.find("<style>") < full.find("</head>"));
+    REQUIRE(full.find("let a=1;") < full.find("</body>"));
+
+    // A page that prints "</script>" inside a string must not end its own script block.
+    const std::string guarded = buildCodeDocument("", "", "var s='</script>';");
+    REQUIRE(guarded.find("</script>';") == std::string::npos);
+    REQUIRE(guarded.find("<\\/script>") != std::string::npos);
 }
 
 TEST_CASE("hyper cube node exposes the tesseract controls") {
