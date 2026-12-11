@@ -11,7 +11,13 @@ namespace rona::core {
 /// full document keeps its own head/body and receives the `<style>` and `<script>` blocks
 /// at the right place. Used by the inline Website source, so it must stay dependency free
 /// and testable.
+///
+/// `jsUrl` serves the JS from its own file instead of inlining it. A separate file is
+/// preferred for the editor because browser errors then report the same line number the
+/// user sees in the JS editor; inline code would be offset by the whole document. An empty
+/// `jsUrl` inlines the script, which is what tests and standalone documents use.
 std::string buildCodeDocument(const std::string& html, const std::string& css,
-                              const std::string& js);
+                              const std::string& js,
+                              const std::string& jsUrl = std::string());
 
 } // namespace rona::core

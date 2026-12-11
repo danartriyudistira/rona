@@ -1809,9 +1809,12 @@ Sumber **Website** bisa memuat halaman yang ditulis langsung di project: tiga ed
 dibuka dari Source > **Settings** pada clip Website.
 
 - **Penyajian**: halaman dibangun `core::buildCodeDocument` lalu disajikan dari memori
-  oleh server HTTP lokal Rona di `/code/<token>?v=<versi>`. Tidak ada file di disk (folder
-  cache/sandbox tidak dipakai). `syncCodePages()` mendaftarkan semua halaman kode setelah
-  project dimuat dan setelah clip dibuat, jadi clip langsung punya URL saat di-trigger.
+  oleh server HTTP lokal Rona di `/code/<token>?v=<versi>`. JS-nya disajikan sebagai file
+  sendiri di `/code/<token>/script.js?v=<versi>`, sehingga error di console melaporkan
+  nomor baris yang sama dengan editor JS (bukan nomor baris dokumen penuh). Tidak ada file
+  di disk (folder cache/sandbox tidak dipakai). `syncCodePages()` mendaftarkan semua
+  halaman kode setelah project dimuat dan setelah clip dibuat, jadi clip langsung punya
+  URL saat di-trigger.
 - **Editor**: `ui::CodeEditor` (QPlainTextEdit) dengan gutter nomor baris, highlight
   HTML/CSS/JS sederhana, Tab = dua spasi, Shift+Tab mengurangi indentasi, Ctrl+Enter =
   Run, dan scroll selalu mulai di kiri-atas. Tiga editor berbagi splitter horizontal.

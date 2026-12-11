@@ -51,10 +51,15 @@ bool looksLikeDocument(const std::string& html) {
 } // namespace
 
 std::string buildCodeDocument(const std::string& html, const std::string& css,
-                              const std::string& js) {
+                              const std::string& js, const std::string& jsUrl) {
     const std::string style = css.empty() ? std::string() : "<style>\n" + css + "\n</style>\n";
-    const std::string script =
-        js.empty() ? std::string() : "<script>\n" + guardScript(js) + "\n</script>\n";
+    std::string script;
+    if (!js.empty()) {
+        // A separate file keeps line numbers identical to the JS editor. Inline JS is only
+        // used when no URL is given (documents built outside the browser source).
+        script = jsUrl.empty() ? "<script>\n" + guardScript(js) + "\n</script>\n"
+                               : "<script src=\"" + jsUrl + "\"></script>\n";
+    }
 
     if (!looksLikeDocument(html)) {
         std::string document = "<!doctype html>\n<html>\n<head>\n";

@@ -1060,6 +1060,14 @@ TEST_CASE("code document builder wraps fragments and injects into full pages") {
     REQUIRE(fragment.find("console.log(1)") != std::string::npos);
     REQUIRE(fragment.find("<h1>Hi</h1>") < fragment.find("<script>"));
 
+    // Served pages load the JS from its own file, so browser errors carry the same line
+    // numbers as the JS editor; the document only holds the reference.
+    const std::string linked = buildCodeDocument(
+        "<h1>Hi</h1>", "h1{color:red}", "console.log(1)", "/code/abc/script.js?v=4");
+    REQUIRE(linked.find("<script src=\"/code/abc/script.js?v=4\"></script>") !=
+            std::string::npos);
+    REQUIRE(linked.find("console.log(1)") == std::string::npos);
+
     const std::string full = buildCodeDocument(
         "<!doctype html><html><head><title>x</title></head><body><p>y</p></body></html>",
         "body{margin:0}", "let a=1;");

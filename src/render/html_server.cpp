@@ -37,6 +37,7 @@ struct Entry {
 struct CodePage {
     uint64_t clipId = 0;
     std::string document;
+    std::string js; ///< served at `<page>/script.js` so errors keep editor line numbers
 };
 
 std::mutex g_mutex;
@@ -251,12 +252,28 @@ private:
         return {};
     }
 
-    static void serveCodePage(QTcpSocket* socket, const QByteArray& token) {
+    static void serveCodePage(QTcpSocket* socket, const QByteArray& tokenAndPath) {
+        QByteArray token = tokenAndPath;
+        const bool wantsScript = token.endsWith("/script.js");
+        if (wantsScript) token.chop(10);
         std::string document;
+        std::string script;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             const auto it = g_code.find(token.toStdString());
-            if (it != g_code.end()) document = it->second.document;
+            if (it != g_code.end()) {
+                document = it->second.document;
+                script = it->second.js;
+            }
+        }
+        if (wantsScript) {
+            if (script.empty()) {
+                respondText(socket, "404 Not Found", "no script");
+                return;
+            }
+            respond(socket, "200 OK", "text/javascript; charset=utf-8",
+                    QByteArray::fromStdString(script));
+            return;
         }
         if (document.empty()) {
             respondText(socket, "404 Not Found", "unknown page");
@@ -442,7 +459,9 @@ std::string serve(uint64_t clipId, const std::string& localFile) {
 std::string serveCode(uint64_t clipId, const std::string& token, const std::string& html,
                       const std::string& css, const std::string& js, uint64_t version) {
     if (!g_server || clipId == 0 || token.empty()) return {};
-    std::string document = core::buildCodeDocument(html, css, js);
+    const std::string scriptUrl =
+        "/code/" + token + "/script.js?v=" + std::to_string(version);
+    std::string document = core::buildCodeDocument(html, css, js, scriptUrl);
     // The console bridge must exist before the page's own scripts run, otherwise the
     // first console.log of the page is sent to a console object that is not wrapped yet.
     const std::string bridge = consoleBridge(token).toStdString();
@@ -456,7 +475,7 @@ std::string serveCode(uint64_t clipId, const std::string& token, const std::stri
         document = bridge + document;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        g_code[token] = CodePage{clipId, std::move(document)};
+        g_code[token] = CodePage{clipId, std::move(document), js};
     }
     const std::string url = "http://127.0.0.1:" + std::to_string(g_port) + "/code/" + token +
                             "?v=" + std::to_string(version);
