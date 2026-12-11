@@ -124,6 +124,7 @@ endif()
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
     src/core/code_document.cpp
+    src/core/source_catalog.cpp
     src/core/types.cpp
     src/core/model.cpp
     src/core/modulation.cpp

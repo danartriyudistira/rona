@@ -99,9 +99,11 @@ save/load (pilar 5).
   (forward compatible) karena `obs-browser` diimpor terhadap Qt 6.11. `obs-frontend-api.dll`
   ikut dibawa. `scripts/bootstrap-obs.ps1` mengekstrak `vendor/obs/qt`; CMake menyalinnya
   setelah stage.
-- Tab **Sources** hanya menampilkan sumber yang tidak berasal dari file: Text, Color,
-  Website, Nodes, Camera, Audio Input, Window/Monitor/Game Capture. Dobel-klik item
-  Sources menambahkan clip ke layer terpilih.
+- Tab **Sources** adalah tree bergaya browser source VJ: **VIDEO SOURCES** (family
+  generator native), **CAPTURE DEVICES**, **OTHER SOURCES** (Website, Nodes), dan
+  **MY SOURCES** (preset simpanan user). Family bisa dibuka untuk preset-nya. Dobel-klik
+  atau drag item menambahkan clip ke layer terpilih; kotak **Search sources** memfilter
+  family dan preset.
 - Tab **Files** memuat video, audio (mp3/wav/ogg/aac/flac/m4a/opus), gambar, dan `.html`:
   dobel-klik atau drag ke sel. File `.html` dibuka sebagai browser clip dengan URL file
   lokal. Entri **Website** di Sources menawarkan **Kode (HTML/CSS/JS)**, **File .html**,
@@ -1841,3 +1843,47 @@ dibuka dari Source > **Settings** pada clip Website.
 - **Test**: `tests/core_model_test.cpp` menguji pembungkusan fragmen, injeksi ke dokumen
   penuh, dan escape `</script>`.
 - **Contoh**: `examples/website-code.rona` (jam besar + `console.log`).
+
+## Source browser: family, preset, video sources - selesai
+
+Tab Sources kini memakai model **family -> preset**, sama seperti browser source Resolume:
+satu family adalah satu engine generator, preset hanya mengganti nilai parameternya.
+
+- **Tree**: section VIDEO SOURCES / CAPTURE DEVICES / OTHER SOURCES / MY SOURCES, dengan
+  panah buka-tutup per family. Dobel-klik baris family memakai preset default; baris anak
+  memakai preset tersebut. Drag memakai format mime `kSourceMimeType` yang sudah ada
+  (token `family:<id>/<preset>`), jadi ClipCell tidak berubah.
+- **Search**: field di atas tree memfilter nama family dan preset, serta membuka family
+  yang cocok.
+- **Family native** (engine `nodes`): Solid Color, Gradient, Checker, Lines, Rings, Spiral,
+  Test Card, Strobe, Static, Text. Masing-masing punya 3 preset (mis. Lines: 45 Degree Pan,
+  Neon Up, Dense; Strobe: Quarter Note, Half Beat, Invert).
+- **Preset user (MY SOURCES)**: tombol **Save as preset...** di panel Clip (Nodes), di
+  section Website mode kode, atau menu klik kanan clip. Yang disimpan hanya isi source:
+  graph node utuh, atau `code {html,css,js}` + setting halaman. Field runtime (token, URL
+  server, `code_version`, `local_file`) dibuang sehingga preset portabel. Nama sama akan
+  menawarkan overwrite. Klik kanan item: Add to selected layer, Rename, Delete.
+  File: `%APPDATA%\Rona\presets\<slug>-<key>.json` (format `rona-source-preset`, versi 1);
+  `RONA_PRESETS_DIR` bisa menimpa lokasi untuk tes. Preset disalin ke clip saat dipakai,
+  jadi project tetap self-contained.
+- **Node baru**:
+  - `checker`: color A/B, cells, offset, scroll.
+  - `testcard`: color bars, grid, lingkaran, label resolusi; hasil di-cache per ukuran +
+    opsi, jadi tidak digambar ulang tiap frame.
+  - `pattern`: mode lines/rings/spiral, color, count, thickness, angle, rotation, spacing,
+    backdrop alpha.
+  - `strobe`: warna, background, beats per flash, duty, softness, invert; fase dari beat
+    project sehingga sync BPM.
+- **Contoh**: `examples/video-sources.rona` (satu layer, empat kolom: Lines, Checker,
+  Test Card, Strobe).
+- **Performa terukur** (1280x720, satu clip, i5-10310U): semua sumber node memakai
+  ~100-115% satu core (Solid 103%, Lines 114%, Checker 114%, Test Card 101%; baseline UI
+  kosong 12-21%), jadi biayanya berasal dari render frame penuh + upload QImage, bukan dari
+  isi gambar. Waktu render per node setelah optimasi: pattern 1.5-3 ms, checker 1.6-1.9 ms,
+  test card 1.9-3.1 ms. Sebelum optimasi, garis tebal ber-antialiasing memakan 22-43 ms
+  (output turun ke ~11 fps); sekarang garis tebal digambar tanpa AA (AA hanya untuk
+  hairline) sehingga kembali ke 60 fps. `RONA_NODES_DEBUG=1` mencetak node yang >1.5 ms.
+  Jalur GPU untuk node tetap pekerjaan terpisah.
+- **Belum**: bridge parameter/BPM/FFT untuk halaman HTML dan family WebGL (Abstract Field,
+  Feedback, gLTF, Meteaballs, dll). Itu fase berikutnya; family native dipilih lebih dulu
+  karena bisa dibuat tanpa CEF.

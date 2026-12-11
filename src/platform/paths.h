@@ -9,10 +9,14 @@ namespace rona {
 ///   settings  %APPDATA%\Rona
 ///   cache     %LOCALAPPDATA%\Rona\Cache
 ///   content   %USERPROFILE%\Documents\Rona
+///   presets   %APPDATA%\Rona\presets
 struct Paths {
     static QString settingsDir();
     static QString cacheDir();
     static QString contentDir();
+    /// Source presets saved from a clip. `RONA_PRESETS_DIR` overrides it (tests, portable
+    /// runs) the same way `RONA_CACHE_DIR` overrides the cache.
+    static QString presetsDir();
 
     /// Creates the directories if they do not exist. Returns false only if settings
     /// could not be created.

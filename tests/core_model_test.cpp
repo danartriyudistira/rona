@@ -11,6 +11,7 @@
 #include "core/node_graph.h"
 #include "core/playback.h"
 #include "core/project.h"
+#include "core/source_catalog.h"
 #include "core/transform.h"
 #include "core/tempo.h"
 #include "media/audio_cache.h"
@@ -1048,6 +1049,131 @@ TEST_CASE("clip geometry overload matches the clip-based rect") {
     clipBaseSize(geometry, 1920.0f, 1080.0f, 1280.0f, 720.0f, geomW, geomH);
     REQUIRE(clipW == Catch::Approx(geomW));
     REQUIRE(clipH == Catch::Approx(geomH));
+}
+
+TEST_CASE("source families describe valid, unique node generators") {
+    const auto& families = sourceFamilies();
+    REQUIRE(families.size() >= 8);
+    std::set<std::string> familyIds;
+    for (const SourceFamily& family : families) {
+        REQUIRE(familyIds.insert(family.id).second);
+        REQUIRE(!family.name.empty());
+        const NodeTypeSpec* spec = findNodeType(family.generator);
+        REQUIRE(spec != nullptr);
+        REQUIRE(spec->domain == NodeDomain::Visual);
+
+        // Every preset key must exist on the generator, otherwise the slider/renderer
+        // silently ignores it. This catches typos in the catalogue.
+        std::set<std::string> paramKeys;
+        for (const NodeParamSpec& param : spec->params) paramKeys.insert(param.key);
+        std::set<std::string> presetIds;
+        for (const SourceFamilyPreset& preset : family.presets) {
+            REQUIRE(presetIds.insert(preset.id).second);
+            REQUIRE(!preset.name.empty());
+            for (const auto& [key, value] : preset.params.items()) {
+                INFO("family " << family.id << " preset " << preset.id << " key " << key);
+                REQUIRE(paramKeys.count(key) == 1);
+            }
+        }
+    }
+}
+
+TEST_CASE("source family settings build a wired generator graph") {
+    const SourceFamily* lines = findSourceFamily("lines");
+    REQUIRE(lines != nullptr);
+    const json settings = familySettings(*lines, "neon-up", 128.0, 1280, 720);
+    REQUIRE(settings.value("width", 0) == 1280);
+    REQUIRE(settings.value("height", 0) == 720);
+
+    const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+    REQUIRE(graph.nodes.size() == 2);
+    REQUIRE(graph.nodes[0].type == "pattern");
+    REQUIRE(graph.nodes[0].params.value("mode", std::string()) == "lines");
+    REQUIRE(graph.nodes[0].params.value("color", std::string()) == "#FF4FA3");
+    REQUIRE(graph.cables.size() == 1);
+    REQUIRE(graph.cables[0].from == graph.nodes[0].id);
+    REQUIRE(graph.cables[0].to == graph.nodes[1].id);
+    REQUIRE(familyClipName(*lines, "neon-up") == "Neon Up");
+    REQUIRE(familyClipName(*lines, "") == "Lines");
+}
+
+TEST_CASE("user presets round-trip node graphs and inline pages") {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "rona-source-catalog-test";
+    std::error_code code;
+    std::filesystem::remove_all(dir, code);
+
+    Clip nodesClip;
+    nodesClip.name = "Neon Lines";
+    nodesClip.source = json{{"id", "rona_nodes"},
+                            {"type", "obs"},
+                            {"settings", familySettings(*findSourceFamily("lines"), "neon-up",
+                                                        120.0, 1280, 720)}};
+    UserSourcePreset captured;
+    std::string error;
+    REQUIRE(captureUserPreset(nodesClip, captured, &error));
+    REQUIRE(captured.engine == "nodes");
+    REQUIRE(captured.key.size() == 16);
+    REQUIRE(captured.source["settings"].contains("graph"));
+
+    captured.name = "My Neon Lines";
+    REQUIRE(saveUserPreset(dir.string(), captured, &error));
+    REQUIRE(std::filesystem::exists(dir));
+    const auto loaded = loadUserPresets(dir.string());
+    REQUIRE(loaded.size() == 1);
+    REQUIRE(loaded[0].name == "My Neon Lines");
+    REQUIRE(loaded[0].key == captured.key);
+
+    json source;
+    REQUIRE(instantiateUserPreset(loaded[0], source, &error));
+    REQUIRE(source["id"] == "rona_nodes");
+    REQUIRE(source["settings"]["graph"] == captured.source["settings"]["graph"]);
+
+    // Saving the same key under a new name replaces the old file.
+    UserSourcePreset renamed = captured;
+    renamed.name = "Renamed";
+    REQUIRE(saveUserPreset(dir.string(), renamed, &error));
+    REQUIRE(loadUserPresets(dir.string()).size() == 1);
+    REQUIRE(loadUserPresets(dir.string())[0].name == "Renamed");
+
+    Clip page;
+    page.name = "Clock";
+    page.source = json{{"id", "browser_source"},
+                       {"type", "obs"},
+                       {"settings", json{{"mode", "code"},
+                                         {"code", json{{"html", "<b>x</b>"},
+                                                       {"css", ""},
+                                                       {"js", "console.log(1)"}}},
+                                         {"url", "http://127.0.0.1/code/abc?v=3"},
+                                         {"code_token", "abc"},
+                                         {"code_version", 3},
+                                         {"local_file", false}}}};
+    UserSourcePreset pagePreset;
+    REQUIRE(captureUserPreset(page, pagePreset, &error));
+    REQUIRE(pagePreset.engine == "website");
+    REQUIRE(pagePreset.source["settings"]["url"] == "");
+    REQUIRE(pagePreset.source["settings"]["code_token"] == "");
+    REQUIRE(pagePreset.source["settings"]["code_version"] == 1);
+
+    json pageSource;
+    REQUIRE(instantiateUserPreset(pagePreset, pageSource, &error));
+    REQUIRE(pageSource["settings"]["mode"] == "code");
+    REQUIRE(pageSource["settings"]["url"] == "");
+
+    REQUIRE(deleteUserPreset(dir.string(), pagePreset.key) == false);
+    REQUIRE(deleteUserPreset(dir.string(), captured.key));
+    REQUIRE(loadUserPresets(dir.string()).empty());
+    std::filesystem::remove_all(dir, code);
+}
+
+TEST_CASE("unsupported sources cannot be saved as presets") {
+    Clip color;
+    color.name = "Color";
+    color.source = json{{"id", "color_source"}, {"type", "obs"}, {"settings", json::object()}};
+    UserSourcePreset preset;
+    std::string error;
+    REQUIRE_FALSE(captureUserPreset(color, preset, &error));
+    REQUIRE(!error.empty());
 }
 
 TEST_CASE("code document builder wraps fragments and injects into full pages") {

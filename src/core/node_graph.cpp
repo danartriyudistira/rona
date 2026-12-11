@@ -187,6 +187,39 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("stagger", "Stagger", 0.0f, 1.0f, 0.35f),
          floatParam("amount", "Amount", 0.0f, 100.0f, 40.0f),
          boolParam("bpm_sync", "BPM sync", false)}));
+    out.push_back(visualNode(
+        "checker", "Checker", {}, {{"out", NodePortType::Texture}},
+        {colorParam("color_a", "Color A", "#0E1012"),
+         colorParam("color_b", "Color B", "#80FFD2"),
+         floatParam("cells", "Cells", 2.0f, 64.0f, 8.0f),
+         floatParam("offset", "Offset", 0.0f, 1.0f, 0.0f),
+         floatParam("speed", "Scroll", 0.0f, 4.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "testcard", "Test Card", {}, {{"out", NodePortType::Texture}},
+        {colorParam("line", "Line", "#80FFD2"),
+         colorParam("background", "Background", "#0A0B0C"),
+         boolParam("bars", "Color bars", true),
+         boolParam("grid", "Grid", true),
+         boolParam("circles", "Circles", true)}));
+    out.push_back(visualNode(
+        "pattern", "Pattern", {}, {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"lines", "rings", "spiral"}, "lines"),
+         colorParam("color", "Color", "#80FFD2"),
+         colorParam("background", "Background", "#000000"),
+         floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
+         floatParam("count", "Count", 1.0f, 96.0f, 18.0f),
+         floatParam("thickness", "Thickness", 0.002f, 0.12f, 0.02f),
+         floatParam("angle", "Angle", 0.0f, 360.0f, 45.0f),
+         floatParam("speed", "Rotation", 0.0f, 2.0f, 0.05f),
+         floatParam("spacing", "Spacing", 0.005f, 0.5f, 0.08f)}));
+    out.push_back(visualNode(
+        "strobe", "Strobe", {}, {{"out", NodePortType::Texture}},
+        {colorParam("color", "Color", "#FFFFFF"),
+         colorParam("background", "Background", "#000000"),
+         floatParam("division", "Beats per flash", 1.0f, 16.0f, 1.0f),
+         floatParam("duty", "Duty", 0.05f, 0.95f, 0.25f),
+         floatParam("fade", "Softness", 0.0f, 1.0f, 0.15f),
+         boolParam("invert", "Invert", false)}));
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
 

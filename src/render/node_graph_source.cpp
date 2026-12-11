@@ -110,6 +110,98 @@ QImage cachedPicture(const QString& path) {
     return image;
 }
 
+/// A test card never changes until its size or options do, so it is painted once and
+/// reused. Re-drawing it every frame would cost more than the animation it is measuring.
+QImage testCardImage(int width, int height, const QColor& line, const QColor& background,
+                     bool bars, bool grid, bool circles) {
+    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    image.fill(background);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (bars) {
+        static const char* kBarColors[] = {"#FFFFFF", "#FFFF00", "#00FFFF", "#00FF00",
+                                           "#FF00FF", "#FF0000", "#0000FF"};
+        const int barHeight = static_cast<int>(height * 0.62);
+        const double barWidth = static_cast<double>(width) / 7.0;
+        for (int i = 0; i < 7; ++i) {
+            QColor color(kBarColors[i]);
+            color.setAlphaF(0.88f);
+            painter.fillRect(QRectF(i * barWidth, 0, barWidth + 1.0, barHeight), color);
+        }
+        // Grey steps under the bars, so contrast and banding are visible.
+        for (int i = 0; i < 10; ++i) {
+            const int level = static_cast<int>(255.0 * i / 9.0);
+            painter.fillRect(QRectF(i * width / 10.0, barHeight, width / 10.0 + 1.0,
+                                    height * 0.12),
+                             QColor(level, level, level));
+        }
+    }
+
+    QColor gridColor = line;
+    gridColor.setAlphaF(0.35f);
+    if (grid) {
+        painter.setPen(QPen(gridColor, 1.0));
+        for (int i = 1; i < 16; ++i) {
+            const double x = width * i / 16.0;
+            painter.drawLine(QPointF(x, 0), QPointF(x, height));
+        }
+        for (int i = 1; i < 9; ++i) {
+            const double y = height * i / 9.0;
+            painter.drawLine(QPointF(0, y), QPointF(width, y));
+        }
+    }
+
+    if (circles) {
+        QColor circleColor = line;
+        circleColor.setAlphaF(0.75f);
+        painter.setPen(QPen(circleColor, 1.5));
+        painter.setBrush(Qt::NoBrush);
+        const double minDim = std::min(width, height);
+        for (int i = 1; i <= 5; ++i) {
+            const double radius = minDim * 0.09 * i;
+            painter.drawEllipse(QPointF(width * 0.5, height * 0.5), radius, radius);
+        }
+        painter.drawLine(QPointF(width * 0.5, 0), QPointF(width * 0.5, height));
+        painter.drawLine(QPointF(0, height * 0.5), QPointF(width, height * 0.5));
+    }
+
+    QColor border = line;
+    border.setAlphaF(0.85f);
+    painter.setPen(QPen(border, 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(QRectF(1, 1, width - 2, height - 2));
+
+    QFont label(QStringLiteral("Segoe UI"));
+    label.setPixelSize(std::max(10, height / 34));
+    label.setBold(true);
+    painter.setFont(label);
+    painter.setPen(QColor("#FFFFFF"));
+    painter.drawText(QRectF(16, height - height / 12.0 - 6, width - 32, height / 12.0),
+                     Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("RONA \u00b7 TEST CARD"));
+    painter.drawText(QRectF(16, height - height / 12.0 - 6, width - 32, height / 12.0),
+                     Qt::AlignRight | Qt::AlignVCenter,
+                     QStringLiteral("%1\u00d7%2").arg(width).arg(height));
+    painter.end();
+    return image;
+}
+
+/// Cached variant: same size and options -> same image.
+QImage cachedTestCard(int width, int height, const QColor& line, const QColor& background,
+                      bool bars, bool grid, bool circles) {
+    static std::unordered_map<std::string, QImage> cache;
+    const std::string key = std::to_string(width) + "x" + std::to_string(height) + "/" +
+                            std::to_string(line.rgba()) + "/" +
+                            std::to_string(background.rgba()) + (bars ? "b" : "-") +
+                            (grid ? "g" : "-") + (circles ? "c" : "-");
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    if (cache.size() > 8) cache.clear();
+    QImage image = testCardImage(width, height, line, background, bars, grid, circles);
+    cache[key] = image;
+    return image;
+}
+
 QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int width,
                     int height, const QImage& noiseTile) {
     QImage empty(width, height, QImage::Format_ARGB32_Premultiplied);
@@ -142,6 +234,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
         QPainter painter(&output);
         painter.setRenderHint(QPainter::Antialiasing, true);
         const core::json& params = node.params;
+        const auto nodeStart = std::chrono::steady_clock::now();
 
         if (node.type == "solid") {
             painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
@@ -230,6 +323,112 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 painter.drawImage(target, picture);
                 painter.setClipping(false);
             }
+        } else if (node.type == "checker") {
+            const double cells = clamp(paramFloat(params, "cells", 8.0f), 2.0f, 64.0f);
+            const double cell = std::max(4.0, std::min(width, height) / cells);
+            const double scroll =
+                paramFloat(params, "offset", 0.0f) * cell +
+                std::fmod(time * paramFloat(params, "speed", 0.0f) * cell, cell * 2.0);
+            const QColor a = paramColor(params, "color_a", "#0E1012");
+            const QColor b = paramColor(params, "color_b", "#80FFD2");
+            const int cols = static_cast<int>(std::ceil(width / cell)) + 2;
+            const int rows = static_cast<int>(std::ceil(height / cell)) + 2;
+            const int startCol = static_cast<int>(std::floor(-scroll / cell)) - 1;
+            const int startRow = -1;
+            for (int row = 0; row < rows; ++row) {
+                for (int col = 0; col < cols; ++col) {
+                    const int cx = startCol + col;
+                    const QColor& color = ((cx + startRow + row) & 1) ? b : a;
+                    painter.fillRect(QRectF(cx * cell + scroll, (startRow + row) * cell,
+                                            cell + 1.0, cell + 1.0),
+                                     color);
+                }
+            }
+        } else if (node.type == "testcard") {
+            painter.drawImage(0, 0,
+                              cachedTestCard(width, height, paramColor(params, "line", "#80FFD2"),
+                                             paramColor(params, "background", "#0A0B0C"),
+                                             paramBool(params, "bars", true),
+                                             paramBool(params, "grid", true),
+                                             paramBool(params, "circles", true)));
+        } else if (node.type == "pattern") {
+            const QString mode = paramString(params, "mode", "lines");
+            const double minDim = std::min(width, height);
+            const double count = clamp(paramFloat(params, "count", 18.0f), 1.0f, 96.0f);
+            const double thickness =
+                std::max(1.0, static_cast<double>(paramFloat(params, "thickness", 0.02f)) *
+                                  minDim);
+            const double spacing =
+                std::max(2.0, static_cast<double>(paramFloat(params, "spacing", 0.08f)) *
+                                  minDim);
+            const double rotation = paramFloat(params, "angle", 45.0f) +
+                                    time * paramFloat(params, "speed", 0.05f) * 360.0;
+            const double backdrop = clamp(paramFloat(params, "backdrop_opacity", 0.0f), 0.0f, 1.0f);
+            if (backdrop > 0.001) {
+                QColor background = paramColor(params, "background", "#000000");
+                background.setAlphaF(backdrop);
+                painter.fillRect(output.rect(), background);
+            }
+            // Wide strokes are the expensive part of this family: antialiasing a thick,
+            // screen-long line costs far more than it improves the look, so it is only
+            // used for hairlines.
+            painter.setRenderHint(QPainter::Antialiasing, thickness < 2.5);
+            QPen pen(paramColor(params, "color", "#80FFD2"));
+            pen.setWidthF(thickness);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.translate(width * 0.5, height * 0.5);
+            if (mode == QStringLiteral("lines")) {
+                painter.rotate(rotation);
+                const double span = std::hypot(width, height);
+                for (int i = 0; i < static_cast<int>(count); ++i) {
+                    const double offset = (i - (count - 1.0) * 0.5) * spacing;
+                    painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
+                }
+            } else if (mode == QStringLiteral("rings")) {
+                const double phase = std::fmod(time * paramFloat(params, "speed", 0.05f) *
+                                                   spacing * 4.0,
+                                               spacing);
+                for (int i = 0; i < static_cast<int>(count); ++i) {
+                    const double radius = (i + 1) * spacing + phase;
+                    painter.drawEllipse(QPointF(0, 0), radius, radius);
+                }
+            } else {
+                const double turns = std::max(1.0, count / 6.0);
+                const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
+                QPainterPath path;
+                const double phase = time * paramFloat(params, "speed", 0.05f) * 6.28318;
+                for (int i = 0; i <= steps; ++i) {
+                    const double t = static_cast<double>(i) / steps;
+                    const double angle = t * turns * 6.28318 + phase;
+                    const double radius = t * spacing * count * 0.5;
+                    const QPointF point(std::cos(angle) * radius, std::sin(angle) * radius);
+                    if (i == 0) path.moveTo(point); else path.lineTo(point);
+                }
+                painter.drawPath(path);
+            }
+            painter.resetTransform();
+            painter.setRenderHint(QPainter::Antialiasing, true);
+        } else if (node.type == "strobe") {
+            const double division =
+                std::max(1.0, static_cast<double>(paramFloat(params, "division", 1.0f)));
+            double phase = std::fmod(beat / division, 1.0);
+            if (phase < 0.0) phase += 1.0;
+            const double duty = clamp(paramFloat(params, "duty", 0.25f), 0.01f, 0.99f);
+            const double softness = clamp(paramFloat(params, "fade", 0.15f), 0.0f, 0.49f);
+            double level = phase < duty ? 1.0 : 0.0;
+            if (softness > 0.001) {
+                const double rise = std::min(1.0, phase / softness);
+                const double fall = std::min(1.0, std::max(0.0, duty - phase) / softness);
+                level = phase < duty ? std::min(rise, fall) : 0.0;
+            }
+            if (paramBool(params, "invert", false)) level = 1.0 - level;
+            painter.fillRect(output.rect(), paramColor(params, "background", "#000000"));
+            QColor flash = paramColor(params, "color", "#FFFFFF");
+            flash.setAlphaF(flash.alphaF() * level);
+            painter.fillRect(output.rect(), flash);
         } else if (node.type == "hypercube") {
             HyperCubeSettings cube;
             cube.rot3dX = paramFloat(params, "rot3d_x", 190.0f);
@@ -338,6 +537,15 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
         painter.end();
         images[node.id] = output;
         lastVisual = output;
+        // RONA_NODES_DEBUG prints nodes that dominate a frame; a full-frame QImage plus
+        // QPainter costs are the usual suspects on integrated GPUs.
+        static const bool logTiming = std::getenv("RONA_NODES_DEBUG") != nullptr;
+        if (logTiming) {
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - nodeStart)
+                                  .count();
+            if (ms >= 1.5) std::fprintf(stderr, "nodes: %s %.1f ms\n", node.type.c_str(), ms);
+        }
     }
     return foundOutput ? result : lastVisual;
 }

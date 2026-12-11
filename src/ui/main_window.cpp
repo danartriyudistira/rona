@@ -31,6 +31,7 @@
 #include <QLayoutItem>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QTreeWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -81,6 +82,7 @@
 #include "core/transform.h"
 #include "media/proxy.h"
 #include "platform/paths.h"
+#include "core/source_catalog.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "ui/feature_flags.h"
@@ -400,18 +402,25 @@ void styleDockTitle(QDockWidget* dock) {
 
 /// Sources browser list whose entries can be dragged onto an empty clip cell. The drag
 /// payload is just the OBS source id so the grid does not need the list model.
-class SourceListWidget : public QListWidget {
+/// Roles carried by Sources browser rows. `TokenRole` already holds the value that the
+/// add-source path understands ("family:lines/neon-up", "user:<key>", or a curated id),
+/// so drag-and-drop and double-click share one code path.
+enum SourceTreeRole { SourceKindRole = Qt::UserRole, SourceTokenRole };
+
+class SourceTreeWidget : public QTreeWidget {
 public:
-    using QListWidget::QListWidget;
+    using QTreeWidget::QTreeWidget;
 
 protected:
-    QMimeData* mimeData(const QList<QListWidgetItem*>& items) const override {
-        if (items.isEmpty()) return nullptr;
-        const QString id = items.first()->data(Qt::UserRole).toString();
-        if (id.isEmpty()) return nullptr;
+    QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override {
+        if (items.isEmpty() || !items.first()) return nullptr;
+        if (items.first()->data(0, SourceKindRole).toString() == QStringLiteral("section"))
+            return nullptr;
+        const QString token = items.first()->data(0, SourceTokenRole).toString();
+        if (token.isEmpty()) return nullptr;
         auto* mime = new QMimeData;
-        mime->setData(QLatin1String(kSourceMimeType), id.toUtf8());
-        mime->setText(id);
+        mime->setData(QLatin1String(kSourceMimeType), token.toUtf8());
+        mime->setText(token);
         return mime;
     }
 };
@@ -1478,15 +1487,42 @@ void MainWindow::buildUi() {
                    sourcesPage);
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);
-    sourceList_ = new SourceListWidget(sourcesPage);
+    auto* search = new QLineEdit(sourcesPage);
+    sourceSearch_ = search;
+    search->setPlaceholderText(QStringLiteral("Search sources"));
+    search->setClearButtonEnabled(true);
+    search->setStyleSheet(QStringLiteral(
+        "QLineEdit{background:#141414;color:#D8D8D8;border:1px solid #2A2A2A;"
+        "border-radius:3px;padding:4px 6px;font-size:10px;}"));
+    sourcesLayout->addWidget(search);
+
+    sourceList_ = new SourceTreeWidget(sourcesPage);
+    sourceList_->setHeaderHidden(true);
+    sourceList_->setIndentation(13);
+    sourceList_->setExpandsOnDoubleClick(false);
+    sourceList_->setUniformRowHeights(true);
+    sourceList_->setStyleSheet(QStringLiteral(
+        "QTreeWidget{background:#141414;color:#D8D8D8;border:1px solid #242424;}"
+        "QTreeWidget::item{padding:3px 2px;}"
+        "QTreeWidget::item:selected{background:#24382F;color:#E8FFF8;}"
+        "QTreeWidget::item:hover{background:#1C1F1D;}"));
     sourceList_->setDragEnabled(true);
     sourceList_->setDragDropMode(QAbstractItemView::DragOnly);
     sourceList_->setDefaultDropAction(Qt::CopyAction);
-    sourceList_->setDragDropOverwriteMode(false);
+    sourceList_->setContextMenuPolicy(Qt::CustomContextMenu);
     refreshSourceList();
-    connect(sourceList_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
-        if (item) addCuratedSource(item->data(Qt::UserRole).toString());
-    });
+    connect(sourceList_, &QTreeWidget::itemDoubleClicked, this,
+            [this](QTreeWidgetItem* item, int) {
+                if (!item) return;
+                if (item->data(0, SourceKindRole).toString() == QStringLiteral("section"))
+                    return;
+                const QString token = item->data(0, SourceTokenRole).toString();
+                if (token.isEmpty()) return;
+                addCuratedSource(token);
+            });
+    connect(sourceList_, &QTreeWidget::customContextMenuRequested, this,
+            &MainWindow::showSourceTreeMenu);
+    connect(search, &QLineEdit::textChanged, this, &MainWindow::filterSourceTree);
     sourcesLayout->addWidget(sourceList_, 1);
     connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this, [this] {
         refreshSourceList();
@@ -1688,10 +1724,94 @@ void MainWindow::showPanelDock(QDockWidget* dock) {
 void MainWindow::refreshSourceList() {
     if (!sourceList_) return;
     sourceList_->clear();
-    for (const CuratedSource& entry : availableSources()) {
-        auto* item = new QListWidgetItem(QString::fromLatin1(entry.label), sourceList_);
-        item->setData(Qt::UserRole, QString::fromLatin1(entry.id));
+
+    auto makeSection = [this](const QString& title) {
+        auto* item = new QTreeWidgetItem(sourceList_);
+        item->setText(0, title);
+        item->setFlags(Qt::ItemIsEnabled);
+        item->setFirstColumnSpanned(true);
+        QFont font = item->font(0);
+        font.setBold(true);
+        item->setFont(0, font);
+        item->setForeground(0, QColor("#7E8A86"));
+        return item;
+    };
+    auto makeRow = [](QTreeWidgetItem* parent, const QString& text, const QString& kind,
+                      const QString& token, const QString& tip) {
+        auto* item = new QTreeWidgetItem(parent);
+        item->setText(0, text);
+        item->setData(0, SourceKindRole, kind);
+        item->setData(0, SourceTokenRole, token);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+        if (!tip.isEmpty()) item->setToolTip(0, tip);
+        return item;
+    };
+
+    // Video generators, grouped as family -> presets, matching how a VJ source browser
+    // nests a source ("Lines") with its parameter presets ("45 Degree Pan").
+    QTreeWidgetItem* video = makeSection(QStringLiteral("VIDEO SOURCES"));
+    for (const core::SourceFamily& family : core::sourceFamilies()) {
+        if (family.section != "video") continue;
+        const QString familyId = QString::fromStdString(family.id);
+        auto* familyItem = makeRow(video, QString::fromStdString(family.name),
+                                   QStringLiteral("family"),
+                                   QStringLiteral("family:") + familyId,
+                                   QStringLiteral("Double-click to add the default preset"));
+        QFont font = familyItem->font(0);
+        font.setWeight(QFont::DemiBold);
+        familyItem->setFont(0, font);
+        for (const core::SourceFamilyPreset& entry : family.presets) {
+            const QString presetId = QString::fromStdString(entry.id);
+            makeRow(familyItem, QString::fromStdString(entry.name), QStringLiteral("preset"),
+                    QStringLiteral("family:") + familyId + QLatin1Char('/') + presetId,
+                    QStringLiteral("Preset of %1").arg(QString::fromStdString(family.name)));
+        }
     }
+    video->setExpanded(true);
+
+    QTreeWidgetItem* capture = makeSection(QStringLiteral("CAPTURE DEVICES"));
+    static const char* kCapture[] = {"dshow_input", "wasapi_input_capture", "window_capture",
+                                     "monitor_capture", "game_capture"};
+    for (const char* id : kCapture) {
+        QString label = QString::fromLatin1(id);
+        for (const CuratedSource& entry : kCuratedSources)
+            if (QLatin1String(entry.id) == QLatin1String(id))
+                label = QString::fromLatin1(entry.label);
+        makeRow(capture, label, QStringLiteral("source"), QString::fromLatin1(id), QString());
+    }
+    capture->setExpanded(true);
+
+    QTreeWidgetItem* other = makeSection(QStringLiteral("OTHER SOURCES"));
+    for (const char* id : {"browser_source", "rona_nodes"}) {
+        QString label = QString::fromLatin1(id);
+        for (const CuratedSource& entry : kCuratedSources)
+            if (QLatin1String(entry.id) == QLatin1String(id))
+                label = QString::fromLatin1(entry.label);
+        makeRow(other, label, QStringLiteral("source"), QString::fromLatin1(id), QString());
+    }
+    other->setExpanded(true);
+
+    QTreeWidgetItem* mine = makeSection(QStringLiteral("MY SOURCES"));
+    const auto presets = core::loadUserPresets(Paths::presetsDir().toStdString());
+    if (presets.empty()) {
+        auto* hint = new QTreeWidgetItem(mine);
+        hint->setText(0, QStringLiteral("Save a Website or Nodes clip as a preset"));
+        hint->setFlags(Qt::NoItemFlags);
+        hint->setForeground(0, QColor("#5E6A66"));
+    } else {
+        for (const core::UserSourcePreset& preset : presets) {
+            const QString engine = QString::fromStdString(preset.engine);
+            auto* item = makeRow(mine, QString::fromStdString(preset.name),
+                                 QStringLiteral("user"),
+                                 QStringLiteral("user:") + QString::fromStdString(preset.key),
+                                 engine == QStringLiteral("website")
+                                     ? QStringLiteral("Saved code page")
+                                     : QStringLiteral("Saved node graph"));
+        }
+    }
+    mine->setExpanded(true);
+
+    filterSourceTree(sourceSearch_ ? sourceSearch_->text() : QString());
 }
 
 void MainWindow::updateDockDropBand(QDockWidget* dock, const QPoint& globalPos) {
@@ -3074,6 +3194,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     int colorTag = 0;
     std::string localFile;
     bool empty = false;
+    bool canSavePreset = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3092,6 +3213,13 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                 localFile = stringSetting(clips[column]->source["settings"], "local_file");
             if (localFile.empty())
                 localFile = clips[column]->source.value("path", std::string());
+            const std::string sourceId = clips[column]->source.value("id", std::string());
+            const bool codePage =
+                clips[column]->source.contains("settings") &&
+                clips[column]->source["settings"].is_object() &&
+                clips[column]->source["settings"].value("mode", std::string("url")) == "code";
+            canSavePreset = sourceId == "rona_nodes" ||
+                            (sourceId == "browser_source" && codePage);
         }
     }
 
@@ -3104,6 +3232,17 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         for (const CuratedSource& entry : availableSources()) {
             QAction* action = add->addAction(QString::fromLatin1(entry.label));
             action->setData(QString::fromLatin1(entry.id));
+        }
+        QMenu* families = add->addMenu(QStringLiteral("Video sources"));
+        for (const core::SourceFamily& family : core::sourceFamilies()) {
+            QMenu* familyMenu = families->addMenu(QString::fromStdString(family.name));
+            QAction* plain = familyMenu->addAction(QStringLiteral("Default"));
+            plain->setData(QStringLiteral("family:") + QString::fromStdString(family.id));
+            for (const core::SourceFamilyPreset& preset : family.presets) {
+                QAction* action = familyMenu->addAction(QString::fromStdString(preset.name));
+                action->setData(QStringLiteral("family:") + QString::fromStdString(family.id) +
+                                QLatin1Char('/') + QString::fromStdString(preset.id));
+            }
         }
         menu.addSeparator();
         if (clipboard_) {
@@ -3143,6 +3282,12 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     QAction* rename = menu.addAction(QStringLiteral("Rename..."));
     connect(rename, &QAction::triggered, this,
             [this, layer, column] { renameClip(layer, column); });
+    QAction* savePreset = menu.addAction(QStringLiteral("Save as preset..."));
+    savePreset->setEnabled(canSavePreset);
+    savePreset->setToolTip(QStringLiteral(
+        "Store this Website code page or node graph in the Sources browser"));
+    connect(savePreset, &QAction::triggered, this,
+            [this, layer, column] { saveSourcePreset(layer, column); });
 
     QMenu* colorMenu = menu.addMenu(QStringLiteral("Color"));
     const char* colorNames[] = {"None", "Red", "Orange", "Yellow", "Green",
@@ -8129,6 +8274,16 @@ void MainWindow::rebuildInspector() {
         connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
             openHtmlSettings(layer, column);
         });
+        if (settings.value("mode", std::string("url")) == "code") {
+            auto* savePresetButton = new QPushButton(QStringLiteral("Save as preset..."),
+                                                     clipBody_);
+            savePresetButton->setMinimumHeight(27);
+            savePresetButton->setToolTip(
+                QStringLiteral("Add this code page to MY SOURCES in the Sources browser"));
+            connect(savePresetButton, &QPushButton::clicked, this,
+                    [this, layer, column] { saveSourcePreset(layer, column); });
+            src->addWidget(savePresetButton);
+        }
         addVirtualInput();
     } else if (sourceId == QStringLiteral("ffmpeg_source") || type == QStringLiteral("video")) {
         auto applyMediaPath = [this, layer, column, applySetting,
@@ -8256,6 +8411,14 @@ void MainWindow::rebuildInspector() {
         connect(edit, &QPushButton::clicked, this,
                 [this, layer, column] { openNodeEditor(layer, column); });
         addRow(src, QStringLiteral("Graph"), edit);
+        auto* savePresetButton = new QPushButton(QStringLiteral("Save as preset..."),
+                                                 clipBody_);
+        savePresetButton->setMinimumHeight(27);
+        savePresetButton->setToolTip(
+            QStringLiteral("Add this graph to MY SOURCES in the Sources browser"));
+        connect(savePresetButton, &QPushButton::clicked, this,
+                [this, layer, column] { saveSourcePreset(layer, column); });
+        src->addWidget(savePresetButton);
         addInt(src, QStringLiteral("Width"), "width", 1280, 16, 4096);
         addInt(src, QStringLiteral("Height"), "height", 720, 16, 4096);
 
@@ -9451,9 +9614,200 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
     return true;
 }
 
+void MainWindow::filterSourceTree(const QString& text) {
+    if (!sourceList_) return;
+    const QString needle = text.trimmed().toLower();
+    for (int s = 0; s < sourceList_->topLevelItemCount(); ++s) {
+        QTreeWidgetItem* section = sourceList_->topLevelItem(s);
+        bool any = false;
+        for (int f = 0; f < section->childCount(); ++f) {
+            QTreeWidgetItem* row = section->child(f);
+            const bool self = row->text(0).toLower().contains(needle);
+            bool childMatch = false;
+            for (int c = 0; c < row->childCount(); ++c) {
+                QTreeWidgetItem* child = row->child(c);
+                const bool match =
+                    needle.isEmpty() || self || child->text(0).toLower().contains(needle);
+                child->setHidden(!match);
+                childMatch = childMatch || match;
+                if (!needle.isEmpty() && match) row->setExpanded(true);
+            }
+            const bool show = needle.isEmpty() || self || childMatch;
+            row->setHidden(!show);
+            any = any || show;
+            if (!needle.isEmpty() && self) row->setExpanded(true);
+        }
+        section->setHidden(!any);
+        section->setExpanded(true);
+    }
+}
+
+void MainWindow::showSourceTreeMenu(const QPoint& position) {
+    if (!sourceList_) return;
+    QTreeWidgetItem* item = sourceList_->itemAt(position);
+    if (!item) return;
+    const QString kind = item->data(0, SourceKindRole).toString();
+    if (kind.isEmpty() || kind == QStringLiteral("section")) return;
+    const QString token = item->data(0, SourceTokenRole).toString();
+
+    QMenu menu(this);
+    QAction* add = menu.addAction(QStringLiteral("Add to selected layer"));
+    QAction* rename = nullptr;
+    QAction* remove = nullptr;
+    if (kind == QStringLiteral("user")) {
+        menu.addSeparator();
+        rename = menu.addAction(QStringLiteral("Rename\u2026"));
+        remove = menu.addAction(QStringLiteral("Delete\u2026"));
+    }
+    QAction* chosen = menu.exec(sourceList_->viewport()->mapToGlobal(position));
+    if (!chosen) return;
+    if (chosen == add) {
+        addCuratedSource(token);
+        return;
+    }
+
+    if (kind != QStringLiteral("user")) return;
+    const std::string key = token.mid(5).toStdString();
+    const std::string dir = Paths::presetsDir().toStdString();
+    auto presets = core::loadUserPresets(dir);
+    auto found = std::find_if(presets.begin(), presets.end(),
+                              [&](const core::UserSourcePreset& preset) {
+                                  return preset.key == key;
+                              });
+    if (found == presets.end()) return;
+
+    if (chosen == rename) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, QStringLiteral("Rename preset"), QStringLiteral("Preset name"),
+            QLineEdit::Normal, QString::fromStdString(found->name), &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        found->name = name.trimmed().toStdString();
+        std::string error;
+        if (!core::saveUserPreset(dir, *found, &error)) {
+            QMessageBox::warning(this, QStringLiteral("Preset"),
+                                 QString::fromStdString(error));
+            return;
+        }
+        refreshSourceList();
+        setStatusNotice(QStringLiteral("Preset renamed"));
+    } else if (chosen == remove) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Delete preset"),
+            QStringLiteral("Delete \"%1\"? This removes the stored preset file.")
+                .arg(QString::fromStdString(found->name)));
+        if (answer != QMessageBox::Yes) return;
+        core::deleteUserPreset(dir, key);
+        refreshSourceList();
+        setStatusNotice(QStringLiteral("Preset deleted"));
+    }
+}
+
+void MainWindow::addFamilyAt(const QString& familyId, const QString& presetId, int layer,
+                             int column) {
+    const core::SourceFamily* family = core::findSourceFamily(familyId.toStdString());
+    if (!family) return;
+    core::json settings =
+        core::familySettings(*family, presetId.toStdString(), comp_.bpm, 1280, 720);
+    core::json source{{"id", "rona_nodes"},
+                      {"type", "obs"},
+                      {"label", family->name},
+                      {"settings", std::move(settings)}};
+    core::Clip clip;
+    clip.name = core::familyClipName(*family, presetId.toStdString());
+    clip.source = std::move(source);
+    if (layer >= 0 && column >= 0)
+        placeClipAt(layer, column, std::move(clip), false);
+    else
+        placeClip(std::move(clip));
+}
+
+void MainWindow::addUserPresetAt(const QString& key, int layer, int column) {
+    const std::string dir = Paths::presetsDir().toStdString();
+    const auto presets = core::loadUserPresets(dir);
+    auto found = std::find_if(presets.begin(), presets.end(),
+                              [&](const core::UserSourcePreset& preset) {
+                                  return preset.key == key.toStdString();
+                              });
+    if (found == presets.end()) {
+        setStatusNotice(QStringLiteral("Preset not found"));
+        return;
+    }
+    core::json source;
+    std::string error;
+    if (!core::instantiateUserPreset(*found, source, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Preset"),
+                             QString::fromStdString(error));
+        return;
+    }
+    core::Clip clip;
+    clip.name = found->name;
+    clip.source = std::move(source);
+    const bool placed = layer >= 0 && column >= 0
+                            ? placeClipAt(layer, column, std::move(clip), false)
+                            : placeClip(std::move(clip));
+    if (placed) syncCodePages();
+}
+
+void MainWindow::saveSourcePreset(int layer, int column) {
+    core::Clip snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        snapshot = *clips[column];
+    }
+    core::UserSourcePreset preset;
+    std::string error;
+    if (!core::captureUserPreset(snapshot, preset, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Save preset"),
+                             QString::fromStdString(error));
+        return;
+    }
+
+    const std::string dir = Paths::presetsDir().toStdString();
+    const auto existing = core::loadUserPresets(dir);
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Save source preset"), QStringLiteral("Preset name"),
+        QLineEdit::Normal, QString::fromStdString(preset.name), &ok);
+    if (!ok || name.trimmed().isEmpty()) return;
+    preset.name = name.trimmed().toStdString();
+    for (const core::UserSourcePreset& entry : existing) {
+        if (QString::fromStdString(entry.name).compare(name.trimmed(),
+                                                       Qt::CaseInsensitive) != 0)
+            continue;
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Overwrite preset"),
+            QStringLiteral("A preset named \"%1\" already exists. Replace it?").arg(name));
+        if (answer != QMessageBox::Yes) return;
+        preset.key = entry.key;
+        break;
+    }
+    if (!core::saveUserPreset(dir, preset, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Save preset"),
+                             QString::fromStdString(error));
+        return;
+    }
+    refreshSourceList();
+    setStatusNotice(QStringLiteral("Preset saved: %1").arg(name));
+}
+
 void MainWindow::addCuratedSource(const QString& id) { addCuratedSourceAt(id, -1, -1); }
 
 void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
+    if (id.startsWith(QStringLiteral("family:"))) {
+        const QString rest = id.mid(7);
+        const int slash = rest.indexOf(QLatin1Char('/'));
+        addFamilyAt(slash < 0 ? rest : rest.left(slash),
+                    slash < 0 ? QString() : rest.mid(slash + 1), layer, column);
+        return;
+    }
+    if (id.startsWith(QStringLiteral("user:"))) {
+        addUserPresetAt(id.mid(5), layer, column);
+        return;
+    }
     core::json source = core::json::object();
     source["type"] = "obs";
     source["id"] = id.toStdString();

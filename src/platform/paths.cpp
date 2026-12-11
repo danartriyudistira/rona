@@ -36,6 +36,12 @@ QString Paths::contentDir() {
            QLatin1Char('/') + QLatin1String(kBrand);
 }
 
+QString Paths::presetsDir() {
+    const QString override = qEnvironmentVariable("RONA_PRESETS_DIR");
+    if (!override.isEmpty()) return override;
+    return settingsDir() + QStringLiteral("/presets");
+}
+
 bool Paths::ensure() {
     const bool settings = QDir().mkpath(settingsDir());
     QDir().mkpath(cacheDir());

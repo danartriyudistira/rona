@@ -45,6 +45,7 @@ class QKeyEvent;
 class QPushButton;
 class QSlider;
 class QListWidget;
+class QTreeWidget;
 class QLineEdit;
 class QCheckBox;
 class QTimer;
@@ -80,6 +81,15 @@ public:
     /// Load a source straight into an explicit grid cell (menu / drag and drop).
     void addCuratedSourceAt(const QString& id, int layer, int column);
     void addFilesAt(const QStringList& paths, int layer, int column);
+    /// Adds a built-in source family (or one of its presets) as a new Nodes clip.
+    void addFamilyAt(const QString& familyId, const QString& presetId, int layer,
+                     int column);
+    /// Adds one of the user presets (a saved code page or node graph) as a new clip.
+    void addUserPresetAt(const QString& key, int layer, int column);
+    /// Captures the clip in `layer`/`column` as a user preset and refreshes the browser.
+    void saveSourcePreset(int layer, int column);
+    void filterSourceTree(const QString& text);
+    void showSourceTreeMenu(const QPoint& position);
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
@@ -301,7 +311,8 @@ private:
     QDockWidget* sourcesDock_ = nullptr;
     QDockWidget* effectsDock_ = nullptr;
     QDockWidget* filesDock_ = nullptr;
-    QListWidget* sourceList_ = nullptr;
+    QTreeWidget* sourceList_ = nullptr;
+    QLineEdit* sourceSearch_ = nullptr;
     /// Panel-tab drag state. A tab is the only header of a docked panel, so dragging it is
     /// what moves the panel between dock areas.
     QTabBar* dragTabBar_ = nullptr;

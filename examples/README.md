@@ -4,6 +4,19 @@
 
 # Rona examples
 
+## `video-sources.rona`
+
+Empat generator native di satu layer (kolom 1-4), mengikuti gaya browser source Resolume:
+
+- **Lines** (45/90 derajat, count, thickness) - node `pattern`.
+- **Checker** - node `checker`.
+- **Test Card** - node `testcard` (bars, grid, lingkaran, label resolusi).
+- **Strobe** - node `strobe`, fase mengikuti beat project.
+
+Buka tab **Sources**: family yang sama (Solid Color, Gradient, Checker, Lines, Rings,
+Spiral, Test Card, Strobe, Static, Text) bisa dipakai langsung, lengkap dengan preset.
+Tombol **Save as preset...** di panel Clip menyimpan graph ke **MY SOURCES**.
+
 ## `website-code.rona`
 
 Contoh sumber **Website** mode kode (HTML/CSS/JS di dalam project, tanpa file di disk).
