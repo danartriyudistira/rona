@@ -6256,6 +6256,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
     }
     if (clipId == 0) return;
     if (graph.nodes.empty()) graph = core::NodeGraph::createDefault();
+    nodeEditorExposed_ = graph.exposed;
 
     closeNodeEditor();
     auto* editor = new NodeEditorWindow(graph, this);
@@ -6299,9 +6300,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
         if (std::getenv("RONA_NODES_DEBUG"))
             std::fprintf(stderr, "rona-nodes editor change clip=%llu\n",
                          static_cast<unsigned long long>(clipId));
+        // The clip panel only lists pinned parameters, so it has to be rebuilt when the
+        // pin list changes ? and once more when the editor closes.
+        if (changed.exposed != nodeEditorExposed_) {
+            nodeEditorExposed_ = changed.exposed;
+            rebuildInspector();
+        }
         refreshGrid();
         applyPreviewSource();
     });
+    connect(editor, &QDialog::finished, this, [this](int) { rebuildInspector(); });
     editor->show();
 }
 

@@ -89,6 +89,7 @@ struct NodeGraphView {
 struct NodeGraphExposed {
     uint32_t node = 0;
     std::string key;
+    bool operator==(const NodeGraphExposed&) const = default;
 };
 
 struct NodeGraph {

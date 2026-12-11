@@ -15,6 +15,7 @@
 
 #include "ui/clip_cell.h"
 #include "core/model.h"
+#include "core/node_graph.h"
 #include "core/tempo.h"
 #include "core/transform.h"
 #include "render/mix_state.h"
@@ -188,6 +189,9 @@ private:
     void updateClipModulation();
     /// Pushes modulated values of pinned node parameters into the live Nodes sources.
     void updateNodeParamStream();
+    /// Pinned parameters of the graph currently open in the Node Editor, used to rebuild
+    /// the clip panel only when the pin list actually changes.
+    std::vector<core::NodeGraphExposed> nodeEditorExposed_;
     void updateClipTransport();
     void enforceUiTransport();
     /// Drives the virtual mouse (sliders or a recorded take) for interactive sources.
