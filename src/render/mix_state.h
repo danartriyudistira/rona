@@ -133,6 +133,9 @@ struct LayerView {
     bool bypass = false;
     bool solo = false;
     std::optional<core::Clip> clip; ///< active clip, if any
+    /// Layer-wide effects. They are applied on top of the active clip's own chain, so they
+    /// persist across clip changes on this layer.
+    std::vector<core::Effect> effects;
     uint64_t generation = 0;
     /// The clip is being carried from another layer: attach without restarting playback.
     bool carry = false;
@@ -151,6 +154,7 @@ struct MixView {
     float beat = 0.0f;
     bool any_solo = false;
     uint64_t reset_generation = 0;
+    std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
 };
 
@@ -164,6 +168,7 @@ inline MixView takeView(MixState& state) {
     if (!state.comp) return view;
     view.comp_master = state.comp->master;
     view.dashboard = state.comp->dashboard;
+    view.comp_effects = state.comp->effects;
 
     const auto& layers = state.comp->layers;
     bool anySolo = false;
@@ -181,6 +186,7 @@ inline MixView takeView(MixState& state) {
         lv.transition_blend = layer.transition_blend;
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
+        lv.effects = layer.effects;
 
         if (i < state.layers.size()) {
             LayerRuntime& rt = state.layers[i];
@@ -230,6 +236,7 @@ struct ProgramView {
     double time = 0.0;
     float beat = 0.0f;
     bool any_solo = false;
+    std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
     std::vector<LayerView> layers;
 };
@@ -249,6 +256,7 @@ inline ProgramView takeProgramView(MixState& state) {
         state.comp ? state.comp->crossfader : state.program.comp.crossfader;
     view.comp_master = state.comp ? state.comp->master : state.program.comp.master;
     view.dashboard = state.program.comp.dashboard;
+    view.comp_effects = state.program.comp.effects;
 
     const auto& layers = state.program.comp.layers;
     bool anySolo = false;
@@ -266,6 +274,7 @@ inline ProgramView takeProgramView(MixState& state) {
         lv.transition_blend = layer.transition_blend;
         lv.bypass = layer.bypass;
         lv.solo = layer.solo;
+        lv.effects = layer.effects;
         lv.generation = state.program.generation;
 
         if (i < state.program.layers.size()) {

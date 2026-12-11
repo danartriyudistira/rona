@@ -93,8 +93,13 @@ public:
     /// Rebuilds the Effects browser from the core effect catalogue.
     void refreshEffectList();
     void filterEffectTree(const QString& text);
-    /// Adds an effect (or one of its presets) to the clip selected in the grid.
-    void addEffectToSelectedClip(const QString& kind, const QString& presetId);
+    /// Adds an effect (or one of its presets) to the current effect target: the selected
+    /// clip, the selected layer, or the composition.
+    void addEffectToSelectedTarget(const QString& kind, const QString& presetId);
+    enum class EffectScope { Clip, Layer, Composition };
+    void setEffectScope(EffectScope scope);
+    void rebuildLayerEffects();
+    void rebuildCompositionEffects();
     void trigger(int layer, int column);
     void launchColumn(int column);
     void resetLayout();
@@ -320,6 +325,10 @@ private:
     QLineEdit* sourceSearch_ = nullptr;
     QTreeWidget* effectList_ = nullptr;
     QLineEdit* effectSearch_ = nullptr;
+    QLabel* effectScopeLabel_ = nullptr;
+    QVBoxLayout* layerEffectsBody_ = nullptr;
+    QVBoxLayout* compEffectsBody_ = nullptr;
+    EffectScope effectScope_ = EffectScope::Clip;
     /// Panel-tab drag state. A tab is the only header of a docked panel, so dragging it is
     /// what moves the panel between dock areas.
     QTabBar* dragTabBar_ = nullptr;

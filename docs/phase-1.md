@@ -1927,3 +1927,27 @@ Tab **Effects** kini berisi browser efek dan setiap clip punya rantai efek di pa
   Background Removal butuh model depth/segmentasi dan ditunda.
 - **Contoh**: `examples/effects.rona` (satu layer, enam kolom: Color Punch, Blur Wide,
   Bloom Subtle, Displace, Delay RGB, Colorize).
+
+## Efek layer dan composition - selesai (fase 2)
+
+Selain clip, efek kini tersedia untuk **layer** dan **composition**, dengan UI di panel
+masing-masing.
+
+- **Composition effects**: pass GPU terakhir setelah canvas selesai dikomposisi.
+  `applyEffectChain` memakai dua texrender ping-pong dan shader yang sama dengan filter clip;
+  hasilnya disimpan sebagai `canvasOutput`/`programOutput` untuk cache satu frame. Snapshot
+  Studio memakai `program.comp.effects`, Live memakai komposisi live.
+- **Layer effects**: diterapkan setelah rantai clip pada source clip yang sedang aktif di
+  layer itu (rantai gabungan clip + layer di `syncClipEffects`). Efek layer tetap ada saat
+  clip diganti, dan ikut ke semua clip di layer tersebut. Batasan: selama crossfade, efek
+  layer berjalan pada masing-masing clip sebelum di-blend, bukan pada hasil gabungan.
+- **UI**: section **Effects** di panel Layer dan Composition memakai widget yang sama
+  dengan clip (bypass, urutan, hapus, slider, Mix). Tombol **Add effect...** menetapkan
+  target penambahan; label di tab Effects menunjukkan "Adds to: selected clip / selected
+  layer / composition". Composition stack di-refresh setelah project dimuat.
+- **Data**: memakai `Layer::effects` dan `Composition::effects` yang sudah ada; tidak ada
+  perubahan format `.rona`.
+- **Contoh**: `examples/effect-scopes.rona` (clip Blur + layer mono + composition Bloom/
+  Colorize).
+- **Belum**: efek pada layer group, drag efek ke header layer/clip, preset efek user, dan
+  modulasi parameter efek.

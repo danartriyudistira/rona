@@ -444,6 +444,184 @@ bool isHtmlFile(const QString& path) {
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
+/// Shared renderer for the Layer and Composition effect stacks: cards with bypass,
+/// reorder, remove, parameter sliders and Mix. The caller owns the write path so the same
+/// widget code serves every scope.
+void buildEffectScopeStack(
+    QWidget* host, QVBoxLayout* body, const std::vector<core::Effect>& effects,
+    const std::function<void(const std::function<void(std::vector<core::Effect>&)>&)>& edit,
+    const std::function<void()>& refresh, const std::function<void()>& addEffect) {
+    while (QLayoutItem* item = body->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        }
+        delete item;
+    }
+
+    auto* header = new QWidget(host);
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(4);
+    auto* count = new QLabel(
+        effects.empty()
+            ? QStringLiteral("No effects")
+            : QStringLiteral("%1 effect%2").arg(effects.size()).arg(
+                  effects.size() == 1 ? QString() : QStringLiteral("s")),
+        header);
+    count->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    auto* add = new QPushButton(QStringLiteral("Add effect..."), header);
+    add->setFixedHeight(22);
+    QObject::connect(add, &QPushButton::clicked, host, addEffect);
+    headerLayout->addWidget(count, 1);
+    headerLayout->addWidget(add);
+    body->addWidget(header);
+
+    if (effects.empty()) {
+        auto* note = new QLabel(
+            QStringLiteral("Double-click an effect in the Effects panel to add it here."),
+            host);
+        note->setWordWrap(true);
+        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+        body->addWidget(note);
+        return;
+    }
+
+    auto addControl = [host, edit](QGridLayout* grid, int row, const QString& label,
+                                   float minimum, float maximum, float value,
+                                   std::function<void(core::Effect&, float)> write,
+                                   size_t index) {
+        auto* name = new QLabel(label, host);
+        name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        name->setFixedWidth(78);
+        auto* slider = new ui::FlatSlider(Qt::Horizontal, host);
+        slider->setRange(0, 1000);
+        const float span = maximum - minimum;
+        slider->setValue(span > 0.0f
+                             ? static_cast<int>(std::lround((value - minimum) / span * 1000.0f))
+                             : 0);
+        slider->setToolTip(QStringLiteral("%1 (%2 - %3)").arg(label).arg(minimum).arg(maximum));
+        auto* valueLabel = new QLabel(QString::number(value, 'f', 2), host);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valueLabel->setFixedWidth(42);
+        valueLabel->setStyleSheet(QStringLiteral("color:#B8C0C4;font-size:10px;"));
+        grid->addWidget(name, row, 0);
+        grid->addWidget(slider, row, 1);
+        grid->addWidget(valueLabel, row, 2);
+        QObject::connect(slider, &QSlider::valueChanged, host,
+                         [edit, write, index, minimum, maximum, valueLabel](int pos) {
+                             const float next =
+                                 minimum + (maximum - minimum) * (pos / 1000.0f);
+                             edit([write, index, next](std::vector<core::Effect>& list) {
+                                 if (index < list.size()) write(list[index], next);
+                             });
+                             valueLabel->setText(QString::number(next, 'f', 2));
+                         });
+    };
+
+    for (size_t index = 0; index < effects.size(); ++index) {
+        const core::Effect& effect = effects[index];
+        const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
+        auto* card = new QWidget(host);
+        card->setStyleSheet(QStringLiteral(
+            "QWidget{background:#16191B;border:1px solid #252A2D;border-radius:4px;}"));
+        auto* cardLayout = new QVBoxLayout(card);
+        cardLayout->setContentsMargins(6, 4, 6, 4);
+        cardLayout->setSpacing(3);
+
+        auto* head = new QWidget(card);
+        auto* headLayout = new QHBoxLayout(head);
+        headLayout->setContentsMargins(0, 0, 0, 0);
+        headLayout->setSpacing(4);
+        auto* bypass = new QCheckBox(head);
+        bypass->setChecked(effect.enabled);
+        bypass->setToolTip(QStringLiteral("Bypass"));
+        auto* title = new QLabel(
+            spec ? QString::fromStdString(spec->label)
+                 : QString::fromStdString(effect.kind),
+            head);
+        title->setStyleSheet(QStringLiteral("color:%1;font-size:11px;font-weight:600;")
+                                 .arg(effect.enabled ? QStringLiteral("#E8E8EC")
+                                                     : QStringLiteral("#6E6E73")));
+        auto* up = new QPushButton(QStringLiteral("\u25b2"), head);
+        auto* down = new QPushButton(QStringLiteral("\u25bc"), head);
+        auto* remove = new QPushButton(QStringLiteral("\u00d7"), head);
+        for (QPushButton* button : {up, down, remove}) {
+            button->setFixedSize(20, 20);
+            button->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#1E2224;border:1px solid #2E3437;border-radius:3px;"
+                "color:#B8C0C4;font-size:9px;padding:0;}"
+                "QPushButton:hover{background:#26302F;color:#E8FFF8;}"));
+        }
+        up->setToolTip(QStringLiteral("Move up"));
+        down->setToolTip(QStringLiteral("Move down"));
+        remove->setToolTip(QStringLiteral("Remove"));
+        headLayout->addWidget(bypass);
+        headLayout->addWidget(title, 1);
+        headLayout->addWidget(up);
+        headLayout->addWidget(down);
+        headLayout->addWidget(remove);
+        cardLayout->addWidget(head);
+
+        auto* grid = new QGridLayout();
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setHorizontalSpacing(4);
+        grid->setVerticalSpacing(1);
+        grid->setColumnStretch(1, 1);
+        int row = 0;
+        if (spec) {
+            for (const core::EffectParamSpec& param : spec->params) {
+                const auto found = effect.params.find(param.key);
+                const float value =
+                    found != effect.params.end() ? found->second.value : param.default_value;
+                const std::string key = param.key;
+                addControl(grid, row++, QString::fromStdString(param.label), param.minimum,
+                           param.maximum, value,
+                           [key](core::Effect& target, float v) {
+                               target.params[key].value = v;
+                           },
+                           index);
+            }
+        }
+        addControl(grid, row++, QStringLiteral("Mix"), 0.0f, 1.0f, effect.mix.value,
+                   [](core::Effect& target, float v) { target.mix.value = v; }, index);
+        cardLayout->addLayout(grid);
+        body->addWidget(card);
+
+        QObject::connect(bypass, &QCheckBox::toggled, host,
+                         [edit, index](bool on) {
+                             edit([index, on](std::vector<core::Effect>& list) {
+                                 if (index < list.size()) list[index].enabled = on;
+                             });
+                         });
+        QObject::connect(remove, &QPushButton::clicked, host,
+                         [edit, refresh, index, host] {
+                             edit([index](std::vector<core::Effect>& list) {
+                                 if (index < list.size())
+                                     list.erase(list.begin() + index);
+                             });
+                             QTimer::singleShot(0, host, refresh);
+                         });
+        QObject::connect(up, &QPushButton::clicked, host,
+                         [edit, refresh, index, host] {
+                             if (index == 0) return;
+                             edit([index](std::vector<core::Effect>& list) {
+                                 if (index < list.size())
+                                     std::swap(list[index], list[index - 1]);
+                             });
+                             QTimer::singleShot(0, host, refresh);
+                         });
+        QObject::connect(down, &QPushButton::clicked, host,
+                         [edit, refresh, index, host] {
+                             edit([index](std::vector<core::Effect>& list) {
+                                 if (index + 1 < list.size())
+                                     std::swap(list[index], list[index + 1]);
+                             });
+                             QTimer::singleShot(0, host, refresh);
+                         });
+    }
+}
+
 /// Blank page used when an HTML source is created without a file or URL.
 QString blankHtmlPage() {
     return QStringLiteral(
@@ -1169,6 +1347,11 @@ void MainWindow::buildUi() {
     sizeRow->addWidget(canvasHeight_, 1);
     canvasBody->addLayout(sizeRow);
 
+    auto* compFxSection = new InspectorSection(QStringLiteral("Effects"), compPage);
+    compLayout->addWidget(compFxSection);
+    compEffectsBody_ = compFxSection->body();
+    rebuildCompositionEffects();
+
     auto* canvasNote = new QLabel(
         QStringLiteral("Kanvas adalah frame output. Monitor hanya menampilkannya (Fit/Fill); "
                        "me-resize monitor tidak mengubah komposisi. Resize W/H pada clip "
@@ -1327,6 +1510,10 @@ void MainWindow::buildUi() {
         pageLayout->addWidget(layerSection);
         QVBoxLayout* layerBody = layerSection->body();
         layerBody_ = layerSection->bodyWidget();
+
+        auto* layerFxSection = new InspectorSection(QStringLiteral("Effects"), layerPanel_);
+        pageLayout->addWidget(layerFxSection);
+        layerEffectsBody_ = layerFxSection->body();
 
         layerNameLabel_ = new QLabel(QStringLiteral("No layer selected"), layerPanel_);
         layerNameLabel_->setStyleSheet(
@@ -1539,6 +1726,10 @@ void MainWindow::buildUi() {
         QStringLiteral("Double-click an effect to add it to the selected clip"), effectsPage);
     effectsHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     effectsLayout->addWidget(effectsHint);
+    effectScopeLabel_ = new QLabel(QStringLiteral("Adds to: clip"), effectsPage);
+    effectScopeLabel_->setStyleSheet(
+        QStringLiteral("color:#80FFD2;font-size:10px;font-weight:600;"));
+    effectsLayout->addWidget(effectScopeLabel_);
 
     auto* fxTop = new QHBoxLayout();
     auto* fxSearch = new QLineEdit(effectsPage);
@@ -1576,8 +1767,8 @@ void MainWindow::buildUi() {
                 if (token.startsWith(QStringLiteral("fx:"))) {
                     const QString rest = token.mid(3);
                     const int slash = rest.indexOf(QLatin1Char('/'));
-                    addEffectToSelectedClip(slash < 0 ? rest : rest.left(slash),
-                                            slash < 0 ? QString() : rest.mid(slash + 1));
+                    addEffectToSelectedTarget(slash < 0 ? rest : rest.left(slash),
+                                              slash < 0 ? QString() : rest.mid(slash + 1));
                 }
             });
     connect(fxSearch, &QLineEdit::textChanged, this, &MainWindow::filterEffectTree);
@@ -1592,8 +1783,8 @@ void MainWindow::buildUi() {
         if (!token.startsWith(QStringLiteral("fx:"))) return;
         const QString rest = token.mid(3);
         const int slash = rest.indexOf(QLatin1Char('/'));
-        addEffectToSelectedClip(slash < 0 ? rest : rest.left(slash),
-                                slash < 0 ? QString() : rest.mid(slash + 1));
+        addEffectToSelectedTarget(slash < 0 ? rest : rest.left(slash),
+                                  slash < 0 ? QString() : rest.mid(slash + 1));
     });
 
     auto* filesPage = new FileBrowser(this);
@@ -5994,6 +6185,9 @@ void MainWindow::openProjectPath(const QString& path) {
     // Inline Website pages are served from memory; register the loaded code before any
     // clip is triggered so the browser source has something to load.
     syncCodePages();
+    // Composition effects live on the composition, not on a clip; the panel was built
+    // before the project existed.
+    rebuildCompositionEffects();
     // Clip ids restart from 1 in a loaded project; clear per-id state from the previous one.
     thumbs_.clear();
     nativeMutedIds_.clear();
@@ -7308,6 +7502,7 @@ void MainWindow::refreshLayerPanel() {
             layer.blend = src.blend;
             layer.ignore_column = src.ignore_column;
             layer.audio_output = src.audio_output;
+            layer.effects = src.effects;
             have = true;
         }
     }
@@ -7323,6 +7518,7 @@ void MainWindow::refreshLayerPanel() {
     const QSignalBlocker blockPan(layerPanSlider_);
     const QSignalBlocker blockBlend(layerBlendCombo_);
     const QSignalBlocker blockColumn(layerColumnCombo_);
+    rebuildLayerEffects();
     if (!have) return;
 
     layerOpacitySlider_->setValue(
@@ -7640,6 +7836,7 @@ void MainWindow::rebuildInspector() {
         addFx->setFixedHeight(22);
         addFx->setToolTip(QStringLiteral("Pick an effect in the Effects browser"));
         connect(addFx, &QPushButton::clicked, this, [this] {
+            setEffectScope(EffectScope::Clip);
             if (effectsDock_) showPanelDock(effectsDock_);
         });
         fxHeaderLayout->addWidget(fxCount, 1);
@@ -9989,14 +10186,96 @@ void MainWindow::filterEffectTree(const QString& text) {
     }
 }
 
-void MainWindow::addEffectToSelectedClip(const QString& kind, const QString& presetId) {
+void MainWindow::setEffectScope(EffectScope scope) {
+    effectScope_ = scope;
+    if (!effectScopeLabel_) return;
+    effectScopeLabel_->setText(
+        scope == EffectScope::Clip
+            ? QStringLiteral("Adds to: selected clip")
+            : scope == EffectScope::Layer ? QStringLiteral("Adds to: selected layer")
+                                          : QStringLiteral("Adds to: composition"));
+}
+
+void MainWindow::rebuildLayerEffects() {
+    if (!layerEffectsBody_) return;
+    std::vector<core::Effect> effects;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (selectedLayer_ >= 0 &&
+            selectedLayer_ < static_cast<int>(comp_.layers.size()))
+            effects = comp_.layers[selectedLayer_].effects;
+    }
+    auto edit = [this](const std::function<void(std::vector<core::Effect>&)>& change) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (selectedLayer_ < 0 || selectedLayer_ >= static_cast<int>(comp_.layers.size()))
+            return;
+        change(comp_.layers[selectedLayer_].effects);
+    };
+    buildEffectScopeStack(
+        layerPanel_, layerEffectsBody_, effects, edit,
+        [this] { refreshLayerPanel(); }, [this] {
+            setEffectScope(EffectScope::Layer);
+            if (effectsDock_) showPanelDock(effectsDock_);
+        });
+}
+
+void MainWindow::rebuildCompositionEffects() {
+    if (!compEffectsBody_) return;
+    std::vector<core::Effect> effects;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        effects = comp_.effects;
+    }
+    auto edit = [this](const std::function<void(std::vector<core::Effect>&)>& change) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        change(comp_.effects);
+    };
+    QWidget* host = compEffectsBody_->parentWidget() ? compEffectsBody_->parentWidget()
+                                                     : this;
+    buildEffectScopeStack(
+        host, compEffectsBody_, effects, edit,
+        [this] { rebuildCompositionEffects(); }, [this] {
+            setEffectScope(EffectScope::Composition);
+            if (effectsDock_) showPanelDock(effectsDock_);
+        });
+}
+
+void MainWindow::addEffectToSelectedTarget(const QString& kind, const QString& presetId) {
     const core::EffectSpec* spec = core::findEffectSpec(kind.toStdString());
     if (!spec) return;
+    core::Effect effect = core::makeEffect(*spec, presetId.toStdString());
+
+    if (effectScope_ == EffectScope::Layer) {
+        if (selectedLayer_ < 0) {
+            setStatusNotice(QStringLiteral("Select a layer first"));
+            return;
+        }
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ >= static_cast<int>(comp_.layers.size())) return;
+            comp_.layers[selectedLayer_].effects.push_back(effect);
+        }
+        refreshLayerPanel();
+        setStatusNotice(QStringLiteral("Effect added to layer: %1")
+                            .arg(QString::fromStdString(spec->label)));
+        return;
+    }
+
+    if (effectScope_ == EffectScope::Composition) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.effects.push_back(effect);
+        }
+        rebuildCompositionEffects();
+        setStatusNotice(QStringLiteral("Effect added to composition: %1")
+                            .arg(QString::fromStdString(spec->label)));
+        return;
+    }
+
     if (selectedLayer_ < 0 || selectedColumn_ < 0) {
         setStatusNotice(QStringLiteral("Select a clip first"));
         return;
     }
-    core::Effect effect = core::makeEffect(*spec, presetId.toStdString());
     bool added = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -10016,7 +10295,8 @@ void MainWindow::addEffectToSelectedClip(const QString& kind, const QString& pre
         return;
     }
     rebuildInspector();
-    setStatusNotice(QStringLiteral("Effect added: %1").arg(QString::fromStdString(spec->label)));
+    setStatusNotice(QStringLiteral("Effect added to clip: %1")
+                        .arg(QString::fromStdString(spec->label)));
 }
 
 void MainWindow::showSourceTreeMenu(const QPoint& position) {

@@ -4,6 +4,17 @@
 
 # Rona examples
 
+## `effect-scopes.rona`
+
+Satu clip Test Card dengan efek di tiga scope sekaligus:
+
+- **Clip**: Blur radius 3.
+- **Layer**: Bright.Contrast mono (berlaku untuk clip apa pun di layer itu).
+- **Composition**: Bloom + Colorize (pass terakhir di atas seluruh komposisi).
+
+Panel Clip, Layer, dan Composition masing-masing punya section **Effects**; tombol
+**Add effect...** di sana menetapkan target, lalu dobel-klik efek di tab Effects.
+
 ## `effects.rona`
 
 Enam clip Test Card di satu layer, masing-masing memakai satu efek clip:

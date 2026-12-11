@@ -12,6 +12,7 @@
 
 #include <obs.h>
 #include <graphics/graphics.h>
+#include <graphics/matrix4.h>
 #include <util/platform.h>
 
 #include "core/effect_catalog.h"
@@ -303,6 +304,29 @@ std::string chainSignature(const std::vector<core::Effect>& effects) {
     return signature;
 }
 
+/// Sets the shared shader's uniforms from an effect instance (shared by the filter and the
+/// composition pass path).
+void setPassUniforms(gs_effect_t* fx, const core::Effect& effect, float width, float height) {
+    const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
+    gs_effect_set_int(gs_effect_get_param_by_name(fx, "fx_kind"),
+                      kindIndex(effect.kind));
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "mix_amount"), effect.mix.value);
+    gs_effect_set_float(gs_effect_get_param_by_name(fx, "time"),
+                        static_cast<float>(os_gettime_ns() / 1000000000.0));
+    vec2 texel;
+    vec2_set(&texel, 1.0f / std::max(1.0f, width), 1.0f / std::max(1.0f, height));
+    gs_effect_set_vec2(gs_effect_get_param_by_name(fx, "texel"), &texel);
+    for (int i = 0; i < 8; ++i) {
+        float value = 0.0f;
+        if (spec && i < static_cast<int>(spec->params.size())) {
+            const auto found = effect.params.find(spec->params[i].key);
+            if (found != effect.params.end()) value = found->second.value;
+        }
+        const std::string key = "p" + std::to_string(i);
+        gs_effect_set_float(gs_effect_get_param_by_name(fx, key.c_str()), value);
+    }
+}
+
 std::mutex g_syncMutex;
 std::unordered_map<obs_source_t*, std::string> g_signatures;
 
@@ -377,6 +401,64 @@ void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effe
         obs_source_set_enabled(filter, effects[i].enabled);
         obs_source_filter_set_index(source, filter, i);
     }
+}
+
+} // namespace rona::render
+#endif
+
+#if defined(RONA_HAVE_OBS)
+namespace rona::render {
+
+gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
+                               const std::vector<core::Effect>& effects, uint32_t width,
+                               uint32_t height) {
+    if (!targets || !input || width == 0 || height == 0) return input;
+    gs_effect_t* fx = sharedEffect();
+    if (!fx) return input;
+
+    static const bool debug = std::getenv("RONA_FX_DEBUG") != nullptr;
+    if (debug) std::fprintf(stderr, "rona-fx: chain %zu effects %ux%u\n", effects.size(),
+                            width, height);
+    gs_texture_t* source = input;
+    int slot = 0;
+    for (const core::Effect& effect : effects) {
+        if (!effect.enabled) continue;
+        if (!targets[slot]) targets[slot] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (!targets[slot]) break;
+        gs_texrender_reset(targets[slot]);
+        if (!gs_texrender_begin(targets[slot], width, height)) break;
+
+        matrix4 ortho{};
+        ortho.x.x = 2.0f / static_cast<float>(width);
+        ortho.y.y = -2.0f / static_cast<float>(height);
+        ortho.z.z = 1.0f;
+        ortho.t.x = -1.0f;
+        ortho.t.y = 1.0f;
+        ortho.t.w = 1.0f;
+        gs_effect_set_matrix4(gs_effect_get_param_by_name(fx, "ViewProj"), &ortho);
+        gs_effect_set_texture(gs_effect_get_param_by_name(fx, "image"), source);
+        setPassUniforms(fx, effect, static_cast<float>(width), static_cast<float>(height));
+
+        gs_technique_t* tech = gs_effect_get_technique(fx, "Draw");
+        if (!tech) {
+            gs_texrender_end(targets[slot]);
+            break;
+        }
+        gs_technique_begin(tech);
+        gs_technique_begin_pass(tech, 0);
+        // Pass the texture explicitly: gs_draw_sprite binds it to the effect's `image`
+        // parameter, which a manually created effect does not get from a filter chain.
+        gs_draw_sprite(source, 0, width, height);
+        gs_technique_end_pass(tech);
+        gs_technique_end(tech);
+        gs_texrender_end(targets[slot]);
+
+        gs_texture_t* out = gs_texrender_get_texture(targets[slot]);
+        if (!out) break;
+        source = out;
+        slot ^= 1;
+    }
+    return source;
 }
 
 } // namespace rona::render

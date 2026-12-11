@@ -156,6 +156,10 @@ struct CompositionStub {
     /// composition. `canvasFrame` caches it for one video frame: the preview and the program
     /// monitor share a single scene render.
     gs_texrender_t* canvasTr = nullptr;
+    /// Composition effect ping-pong targets and the texture monitors should present (the
+    /// input itself when no composition effect is active).
+    gs_texrender_t* canvasFxTr[2] = {nullptr, nullptr};
+    gs_texture_t* canvasOutput = nullptr;
     uint64_t canvasFrame = 0;
     bool canvasFrameValid = false;
     /// Program (taken) canvas: a second scene built from the snapshot, so preview edits do
@@ -164,6 +168,8 @@ struct CompositionStub {
     obs_source_t* programSceneSrc = nullptr;
     std::vector<LayerSlot> programSlots;
     gs_texrender_t* programTr = nullptr;
+    gs_texrender_t* programFxTr[2] = {nullptr, nullptr};
+    gs_texture_t* programOutput = nullptr;
     uint64_t programFrame = 0;
     bool programFrameValid = false;
     uint64_t programGeneration = 0;
@@ -1184,6 +1190,9 @@ void resetContext(CompositionStub* ctx) {
     ctx->programSlots.clear();
     ctx->programGeneration = 0;
     ctx->programFrameValid = false;
+    ctx->programOutput = nullptr;
+    ctx->canvasFrameValid = false;
+    ctx->canvasOutput = nullptr;
     if (ctx->selectionItem) {
         obs_sceneitem_remove(ctx->selectionItem);
         ctx->selectionItem = nullptr;
@@ -1265,7 +1274,7 @@ void drawPreview(CompositionStub* ctx) {
 
     obs_source_t* borrowed = acquireOutputSource(view.clip->id);
     obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
-    if (source) syncClipEffects(source, view.clip->effects);
+    if (source && !borrowed) syncClipEffects(source, view.clip->effects);
     if (!source) {
         stopPreview(ctx);
         return;
@@ -1417,13 +1426,17 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
 
     const uint64_t frame = obs_get_video_frame_time();
-    if (ctx->canvasFrameValid && ctx->canvasFrame == frame) {
-        gs_texture_t* cached = gs_texrender_get_texture(ctx->canvasTr);
-        if (cached) return cached;
-    }
+    if (ctx->canvasFrameValid && ctx->canvasFrame == frame && ctx->canvasOutput)
+        return ctx->canvasOutput;
 
     const MixView view = takeView(*mix);
     applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
+    if (std::getenv("RONA_FX_DEBUG")) {
+        static int logged = 0;
+        if (++logged % 120 == 0)
+            std::fprintf(stderr, "rona-fx: view comp effects=%zu layers=%zu\n",
+                         view.comp_effects.size(), view.layers.size());
+    }
 
     ctx->time = view.time;
     if (ctx->seenReset != view.reset_generation) {
@@ -1457,7 +1470,13 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             slot.generation = 0;
         } else if (isObsClip(clip->source)) {
             obs_source_t* source = sourceForClip(ctx, *clip, view.time);
-            if (source) syncClipEffects(source, clip->effects);
+            if (source) {
+                // Layer effects persist across clips: apply the clip chain first, then the
+                // layer chain, on whichever clip this layer is playing.
+                std::vector<core::Effect> chain = clip->effects;
+                chain.insert(chain.end(), layer.effects.begin(), layer.effects.end());
+                syncClipEffects(source, chain);
+            }
             if (!source) {
                 if (slot.item) {
                     startFadeOut(ctx, slot, view.time, 0.0);
@@ -1675,6 +1694,11 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
     evictSources(ctx, view.time);
 
+    if (texture && !view.comp_effects.empty())
+        texture = applyEffectChain(ctx->canvasFxTr, texture, view.comp_effects, canvasW,
+                                   canvasH);
+
+    ctx->canvasOutput = texture;
     ctx->canvasFrame = frame;
     ctx->canvasFrameValid = texture != nullptr;
     return texture;
@@ -1704,9 +1728,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     if (!view.valid) return nullptr;
 
     const uint64_t frame = obs_get_video_frame_time();
-    if (ctx->programFrameValid && ctx->programFrame == frame) {
-        if (gs_texture_t* cached = gs_texrender_get_texture(ctx->programTr)) return cached;
-    }
+    if (ctx->programFrameValid && ctx->programFrame == frame && ctx->programOutput)
+        return ctx->programOutput;
 
     ensureProgramScene(ctx);
     if (!ctx->programScene) return nullptr;
@@ -1844,6 +1867,11 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         texture = gs_texrender_get_texture(ctx->programTr);
     }
 
+    if (texture && !view.comp_effects.empty())
+        texture = applyEffectChain(ctx->programFxTr, texture, view.comp_effects, width,
+                                   height);
+
+    ctx->programOutput = texture;
     ctx->programFrame = frame;
     ctx->programFrameValid = texture != nullptr;
     return texture;
@@ -2161,6 +2189,10 @@ void compositionDestroy(void* data) {
     if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
     if (ctx->programTr) gs_texrender_destroy(ctx->programTr);
     if (ctx->selectionTr) gs_texrender_destroy(ctx->selectionTr);
+    for (gs_texrender_t*& target : ctx->canvasFxTr)
+        if (target) gs_texrender_destroy(target);
+    for (gs_texrender_t*& target : ctx->programFxTr)
+        if (target) gs_texrender_destroy(target);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 
