@@ -32,6 +32,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTreeWidget>
+#include <QTabBar>
+#include <QMenu>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -93,6 +95,7 @@
 #include "render/html_server.h"
 #include "render/media_source.h"
 #include "ui/clip_cell.h"
+#include "ui/resolume_theme.h"
 #include "ui/code_editor.h"
 #include "ui/file_browser.h"
 #include "ui/flat_slider.h"
@@ -398,8 +401,12 @@ std::vector<CuratedSource> availableSources() {
 void styleDockTitle(QDockWidget* dock) {
     if (!dock) return;
     dock->setStyleSheet(QStringLiteral(
-        "QDockWidget::title{background:#26262A;padding:2px 6px;font-size:10px;"
-        "color:#B8B8BE;}"));
+        "QDockWidget::title{background:%1;padding:5px 6px;font-size:%2px;"
+        "font-weight:600;color:%3;border-bottom:1px solid %4;}")
+                            .arg(QLatin1String(resolume::kPanelHeader))
+                            .arg(resolume::kFontHeader)
+                            .arg(QLatin1String(resolume::kPanelHeaderText))
+                            .arg(QLatin1String(resolume::kBorder)));
 }
 
 /// Sources browser list whose entries can be dragged onto an empty clip cell. The drag
@@ -447,6 +454,35 @@ bool isHtmlFile(const QString& path) {
 /// Shared renderer for the Layer and Composition effect stacks: cards with bypass,
 /// reorder, remove, parameter sliders and Mix. The caller owns the write path so the same
 /// widget code serves every scope.
+/// Centred hint used by empty effect stacks, like Resolume's "Drop effect or mask"
+/// placeholder. Double-clicking it opens the Effects browser.
+class EmptyEffectHint : public QLabel {
+public:
+    EmptyEffectHint(QWidget* parent, std::function<void()> onDoubleClick)
+        : QLabel(parent), callback_(std::move(onDoubleClick)) {
+        setText(QStringLiteral("Drop effect or mask. Double click to search."));
+        setAlignment(Qt::AlignCenter);
+        setWordWrap(true);
+        setMinimumHeight(46);
+        setCursor(Qt::PointingHandCursor);
+        setStyleSheet(QStringLiteral("color:%1;font-size:11px;background:transparent;")
+                          .arg(QLatin1String(resolume::kHint)));
+    }
+
+protected:
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (callback_) callback_();
+        QLabel::mouseDoubleClickEvent(event);
+    }
+
+private:
+    std::function<void()> callback_;
+};
+
+/// Shared renderer for every effect scope (clip, layer, composition). The look follows
+/// Resolume: a bright green header per effect with B (bypass), P (presets) and X (remove),
+/// then compact parameter rows underneath. Reordering moved to the header context menu so
+/// the header stays as narrow as the reference.
 void buildEffectScopeStack(
     QWidget* host, QVBoxLayout* body, const std::vector<core::Effect>& effects,
     const std::function<void(const std::function<void(std::vector<core::Effect>&)>&)>& edit,
@@ -469,21 +505,24 @@ void buildEffectScopeStack(
             : QStringLiteral("%1 effect%2").arg(effects.size()).arg(
                   effects.size() == 1 ? QString() : QStringLiteral("s")),
         header);
-    count->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    count->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;")
+                             .arg(QLatin1String(resolume::kLabel))
+                             .arg(resolume::kFontSmall));
     auto* add = new QPushButton(QStringLiteral("Add effect..."), header);
-    add->setFixedHeight(22);
+    add->setFixedHeight(20);
+    add->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#1E1E1E;border:1px solid %1;color:#C8C8C8;"
+        "font-size:%2px;padding:0 8px;}"
+        "QPushButton:hover{background:#262626;color:#E8E8E8;}")
+                           .arg(QLatin1String(resolume::kBorder))
+                           .arg(resolume::kFontSmall));
     QObject::connect(add, &QPushButton::clicked, host, addEffect);
     headerLayout->addWidget(count, 1);
     headerLayout->addWidget(add);
     body->addWidget(header);
 
     if (effects.empty()) {
-        auto* note = new QLabel(
-            QStringLiteral("Double-click an effect in the Effects panel to add it here."),
-            host);
-        note->setWordWrap(true);
-        note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        body->addWidget(note);
+        body->addWidget(new EmptyEffectHint(host, addEffect));
         return;
     }
 
@@ -492,81 +531,162 @@ void buildEffectScopeStack(
                                    std::function<void(core::Effect&, float)> write,
                                    size_t index) {
         auto* name = new QLabel(label, host);
-        name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        name->setFixedWidth(78);
+        name->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;")
+                                .arg(QLatin1String(resolume::kLabel))
+                                .arg(resolume::kFontSmall));
+        name->setFixedWidth(resolume::kLabelWidth);
+        name->setFixedHeight(resolume::kRowHeight);
         auto* slider = new ui::FlatSlider(Qt::Horizontal, host);
         slider->setRange(0, 1000);
+        slider->setFixedHeight(resolume::kRowHeight);
         const float span = maximum - minimum;
         slider->setValue(span > 0.0f
                              ? static_cast<int>(std::lround((value - minimum) / span * 1000.0f))
                              : 0);
         slider->setToolTip(QStringLiteral("%1 (%2 - %3)").arg(label).arg(minimum).arg(maximum));
-        auto* valueLabel = new QLabel(QString::number(value, 'f', 2), host);
+        auto format = [](float v, float span) {
+            return span <= 2.0f ? QString::number(v, 'f', 2) : QString::number(v, 'f', 0);
+        };
+        auto* valueLabel = new QLabel(format(value, span), host);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(42);
-        valueLabel->setStyleSheet(QStringLiteral("color:#B8C0C4;font-size:10px;"));
+        valueLabel->setFixedWidth(resolume::kValueWidth);
+        valueLabel->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;")
+                                      .arg(QLatin1String(resolume::kValue))
+                                      .arg(resolume::kFontSmall));
+        auto makeStepButton = [host](const QString& text) {
+            auto* button = new QToolButton(host);
+            button->setText(text);
+            button->setFixedSize(16, 16);
+            button->setStyleSheet(QStringLiteral(
+                "QToolButton{background:#1E1E1E;border:1px solid %1;color:#A8A8A8;"
+                "font-size:10px;padding:0;}"
+                "QToolButton:hover{background:#262626;color:#E8E8E8;}")
+                                      .arg(QLatin1String(resolume::kBorder)));
+            return button;
+        };
+        auto* minus = makeStepButton(QStringLiteral("-"));
+        auto* plus = makeStepButton(QStringLiteral("+"));
         grid->addWidget(name, row, 0);
-        grid->addWidget(slider, row, 1);
-        grid->addWidget(valueLabel, row, 2);
+        grid->addWidget(valueLabel, row, 1);
+        grid->addWidget(minus, row, 2);
+        grid->addWidget(plus, row, 3);
+        grid->addWidget(slider, row, 4);
+        grid->setColumnStretch(4, 1);
         QObject::connect(slider, &QSlider::valueChanged, host,
-                         [edit, write, index, minimum, maximum, valueLabel](int pos) {
+                         [edit, write, index, minimum, maximum, valueLabel, format,
+                          span](int pos) {
                              const float next =
                                  minimum + (maximum - minimum) * (pos / 1000.0f);
                              edit([write, index, next](std::vector<core::Effect>& list) {
                                  if (index < list.size()) write(list[index], next);
                              });
-                             valueLabel->setText(QString::number(next, 'f', 2));
+                             valueLabel->setText(format(next, span));
                          });
+        auto nudge = [edit, write, index, minimum, maximum, slider, valueLabel, format,
+                      span](float delta) {
+            const float current = minimum + (maximum - minimum) * (slider->value() / 1000.0f);
+            const float next = std::clamp(current + delta, minimum, maximum);
+            edit([write, index, next](std::vector<core::Effect>& list) {
+                if (index < list.size()) write(list[index], next);
+            });
+            const QSignalBlocker block(slider);
+            slider->setValue(span > 0.0f
+                                 ? static_cast<int>(std::lround((next - minimum) / span * 1000.0f))
+                                 : 0);
+            valueLabel->setText(format(next, span));
+        };
+        const float step = span > 0.0f ? span / 100.0f : 0.01f;
+        QObject::connect(minus, &QToolButton::clicked, host, [nudge, step] { nudge(-step); });
+        QObject::connect(plus, &QToolButton::clicked, host, [nudge, step] { nudge(step); });
     };
 
     for (size_t index = 0; index < effects.size(); ++index) {
         const core::Effect& effect = effects[index];
         const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
         auto* card = new QWidget(host);
-        card->setStyleSheet(QStringLiteral(
-            "QWidget{background:#16191B;border:1px solid #252A2D;border-radius:4px;}"));
+        card->setStyleSheet(QStringLiteral("QWidget{background:%1;border:none;}")
+                                .arg(QLatin1String(resolume::kRow)));
         auto* cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(6, 4, 6, 4);
-        cardLayout->setSpacing(3);
+        cardLayout->setContentsMargins(0, 0, 0, 2);
+        cardLayout->setSpacing(0);
 
         auto* head = new QWidget(card);
+        head->setFixedHeight(resolume::kEffectHeaderHeight);
+        head->setStyleSheet(
+            QStringLiteral("QWidget{background:%1;border:none;}")
+                .arg(QLatin1String(effect.enabled ? resolume::kEffect
+                                                  : resolume::kEffectOff)));
         auto* headLayout = new QHBoxLayout(head);
-        headLayout->setContentsMargins(0, 0, 0, 0);
-        headLayout->setSpacing(4);
-        auto* bypass = new QCheckBox(head);
-        bypass->setChecked(effect.enabled);
-        bypass->setToolTip(QStringLiteral("Bypass"));
+        headLayout->setContentsMargins(6, 0, 2, 0);
+        headLayout->setSpacing(2);
         auto* title = new QLabel(
             spec ? QString::fromStdString(spec->label)
                  : QString::fromStdString(effect.kind),
             head);
-        title->setStyleSheet(QStringLiteral("color:%1;font-size:11px;font-weight:600;")
-                                 .arg(effect.enabled ? QStringLiteral("#E8E8EC")
-                                                     : QStringLiteral("#6E6E73")));
-        auto* up = new QPushButton(QStringLiteral("\u25b2"), head);
-        auto* down = new QPushButton(QStringLiteral("\u25bc"), head);
-        auto* remove = new QPushButton(QStringLiteral("\u00d7"), head);
-        for (QPushButton* button : {up, down, remove}) {
-            button->setFixedSize(20, 20);
-            button->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#1E2224;border:1px solid #2E3437;border-radius:3px;"
-                "color:#B8C0C4;font-size:9px;padding:0;}"
-                "QPushButton:hover{background:#26302F;color:#E8FFF8;}"));
-        }
-        up->setToolTip(QStringLiteral("Move up"));
-        down->setToolTip(QStringLiteral("Move down"));
-        remove->setToolTip(QStringLiteral("Remove"));
-        headLayout->addWidget(bypass);
+        title->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;font-weight:700;"
+                                            "background:transparent;")
+                                 .arg(QLatin1String(resolume::kEffectText))
+                                 .arg(resolume::kFontSmall));
         headLayout->addWidget(title, 1);
-        headLayout->addWidget(up);
-        headLayout->addWidget(down);
+
+        const QString buttonStyle = QStringLiteral(
+            "QToolButton{background:%1;border:none;color:%2;font-size:9px;"
+            "font-weight:700;padding:0;}"
+            "QToolButton:hover{background:#2F5B40;color:#E8FFF8;}"
+            "QToolButton:checked{background:#12251A;color:#7FAE95;}")
+                                        .arg(QLatin1String(resolume::kEffectButton))
+                                        .arg(QLatin1String(resolume::kEffectButtonText));
+
+        auto* bypass = new QToolButton(head);
+        bypass->setText(QStringLiteral("B"));
+        bypass->setToolTip(QStringLiteral("Bypass"));
+        bypass->setCheckable(true);
+        bypass->setChecked(!effect.enabled);
+        bypass->setFixedSize(resolume::kEffectButtonSize, resolume::kEffectButtonSize);
+        bypass->setStyleSheet(buttonStyle);
+        headLayout->addWidget(bypass);
+
+        auto* presets = new QToolButton(head);
+        presets->setText(QStringLiteral("P"));
+        presets->setToolTip(QStringLiteral("Effect presets"));
+        presets->setFixedSize(resolume::kEffectButtonSize, resolume::kEffectButtonSize);
+        presets->setStyleSheet(buttonStyle);
+        auto* presetMenu = new QMenu(presets);
+        if (spec && !spec->presets.empty()) {
+            for (const core::EffectPresetSpec& preset : spec->presets) {
+                QAction* action = presetMenu->addAction(QString::fromStdString(preset.name));
+                const auto values = preset.values;
+                QObject::connect(action, &QAction::triggered, host,
+                                 [edit, refresh, index, values, host] {
+                                     edit([index, values](std::vector<core::Effect>& list) {
+                                         if (index >= list.size()) return;
+                                         for (const auto& [key, value] : values) {
+                                             if (list[index].params.count(key))
+                                                 list[index].params[key].value = value;
+                                         }
+                                     });
+                                     QTimer::singleShot(0, host, refresh);
+                                 });
+            }
+            presets->setPopupMode(QToolButton::InstantPopup);
+            presets->setMenu(presetMenu);
+        } else {
+            presets->setEnabled(false);
+        }
+        headLayout->addWidget(presets);
+
+        auto* remove = new QToolButton(head);
+        remove->setText(QStringLiteral("X"));
+        remove->setToolTip(QStringLiteral("Remove"));
+        remove->setFixedSize(resolume::kEffectButtonSize, resolume::kEffectButtonSize);
+        remove->setStyleSheet(buttonStyle);
         headLayout->addWidget(remove);
         cardLayout->addWidget(head);
 
         auto* grid = new QGridLayout();
-        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setContentsMargins(6, 2, 6, 2);
         grid->setHorizontalSpacing(4);
-        grid->setVerticalSpacing(1);
+        grid->setVerticalSpacing(0);
         grid->setColumnStretch(1, 1);
         int row = 0;
         if (spec) {
@@ -588,13 +708,15 @@ void buildEffectScopeStack(
         cardLayout->addLayout(grid);
         body->addWidget(card);
 
-        QObject::connect(bypass, &QCheckBox::toggled, host,
-                         [edit, index](bool on) {
-                             edit([index, on](std::vector<core::Effect>& list) {
-                                 if (index < list.size()) list[index].enabled = on;
+        QObject::connect(bypass, &QToolButton::toggled, host,
+                         [edit, refresh, index, host](bool bypassed) {
+                             edit([index, bypassed](std::vector<core::Effect>& list) {
+                                 if (index < list.size())
+                                     list[index].enabled = !bypassed;
                              });
+                             QTimer::singleShot(0, host, refresh);
                          });
-        QObject::connect(remove, &QPushButton::clicked, host,
+        QObject::connect(remove, &QToolButton::clicked, host,
                          [edit, refresh, index, host] {
                              edit([index](std::vector<core::Effect>& list) {
                                  if (index < list.size())
@@ -602,23 +724,34 @@ void buildEffectScopeStack(
                              });
                              QTimer::singleShot(0, host, refresh);
                          });
-        QObject::connect(up, &QPushButton::clicked, host,
-                         [edit, refresh, index, host] {
-                             if (index == 0) return;
-                             edit([index](std::vector<core::Effect>& list) {
-                                 if (index < list.size())
+
+        // Reordering is not a visible control in Resolume; keep it on the header menu.
+        head->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(head, &QWidget::customContextMenuRequested, host,
+                         [edit, refresh, index, head](const QPoint& position) {
+                             QMenu menu(head);
+                             QAction* up = menu.addAction(QStringLiteral("Move up"));
+                             QAction* down = menu.addAction(QStringLiteral("Move down"));
+                             up->setEnabled(index > 0);
+                             QAction* chosen = menu.exec(head->mapToGlobal(position));
+                             if (!chosen) return;
+                             edit([index, chosen, up](std::vector<core::Effect>& list) {
+                                 if (index >= list.size()) return;
+                                 if (chosen == up && index > 0)
                                      std::swap(list[index], list[index - 1]);
-                             });
-                             QTimer::singleShot(0, host, refresh);
-                         });
-        QObject::connect(down, &QPushButton::clicked, host,
-                         [edit, refresh, index, host] {
-                             edit([index](std::vector<core::Effect>& list) {
-                                 if (index + 1 < list.size())
+                                 else if (index + 1 < list.size())
                                      std::swap(list[index], list[index + 1]);
                              });
-                             QTimer::singleShot(0, host, refresh);
+                             QTimer::singleShot(0, head, refresh);
                          });
+
+        if (index + 1 < effects.size()) {
+            auto* separator = new QFrame(host);
+            separator->setFixedHeight(1);
+            separator->setStyleSheet(
+                QStringLiteral("background:%1;border:none;").arg(QLatin1String(resolume::kBorder)));
+            body->addWidget(separator);
+        }
     }
 }
 
@@ -783,16 +916,23 @@ public:
         header_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         header_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         header_->setCursor(Qt::PointingHandCursor);
+        header_->setFixedHeight(resolume::kSectionHeight);
+        header_->setIconSize(QSize(8, 8));
         header_->setStyleSheet(QStringLiteral(
-            "QToolButton{border:none;border-bottom:1px solid #2A3A33;background:#1E2B25;"
-            "color:#C8C8C8;font-size:11px;font-weight:600;padding:5px 4px;text-align:left;}"
-            "QToolButton:hover{background:#24352D;color:#E8FFF8;}"));
+            "QToolButton{border:none;border-bottom:1px solid %1;background:%2;"
+            "color:%3;font-size:%4px;font-weight:600;padding:0 4px;text-align:left;}"
+            "QToolButton:hover{background:%5;color:#E8FFF8;}")
+                                   .arg(QLatin1String(resolume::kSectionBorder))
+                                   .arg(QLatin1String(resolume::kSection))
+                                   .arg(QLatin1String(resolume::kSectionText))
+                                   .arg(resolume::kFontSmall)
+                                   .arg(QLatin1String(resolume::kSectionHover)));
         outer->addWidget(header_);
 
         body_ = new QWidget(this);
         bodyLayout_ = new QVBoxLayout(body_);
-        bodyLayout_->setContentsMargins(2, 4, 0, 8);
-        bodyLayout_->setSpacing(5);
+        bodyLayout_->setContentsMargins(2, 3, 0, 6);
+        bodyLayout_->setSpacing(3);
         outer->addWidget(body_);
 
         QObject::connect(header_, &QToolButton::clicked, this, [this] {
@@ -1087,6 +1227,18 @@ void MainWindow::buildUi() {
     setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowNestedDocks |
                    QMainWindow::AllowTabbedDocks);
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+    // Panel headers follow Resolume's tab strip: 26 px tall, quiet dark bar, centred label.
+    setStyleSheet(QStringLiteral(
+        "QTabBar{background:%1;}"
+        "QTabBar::tab{background:%1;color:#A8A8A8;padding:5px 10px;border:none;"
+        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;"
+        "min-width:96px;}"
+        "QTabBar::tab:selected{background:%4;color:#E8E8E8;}"
+        "QTabBar::tab:hover{background:#202020;color:#D8D8D8;}")
+                      .arg(QLatin1String(resolume::kPanelHeader))
+                      .arg(QLatin1String(resolume::kBorder))
+                      .arg(resolume::kFontHeader)
+                      .arg(QLatin1String(resolume::kPanelHeaderSelected)));
 
     // --- right monitors dock ---
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
@@ -2208,6 +2360,10 @@ void MainWindow::refreshDockHeaders() {
                     }
                 }
                 if (!found) continue;
+                // Resolume panel headers share the width evenly; Qt docks default to
+                // content-width tabs, which leaves a long empty strip.
+                bar->setExpanding(true);
+                bar->setElideMode(Qt::ElideNone);
                 tabbed = bar->count() >= 2;
                 break;
             }
@@ -7821,174 +7977,16 @@ void MainWindow::rebuildInspector() {
     InspectorSection* effectsSection = addSection(QStringLiteral("Effects"));
     QVBoxLayout* fxBody = effectsSection->body();
     {
-        auto* fxHeader = new QWidget(clipBody_);
-        auto* fxHeaderLayout = new QHBoxLayout(fxHeader);
-        fxHeaderLayout->setContentsMargins(0, 0, 0, 0);
-        fxHeaderLayout->setSpacing(4);
-        auto* fxCount = new QLabel(
-            clip.effects.empty()
-                ? QStringLiteral("No effects")
-                : QStringLiteral("%1 effect%2").arg(clip.effects.size())
-                      .arg(clip.effects.size() == 1 ? QString() : QStringLiteral("s")),
-            fxHeader);
-        fxCount->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        auto* addFx = new QPushButton(QStringLiteral("Add effect..."), fxHeader);
-        addFx->setFixedHeight(22);
-        addFx->setToolTip(QStringLiteral("Pick an effect in the Effects browser"));
-        connect(addFx, &QPushButton::clicked, this, [this] {
-            setEffectScope(EffectScope::Clip);
-            if (effectsDock_) showPanelDock(effectsDock_);
-        });
-        fxHeaderLayout->addWidget(fxCount, 1);
-        fxHeaderLayout->addWidget(addFx);
-        fxBody->addWidget(fxHeader);
-
-        if (clip.effects.empty()) {
-            addNote(fxBody, QStringLiteral(
-                                "Double-click an effect in the Effects panel to add it here. "
-                                "Effects run on the clip before the layer is blended."));
-        }
-
-        // Every control writes through updateClipProps, so the live clip is re-read instead
-        // of using the snapshot this panel was built from.
-        auto addEffectControl = [this, updateClipProps](QGridLayout* grid, int row,
-                                                        const QString& label, float minimum,
-                                                        float maximum, float value,
-                                                        std::function<void(core::Clip&, float)> write) {
-            auto* name = new QLabel(label, clipBody_);
-            name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-            name->setFixedWidth(78);
-            auto* slider = new ui::FlatSlider(Qt::Horizontal, clipBody_);
-            slider->setRange(0, 1000);
-            const float span = maximum - minimum;
-            slider->setValue(span > 0.0f
-                                 ? static_cast<int>(std::lround((value - minimum) / span * 1000.0f))
-                                 : 0);
-            slider->setToolTip(QStringLiteral("%1 (%2 - %3)").arg(label).arg(minimum).arg(maximum));
-            auto* valueLabel = new QLabel(QString::number(value, 'f', 2), clipBody_);
-            valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            valueLabel->setFixedWidth(42);
-            valueLabel->setStyleSheet(QStringLiteral("color:#B8C0C4;font-size:10px;"));
-            grid->addWidget(name, row, 0);
-            grid->addWidget(slider, row, 1);
-            grid->addWidget(valueLabel, row, 2);
-            QObject::connect(slider, &QSlider::valueChanged, this,
-                             [updateClipProps, minimum, maximum, valueLabel, write](int pos) {
-                                 const float next =
-                                     minimum + (maximum - minimum) * (pos / 1000.0f);
-                                 updateClipProps(
-                                     [write, next](core::Clip& c) { write(c, next); });
-                                 valueLabel->setText(QString::number(next, 'f', 2));
-                             });
-        };
-
-        for (size_t index = 0; index < clip.effects.size(); ++index) {
-            const core::Effect& effect = clip.effects[index];
-            const core::EffectSpec* spec = core::findEffectSpec(effect.kind);
-            auto* card = new QWidget(clipBody_);
-            card->setStyleSheet(QStringLiteral(
-                "QWidget{background:#16191B;border:1px solid #252A2D;border-radius:4px;}"));
-            auto* cardLayout = new QVBoxLayout(card);
-            cardLayout->setContentsMargins(6, 4, 6, 4);
-            cardLayout->setSpacing(3);
-
-            auto* head = new QWidget(card);
-            auto* headLayout = new QHBoxLayout(head);
-            headLayout->setContentsMargins(0, 0, 0, 0);
-            headLayout->setSpacing(4);
-            auto* bypass = new QCheckBox(head);
-            bypass->setChecked(effect.enabled);
-            bypass->setToolTip(QStringLiteral("Bypass"));
-            auto* title = new QLabel(
-                spec ? QString::fromStdString(spec->label)
-                     : QString::fromStdString(effect.kind),
-                head);
-            title->setStyleSheet(QStringLiteral("color:#E8E8EC;font-size:11px;font-weight:600;"));
-            if (!effect.enabled)
-                title->setStyleSheet(
-                    QStringLiteral("color:#6E6E73;font-size:11px;font-weight:600;"));
-            auto* up = new QPushButton(QStringLiteral("\u25b2"), head);
-            auto* down = new QPushButton(QStringLiteral("\u25bc"), head);
-            auto* remove = new QPushButton(QStringLiteral("\u00d7"), head);
-            for (QPushButton* button : {up, down, remove}) {
-                button->setFixedSize(20, 20);
-                button->setStyleSheet(QStringLiteral(
-                    "QPushButton{background:#1E2224;border:1px solid #2E3437;border-radius:3px;"
-                    "color:#B8C0C4;font-size:9px;padding:0;}"
-                    "QPushButton:hover{background:#26302F;color:#E8FFF8;}"));
-            }
-            up->setToolTip(QStringLiteral("Move up"));
-            down->setToolTip(QStringLiteral("Move down"));
-            remove->setToolTip(QStringLiteral("Remove"));
-            headLayout->addWidget(bypass);
-            headLayout->addWidget(title, 1);
-            headLayout->addWidget(up);
-            headLayout->addWidget(down);
-            headLayout->addWidget(remove);
-            cardLayout->addWidget(head);
-
-            auto* grid = new QGridLayout();
-            grid->setContentsMargins(0, 0, 0, 0);
-            grid->setHorizontalSpacing(4);
-            grid->setVerticalSpacing(1);
-            grid->setColumnStretch(1, 1);
-            int row = 0;
-            if (spec) {
-                for (const core::EffectParamSpec& param : spec->params) {
-                    const auto found = effect.params.find(param.key);
-                    const float value =
-                        found != effect.params.end() ? found->second.value
-                                                     : param.default_value;
-                    const std::string key = param.key;
-                    addEffectControl(
-                        grid, row++, QString::fromStdString(param.label), param.minimum,
-                        param.maximum, value,
-                        [index, key](core::Clip& c, float v) {
-                            if (index < c.effects.size())
-                                c.effects[index].params[key].value = v;
-                        });
-                }
-            }
-            addEffectControl(grid, row++, QStringLiteral("Mix"), 0.0f, 1.0f,
-                             effect.mix.value, [index](core::Clip& c, float v) {
-                                 if (index < c.effects.size()) c.effects[index].mix.value = v;
-                             });
-            cardLayout->addLayout(grid);
-            fxBody->addWidget(card);
-
-            QObject::connect(bypass, &QCheckBox::toggled, this,
-                             [updateClipProps, index](bool on) {
-                                 updateClipProps([index, on](core::Clip& c) {
-                                     if (index < c.effects.size())
-                                         c.effects[index].enabled = on;
-                                 });
-                             });
-            QObject::connect(remove, &QPushButton::clicked, this,
-                             [this, updateClipProps, index] {
-                                 updateClipProps([index](core::Clip& c) {
-                                     if (index < c.effects.size())
-                                         c.effects.erase(c.effects.begin() + index);
-                                 });
-                                 QTimer::singleShot(0, this, [this] { rebuildInspector(); });
-                             });
-            QObject::connect(up, &QPushButton::clicked, this,
-                             [this, updateClipProps, index] {
-                                 if (index == 0) return;
-                                 updateClipProps([index](core::Clip& c) {
-                                     if (index < c.effects.size())
-                                         std::swap(c.effects[index], c.effects[index - 1]);
-                                 });
-                                 QTimer::singleShot(0, this, [this] { rebuildInspector(); });
-                             });
-            QObject::connect(down, &QPushButton::clicked, this,
-                             [this, updateClipProps, index] {
-                                 updateClipProps([index](core::Clip& c) {
-                                     if (index + 1 < c.effects.size())
-                                         std::swap(c.effects[index], c.effects[index + 1]);
-                                 });
-                                 QTimer::singleShot(0, this, [this] { rebuildInspector(); });
-                             });
-        }
+        auto editClipEffects =
+            [updateClipProps](const std::function<void(std::vector<core::Effect>&)>& change) {
+                updateClipProps([change](core::Clip& c) { change(c.effects); });
+            };
+        buildEffectScopeStack(
+            clipBody_, fxBody, clip.effects, editClipEffects,
+            [this] { rebuildInspector(); }, [this] {
+                setEffectScope(EffectScope::Clip);
+                if (effectsDock_) showPanelDock(effectsDock_);
+            });
     }
 
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();

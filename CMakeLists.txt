@@ -98,6 +98,7 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
     src/ui/mod_slider.cpp
+    src/ui/resolume_theme.h
     src/ui/node_editor_window.cpp
     src/ui/node_editor_window.h
     src/ui/output_window.cpp

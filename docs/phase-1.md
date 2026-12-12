@@ -1951,3 +1951,32 @@ masing-masing.
   Colorize).
 - **Belum**: efek pada layer group, drag efek ke header layer/clip, preset efek user, dan
   modulasi parameter efek.
+
+## Resolume UI pass: panel, section, effect header - selesai
+
+Referensi: Resolume Arena 7.28 (screenshot Composition/Layer/Clip). Metrik dan warna
+dipusatkan di `src/ui/resolume_theme.h` supaya semua panel memakai angka yang sama.
+
+- **Panel header (tab)**: tinggi 26 px, background `#171717`, teks 11 px semibold
+  `#C9C9C9`, border kanan `#262626`, tab aktif `#1D1D1D`. Tab didistribusikan selebar
+  panel (`setExpanding(true)`, elide dimatikan), jadi judul panel membagi lebar seperti
+  header Composition/Layer/Clip di Resolume.
+- **Section header** (Composition, Source, Effects, Layer, Video, ...): tinggi 22 px,
+  hijau gelap `#1E3A2E`, teks hijau terang `#A9D6BE`, border `#2C4C3C`, hover `#254838`.
+- **Effect header**: hijau lebih terang `#3C7457` dengan teks hampir hitam `#07120C`,
+  tinggi 22 px, dan tombol **B / P / X** 18x18 di kanan:
+  - B = bypass (header meredup `#2A3A31` saat bypass),
+  - P = menu preset efek (Tight/Soft/Wide, dst. dari registry),
+  - X = hapus.
+  Reorder pindah ke context menu header (Move up / Move down) agar header tetap ringkas
+  seperti referensi.
+- **Parameter row**: tinggi 20 px, urutan label (78 px) - nilai (42 px) - tombol `-` `+`
+  (16x16) - slider, dengan teks 10 px `#8E8E93` / `#B8C0C4`. `-`/`+` melangkah 1/100
+  rentang dan meng-update slider + nilai.
+- **Empty effect stack**: teks tengah "Drop effect or mask. Double click to search."
+  (`#5E5E5E`); dobel-klik membuka tab Effects, sama seperti placeholder Resolume.
+- **Stack clip/layer/composition kini satu widget** (`buildEffectScopeStack`), jadi warna,
+  ukuran, dan perilaku ketiganya identik.
+- **Batas**: font tetap Segoe UI (Resolume memakai font sendiri), ikon search/gear di
+  header panel belum ditambahkan, dan panel masih berupa dock tab (bukan tiga kolom tetap
+  seperti layout Resolume).
