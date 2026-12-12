@@ -3856,9 +3856,21 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
         // "size this clip by the mode", so the manual scale is reset to 100% as well.
         clip.scale_x = 100.0f;
         clip.scale_y = 100.0f;
-        for (const char* key : {"transform/scale_x", "transform/scale_y"}) {
+        // Fit modes are canvas-relative: recentre the clip so the mode's rectangle sits on
+        // the canvas instead of at the position left behind by a manual gizmo drag.
+        clip.pos_x = 0.0f;
+        clip.pos_y = 0.0f;
+        clip.anchor_x = 0.0f;
+        clip.anchor_y = 0.0f;
+        for (const char* key : {"transform/scale_x", "transform/scale_y",
+                                "transform/pos_x", "transform/pos_y"}) {
             const auto it = clip.modulation.find(key);
-            if (it != clip.modulation.end()) it->second.base = 100.0f;
+            if (it == clip.modulation.end()) continue;
+            it->second.base =
+                (std::strcmp(key, "transform/scale_x") == 0 ||
+                 std::strcmp(key, "transform/scale_y") == 0)
+                    ? 100.0f
+                    : 0.0f;
         }
         // The monitor renders the preview copy, not the grid cell: refresh it by id so the
         // resize is visible even when the cell bookkeeping is stale.
