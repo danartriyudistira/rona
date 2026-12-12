@@ -236,6 +236,9 @@ private:
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
     /// native source muted while the engine owns the sound.
     void syncAudioEngine();
+    /// Mutes native audio for clips that just left the output, so switching a layer clip
+    /// cannot leave the previous clip's audio running.
+    void gateNativeAudio();
     void scheduleTrimSnap();
     void setStatusNotice(const QString& text, double seconds = 3.0);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
@@ -436,6 +439,7 @@ private:
     std::unordered_map<uint64_t, double> speedChangedAt_;
     /// Clips whose native OBS source the audio engine has silenced.
     std::unordered_set<uint64_t> nativeMutedIds_;
+    std::unordered_set<uint64_t> lastOutputClipIds_;
     /// Last balance written to a native source, so the per-tick pass does not touch OBS
     /// when the pan has not changed.
     std::unordered_map<uint64_t, float> nativePan_;

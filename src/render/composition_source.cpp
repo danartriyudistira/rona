@@ -2303,6 +2303,21 @@ CompositionStub* primaryContext() {
 } // namespace
 #endif
 
+void silenceClip(uint64_t clipId) {
+#if defined(RONA_HAVE_OBS)
+    void* raw = acquireSource(clipId, false);
+    if (!raw) return;
+    auto* source = static_cast<obs_source_t*>(raw);
+    if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+        if (!obs_source_muted(source)) obs_source_set_muted(source, true);
+        if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
+    }
+    obs_source_release(source);
+#else
+    (void)clipId;
+#endif
+}
+
 bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind) {
 #if defined(RONA_HAVE_OBS)

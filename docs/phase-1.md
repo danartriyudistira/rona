@@ -2083,3 +2083,22 @@ original / Stretch canvas). Perubahan resize clip memang mengubah isi compositio
 clip itu bagian dari komposisi), tetapi tidak pernah mengubah mode/zoom view Composition
 Monitor. Target clip juga dicari lewat id `mix_.preview.clip`, bukan hanya sel yang terakhir
 diklik, dan Resize box dikosongkan agar mode benar-benar berlaku.
+
+## Audio ikut berganti saat clip di layer diganti - selesai
+
+Sebelumnya video clip di layer berganti, tetapi audio clip lama tetap terdengar. Penyebabnya:
+source OBS clip lama tetap tersimpan di cache `videos` dan masih dimonitor; melepas scene
+item hanya menghentikan visual, bukan monitoring audio source yang di-cache.
+
+- **`gateNativeAudio()`** dipanggil setiap update setelah `syncAudioEngine()`. Ia menghitung
+  id clip yang aktif di output (komposisi live, atau snapshot program saat Studio) dan
+  membandingkannya dengan set sebelumnya.
+- Clip yang **hilang dari output** dipanggil `render::silenceClip(id)`: mute source native
+  dan set volume 0 tanpa menyentuh video/decoder. `audio.log` mencatat
+  `native silenced clip=<id>`.
+- Saat clip itu aktif lagi, tick audio yang sudah ada meng-unmute dan mengembalikan volume
+  sesuai layer gain, jadi tidak ada keadaan mute permanen.
+- Voice stretcher untuk clip lama sudah dibuang oleh `AudioEngine::setScene`; gate ini
+  menutup jalur audio native (ffmpeg/media, kamera, browser) yang tidak lewat stretcher.
+- Contoh uji: dua clip video di satu layer, trigger kolom 1 lalu kolom 2 ? log berubah dari
+  `out clip=1` ke `native silenced clip=1` + `out clip=2`.

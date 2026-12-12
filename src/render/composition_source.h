@@ -22,6 +22,10 @@ void setProxy(uint64_t clipId, const std::string& path);
 /// Drops every registered proxy (used before a project replaces all clips).
 void clearProxies();
 
+/// Mutes a clip's native audio without touching its video. Called when the clip stops
+/// being the active clip of any output layer, so audio cannot outlive a clip switch.
+void silenceClip(uint64_t clipId);
+
 /// Which frame a monitor shows: the live composition, the taken program, or an isolated view
 /// of the clip being edited (Live mode preview).
 enum class CanvasKind { Composition = 0, Program = 1, Selection = 2 };

@@ -3555,6 +3555,7 @@ void MainWindow::tick() {
     updateClipTransport();
     enforceUiTransport();
     syncAudioEngine();
+    gateNativeAudio();
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -5384,6 +5385,34 @@ QString MainWindow::audioStatusText() {
     audioStatusCache_.clear();
     return audioStatusCache_;
 #endif
+}
+
+void MainWindow::gateNativeAudio() {
+    std::unordered_set<uint64_t> activeIds;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const core::Composition* comp = &comp_;
+        const std::vector<render::LayerRuntime>* layers = &mix_.layers;
+        if (mix_.studioMode && mix_.program.valid) {
+            comp = &mix_.program.comp;
+            layers = &mix_.program.layers;
+        }
+        for (size_t l = 0; l < layers->size() && l < comp->layers.size(); ++l) {
+            const auto& rt = (*layers)[l];
+            if (!rt.active || *rt.active >= comp->layers[l].clips.size()) continue;
+            const auto& slot = comp->layers[l].clips[*rt.active];
+            if (slot) activeIds.insert(slot->id);
+        }
+    }
+    // Anything that was on the output and is now gone must not keep playing its native
+    // audio: the video item is removed, but the cached OBS source would otherwise still be
+    // monitored and audible.
+    for (uint64_t id : lastOutputClipIds_) {
+        if (activeIds.count(id)) continue;
+        render::silenceClip(id);
+        audioLog("native silenced clip=%llu", static_cast<unsigned long long>(id));
+    }
+    lastOutputClipIds_ = std::move(activeIds);
 }
 
 void MainWindow::syncAudioEngine() {
