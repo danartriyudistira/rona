@@ -2041,3 +2041,21 @@ Dulu tombol Live dan Studio saling mengunci. Sekarang keduanya independen:
   Audio mengikuti program snapshot hanya saat Live off (`mix_.studioMode = !liveMode_`).
 - Test hook: `RONA_STUDIO_ON` memasang Studio + Live off (mode studio klasik),
   `RONA_STUDIO_OFF` kembali ke live.
+
+## Fit/Fill/1:1/Stretch menjadi resize clip di Preview Monitor - selesai
+
+- Menu klik kanan **Preview Monitor** dan tombol fit di footer kini mengubah **resize mode
+  clip yang sedang di-preview**, bukan cara monitor menampilkan kanvas:
+  - Fit -> `resize_mode = 1`
+  - Fill -> `resize_mode = 0`
+  - 1:1 -> `resize_mode = 3` (Original)
+  - Stretch -> `resize_mode = 2`
+- Tombol footer menampilkan mode clip saat ini dan berputar Fit -> Fill -> 1:1 -> Stretch ->
+  Fit. Status bar menampilkan "Clip resize: ..." setiap perubahan.
+- Item menu diberi tanda centang sesuai mode clip; perubahan langsung terlihat di preview
+  dan (saat Live) di Composition Monitor.
+- **Composition Monitor tidak berubah**: klik kanan di sana tetap mengatur presentasi
+  monitor (Fit/Fill/1:1/Stretch) dan wheel/middle-drag tetap zoom/pan tampilan.
+- Reset zoom/pan tetap ada di menu preview untuk view monitor, terpisah dari resize clip.
+- Tombol fit footer hanya aktif bila ada clip yang bisa di-resize (preview clip atau sel
+  yang dipilih).

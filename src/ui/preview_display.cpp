@@ -151,10 +151,26 @@ void PreviewDisplay::contextMenuEvent(QContextMenuEvent* event) {
         action->setChecked(fitMode_ == mode);
         connect(action, &QAction::triggered, this, [this, mode] { setFitMode(mode); });
     };
-    addMode(QStringLiteral("Fit (letterbox)"), core::FitMode::Fit);
-    addMode(QStringLiteral("Fill (crop)"), core::FitMode::Fill);
-    addMode(QStringLiteral("1:1 pixels"), core::FitMode::OneToOne);
-    addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    if (clipTransformMenu_) {
+        const core::FitMode current = clipFitProvider_ ? clipFitProvider_() : core::FitMode::Fit;
+        auto addClipMode = [&](const QString& text, core::FitMode mode) {
+            QAction* action = menu.addAction(text);
+            action->setCheckable(true);
+            action->setChecked(current == mode);
+            connect(action, &QAction::triggered, this, [this, mode] {
+                if (clipFitSetter_) clipFitSetter_(mode);
+            });
+        };
+        addClipMode(QStringLiteral("Fit"), core::FitMode::Fit);
+        addClipMode(QStringLiteral("Fill"), core::FitMode::Fill);
+        addClipMode(QStringLiteral("1:1"), core::FitMode::OneToOne);
+        addClipMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    } else {
+        addMode(QStringLiteral("Fit (letterbox)"), core::FitMode::Fit);
+        addMode(QStringLiteral("Fill (crop)"), core::FitMode::Fill);
+        addMode(QStringLiteral("1:1 pixels"), core::FitMode::OneToOne);
+        addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    }
     menu.addSeparator();
     QAction* resetZoomAction = menu.addAction(
         QStringLiteral("Reset zoom/pan (100%) \u00b7 now %1%").arg(qRound(zoom_ * 100.0f)));

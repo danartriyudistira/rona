@@ -85,6 +85,16 @@ public:
     using FitModeCallback = std::function<void()>;
     void setOnFitModeChanged(FitModeCallback callback) { fitModeChanged_ = std::move(callback); }
 
+    /// The preview monitor uses its right-click fit menu for the selected clip's resize
+    /// mode instead of the monitor's own presentation.
+    void setClipTransformMenu(bool on) { clipTransformMenu_ = on; }
+    void setClipFitModeProvider(std::function<rona::core::FitMode()> provider) {
+        clipFitProvider_ = std::move(provider);
+    }
+    void setOnClipFitMode(std::function<void(rona::core::FitMode)> callback) {
+        clipFitSetter_ = std::move(callback);
+    }
+
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
@@ -133,6 +143,9 @@ private:
     bool showSafeArea_ = false;
     uint32_t background_ = 0xFF101014u;
     FitModeCallback fitModeChanged_;
+    bool clipTransformMenu_ = false;
+    std::function<rona::core::FitMode()> clipFitProvider_;
+    std::function<void(rona::core::FitMode)> clipFitSetter_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
     float zoom_ = 1.0f;
     float panX_ = 0.0f;

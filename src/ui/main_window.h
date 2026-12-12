@@ -176,6 +176,11 @@ private:
     void syncCanvasSize();
     /// Program monitor header: canvas size and fit mode.
     void updateProgramLabel();
+    /// The preview monitor's Fit/Fill/1:1/Stretch acts on the clip being previewed.
+    bool previewClipTarget(int& layer, int& column);
+    rona::core::FitMode previewClipFit();
+    void setPreviewClipFit(rona::core::FitMode mode);
+    void updatePreviewFitButton();
     /// Keeps each monitor at the canvas aspect (height derived from the dock width).
     void updateMonitorAspect();
     /// Cables clips: reload the exported page when the file changes (editor workflow).
@@ -401,6 +406,7 @@ private:
     int selectedLayer_ = -1;
     int selectedColumn_ = -1;
     QPushButton* applyTransformButton_ = nullptr;
+    QPushButton* previewFitButton_ = nullptr;
     QLabel* previewInfo_ = nullptr;
     QLabel* monitorFps_ = nullptr;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;

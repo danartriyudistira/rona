@@ -755,6 +755,26 @@ void buildEffectScopeStack(
     }
 }
 
+/// Clip resize modes are stored as ints (0 Fill, 1 Fit, 2 Stretch, 3 Original), while the
+/// monitor menu speaks FitMode. Keep the two mappings in one place.
+core::FitMode fitModeFromClipResize(int resize) {
+    switch (resize) {
+        case 0: return core::FitMode::Fill;
+        case 2: return core::FitMode::Stretch;
+        case 3: return core::FitMode::OneToOne;
+        default: return core::FitMode::Fit;
+    }
+}
+
+int clipResizeFromFitMode(core::FitMode mode) {
+    switch (mode) {
+        case core::FitMode::Fill: return 0;
+        case core::FitMode::Stretch: return 2;
+        case core::FitMode::OneToOne: return 3;
+        default: return 1;
+    }
+}
+
 /// Blank page used when an HTML source is created without a file or URL.
 QString blankHtmlPage() {
     return QStringLiteral(
@@ -1327,24 +1347,25 @@ void MainWindow::buildUi() {
     previewFooterLayout->addWidget(applyTransformButton_);
     previewFooterLayout->addWidget(liveButton_);
     previewFooterLayout->addWidget(studioButton_);
-    auto* fitButton = new QPushButton(QStringLiteral("Fit"), previewFooter);
-    fitButton->setFixedSize(42, 18);
-    fitButton->setStyleSheet(QStringLiteral(
+    // Fit / Fill / 1:1 / Stretch belongs to the previewed clip's resize mode, not to how the
+    // monitor presents its canvas.
+    previewFitButton_ = new QPushButton(QStringLiteral("Fit"), previewFooter);
+    previewFitButton_->setFixedSize(48, 18);
+    previewFitButton_->setToolTip(QStringLiteral("Resize mode of the previewed clip"));
+    previewFitButton_->setStyleSheet(QStringLiteral(
         "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
         "color:#C8C8C8;font-size:10px;}QPushButton:hover{border-color:#80FFD2;}"));
-    connect(fitButton, &QPushButton::clicked, this, [this, fitButton] {
-        if (!clipPreview_) return;
+    connect(previewFitButton_, &QPushButton::clicked, this, [this] {
         core::FitMode next = core::FitMode::Fit;
-        switch (clipPreview_->fitMode()) {
+        switch (previewClipFit()) {
             case core::FitMode::Fit: next = core::FitMode::Fill; break;
             case core::FitMode::Fill: next = core::FitMode::OneToOne; break;
             case core::FitMode::OneToOne: next = core::FitMode::Stretch; break;
             default: next = core::FitMode::Fit; break;
         }
-        clipPreview_->setFitMode(next);
-        fitButton->setText(QString::fromLatin1(core::fitModeName(next)));
+        setPreviewClipFit(next);
     });
-    previewFooterLayout->addWidget(fitButton);
+    previewFooterLayout->addWidget(previewFitButton_);
     previewLayout->addWidget(previewFooter);
 
     // Composition (output) monitor: the dock title is the panel header.
@@ -1966,6 +1987,11 @@ void MainWindow::buildUi() {
     preview_->setFitMode(core::FitMode::Fit);
     clipPreview_->setFitMode(core::FitMode::Fit);
     preview_->setOnFitModeChanged([this] { syncCanvasSize(); });
+    if (clipPreview_) {
+        clipPreview_->setClipTransformMenu(true);
+        clipPreview_->setClipFitModeProvider([this] { return previewClipFit(); });
+        clipPreview_->setOnClipFitMode([this](core::FitMode mode) { setPreviewClipFit(mode); });
+    }
 
     auto wireTransform = [this](PreviewDisplay* display) {
         display->setTransformHandlers(
@@ -3773,6 +3799,60 @@ void MainWindow::setPreview(int layer, int column) {
     }
 }
 
+bool MainWindow::previewClipTarget(int& layer, int& column) {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    const auto valid = [this](int l, int c) {
+        if (l < 0 || l >= static_cast<int>(comp_.layers.size())) return false;
+        const auto& clips = comp_.layers[l].clips;
+        return c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
+    };
+    if (previewCell_) {
+        layer = static_cast<int>(previewCell_->first);
+        column = static_cast<int>(previewCell_->second);
+        if (valid(layer, column)) return true;
+    }
+    layer = selectedLayer_;
+    column = selectedColumn_;
+    return valid(layer, column);
+}
+
+core::FitMode MainWindow::previewClipFit() {
+    int layer = -1;
+    int column = -1;
+    if (!previewClipTarget(layer, column)) return core::FitMode::Fit;
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    return fitModeFromClipResize(comp_.layers[layer].clips[column]->resize_mode);
+}
+
+void MainWindow::setPreviewClipFit(core::FitMode mode) {
+    int layer = -1;
+    int column = -1;
+    if (!previewClipTarget(layer, column)) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        core::Clip& clip = *comp_.layers[layer].clips[column];
+        clip.resize_mode = clipResizeFromFitMode(mode);
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column))
+            mix_.preview.clip = clip;
+    }
+    updatePreviewFitButton();
+    rebuildInspector();
+    setStatusNotice(QStringLiteral("Clip resize: %1")
+                        .arg(QString::fromLatin1(core::fitModeName(mode))),
+                    2.0);
+}
+
+void MainWindow::updatePreviewFitButton() {
+    if (!previewFitButton_) return;
+    int layer = -1;
+    int column = -1;
+    const bool have = previewClipTarget(layer, column);
+    previewFitButton_->setEnabled(have);
+    previewFitButton_->setText(
+        QString::fromLatin1(core::fitModeName(have ? previewClipFit() : core::FitMode::Fit)));
+}
+
 void MainWindow::applyPreviewSource() {
     if (!clipPreview_) return;
     bool hasPreviewClip = false;
@@ -3786,6 +3866,7 @@ void MainWindow::applyPreviewSource() {
     // falls back to the composition. There is no source selector any more.
     clipPreview_->setSelectionCanvas(studioMode_ || hasPreviewClip);
     clipPreview_->setProgramCanvas(false);
+    updatePreviewFitButton();
     if (previewInfo_) {
         QString text = QStringLiteral("PREVIEW - ");
         if (hasPreviewClip) {
