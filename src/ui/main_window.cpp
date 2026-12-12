@@ -1987,6 +1987,7 @@ void MainWindow::buildUi() {
     preview_->setFitMode(core::FitMode::Fit);
     clipPreview_->setFitMode(core::FitMode::Fit);
     preview_->setOnFitModeChanged([this] { syncCanvasSize(); });
+    if (preview_) preview_->setMonitorFitMenu(false);
     if (clipPreview_) {
         clipPreview_->setClipTransformMenu(true);
         clipPreview_->setClipFitModeProvider([this] { return previewClipFit(); });
@@ -3806,6 +3807,21 @@ bool MainWindow::previewClipTarget(int& layer, int& column) {
         const auto& clips = comp_.layers[l].clips;
         return c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
     };
+    // The monitor presents `mix_.preview.clip`; follow that id first, because the cell
+    // bookkeeping can point somewhere else while the preview still shows an older clip.
+    if (mix_.preview.clip) {
+        const uint64_t id = mix_.preview.clip->id;
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            const auto& clips = comp_.layers[l].clips;
+            for (size_t c = 0; c < clips.size(); ++c) {
+                if (clips[c] && clips[c]->id == id) {
+                    layer = static_cast<int>(l);
+                    column = static_cast<int>(c);
+                    return true;
+                }
+            }
+        }
+    }
     if (previewCell_) {
         layer = static_cast<int>(previewCell_->first);
         column = static_cast<int>(previewCell_->second);
@@ -3836,8 +3852,9 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
         // clears the box; otherwise Fit/Fill/Stretch would look like nothing happened.
         clip.width = 0;
         clip.height = 0;
-        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
-            previewCell_->second == static_cast<size_t>(column))
+        // The monitor renders the preview copy, not the grid cell: refresh it by id so the
+        // resize is visible even when the cell bookkeeping is stale.
+        if (!mix_.preview.clip || mix_.preview.clip->id == clip.id)
             mix_.preview.clip = clip;
     }
     updatePreviewFitButton();

@@ -88,6 +88,8 @@ public:
     /// The preview monitor uses its right-click fit menu for the selected clip's resize
     /// mode instead of the monitor's own presentation.
     void setClipTransformMenu(bool on) { clipTransformMenu_ = on; }
+    /// Off for the composition monitor: its right-click menu must not offer Fit/Fill/etc.
+    void setMonitorFitMenu(bool on) { monitorFitMenu_ = on; }
     void setClipFitModeProvider(std::function<rona::core::FitMode()> provider) {
         clipFitProvider_ = std::move(provider);
     }
@@ -144,6 +146,7 @@ private:
     uint32_t background_ = 0xFF101014u;
     FitModeCallback fitModeChanged_;
     bool clipTransformMenu_ = false;
+    bool monitorFitMenu_ = true;
     std::function<rona::core::FitMode()> clipFitProvider_;
     std::function<void(rona::core::FitMode)> clipFitSetter_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;

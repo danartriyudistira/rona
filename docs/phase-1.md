@@ -2054,8 +2054,10 @@ Dulu tombol Live dan Studio saling mengunci. Sekarang keduanya independen:
   Fit. Status bar menampilkan "Clip resize: ..." setiap perubahan.
 - Item menu diberi tanda centang sesuai mode clip; perubahan langsung terlihat di preview
   dan (saat Live) di Composition Monitor.
-- **Composition Monitor tidak berubah**: klik kanan di sana tetap mengatur presentasi
-  monitor (Fit/Fill/1:1/Stretch) dan wheel/middle-drag tetap zoom/pan tampilan.
+- **Composition Monitor tidak menyentuh clip dan tidak punya menu Fit/Fill lagi**: klik
+  kanan di sana hanya berisi Reset zoom/pan untuk view monitor; wheel dan middle-drag tetap
+  zoom/pan tampilan. Item Fit/Fill/1:1/Stretch hanya muncul di Preview Monitor dan selalu
+  berarti resize clip.
 - Reset zoom/pan tetap ada di menu preview untuk view monitor, terpisah dari resize clip.
 - Tombol fit footer hanya aktif bila ada clip yang bisa di-resize (preview clip atau sel
   yang dipilih).
@@ -2065,3 +2067,15 @@ Dulu tombol Live dan Studio saling mengunci. Sekarang keduanya independen:
 - Untuk source yang resolusinya sama dengan komposisi (mis. node source yang mengikuti
   canvas), Fit/Fill/Stretch/1:1 memang identik secara matematis; perbedaannya baru terlihat
   pada media/gambar dengan aspek atau resolusi berbeda.
+
+### Koreksi: menu preview vs composition
+
+Sebelumnya kedua monitor masih menampilkan menu Fit/Fill/1:1/Stretch. Di Preview menu itu
+berarti resize clip, tetapi di Composition Monitor masih berarti mode tampilan, sehingga
+terlihat seperti "fit/fill bekerja sebagai zoom di composition". Sekarang menu Composition
+Monitor tidak lagi berisi mode tampilan sama sekali (hanya Reset zoom/pan), dan menu Preview
+diberi section **Clip resize** dengan label eksplisit (Fit contain / Fill cover / 1:1
+original / Stretch canvas). Perubahan resize clip memang mengubah isi composition (karena
+clip itu bagian dari komposisi), tetapi tidak pernah mengubah mode/zoom view Composition
+Monitor. Target clip juga dicari lewat id `mix_.preview.clip`, bukan hanya sel yang terakhir
+diklik, dan Resize box dikosongkan agar mode benar-benar berlaku.
