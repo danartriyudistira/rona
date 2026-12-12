@@ -1240,26 +1240,35 @@ void MainWindow::buildUi() {
                       .arg(resolume::kFontHeader)
                       .arg(QLatin1String(resolume::kPanelHeaderSelected)));
 
-    // --- right monitors dock ---
+    // --- right monitors: preview and composition are separate panels ---
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
-    monitorsDock_ = new QDockWidget(QStringLiteral("Monitors"), this);
-    monitorsDock_->setObjectName(QStringLiteral("monitorsDock"));
-    monitorsDock_->setFeatures(QDockWidget::DockWidgetMovable |
-                               QDockWidget::DockWidgetFloatable |
-                               QDockWidget::DockWidgetClosable);
-    monitorsDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
-    styleDockTitle(monitorsDock_);
+    auto makeMonitorDock = [this](const QString& title, const QString& objectName) {
+        auto* dock = new QDockWidget(title, this);
+        dock->setObjectName(objectName);
+        dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
+                          QDockWidget::DockWidgetClosable);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        styleDockTitle(dock);
+        return dock;
+    };
+    previewDock_ =
+        makeMonitorDock(QStringLiteral("Preview Monitor"), QStringLiteral("previewDock"));
+    programDock_ =
+        makeMonitorDock(QStringLiteral("Composition Monitor"), QStringLiteral("programDock"));
 
-    auto* monitors = new QWidget(monitorsDock_);
-    auto* monitorLayout = new QVBoxLayout(monitors);
-    monitorsLayout_ = monitorLayout;
-    monitorLayout->setContentsMargins(0, 0, 0, 0);
-    monitorLayout->setSpacing(0);
+    auto* previewPage = new QWidget(previewDock_);
+    auto* previewLayout = new QVBoxLayout(previewPage);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->setSpacing(0);
+    auto* programPage = new QWidget(programDock_);
+    auto* programLayout = new QVBoxLayout(programPage);
+    programLayout->setContentsMargins(0, 0, 0, 0);
+    programLayout->setSpacing(0);
 
     // Legacy Live/Studio controls stay available from the View menu, not the default layout.
-    liveButton_ = new QPushButton(QStringLiteral("Live"), monitors);
+    liveButton_ = new QPushButton(QStringLiteral("Live"), previewPage);
     liveButton_->setCheckable(true);
-    studioButton_ = new QPushButton(QStringLiteral("Studio"), monitors);
+    studioButton_ = new QPushButton(QStringLiteral("Studio"), previewPage);
     studioButton_->setCheckable(true);
     auto* modeGroup = new QButtonGroup(this);
     modeGroup->setExclusive(true);
@@ -1270,27 +1279,10 @@ void MainWindow::buildUi() {
         setStudioMode(id == 1);
     });
 
-    auto makeMonitorTitle = [&](const QString& text) {
-        auto* row = new QWidget(monitors);
-        row->setFixedHeight(metrics::kMonitorTitleHeight);
-        row->setStyleSheet(QStringLiteral("background:#2C2C2C;"));
-        auto* layout = new QHBoxLayout(row);
-        layout->setContentsMargins(8, 0, 8, 0);
-        layout->setSpacing(6);
-        auto* label = new QLabel(text, row);
-        label->setObjectName(QStringLiteral("monitorTitle"));
-        label->setAlignment(Qt::AlignCenter);
-        label->setStyleSheet(QStringLiteral("color:#E8E8E8;font-size:12px;background:transparent;"));
-        layout->addWidget(label, 1);
-        return std::make_pair(row, layout);
-    };
-
-    // Preview monitor: title, body, footer.
-    auto [previewTitleRow, previewTitleLayout] = makeMonitorTitle(QStringLiteral("Preview Monitor"));
-    previewHeader_ = new QLabel(QStringLiteral("Preview Monitor"), previewTitleRow);
-    previewHeader_->hide();
-    applyTransformButton_ = new QPushButton(QStringLiteral("Apply Transform"), previewTitleRow);
-    applyTransformButton_->setFixedSize(112, 19);
+    // Preview monitor: the dock title is the panel header, so the body starts with the
+    // image. Apply Transform lives in the footer next to Live/Studio.
+    applyTransformButton_ = new QPushButton(QStringLiteral("Apply Transform"), previewPage);
+    applyTransformButton_->setFixedSize(112, 18);
     applyTransformButton_->setToolTip(
         QStringLiteral("Take the current transform into the program (Studio)"));
     applyTransformButton_->setStyleSheet(QStringLiteral(
@@ -1299,15 +1291,12 @@ void MainWindow::buildUi() {
         "QPushButton:hover{border-color:#80FFD2;color:#FFFFFF;}"
         "QPushButton:disabled{color:#6E6E73;border-color:#28282B;}"));
     applyTransformButton_->setEnabled(false);
-    previewTitleLayout->addWidget(applyTransformButton_);
     connect(applyTransformButton_, &QPushButton::clicked, this, [this] {
         if (!studioMode_) return;
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Transform applied to program"), 2.0);
     });
-    monitorLayout->addWidget(previewTitleRow);
-
-    previewFrame_ = new QFrame(monitors);
+    previewFrame_ = new QFrame(previewPage);
     previewFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     previewFrame_->setStyleSheet(QStringLiteral("QFrame{background:#151514;border:none;}"));
     auto* previewFrameLayout = new QVBoxLayout(previewFrame_);
@@ -1317,11 +1306,11 @@ void MainWindow::buildUi() {
     clipPreview_->setMinimumHeight(120);
     clipPreview_->setBackgroundColor(0xFF151514u);
     previewFrameLayout->addWidget(clipPreview_);
-    monitorLayout->addWidget(previewFrame_, 1);
+    previewLayout->addWidget(previewFrame_, 1);
 
     // Preview seek strip. Play/pause belongs to the clip panel transport; the monitor only
     // shows what is on screen and lets you scrub it.
-    auto* previewTransport = new QWidget(monitors);
+    auto* previewTransport = new QWidget(previewPage);
     previewTransport->setFixedHeight(24);
     previewTransport->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* previewTransportLayout = new QHBoxLayout(previewTransport);
@@ -1334,7 +1323,7 @@ void MainWindow::buildUi() {
     scrub_->setRange(0, 1000);
     previewTransportLayout->addWidget(previewTime_);
     previewTransportLayout->addWidget(scrub_, 1);
-    monitorLayout->addWidget(previewTransport);
+    previewLayout->addWidget(previewTransport);
 
     auto previewControl = [this](const std::function<void(void*)>& fn) {
 #if defined(RONA_HAVE_OBS)
@@ -1364,7 +1353,7 @@ void MainWindow::buildUi() {
         });
     });
 
-    auto* previewFooter = new QWidget(monitors);
+    auto* previewFooter = new QWidget(previewPage);
     previewFooter->setFixedHeight(metrics::kMonitorFooterHeight);
     previewFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* previewFooterLayout = new QHBoxLayout(previewFooter);
@@ -1383,6 +1372,7 @@ void MainWindow::buildUi() {
     }
     studioButton_->setFixedWidth(48);
     liveButton_->setFixedWidth(38);
+    previewFooterLayout->addWidget(applyTransformButton_);
     previewFooterLayout->addWidget(liveButton_);
     previewFooterLayout->addWidget(studioButton_);
     auto* fitButton = new QPushButton(QStringLiteral("Fit"), previewFooter);
@@ -1403,17 +1393,10 @@ void MainWindow::buildUi() {
         fitButton->setText(QString::fromLatin1(core::fitModeName(next)));
     });
     previewFooterLayout->addWidget(fitButton);
-    monitorLayout->addWidget(previewFooter);
+    previewLayout->addWidget(previewFooter);
 
-    // Composition (output) monitor.
-    auto [outputTitleRow, outputTitleLayout] = makeMonitorTitle(QStringLiteral("Composition Monitor"));
-    programTitle_ = outputTitleRow->findChild<QLabel*>(QStringLiteral("monitorTitle"));
-    monitorFps_ = new QLabel(QStringLiteral("- fps"), outputTitleRow);
-    monitorFps_->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:11px;background:transparent;"));
-    outputTitleLayout->addWidget(monitorFps_);
-    monitorLayout->addWidget(outputTitleRow);
-
-    programFrame_ = new QFrame(monitors);
+    // Composition (output) monitor: the dock title is the panel header.
+    programFrame_ = new QFrame(programPage);
     programFrame_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     programFrame_->setStyleSheet(QStringLiteral("QFrame{background:#151514;border:none;}"));
     auto* programFrameLayout = new QVBoxLayout(programFrame_);
@@ -1423,9 +1406,9 @@ void MainWindow::buildUi() {
     preview_->setMinimumHeight(120);
     preview_->setBackgroundColor(0xFF151514u);
     programFrameLayout->addWidget(preview_);
-    monitorLayout->addWidget(programFrame_, 1);
+    programLayout->addWidget(programFrame_, 1);
 
-    auto* outputFooter = new QWidget(monitors);
+    auto* outputFooter = new QWidget(programPage);
     outputFooter->setFixedHeight(metrics::kMonitorFooterHeight);
     outputFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* outputFooterLayout = new QHBoxLayout(outputFooter);
@@ -1435,7 +1418,11 @@ void MainWindow::buildUi() {
     outputRes_->setStyleSheet(
         QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
     outputFooterLayout->addWidget(outputRes_, 1);
-    monitorLayout->addWidget(outputFooter);
+    monitorFps_ = new QLabel(QStringLiteral("- fps"), outputFooter);
+    monitorFps_->setStyleSheet(
+        QStringLiteral("color:#C8C8C8;font-size:11px;background:transparent;"));
+    outputFooterLayout->addWidget(monitorFps_);
+    programLayout->addWidget(outputFooter);
 
     auto* takeAction = new QAction(this);
     takeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
@@ -1446,8 +1433,11 @@ void MainWindow::buildUi() {
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
 
-    monitorsDock_->setWidget(monitors);
-    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
+    previewDock_->setWidget(previewPage);
+    programDock_->setWidget(programPage);
+    addDockWidget(Qt::RightDockWidgetArea, previewDock_);
+    addDockWidget(Qt::RightDockWidgetArea, programDock_);
+    splitDockWidget(previewDock_, programDock_, Qt::Vertical);
 
 
     // --- inspector and browser panels ---
@@ -2045,7 +2035,7 @@ void MainWindow::buildUi() {
     // --- View menu and layout defaults ---
     auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
     for (QDockWidget* dock :
-         {mixerDock_, monitorsDock_, compositionDock_, layerDock_, clipDock_,
+         {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
           sourcesDock_, effectsDock_, filesDock_}) {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
@@ -2077,11 +2067,14 @@ void MainWindow::buildUi() {
         if (filesDock_) tabifyDockWidget(effectsDock_, filesDock_);
         effectsDock_->show();
     }
+    // Layouts saved before the monitors were split do not know these docks.
+    if (previewDock_) previewDock_->show();
+    if (programDock_) programDock_->show();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
         resize(1911, 1002);
         resizeDocks({mixerDock_}, {1240}, Qt::Horizontal);
-        resizeDocks({monitorsDock_}, {660}, Qt::Horizontal);
+        resizeDocks({previewDock_, programDock_}, {660, 660}, Qt::Horizontal);
         resizeDocks({compositionDock_}, {318}, Qt::Vertical);
     }
 }
@@ -2089,16 +2082,18 @@ void MainWindow::buildUi() {
 void MainWindow::applyDefaultSizes() {
     const bool reference = qEnvironmentVariableIsSet("RONA_REF_LAYOUT");
     resizeDocks({mixerDock_}, {reference ? 1240 : 1220}, Qt::Horizontal);
-    resizeDocks({monitorsDock_}, {reference ? 660 : 640}, Qt::Horizontal);
+    resizeDocks({previewDock_, programDock_}, {reference ? 660 : 640, reference ? 660 : 640},
+                Qt::Horizontal);
     resizeDocks({compositionDock_}, {318}, Qt::Vertical);
-    resizeDocks({monitorsDock_, sourcesDock_}, {reference ? 700 : 680, 220}, Qt::Vertical);
+    resizeDocks({previewDock_, programDock_, sourcesDock_},
+                {reference ? 340 : 330, reference ? 340 : 330, 220}, Qt::Vertical);
     resize(reference ? 1911 : 1900, reference ? 1002 : 990);
 }
 
 void MainWindow::applyDefaultDockLayout() {
-    const QList<QDockWidget*> docks = {mixerDock_,    monitorsDock_, compositionDock_,
-                                       layerDock_,    clipDock_,
-                                       sourcesDock_,  effectsDock_, filesDock_};
+    const QList<QDockWidget*> docks = {mixerDock_,    previewDock_,  programDock_,
+                                       compositionDock_, layerDock_, clipDock_,
+                                       sourcesDock_,  effectsDock_,  filesDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         dock->setFloating(false);
@@ -2113,9 +2108,11 @@ void MainWindow::applyDefaultDockLayout() {
     tabifyDockWidget(compositionDock_, layerDock_);
     tabifyDockWidget(layerDock_, clipDock_);
 
-    addDockWidget(Qt::RightDockWidgetArea, monitorsDock_);
+    addDockWidget(Qt::RightDockWidgetArea, previewDock_);
+    addDockWidget(Qt::RightDockWidgetArea, programDock_);
+    splitDockWidget(previewDock_, programDock_, Qt::Vertical);
     addDockWidget(Qt::RightDockWidgetArea, sourcesDock_);
-    splitDockWidget(monitorsDock_, sourcesDock_, Qt::Vertical);
+    splitDockWidget(programDock_, sourcesDock_, Qt::Vertical);
     tabifyDockWidget(sourcesDock_, effectsDock_);
     tabifyDockWidget(effectsDock_, filesDock_);
 
@@ -2341,30 +2338,31 @@ void MainWindow::finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos) {
 
 void MainWindow::refreshDockHeaders() {
     if (!compositionDock_) return;
-    const QList<QDockWidget*> docks = {compositionDock_, layerDock_,      clipDock_,
-                                       sourcesDock_,     filesDock_,      groupDock_,
-                                       effectsDock_};
+    const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
+                                       layerDock_,       clipDock_,       sourcesDock_,
+                                       filesDock_,       groupDock_,      effectsDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
-        bool tabbed = false;
-        if (!dock->isFloating()) {
+        // Membership must come from the dock, not the tab text: the left inspector has a
+        // "Composition" tab while the program monitor is also called Composition.
+        const bool tabbed = !dock->isFloating() && !tabifiedDockWidgets(dock).isEmpty();
+        if (tabbed) {
             for (QTabBar* bar : findChildren<QTabBar*>()) {
                 if (!bar || !bar->isVisible() ||
                     bar->metaObject()->className() != QLatin1String("QMainWindowTabBar"))
                     continue;
-                bool found = false;
+                bool ownsTab = false;
                 for (int i = 0; i < bar->count(); ++i) {
                     if (bar->tabText(i) == dock->windowTitle()) {
-                        found = true;
+                        ownsTab = true;
                         break;
                     }
                 }
-                if (!found) continue;
+                if (!ownsTab) continue;
                 // Resolume panel headers share the width evenly; Qt docks default to
                 // content-width tabs, which leaves a long empty strip.
                 bar->setExpanding(true);
                 bar->setElideMode(Qt::ElideNone);
-                tabbed = bar->count() >= 2;
                 break;
             }
         }
@@ -2385,7 +2383,7 @@ void MainWindow::refreshDockHeaders() {
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
 void MainWindow::saveLayout() {
-    static constexpr int kLayoutStateVersion = 4;
+    static constexpr int kLayoutStateVersion = 5;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -2397,7 +2395,7 @@ void MainWindow::saveLayout() {
 }
 
 void MainWindow::restoreLayout() {
-    static constexpr int kLayoutStateVersion = 4;
+    static constexpr int kLayoutStateVersion = 5;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -4938,9 +4936,6 @@ void MainWindow::setStudioMode(bool on) {
         applyPreviewSource();
     }
     if (preview_) preview_->setProgramCanvas(on);
-    if (programTitle_)
-        programTitle_->setText(on ? QStringLiteral("Program Monitor")
-                                  : QStringLiteral("Composition Monitor"));
     updateProgramLabel();
     for (OutputWindow* output : outputs_)
         if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);
@@ -6594,7 +6589,8 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(1400, this, [this, name] {
             QDockWidget* dock = nullptr;
             if (name == "mixer") dock = mixerDock_;
-            else if (name == "monitors") dock = monitorsDock_;
+            else if (name == "monitors" || name == "preview") dock = previewDock_;
+            else if (name == "program") dock = programDock_;
             else if (name == "composition") dock = compositionDock_;
             else if (name == "layer") dock = layerDock_;
             else if (name == "clip") dock = clipDock_;

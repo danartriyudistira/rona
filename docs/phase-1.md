@@ -1980,3 +1980,25 @@ dipusatkan di `src/ui/resolume_theme.h` supaya semua panel memakai angka yang sa
 - **Batas**: font tetap Segoe UI (Resolume memakai font sendiri), ikon search/gear di
   header panel belum ditambahkan, dan panel masih berupa dock tab (bukan tiga kolom tetap
   seperti layout Resolume).
+
+## Monitor dipisah: Preview dan Composition - selesai
+
+Dulu kedua monitor berada dalam satu dock "Monitors". Sekarang masing-masing punya panel
+sendiri sehingga bisa dipindah, di-float, atau ditab secara independen.
+
+- **Preview Monitor** (`previewDock`, objectName `previewDock`): header sendiri, image
+  preview, seek strip, dan footer berisi Apply Transform, Live/Studio, serta Fit.
+- **Composition Monitor** (`programDock`, objectName `programDock`): header sendiri, image
+  composition/program, dan footer berisi label COMPOSITION + resolusi + fps.
+- **Layout default**: kolom kanan dibagi vertikal Preview / Composition / Sources
+  (Sources/Effects/Files tetap bertab di bawah). Ukuran awal 330/330/220 px.
+- **Layout tersimpan**: versi state dinaikkan ke 5, jadi layout lama (yang hanya mengenal
+  `monitorsDock`) otomatis diganti susunan baru sekali.
+- **View ? Panels**: entri "Preview Monitor" dan "Composition Monitor" terpisah; float hook
+  `RONA_DOCK_FLOAT` menerima `preview`, `program`, dan `monitors` (alias preview).
+- **Header ganda dihapus**: baris judul di dalam panel (yang dulu "Preview Monitor" /
+  "Composition Monitor") dihilangkan; judul dock adalah header panel, seperti Resolume.
+  Apply Transform pindah ke footer preview, fps pindah ke footer composition.
+- **Perbaikan deteksi tab**: `refreshDockHeaders` kini memakai `tabifiedDockWidgets()` bukan
+  mencocokkan teks tab, sehingga tab "Composition" di kiri tidak lagi membuat panel
+  Composition Monitor kehilangan title bar.

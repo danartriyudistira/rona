@@ -312,8 +312,8 @@ private:
     uint64_t inspectorClipId_ = 0;
     std::string projectPath_;
 
-    QDockWidget* monitorsDock_ = nullptr;
-    QVBoxLayout* monitorsLayout_ = nullptr;
+    QDockWidget* previewDock_ = nullptr;
+    QDockWidget* programDock_ = nullptr;
     QDockWidget* mixerDock_ = nullptr;
     QDockWidget* compositionDock_ = nullptr;    QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
@@ -479,8 +479,6 @@ private:
     double scrubLastSeek_ = -1.0;
     uint64_t proxyToken_ = 0;
     void* previewSource_ = nullptr;
-    QLabel* previewHeader_ = nullptr;
-    QLabel* programTitle_ = nullptr;
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
     QPushButton* studioButton_ = nullptr;
