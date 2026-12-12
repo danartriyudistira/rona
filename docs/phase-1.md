@@ -1987,7 +1987,8 @@ Dulu kedua monitor berada dalam satu dock "Monitors". Sekarang masing-masing pun
 sendiri sehingga bisa dipindah, di-float, atau ditab secara independen.
 
 - **Preview Monitor** (`previewDock`, objectName `previewDock`): header sendiri, image
-  preview, seek strip, dan footer berisi Apply Transform, Live/Studio, serta Fit.
+  preview, dan footer berisi Apply Transform, Live/Studio, serta Fit. Strip timeline/scrub
+  di bawah gambar dihapus; scrub tetap tersedia di transport Clip panel.
 - **Composition Monitor** (`programDock`, objectName `programDock`): header sendiri, image
   composition/program, dan footer berisi label COMPOSITION + resolusi + fps.
 - **Layout default**: kolom kanan dibagi vertikal Preview / Composition / Sources

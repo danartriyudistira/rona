@@ -1308,51 +1308,6 @@ void MainWindow::buildUi() {
     previewFrameLayout->addWidget(clipPreview_);
     previewLayout->addWidget(previewFrame_, 1);
 
-    // Preview seek strip. Play/pause belongs to the clip panel transport; the monitor only
-    // shows what is on screen and lets you scrub it.
-    auto* previewTransport = new QWidget(previewPage);
-    previewTransport->setFixedHeight(24);
-    previewTransport->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
-    auto* previewTransportLayout = new QHBoxLayout(previewTransport);
-    previewTransportLayout->setContentsMargins(6, 2, 6, 2);
-    previewTransportLayout->setSpacing(4);
-    previewTime_ = new QLabel(QStringLiteral("0.0s / 0.0s"), previewTransport);
-    previewTime_->setStyleSheet(
-        QStringLiteral("color:#C8C8C8;font-size:10px;background:transparent;"));
-    scrub_ = new FlatSlider(Qt::Horizontal, previewTransport);
-    scrub_->setRange(0, 1000);
-    previewTransportLayout->addWidget(previewTime_);
-    previewTransportLayout->addWidget(scrub_, 1);
-    previewLayout->addWidget(previewTransport);
-
-    auto previewControl = [this](const std::function<void(void*)>& fn) {
-#if defined(RONA_HAVE_OBS)
-        uint64_t id = 0;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (mix_.preview.clip) id = mix_.preview.clip->id;
-        }
-        if (id == 0) return;
-        void* raw = render::acquireSource(id, false);
-        if (!raw) return;
-        fn(raw);
-        obs_source_release(static_cast<obs_source_t*>(raw));
-#else
-        (void)fn;
-#endif
-    };
-    connect(scrub_, &QSlider::sliderPressed, this, [this] { scrubbing_ = true; });
-    connect(scrub_, &QSlider::sliderReleased, this, [this] { scrubbing_ = false; });
-    connect(scrub_, &QSlider::valueChanged, this, [this, previewControl](int value) {
-        if (!scrubbing_) return;
-        const int64_t duration = mix_.previewDurationMs;
-        if (duration <= 0) return;
-        const int64_t target = static_cast<int64_t>(value) * duration / 1000;
-        previewControl([target](void* raw) {
-            obs_source_media_set_time(static_cast<obs_source_t*>(raw), target);
-        });
-    });
-
     auto* previewFooter = new QWidget(previewPage);
     previewFooter->setFixedHeight(metrics::kMonitorFooterHeight);
     previewFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
@@ -3421,7 +3376,6 @@ void MainWindow::tick() {
     bool gotThumbs = false;
     int activeCount = 0;
     int queuedCount = 0;
-    bool previewLive = false;
     bool triggeredNow = false;
 
     {
@@ -3460,7 +3414,6 @@ void MainWindow::tick() {
 
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             auto& rt = mix_.layers[l];
-            if (mix_.preview.clip && rt.clip_id == mix_.preview.clip->id) previewLive = true;
             if (rt.queuedClear && clock_.beat() >= rt.queued_beat) {
                 rt.active.reset();
                 rt.clip_id = 0;
@@ -3541,36 +3494,6 @@ void MainWindow::tick() {
                 thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
             }
             gotThumbs = true;
-        }
-
-        const bool previewControllable = mix_.previewHasClip && !previewLive;
-        if (scrub_ &&
-            (lastPreviewControllable_ != previewControllable || lastPreviewLive_ != previewLive)) {
-            scrub_->setEnabled(previewControllable);
-            scrub_->setToolTip(
-                previewLive ? QStringLiteral("Preview shares the live decoder; scrub the clip "
-                                             "in the Clip panel")
-                            : QStringLiteral("Scrub the preview clip"));
-            lastPreviewControllable_ = previewControllable;
-            lastPreviewLive_ = previewLive;
-        }
-        if (scrub_ && previewTime_) {
-            if (mix_.previewHasClip) {
-                const double duration = static_cast<double>(mix_.previewDurationMs) / 1000.0;
-                const double position =
-                    scrubbing_ && duration > 0.0
-                        ? (scrub_->value() / 1000.0) * duration
-                        : static_cast<double>(mix_.previewTimeMs) / 1000.0;
-                previewTime_->setText(
-                    QStringLiteral("%1s / %2s").arg(position, 0, 'f', 1).arg(duration, 0, 'f', 1));
-                if (!scrubbing_ && mix_.previewDurationMs > 0) {
-                    QSignalBlocker block(scrub_);
-                    scrub_->setValue(static_cast<int>(1000.0 * mix_.previewTimeMs /
-                                                      mix_.previewDurationMs));
-                }
-            } else {
-                previewTime_->setText(QStringLiteral("0.0s / 0.0s"));
-            }
         }
 
         if (studioMode_ && triggeredNow) render::takeProgram(mix_);
