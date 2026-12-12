@@ -2102,3 +2102,23 @@ item hanya menghentikan visual, bukan monitoring audio source yang di-cache.
   menutup jalur audio native (ffmpeg/media, kamera, browser) yang tidak lewat stretcher.
 - Contoh uji: dua clip video di satu layer, trigger kolom 1 lalu kolom 2 ? log berubah dari
   `out clip=1` ke `native silenced clip=1` + `out clip=2`.
+
+## Files tab gaya Resolume - selesai
+
+Tab **Files** tidak lagi memakai sidebar Favorites + grid thumbnail. Tampilannya mengikuti
+browser file Resolume:
+
+- **Bar atas**: tombol panah atas (parent folder), field path, tombol dropdown (favourites +
+  10 folder terakhir + Media folder), tombol hati (favourite folder aktif), dan tombol
+  list/grid. Hati berwarna mint saat folder aktif ada di favourites.
+- **Baris pencarian** penuh dengan ikon kaca pembesar di kiri; filter tetap "media only"
+  (disembunyikan dari UI, bisa dikembalikan lewat kode bila perlu).
+- **Daftar**: `QListView` mode list default (bukan ikon grid), baris 26 px, latar `#0B0B0B`,
+  teks 11 px, hover `#1A1A1A`, seleksi hijau `#233B33`. Folder memakai glyph segitiga
+  `?` + ikon folder monokrom; file memakai ikon dokumen monokrom (bukan ikon sistem
+  berwarna).
+- **Ikon**: folder/file digambar sendiri lewat `FileFilterProxy::data(DecorationRole)`
+  supaya warnanya konsisten dengan tema.
+- Favourites sidebar lama tetap hidup secara internal (untuk helper favourite/context
+  menu), tetapi tidak ditampilkan; aksesnya lewat tombol hati dan dropdown path.
+- Drag file ke cell dan dobel-klik untuk menambah tetap sama.

@@ -20,10 +20,17 @@
 #include <QSortFilterProxyModel>
 #include <QStandardPaths>
 #include <QToolButton>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
+#include <QStyle>
+#include <QMenu>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+
+#include "ui/resolume_theme.h"
 
 namespace rona::ui {
 namespace {
@@ -67,6 +74,90 @@ QString favoriteLabel(const QString& path) {
     return name.isEmpty() ? QDir::toNativeSeparators(path) : name;
 }
 
+QIcon magnifierIcon() {
+    QPixmap pixmap(14, 14);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QColor("#8E8E93"), 1.4));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(QRectF(2.2, 2.2, 7.6, 7.6));
+    painter.drawLine(QPointF(8.4, 8.4), QPointF(12.0, 12.0));
+    painter.end();
+    return QIcon(pixmap);
+}
+
+QIcon folderGlyph() {
+    static const QIcon icon = [] {
+        QPixmap pixmap(16, 16);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor("#C8C8C8"), 1.0));
+        painter.setBrush(QColor("#8E8E8E"));
+        QPainterPath path;
+        path.moveTo(2.0, 4.5);
+        path.lineTo(6.2, 4.5);
+        path.lineTo(7.6, 6.0);
+        path.lineTo(14.0, 6.0);
+        path.lineTo(14.0, 12.5);
+        path.lineTo(2.0, 12.5);
+        path.closeSubpath();
+        painter.drawPath(path);
+        painter.end();
+        return QIcon(pixmap);
+    }();
+    return icon;
+}
+
+QIcon fileGlyph() {
+    static const QIcon icon = [] {
+        QPixmap pixmap(16, 16);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor("#B8B8B8"), 1.0));
+        painter.setBrush(Qt::NoBrush);
+        QPainterPath page;
+        page.moveTo(3.5, 2.0);
+        page.lineTo(10.0, 2.0);
+        page.lineTo(12.5, 4.5);
+        page.lineTo(12.5, 14.0);
+        page.lineTo(3.5, 14.0);
+        page.closeSubpath();
+        painter.drawPath(page);
+        painter.drawLine(QPointF(10.0, 2.0), QPointF(10.0, 4.5));
+        painter.drawLine(QPointF(10.0, 4.5), QPointF(12.5, 4.5));
+        painter.end();
+        return QIcon(pixmap);
+    }();
+    return icon;
+}
+
+QIcon heartIcon(bool filled) {
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QPainterPath path;
+    path.moveTo(8.0, 13.4);
+    path.cubicTo(1.2, 8.8, 1.2, 4.6, 4.3, 3.3);
+    path.cubicTo(6.2, 2.5, 7.6, 3.7, 8.0, 4.7);
+    path.cubicTo(8.4, 3.7, 9.8, 2.5, 11.7, 3.3);
+    path.cubicTo(14.8, 4.6, 14.8, 8.8, 8.0, 13.4);
+    path.closeSubpath();
+    if (filled) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#80FFD2"));
+    } else {
+        painter.setPen(QPen(QColor("#B8B8B8"), 1.1));
+        painter.setBrush(Qt::NoBrush);
+    }
+    painter.drawPath(path);
+    painter.end();
+    return QIcon(pixmap);
+}
+
 QString startDirectory() {
     static const QStandardPaths::StandardLocation locations[] = {
         QStandardPaths::MoviesLocation,
@@ -102,6 +193,29 @@ public:
         invalidateFilter();
     }
 
+    QVariant data(const QModelIndex& index, int role) const override {
+        if ((role == Qt::DisplayRole || role == Qt::DecorationRole) && index.isValid()) {
+            auto* fs = qobject_cast<QFileSystemModel*>(sourceModel());
+            if (fs) {
+                const QModelIndex source = mapToSource(index);
+                if (fs->isDir(source)) {
+                    if (role == Qt::DisplayRole)
+                        return QStringLiteral("\u25b8  ") + fs->fileName(source);
+                    return folderGlyph();
+                }
+                if (role == Qt::DecorationRole) return fileGlyph();
+            }
+        }
+        if (role == Qt::DecorationRole && index.isValid()) {
+            auto* fs = qobject_cast<QFileSystemModel*>(sourceModel());
+            if (fs) {
+                const QModelIndex source = mapToSource(index);
+                return fs->isDir(source) ? folderGlyph() : fileGlyph();
+            }
+        }
+        return QSortFilterProxyModel::data(index, role);
+    }
+
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override {
         auto* fs = qobject_cast<QFileSystemModel*>(sourceModel());
@@ -132,9 +246,9 @@ private:
 };
 
 FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
-    auto* root = new QHBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 6);
-    root->setSpacing(6);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     // --- favorites ---------------------------------------------------------
     auto* side = new QWidget(this);
@@ -170,70 +284,97 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     favorites_->setContextMenuPolicy(Qt::CustomContextMenu);
     favorites_->setUniformItemSizes(true);
     sideLayout->addWidget(favorites_, 1);
-    root->addWidget(side);
+    // The favourites list is no longer a sidebar (Resolume keeps it behind the heart and
+    // the path dropdown); it stays alive so the existing favourite helpers keep working.
+    side->hide();
 
     // --- navigation and files ---------------------------------------------
     auto* main = new QVBoxLayout();
-    main->setContentsMargins(0, 0, 0, 0);
+    main->setContentsMargins(6, 4, 6, 6);
     main->setSpacing(4);
 
     auto* navigation = new QHBoxLayout();
-    navigation->setSpacing(4);
+    navigation->setSpacing(3);
+    const QString buttonStyle = QStringLiteral(
+        "QToolButton{border:1px solid %1;background:%2;color:#D8D8D8;font-size:12px;"
+        "padding:0;}")
+                                   .arg(QLatin1String(resolume::kBorder))
+                                   .arg(QLatin1String(resolume::kPanel));
+    const QString buttonHover = QStringLiteral(
+        "QToolButton:hover{background:#222222;color:#FFFFFF;}");
     auto* back = new QToolButton(this);
-    back->setText(QStringLiteral("Back"));
-    back->setToolTip(QStringLiteral("Previous folder"));
-    auto* up = new QToolButton(this);
-    up->setText(QStringLiteral("Up"));
-    up->setToolTip(QStringLiteral("Parent folder"));
+    back->hide();
     auto* home = new QToolButton(this);
-    home->setText(QStringLiteral("Home"));
-    home->setToolTip(QStringLiteral("Media folder"));
-    const QString navStyle = QStringLiteral(
-        "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:10px;padding:2px 7px;}"
-        "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}");
-    back->setStyleSheet(navStyle);
-    up->setStyleSheet(navStyle);
-    home->setStyleSheet(navStyle);
-    navigation->addWidget(back);
-    navigation->addWidget(up);
-    navigation->addWidget(home);
+    home->hide();
+    auto* up = new QToolButton(this);
+    up->setText(QStringLiteral("\u2191"));
+    up->setToolTip(QStringLiteral("Parent folder"));
+    up->setFixedSize(26, 24);
+    up->setStyleSheet(buttonStyle + buttonHover);
 
     pathEdit_ = new QLineEdit(this);
     pathEdit_->setPlaceholderText(QStringLiteral("Folder path"));
+    pathEdit_->setFixedHeight(24);
     pathEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:10px;padding:2px 5px;}"));
+        "QLineEdit{border:1px solid %1;background:%2;color:#D8D8D8;font-size:11px;"
+        "padding:0 6px;}")
+                                 .arg(QLatin1String(resolume::kBorder))
+                                 .arg(QLatin1String(resolume::kPanel)));
+    auto* historyButton = new QToolButton(this);
+    historyButton->setText(QStringLiteral("\u25be"));
+    historyButton->setToolTip(QStringLiteral("Favourites and recent folders"));
+    historyButton->setFixedSize(22, 24);
+    historyButton->setStyleSheet(buttonStyle + buttonHover);
+
+    favoriteButton_ = new QToolButton(this);
+    favoriteButton_->setCheckable(true);
+    favoriteButton_->setFixedSize(26, 24);
+    favoriteButton_->setIconSize(QSize(14, 14));
+    favoriteButton_->setIcon(heartIcon(false));
+    favoriteButton_->setToolTip(QStringLiteral("Add or remove the current folder"));
+    favoriteButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#8E8E93;padding:0;}"
+        "QToolButton:hover{background:#1E1E1E;}"
+        "QToolButton:checked{background:transparent;}"));
+
+    auto* viewButton = new QToolButton(this);
+    viewButton->setFixedSize(26, 24);
+    viewButton->setToolTip(QStringLiteral("List / grid"));
+    viewButton->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#D8D8D8;padding:0;}"
+        "QToolButton:hover{background:#1E1E1E;}"));
+
+    navigation->addWidget(up);
     navigation->addWidget(pathEdit_, 1);
+    navigation->addWidget(historyButton);
+    navigation->addWidget(favoriteButton_);
+    navigation->addWidget(viewButton);
     main->addLayout(navigation);
 
-    auto* filters = new QHBoxLayout();
-    filters->setSpacing(6);
     searchEdit_ = new QLineEdit(this);
-    searchEdit_->setPlaceholderText(QStringLiteral("Search media..."));
+    searchEdit_->setPlaceholderText(QStringLiteral("Search"));
+    searchEdit_->setFixedHeight(24);
+    searchEdit_->addAction(magnifierIcon(), QLineEdit::LeadingPosition);
     searchEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:10px;padding:2px 5px;}"));
+        "QLineEdit{border:1px solid %1;background:%2;color:#D8D8D8;font-size:11px;"
+        "padding:0 6px;}")
+                                   .arg(QLatin1String(resolume::kBorder))
+                                   .arg(QLatin1String(resolume::kPanel)));
     mediaOnly_ = new QCheckBox(QStringLiteral("Media only"), this);
     mediaOnly_->setChecked(true);
-    mediaOnly_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-    auto* hint = new QLabel(QStringLiteral("drag to a cell · double-click to add"), this);
-    hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
-    filters->addWidget(searchEdit_, 1);
-    filters->addWidget(mediaOnly_);
-    filters->addWidget(hint);
-    main->addLayout(filters);
+    mediaOnly_->hide();
+    main->addWidget(searchEdit_);
 
     view_ = new QListView(this);
-    view_->setViewMode(QListView::IconMode);
-    view_->setFlow(QListView::LeftToRight);
-    view_->setWrapping(true);
+    view_->setViewMode(QListView::ListMode);
+    view_->setFlow(QListView::TopToBottom);
+    view_->setWrapping(false);
     view_->setResizeMode(QListView::Adjust);
     view_->setMovement(QListView::Static);
     view_->setUniformItemSizes(true);
-    view_->setGridSize(QSize(104, 82));
-    view_->setIconSize(QSize(48, 48));
-    view_->setWordWrap(true);
+    view_->setIconSize(QSize(16, 16));
+    view_->setSpacing(0);
+    view_->setWordWrap(false);
     view_->setTextElideMode(Qt::ElideMiddle);
     view_->setSelectionMode(QAbstractItemView::SingleSelection);
     view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -243,12 +384,48 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     view_->setAcceptDrops(false);
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
     view_->setStyleSheet(QStringLiteral(
-        "QListView{background:#0D0D0E;border:1px solid #232326;border-radius:4px;"
-        "color:#D8D8DC;font-size:10px;outline:none;}"
-        "QListView::item{padding:3px;}"
-        "QListView::item:selected{background:#17302B;color:#8EF6EC;border-radius:4px;}"));
+        "QListView{background:#0B0B0B;border:none;color:#D8D8D8;font-size:11px;"
+        "outline:none;}"
+        "QListView::item{height:26px;padding:0 4px;border:none;}"
+        "QListView::item:hover{background:#1A1A1A;}"
+        "QListView::item:selected{background:#233B33;color:#E8FFF8;}"));
     main->addWidget(view_, 1);
     root->addLayout(main, 1);
+
+    bool gridView = false;
+    auto applyViewMode = [this, viewButton, &gridView] {
+        view_->setViewMode(gridView ? QListView::IconMode : QListView::ListMode);
+        view_->setFlow(gridView ? QListView::LeftToRight : QListView::TopToBottom);
+        view_->setWrapping(gridView);
+        view_->setIconSize(gridView ? QSize(48, 48) : QSize(16, 16));
+        view_->setGridSize(gridView ? QSize(104, 82) : QSize(0, 26));
+        view_->setWordWrap(gridView);
+        viewButton->setIcon(style()->standardIcon(
+            gridView ? QStyle::SP_FileDialogListView : QStyle::SP_FileDialogDetailedView));
+    };
+    applyViewMode();
+    connect(viewButton, &QToolButton::clicked, this, [applyViewMode, &gridView] {
+        gridView = !gridView;
+        applyViewMode();
+    });
+    connect(historyButton, &QToolButton::clicked, this, [this, historyButton] {
+        QMenu menu(this);
+        for (const QString& path : favoritePaths_) {
+            QAction* action = menu.addAction(QStringLiteral("\u2665  %1").arg(favoriteLabel(path)));
+            connect(action, &QAction::triggered, this, [this, path] { navigateTo(path); });
+        }
+        if (!favoritePaths_.isEmpty() && !history_.isEmpty()) menu.addSeparator();
+        for (int i = history_.size() - 1, shown = 0; i >= 0 && shown < 10; --i, ++shown) {
+            const QString path = history_[i];
+            QAction* action = menu.addAction(QStringLiteral("\u21b3  %1").arg(
+                QDir::toNativeSeparators(path)));
+            connect(action, &QAction::triggered, this, [this, path] { navigateTo(path); });
+        }
+        menu.addSeparator();
+        QAction* homeAction = menu.addAction(QStringLiteral("Media folder"));
+        connect(homeAction, &QAction::triggered, this, [this] { navigateTo(startDirectory()); });
+        menu.exec(historyButton->mapToGlobal(QPoint(0, historyButton->height())));
+    });
 
     model_ = new QFileSystemModel(this);
     model_->setReadOnly(true);
@@ -401,6 +578,7 @@ void FileBrowser::updateFavoriteButton() {
     const bool favorite = isFavorite(currentPath_);
     const QSignalBlocker block(favoriteButton_);
     favoriteButton_->setChecked(favorite);
+    favoriteButton_->setIcon(heartIcon(favorite));
     favoriteButton_->setToolTip(favorite
                                     ? QStringLiteral("Remove current folder from favorites")
                                     : QStringLiteral("Add current folder to favorites"));
