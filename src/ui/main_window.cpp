@@ -3832,6 +3832,10 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         core::Clip& clip = *comp_.layers[layer].clips[column];
         clip.resize_mode = clipResizeFromFitMode(mode);
+        // An explicit Resize box wins over the mode in the renderer, so choosing a mode
+        // clears the box; otherwise Fit/Fill/Stretch would look like nothing happened.
+        clip.width = 0;
+        clip.height = 0;
         if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
             previewCell_->second == static_cast<size_t>(column))
             mix_.preview.clip = clip;
