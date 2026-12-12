@@ -56,6 +56,10 @@ public:
     /// How the canvas is presented inside this monitor. Fit by default; the composition
     /// itself is never affected by a monitor's size or mode.
     void setFitMode(rona::core::FitMode mode);
+    /// View zoom on top of the fit mode (mouse wheel). 1 = the fit mode's own scale.
+    void setZoom(float zoom, float panX = 0.0f, float panY = 0.0f);
+    void resetZoom();
+    float zoom() const { return zoom_; }
     rona::core::FitMode fitMode() const { return fitMode_; }
     /// Canvas destination inside the widget, in the given size's pixels.
     rona::core::FitRegion canvasRegion(float viewW, float viewH) const;
@@ -127,6 +131,9 @@ private:
     uint32_t background_ = 0xFF101014u;
     FitModeCallback fitModeChanged_;
     rona::core::FitMode fitMode_ = rona::core::FitMode::Fit;
+    float zoom_ = 1.0f;
+    float panX_ = 0.0f;
+    float panY_ = 0.0f;
     bool programCanvas_ = false;
     bool selectionCanvas_ = false;
     TransformHandler transformPress_;

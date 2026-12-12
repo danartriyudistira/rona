@@ -2003,3 +2003,17 @@ sendiri sehingga bisa dipindah, di-float, atau ditab secara independen.
 - **Perbaikan deteksi tab**: `refreshDockHeaders` kini memakai `tabifiedDockWidgets()` bukan
   mencocokkan teks tab, sehingga tab "Composition" di kiri tidak lagi membuat panel
   Composition Monitor kehilangan title bar.
+
+## Zoom monitor dengan scroll - selesai
+
+- **Scroll di atas Preview atau Composition Monitor** memperbesar/memperkecil tampilan
+  kanvas (0.1x - 10x). Titik di bawah kursor tetap di tempat (zoom ke arah kursor), di atas
+  mode Fit/Fill/1:1/Stretch yang sedang aktif; komposisi tidak berubah, hanya cara monitor
+  menampilkannya.
+- **Klik kanan tetap menu yang lama** (Fit, Fill, 1:1 pixels, Stretch) dan sekarang punya
+  tambahan **Reset zoom (100%) ? now N%**; item disabled saat zoom 100%.
+- Mengganti mode fit (tombol Fit di footer atau menu) mereset zoom ke 100%.
+- Zoom ikut dipakai untuk hit-testing transform (`mapToComposition` memakai `canvasRegion`),
+  jadi gizmo dan pointer tetap sinkron saat diperbesar.
+- Jendela Interactive tetap meneruskan scroll ke halaman (PreviewDisplay hanya zoom bila
+  tidak punya interaction source, dan InteractWindow-lah yang memasangnya).

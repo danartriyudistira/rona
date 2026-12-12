@@ -102,13 +102,38 @@ void PreviewDisplay::updateViewSize() {
 }
 
 core::FitRegion PreviewDisplay::canvasRegion(float viewW, float viewH) const {
-    return core::fitRegion(static_cast<float>(std::max(compW_, 0)),
-                           static_cast<float>(std::max(compH_, 0)), viewW, viewH, fitMode_);
+    const core::FitRegion base =
+        core::fitRegion(static_cast<float>(std::max(compW_, 0)),
+                        static_cast<float>(std::max(compH_, 0)), viewW, viewH, fitMode_);
+    if (!base.valid()) return base;
+    core::FitRegion zoomed;
+    zoomed.w = base.w * zoom_;
+    zoomed.h = base.h * zoom_;
+    // The fit region is centred in the view; zoom and pan keep that centre as the anchor.
+    zoomed.x = viewW * 0.5f + panX_ - zoomed.w * 0.5f;
+    zoomed.y = viewH * 0.5f + panY_ - zoomed.h * 0.5f;
+    return zoomed;
 }
+
+void PreviewDisplay::setZoom(float zoom, float panX, float panY) {
+    const float clamped = std::clamp(zoom, 0.1f, 10.0f);
+    if (std::fabs(clamped - zoom_) < 0.0001f && std::fabs(panX - panX_) < 0.5f &&
+        std::fabs(panY - panY_) < 0.5f)
+        return;
+    zoom_ = clamped;
+    panX_ = panX;
+    panY_ = panY;
+    update();
+}
+
+void PreviewDisplay::resetZoom() { setZoom(1.0f, 0.0f, 0.0f); }
 
 void PreviewDisplay::setFitMode(core::FitMode mode) {
     if (fitMode_ == mode) return;
     fitMode_ = mode;
+    zoom_ = 1.0f;
+    panX_ = 0.0f;
+    panY_ = 0.0f;
     if (fitModeChanged_) fitModeChanged_();
     update();
 }
@@ -131,6 +156,11 @@ void PreviewDisplay::contextMenuEvent(QContextMenuEvent* event) {
     addMode(QStringLiteral("Fill (crop)"), core::FitMode::Fill);
     addMode(QStringLiteral("1:1 pixels"), core::FitMode::OneToOne);
     addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
+    menu.addSeparator();
+    QAction* resetZoomAction = menu.addAction(
+        QStringLiteral("Reset zoom (100%) \u00b7 now %1%").arg(qRound(zoom_ * 100.0f)));
+    resetZoomAction->setEnabled(std::fabs(zoom_ - 1.0f) > 0.001f);
+    connect(resetZoomAction, &QAction::triggered, this, [this] { resetZoom(); });
     if (transformEditing_) {
         menu.addSeparator();
         QAction* safe = menu.addAction(QStringLiteral("Safe area (90%)"));
@@ -390,7 +420,32 @@ void PreviewDisplay::wheelEvent(QWheelEvent* event) {
 #if defined(RONA_HAVE_OBS)
     auto* source = static_cast<obs_source_t*>(interaction_);
     if (!source) {
-        QWidget::wheelEvent(event);
+        // Monitor view zoom: keep the point under the cursor fixed while the canvas is
+        // scaled on top of the current fit mode.
+        const float viewW = static_cast<float>(width());
+        const float viewH = static_cast<float>(height());
+        if (viewW <= 0.0f || viewH <= 0.0f || compW_ <= 0 || compH_ <= 0) {
+            QWidget::wheelEvent(event);
+            return;
+        }
+        const core::FitRegion before = canvasRegion(viewW, viewH);
+        if (!before.valid()) {
+            QWidget::wheelEvent(event);
+            return;
+        }
+        const float steps = static_cast<float>(event->angleDelta().y()) / 120.0f;
+        const float requested = zoom_ * std::pow(1.15f, steps);
+        const float next = std::clamp(requested, 0.1f, 10.0f);
+        const float factor = next / zoom_;
+        const QPointF cursor = event->position();
+        const float centerX = before.x + before.w * 0.5f;
+        const float centerY = before.y + before.h * 0.5f;
+        const float newCenterX =
+            static_cast<float>(cursor.x()) + (centerX - static_cast<float>(cursor.x())) * factor;
+        const float newCenterY =
+            static_cast<float>(cursor.y()) + (centerY - static_cast<float>(cursor.y())) * factor;
+        setZoom(next, newCenterX - viewW * 0.5f, newCenterY - viewH * 0.5f);
+        event->accept();
         return;
     }
     int32_t x = 0;
