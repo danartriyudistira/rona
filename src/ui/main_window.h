@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPixmap>
@@ -161,6 +162,11 @@ private:
     void duplicateClip(int layer, int column);
     void renameClip(int layer, int column);
     void setClipColor(int layer, int column, int color);
+    /// Resolume-style still thumbnails: capture the clip's current frame once, or load a
+    /// custom image. Neither path refreshes on a timer.
+    void updateClipThumbnail(int layer, int column);
+    void customClipThumbnail(int layer, int column);
+    void setClipThumbnailImage(uint64_t clipId, const QImage& image);
     void resetClipSpeed(int layer, int column);
     void advanceAutopilotLocked(size_t layer, const core::Clip& clip);
     void applyTriggerLocked(int layer, int column);
@@ -398,12 +404,16 @@ private:
     /// Cached widget state, so the 30 Hz tick only touches widgets that actually changed.
     int lastBeatDot_ = -1;
     int lastMasterPct_ = -1;
+    QString lastStatusText_;
+    double nextStatusUpdate_ = 0.0;
     bool livePreview_ = true;
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
     bool layoutRestored_ = false;
     std::vector<ClipCell*> cells_;
     std::unordered_map<uint64_t, QPixmap> thumbs_;
+    /// PNG copy of every clip thumbnail, so the project can store them in its package.
+    std::unordered_map<uint64_t, QByteArray> thumbPng_;
     std::vector<ColumnHeader*> headers_;
     std::vector<LayerStrip*> strips_;
     int selectedLayer_ = -1;

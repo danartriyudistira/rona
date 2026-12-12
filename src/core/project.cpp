@@ -27,6 +27,7 @@ namespace fs = std::filesystem;
 constexpr const char* kManifest = ".package/manifest.json";
 constexpr const char* kComposition = "visuals/composition.json";
 constexpr const char* kMediaPrefix = "visuals/media/";
+constexpr const char* kThumbPrefix = "thumbnails/";
 
 std::string isoNow() {
     std::time_t now = std::time(nullptr);
@@ -337,7 +338,8 @@ bool zipAdd(mz_zip_archive& zip, const std::string& name, const void* data, size
 
 } // namespace
 
-ProjectResult saveProject(const std::string& path, const Composition& comp) {
+ProjectResult saveProject(const std::string& path, const Composition& comp,
+                          const ThumbnailMap* thumbnails) {
     ProjectResult result;
 
     json composition = comp;
@@ -428,6 +430,18 @@ ProjectResult saveProject(const std::string& path, const Composition& comp) {
         if (!ok) result.error = "could not add " + entry + " to the project";
     }
 
+    // Clip thumbnails are a still each, not media; PNG compresses far better than the raw
+    // pixels, so they go in with compression.
+    if (thumbnails) {
+        for (const auto& [clipId, png] : *thumbnails) {
+            if (!ok) break;
+            if (png.empty()) continue;
+            const std::string entry = std::string(kThumbPrefix) + std::to_string(clipId) + ".png";
+            ok = zipAdd(zip, entry, png.data(), png.size(), MZ_DEFAULT_COMPRESSION);
+            if (!ok) result.error = "could not add " + entry + " to the project";
+        }
+    }
+
     if (ok) {
         ok = mz_zip_writer_finalize_archive(&zip) == MZ_TRUE;
         if (!ok) result.error = "could not finalize the project archive";
@@ -438,7 +452,8 @@ ProjectResult saveProject(const std::string& path, const Composition& comp) {
     return result;
 }
 
-ProjectResult loadProject(const std::string& path, Composition& comp) {
+ProjectResult loadProject(const std::string& path, Composition& comp,
+                          ThumbnailMap* thumbnails) {
     ProjectResult result;
 
     mz_zip_archive zip{};
@@ -484,6 +499,23 @@ ProjectResult loadProject(const std::string& path, Composition& comp) {
         char name[512]{};
         if (mz_zip_reader_get_filename(&zip, i, name, sizeof(name)) == 0) continue;
         const std::string entry(name);
+        if (thumbnails && entry.rfind(kThumbPrefix, 0) == 0) {
+            const std::string file = entry.substr(std::string(kThumbPrefix).size());
+            if (file.size() <= 4 || file.compare(file.size() - 4, 4, ".png") != 0) continue;
+            uint64_t clipId = 0;
+            try {
+                clipId = std::stoull(file.substr(0, file.size() - 4));
+            } catch (const std::exception&) {
+                continue;
+            }
+            size_t size = 0;
+            void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
+            if (!data) continue;
+            const auto* bytes = static_cast<const uint8_t*>(data);
+            (*thumbnails)[clipId] = std::vector<uint8_t>(bytes, bytes + size);
+            mz_free(data);
+            continue;
+        }
         if (entry.rfind(kMediaPrefix, 0) != 0) continue;
 
         size_t size = 0;

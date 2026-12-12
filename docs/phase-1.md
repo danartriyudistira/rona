@@ -2150,3 +2150,20 @@ browser file Resolume:
   dan event media error; gate per-tick tetap menutup clear/eject/ended lain.
 - Verifikasi: `effect-scopes.rona` menampilkan composition penuh (biru) pada 56 fps;
   tes 1082 assertions / 56 test cases lulus.
+
+## Thumbnail clip gaya Resolume + perbaikan beban UI - selesai
+
+- Thumbnail clip sekarang **still**: capture sekali saat clip pertama tampil (setelah
+  sumber punya frame, delay ~0.15 s agar tidak menyimpan frame hitam), tanpa refresh timer.
+  Renderer tidak lagi melakukan readback 160x90 tiap 1-5 detik.
+- Klik kanan clip -> **Thumbnail** -> **Update Thumbnail** (capture dari source berjalan,
+  juga untuk clip yang tidak sedang live) atau **Custom Thumbnail...** (file gambar,
+  dipotong 16:9 160x90).
+- Thumbnail disimpan sebagai `thumbnails/<clip id>.png` di dalam package `.rona`
+  (`saveProject`/`loadProject` menerima `ThumbnailMap` opsional) dan dipulihkan saat proyek
+  dibuka; renderer diberi tahu lewat `knownThumbs` agar tidak capture ulang.
+- Perbaikan performa UI: `refreshDockHeaders` hanya men-style judul dock sekali, memindai
+  QTabBar sekali per pass, dan timer-nya di-debounce 250 ms; status bar dibatasi 10 Hz dan
+  hanya di-set saat teks berubah. Penyebab beban 73% core pada komposisi kosong.
+- Hasil ukur 720p satu core: kosong 75% -> 14%; Test Card statis 100% -> 14%; Lines
+  152% -> 46%; effect-scopes 177% -> 49%. Test: 1102 assertions / 58 test cases lulus.

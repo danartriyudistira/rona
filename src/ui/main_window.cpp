@@ -1,5 +1,6 @@
 #include "ui/main_window.h"
 
+#include <QBuffer>
 #include <QColor>
 #include <QApplication>
 #include <QButtonGroup>
@@ -68,6 +69,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1071,7 +1073,9 @@ void MainWindow::buildUi() {
     // single refresh instead of racing addDockWidget/tabifyDockWidget.
     dockHeaderTimer_ = new QTimer(this);
     dockHeaderTimer_->setSingleShot(true);
-    dockHeaderTimer_->setInterval(30);
+    // Debounce: dock headers only need refreshing after the layout settles, not on every
+    // layout request the status bar produces.
+    dockHeaderTimer_->setInterval(250);
     connect(dockHeaderTimer_, &QTimer::timeout, this, &MainWindow::refreshDockHeaders);
 
     // --- menus ---
@@ -2339,18 +2343,24 @@ void MainWindow::finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos) {
     refreshDockHeaders();
 }
 
+static int g_dockRefreshCount = 0;
+static int g_statusSetCount = 0;
+
 void MainWindow::refreshDockHeaders() {
     if (!compositionDock_) return;
+    ++g_dockRefreshCount;
     const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
                                        layerDock_,       clipDock_,       sourcesDock_,
                                        filesDock_,       groupDock_,      effectsDock_};
+    // Walk the tab bars once, not once per dock.
+    const QList<QTabBar*> tabBars = findChildren<QTabBar*>();
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         // Membership must come from the dock, not the tab text: the left inspector has a
         // "Composition" tab while the program monitor is also called Composition.
         const bool tabbed = !dock->isFloating() && !tabifiedDockWidgets(dock).isEmpty();
         if (tabbed) {
-            for (QTabBar* bar : findChildren<QTabBar*>()) {
+            for (QTabBar* bar : tabBars) {
                 if (!bar || !bar->isVisible() ||
                     bar->metaObject()->className() != QLatin1String("QMainWindowTabBar"))
                     continue;
@@ -2375,10 +2385,17 @@ void MainWindow::refreshDockHeaders() {
                 auto* empty = new QWidget(dock);
                 empty->setFixedHeight(0);
                 dock->setTitleBarWidget(empty);
+                dock->setProperty("ronaTitleStyled", false);
             }
         } else if (current) {
             dock->setTitleBarWidget(nullptr);
-            styleDockTitle(dock);
+            // setStyleSheet re-polishes the whole dock subtree. Doing that on every layout
+            // request (which the status bar tick triggers) burned a full core, so style the
+            // title once and remember it.
+            if (!dock->property("ronaTitleStyled").toBool()) {
+                styleDockTitle(dock);
+                dock->setProperty("ronaTitleStyled", true);
+            }
         }
     }
 }
@@ -3411,6 +3428,19 @@ void MainWindow::refreshGrid() {
     updateEdgeIndicators();
 }
 void MainWindow::tick() {
+    const bool prof = std::getenv("RONA_PROF") != nullptr;
+    const auto profStart = std::chrono::steady_clock::now();
+    double profAt = 0.0;
+    auto profMs = [&] {
+        const auto t = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(t - profStart).count();
+        const double since = ms - profAt;
+        profAt = ms;
+        return since;
+    };
+    double profMod = 0.0, profNode = 0.0, profVirt = 0.0, profSync = 0.0;
+    double profTransport = 0.0, profEnforce = 0.0, profAudio = 0.0, profGate = 0.0;
+
     const double now = static_cast<double>(elapsed_.nsecsElapsed()) / 1e9;
     double dt = lastTick_ > 0.0 ? now - lastTick_ : 0.0;
     lastTick_ = now;
@@ -3511,10 +3541,18 @@ void MainWindow::tick() {
                 .arg(clock_.beat(), 0, 'f', 1)
                 .arg(activeCount)
                 .arg(queuedCount) + audioStatusText();
-        if (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
-            status_->setText(statusNotice_);
-        else
-            status_->setText(bpmStatus);
+        // setText re-lays out the status bar and requests a window layout, which in turn
+        // wakes the dock-header pass. 10 Hz is plenty for a beat readout.
+        if (time_ >= nextStatusUpdate_ || statusNoticeUntil_ > time_) {
+            nextStatusUpdate_ = time_ + 0.1;
+            const QString statusText =
+                statusNoticeUntil_ > time_ && !statusNotice_.isEmpty() ? statusNotice_ : bpmStatus;
+            if (statusText != lastStatusText_) {
+                lastStatusText_ = statusText;
+                status_->setText(statusText);
+                ++g_statusSetCount;
+            }
+        }
 
         if (beatDots_[0]) {
             const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
@@ -3540,7 +3578,14 @@ void MainWindow::tick() {
                 if (thumb.width == 0 || thumb.height == 0) continue;
                 QImage image(thumb.rgba.data(), static_cast<int>(thumb.width),
                              static_cast<int>(thumb.height), QImage::Format_RGBA8888);
-                thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
+                const QImage still = image.copy();
+                thumbs_[thumb.clip_id] = QPixmap::fromImage(still);
+                QByteArray png;
+                QBuffer buffer(&png);
+                buffer.open(QIODevice::WriteOnly);
+                if (still.save(&buffer, "PNG") && !png.isEmpty())
+                    thumbPng_[thumb.clip_id] = png;
+                render::markThumbnailKnown(mix_, thumb.clip_id);
             }
             gotThumbs = true;
         }
@@ -3562,14 +3607,59 @@ void MainWindow::tick() {
 
     if (changed || gotThumbs) refreshGrid();
 
+    if (prof) profAt = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - profStart)
+                                 .count();
     updateClipModulation();
+    if (prof) profMod = profMs();
     updateNodeParamStream();
+    if (prof) profNode = profMs();
     updateVirtualInput();
+    if (prof) profVirt = profMs();
     syncTransformTarget();
+    if (prof) profSync = profMs();
     updateClipTransport();
+    if (prof) profTransport = profMs();
     enforceUiTransport();
+    if (prof) profEnforce = profMs();
     syncAudioEngine();
+    if (prof) profAudio = profMs();
     gateNativeAudio();
+    if (prof) profGate = profMs();
+
+    if (prof) {
+        static double acc[9] = {};
+        static int profFrames = 0;
+        const double total = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - profStart)
+                                 .count();
+        acc[0] += total;
+        acc[1] += profMod;
+        acc[2] += profNode;
+        acc[3] += profVirt;
+        acc[4] += profSync;
+        acc[5] += profTransport;
+        acc[6] += profEnforce;
+        acc[7] += profAudio;
+        acc[8] += profGate;
+        if (++profFrames >= 120) {
+            std::fprintf(stderr,
+                         "rona-prof tick=%.2f rest=%.2f mod=%.2f node=%.2f virt=%.2f "
+                         "sync=%.2f transport=%.2f enforce=%.2f audio=%.2f gate=%.2f "
+                         "dockRefresh=%d statusSet=%d\n",
+                         acc[0] / profFrames, acc[0] / profFrames - (acc[1] + acc[2] + acc[3] +
+                                                                     acc[4] + acc[5] + acc[6] +
+                                                                     acc[7] + acc[8]) / profFrames,
+                         acc[1] / profFrames, acc[2] / profFrames, acc[3] / profFrames,
+                         acc[4] / profFrames, acc[5] / profFrames, acc[6] / profFrames,
+                         acc[7] / profFrames, acc[8] / profFrames, g_dockRefreshCount,
+                         g_statusSetCount);
+            g_dockRefreshCount = 0;
+            g_statusSetCount = 0;
+            for (double& v : acc) v = 0.0;
+            profFrames = 0;
+        }
+    }
 }
 
 void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
@@ -3675,6 +3765,13 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         "Store this Website code page or node graph in the Sources browser"));
     connect(savePreset, &QAction::triggered, this,
             [this, layer, column] { saveSourcePreset(layer, column); });
+
+    // Thumbnail stays a still. Updating it is an explicit action, never a timer.
+    QMenu* thumbMenu = menu.addMenu(QStringLiteral("Thumbnail"));
+    connect(thumbMenu->addAction(QStringLiteral("Update Thumbnail")), &QAction::triggered,
+            this, [this, layer, column] { updateClipThumbnail(layer, column); });
+    connect(thumbMenu->addAction(QStringLiteral("Custom Thumbnail...")), &QAction::triggered,
+            this, [this, layer, column] { customClipThumbnail(layer, column); });
 
     QMenu* colorMenu = menu.addMenu(QStringLiteral("Color"));
     const char* colorNames[] = {"None", "Red", "Orange", "Yellow", "Green",
@@ -6357,6 +6454,7 @@ void MainWindow::resetProject() {
         // Clip ids restart from 1 in a new project; stale per-id state from the previous
         // project would leak into the new one (thumbnails, ended flags, pan cache).
         thumbs_.clear();
+        thumbPng_.clear();
         nativeMutedIds_.clear();
         nativePan_.clear();
         videoSync_.clear();
@@ -6368,6 +6466,8 @@ void MainWindow::resetProject() {
         audioStatusAt_ = -1.0;
         mix_.events.clear();
         mix_.thumbs.clear();
+        mix_.knownThumbs.clear();
+        mix_.thumbRequests.clear();
         mix_.previewCommands.clear();
         mix_.sourceUpdates.clear();
                 render::clearExternalPlayheads();
@@ -6407,7 +6507,8 @@ void MainWindow::openProject() {
 
 void MainWindow::openProjectPath(const QString& path) {
     core::Composition loaded;
-    const auto result = core::loadProject(path.toStdString(), loaded);
+    core::ThumbnailMap loadedThumbs;
+    const auto result = core::loadProject(path.toStdString(), loaded, &loadedThumbs);
     if (!result.ok) {
         std::fprintf(stderr, "rona: open failed: %s\n", result.error.c_str());
         setStatusNotice(QStringLiteral("Open failed: %1")
@@ -6432,6 +6533,8 @@ void MainWindow::openProjectPath(const QString& path) {
         mix_.resetGeneration++;
         mix_.events.clear();
         mix_.thumbs.clear();
+        mix_.knownThumbs.clear();
+        mix_.thumbRequests.clear();
         mix_.previewCommands.clear();
         mix_.sourceUpdates.clear();
         mix_.activeColumn = -1;
@@ -6458,6 +6561,19 @@ void MainWindow::openProjectPath(const QString& path) {
     rebuildCompositionEffects();
     // Clip ids restart from 1 in a loaded project; clear per-id state from the previous one.
     thumbs_.clear();
+    thumbPng_.clear();
+    // Restore the stills stored in the package, so the grid looks like it did on save and
+    // the renderer never re-captures a clip that already has one.
+    for (const auto& [clipId, png] : loadedThumbs) {
+        if (png.empty()) continue;
+        const QByteArray bytes(reinterpret_cast<const char*>(png.data()),
+                               static_cast<int>(png.size()));
+        const QImage image = QImage::fromData(bytes, "PNG");
+        if (image.isNull()) continue;
+        thumbPng_[clipId] = bytes;
+        thumbs_[clipId] = QPixmap::fromImage(image);
+        render::markThumbnailKnown(mix_, clipId);
+    }
     nativeMutedIds_.clear();
     nativePan_.clear();
     videoSync_.clear();
@@ -6916,7 +7032,14 @@ void MainWindow::saveProject(bool saveAs) {
         snapshot = comp_;
     }
 
-    const auto result = core::saveProject(path.toStdString(), snapshot);
+    core::ThumbnailMap thumbnails;
+    for (const auto& [clipId, png] : thumbPng_) {
+        if (png.isEmpty()) continue;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(png.constData());
+        thumbnails[clipId] = std::vector<uint8_t>(bytes, bytes + png.size());
+    }
+    const auto result = core::saveProject(path.toStdString(), snapshot,
+                                          thumbnails.empty() ? nullptr : &thumbnails);
     if (!result.ok) {
         setStatusNotice(QStringLiteral("Save failed: %1")
                             .arg(QString::fromStdString(result.error)),
@@ -7670,6 +7793,11 @@ void MainWindow::forgetClipState(uint64_t clipId) {
     render::silenceClip(clipId);
     if (clipId == nodeEditorClipId_) closeNodeEditor();
     thumbs_.erase(clipId);
+    thumbPng_.erase(clipId);
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        mix_.knownThumbs.erase(clipId);
+    }
     nativeMutedIds_.erase(clipId);
     nativePan_.erase(clipId);
     videoSync_.erase(clipId);
@@ -11182,6 +11310,65 @@ void MainWindow::setClipColor(int layer, int column, int color) {
     auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
     clips[column]->color = std::clamp(color, 0, 8);
+    refreshGrid();
+}
+
+void MainWindow::updateClipThumbnail(int layer, int column) {
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clipId = clips[column]->id;
+    }
+    if (clipId == 0) return;
+    render::requestThumbnail(mix_, clipId);
+    setStatusNotice(QStringLiteral("Capturing thumbnail from the running source..."), 2.5);
+}
+
+void MainWindow::customClipThumbnail(int layer, int column) {
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clipId = clips[column]->id;
+    }
+    if (clipId == 0) return;
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Custom thumbnail"), QString(),
+        QStringLiteral("Images (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*)"));
+    if (file.isEmpty()) return;
+    const QImage image(file);
+    if (image.isNull()) {
+        setStatusNotice(QStringLiteral("Could not read %1").arg(QFileInfo(file).fileName()),
+                        4.0);
+        return;
+    }
+    setClipThumbnailImage(clipId, image);
+    setStatusNotice(QStringLiteral("Custom thumbnail set"), 2.5);
+}
+
+void MainWindow::setClipThumbnailImage(uint64_t clipId, const QImage& image) {
+    if (clipId == 0 || image.isNull()) return;
+    // Thumbnails are 16:9 stills, filled the way Resolume fills a clip cell.
+    constexpr int kThumbW = 160;
+    constexpr int kThumbH = 90;
+    const QImage scaled = image.scaled(kThumbW, kThumbH, Qt::KeepAspectRatioByExpanding,
+                                       Qt::SmoothTransformation);
+    const QImage cell =
+        scaled.copy((scaled.width() - kThumbW) / 2, (scaled.height() - kThumbH) / 2,
+                    kThumbW, kThumbH)
+            .convertToFormat(QImage::Format_RGBA8888);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!cell.save(&buffer, "PNG") || png.isEmpty()) return;
+    thumbPng_[clipId] = png;
+    thumbs_[clipId] = QPixmap::fromImage(cell);
+    render::markThumbnailKnown(mix_, clipId);
     refreshGrid();
 }
 

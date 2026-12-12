@@ -123,6 +123,40 @@ TEST_CASE("project save/load round-trips composition and media") {
 
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("clip thumbnails round-trip inside the project package") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-thumb-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    const fs::path project = dir / "thumbs.rona";
+    auto comp = Composition::create_default();
+    comp.layers[0].clips[0] = Clip{};
+    comp.layers[0].clips[0]->id = 7;
+
+    ThumbnailMap thumbs;
+    thumbs[7] = {0x89, 0x50, 0x4E, 0x47, 1, 2, 3};
+    thumbs[99] = {0x89, 0x50, 0x4E, 0x47, 9};
+
+    REQUIRE(saveProject(project.string(), comp, &thumbs).ok);
+
+    Composition loaded;
+    ThumbnailMap restored;
+    REQUIRE(loadProject(project.string(), loaded, &restored).ok);
+    REQUIRE(restored.size() == 2);
+    REQUIRE(restored[7] == thumbs[7]);
+    REQUIRE(restored[99] == thumbs[99]);
+
+    // Without the optional map the project still opens and no thumbnails leak in.
+    Composition plain;
+    REQUIRE(loadProject(project.string(), plain).ok);
+    REQUIRE(plain.layers[0].clips[0]->id == 7);
+
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
     const json doc = {
         {"next_id", 1},

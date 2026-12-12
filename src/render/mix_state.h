@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <mutex>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 #include "core/gain.h"
@@ -106,6 +107,12 @@ struct MixState {
     std::vector<MixEvent> events;
     /// Captured thumbnails for the grid, drained by the UI each tick.
     std::vector<ThumbEvent> thumbs;
+    /// Clips whose thumbnail is already known (loaded from the project or captured once).
+    /// The renderer never refreshes these on its own: a clip thumbnail is a still. The
+    /// right-click menu asks for a new one explicitly.
+    std::unordered_set<uint64_t> knownThumbs;
+    /// Clip ids the UI asked to re-capture from the running source.
+    std::vector<uint64_t> thumbRequests;
     /// Preview transport commands, drained by the renderer each frame.
     std::vector<PreviewCommand> previewCommands;
     /// Live source settings updates, drained by the renderer each frame.
@@ -347,6 +354,21 @@ inline std::vector<ThumbEvent> takeThumbs(MixState& state) {
     std::vector<ThumbEvent> thumbs;
     thumbs.swap(state.thumbs);
     return thumbs;
+}
+
+/// Marks that a clip already has a thumbnail, so the renderer leaves its still alone.
+inline void markThumbnailKnown(MixState& state, uint64_t clipId) {
+    if (clipId == 0) return;
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    state.knownThumbs.insert(clipId);
+}
+
+/// Asks the renderer to grab the clip's current frame once (Resolume's Update Thumbnail).
+inline void requestThumbnail(MixState& state, uint64_t clipId) {
+    if (clipId == 0) return;
+    std::lock_guard<std::recursive_mutex> lock(state.mutex);
+    state.knownThumbs.erase(clipId);
+    state.thumbRequests.push_back(clipId);
 }
 
 inline std::vector<PreviewCommand> takePreviewCommands(MixState& state) {

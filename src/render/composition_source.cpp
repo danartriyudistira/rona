@@ -149,6 +149,8 @@ struct CompositionStub {
     gs_texrender_t* thumbTr = nullptr;
     gs_stagesurf_t* thumbStage = nullptr;
     std::unordered_map<uint64_t, double> captured;
+    /// Clips whose capture was scheduled but whose source has not produced a frame yet.
+    std::unordered_map<uint64_t, double> thumbPending;
     std::unordered_set<uint64_t> htmlPosters;
 
     /// Canvas render target. The composition is composed here at the project resolution and
@@ -685,18 +687,36 @@ ThumbEvent makeHtmlPoster(uint64_t clipId) {
     return event;
 }
 
-void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now) {
-    const char* sourceType = obs_source_get_id(source);
-    // Node graphs are edited live; a stale thumbnail would hide the new picture for up to
-    // the regular refresh interval. Other sources keep the cheaper cadence.
-    const double interval =
-        sourceType && std::strcmp(sourceType, "rona_nodes") == 0 ? 1.0 : 5.0;
-    const auto found = ctx->captured.find(clipId);
-    if (found != ctx->captured.end() && now - found->second < interval) return;
-    ctx->captured[clipId] = now;
+/// A clip thumbnail is a still, like Resolume's: capture it once when the clip first
+/// plays and leave it alone. The grid never pays for a per-frame or periodic readback.
+/// `force` is only used by the right-click "Update Thumbnail" action.
+void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now,
+                  bool force = false) {
+    (void)now;
+    if (!force) {
+        if (ctx->captured.count(clipId)) return;
+        if (g_mix) {
+            std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+            if (g_mix->knownThumbs.count(clipId)) {
+                ctx->captured.emplace(clipId, now);
+                return;
+            }
+        }
+        // A source created this frame has no texture yet: rendering it now would store a
+        // black still. Wait a few frames, then grab the clip's opening picture.
+        const auto pending = ctx->thumbPending.find(clipId);
+        if (pending == ctx->thumbPending.end()) {
+            ctx->thumbPending.emplace(clipId, now);
+            return;
+        }
+        if (now - pending->second < 0.15) return;
+    }
+    ctx->thumbPending.erase(clipId);
+    ctx->captured.emplace(clipId, now);
 
+    const char* sourceType = obs_source_get_id(source);
     if (sourceType && std::strcmp(sourceType, "browser_source") == 0) {
-        if (!ctx->htmlPosters.insert(clipId).second) return;
+        if (!ctx->htmlPosters.insert(clipId).second && !force) return;
         if (g_mix) {
             std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
             g_mix->thumbs.push_back(makeHtmlPoster(clipId));
@@ -1201,6 +1221,7 @@ void resetContext(CompositionStub* ctx) {
     ctx->selectionSource = nullptr;
     ctx->selectionFrameValid = false;
     ctx->captured.clear();
+    ctx->thumbPending.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
 }
@@ -1416,6 +1437,39 @@ void drawPreview(CompositionStub* ctx) {
     evictSources(ctx, view.time);
 }
 
+/// Serves the UI's "Update Thumbnail" requests: renders the clip's current frame into
+/// the thumbnail scene once, whether or not the clip is on a layer right now.
+void captureRequestedThumbs(CompositionStub* ctx) {
+    if (!g_mix || !g_mix->comp) return;
+    std::vector<uint64_t> requests;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        requests.swap(g_mix->thumbRequests);
+    }
+    if (requests.empty()) return;
+
+    for (uint64_t id : requests) {
+        core::Clip clip;
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+            for (const auto& layer : g_mix->comp->layers) {
+                for (const auto& slot : layer.clips) {
+                    if (slot && slot->id == id) {
+                        clip = *slot;
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found || !isObsClip(clip.source)) continue;
+        obs_source_t* source = sourceForClip(ctx, clip, ctx->time);
+        if (!source) continue;
+        syncClipEffects(source, clip.effects);
+        captureThumb(ctx, id, source, ctx->time, true);
+    }
+}
+
 /// Composes the project into `ctx->canvasTr` at the canvas resolution, once per video frame.
 /// Returns the texture, or nullptr until the project exists.
 gs_texture_t* renderCanvas(CompositionStub* ctx) {
@@ -1443,6 +1497,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         ctx->seenReset = view.reset_generation;
         resetContext(ctx);
     }
+    captureRequestedThumbs(ctx);
 
     ensureScene(ctx);
     if (!ctx->scene) return nullptr;

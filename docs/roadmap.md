@@ -55,8 +55,17 @@ panel, kategori Visual/Audio/MIDI.
 - Format `.rona` (package), undo/redo snapshot, autosave? (tidak), layout/preset,
   thumbnail clip, `.syntetika` compatibility.
 
+### Thumbnail clip (gaya Resolume) ? SELESAI
+- Thumbnail adalah **still**: diambil sekali saat clip pertama kali tampil (frame awal),
+  tidak pernah di-refresh timer. Renderer tidak lagi membaca balik 160x90 tiap 1?5 detik.
+- Klik kanan clip ? **Thumbnail** ? **Update Thumbnail** (capture dari source yang berjalan)
+  atau **Custom Thumbnail...** (unggah file gambar, dipotong 16:9).
+- Disimpan di dalam package `.rona` sebagai `thumbnails/<clip id>.png`, jadi grid kembali
+  sama saat proyek dibuka tanpa menjalankan clip.
+
+
 ### Test
-- **1082 assertions / 56 test cases** lulus.
+- **1102 assertions / 58 test cases** lulus.
 
 ---
 
@@ -66,11 +75,12 @@ panel, kategori Visual/Audio/MIDI.
 |---|---:|---:|
 | UI kosong (baseline) | 12–21% | 113 MB |
 | 1 source Nodes (Solid, sebelum cache) | 103% | 138 MB |
-| 1 source Nodes (Test Card statis, setelah cache) | 77% | 138 MB |
+| 1 source Nodes (Test Card statis, setelah cache + perbaikan layout) | 14% | 138 MB |
 | 3 layer Nodes (Solid/Checker/Pattern) | 184% | 143 MB |
 | 1 source Test Card + 6 efek clip (sebelum cache) | 184% | 181 MB |
 | 1 source Test Card + 6 efek clip (setelah cache) | 86% | 181 MB |
-| `effect-scopes` (1 clip blur + 1 layer + 2 composition) | 177% | 159 MB |
+| `effect-scopes` (clip+layer+composition effects, setelah perbaikan layout) | 49% | 159 MB |
+| Lines animasi (setelah perbaikan layout) | 46% | 138 MB |
 | Website code (1 halaman) | 118% | 475 MB |
 
 Catatan:
@@ -156,10 +166,22 @@ Ganti raster QPainter/QImage dengan offscreen GPU (QOpenGLFramebufferObject/QRhi
 
 ### O5. HTML/CEF
 - Batas maksimum halaman browser aktif + opsi unload saat tidak terlihat.
-- Thumbnail/poster tanpa memuat renderer penuh.
+- Thumbnail/poster tanpa memuat renderer penuh (thumbnail clip sudah still).
 - Bridge parameter/BPM/FFT agar halaman bisa menjadi source native-like (bukan sekadar
   iframe visual).
 **Target:** satu halaman <250 MB; dua halaman <400 MB.
+
+### O8. UI layout churn ? SELESAI
+Akar masalah beban CPU ternyata bukan renderer: thread UI (Qt) memakai ~73% satu core
+bahkan pada komposisi kosong. Dua pemicu utama:
+- `refreshDockHeaders()` memanggil `setStyleSheet` pada setiap dock yang tidak di-tab. Ini
+  me-repolish seluruh subtree widget dan dipicu ulang oleh setiap `LayoutRequest` ?
+  termasuk layout yang dibuat oleh `status_->setText` setiap tick.
+- Teks status bar di-set 30x/detik dengan string yang berubah (beat), memicu layout terus.
+Perbaikan: style judul dock hanya sekali (property `ronaTitleStyled`), daftar `QTabBar`
+dipindai sekali per pass, timer header di-debounce 250 ms, status bar dibatasi 10 Hz dan
+hanya di-set bila teks berubah. Hasil: komposisi kosong 75% ? **14%**, Test Card statis
+100% ? **14%**, Lines animasi 152% ? **46%**, effect-scopes 177% ? **49%**.
 
 ### O6. Komposisi/efek idle
 - Saat tidak ada layer aktif, tidak ada animasi, dan tidak ada perubahan parameter,
