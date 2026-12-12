@@ -1270,14 +1270,11 @@ void MainWindow::buildUi() {
     liveButton_->setCheckable(true);
     studioButton_ = new QPushButton(QStringLiteral("Studio"), previewPage);
     studioButton_->setCheckable(true);
-    auto* modeGroup = new QButtonGroup(this);
-    modeGroup->setExclusive(true);
-    modeGroup->addButton(liveButton_, 0);
-    modeGroup->addButton(studioButton_, 1);
-    connect(modeGroup, &QButtonGroup::idToggled, this, [this](int id, bool checked) {
-        if (!checked) return;
-        setStudioMode(id == 1);
-    });
+    // Live and Studio are independent: both can be on, which is live editing (preview shows
+    // the selection, program keeps following the live composition).
+    liveButton_->setChecked(true);
+    connect(liveButton_, &QPushButton::toggled, this, [this](bool on) { setLiveMode(on); });
+    connect(studioButton_, &QPushButton::toggled, this, [this](bool on) { setStudioMode(on); });
 
     // Preview monitor: the dock title is the panel header, so the body starts with the
     // image. Apply Transform lives in the footer next to Live/Studio.
@@ -1292,7 +1289,7 @@ void MainWindow::buildUi() {
         "QPushButton:disabled{color:#6E6E73;border-color:#28282B;}"));
     applyTransformButton_->setEnabled(false);
     connect(applyTransformButton_, &QPushButton::clicked, this, [this] {
-        if (!studioMode_) return;
+        if (liveMode_) return;
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Transform applied to program"), 2.0);
     });
@@ -1383,7 +1380,7 @@ void MainWindow::buildUi() {
     takeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Return")));
     addAction(takeAction);
     connect(takeAction, &QAction::triggered, this, [this] {
-        if (!studioMode_) return;
+        if (liveMode_) return;
         render::takeProgram(mix_);
         setStatusNotice(QStringLiteral("Taken to program"), 2.0);
     });
@@ -2495,7 +2492,7 @@ void MainWindow::clearAllLayers() {
     mix_.queuedColumn = -1;
     for (auto& error : errorColumn_) error.reset();
     refreshGrid();
-    if (studioMode_) render::takeProgram(mix_);
+    if (!liveMode_) render::takeProgram(mix_);
     applyPreviewSource();
 }
 LayerStrip* MainWindow::makeLayerStrip(int layer) {
@@ -3507,7 +3504,7 @@ void MainWindow::tick() {
             gotThumbs = true;
         }
 
-        if (studioMode_ && triggeredNow) render::takeProgram(mix_);
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
 
     if (time_ >= nextFps_) {
@@ -4389,7 +4386,8 @@ void MainWindow::updateProgramLabel() {
     if (!outputRes_) return;
     const QString fit = QString::fromLatin1(
         core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
-    const QString label = studioMode_ ? QStringLiteral("PROGRAM") : QStringLiteral("COMPOSITION");
+    const QString label =
+        liveMode_ ? QStringLiteral("COMPOSITION") : QStringLiteral("PROGRAM");
     outputRes_->setText(
         QStringLiteral("%1  %2x%3 - %4").arg(label).arg(comp_.width).arg(comp_.height).arg(fit));
 }
@@ -4604,7 +4602,7 @@ void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullsc
     output->setAttribute(Qt::WA_DeleteOnClose);
     output->setFitMode(mode);
     if (PreviewDisplay* display = output->display())
-        display->setProgramCanvas(studioMode_);
+        display->setProgramCanvas(!liveMode_);
     outputs_.push_back(output);
     connect(output, &OutputWindow::closed, this, [this, output] {
         outputs_.erase(std::remove(outputs_.begin(), outputs_.end(), output), outputs_.end());
@@ -4840,46 +4838,66 @@ void MainWindow::setCanvasSize(int width, int height) {
 
 void MainWindow::setStudioMode(bool on) {
     studioMode_ = on;
+    if (!on && !liveMode_) setLiveMode(true);
     if (studioButton_ && studioButton_->isChecked() != on) {
         QSignalBlocker block(studioButton_);
         studioButton_->setChecked(on);
-    }
-    if (liveButton_ && liveButton_->isChecked() == on) {
-        QSignalBlocker block(liveButton_);
-        liveButton_->setChecked(!on);
     }
     if (studioAction_ && studioAction_->isChecked() != on) {
         QSignalBlocker block(studioAction_);
         studioAction_->setChecked(on);
     }
-    // Both modes keep PREVIEW and PROGRAM on screen; only PROGRAM's content differs: the taken
-    // snapshot in studio, the live canvas in Live.
-    if (applyTransformButton_) applyTransformButton_->setEnabled(on);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        mix_.studioMode = on;
+        // `studioMode` in the mix state means "program is a taken snapshot", which is now
+        // the inverse of Live, not of Studio.
+        mix_.studioMode = !liveMode_;
         mix_.transformEdit.drag = 0;
         mix_.transformEdit.hover = 0;
     }
+    if (applyTransformButton_) applyTransformButton_->setEnabled(!liveMode_);
     if (clipPreview_) clipPreview_->setTransformEditing(on);
     if (preview_) preview_->setTransformEditing(false);
-    // In studio the program monitor shows the taken snapshot; in Live it is the live canvas,
-    // so a transform on the preview is visible on the program immediately (Resolume style).
     if (clipPreview_) {
         clipPreview_->setProgramCanvas(false);
         applyPreviewSource();
     }
-    if (preview_) preview_->setProgramCanvas(on);
+    if (preview_) preview_->setProgramCanvas(!liveMode_);
     updateProgramLabel();
     for (OutputWindow* output : outputs_)
-        if (PreviewDisplay* display = output->display()) display->setProgramCanvas(on);
-    if (on) {
-        // Entering studio keeps continuity: whatever was live becomes the program.
-        render::takeProgram(mix_);
-    }
+        if (PreviewDisplay* display = output->display())
+            display->setProgramCanvas(!liveMode_);
+    if (!liveMode_) render::takeProgram(mix_);
     transformDragActive_ = false;
     transformDrag_ = core::TransformHandle::None;
     if (auto* edit = editDisplay()) edit->setCursor(Qt::ArrowCursor);
+}
+
+void MainWindow::setLiveMode(bool on) {
+    if (!on && !studioMode_) {
+        // Both off would leave the program with no defined source; keep Studio on instead.
+        setStudioMode(true);
+    }
+    liveMode_ = on;
+    if (liveButton_ && liveButton_->isChecked() != on) {
+        QSignalBlocker block(liveButton_);
+        liveButton_->setChecked(on);
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        mix_.studioMode = !liveMode_;
+    }
+    if (applyTransformButton_) applyTransformButton_->setEnabled(!liveMode_);
+    if (preview_) preview_->setProgramCanvas(!liveMode_);
+    for (OutputWindow* output : outputs_)
+        if (PreviewDisplay* display = output->display())
+            display->setProgramCanvas(!liveMode_);
+    if (!liveMode_) {
+        // Freeze the current live frame as the program when leaving Live.
+        render::takeProgram(mix_);
+    }
+    updateProgramLabel();
+    applyPreviewSource();
 }
 
 void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modifiers,
@@ -6593,11 +6611,17 @@ void MainWindow::openProjectPath(const QString& path) {
 
     // Test hook: start in non-studio mode (single program monitor).
     if (qEnvironmentVariableIsSet("RONA_STUDIO_OFF")) {
-        QTimer::singleShot(800, this, [this] { setStudioMode(false); });
+        QTimer::singleShot(800, this, [this] {
+            setLiveMode(true);
+            setStudioMode(false);
+        });
     }
     // Test hook: force Studio (Live is the default).
     if (qEnvironmentVariableIsSet("RONA_STUDIO_ON")) {
-        QTimer::singleShot(800, this, [this] { setStudioMode(true); });
+        QTimer::singleShot(800, this, [this] {
+            setLiveMode(false);
+            setStudioMode(true);
+        });
     }
     // Test hook: trigger another column after the take, to check that Studio audio stays on
     // the program (RONA_LATE_TRIGGER=<1-based column>).
@@ -7405,7 +7429,7 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     refreshGrid();
     rebuildInspector();
     syncCanvasSize();
-    if (studioMode_) render::takeProgram(mix_);
+    if (!liveMode_) render::takeProgram(mix_);
     applyPreviewSource();
     // Playback state jumped: drop per-id sync/rate observations so old bias or a speed
     // change prediction cannot leak into the restored clip.
@@ -10701,7 +10725,7 @@ void MainWindow::trigger(int layer, int column) {
     // A trigger is a switch: the preview follows it immediately, and Studio applies the
     // result to the program right away. Only the separate preview hit target stays private.
     if (clips[column]) setPreview(layer, column);
-    if (studioMode_ && !queued) render::takeProgram(mix_);
+    if (!liveMode_ && !queued) render::takeProgram(mix_);
     refreshGrid();
 }
 
@@ -10742,7 +10766,7 @@ void MainWindow::launchColumn(int column) {
 
     if (comp_.launch_quantise == core::LaunchQuantise::Off) {
         applyColumnLocked(column);
-        if (studioMode_) render::takeProgram(mix_);
+        if (!liveMode_) render::takeProgram(mix_);
     } else {
         const double boundary =
             core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
@@ -10781,7 +10805,7 @@ void MainWindow::clearLayer(int layer) {
         if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
     }
     refreshGrid();
-    if (studioMode_) render::takeProgram(mix_);
+    if (!liveMode_) render::takeProgram(mix_);
 }
 void MainWindow::renameLayer(int layer) {
     QString current;
@@ -10826,7 +10850,7 @@ void MainWindow::ejectLayer(int layer) {
     rt.queuedClear = false;
     if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
     refreshGrid();
-    if (studioMode_) render::takeProgram(mix_);
+    if (!liveMode_) render::takeProgram(mix_);
 }
 
 void MainWindow::clearClip(int layer, int column) {

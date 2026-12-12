@@ -169,6 +169,9 @@ private:
     void setPreview(int layer, int column);
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
+    /// Live output: the program shows the live composition. Studio can stay on at the
+    /// same time, which edits the selection on the preview while the program runs live.
+    void setLiveMode(bool on);
     /// Pushes the project canvas size to the monitors and the composition source.
     void syncCanvasSize();
     /// Program monitor header: canvas size and fit mode.
@@ -479,7 +482,8 @@ private:
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
     QAction* studioAction_ = nullptr;
-    bool studioMode_ = false; // Live is the default mode
+    bool studioMode_ = false; // edit the selection on the preview
+    bool liveMode_ = true;    // program follows the live composition
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;

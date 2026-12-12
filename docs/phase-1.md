@@ -2022,3 +2022,22 @@ sendiri sehingga bisa dipindah, di-float, atau ditab secara independen.
   jadi gizmo dan pointer tetap sinkron saat diperbesar.
 - Jendela Interactive tetap meneruskan scroll ke halaman (PreviewDisplay hanya zoom bila
   tidak punya interaction source, dan InteractWindow-lah yang memasangnya).
+
+## Live dan Studio bisa aktif bersamaan (live edit) - selesai
+
+Dulu tombol Live dan Studio saling mengunci. Sekarang keduanya independen:
+
+- **Live** = program mengikuti komposisi live (tanpa snapshot).
+- **Studio** = preview menampilkan selection clip + gizmo transform untuk editing.
+- **Live + Studio** = live edit: preview dipakai untuk mengedit clip terpilih, sedangkan
+  program tetap menampilkan output live dan ikut berubah saat parameter diedit.
+- **Studio saja** (Live off): program membeku pada snapshot terakhir (`takeProgram`) dan
+  tombol **Take**/Ctrl+Enter serta **Apply Transform** aktif.
+- **Live saja**: perilaku lama; preview menampilkan komposisi (atau selection bila ada clip
+  yang di-preview).
+- **Aturan**: mematikan Studio saat Live off otomatis menyalakan Live, dan mematikan Live
+  saat Studio off otomatis menyalakan Studio, jadi program selalu punya sumber yang jelas.
+- Label program memakai `liveMode_`: "COMPOSITION" saat live, "PROGRAM" saat snapshot.
+  Audio mengikuti program snapshot hanya saat Live off (`mix_.studioMode = !liveMode_`).
+- Test hook: `RONA_STUDIO_ON` memasang Studio + Live off (mode studio klasik),
+  `RONA_STUDIO_OFF` kembali ke live.
