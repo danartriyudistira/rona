@@ -426,7 +426,21 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
         if (!targets[slot]) targets[slot] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
         if (!targets[slot]) break;
         gs_texrender_reset(targets[slot]);
-        if (!gs_texrender_begin(targets[slot], width, height)) break;
+        // A source filter chain may leave its own projection/matrix/blend state behind.
+        // Isolate the pass so composition effects always draw a full-screen, unblended quad.
+        gs_projection_push();
+        gs_ortho(0.0f, static_cast<float>(width), 0.0f, static_cast<float>(height), -100.0f,
+                 100.0f);
+        gs_matrix_push();
+        gs_matrix_identity();
+        gs_blend_state_push();
+        gs_enable_blending(false);
+        if (!gs_texrender_begin(targets[slot], width, height)) {
+            gs_blend_state_pop();
+            gs_matrix_pop();
+            gs_projection_pop();
+            break;
+        }
 
         matrix4 ortho{};
         ortho.x.x = 2.0f / static_cast<float>(width);
@@ -442,6 +456,9 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
         gs_technique_t* tech = gs_effect_get_technique(fx, "Draw");
         if (!tech) {
             gs_texrender_end(targets[slot]);
+            gs_blend_state_pop();
+            gs_matrix_pop();
+            gs_projection_pop();
             break;
         }
         gs_technique_begin(tech);
@@ -452,6 +469,9 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
         gs_technique_end_pass(tech);
         gs_technique_end(tech);
         gs_texrender_end(targets[slot]);
+        gs_blend_state_pop();
+        gs_matrix_pop();
+        gs_projection_pop();
 
         gs_texture_t* out = gs_texrender_get_texture(targets[slot]);
         if (!out) break;

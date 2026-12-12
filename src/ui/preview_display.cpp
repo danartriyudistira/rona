@@ -7,6 +7,8 @@
 #include <QResizeEvent>
 #include <QShowEvent>
 #include <QWheelEvent>
+#include <QTimer>
+#include <QEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -65,14 +67,27 @@ void PreviewDisplay::setInteractionSource(void* source) {
                            : QString());
 }
 
+bool PreviewDisplay::event(QEvent* event) {
+    const bool handled = QWidget::event(event);
+    // Qt recreates the native window when the widget is reparented or a dock is rebuilt.
+    // The old libobs display would keep rendering into the destroyed window (offset/black),
+    // so the swap chain is recreated on the next event-loop turn.
+    if (event->type() == QEvent::WinIdChange && display_) {
+        QTimer::singleShot(0, this, [this] { restartDisplay(); });
+    }
+    return handled;
+}
+
 void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     updateViewSize();
     ensureDisplay();
 #if defined(RONA_HAVE_OBS)
-    // A hidden monitor must not keep drawing: non-studio hides the preview, and outputs are
-    // independent windows.
-    if (display_) obs_display_set_enabled(display_, true);
+    if (display_) {
+        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
+                           static_cast<uint32_t>(viewH_));
+        obs_display_set_enabled(display_, true);
+    }
 #endif
 }
 

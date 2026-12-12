@@ -88,15 +88,15 @@ Catatan:
 ## 3. Bug dan risiko (terurut prioritas)
 
 ### P0 — harus segera
-1. **Composition Monitor kadang hitam/offset setelah layout berubah atau clip di-resize.**
-   Mitigasi sekarang: `restartDisplay()` pada 0/400 ms dan display tidak lagi di-disable
-   saat hide. Masih berupa workaround; display bisa memakai ukuran window lama.
-   *Arah perbaikan:* buat ulang swap chain saat `QDockWidget::dockLocationChanged` /
-   `topLevelChanged`, dan validasi `viewW_/viewH_` di draw callback.
-2. **Native audio bisa lolos dari gate** jika clip berhenti tanpa perubahan set output
-   (mis. source dihapus manual, error media, atau pindah deck). Gate saat ini hanya
-   membandingkan set id aktif per update; perlu juga memanggil `silenceClip` pada
-   clear/eject/remove/ended dan saat project ditutup.
+1. **Composition Monitor hitam atau hanya menyisakan potongan gambar ? SELESAI.**
+   Penyebab utamanya bukan display: pass efek composition mewarisi projection/matrix/blend
+   state dari filter chain source (clip/layer effects). Pass sekarang melakukan
+   `gs_projection_push/ortho`, `gs_matrix_push/identity`, `gs_blend_state_push/disable`
+   dan pop setelahnya, sehingga kuad full-screen selalu digambar utuh. Display monitor juga
+   dibuat ulang saat pindah dock/`WinIdChange` dan setelah layout settle.
+2. **Native audio lolos dari gate ? SELESAI (audit jalur).** Selain gate per-tick,
+   `silenceClip` sekarang dipanggil eksplisit saat clip dihapus (`forgetClipState`), layer
+   di-eject, dan saat media error. Clear/eject/ended lain tetap tertangkap gate.
 3. **Batas CPU source Node**: 1 layer sudah ~100% core di 720p; 3 layer 184%. Di 1080p
    frame drop (sekitar 36–45 fps untuk pattern). Ini plafon arsitektur, bukan bug kecil.
 

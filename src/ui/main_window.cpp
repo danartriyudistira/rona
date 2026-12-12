@@ -2050,17 +2050,30 @@ void MainWindow::buildUi() {
     if (previewDock_) previewDock_->show();
     if (programDock_) programDock_->show();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
-    // Docks are moved/reparented while the layout settles; an OBS display created before
-    // that keeps the old window geometry, so both monitors get a fresh swap chain after the
-    // first layout pass.
-    QTimer::singleShot(0, this, [this] {
+    // If a monitor is reparented (dock move, tab change, float) its native window can be
+    // recreated. Rebuild that monitor's swap chain after the layout has settled instead of
+    // leaving a display attached to the old window.
+    auto restartMonitors = [this] {
         if (clipPreview_) clipPreview_->restartDisplay();
         if (preview_) preview_->restartDisplay();
-    });
-    QTimer::singleShot(400, this, [this] {
-        if (clipPreview_) clipPreview_->restartDisplay();
-        if (preview_) preview_->restartDisplay();
-    });
+    };
+    QTimer::singleShot(0, this, restartMonitors);
+    // Docks are still settling after the first layout pass; recreate once more when the
+    // window geometry is final so the swap chains match the real monitor size.
+    QTimer::singleShot(600, this, restartMonitors);
+    for (QDockWidget* dock : {previewDock_, programDock_}) {
+        if (!dock) continue;
+        connect(dock, &QDockWidget::dockLocationChanged, this,
+                [restartMonitors](Qt::DockWidgetArea) {
+                    QTimer::singleShot(0, restartMonitors);
+                });
+        connect(dock, &QDockWidget::topLevelChanged, this, [restartMonitors](bool) {
+            QTimer::singleShot(0, restartMonitors);
+        });
+        connect(dock, &QDockWidget::visibilityChanged, this, [restartMonitors](bool visible) {
+            if (visible) QTimer::singleShot(0, restartMonitors);
+        });
+    }
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
         resize(1911, 1002);
         resizeDocks({mixerDock_}, {1240}, Qt::Horizontal);
@@ -3437,6 +3450,7 @@ void MainWindow::tick() {
             } else if (event.kind == render::MixEventKind::Error) {
                 if (event.layer < mix_.layers.size() && event.layer < errorColumn_.size())
                     errorColumn_[event.layer] = mix_.layers[event.layer].active;
+                render::silenceClip(event.clip_id);
                 changed = true;
             }
         }
@@ -7652,6 +7666,8 @@ void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
 
 void MainWindow::forgetClipState(uint64_t clipId) {
     if (clipId == 0) return;
+    // A removed clip must not keep its native audio running while the source is cached.
+    render::silenceClip(clipId);
     if (clipId == nodeEditorClipId_) closeNodeEditor();
     thumbs_.erase(clipId);
     nativeMutedIds_.erase(clipId);
@@ -10991,9 +11007,15 @@ int MainWindow::firstEmptyColumn(int layer) const {
 }
 
 void MainWindow::ejectLayer(int layer) {
+    uint64_t oldClip = 0;
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (layer < 0 || layer >= static_cast<int>(mix_.layers.size())) return;
     auto& rt = mix_.layers[layer];
+    if (rt.active && layer < static_cast<int>(comp_.layers.size()) &&
+        *rt.active < comp_.layers[layer].clips.size() &&
+        comp_.layers[layer].clips[*rt.active])
+        oldClip = comp_.layers[layer].clips[*rt.active]->id;
+    if (oldClip) render::silenceClip(oldClip);
     rt.active.reset();
     rt.clip_id = 0;
     rt.generation++;

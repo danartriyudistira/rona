@@ -2135,3 +2135,18 @@ browser file Resolume:
   tidak terpengaruh dan tetap render tiap tick.
 - Hasil: Test Card 101% ? 77% satu core; Test Card + 6 efek 184% ? 86%; Lines tetap
   ~119%. Test: 1082 assertions / 56 test cases lulus.
+
+## P0: composition effects hitam + monitor/audio robustness - selesai
+
+- **Composition effects hitam/terpotong**: pass efek manual mewarisi projection, matrix, dan
+  blend state dari filter chain source (clip/layer effects). `applyEffectChain` sekarang
+  mem-push ortho/matrix identity/blend-off sebelum menggambar dan mem-pop semuanya setelah
+  pass, jadi hasil selalu full-frame. Kasus "clip+layer effects + composition effects"
+  (sebelumnya hitam dengan strip di kanan) kini tampil penuh.
+- **Monitor swap chain**: dibuat ulang saat `WinIdChange`, saat dock berpindah/float, saat
+  dock tampil, setelah layout awal, dan sekali lagi 600 ms setelah startup. `showEvent`
+  juga me-resize display ke ukuran view saat itu.
+- **Audio**: `silenceClip` dipanggil saat `forgetClipState` (clear/remove), `ejectLayer`,
+  dan event media error; gate per-tick tetap menutup clear/eject/ended lain.
+- Verifikasi: `effect-scopes.rona` menampilkan composition penuh (biru) pada 56 fps;
+  tes 1082 assertions / 56 test cases lulus.
