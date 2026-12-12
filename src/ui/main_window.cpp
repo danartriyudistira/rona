@@ -26,6 +26,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
@@ -8968,13 +8969,54 @@ void MainWindow::buildMediaClipPanel(
         addChannelButton(QStringLiteral("G"), QColor("#80FFD2"), 1);
         addChannelButton(QStringLiteral("B"), QColor("#6EA8FF"), 2);
 
-        auto* expand = compactButton(card, QStringLiteral("\u2921"),
-                                     QStringLiteral("Show in preview"), headerButtonStyle);
-        QObject::connect(expand, &QToolButton::clicked, this, [this, layer, column] {
-            setPreview(layer, column);
-            if (previewDock_) showPanelDock(previewDock_);
+        // Resolume's diagonal-arrow "fit" button, right of the R/G/B toggles: clears the
+        // manual box/scale/position so the clip sits in the canvas by the Fit mode.
+        auto* fit = new QToolButton(card);
+        fit->setToolTip(QStringLiteral("Fit clip to canvas"));
+        fit->setFixedSize(18, 18);
+        fit->setCursor(Qt::PointingHandCursor);
+        {
+            QPixmap icon(16, 16);
+            icon.fill(Qt::transparent);
+            QPainter painter(&icon);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(QPen(QColor("#C8C8CC"), 1.6));
+            painter.drawLine(QPointF(3.5, 12.5), QPointF(12.5, 3.5));
+            painter.drawLine(QPointF(12.5, 3.5), QPointF(8.0, 3.5));
+            painter.drawLine(QPointF(12.5, 3.5), QPointF(12.5, 8.0));
+            painter.drawLine(QPointF(3.5, 12.5), QPointF(8.0, 12.5));
+            painter.drawLine(QPointF(3.5, 12.5), QPointF(3.5, 8.0));
+            fit->setIcon(QIcon(icon));
+            fit->setIconSize(QSize(14, 14));
+        }
+        fit->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;padding:0;}"
+            "QToolButton:hover{background:#2A4A38;border-radius:3px;}"));
+        QObject::connect(fit, &QToolButton::clicked, this, [this, updateClipProps] {
+            updateClipProps([](core::Clip& c) {
+                c.resize_mode = 1; // Fit
+                c.width = 0;
+                c.height = 0;
+                c.scale_x = 100.0f;
+                c.scale_y = 100.0f;
+                c.pos_x = 0.0f;
+                c.pos_y = 0.0f;
+                c.anchor_x = 0.0f;
+                c.anchor_y = 0.0f;
+                for (const char* key : {"transform/scale_x", "transform/scale_y",
+                                        "transform/pos_x", "transform/pos_y"}) {
+                    const auto it = c.modulation.find(key);
+                    if (it == c.modulation.end()) continue;
+                    it->second.base = (std::strcmp(key, "transform/scale_x") == 0 ||
+                                       std::strcmp(key, "transform/scale_y") == 0)
+                                          ? 100.0f
+                                          : 0.0f;
+                }
+            });
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+            setStatusNotice(QStringLiteral("Clip fit to canvas"), 2.0);
         });
-        card->addHeaderWidget(expand);
+        card->addHeaderWidget(fit);
         card->setOnClose([this, updateClipProps, clip] {
             updateClipProps([opacity = clip.opacity](core::Clip& c) {
                 c.opacity = opacity <= 0.001f ? 1.0f : 0.0f;

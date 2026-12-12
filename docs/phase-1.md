@@ -2184,8 +2184,8 @@ browser file Resolume:
     tombol tutup = mute; baris Volume (dB) dan Pan. Volume/pan clip sudah dipakai oleh
     core::layerGain() untuk jalur native maupun stretcher.
   - **Video card** (hijau): still, metadata resolusi, tombol R/G/B (clip.channels), tombol
-    preview, tombol tutup = bypass video (opacity), Opacity (dengan modulasi), Width,
-    Height, Blend Mode.
+    **fit diagonal** (reset ke mode Fit: box 0, scale 100%, posisi/anchor tengah), tombol
+    tutup = bypass video (opacity), Opacity (dengan modulasi), Width, Height, Blend Mode.
   - **Transform**: Position X/Y, Scale, Rotation (semuanya ModSlider dengan drawer
     modulasi) plus Anchor 3x3 dan tombol P untuk reset.
   - **Advanced** (terlipat default): play mode, beat loop, resize, stretch, beats, pitch,
