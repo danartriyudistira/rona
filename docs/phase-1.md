@@ -2061,9 +2061,10 @@ Dulu tombol Live dan Studio saling mengunci. Sekarang keduanya independen:
 - Reset zoom/pan tetap ada di menu preview untuk view monitor, terpisah dari resize clip.
 - Tombol fit footer hanya aktif bila ada clip yang bisa di-resize (preview clip atau sel
   yang dipilih).
-- Memilih Fit/Fill/1:1/Stretch juga mengosongkan **Resize box** clip (`width/height = 0`).
-  Tanpa itu box eksplisit menang atas resize mode di renderer dan perubahan mode tidak
-  terlihat.
+- Memilih Fit/Fill/1:1/Stretch juga mengosongkan **Resize box** clip (`width/height = 0`)
+  dan mereset **scale gizmo** ke 100% (`scale_x/scale_y` + base modulasinya). Tanpa itu,
+  resize manual lewat gizmo (yang menulis scale, bukan box) tetap membuat clip terlihat
+  besar setelah memilih Fit.
 - Untuk source yang resolusinya sama dengan komposisi (mis. node source yang mengikuti
   canvas), Fit/Fill/Stretch/1:1 memang identik secara matematis; perbedaannya baru terlihat
   pada media/gambar dengan aspek atau resolusi berbeda.

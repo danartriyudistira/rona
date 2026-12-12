@@ -3852,6 +3852,14 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
         // clears the box; otherwise Fit/Fill/Stretch would look like nothing happened.
         clip.width = 0;
         clip.height = 0;
+        // A manual gizmo resize writes scale, not width/height. Choosing a fit mode means
+        // "size this clip by the mode", so the manual scale is reset to 100% as well.
+        clip.scale_x = 100.0f;
+        clip.scale_y = 100.0f;
+        for (const char* key : {"transform/scale_x", "transform/scale_y"}) {
+            const auto it = clip.modulation.find(key);
+            if (it != clip.modulation.end()) it->second.base = 100.0f;
+        }
         // The monitor renders the preview copy, not the grid cell: refresh it by id so the
         // resize is visible even when the cell bookkeeping is stale.
         if (!mix_.preview.clip || mix_.preview.clip->id == clip.id)
