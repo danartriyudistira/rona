@@ -123,4 +123,8 @@ struct CompiledGraph {
 
 bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error = nullptr);
 
+/// True when the graph's picture cannot change over time (static generators and effects
+/// only). Used by the renderer to keep one frame instead of re-rasterising it every tick.
+bool nodeGraphIsStatic(const NodeGraph& graph);
+
 } // namespace rona::core

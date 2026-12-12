@@ -73,41 +73,6 @@ QColor paramColor(const core::json& params, const char* key, const char* fallbac
 
 float clamp(float v, float low, float high) { return std::max(low, std::min(high, v)); }
 
-/// A graph whose output cannot change over time (Solid, Test Card, static Image,
-/// Gradient, shape, Text with no motion, Checker/Pattern/Noise at speed 0). Those sources
-/// can render one frame and keep the texture until a setting changes.
-bool graphIsStaticVisual(const NodeGraph& graph) {
-    for (const core::NodeGraphNode& node : graph.nodes) {
-        const core::json& params = node.params;
-        if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
-            node.type == "testcard" || node.type == "image" || node.type == "blend" ||
-            node.type == "transform" || node.type == "output") {
-            continue;
-        }
-        if (node.type == "checker" || node.type == "pattern") {
-            if (paramFloat(params, "speed", 0.0f) > 0.0001f) return false;
-            continue;
-        }
-        if (node.type == "noise") {
-            if (paramFloat(params, "speed", 0.0f) > 0.0001f) return false;
-            continue;
-        }
-        if (node.type == "text") {
-            if (paramString(params, "motion", "none") != QStringLiteral("none")) return false;
-            continue;
-        }
-        if (node.type == "hypercube") {
-            if (paramFloat(params, "speed", 0.0f) > 0.0001f ||
-                paramBool(params, "bpm_sync", false))
-                return false;
-            continue;
-        }
-        // strobe, particle morph and anything unknown are time dependent.
-        return false;
-    }
-    return true;
-}
-
 // --- visual graph ---------------------------------------------------------
 
 QImage makeNoiseTile(uint32_t seed) {
@@ -1005,7 +970,7 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
         data->compiled = std::move(compiled);
         data->graphVersion.fetch_add(1);
     }
-    data->staticVisual.store(graphIsStaticVisual(graph));
+    data->staticVisual.store(core::nodeGraphIsStatic(graph));
     data->frameDirty.store(true);
     data->textureDirty.store(true);
     data->loggedError.store(0);

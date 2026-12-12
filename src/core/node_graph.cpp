@@ -513,6 +513,46 @@ NodeGraph NodeGraph::createDefault() {
     return graph;
 }
 
+namespace {
+
+bool paramIsStaticSpeed(const json& params, const char* key) {
+    const auto it = params.find(key);
+    return it == params.end() || !it->is_number() || it->get<float>() <= 0.0001f;
+}
+
+} // namespace
+
+bool nodeGraphIsStatic(const NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes) {
+        const json& params = node.params;
+        if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
+            node.type == "testcard" || node.type == "image" || node.type == "blend" ||
+            node.type == "transform" || node.type == "output") {
+            continue;
+        }
+        if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {
+            if (!paramIsStaticSpeed(params, "speed")) return false;
+            continue;
+        }
+        if (node.type == "text") {
+            const auto it = params.find("motion");
+            const std::string motion =
+                it != params.end() && it->is_string() ? it->get<std::string>() : "none";
+            if (motion != "none") return false;
+            continue;
+        }
+        if (node.type == "hypercube") {
+            if (!paramIsStaticSpeed(params, "speed")) return false;
+            const auto it = params.find("bpm_sync");
+            if (it != params.end() && it->is_boolean() && it->get<bool>()) return false;
+            continue;
+        }
+        // strobe, particle morph and anything unknown are time dependent.
+        return false;
+    }
+    return true;
+}
+
 bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error) {
     if (error) error->clear();
     out = CompiledGraph{};

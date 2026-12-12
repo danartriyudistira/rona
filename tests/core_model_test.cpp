@@ -1334,6 +1334,55 @@ TEST_CASE("hyper cube node exposes the tesseract controls") {
     REQUIRE(compileNodeGraph(graph, compiled));
 }
 
+TEST_CASE("static graphs are detected for frame caching") {
+    auto graphWith = [](const std::string& type, const json& params) {
+        NodeGraph graph;
+        NodeGraphNode node;
+        node.id = 1;
+        node.type = type;
+        node.params = params;
+        NodeGraphNode output;
+        output.id = 2;
+        output.type = "output";
+        graph.nodes = {node, output};
+        graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+        return graph;
+    };
+
+    const json solid = defaultParams(*findNodeType("solid"));
+    REQUIRE(nodeGraphIsStatic(graphWith("solid", solid)));
+    REQUIRE(nodeGraphIsStatic(graphWith("gradient", defaultParams(*findNodeType("gradient")))));
+    REQUIRE(nodeGraphIsStatic(graphWith("testcard", defaultParams(*findNodeType("testcard")))));
+
+    // Generators default to motion; zero speed makes them cacheable.
+    json checker = defaultParams(*findNodeType("checker"));
+    checker["speed"] = 0.0f;
+    REQUIRE(nodeGraphIsStatic(graphWith("checker", checker)));
+    checker["speed"] = 0.25f;
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("checker", checker)));
+
+    json text = defaultParams(*findNodeType("text"));
+    REQUIRE(text["motion"].get<std::string>() == "none");
+    REQUIRE(nodeGraphIsStatic(graphWith("text", text)));
+    text["motion"] = "wave";
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("text", text)));
+
+    // Hyper cube idles only when it neither spins nor follows the beat.
+    json cube = defaultParams(*findNodeType("hypercube"));
+    cube["speed"] = 0.0f;
+    cube["bpm_sync"] = false;
+    REQUIRE(nodeGraphIsStatic(graphWith("hypercube", cube)));
+    cube["speed"] = 1.0f;
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("hypercube", cube)));
+    cube["speed"] = 0.0f;
+    cube["bpm_sync"] = true;
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("hypercube", cube)));
+
+    // Animated generators and anything unknown stay on the per-frame path.
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("pattern", defaultParams(*findNodeType("pattern")))));
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("strobe", defaultParams(*findNodeType("strobe")))));
+}
+
 TEST_CASE("exposed node parameters round-trip and prune stale entries") {
     NodeGraph graph;
     NodeGraphNode text;
