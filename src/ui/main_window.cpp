@@ -41,7 +41,9 @@
 #include <QMetaObject>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPlainTextEdit>
+#include <QPolygonF>
 #include <QPointer>
 #include <QScreen>
 #include <QPushButton>
@@ -931,7 +933,19 @@ public:
         outer->setContentsMargins(0, 0, 0, 0);
         outer->setSpacing(2);
 
-        header_ = new QToolButton(this);
+        auto* headerRow = new QWidget(this);
+        headerRow->setFixedHeight(resolume::kSectionHeight);
+        headerRow->setStyleSheet(
+            QStringLiteral("QWidget#ronaSectionHead{background:%1;"
+                           "border-bottom:1px solid %2;}")
+                .arg(QLatin1String(resolume::kSection))
+                .arg(QLatin1String(resolume::kSectionBorder)));
+        headerRow->setObjectName(QStringLiteral("ronaSectionHead"));
+        auto* headerLayout = new QHBoxLayout(headerRow);
+        headerLayout->setContentsMargins(0, 0, 2, 0);
+        headerLayout->setSpacing(4);
+
+        header_ = new QToolButton(headerRow);
         header_->setText(title);
         header_->setCheckable(false);
         header_->setArrowType(Qt::RightArrow);
@@ -941,15 +955,14 @@ public:
         header_->setFixedHeight(resolume::kSectionHeight);
         header_->setIconSize(QSize(8, 8));
         header_->setStyleSheet(QStringLiteral(
-            "QToolButton{border:none;border-bottom:1px solid %1;background:%2;"
-            "color:%3;font-size:%4px;font-weight:600;padding:0 4px;text-align:left;}"
-            "QToolButton:hover{background:%5;color:#E8FFF8;}")
-                                   .arg(QLatin1String(resolume::kSectionBorder))
-                                   .arg(QLatin1String(resolume::kSection))
+            "QToolButton{border:none;background:transparent;"
+            "color:%1;font-size:%2px;font-weight:600;padding:0 4px;text-align:left;}"
+            "QToolButton:hover{color:#E8FFF8;}")
                                    .arg(QLatin1String(resolume::kSectionText))
-                                   .arg(resolume::kFontSmall)
-                                   .arg(QLatin1String(resolume::kSectionHover)));
-        outer->addWidget(header_);
+                                   .arg(resolume::kFontSmall));
+        headerLayout->addWidget(header_, 1);
+        headerLayout_ = headerLayout;
+        outer->addWidget(headerRow);
 
         body_ = new QWidget(this);
         bodyLayout_ = new QVBoxLayout(body_);
@@ -975,6 +988,12 @@ public:
     QVBoxLayout* body() const { return bodyLayout_; }
     QWidget* bodyWidget() const { return body_; }
 
+    /// Adds a small control at the right of the section header (Timeline picker, P button).
+    void addHeaderWidget(QWidget* widget) {
+        if (!headerLayout_ || !widget) return;
+        headerLayout_->addWidget(widget, 0, Qt::AlignVCenter);
+    }
+
 private:
     void applyOpen(bool open) {
         open_ = open;
@@ -983,10 +1002,226 @@ private:
     }
 
     QToolButton* header_ = nullptr;
+    QBoxLayout* headerLayout_ = nullptr;
     QWidget* body_ = nullptr;
     QVBoxLayout* bodyLayout_ = nullptr;
     std::function<void(bool)> onToggle_;
     bool open_ = true;
+};
+
+/// Deterministic decorative waveform for a source card. Real peak data is not cached for
+/// media yet, so this keeps the Resolume card readable without faking playback state.
+QPixmap waveformPixmap(const QString& seed, int width, int height, const QColor& color) {
+    QPixmap pixmap(width, height);
+    pixmap.fill(QColor("#121014"));
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    uint32_t hash = static_cast<uint32_t>(qHash(seed));
+    const int mid = height / 2;
+    painter.setPen(QPen(color, 1.0));
+    for (int x = 0; x < width; ++x) {
+        hash = hash * 1664525u + 1013904223u;
+        const double noise = static_cast<double>((hash >> 16) & 0xFFFFu) / 65535.0;
+        const int amplitude = std::max(
+            1, static_cast<int>(std::lround((0.12 + noise * 0.38) * height)));
+        painter.drawLine(x, mid - amplitude / 2, x, mid + amplitude / 2);
+    }
+    painter.setPen(QPen(QColor(255, 255, 255, 36), 1.0));
+    painter.drawLine(0, mid, width, mid);
+    return pixmap;
+}
+
+/// Resolume's Audio/Video source card: a tinted header with a thumbnail, name, codec and
+/// duration, a close button and an optional extra row of header buttons. The body collapses
+/// when the header is clicked, so the panel folds like the reference.
+class SourceCard : public QWidget {
+public:
+    SourceCard(const QString& background, const QString& border, const QString& textColor,
+               const QString& title, const QString& subtitle, const QString& meta,
+               const QPixmap& thumbnail, QWidget* parent = nullptr)
+        : QWidget(parent) {
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->setSpacing(0);
+
+        head_ = new QWidget(this);
+        head_->setFixedHeight(58);
+        head_->setStyleSheet(QStringLiteral("QWidget{background:%1;border-bottom:1px solid %2;}")
+                                 .arg(background, border));
+        auto* headLayout = new QHBoxLayout(head_);
+        headLayout->setContentsMargins(5, 4, 4, 4);
+        headLayout->setSpacing(6);
+
+        auto* image = new QLabel(head_);
+        image->setFixedSize(58, 36);
+        image->setStyleSheet(QStringLiteral("background:#0B0B0D;border:none;"));
+        if (!thumbnail.isNull()) {
+            const QPixmap scaled = thumbnail.scaled(58, 36, Qt::KeepAspectRatioByExpanding,
+                                                    Qt::SmoothTransformation);
+            image->setPixmap(scaled.copy((scaled.width() - 58) / 2,
+                                         (scaled.height() - 36) / 2, 58, 36));
+        }
+        headLayout->addWidget(image);
+
+        auto* text = new QVBoxLayout();
+        text->setContentsMargins(0, 0, 0, 0);
+        text->setSpacing(0);
+        title_ = new QLabel(title, head_);
+        title_->setStyleSheet(QStringLiteral("color:%1;font-size:11px;font-weight:700;"
+                                             "background:transparent;border:none;")
+                                  .arg(textColor));
+        subtitle_ = new QLabel(subtitle, head_);
+        subtitle_->setStyleSheet(QStringLiteral("color:%1;font-size:9px;"
+                                                "background:transparent;border:none;")
+                                     .arg(QString::fromLatin1("#C9A7B8")));
+        meta_ = new QLabel(meta, head_);
+        meta_->setStyleSheet(QStringLiteral("color:%1;font-size:9px;"
+                                            "background:transparent;border:none;")
+                                 .arg(QString::fromLatin1("#9B7C8C")));
+        if (background.contains(QStringLiteral("1E3A2C")) ||
+            background.contains(QStringLiteral("23523C"))) {
+            subtitle_->setStyleSheet(QStringLiteral("color:#BCE8D2;font-size:9px;"
+                                                    "background:transparent;border:none;"));
+            meta_->setStyleSheet(QStringLiteral("color:#8CBD9F;font-size:9px;"
+                                                "background:transparent;border:none;"));
+        }
+        title_->setTextInteractionFlags(Qt::NoTextInteraction);
+        text->addWidget(title_);
+        text->addWidget(subtitle_);
+        text->addWidget(meta_);
+        headLayout->addLayout(text, 1);
+
+        close_ = new QToolButton(head_);
+        close_->setText(QStringLiteral("\u2715"));
+        close_->setFixedSize(16, 16);
+        close_->setCursor(Qt::PointingHandCursor);
+        close_->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;color:#E8E8EC;font-size:10px;}"
+            "QToolButton:hover{color:#FFFFFF;}"));
+        QObject::connect(close_, &QToolButton::clicked, this, [this] {
+            if (onClose_) onClose_();
+        });
+        headLayout->addWidget(close_, 0, Qt::AlignTop);
+
+        outer->addWidget(head_);
+        body_ = new QWidget(this);
+        bodyLayout_ = new QVBoxLayout(body_);
+        bodyLayout_->setContentsMargins(3, 3, 0, 5);
+        bodyLayout_->setSpacing(3);
+        outer->addWidget(body_);
+
+        for (QWidget* watcher : {static_cast<QWidget*>(head_), static_cast<QWidget*>(image),
+                                 static_cast<QWidget*>(title_), static_cast<QWidget*>(subtitle_),
+                                 static_cast<QWidget*>(meta_)}) {
+            watcher->installEventFilter(this);
+            watcher->setCursor(Qt::PointingHandCursor);
+        }
+    }
+
+    QVBoxLayout* body() const { return bodyLayout_; }
+    void addHeaderWidget(QWidget* widget) {
+        auto* layout = qobject_cast<QHBoxLayout*>(head_->layout());
+        if (!layout || !widget) return;
+        layout->insertWidget(layout->count() - 1, widget, 0, Qt::AlignVCenter);
+    }
+    void setOnClose(std::function<void()> callback) { onClose_ = std::move(callback); }
+    void setOnToggle(std::function<void(bool)> callback) { onToggle_ = std::move(callback); }
+    void setOpen(bool open) { open_ = open; body_->setVisible(open); }
+    bool isOpen() const { return open_; }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::MouseButtonRelease) {
+            open_ = !open_;
+            body_->setVisible(open_);
+            if (onToggle_) onToggle_(open_);
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+private:
+    QWidget* head_ = nullptr;
+    QWidget* body_ = nullptr;
+    QVBoxLayout* bodyLayout_ = nullptr;
+    QLabel* title_ = nullptr;
+    QLabel* subtitle_ = nullptr;
+    QLabel* meta_ = nullptr;
+    QToolButton* close_ = nullptr;
+    std::function<void()> onClose_;
+    std::function<void(bool)> onToggle_;
+    bool open_ = true;
+};
+
+/// Resolume's cue-point row: markers sit on a dark track. Click a marker to jump, click the
+/// empty track to add a cue at the playhead, right-click a marker to remove it.
+class CueStrip : public QWidget {
+public:
+    explicit CueStrip(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumHeight(22);
+        setCursor(Qt::PointingHandCursor);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+
+    void setDuration(double seconds) { duration_ = std::max(0.001, seconds); update(); }
+    void setPlayhead(double seconds) { playhead_ = seconds; update(); }
+    void setCues(const std::vector<float>& cues) { cues_ = cues; update(); }
+
+    std::function<void(double)> onSeek;
+    std::function<void(double)> onAdd;
+    std::function<void(double)> onRemove;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF track(1.0, 3.0, width() - 2.0, height() - 6.0);
+        painter.setPen(QPen(QColor("#26262A"), 1.0));
+        painter.setBrush(QColor("#0C0C0E"));
+        painter.drawRoundedRect(track, 3.0, 3.0);
+
+        if (playhead_ > 0.0 && duration_ > 0.0) {
+            const double x = track.left() + track.width() * playhead_ / duration_;
+            painter.setPen(QPen(QColor(242, 242, 247, 40), 1.0));
+            painter.drawLine(QPointF(x, track.top()), QPointF(x, track.bottom()));
+        }
+        for (float cue : cues_) {
+            const double x = track.left() + track.width() * cue / duration_;
+            QPolygonF marker;
+            marker << QPointF(x - 7.0, track.center().y())
+                   << QPointF(x - 2.0, track.center().y() - 7.0)
+                   << QPointF(x + 7.0, track.center().y() - 7.0)
+                   << QPointF(x + 7.0, track.center().y() + 7.0)
+                   << QPointF(x - 2.0, track.center().y() + 7.0);
+            painter.setPen(QPen(QColor("#0C0C0E"), 1.0));
+            painter.setBrush(QColor("#80FFD2"));
+            painter.drawPolygon(marker);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        const double x = event->position().x();
+        for (float cue : cues_) {
+            const double cueX = 1.0 + (width() - 2.0) * cue / duration_;
+            if (std::fabs(cueX - x) <= 9.0) {
+                if (event->button() == Qt::RightButton) {
+                    if (onRemove) onRemove(cue);
+                } else if (onSeek) {
+                    onSeek(cue);
+                }
+                return;
+            }
+        }
+        if (event->button() != Qt::LeftButton || duration_ <= 0.0) return;
+        const double seconds =
+            std::clamp((x - 1.0) / std::max(1.0, width() - 2.0), 0.0, 1.0) * duration_;
+        if (onAdd) onAdd(seconds);
+    }
+
+private:
+    double duration_ = 0.0;
+    double playhead_ = 0.0;
+    std::vector<float> cues_;
 };
 
 
@@ -1774,6 +2009,13 @@ void MainWindow::buildUi() {
     clipForm_->setSpacing(5);
     clipScroll->setWidget(clipBody_);
     clipLayout->addWidget(clipScroll, 1);
+    auto* clipHint = new QLabel(
+        QStringLiteral("Drop audio, video, mask, source or effect. Double click to search."),
+        clipPage);
+    clipHint->setAlignment(Qt::AlignCenter);
+    clipHint->setWordWrap(true);
+    clipHint->setStyleSheet(QStringLiteral("color:#55555A;font-size:10px;padding:6px;"));
+    clipLayout->addWidget(clipHint);
     // (the Clip panel becomes a dock below)
 
     {
@@ -3606,6 +3848,12 @@ void MainWindow::tick() {
     }
 
     if (changed || gotThumbs) refreshGrid();
+    if (gotThumbs && clipPanelVisible() && lastCell_) {
+        // The cards and the top strip show a still; pick up the capture once it exists.
+        QTimer::singleShot(60, this, [this] {
+            if (clipPanelVisible() && lastCell_) rebuildInspector();
+        });
+    }
 
     if (prof) profAt = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - profStart)
@@ -5386,6 +5634,10 @@ void MainWindow::updateClipTransport() {
                     mix_.preview.clip = *clips[column];
             }
             absorbUndoMetadata(clip.id, liveDuration);
+            // The panel was built before the media was probed; refresh it once so the
+            // Duration row and source cards show the real length.
+            if (clipPanelVisible() && inspectorClipId_ == clip.id)
+                QTimer::singleShot(0, this, [this] { rebuildInspector(); });
         }
     }
     if (duration <= 0.0) return;
@@ -7955,6 +8207,1083 @@ void MainWindow::refreshLayerPanel() {
     }
 }
 
+void MainWindow::buildMediaClipPanel(
+    int layer, int column, const core::Clip& clip, const core::json& settings, bool audioOnly,
+    const std::function<void(const std::function<void(core::Clip&)>&)>& updateClipProps) {
+    const uint64_t clipId = clip.id;
+    const QString filePath = QString::fromStdString(
+        settings.value("local_file", clip.source.value("path", std::string())));
+    const QString fileName =
+        filePath.isEmpty() ? QString::fromStdString(clip.name) : QFileInfo(filePath).fileName();
+
+    double duration = clip.media_secs.value_or(0.0);
+    if (duration <= 0.0) duration = clip.duration.value_or(0.0);
+    const double liveDuration = clipMediaDuration(clipId);
+    if (liveDuration > 0.0) duration = liveDuration;
+    if (duration <= 0.0) duration = 1.0;
+    double playhead = std::clamp(clipMediaPosition(clipId), 0.0, duration);
+    const double trimIn =
+        clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
+                              : 0.0;
+    const double trimOut =
+        clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
+                              : duration;
+
+    auto timecode = [](double seconds) {
+        const int ms = static_cast<int>(std::lround(std::max(0.0, seconds) * 1000.0));
+        return QStringLiteral("%1:%2:%3.%4")
+            .arg(ms / 3600000, 2, 10, QLatin1Char('0'))
+            .arg((ms / 60000) % 60, 2, 10, QLatin1Char('0'))
+            .arg((ms / 1000) % 60, 2, 10, QLatin1Char('0'))
+            .arg(ms % 1000, 3, 10, QLatin1Char('0'));
+    };
+    auto secondsText = [](double seconds) {
+        return QStringLiteral("%1 s").arg(seconds, 0, 'f', 2);
+    };
+
+    const QString smallButtonStyle = QStringLiteral(
+        "QToolButton{border:1px solid #2A2A2E;border-radius:3px;background:#151518;"
+        "color:#C8C8CC;font-size:10px;padding:0;}"
+        "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}"
+        "QToolButton:checked{background:#17302B;color:#80FFD2;border-color:#80FFD2;}");
+    const QString headerButtonStyle = QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#C8C8CC;font-size:12px;}"
+        "QToolButton:hover{color:#FFFFFF;}");
+
+    auto compactButton = [](QWidget* parent, const QString& text, const QString& tip,
+                            const QString& style) {
+        auto* button = new QToolButton(parent);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setFixedSize(16, 16);
+        button->setStyleSheet(style);
+        return button;
+    };
+
+    const QStringList mediaKeys = {QStringLiteral("media:Transport"),
+                                   QStringLiteral("media:Cue Points"),
+                                   QStringLiteral("media:Transition"),
+                                   QStringLiteral("media:Audio"), QStringLiteral("media:Video"),
+                                   QStringLiteral("media:Transform")};
+
+    // --- top strip: clip name, still, search and panel settings -----------------
+    {
+        auto* strip = new QWidget(clipBody_);
+        strip->setStyleSheet(QStringLiteral(
+            "QWidget{background:#101012;border-bottom:1px solid #232326;}"));
+        auto* layout = new QHBoxLayout(strip);
+        layout->setContentsMargins(0, 0, 0, 5);
+        layout->setSpacing(3);
+
+        auto* nameEdit = new QLineEdit(QString::fromStdString(clip.name), strip);
+        nameEdit->setFixedWidth(150);
+        nameEdit->setFixedHeight(30);
+        nameEdit->setStyleSheet(QStringLiteral(
+            "QLineEdit{background:#1B1B1E;border:none;color:#E8E8EC;"
+            "font-size:12px;padding:2px 6px;}"));
+        nameEdit->setToolTip(QStringLiteral("Clip name"));
+        QObject::connect(nameEdit, &QLineEdit::editingFinished, this,
+                         [this, layer, column, nameEdit] {
+                             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                             if (layer < 0 || layer >= static_cast<int>(comp_.layers.size()))
+                                 return;
+                             auto& clips = comp_.layers[layer].clips;
+                             if (column < 0 || column >= static_cast<int>(clips.size()) ||
+                                 !clips[column])
+                                 return;
+                             clips[column]->name = nameEdit->text().toStdString();
+                             refreshGrid();
+                         });
+        layout->addWidget(nameEdit);
+
+        auto* still = new QLabel(strip);
+        still->setFixedHeight(52);
+        still->setMinimumWidth(120);
+        still->setAlignment(Qt::AlignCenter);
+        still->setStyleSheet(QStringLiteral("background:#0B0B0D;border:none;"));
+        const auto thumbIt = thumbs_.find(clip.id);
+        if (thumbIt != thumbs_.end() && !thumbIt->second.isNull()) {
+            const QPixmap scaled = thumbIt->second.scaled(
+                200, 52, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            still->setPixmap(scaled.copy((scaled.width() - 200) / 2,
+                                         (scaled.height() - 52) / 2, 200, 52));
+        }
+        layout->addWidget(still, 1);
+
+        auto* search = compactButton(strip, QStringLiteral("\u2315"),
+                                     QStringLiteral("Search sources"), headerButtonStyle);
+        search->setFixedSize(22, 22);
+        search->setStyleSheet(
+            QStringLiteral("QToolButton{border:none;background:transparent;color:#B8B8BC;"
+                           "font-size:15px;}"
+                           "QToolButton:hover{color:#FFFFFF;}"));
+        QObject::connect(search, &QToolButton::clicked, this, [this] {
+            showPanelDock(sourcesDock_);
+            if (sourceSearch_) {
+                sourceSearch_->setFocus();
+                sourceSearch_->selectAll();
+            }
+        });
+        layout->addWidget(search);
+
+        auto* gear = compactButton(strip, QStringLiteral("\u2699"),
+                                   QStringLiteral("Clip panel settings"), headerButtonStyle);
+        gear->setFixedSize(22, 22);
+        gear->setStyleSheet(
+            QStringLiteral("QToolButton{border:none;background:transparent;color:#B8B8BC;"
+                           "font-size:15px;}"
+                           "QToolButton:hover{color:#FFFFFF;}"));
+        auto* gearMenu = new QMenu(gear);
+        QAction* expandAll = gearMenu->addAction(QStringLiteral("Expand all sections"));
+        QAction* collapseAll = gearMenu->addAction(QStringLiteral("Collapse all sections"));
+        gearMenu->addSeparator();
+        QAction* resetLayout = gearMenu->addAction(QStringLiteral("Reset clip panel layout"));
+        gear->setPopupMode(QToolButton::InstantPopup);
+        gear->setMenu(gearMenu);
+        QObject::connect(expandAll, &QAction::triggered, this, [this, mediaKeys] {
+            for (const QString& key : mediaKeys)
+                inspectorSectionOpen_[key.toStdString()] = true;
+            rebuildInspector();
+        });
+        QObject::connect(collapseAll, &QAction::triggered, this, [this, mediaKeys] {
+            for (const QString& key : mediaKeys)
+                inspectorSectionOpen_[key.toStdString()] = false;
+            rebuildInspector();
+        });
+        QObject::connect(resetLayout, &QAction::triggered, this, [this, mediaKeys] {
+            for (const QString& key : mediaKeys)
+                inspectorSectionOpen_.erase(key.toStdString());
+            rebuildInspector();
+        });
+        layout->addWidget(gear);
+        clipForm_->addWidget(strip);
+    }
+
+    auto addSection = [this](const QString& title, bool openByDefault) -> InspectorSection* {
+        auto* section = new InspectorSection(title, clipBody_);
+        const std::string key = "media:" + title.toStdString();
+        const auto stored = inspectorSectionOpen_.find(key);
+        section->setOpen(stored == inspectorSectionOpen_.end() ? openByDefault
+                                                               : stored->second);
+        section->setToggleCallback(
+            [this, key](bool open) { inspectorSectionOpen_[key] = open; });
+        clipForm_->addWidget(section);
+        return section;
+    };
+
+    struct CompactRow {
+        QWidget* row = nullptr;
+        QLabel* value = nullptr;
+        FlatSlider* slider = nullptr;
+    };
+    auto addCompactRow = [&](QVBoxLayout* target, const QString& label, double value,
+                             double minimum, double maximum, double step, const QString& suffix,
+                             bool withSlider,
+                             std::function<void(double)> write) -> CompactRow {
+        auto* wrap = new QWidget(clipBody_);
+        auto* grid = new QGridLayout(wrap);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setHorizontalSpacing(4);
+        grid->setVerticalSpacing(0);
+
+        auto* name = new QLabel(label, wrap);
+        name->setFixedWidth(64);
+        name->setFixedHeight(18);
+        name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto format = [suffix, step](double v) {
+            const int decimals = step < 0.095 ? 2 : (step < 0.95 ? 1 : 0);
+            return QString::number(v, 'f', decimals) + suffix;
+        };
+        auto* valueLabel = new QLabel(format(value), wrap);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valueLabel->setFixedWidth(44);
+        valueLabel->setStyleSheet(QStringLiteral("color:#E8E8EC;font-size:10px;"));
+
+        auto* minus = compactButton(wrap, QStringLiteral("\u2212"), label, smallButtonStyle);
+        auto* plus = compactButton(wrap, QStringLiteral("+"), label, smallButtonStyle);
+        auto current = std::make_shared<double>(value);
+        FlatSlider* slider = nullptr;
+        if (withSlider) {
+            slider = new FlatSlider(Qt::Horizontal, wrap);
+            slider->setRange(0, 1000);
+            slider->setFixedHeight(18);
+            const QSignalBlocker block(slider);
+            slider->setValue(maximum > minimum
+                                 ? static_cast<int>(std::lround(
+                                       (value - minimum) / (maximum - minimum) * 1000.0))
+                                 : 0);
+        }
+        grid->addWidget(name, 0, 0);
+        grid->addWidget(valueLabel, 0, 1);
+        grid->addWidget(minus, 0, 2);
+        grid->addWidget(plus, 0, 3);
+        if (slider) grid->addWidget(slider, 0, 4);
+        grid->setColumnStretch(4, 1);
+
+        auto setValue = [current, valueLabel, format, minimum, maximum, slider,
+                         write](double next) {
+            const double low = std::min(minimum, maximum);
+            const double high = std::max(minimum, maximum);
+            *current = std::clamp(next, low, high);
+            if (slider) {
+                const QSignalBlocker block(slider);
+                slider->setValue(high > low ? static_cast<int>(std::lround(
+                                                 (*current - low) / (high - low) * 1000.0))
+                                            : 0);
+            }
+            write(*current);
+            valueLabel->setText(format(*current));
+        };
+        if (slider) {
+            QObject::connect(slider, &QSlider::valueChanged, wrap,
+                             [setValue, minimum, maximum](int pos) {
+                                 setValue(minimum + (maximum - minimum) * (pos / 1000.0));
+                             });
+        }
+        QObject::connect(minus, &QToolButton::clicked, wrap,
+                         [setValue, current, step] { setValue(*current - step); });
+        QObject::connect(plus, &QToolButton::clicked, wrap,
+                         [setValue, current, step] { setValue(*current + step); });
+        target->addWidget(wrap);
+        return {wrap, valueLabel, slider};
+    };
+
+    // --- transport -----------------------------------------------------------
+    auto* transportSection = addSection(QStringLiteral("Transport"), true);
+    auto* modeBox = new QComboBox(transportSection);
+    modeBox->addItems({QStringLiteral("Timeline"), QStringLiteral("BPM"),
+                       QStringLiteral("Manual")});
+    modeBox->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
+    modeBox->setFixedHeight(18);
+    modeBox->setStyleSheet(QStringLiteral(
+        "QComboBox{background:#151518;border:1px solid #2A2A2E;color:#D8D8DC;"
+        "font-size:10px;padding:0 4px;}"
+        "QComboBox::drop-down{border:none;}"));
+    transportSection->addHeaderWidget(modeBox);
+    QObject::connect(modeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                     [this, updateClipProps](int index) {
+                         updateClipProps([index](core::Clip& c) {
+                             c.transport_mode = std::clamp(index, 0, 2);
+                         });
+                         QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+                     });
+    QVBoxLayout* transport = transportSection->body();
+
+    {
+        auto* timeRow = new QHBoxLayout();
+        timeRow->setSpacing(6);
+        clipPlayheadLabel_ = new QLabel(timecode(playhead), clipBody_);
+        clipPlayheadLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        clipPlayheadLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        timeRow->addStretch();
+        timeRow->addWidget(clipPlayheadLabel_);
+        transport->addLayout(timeRow);
+    }
+
+    clipTrimBar_ = new TrimBar(clipBody_);
+    clipTrimBar_->setDuration(duration);
+    clipTrimBar_->setRange(trimIn, trimOut);
+    clipTrimBar_->setPlayhead(playhead);
+    clipTrimBar_->setCuePoints(clip.cue_points);
+    {
+        auto beginScrub = [this, clipId] {
+            scrubClipId_ = clipId;
+            uiScrubActive_ = true;
+            scrubWasPlaying_ = clipMediaPlaying(clipId);
+            scrubPending_ = -1.0;
+            scrubLastSeek_ = -1.0;
+            if (scrubWasPlaying_) setClipMediaPaused(clipId, true);
+        };
+        auto endScrub = [this, clipId] {
+            if (scrubClipId_ == clipId && scrubPending_ >= 0.0)
+                seekClipMedia(clipId, scrubPending_);
+            uiScrubActive_ = false;
+            scrubClipId_ = 0;
+            scrubWasPlaying_ = false;
+            scrubPending_ = -1.0;
+            scrubLastSeek_ = -1.0;
+        };
+        auto scrubSeek = [this, clipId](double seconds) {
+            if (clipTrimBar_) clipTrimBar_->setPlayhead(seconds);
+            if (clipPlayheadLabel_)
+                clipPlayheadLabel_->setText(QStringLiteral("%1").arg(seconds, 0, 'f', 3));
+            if (uiScrubActive_ && scrubClipId_ == clipId) {
+                scrubPending_ = seconds;
+                const double now = time_;
+                if (scrubLastSeek_ < 0.0 || now - scrubLastSeek_ >= 0.033) {
+                    scrubLastSeek_ = now;
+                    seekClipMedia(clipId, seconds);
+                }
+                return;
+            }
+            seekClipMedia(clipId, seconds);
+        };
+        clipTrimBar_->onScrub = [beginScrub, endScrub](bool active) {
+            if (active)
+                beginScrub();
+            else
+                endScrub();
+        };
+        clipTrimBar_->onSeek = scrubSeek;
+        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
+                                                              bool inChanged) {
+            updateClipProps([in, out](core::Clip& c) {
+                c.in_point = static_cast<float>(in);
+                c.out_point = static_cast<float>(out);
+            });
+            if (inChanged) scheduleTrimSnap();
+        };
+        clipTrimBar_->onCueToggled = [this, updateClipProps, clipTrimBar = clipTrimBar_,
+                                      layer, column](double seconds) {
+            std::vector<float> cues;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                cues = clips[column]->cue_points;
+            }
+            bool removed = false;
+            for (auto it = cues.begin(); it != cues.end();) {
+                if (std::fabs(static_cast<double>(*it) - seconds) < 0.2) {
+                    it = cues.erase(it);
+                    removed = true;
+                } else {
+                    ++it;
+                }
+            }
+            if (!removed) cues.push_back(static_cast<float>(seconds));
+            std::sort(cues.begin(), cues.end());
+            updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
+            if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+        };
+    }
+    transport->addWidget(clipTrimBar_);
+
+    {
+        auto* playbackRow = new QHBoxLayout();
+        playbackRow->setSpacing(4);
+        const QString playStyle = QStringLiteral(
+            "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+            "color:#D8D8DC;font-size:11px;min-width:30px;padding:2px 6px;}"
+            "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}");
+        auto* reverse = new QToolButton(clipBody_);
+        reverse->setText(QStringLiteral("\u25c0"));
+        reverse->setToolTip(QStringLiteral("Play reverse"));
+        reverse->setStyleSheet(playStyle);
+        auto* pause = new QToolButton(clipBody_);
+        pause->setText(QStringLiteral("II"));
+        pause->setToolTip(QStringLiteral("Pause"));
+        pause->setStyleSheet(playStyle);
+        auto* play = new QToolButton(clipBody_);
+        play->setText(QStringLiteral("\u25b6"));
+        play->setToolTip(QStringLiteral("Play forward"));
+        play->setStyleSheet(playStyle + QStringLiteral("QToolButton{color:#80FFD2;}"));
+        auto* restart = new QToolButton(clipBody_);
+        restart->setText(QStringLiteral("\u21ba"));
+        restart->setToolTip(QStringLiteral("Restart from In"));
+        restart->setStyleSheet(playStyle);
+        auto* eject = new QToolButton(clipBody_);
+        eject->setText(QStringLiteral("\u23cf"));
+        eject->setToolTip(QStringLiteral("Eject layer"));
+        eject->setStyleSheet(playStyle);
+
+        auto setDirection = [updateClipProps](int direction) {
+            updateClipProps([direction](core::Clip& c) { c.direction = direction; });
+        };
+        QObject::connect(reverse, &QToolButton::clicked, this, [setDirection, clipId] {
+            setDirection(1);
+            setClipMediaPaused(clipId, false);
+        });
+        QObject::connect(pause, &QToolButton::clicked, this, [setDirection, clipId] {
+            setDirection(2);
+            setClipMediaPaused(clipId, true);
+        });
+        QObject::connect(play, &QToolButton::clicked, this, [setDirection, clipId] {
+            setDirection(0);
+            setClipMediaPaused(clipId, false);
+        });
+        QObject::connect(restart, &QToolButton::clicked, this,
+                         [setDirection, clipId, trimIn] {
+                             setDirection(0);
+                             seekClipMedia(clipId, trimIn);
+                             setClipMediaPaused(clipId, false);
+                         });
+        QObject::connect(eject, &QToolButton::clicked, this, [this, layer] { ejectLayer(layer); });
+        playbackRow->addWidget(reverse);
+        playbackRow->addWidget(pause);
+        playbackRow->addWidget(play);
+        playbackRow->addWidget(restart);
+        playbackRow->addWidget(eject);
+        playbackRow->addStretch();
+        transport->addLayout(playbackRow);
+    }
+
+    auto applySpeedSetting = [this, layer, column](float speed, float multiplier,
+                                                   bool speedChanged) {
+        uint64_t id = 0;
+        std::string sourceId;
+        core::json snapshot;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                return;
+            core::Clip& c = *clips[column];
+            if (speedChanged)
+                c.speed = std::clamp(speed, 0.01f, 4.0f);
+            else
+                c.bpm_multiplier = std::clamp(multiplier, 0.0f, 2.0f);
+            id = c.id;
+            sourceId = c.source.value("id", std::string());
+            if (c.source.contains("settings") && c.source["settings"].is_object())
+                snapshot = c.source["settings"];
+            snapshot["speed_percent"] = core::clipSpeedPercent(c);
+            snapshot["looping"] = c.play_mode == core::PlayMode::Loop && c.direction == 0 &&
+                                  (c.transport_mode == 0 || c.transport_mode == 1) &&
+                                  c.beat_loop == 0;
+            snapshot["clear_on_media_end"] = false;
+            c.source["settings"] = snapshot;
+            if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+                previewCell_->second == static_cast<size_t>(column))
+                mix_.preview.clip = c;
+        }
+        render::SourceUpdate update;
+        update.clip_id = id;
+        update.id = sourceId;
+        update.settings = snapshot;
+        render::sendSourceUpdate(mix_, std::move(update));
+    };
+
+    {
+        CompactRow speedRow = addCompactRow(
+            transport, QStringLiteral("Speed"), clip.speed, 0.01, 2.0, 0.01, QString(), true,
+            [applySpeedSetting, clip](double value) {
+                applySpeedSetting(static_cast<float>(value), clip.bpm_multiplier, true);
+            });
+        speedRow.row->setVisible(clip.transport_mode == 0);
+
+        CompactRow bpmRow = addCompactRow(
+            transport, QStringLiteral("Multiplier"), clip.bpm_multiplier, 0.0, 2.0, 0.01,
+            QString(), true, [applySpeedSetting, clip](double value) {
+                applySpeedSetting(clip.speed, static_cast<float>(value), false);
+            });
+        bpmRow.row->setVisible(clip.transport_mode == 1);
+
+        auto* durationWrap = new QWidget(clipBody_);
+        auto* grid = new QGridLayout(durationWrap);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setHorizontalSpacing(4);
+        grid->setVerticalSpacing(0);
+        auto* label = new QLabel(QStringLiteral("Duration"), durationWrap);
+        label->setFixedWidth(64);
+        label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto* valueLabel = new QLabel(secondsText(trimOut - trimIn), durationWrap);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valueLabel->setFixedWidth(48);
+        valueLabel->setStyleSheet(QStringLiteral("color:#E8E8EC;font-size:10px;"));
+        auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
+                                    QStringLiteral("Shorter"), smallButtonStyle);
+        auto* plus = compactButton(durationWrap, QStringLiteral("+"),
+                                   QStringLiteral("Longer"), smallButtonStyle);
+        auto* half = compactButton(durationWrap, QStringLiteral("/2"),
+                                   QStringLiteral("Halve duration"), smallButtonStyle);
+        half->setFixedSize(24, 16);
+        auto* twice = compactButton(durationWrap, QStringLiteral("x2"),
+                                    QStringLiteral("Double duration"), smallButtonStyle);
+        twice->setFixedSize(24, 16);
+        grid->addWidget(label, 0, 0);
+        grid->addWidget(valueLabel, 0, 1);
+        grid->addWidget(minus, 0, 2);
+        grid->addWidget(plus, 0, 3);
+        grid->addWidget(half, 0, 4);
+        grid->addWidget(twice, 0, 5);
+        grid->setColumnStretch(6, 1);
+        auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
+                              secondsText](double seconds) {
+            const double next =
+                std::clamp(seconds, 0.05, std::max(0.05, duration - trimIn));
+            updateClipProps([next](core::Clip& c) {
+                c.out_point = static_cast<float>(next);
+                c.duration = static_cast<float>(next);
+            });
+            valueLabel->setText(secondsText(std::max(0.0, next - trimIn)));
+            if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
+        };
+        const double currentDuration = trimOut - trimIn;
+        QObject::connect(minus, &QToolButton::clicked, durationWrap,
+                         [applyDuration, currentDuration] {
+                             applyDuration(currentDuration - 0.5);
+                         });
+        QObject::connect(plus, &QToolButton::clicked, durationWrap,
+                         [applyDuration, currentDuration] {
+                             applyDuration(currentDuration + 0.5);
+                         });
+        QObject::connect(half, &QToolButton::clicked, durationWrap,
+                         [applyDuration, currentDuration] {
+                             applyDuration(currentDuration * 0.5);
+                         });
+        QObject::connect(twice, &QToolButton::clicked, durationWrap,
+                         [applyDuration, currentDuration] {
+                             applyDuration(currentDuration * 2.0);
+                         });
+        transport->addWidget(durationWrap);
+    }
+
+    // --- cue points ----------------------------------------------------------
+    {
+        auto* cueSection = addSection(QStringLiteral("Cue Points"), true);
+        auto* strip = new CueStrip(cueSection->bodyWidget());
+        strip->setDuration(duration);
+        strip->setCues(clip.cue_points);
+        strip->setPlayhead(playhead);
+        auto mutateCues = [this, updateClipProps, strip, duration, layer, column](
+                              const std::function<void(std::vector<float>&)>& change) {
+            std::vector<float> cues;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                cues = clips[column]->cue_points;
+            }
+            change(cues);
+            std::sort(cues.begin(), cues.end());
+            updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
+            strip->setDuration(duration);
+            strip->setCues(cues);
+            if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
+        };
+        strip->onAdd = [mutateCues](double seconds) {
+            mutateCues([seconds](std::vector<float>& cues) {
+                for (float cue : cues)
+                    if (std::fabs(static_cast<double>(cue) - seconds) < 0.2) return;
+                cues.push_back(static_cast<float>(seconds));
+            });
+        };
+        strip->onRemove = [mutateCues](double seconds) {
+            mutateCues([seconds](std::vector<float>& cues) {
+                for (auto it = cues.begin(); it != cues.end();) {
+                    if (std::fabs(static_cast<double>(*it) - seconds) < 0.2)
+                        it = cues.erase(it);
+                    else
+                        ++it;
+                }
+            });
+        };
+        strip->onSeek = [this, clipId](double seconds) { seekClipMedia(clipId, seconds); };
+        cueSection->body()->addWidget(strip);
+        auto* hint = new QLabel(
+            QStringLiteral("Click the track to add a cue at the playhead, right-click a cue "
+                           "to remove it."),
+            clipBody_);
+        hint->setWordWrap(true);
+        hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
+        cueSection->body()->addWidget(hint);
+    }
+
+    // --- transition ----------------------------------------------------------
+    {
+        auto* section = addSection(QStringLiteral("Transition"), true);
+        QVBoxLayout* body = section->body();
+        auto* blend = new QComboBox(clipBody_);
+        blend->addItem(QStringLiteral("Layer Determined"));
+        int blendIndex = 0;
+        for (int i = 0; i < kClipBlendCount; ++i) {
+            blend->addItem(QString::fromLatin1(kClipBlends[i].label));
+            if (clip.transition_blend && *clip.transition_blend == kClipBlends[i].mode)
+                blendIndex = i + 1;
+        }
+        blend->setCurrentIndex(blendIndex);
+        QObject::connect(blend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 if (index <= 0)
+                                     c.transition_blend.reset();
+                                 else
+                                     c.transition_blend =
+                                         kClipBlends[std::min(index - 1, kClipBlendCount - 1)]
+                                             .mode;
+                             });
+                         });
+        auto* blendRow = new QHBoxLayout();
+        auto* blendLabel = new QLabel(QStringLiteral("Blend Mode"), clipBody_);
+        blendLabel->setFixedWidth(64);
+        blendLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        blendRow->addWidget(blendLabel);
+        blendRow->addWidget(blend, 1);
+        body->addLayout(blendRow);
+
+        auto* durationWrap = new QWidget(clipBody_);
+        auto* grid = new QGridLayout(durationWrap);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setHorizontalSpacing(4);
+        grid->setVerticalSpacing(0);
+        auto* label = new QLabel(QStringLiteral("Duration"), durationWrap);
+        label->setFixedWidth(64);
+        label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        const bool layerDefault = clip.transition_secs < 0.0f;
+        auto* valueLabel =
+            new QLabel(secondsText(layerDefault ? 0.0 : clip.transition_secs), durationWrap);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valueLabel->setFixedWidth(48);
+        valueLabel->setStyleSheet(QStringLiteral("color:#E8E8EC;font-size:10px;"));
+        auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
+                                    QStringLiteral("Shorter"), smallButtonStyle);
+        auto* plus = compactButton(durationWrap, QStringLiteral("+"),
+                                   QStringLiteral("Longer"), smallButtonStyle);
+        auto* half = compactButton(durationWrap, QStringLiteral("/2"), QStringLiteral("Halve"),
+                                   smallButtonStyle);
+        half->setFixedSize(24, 16);
+        auto* twice = compactButton(durationWrap, QStringLiteral("x2"), QStringLiteral("Double"),
+                                    smallButtonStyle);
+        twice->setFixedSize(24, 16);
+        auto* layerBox = new QCheckBox(QStringLiteral("Layer Determined"), durationWrap);
+        layerBox->setChecked(layerDefault);
+        grid->addWidget(label, 0, 0);
+        grid->addWidget(valueLabel, 0, 1);
+        grid->addWidget(minus, 0, 2);
+        grid->addWidget(plus, 0, 3);
+        grid->addWidget(half, 0, 4);
+        grid->addWidget(twice, 0, 5);
+        grid->addWidget(layerBox, 0, 6);
+        grid->setColumnStretch(7, 1);
+        auto current = std::make_shared<double>(layerDefault ? 0.0 : clip.transition_secs);
+        auto writeDuration = [updateClipProps, valueLabel, current, layerBox, secondsText](double value) {
+            const double next = std::clamp(value, 0.0, 10.0);
+            *current = next;
+            const QSignalBlocker block(layerBox);
+            layerBox->setChecked(false);
+            updateClipProps([next](core::Clip& c) {
+                c.transition_secs = static_cast<float>(next);
+            });
+            valueLabel->setText(secondsText(next));
+        };
+        QObject::connect(layerBox, &QCheckBox::toggled, durationWrap,
+                         [updateClipProps, valueLabel, current, secondsText](bool on) {
+                             if (on) {
+                                 updateClipProps([](core::Clip& c) {
+                                     c.transition_secs = -1.0f;
+                                 });
+                                 valueLabel->setText(secondsText(0.0));
+                             } else {
+                                 const double next = std::clamp(*current, 0.0, 10.0);
+                                 updateClipProps([next](core::Clip& c) {
+                                     c.transition_secs = static_cast<float>(next);
+                                 });
+                                 valueLabel->setText(secondsText(next));
+                             }
+                         });
+        QObject::connect(minus, &QToolButton::clicked, durationWrap,
+                         [writeDuration, current] { writeDuration(*current - 0.05); });
+        QObject::connect(plus, &QToolButton::clicked, durationWrap,
+                         [writeDuration, current] { writeDuration(*current + 0.05); });
+        QObject::connect(half, &QToolButton::clicked, durationWrap,
+                         [writeDuration, current] { writeDuration(*current * 0.5); });
+        QObject::connect(twice, &QToolButton::clicked, durationWrap,
+                         [writeDuration, current] { writeDuration(*current * 2.0); });
+        body->addWidget(durationWrap);
+    }
+
+    // --- audio card ----------------------------------------------------------
+    {
+        const QPixmap wave = waveformPixmap(fileName, 58, 36, QColor("#FF6EC7"));
+        auto* card = new SourceCard(
+            QStringLiteral("#3A2430"), QStringLiteral("#241720"),
+            QStringLiteral("#FFD9E8"), fileName,
+            QStringLiteral("FFMPEG Audio Decoder, 48.000kHz, Stereo"),
+            QStringLiteral("%1, %2 BPM")
+                .arg(timecode(duration))
+                .arg(clock_.bpm(), 0, 'f', 2),
+            wave, clipBody_);
+        const std::string key = "media:Audio";
+        const auto stored = inspectorSectionOpen_.find(key);
+        card->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
+        card->setOnToggle([this, key](bool open) { inspectorSectionOpen_[key] = open; });
+        card->setOnClose([this, updateClipProps, clip] {
+            updateClipProps([volume = clip.volume_db](core::Clip& c) {
+                c.volume_db = volume <= -59.0f ? 0.0f : -60.0f;
+            });
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+        });
+        clipForm_->addWidget(card);
+        QVBoxLayout* body = card->body();
+        addCompactRow(body, QStringLiteral("Volume"), clip.volume_db, -60.0, 12.0, 1.0,
+                      QStringLiteral(" dB"), true, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.volume_db = static_cast<float>(value);
+                          });
+                      });
+        addCompactRow(body, QStringLiteral("Pan"), clip.pan * 100.0, -100.0, 100.0, 1.0,
+                      QString(), true, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.pan = static_cast<float>(value / 100.0);
+                          });
+                      });
+    }
+
+    // --- video card ----------------------------------------------------------
+    if (!audioOnly) {
+        const QPixmap thumb = [this, clip] {
+            const auto found = thumbs_.find(clip.id);
+            return found == thumbs_.end() ? QPixmap() : found->second;
+        }();
+        const int shownWidth = clip.width > 0 ? clip.width : static_cast<int>(comp_.width);
+        const int shownHeight = clip.height > 0 ? clip.height : static_cast<int>(comp_.height);
+        auto* card = new SourceCard(
+            QStringLiteral("#1E3A2C"), QStringLiteral("#12251A"),
+            QStringLiteral("#DFF5E8"), fileName,
+            QStringLiteral("MF H264, %1x%2").arg(shownWidth).arg(shownHeight),
+            timecode(duration), thumb, clipBody_);
+        const std::string key = "media:Video";
+        const auto stored = inspectorSectionOpen_.find(key);
+        card->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
+        card->setOnToggle([this, key](bool open) { inspectorSectionOpen_[key] = open; });
+
+        auto addChannelButton = [&](const QString& text, const QColor& color, int index) {
+            auto* button = new QToolButton(card);
+            button->setText(text);
+            button->setCheckable(true);
+            button->setChecked(clip.channels[static_cast<size_t>(index)]);
+            button->setFixedSize(16, 16);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setStyleSheet(
+                QStringLiteral("QToolButton{border:1px solid #2A2A2E;border-radius:2px;"
+                               "background:#101012;color:%1;font-size:9px;font-weight:700;"
+                               "padding:0;}"
+                               "QToolButton:checked{border-color:%1;color:%1;"
+                               "background:#17302B;}")
+                    .arg(color.name()));
+            QObject::connect(button, &QToolButton::toggled, this,
+                             [updateClipProps, index](bool on) {
+                                 updateClipProps([on, index](core::Clip& c) {
+                                     c.channels[static_cast<size_t>(index)] = on;
+                                 });
+                             });
+            card->addHeaderWidget(button);
+        };
+        addChannelButton(QStringLiteral("R"), QColor("#FF6E6E"), 0);
+        addChannelButton(QStringLiteral("G"), QColor("#80FFD2"), 1);
+        addChannelButton(QStringLiteral("B"), QColor("#6EA8FF"), 2);
+
+        auto* expand = compactButton(card, QStringLiteral("\u2921"),
+                                     QStringLiteral("Show in preview"), headerButtonStyle);
+        QObject::connect(expand, &QToolButton::clicked, this, [this, layer, column] {
+            setPreview(layer, column);
+            if (previewDock_) showPanelDock(previewDock_);
+        });
+        card->addHeaderWidget(expand);
+        card->setOnClose([this, updateClipProps, clip] {
+            updateClipProps([opacity = clip.opacity](core::Clip& c) {
+                c.opacity = opacity <= 0.001f ? 1.0f : 0.0f;
+            });
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+        });
+        clipForm_->addWidget(card);
+        QVBoxLayout* body = card->body();
+
+        core::ModConfig opacityConfig;
+        if (const auto it = clip.modulation.find("video/opacity");
+            it != clip.modulation.end()) {
+            opacityConfig = it->second;
+        } else {
+            opacityConfig.base = clip.opacity;
+            opacityConfig.min = 0.0f;
+            opacityConfig.max = 1.0f;
+        }
+        clipOpacitySlider_ = new ModSlider(clipBody_);
+        clipOpacitySlider_->setLabel(QStringLiteral("Opacity"));
+        clipOpacitySlider_->setRange(0.0f, 1.0f);
+        clipOpacitySlider_->setDisplay(100.0f, QStringLiteral("%"));
+        clipOpacitySlider_->setDefaultValue(1.0f);
+        clipOpacitySlider_->setConfig(opacityConfig);
+        clipOpacitySlider_->setOnChange([updateClipProps](const core::ModConfig& config) {
+            updateClipProps([config](core::Clip& c) {
+                c.opacity = config.base;
+                c.modulation["video/opacity"] = config;
+            });
+        });
+        body->addWidget(clipOpacitySlider_);
+
+        addCompactRow(body, QStringLiteral("Width"), shownWidth, 0.0, 7680.0, 8.0, QString(),
+                      false, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.width = static_cast<int>(std::lround(value));
+                          });
+                      });
+        addCompactRow(body, QStringLiteral("Height"), shownHeight, 0.0, 4320.0, 8.0,
+                      QString(), false, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.height = static_cast<int>(std::lround(value));
+                          });
+                      });
+
+        auto* blend = new QComboBox(clipBody_);
+        blend->addItem(QStringLiteral("Layer Determined"));
+        int blendIndex = 0;
+        for (int i = 0; i < kClipBlendCount; ++i) {
+            blend->addItem(QString::fromLatin1(kClipBlends[i].label));
+            if (clip.blend && *clip.blend == kClipBlends[i].mode) blendIndex = i + 1;
+        }
+        blend->setCurrentIndex(blendIndex);
+        QObject::connect(blend, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 if (index <= 0)
+                                     c.blend.reset();
+                                 else
+                                     c.blend =
+                                         kClipBlends[std::min(index - 1, kClipBlendCount - 1)]
+                                             .mode;
+                             });
+                         });
+        auto* blendRow = new QHBoxLayout();
+        auto* blendLabel = new QLabel(QStringLiteral("Blend Mode"), clipBody_);
+        blendLabel->setFixedWidth(64);
+        blendLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        blendRow->addWidget(blendLabel);
+        blendRow->addWidget(blend, 1);
+        body->addLayout(blendRow);
+    }
+
+    // --- transform -----------------------------------------------------------
+    if (!audioOnly) {
+        auto* section = addSection(QStringLiteral("Transform"), true);
+        auto* reset = compactButton(section, QStringLiteral("P"),
+                                    QStringLiteral("Reset transform"), smallButtonStyle);
+        reset->setFixedSize(18, 16);
+        QObject::connect(reset, &QToolButton::clicked, this, [this, updateClipProps] {
+            updateClipProps([](core::Clip& c) {
+                c.pos_x = 0.0f;
+                c.pos_y = 0.0f;
+                c.scale_x = 100.0f;
+                c.scale_y = 100.0f;
+                c.rotation_z = 0.0f;
+                c.anchor_x = 0.0f;
+                c.anchor_y = 0.0f;
+                for (const char* key : {"transform/pos_x", "transform/pos_y",
+                                        "transform/scale_x", "transform/scale_y",
+                                        "transform/rotation"})
+                    c.modulation.erase(key);
+            });
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+        });
+        section->addHeaderWidget(reset);
+        QVBoxLayout* xform = section->body();
+
+        auto makeTransform = [&](const QString& label, const std::string& key, float fallback,
+                                 float minimum, float maximum, const QString& suffix,
+                                 std::function<void(core::Clip&, float)> write) {
+            core::ModConfig config;
+            if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
+                config = it->second;
+            else {
+                config.base = fallback;
+                config.min = minimum;
+                config.max = maximum;
+            }
+            auto* slider = new ModSlider(clipBody_);
+            slider->setLabel(label);
+            slider->setRange(minimum, maximum);
+            slider->setDisplay(1.0f, suffix);
+            slider->setDefaultValue(fallback);
+            slider->setConfig(config);
+            slider->setOnChange(
+                [updateClipProps, key, write = std::move(write)](const core::ModConfig& c) {
+                    updateClipProps([key, c, write](core::Clip& target) {
+                        target.modulation[key] = c;
+                        write(target, c.base);
+                    });
+                });
+            xform->addWidget(slider);
+            clipInputSliders_.emplace_back(key, slider);
+        };
+
+        makeTransform(QStringLiteral("Position X"), "transform/pos_x", clip.pos_x, -200.0f,
+                      200.0f, QStringLiteral("%"),
+                      [](core::Clip& c, float value) { c.pos_x = value; });
+        makeTransform(QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y, -200.0f,
+                      200.0f, QStringLiteral("%"),
+                      [](core::Clip& c, float value) { c.pos_y = value; });
+        makeTransform(QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+                      QStringLiteral("%"), [](core::Clip& c, float value) {
+                          c.scale_x = value;
+                          c.scale_y = value;
+                      });
+        makeTransform(QStringLiteral("Rotation"), "transform/rotation", clip.rotation_z,
+                      -180.0f, 180.0f, QStringLiteral("\u00B0"),
+                      [](core::Clip& c, float value) { c.rotation_z = value; });
+
+        auto* anchorLabel = new QLabel(QStringLiteral("Anchor"), clipBody_);
+        anchorLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        auto* anchorRow = new QHBoxLayout();
+        anchorRow->addWidget(anchorLabel);
+        anchorRow->addStretch();
+        xform->addLayout(anchorRow);
+        auto* anchorGrid = new QGridLayout();
+        anchorGrid->setSpacing(2);
+        struct AnchorButton {
+            QToolButton* button = nullptr;
+            int x = 0;
+            int y = 0;
+        };
+        std::vector<AnchorButton> anchorButtons;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                const int ax = col - 1;
+                const int ay = row - 1;
+                auto* button = new QToolButton(clipBody_);
+                button->setCheckable(true);
+                button->setFixedSize(22, 18);
+                button->setStyleSheet(smallButtonStyle);
+                button->setChecked(static_cast<int>(std::lround(clip.anchor_x)) == ax &&
+                                   static_cast<int>(std::lround(clip.anchor_y)) == ay);
+                QObject::connect(button, &QToolButton::clicked, this,
+                                 [updateClipProps, ax, ay] {
+                                     updateClipProps([ax, ay](core::Clip& c) {
+                                         c.anchor_x = static_cast<float>(ax);
+                                         c.anchor_y = static_cast<float>(ay);
+                                     });
+                                 });
+                anchorGrid->addWidget(button, row, col);
+                anchorButtons.push_back({button, ax, ay});
+            }
+        }
+        for (const AnchorButton& entry : anchorButtons) {
+            QObject::connect(entry.button, &QToolButton::clicked, this,
+                             [anchorButtons, ax = entry.x, ay = entry.y] {
+                                 for (const AnchorButton& other : anchorButtons)
+                                     if (other.button)
+                                         other.button->setChecked(other.x == ax &&
+                                                                  other.y == ay);
+                             });
+        }
+        auto* anchorWrap = new QWidget(clipBody_);
+        auto* anchorLayout = new QHBoxLayout(anchorWrap);
+        anchorLayout->setContentsMargins(0, 0, 0, 0);
+        anchorLayout->addLayout(anchorGrid);
+        anchorLayout->addStretch();
+        xform->addWidget(anchorWrap);
+    }
+
+    // --- advanced playback: folded by default, keeps the controls the compact Resolume
+    // layout does not show (play mode, beat loop, pitch, calibration, resize, flips).
+    {
+        auto* section = addSection(QStringLiteral("Advanced"), false);
+        QVBoxLayout* body = section->body();
+
+        auto addComboRow = [this](QVBoxLayout* target, const QString& label,
+                                  QComboBox* combo) {
+            auto* row = new QHBoxLayout();
+            row->setSpacing(4);
+            auto* text = new QLabel(label, clipBody_);
+            text->setFixedWidth(64);
+            text->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+            row->addWidget(text);
+            row->addWidget(combo, 1);
+            target->addLayout(row);
+        };
+
+        auto* playMode = new QComboBox(clipBody_);
+        playMode->addItems({QStringLiteral("Loop"), QStringLiteral("Ping-Pong"),
+                            QStringLiteral("Random"), QStringLiteral("Play once & hold"),
+                            QStringLiteral("Play once & clear")});
+        const int playIndex =
+            clip.play_mode == core::PlayMode::Loop        ? 0
+            : clip.play_mode == core::PlayMode::Bounce    ? 1
+            : clip.play_mode == core::PlayMode::Random    ? 2
+            : clip.play_mode == core::PlayMode::OnceHold  ? 3
+            : 4;
+        playMode->setCurrentIndex(playIndex);
+        QObject::connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 c.play_mode = index == 0   ? core::PlayMode::Loop
+                                               : index == 1 ? core::PlayMode::Bounce
+                                               : index == 2 ? core::PlayMode::Random
+                                               : index == 3 ? core::PlayMode::OnceHold
+                                                            : core::PlayMode::OnceClear;
+                             });
+                         });
+        addComboRow(body, QStringLiteral("Play mode"), playMode);
+
+        auto* beatLoop = new QComboBox(clipBody_);
+        beatLoop->addItems({QStringLiteral("Off"), QStringLiteral("1 beat"),
+                            QStringLiteral("1/2"), QStringLiteral("1/4"),
+                            QStringLiteral("1/8"), QStringLiteral("1/16")});
+        beatLoop->setCurrentIndex(std::clamp(clip.beat_loop, 0, 5));
+        QObject::connect(beatLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 c.beat_loop = std::clamp(index, 0, 5);
+                             });
+                         });
+        addComboRow(body, QStringLiteral("Beat loop"), beatLoop);
+
+        auto* resize = new QComboBox(clipBody_);
+        resize->addItems({QStringLiteral("Fill"), QStringLiteral("Fit"),
+                          QStringLiteral("Stretch"), QStringLiteral("Original")});
+        resize->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
+        QObject::connect(resize, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps(
+                                 [index](core::Clip& c) { c.resize_mode = index; });
+                         });
+        addComboRow(body, QStringLiteral("Resize"), resize);
+
+        auto* stretch = new QComboBox(clipBody_);
+        stretch->addItems({QStringLiteral("Auto"), QStringLiteral("Off"),
+                           QStringLiteral("Always")});
+        stretch->setCurrentIndex(std::clamp(clip.stretch_mode, 0, 2));
+        QObject::connect(stretch, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 c.stretch_mode = std::clamp(index, 0, 2);
+                             });
+                         });
+        addComboRow(body, QStringLiteral("Stretch"), stretch);
+
+        addCompactRow(body, QStringLiteral("Beats"), clip.beats, 1.0, 32.0, 1.0, QString(),
+                      false, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.beats = static_cast<float>(value);
+                          });
+                      });
+        addCompactRow(body, QStringLiteral("Pitch"), clip.pitch, 0.25, 4.0, 0.01, QString(),
+                      true, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.pitch = static_cast<float>(value);
+                          });
+                      });
+        addCompactRow(body, QStringLiteral("A/V offset"), clip.av_offset_ms, -200.0, 200.0,
+                      1.0, QStringLiteral(" ms"), true, [updateClipProps](double value) {
+                          updateClipProps([value](core::Clip& c) {
+                              c.av_offset_ms = static_cast<float>(value);
+                          });
+                      });
+
+        auto* flipRow = new QHBoxLayout();
+        flipRow->setSpacing(8);
+        auto* flipH = new QCheckBox(QStringLiteral("Flip H"), clipBody_);
+        flipH->setChecked(clip.flip_h);
+        QObject::connect(flipH, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.flip_h = on; });
+        });
+        auto* flipV = new QCheckBox(QStringLiteral("Flip V"), clipBody_);
+        flipV->setChecked(clip.flip_v);
+        QObject::connect(flipV, &QCheckBox::toggled, this, [updateClipProps](bool on) {
+            updateClipProps([on](core::Clip& c) { c.flip_v = on; });
+        });
+        flipRow->addWidget(flipH);
+        flipRow->addWidget(flipV);
+        flipRow->addStretch();
+        body->addLayout(flipRow);
+    }
+}
+
+
 void MainWindow::rebuildInspector() {
     refreshLayerPanel();
     refreshBusPanel();
@@ -8181,6 +9510,13 @@ void MainWindow::rebuildInspector() {
                         "local_file", clip.source.value("path", std::string())))
                   : QString();
     const bool audioOnly = mediaClip && isAudioFile(mediaPath);
+
+    // Media clips get the Resolume panel: transport, cue points, transition and the
+    // Audio/Video source cards. Everything else keeps the generic source inspector.
+    if (mediaClip) {
+        buildMediaClipPanel(layer, column, clip, settings, audioOnly, updateClipProps);
+        return;
+    }
 
     // Compact header: what is selected, at a glance. The section headers below stay
     // collapsed until opened, so without this the tab looked empty.

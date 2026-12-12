@@ -55,6 +55,17 @@ panel, kategori Visual/Audio/MIDI.
 - Format `.rona` (package), undo/redo snapshot, autosave? (tidak), layout/preset,
   thumbnail clip, `.syntetika` compatibility.
 
+### Clip panel (gaya Resolume) ? SELESAI
+- Panel Clip untuk clip media memakai layout Resolume: strip nama + still + cari/gear,
+  Transport (Timeline/BPM/Manual, trim bar, tombol transport, Speed, Duration /2 x2),
+  Cue Points, Transition, kartu Audio (waveform, Volume, Pan), kartu Video (R/G/B,
+  Opacity, Width, Height, Blend Mode), Transform (Position X/Y, Scale, Rotation, Anchor)
+  dan section Advanced terlipat untuk kontrol lama (play mode, beat loop, pitch, dsb).
+- Section dan kartu bisa dilipat; gear menyediakan expand/collapse/reset layout. Clip efek
+  pindah sepenuhnya ke panel Effects (scope Clip), sesuai Resolume.
+- Volume/Pan clip memakai jalur audio yang sudah ada (core::layerGain), sehingga berlaku
+  untuk playback native maupun stretcher.
+
 ### Thumbnail clip (gaya Resolume) ? SELESAI
 - Thumbnail adalah **still**: diambil sekali saat clip pertama kali tampil (frame awal),
   tidak pernah di-refresh timer. Renderer tidak lagi membaca balik 160x90 tiap 1?5 detik.

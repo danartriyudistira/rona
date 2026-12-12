@@ -2167,3 +2167,38 @@ browser file Resolume:
   hanya di-set saat teks berubah. Penyebab beban 73% core pada komposisi kosong.
 - Hasil ukur 720p satu core: kosong 75% -> 14%; Test Card statis 100% -> 14%; Lines
   152% -> 46%; effect-scopes 177% -> 49%. Test: 1102 assertions / 58 test cases lulus.
+
+## Clip panel gaya Resolume - selesai
+
+- Panel Clip untuk clip media sekarang mengikuti layout Resolume:
+  - Strip atas: nama clip (bisa diedit), still clip, tombol cari sumber, dan menu gear
+    (Expand all / Collapse all / Reset clip panel layout).
+  - **Transport**: pilihan Timeline/BPM/Manual di header, timecode, trim bar (scrub, In/Out,
+    cue), tombol reverse/pause/play/restart/eject, Speed (slider + -/+), Duration dengan
+    tombol /2 dan x2.
+  - **Cue Points**: strip marker; klik track = tambah cue di playhead, klik marker = seek,
+    klik kanan marker = hapus.
+  - **Transition**: Blend Mode dan Duration (0 s, -/+, /2, x2) dengan checkbox Layer
+    Determined (transition_secs = -1).
+  - **Audio card** (ungu): waveform, nama file, decoder 48 kHz stereo, durasi + BPM,
+    tombol tutup = mute; baris Volume (dB) dan Pan. Volume/pan clip sudah dipakai oleh
+    core::layerGain() untuk jalur native maupun stretcher.
+  - **Video card** (hijau): still, metadata resolusi, tombol R/G/B (clip.channels), tombol
+    preview, tombol tutup = bypass video (opacity), Opacity (dengan modulasi), Width,
+    Height, Blend Mode.
+  - **Transform**: Position X/Y, Scale, Rotation (semuanya ModSlider dengan drawer
+    modulasi) plus Anchor 3x3 dan tombol P untuk reset.
+  - **Advanced** (terlipat default): play mode, beat loop, resize, stretch, beats, pitch,
+    A/V offset, flip H/V. Ini mempertahankan kontrol panel lama tanpa mengganggu tampilan.
+- Section dan card bisa dilipat; state disimpan di layout sesi. Saat semua dilipat, panel
+  menampilkan header saja dan hint "Drop audio, video, mask, source or effect..."
+- Clip efek tidak lagi ditampilkan inline di panel Clip (sesuai Resolume); efek clip tetap
+  di panel Effects dengan scope Clip. Inspector generik untuk source non-media tidak
+  berubah.
+- Panel media di-refresh sekali saat durasi media terprobe dan saat thumbnail pertama
+  datang, supaya baris Duration dan kartu tidak menampilkan placeholder 1 detik.
+- Thumbnail video yang frame awalnya masih hitam dicoba ulang beberapa kali (maks 8) alih-
+  alih disimpan sebagai still hitam.
+- Verifikasi visual: video test-media 720p menampilkan Transport, Cue Points, Transition,
+  Audio card, Video card, Transform; state terlipat menampilkan seluruh header + hint.
+  Test: 1102 assertions / 58 test cases lulus.

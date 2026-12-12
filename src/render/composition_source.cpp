@@ -151,6 +151,7 @@ struct CompositionStub {
     std::unordered_map<uint64_t, double> captured;
     /// Clips whose capture was scheduled but whose source has not produced a frame yet.
     std::unordered_map<uint64_t, double> thumbPending;
+    std::unordered_map<uint64_t, int> thumbAttempts;
     std::unordered_set<uint64_t> htmlPosters;
 
     /// Canvas render target. The composition is composed here at the project resolution and
@@ -756,6 +757,7 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     // corner of the page instead of a fitted thumbnail.
     obs_sceneitem_force_update_transform(ctx->thumbItem);
 
+    const int attempt = ctx->thumbAttempts[clipId]++;
     gs_texrender_reset(ctx->thumbTr);
     // Save the display viewport before the offscreen target changes it.
     gs_viewport_push();
@@ -777,6 +779,22 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
         uint8_t* data = nullptr;
         uint32_t linesize = 0;
         if (gs_stagesurface_map(ctx->thumbStage, &data, &linesize)) {
+            // A decoder that has not produced a frame yet renders black. Try again for a
+            // moment before accepting the still, so a clip does not keep a black cell.
+            long long luminance = 0;
+            for (uint32_t y = 0; y < 90; y += 3)
+                for (uint32_t x = 0; x < 160; x += 3)
+                    luminance += data[y * linesize + x * 4] + data[y * linesize + x * 4 + 1] +
+                                 data[y * linesize + x * 4 + 2];
+            const bool blank = luminance / (30 * 54 * 3) < 3;
+            if (blank && !force && attempt < 8) {
+                gs_stagesurface_unmap(ctx->thumbStage);
+                ctx->captured.erase(clipId);
+                ctx->thumbPending[clipId] = now;
+                obs_sceneitem_remove(ctx->thumbItem);
+                ctx->thumbItem = nullptr;
+                return;
+            }
             ThumbEvent event;
             event.clip_id = clipId;
             event.width = 160;
@@ -1222,6 +1240,7 @@ void resetContext(CompositionStub* ctx) {
     ctx->selectionFrameValid = false;
     ctx->captured.clear();
     ctx->thumbPending.clear();
+    ctx->thumbAttempts.clear();
     ctx->nextEvict = 0.0;
     releaseVideoSources(ctx);
 }

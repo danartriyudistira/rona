@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -259,6 +260,13 @@ private:
     void openPreferences();
     void closeNodeEditor();
     void rebuildInspector();
+    /// Resolume-style clip panel for media clips: transport, cue points, transition and the
+    /// audio/video source cards. Other sources keep the generic inspector.
+    void buildMediaClipPanel(
+        int layer, int column, const rona::core::Clip& clip, const rona::core::json& settings,
+        bool audioOnly,
+        const std::function<void(const std::function<void(rona::core::Clip&)>&)>&
+            updateClipProps);
     void refreshLayerPanel();
     void refreshBusPanel();
 
