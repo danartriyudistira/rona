@@ -2122,3 +2122,16 @@ browser file Resolume:
 - Favourites sidebar lama tetap hidup secara internal (untuk helper favourite/context
   menu), tetapi tidak ditampilkan; aksesnya lewat tombol hati dan dropdown path.
 - Drag file ke cell dan dobel-klik untuk menambah tetap sama.
+
+## Optimasi: cache frame statis source Node - selesai
+
+- `graphIsStaticVisual()` mendeteksi graph yang tidak bergantung waktu: Solid, Gradient,
+  Shape, Test Card, Image, Blend/Transform/Output, Checker/Pattern/Noise dengan speed 0,
+  Text dengan motion "none", dan Hyper Cube dengan speed 0 tanpa BPM sync.
+- Source menandai `frameDirty` saat graph/settings berubah. `nodeTick` melewati
+  `renderVisual` bila frame statis sudah ada dan ukurannya sama; `nodeRender` melewati
+  `gs_texture_set_image` bila tekstur belum berubah.
+- Graph animasi (Particle Morph, Strobe, Lines dengan speed, Text motion, Noise speed)
+  tidak terpengaruh dan tetap render tiap tick.
+- Hasil: Test Card 101% ? 77% satu core; Test Card + 6 efek 184% ? 86%; Lines tetap
+  ~119%. Test: 1082 assertions / 56 test cases lulus.

@@ -1,0 +1,218 @@
+# RONA — Analisa Fitur, Bug, Performa, dan Arah Pengembangan
+
+Tanggal: 12 Desember 2026. Pengukuran di i5-10310U / Intel UHD, 1280×720, satu instance
+RONA. CPU ditulis sebagai persen **satu core** (8 logical core di mesin ini).
+
+---
+
+## 1. Inventaris fitur saat ini
+
+### Sumber (Sources)
+- Curated OBS sources: Website, Colors, Camera, Audio Input, Window/Monitor/Game Capture.
+- **Family + preset** native: Solid Color, Gradient, Checker, Lines, Rings, Spiral, Test
+  Card, Strobe, Static, Text; masing-masing punya 3 preset bawaan.
+- Node types: solid, gradient, noise, shape, image, checker, testcard, pattern, strobe,
+  text, particle morph, hyper cube, blend, transform, output; audio/MIDI: oscillator,
+  noise, filter, envelope, LFO, audio loop, MIDI clip/out/clock.
+- Website: URL, file `.html`, dan **mode kode** HTML/CSS/JS (server lokal `/code/<token>`,
+  console `/log/<token>`).
+- Preset user (MY SOURCES): clip Website mode kode dan graf Nodes disimpan ke
+  `%APPDATA%\Rona\presets`.
+- **Resolusi mengikuti canvas** untuk source internal (node/text/browser/color), bukan
+  upscale dari 720p.
+- Files browser gaya Resolume (path bar, search, list/grid, favourite).
+
+### Node Editor
+Pan, cursor-centered zoom, H/F framing, marquee + multi-select, group drag, context menu,
+buat/hapus kabel, insert node di kabel, parameter slider + reset, pin parameter ke Clip
+panel, kategori Visual/Audio/MIDI.
+
+### Efek (GPU)
+- Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
+- Scope **clip**, **layer**, dan **composition**.
+- Header hijau gaya Resolume dengan **B** (bypass), **P** (preset), **X** (hapus);
+  parameter slider + Mix; bypass/urutan/hapus; undo.
+- Preset bawaan per efek; preset user/modulasi parameter/binding FFT belum.
+
+### Monitor & mixing
+- Preview Monitor dan Composition Monitor terpisah.
+- **Live dan Studio independen**: keduanya bisa aktif (live edit); Studio saja = program
+  snapshot + Take.
+- Wheel zoom, middle-drag pan, reset zoom/pan.
+- Fit/Fill/1:1/Stretch di Preview = resize clip (reset box, scale, posisi), mengikuti canvas.
+- Layer: opacity/master/volume/pan/blend, audio bus, effect stack, solo/bypass.
+- Composition: canvas preset/size, master, crossfader, audio buses, dashboard macros,
+  effect stack.
+- Output fullscreen per screen, layout dock tersimpan, `layout.ini` versi 5.
+
+### Audio
+- Audio engine (stretcher) + audio native OBS.
+- Transport per clip (speed, pitch, direction, play mode), audio bus routing.
+- Native audio clip lama di-mute saat clip keluar dari output (`gateNativeAudio`).
+- Belum: FFT analyzer nyata (level masih 0), audio loop/warp, polyphony.
+
+### Proyek
+- Format `.rona` (package), undo/redo snapshot, autosave? (tidak), layout/preset,
+  thumbnail clip, `.syntetika` compatibility.
+
+### Test
+- **1082 assertions / 56 test cases** lulus.
+
+---
+
+## 2. Pengukuran performa
+
+| Skenario (720p) | CPU (1 core) | RAM |
+|---|---:|---:|
+| UI kosong (baseline) | 12–21% | 113 MB |
+| 1 source Nodes (Solid, sebelum cache) | 103% | 138 MB |
+| 1 source Nodes (Test Card statis, setelah cache) | 77% | 138 MB |
+| 3 layer Nodes (Solid/Checker/Pattern) | 184% | 143 MB |
+| 1 source Test Card + 6 efek clip (sebelum cache) | 184% | 181 MB |
+| 1 source Test Card + 6 efek clip (setelah cache) | 86% | 181 MB |
+| `effect-scopes` (1 clip blur + 1 layer + 2 composition) | 177% | 159 MB |
+| Website code (1 halaman) | 118% | 475 MB |
+
+Catatan:
+- Satu efek full-frame kira-kira menambah **~10–15% satu core** di 720p; biaya naik linear
+  dengan jumlah pass dan resolusi (1080p ≈ 2.25× piksel).
+- Source Node merender frame penuh ke `QImage` dengan QPainter lalu meng-upload ke GPU
+  setiap tick. Bahkan Solid/Test Card yang statis tetap membayar biaya itu (103% core).
+- Preview Monitor menampilkan selection canvas yang merender clip **lagi** di jalur
+  terpisah; pada Studio biaya source bisa berlipat.
+- Website/CEF: CPU rendah untuk animasi ringan, tetapi memori ~475 MB dan 6 proses per
+  halaman; beberapa halaman sekaligus cepat menghabiskan RAM.
+
+---
+
+## 3. Bug dan risiko (terurut prioritas)
+
+### P0 — harus segera
+1. **Composition Monitor kadang hitam/offset setelah layout berubah atau clip di-resize.**
+   Mitigasi sekarang: `restartDisplay()` pada 0/400 ms dan display tidak lagi di-disable
+   saat hide. Masih berupa workaround; display bisa memakai ukuran window lama.
+   *Arah perbaikan:* buat ulang swap chain saat `QDockWidget::dockLocationChanged` /
+   `topLevelChanged`, dan validasi `viewW_/viewH_` di draw callback.
+2. **Native audio bisa lolos dari gate** jika clip berhenti tanpa perubahan set output
+   (mis. source dihapus manual, error media, atau pindah deck). Gate saat ini hanya
+   membandingkan set id aktif per update; perlu juga memanggil `silenceClip` pada
+   clear/eject/remove/ended dan saat project ditutup.
+3. **Batas CPU source Node**: 1 layer sudah ~100% core di 720p; 3 layer 184%. Di 1080p
+   frame drop (sekitar 36–45 fps untuk pattern). Ini plafon arsitektur, bukan bug kecil.
+
+### P1 — penting
+4. **Preview selection merender source dua kali** (output + preview). Saat Studio
+   (`studioMode_`) dan clip yang sama dipreview, biaya Node berlipat.
+5. **Layer effects belum benar-benar per-layer**: efek layer ditempel pada source clip
+   aktif, jadi saat crossfade efek berjalan pada masing-masing clip, bukan hasil gabungan.
+6. **FFT masih stub 0** padahal sumber modulasi FFT ditawarkan di UI.
+7. **Efek belum bisa dimodulasi** (BPM/FFT/Envelope/Dashboard), padahal `Param` sudah
+   mendukung modulasi.
+8. **Group panel/effect group** masih placeholder; model `LayerGroup::effects` ada tetapi
+   belum dirender.
+9. **CEF memory**: satu halaman ±475 MB; tidak ada batas jumlah halaman aktif/reuse.
+10. **Files browser**: filter “media only” disembunyikan dan selalu aktif; file non-media
+    tidak bisa dilihat tanpa mengubah kode.
+11. **Target efek global** (`effectScope_`) bisa membingungkan: setelah menekan Add di
+    panel Composition, dobel-klik di Effects menambah ke composition sampai target diubah.
+
+### P2 — polish/UX
+12. Resize-fit mereset posisi manual ke tengah; perilaku ini sengaja tetapi perlu opsi
+    “fit size only” agar tidak mengejutkan.
+13. Zoom/pan monitor tidak tersimpan dan reset saat ganti fit mode.
+14. Decks: tombol tambah deck masih disabled; hanya satu deck efektif di UI.
+15. Cables/ISF dan depth/background-removal effects belum ada.
+16. Beberapa dialog (Website/Effects) masih memakai bahasa campur ID/EN.
+
+---
+
+## 4. Optimasi performa — prioritas dan target
+
+### O1. Cache frame statis untuk source Node ? SUDAH DIIMPLEMENTASIKAN
+Deteksi graph yang tidak bergantung waktu (Solid, Test Card, Gradient, Image, Checker/
+Pattern/Noise speed 0, Text motion none, Hyper Cube speed 0 tanpa BPM sync). Render sekali;
+lewati `renderVisual`, alokasi `QImage`, dan `gs_texture_set_image` sampai settings berubah
+(`frameDirty`/`textureDirty`). Graph animasi tetap render setiap tick.
+**Hasil terukur:** Test Card 101% ? **77%** satu core; Test Card + 6 efek clip 184% ?
+**86%**; Lines (animasi) tetap ~119%. Target lanjutan: <50% untuk satu source statis dengan
+GPU path (O3).
+
+### O2. Hilangkan render ganda Preview
+Saat preview menampilkan clip yang sama dengan output, gambar dari tekstur/canvas yang
+sudah ada (crop selection) atau hentikan render preview saat tidak ada interaksi.
+**Target:** Studio hemat 30–40% pada source Node.
+
+### O3. Jalur GPU untuk Node (investasi besar)
+Ganti raster QPainter/QImage dengan offscreen GPU (QOpenGLFramebufferObject/QRhi atau
+`gs_texrender`) untuk node visual. Pertahankan efek Node dalam shader.
+**Target:** 60 fps di 1080p untuk 3 layer Node; CPU <150% satu core total.
+
+### O4. Efek: kurangi pass dan alokasi
+- Gabungkan efek warna berurutan (Bright.Contrast + Colorize + Delay RGB) menjadi satu
+  shader pass.
+- Cache uniform/parameter per frame (hindari string signature tiap frame).
+- Batasi pass per clip (mis. 4) dan tampilkan biaya di UI.
+**Target:** 4 efek di 720p tetap 60 fps; 1080p tidak drop frame.
+
+### O5. HTML/CEF
+- Batas maksimum halaman browser aktif + opsi unload saat tidak terlihat.
+- Thumbnail/poster tanpa memuat renderer penuh.
+- Bridge parameter/BPM/FFT agar halaman bisa menjadi source native-like (bukan sekadar
+  iframe visual).
+**Target:** satu halaman <250 MB; dua halaman <400 MB.
+
+### O6. Komposisi/efek idle
+- Saat tidak ada layer aktif, tidak ada animasi, dan tidak ada perubahan parameter,
+  lewati render canvas + efek dan pakai tekstur terakhir.
+- Program canvas hanya saat Studio (sudah), pastikan tidak dirender di Live.
+
+### O7. Audio
+- Uji stres 8 layer + clip switch; pastikan tidak ada voice/native leak.
+- Gate audio juga saat `clearClip`, `eject`, `remove layer`, media error, dan project close.
+
+---
+
+## 5. Arah pengembangan
+
+### Fase A — Stabilitas (1–2 minggu)
+- Perbaiki race display monitor (bukan timer), audit audio gate di semua jalur.
+- Regression test: clip switch audio, preview fit target, composition effect scope,
+  preset round-trip.
+- Tambah logging/telemetry ringan untuk frame time per source dan per effect.
+
+### Fase B — Performa inti (2–3 minggu)
+- O1 static Node cache, O2 preview reuse.
+- O4 effect batching + pass budget.
+- Profiling UI: tampilkan ms per node/effect di panel (opsional via env).
+- Target: 3 layer Node 1080p ≥50 fps di mesin uji; 1 layer ≥60 fps.
+
+### Fase C — Engine GPU (3–4 minggu)
+- O3 renderer Node GPU + shader node (blur/warp/feedback) agar katalog Node bisa bersaing
+  dengan WebGL tanpa QPainter.
+- Bridge HTML: `window.rona` params/BPM/beat/FFT, sehingga HTML source bisa dimodulasi
+  seperti source native.
+
+### Fase D — Fitur VJ (paralel)
+- Modulasi parameter efek + preset efek user (P).
+- Layer group + efek gabungan per-layer (refactor compositor per-layer offscreen).
+- Katalog WebGL: Abstract Field, Feedback, glTF Loader, Mandala/Meteaballs/Tunnelines.
+- Audio: FFT analyzer nyata, loop/warp, polyphony.
+- Decks, depth/background removal (butuh model), thumbnail preset, drag efek ke target.
+
+### Fase E — Polish
+- Opsi “fit size only”, persist zoom/pan, layout rasio Resolume, dialog bilingual konsisten,
+  panel Group.
+
+---
+
+## 6. Rekomendasi urutan kerja
+1. **P0 display + audio gate** (stabilitas).
+2. **O1 static Node cache** (perbaikan performa tercepat dengan dampak terbesar).
+3. **O2 preview reuse**.
+4. **O4 effect batching**.
+5. **O3 GPU Node** + bridge HTML.
+6. Fitur VJ (group effects, preset efek, WebGL catalog).
+
+Alasan: O1 dan O2 bisa menurunkan beban CPU source Node hingga separuh tanpa mengubah
+tampilan; O3 adalah solusi jangka panjang tetapi mahal. Efek batching menjaga agar
+penambahan efek tidak langsung menurunkan fps.

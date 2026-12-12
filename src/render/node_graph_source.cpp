@@ -73,6 +73,41 @@ QColor paramColor(const core::json& params, const char* key, const char* fallbac
 
 float clamp(float v, float low, float high) { return std::max(low, std::min(high, v)); }
 
+/// A graph whose output cannot change over time (Solid, Test Card, static Image,
+/// Gradient, shape, Text with no motion, Checker/Pattern/Noise at speed 0). Those sources
+/// can render one frame and keep the texture until a setting changes.
+bool graphIsStaticVisual(const NodeGraph& graph) {
+    for (const core::NodeGraphNode& node : graph.nodes) {
+        const core::json& params = node.params;
+        if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
+            node.type == "testcard" || node.type == "image" || node.type == "blend" ||
+            node.type == "transform" || node.type == "output") {
+            continue;
+        }
+        if (node.type == "checker" || node.type == "pattern") {
+            if (paramFloat(params, "speed", 0.0f) > 0.0001f) return false;
+            continue;
+        }
+        if (node.type == "noise") {
+            if (paramFloat(params, "speed", 0.0f) > 0.0001f) return false;
+            continue;
+        }
+        if (node.type == "text") {
+            if (paramString(params, "motion", "none") != QStringLiteral("none")) return false;
+            continue;
+        }
+        if (node.type == "hypercube") {
+            if (paramFloat(params, "speed", 0.0f) > 0.0001f ||
+                paramBool(params, "bpm_sync", false))
+                return false;
+            continue;
+        }
+        // strobe, particle morph and anything unknown are time dependent.
+        return false;
+    }
+    return true;
+}
+
 // --- visual graph ---------------------------------------------------------
 
 QImage makeNoiseTile(uint32_t seed) {
@@ -894,6 +929,9 @@ struct NodeGraphSource {
     std::atomic<bool> resetAudioStates{false};
 
     std::atomic<uint64_t> graphVersion{0};
+    std::atomic<bool> staticVisual{false};
+    std::atomic<bool> frameDirty{true};
+    std::atomic<bool> textureDirty{true};
     uint64_t audioGraphVersion = 0;
     std::vector<AudioNodeState> audioStates;
     std::thread audioThread;
@@ -967,6 +1005,9 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
         data->compiled = std::move(compiled);
         data->graphVersion.fetch_add(1);
     }
+    data->staticVisual.store(graphIsStaticVisual(graph));
+    data->frameDirty.store(true);
+    data->textureDirty.store(true);
     data->loggedError.store(0);
 }
 
@@ -982,6 +1023,8 @@ void applySettings(NodeGraphSource* data, obs_data_t* settings) {
     height = std::clamp(height, 16, kMaxDimension);
     data->width.store(width);
     data->height.store(height);
+    data->frameDirty.store(true);
+    data->textureDirty.store(true);
 
     const int speed = static_cast<int>(obs_data_get_int(settings, "speed_percent"));
     data->rate.store(speed > 0 ? static_cast<double>(speed) / 100.0 : 1.0);
@@ -1059,9 +1102,14 @@ void nodeTick(void* p, float seconds) {
 
     const int width = data->width.load();
     const int height = data->height.load();
+    if (data->staticVisual.load() && !data->frameDirty.load() &&
+        data->frame.width() == width && data->frame.height() == height)
+        return;
     const double beat = time * data->bpm.load() / 60.0;
     data->frame = renderVisual(*compiled, time, beat, width, height, data->noiseTile);
     data->visualTime = time;
+    data->frameDirty.store(false);
+    data->textureDirty.store(true);
 }
 
 void nodeRender(void* p, gs_effect_t*) {
@@ -1078,8 +1126,11 @@ void nodeRender(void* p, gs_effect_t*) {
         data->textureHeight = height;
     }
     if (!data->texture) return;
-    gs_texture_set_image(data->texture, data->frame.constBits(), data->frame.bytesPerLine(),
-                         false);
+    if (data->textureDirty.load()) {
+        gs_texture_set_image(data->texture, data->frame.constBits(),
+                             data->frame.bytesPerLine(), false);
+        data->textureDirty.store(false);
+    }
 
     gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
     if (!effect) return;
