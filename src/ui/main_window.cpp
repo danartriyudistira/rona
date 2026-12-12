@@ -43,6 +43,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPolygonF>
 #include <QPointer>
@@ -1154,77 +1155,134 @@ private:
     bool open_ = true;
 };
 
-/// Resolume's cue-point row: markers sit on a dark track. Click a marker to jump, click the
-/// empty track to add a cue at the playhead, right-click a marker to remove it.
+/// Resolume's cue-point row: six fixed slots. Each slot is a short cue button (coloured
+/// once the slot holds a time) followed by a longer trigger button that launches the clip
+/// from that cue. Empty slots mirror the reference's dark chevron placeholders.
 class CueStrip : public QWidget {
 public:
     explicit CueStrip(QWidget* parent = nullptr) : QWidget(parent) {
-        setMinimumHeight(22);
-        setCursor(Qt::PointingHandCursor);
+        setMinimumHeight(24);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
     }
 
-    void setDuration(double seconds) { duration_ = std::max(0.001, seconds); update(); }
-    void setPlayhead(double seconds) { playhead_ = seconds; update(); }
-    void setCues(const std::vector<float>& cues) { cues_ = cues; update(); }
+    void setCues(const std::vector<float>& cues) {
+        cues_ = cues;
+        update();
+    }
 
-    std::function<void(double)> onSeek;
-    std::function<void(double)> onAdd;
-    std::function<void(double)> onRemove;
+    std::function<void(int)> onSet;     ///< empty cue button: store the playhead there
+    std::function<void(int)> onSelect;  ///< filled cue button: jump to the cue
+    std::function<void(int)> onTrigger; ///< long button: trigger the clip from the cue
+    std::function<void(int)> onRemove;  ///< right-click a filled cue button
 
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF track(1.0, 3.0, width() - 2.0, height() - 6.0);
-        painter.setPen(QPen(QColor("#26262A"), 1.0));
-        painter.setBrush(QColor("#0C0C0E"));
-        painter.drawRoundedRect(track, 3.0, 3.0);
+        for (int i = 0; i < kSlots; ++i) {
+            const QRectF slot = slotRect(i);
+            const QRectF cue = cueRect(i);
+            const bool filled = i < static_cast<int>(cues_.size());
+            const bool hover = hover_ == i;
 
-        if (playhead_ > 0.0 && duration_ > 0.0) {
-            const double x = track.left() + track.width() * playhead_ / duration_;
-            painter.setPen(QPen(QColor(242, 242, 247, 40), 1.0));
-            painter.drawLine(QPointF(x, track.top()), QPointF(x, track.bottom()));
-        }
-        for (float cue : cues_) {
-            const double x = track.left() + track.width() * cue / duration_;
-            QPolygonF marker;
-            marker << QPointF(x - 7.0, track.center().y())
-                   << QPointF(x - 2.0, track.center().y() - 7.0)
-                   << QPointF(x + 7.0, track.center().y() - 7.0)
-                   << QPointF(x + 7.0, track.center().y() + 7.0)
-                   << QPointF(x - 2.0, track.center().y() + 7.0);
-            painter.setPen(QPen(QColor("#0C0C0E"), 1.0));
-            painter.setBrush(QColor("#80FFD2"));
-            painter.drawPolygon(marker);
+            QPainterPath cuePath;
+            cuePath.moveTo(cue.left() + 3.0, cue.top());
+            cuePath.lineTo(cue.right() - 5.0, cue.top());
+            cuePath.lineTo(cue.right(), cue.center().y());
+            cuePath.lineTo(cue.right() - 5.0, cue.bottom());
+            cuePath.lineTo(cue.left() + 3.0, cue.bottom());
+            cuePath.quadTo(cue.left(), cue.bottom(), cue.left(), cue.bottom() - 3.0);
+            cuePath.lineTo(cue.left(), cue.top() + 3.0);
+            cuePath.quadTo(cue.left(), cue.top(), cue.left() + 3.0, cue.top());
+            painter.setPen(filled ? QPen(Qt::NoPen)
+                                  : QPen(QColor(hover ? "#4A4A52" : "#34343A"), 1.0));
+            painter.setBrush(filled ? QColor("#80FFD2")
+                                    : QColor(hover ? "#2E2E34" : "#232327"));
+            painter.drawPath(cuePath);
+
+            QPainterPath triggerPath;
+            const double tx = cue.right();
+            const double ty = slot.top();
+            const double tw = slot.right() - cue.right();
+            const double th = slot.height();
+            triggerPath.moveTo(tx + 5.0, ty);
+            triggerPath.lineTo(tx + tw - 3.0, ty);
+            triggerPath.quadTo(tx + tw, ty, tx + tw, ty + 3.0);
+            triggerPath.lineTo(tx + tw, ty + th - 3.0);
+            triggerPath.quadTo(tx + tw, ty + th, tx + tw - 3.0, ty + th);
+            triggerPath.lineTo(tx + 5.0, ty + th);
+            triggerPath.lineTo(tx, ty + th * 0.5);
+            triggerPath.closeSubpath();
+            painter.setPen(QPen(QColor(filled ? "#2E5C4B" : "#2C2C31"), 1.0));
+            painter.setBrush(filled ? QColor(hover ? "#4C9779" : "#3F7F66")
+                                    : QColor(hover ? "#26262B" : "#1C1C20"));
+            painter.drawPath(triggerPath);
         }
     }
 
     void mousePressEvent(QMouseEvent* event) override {
         const double x = event->position().x();
-        for (float cue : cues_) {
-            const double cueX = 1.0 + (width() - 2.0) * cue / duration_;
-            if (std::fabs(cueX - x) <= 9.0) {
-                if (event->button() == Qt::RightButton) {
-                    if (onRemove) onRemove(cue);
-                } else if (onSeek) {
-                    onSeek(cue);
-                }
-                return;
-            }
+        const int slot = slotAt(x);
+        if (slot < 0) return;
+        const bool filled = slot < static_cast<int>(cues_.size());
+        const bool trigger = x > cueRect(slot).right();
+        if (event->button() == Qt::RightButton) {
+            if (filled && !trigger && onRemove) onRemove(slot);
+            return;
         }
-        if (event->button() != Qt::LeftButton || duration_ <= 0.0) return;
-        const double seconds =
-            std::clamp((x - 1.0) / std::max(1.0, width() - 2.0), 0.0, 1.0) * duration_;
-        if (onAdd) onAdd(seconds);
+        if (event->button() != Qt::LeftButton) return;
+        if (!filled) {
+            if (onSet) onSet(slot);
+            return;
+        }
+        if (trigger) {
+            if (onTrigger) onTrigger(slot);
+        } else if (onSelect) {
+            onSelect(slot);
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const int slot = slotAt(event->position().x());
+        if (slot != hover_) {
+            hover_ = slot;
+            update();
+        }
+    }
+
+    void leaveEvent(QEvent* event) override {
+        hover_ = -1;
+        update();
+        QWidget::leaveEvent(event);
     }
 
 private:
-    double duration_ = 0.0;
-    double playhead_ = 0.0;
-    std::vector<float> cues_;
-};
+    static constexpr int kSlots = 6;
 
+    double slotWidth() const {
+        const double gap = 4.0;
+        return std::max(8.0, (width() - 2.0 - gap * (kSlots - 1)) / kSlots);
+    }
+    QRectF slotRect(int index) const {
+        const double gap = 4.0;
+        const double w = slotWidth();
+        return QRectF(1.0 + index * (w + gap), 2.0, w, height() - 4.0);
+    }
+    QRectF cueRect(int index) const {
+        const QRectF slot = slotRect(index);
+        return QRectF(slot.left(), slot.top(), slot.width() * 0.42, slot.height());
+    }
+    int slotAt(double x) const {
+        for (int i = 0; i < kSlots; ++i)
+            if (slotRect(i).contains(x, slotRect(i).center().y())) return i;
+        return -1;
+    }
+
+    std::vector<float> cues_;
+    int hover_ = -1;
+};
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     comp_ = core::Composition::create_default();
@@ -8737,10 +8795,8 @@ void MainWindow::buildMediaClipPanel(
     {
         auto* cueSection = addSection(QStringLiteral("Cue Points"), true);
         auto* strip = new CueStrip(cueSection->bodyWidget());
-        strip->setDuration(duration);
         strip->setCues(clip.cue_points);
-        strip->setPlayhead(playhead);
-        auto mutateCues = [this, updateClipProps, strip, duration, layer, column](
+        auto mutateCues = [this, updateClipProps, strip, layer, column](
                               const std::function<void(std::vector<float>&)>& change) {
             std::vector<float> cues;
             {
@@ -8753,36 +8809,66 @@ void MainWindow::buildMediaClipPanel(
             change(cues);
             std::sort(cues.begin(), cues.end());
             updateClipProps([cues](core::Clip& c) { c.cue_points = cues; });
-            strip->setDuration(duration);
             strip->setCues(cues);
             if (clipTrimBar_) clipTrimBar_->setCuePoints(cues);
         };
-        strip->onAdd = [mutateCues](double seconds) {
+        auto cueAt = [this, layer, column](int slot, double& seconds) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+            const auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                return false;
+            const auto& cues = clips[column]->cue_points;
+            if (slot < 0 || slot >= static_cast<int>(cues.size())) return false;
+            seconds = cues[static_cast<size_t>(slot)];
+            return true;
+        };
+        strip->onSet = [this, clipId, duration, mutateCues](int) {
+            const double seconds = std::clamp(clipMediaPosition(clipId), 0.0, duration);
             mutateCues([seconds](std::vector<float>& cues) {
                 for (float cue : cues)
                     if (std::fabs(static_cast<double>(cue) - seconds) < 0.2) return;
                 cues.push_back(static_cast<float>(seconds));
             });
         };
-        strip->onRemove = [mutateCues](double seconds) {
-            mutateCues([seconds](std::vector<float>& cues) {
-                for (auto it = cues.begin(); it != cues.end();) {
-                    if (std::fabs(static_cast<double>(*it) - seconds) < 0.2)
-                        it = cues.erase(it);
-                    else
-                        ++it;
-                }
+        strip->onSelect = [this, clipId, cueAt](int slot) {
+            double seconds = 0.0;
+            if (cueAt(slot, seconds)) seekClipMedia(clipId, seconds);
+        };
+        strip->onTrigger = [this, layer, column, clipId, cueAt,
+                            updateClipProps](int slot) {
+            double seconds = 0.0;
+            if (!cueAt(slot, seconds)) return;
+            updateClipProps([seconds](core::Clip& c) {
+                c.direction = 0;
+                c.playhead = seconds;
+            });
+            bool active = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                active = layer >= 0 && layer < static_cast<int>(mix_.layers.size()) &&
+                         mix_.layers[layer].active == static_cast<size_t>(column);
+                if (!active) applyTriggerLocked(layer, column);
+            }
+            // The renderer creates the source on the next frame; give it a moment before
+            // seeking, otherwise the seek would land on the previous object.
+            auto jump = [this, clipId, seconds] {
+                seekClipMedia(clipId, seconds);
+                setClipMediaPaused(clipId, false);
+            };
+            if (active)
+                jump();
+            else
+                QTimer::singleShot(160, this, jump);
+            setStatusNotice(QStringLiteral("Trigger cue %1").arg(slot + 1), 1.2);
+        };
+        strip->onRemove = [mutateCues](int slot) {
+            mutateCues([slot](std::vector<float>& cues) {
+                if (slot >= 0 && slot < static_cast<int>(cues.size()))
+                    cues.erase(cues.begin() + slot);
             });
         };
-        strip->onSeek = [this, clipId](double seconds) { seekClipMedia(clipId, seconds); };
         cueSection->body()->addWidget(strip);
-        auto* hint = new QLabel(
-            QStringLiteral("Click the track to add a cue at the playhead, right-click a cue "
-                           "to remove it."),
-            clipBody_);
-        hint->setWordWrap(true);
-        hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:9px;"));
-        cueSection->body()->addWidget(hint);
     }
 
     // --- transition ----------------------------------------------------------

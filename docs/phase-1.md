@@ -2176,8 +2176,11 @@ browser file Resolume:
   - **Transport**: pilihan Timeline/BPM/Manual di header, timecode, trim bar (scrub, In/Out,
     cue), tombol reverse/pause/play/restart/eject, Speed (slider + -/+), Duration dengan
     tombol /2 dan x2.
-  - **Cue Points**: strip marker; klik track = tambah cue di playhead, klik marker = seek,
-    klik kanan marker = hapus.
+  - **Cue Points**: enam slot tetap seperti Resolume. Tiap slot punya tombol cue pendek
+    (berwarna saat berisi cue) dan tombol trigger cue yang lebih panjang di sebelahnya.
+    Klik cue kosong = simpan cue di playhead; klik cue berwarna = lompat ke cue; klik
+    trigger = trigger clip dari cue itu (seek + play, clip ikut di-trigger bila belum
+    live); klik kanan cue = hapus.
   - **Transition**: Blend Mode dan Duration (0 s, -/+, /2, x2) dengan checkbox Layer
     Determined (transition_secs = -1).
   - **Audio card** (ungu): waveform, nama file, decoder 48 kHz stereo, durasi + BPM,
