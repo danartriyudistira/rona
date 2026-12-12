@@ -2026,6 +2026,17 @@ void MainWindow::buildUi() {
     if (previewDock_) previewDock_->show();
     if (programDock_) programDock_->show();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    // Docks are moved/reparented while the layout settles; an OBS display created before
+    // that keeps the old window geometry, so both monitors get a fresh swap chain after the
+    // first layout pass.
+    QTimer::singleShot(0, this, [this] {
+        if (clipPreview_) clipPreview_->restartDisplay();
+        if (preview_) preview_->restartDisplay();
+    });
+    QTimer::singleShot(400, this, [this] {
+        if (clipPreview_) clipPreview_->restartDisplay();
+        if (preview_) preview_->restartDisplay();
+    });
     if (qEnvironmentVariableIsSet("RONA_REF_LAYOUT")) {
         resize(1911, 1002);
         resizeDocks({mixerDock_}, {1240}, Qt::Horizontal);

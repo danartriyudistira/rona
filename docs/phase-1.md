@@ -2010,8 +2010,13 @@ sendiri sehingga bisa dipindah, di-float, atau ditab secara independen.
   kanvas (0.1x - 10x). Titik di bawah kursor tetap di tempat (zoom ke arah kursor), di atas
   mode Fit/Fill/1:1/Stretch yang sedang aktif; komposisi tidak berubah, hanya cara monitor
   menampilkannya.
+- **Middle-drag** menggeser (pan) tampilan monitor di atas zoom; kursor berubah menjadi
+  tangan saat drag. Klik kanan tidak berubah.
 - **Klik kanan tetap menu yang lama** (Fit, Fill, 1:1 pixels, Stretch) dan sekarang punya
-  tambahan **Reset zoom (100%) ? now N%**; item disabled saat zoom 100%.
+  tambahan **Reset zoom/pan (100%) ? now N%**; item disabled saat zoom 100% dan pan 0.
+- **Swap chain monitor** dibuat ulang setelah layout selesai (`restartDisplay` pada 0 ms dan
+  400 ms) dan tidak lagi di-disable saat widget disembunyikan. Sebelumnya display lama bisa
+  memakai ukuran window sebelumnya sehingga gambar meleset/blank setelah dock dipindah.
 - Mengganti mode fit (tombol Fit di footer atau menu) mereset zoom ke 100%.
 - Zoom ikut dipakai untuk hit-testing transform (`mapToComposition` memakai `canvasRegion`),
   jadi gizmo dan pointer tetap sinkron saat diperbesar.

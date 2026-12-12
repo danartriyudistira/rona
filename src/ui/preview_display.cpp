@@ -77,10 +77,9 @@ void PreviewDisplay::showEvent(QShowEvent* event) {
 }
 
 void PreviewDisplay::hideEvent(QHideEvent* event) {
+    // Keep the display enabled: disabling it for a moment can race with a dock move and
+    // leave a monitor black because no later show event re-enables it.
     QWidget::hideEvent(event);
-#if defined(RONA_HAVE_OBS)
-    if (display_) obs_display_set_enabled(display_, false);
-#endif
 }
 
 void PreviewDisplay::resizeEvent(QResizeEvent* event) {
@@ -158,8 +157,9 @@ void PreviewDisplay::contextMenuEvent(QContextMenuEvent* event) {
     addMode(QStringLiteral("Stretch"), core::FitMode::Stretch);
     menu.addSeparator();
     QAction* resetZoomAction = menu.addAction(
-        QStringLiteral("Reset zoom (100%) \u00b7 now %1%").arg(qRound(zoom_ * 100.0f)));
-    resetZoomAction->setEnabled(std::fabs(zoom_ - 1.0f) > 0.001f);
+        QStringLiteral("Reset zoom/pan (100%) \u00b7 now %1%").arg(qRound(zoom_ * 100.0f)));
+    resetZoomAction->setEnabled(std::fabs(zoom_ - 1.0f) > 0.001f ||
+                                std::fabs(panX_) > 0.5f || std::fabs(panY_) > 0.5f);
     connect(resetZoomAction, &QAction::triggered, this, [this] { resetZoom(); });
     if (transformEditing_) {
         menu.addSeparator();
@@ -204,6 +204,19 @@ void PreviewDisplay::setBackgroundColor(uint32_t argb) {
 #endif
 }
 
+void PreviewDisplay::restartDisplay() {
+    releaseDisplay();
+    updateViewSize();
+    ensureDisplay();
+#if defined(RONA_HAVE_OBS)
+    if (display_) {
+        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
+                           static_cast<uint32_t>(viewH_));
+        obs_display_set_enabled(display_, true);
+    }
+#endif
+}
+
 void PreviewDisplay::releaseDisplay() {
 #if defined(RONA_HAVE_OBS)
     if (!display_) return;
@@ -235,6 +248,15 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
                      self->viewW_, self->viewH_, self->compW_, self->compH_,
                      static_cast<double>(region.x), static_cast<double>(region.y),
                      static_cast<double>(region.w), static_cast<double>(region.h));
+    }
+    if (std::getenv("RONA_FIT_DEBUG")) {
+        static int logged = 0;
+        if (++logged % 60 == 0)
+            std::fprintf(stderr, "rona-fit %p zoom=%.2f pan=%.1f,%.1f region=%.0f,%.0f %.0fx%.0f\n",
+                         static_cast<void*>(self), static_cast<double>(self->zoom_),
+                         static_cast<double>(self->panX_), static_cast<double>(self->panY_),
+                         static_cast<double>(region.x), static_cast<double>(region.y),
+                         static_cast<double>(region.w), static_cast<double>(region.h));
     }
     if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_,
                                       self->selectionCanvas_
@@ -352,6 +374,16 @@ bool PreviewDisplay::mapToComposition(const QPoint& point, float& x, float& y) c
 }
 
 void PreviewDisplay::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton && !interaction_) {
+        // Middle-drag pans the monitor view (on top of zoom); the composition is untouched.
+        panning_ = true;
+        panStartPos_ = event->position().toPoint();
+        panStartX_ = panX_;
+        panStartY_ = panY_;
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
     if (transformEditing_ && !interaction_ && transformPress_) {
         setFocus(Qt::MouseFocusReason);
         transformPress_(event->position(), event->modifiers(), event->button());
@@ -362,6 +394,12 @@ void PreviewDisplay::mousePressEvent(QMouseEvent* event) {
 }
 
 void PreviewDisplay::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton && panning_) {
+        panning_ = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
     if (transformEditing_ && !interaction_ && transformRelease_) {
         transformRelease_(event->position(), event->modifiers(), event->button());
         event->accept();
@@ -371,6 +409,13 @@ void PreviewDisplay::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void PreviewDisplay::mouseMoveEvent(QMouseEvent* event) {
+    if (panning_) {
+        const QPoint delta = event->position().toPoint() - panStartPos_;
+        setZoom(zoom_, panStartX_ + static_cast<float>(delta.x()),
+                panStartY_ + static_cast<float>(delta.y()));
+        event->accept();
+        return;
+    }
     if (transformEditing_ && !interaction_ && transformMove_) {
         transformMove_(event->position(), event->modifiers(), event->button());
         event->accept();

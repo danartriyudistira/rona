@@ -77,6 +77,9 @@ public:
 
     /// Display background (0xAARRGGBB). Outputs use pure black; monitors keep the panel tone.
     void setBackgroundColor(uint32_t argb);
+    /// Recreate the libobs swap chain after a layout change moved the widget. A stale
+    /// display keeps its old window size and renders clipped/offset frames.
+    void restartDisplay();
 
     /// Called when the fit mode changes (the header label follows it).
     using FitModeCallback = std::function<void()>;
@@ -134,6 +137,10 @@ private:
     float zoom_ = 1.0f;
     float panX_ = 0.0f;
     float panY_ = 0.0f;
+    bool panning_ = false;
+    QPoint panStartPos_;
+    float panStartX_ = 0.0f;
+    float panStartY_ = 0.0f;
     bool programCanvas_ = false;
     bool selectionCanvas_ = false;
     TransformHandler transformPress_;
