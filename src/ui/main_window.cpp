@@ -931,9 +931,10 @@ class InspectorSection : public QWidget {
 public:
     explicit InspectorSection(const QString& title, QWidget* parent = nullptr)
         : QWidget(parent) {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         auto* outer = new QVBoxLayout(this);
         outer->setContentsMargins(0, 0, 0, 0);
-        outer->setSpacing(2);
+        outer->setSpacing(0);
 
         auto* headerRow = new QWidget(this);
         headerRow->setFixedHeight(resolume::kSectionHeight);
@@ -1042,6 +1043,7 @@ public:
                const QString& title, const QString& subtitle, const QString& meta,
                const QPixmap& thumbnail, QWidget* parent = nullptr)
         : QWidget(parent) {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         auto* outer = new QVBoxLayout(this);
         outer->setContentsMargins(0, 0, 0, 0);
         outer->setSpacing(0);
@@ -2065,7 +2067,7 @@ void MainWindow::buildUi() {
     clipBody_ = new QWidget();
     clipForm_ = new QVBoxLayout(clipBody_);
     clipForm_->setContentsMargins(0, 0, 0, 0);
-    clipForm_->setSpacing(5);
+    clipForm_->setSpacing(2);
     clipScroll->setWidget(clipBody_);
     clipLayout->addWidget(clipScroll, 1);
     auto* clipHint = new QLabel(
@@ -8354,11 +8356,11 @@ void MainWindow::buildMediaClipPanel(
         return button;
     };
 
-    const QStringList mediaKeys = {QStringLiteral("media:Transport"),
-                                   QStringLiteral("media:Cue Points"),
-                                   QStringLiteral("media:Transition"),
-                                   QStringLiteral("media:Audio"), QStringLiteral("media:Video"),
-                                   QStringLiteral("media:Transform")};
+    const QStringList mediaKeys = {
+        QStringLiteral("media:Transport"), QStringLiteral("media:Cue Points"),
+        QStringLiteral("media:Transition"), QStringLiteral("media:Audio"),
+        QStringLiteral("media:Video"),     QStringLiteral("media:Transform"),
+        QStringLiteral("media:Advanced")};
 
     // --- top strip: clip name, still, search and panel settings -----------------
     {
@@ -9469,6 +9471,10 @@ void MainWindow::buildMediaClipPanel(
         flipRow->addStretch();
         body->addLayout(flipRow);
     }
+
+    // Push collapsed headers/cards tightly to the top so collapsing sections does not
+    // distribute the leftover viewport height as wide empty gaps between green headers.
+    clipForm_->addStretch();
 }
 
 
