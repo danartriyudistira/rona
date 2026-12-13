@@ -9272,11 +9272,6 @@ void MainWindow::buildMediaClipPanel(
                       200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
 
-        auto* scaleGroupLabel = new QLabel(QStringLiteral("Scale"), clipBody_);
-        scaleGroupLabel->setStyleSheet(
-            QStringLiteral("color:#E8E8EC;font-size:10px;font-weight:600;padding-top:2px;"));
-        xform->addWidget(scaleGroupLabel);
-
         auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
         makeTransform(
@@ -9960,11 +9955,6 @@ void MainWindow::rebuildInspector() {
         makeTransform(QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y, -200.0f,
                       200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
-
-        auto* scaleGroupLabel = new QLabel(QStringLiteral("Scale"), clipBody_);
-        scaleGroupLabel->setStyleSheet(
-            QStringLiteral("color:#E8E8EC;font-size:10px;font-weight:600;padding-top:2px;"));
-        xform->addWidget(scaleGroupLabel);
 
         auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
