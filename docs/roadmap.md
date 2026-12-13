@@ -73,6 +73,13 @@ panel, kategori Visual/Audio/MIDI.
   pindah sepenuhnya ke panel Effects (scope Clip), sesuai Resolume.
 - Volume/Pan clip memakai jalur audio yang sudah ada (core::layerGain), sehingga berlaku
   untuk playback native maupun stretcher.
+- **Slider tipe popup + gerigi hover (`ModSlider`)**: saat mouse didekatkan ke baris slider
+  muncul ikon gerigi (`⚙`) di sisi kiri (atau tetap terlihat dengan aksen mint saat tipe
+  non-Basic aktif); klik gerigi langsung membuka popup slider tipe dengan header nama
+  parameter, indikator titik mint (`Basic`, `Timeline`, `BPM Sync`, `Dashboard`,
+  `Clip Position`, `Clip FFT`, `CrossFader Phase`, `External FFT`, `Composition FFT`,
+  `Envelope`, `MIDI / OSC / DMX`), serta submenu `Start Settings ▸` dan `Presets ▸`.
+  Transform juga menampilkan grup `Scale` (`Scale` master + `Scale W` + `Scale H`).
 
 ### Thumbnail clip (gaya Resolume) ? SELESAI
 - Thumbnail adalah **still**: diambil sekali saat clip pertama kali tampil (frame awal),
@@ -84,7 +91,7 @@ panel, kategori Visual/Audio/MIDI.
 
 
 ### Test
-- **1102 assertions / 58 test cases** lulus.
+- **1106 assertions / 58 test cases** lulus.
 
 ---
 

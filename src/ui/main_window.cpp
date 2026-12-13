@@ -4389,6 +4389,7 @@ void MainWindow::updateClipModulation() {
     if (!clipPanelVisible()) return;
     const core::Clip* clipPtr = nullptr;
     std::array<float, 8> dashboard{};
+    float crossfaderPhase = 0.5f;
     double activeSince = -1.0;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -4399,6 +4400,7 @@ void MainWindow::updateClipModulation() {
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         clipPtr = &*clips[column];
         dashboard = comp_.dashboard;
+        crossfaderPhase = comp_.crossfader.position;
         if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
             activeSince = mix_.layers[layer].active_since;
     }
@@ -4409,6 +4411,7 @@ void MainWindow::updateClipModulation() {
     context.time = time_;
     context.beat = clock_.beat();
     context.clipProgress = 0.0f;
+    context.crossfaderPhase = crossfaderPhase;
     context.dashboard = dashboard;
     context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
 
@@ -4445,9 +4448,11 @@ void MainWindow::updateNodeParamStream() {
     };
     std::vector<Target> targets;
     std::array<float, 8> dashboard{};
+    float crossfaderPhase = 0.5f;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         dashboard = comp_.dashboard;
+        crossfaderPhase = comp_.crossfader.position;
         auto collect = [&](const core::Clip& clip, double activeSince) {
             if (clip.source.value("id", std::string()) != "rona_nodes") return;
             for (const Target& taken : targets)
@@ -4521,6 +4526,7 @@ void MainWindow::updateNodeParamStream() {
     context.time = time_;
     context.beat = clock_.beat();
     context.dashboard = dashboard;
+    context.crossfaderPhase = crossfaderPhase;
 
     for (Target& target : targets) {
         core::NodeGraph mutated = target.graph;
@@ -4589,9 +4595,11 @@ void MainWindow::updateVirtualInput() {
     }
 
     std::array<float, 8> dashboard{};
+    float crossfaderPhase = 0.5f;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         dashboard = comp_.dashboard;
+        crossfaderPhase = comp_.crossfader.position;
     }
 
     std::unordered_set<uint64_t> seen;
@@ -4627,6 +4635,7 @@ void MainWindow::updateVirtualInput() {
         context.time = now;
         context.beat = clock_.beat();
         context.dashboard = dashboard;
+        context.crossfaderPhase = crossfaderPhase;
         context.clipProgress = 0.0f;
         context.envelopeElapsed = -1.0;
         {
@@ -9229,7 +9238,7 @@ void MainWindow::buildMediaClipPanel(
 
         auto makeTransform = [&](const QString& label, const std::string& key, float fallback,
                                  float minimum, float maximum, const QString& suffix,
-                                 std::function<void(core::Clip&, float)> write) {
+                                 std::function<void(core::Clip&, float)> write) -> ModSlider* {
             core::ModConfig config;
             if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
                 config = it->second;
@@ -9253,19 +9262,49 @@ void MainWindow::buildMediaClipPanel(
                 });
             xform->addWidget(slider);
             clipInputSliders_.emplace_back(key, slider);
+            return slider;
         };
 
         makeTransform(QStringLiteral("Position X"), "transform/pos_x", clip.pos_x, -200.0f,
-                      200.0f, QStringLiteral("%"),
+                      200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_x = value; });
         makeTransform(QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y, -200.0f,
-                      200.0f, QStringLiteral("%"),
+                      200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
-        makeTransform(QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
-                      QStringLiteral("%"), [](core::Clip& c, float value) {
-                          c.scale_x = value;
-                          c.scale_y = value;
-                      });
+
+        auto* scaleGroupLabel = new QLabel(QStringLiteral("Scale"), clipBody_);
+        scaleGroupLabel->setStyleSheet(
+            QStringLiteral("color:#E8E8EC;font-size:10px;font-weight:600;padding-top:2px;"));
+        xform->addWidget(scaleGroupLabel);
+
+        auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
+        auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
+        makeTransform(
+            QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+            QStringLiteral("%"), [scaleWPtr, scaleHPtr](core::Clip& c, float value) {
+                c.scale_x = value;
+                c.scale_y = value;
+                if (auto it = c.modulation.find("transform/scale_y");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
+                if (*scaleWPtr) {
+                    core::ModConfig cfg = (*scaleWPtr)->config();
+                    cfg.base = value;
+                    (*scaleWPtr)->setConfig(cfg);
+                }
+                if (*scaleHPtr) {
+                    core::ModConfig cfg = (*scaleHPtr)->config();
+                    cfg.base = value;
+                    (*scaleHPtr)->setConfig(cfg);
+                }
+            });
+        *scaleWPtr = makeTransform(QStringLiteral("Scale W"), "transform/scale_x",
+                                   clip.scale_x, 0.0f, 400.0f, QStringLiteral("%"),
+                                   [](core::Clip& c, float value) { c.scale_x = value; });
+        *scaleHPtr = makeTransform(QStringLiteral("Scale H"), "transform/scale_y",
+                                   clip.scale_y, 0.0f, 400.0f, QStringLiteral("%"),
+                                   [](core::Clip& c, float value) { c.scale_y = value; });
         makeTransform(QStringLiteral("Rotation"), "transform/rotation", clip.rotation_z,
                       -180.0f, 180.0f, QStringLiteral("\u00B0"),
                       [](core::Clip& c, float value) { c.rotation_z = value; });
@@ -9730,7 +9769,7 @@ void MainWindow::rebuildInspector() {
 
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     InspectorSection* transformSection =
-        audioOnly ? nullptr : addSection(QStringLiteral("Transform"));
+        audioOnly ? nullptr : addSection(QStringLiteral("Transform"), true);
     QVBoxLayout* xform = transformSection ? transformSection->body() : nullptr;
     // Timeline controls only make sense for media. They live in a container that is
     // hidden for images, text, browser and solid sources.
@@ -9885,13 +9924,10 @@ void MainWindow::rebuildInspector() {
     if (xform) {
         // Opacity sits at the top of the Transform drawer.
         if (clipOpacitySlider_) xform->addWidget(clipOpacitySlider_);
-        auto link = std::make_shared<bool>(std::fabs(clip.scale_x - clip.scale_y) < 0.01f);
-        ModSlider* scaleXSlider = nullptr;
-        ModSlider* scaleYSlider = nullptr;
 
         auto makeTransform = [&](const QString& label, const std::string& key, float fallback,
                                  float minimum, float maximum, const QString& suffix,
-                                 std::function<void(core::Clip&, float)> write) {
+                                 std::function<void(core::Clip&, float)> write) -> ModSlider* {
             core::ModConfig config;
             if (const auto it = clip.modulation.find(key); it != clip.modulation.end())
                 config = it->second;
@@ -9919,42 +9955,45 @@ void MainWindow::rebuildInspector() {
         };
 
         makeTransform(QStringLiteral("Position X"), "transform/pos_x", clip.pos_x, -200.0f,
-                      200.0f, QStringLiteral("%"),
+                      200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_x = value; });
         makeTransform(QStringLiteral("Position Y"), "transform/pos_y", clip.pos_y, -200.0f,
-                      200.0f, QStringLiteral("%"),
+                      200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
 
-        auto* linkBox = new QCheckBox(QStringLiteral("Link scale X/Y"), clipBody_);
-        linkBox->setChecked(*link);
-        xform->addWidget(linkBox);
+        auto* scaleGroupLabel = new QLabel(QStringLiteral("Scale"), clipBody_);
+        scaleGroupLabel->setStyleSheet(
+            QStringLiteral("color:#E8E8EC;font-size:10px;font-weight:600;padding-top:2px;"));
+        xform->addWidget(scaleGroupLabel);
 
-        scaleXSlider = makeTransform(
-            QStringLiteral("Scale X"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
-            QStringLiteral("%"), [link](core::Clip& c, float value) {
+        auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
+        auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
+        makeTransform(
+            QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+            QStringLiteral("%"), [scaleWPtr, scaleHPtr](core::Clip& c, float value) {
                 c.scale_x = value;
-                if (*link) c.scale_y = value;
-            });
-        scaleYSlider = makeTransform(
-            QStringLiteral("Scale Y"), "transform/scale_y", clip.scale_y, 0.0f, 400.0f,
-            QStringLiteral("%"), [link](core::Clip& c, float value) {
                 c.scale_y = value;
-                if (*link) c.scale_x = value;
+                if (auto it = c.modulation.find("transform/scale_y");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
+                if (*scaleWPtr) {
+                    core::ModConfig cfg = (*scaleWPtr)->config();
+                    cfg.base = value;
+                    (*scaleWPtr)->setConfig(cfg);
+                }
+                if (*scaleHPtr) {
+                    core::ModConfig cfg = (*scaleHPtr)->config();
+                    cfg.base = value;
+                    (*scaleHPtr)->setConfig(cfg);
+                }
             });
-        connect(linkBox, &QCheckBox::toggled, this,
-                [link, updateClipProps, scaleXSlider, scaleYSlider](bool on) {
-                    *link = on;
-                    if (!on) return;
-                    float value = 100.0f;
-                    updateClipProps([&value](core::Clip& c) {
-                        value = c.scale_x;
-                        c.scale_y = c.scale_x;
-                    });
-                    core::ModConfig config = scaleYSlider->config();
-                    config.base = value;
-                    scaleYSlider->setConfig(config);
-                    scaleYSlider->setEffective(value);
-                });
+        *scaleWPtr = makeTransform(QStringLiteral("Scale W"), "transform/scale_x",
+                                   clip.scale_x, 0.0f, 400.0f, QStringLiteral("%"),
+                                   [](core::Clip& c, float value) { c.scale_x = value; });
+        *scaleHPtr = makeTransform(QStringLiteral("Scale H"), "transform/scale_y",
+                                   clip.scale_y, 0.0f, 400.0f, QStringLiteral("%"),
+                                   [](core::Clip& c, float value) { c.scale_y = value; });
 
         makeTransform(QStringLiteral("Rotation"), "transform/rotation", clip.rotation_z, -180.0f,
                       180.0f, QStringLiteral("\u00B0"),

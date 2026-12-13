@@ -253,6 +253,20 @@ TEST_CASE("modulation modes evaluate deterministically") {
     config.polarity = ModPolarity::Unipolar;
     context.compositionFft = {0.1f, 0.2f, 0.3f};
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.9f));
+
+    // Clip Position and CrossFader Phase follow their 0..1 progress window.
+    config.mode = ModMode::ClipPosition;
+    config.pingPong = false;
+    config.start = 0.0f;
+    config.end = 1.0f;
+    context.clipProgress = 0.25f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.75f));
+    REQUIRE(modModeFrom(toString(ModMode::ClipPosition)) == ModMode::ClipPosition);
+
+    config.mode = ModMode::CrossfaderPhase;
+    context.crossfaderPhase = 0.3f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.8f));
+    REQUIRE(modModeFrom(toString(ModMode::CrossfaderPhase)) == ModMode::CrossfaderPhase);
 }
 
 TEST_CASE("modulation config round-trips through JSON") {

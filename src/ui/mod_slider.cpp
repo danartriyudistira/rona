@@ -5,7 +5,9 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
+#include <QEnterEvent>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -13,12 +15,16 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPolygonF>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
@@ -26,9 +32,22 @@
 namespace rona::ui {
 namespace {
 
-const char* kModeLabels[] = {"Basic",       "Timeline",     "BPM Sync",
-                             "Envelope",    "External FFT", "Composition FFT",
-                             "Clip FFT",    "Dashboard",    "MIDI / OSC / DMX"};
+const char* modeLabel(core::ModMode mode) {
+    switch (mode) {
+    case core::ModMode::Basic: return "Basic";
+    case core::ModMode::Timeline: return "Timeline";
+    case core::ModMode::BpmSync: return "BPM Sync";
+    case core::ModMode::Envelope: return "Envelope";
+    case core::ModMode::ExternalFft: return "External FFT";
+    case core::ModMode::CompositionFft: return "Composition FFT";
+    case core::ModMode::ClipFft: return "Clip FFT";
+    case core::ModMode::Dashboard: return "Dashboard";
+    case core::ModMode::ExternalControl: return "MIDI / OSC / DMX";
+    case core::ModMode::ClipPosition: return "Clip Position";
+    case core::ModMode::CrossfaderPhase: return "CrossFader Phase";
+    }
+    return "Basic";
+}
 
 const char* kShapeLabels[] = {"Sine", "Saw", "Triangle", "Square", "Random"};
 const char* kEnvelopeLabels[] = {"AR", "ADSR"};
@@ -40,6 +59,43 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
     return label;
 }
 
+/// Custom-painted gear icon (8 teeth + center ring) so it renders crisp on every font setup.
+QIcon gearIcon(const QColor& color) {
+    QPixmap pixmap(14, 14);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    QPen pen(color, 1.45);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+
+    const QPointF c(7.0, 7.0);
+    painter.drawEllipse(c, 2.7, 2.7);
+    for (int i = 0; i < 8; ++i) {
+        const double a = i * 3.14159265358979323846 / 4.0;
+        painter.drawLine(QPointF(c.x() + std::cos(a) * 3.4, c.y() + std::sin(a) * 3.4),
+                         QPointF(c.x() + std::cos(a) * 5.2, c.y() + std::sin(a) * 5.2));
+    }
+    return QIcon(pixmap);
+}
+
+/// Resolume-style mint dot indicator for the active slider type in the popup menu.
+QIcon modeDotIcon(bool active) {
+    QPixmap pixmap(12, 12);
+    pixmap.fill(Qt::transparent);
+    if (active) {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#80FFD2"));
+        painter.drawEllipse(QPointF(6.0, 6.0), 3.6, 3.6);
+    }
+    return QIcon(pixmap);
+}
+
 } // namespace
 
 /// The compact slider bar: dark track, fill up to base, draggable range handles and a
@@ -47,7 +103,7 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
 class ParamSliderBar : public QWidget {
 public:
     explicit ParamSliderBar(QWidget* parent = nullptr) : QWidget(parent) {
-        setMinimumHeight(22);
+        setMinimumHeight(20);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
@@ -105,7 +161,7 @@ protected:
         // mint marker at the value. The accent is the marker, not the fill.
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor("#141414"));
-        painter.drawRoundedRect(track, 4.0, 4.0);
+        painter.drawRoundedRect(track, 3.0, 3.0);
 
         if (trigger_) {
             // A held trigger reads as pressed: the whole body lights up.
@@ -130,7 +186,7 @@ protected:
         fill.setWidth((track.width() - 2.0) * baseRatio);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor("#2C2C2C"));
-        painter.drawRoundedRect(fill, 3.0, 3.0);
+        painter.drawRoundedRect(fill, 2.5, 2.5);
         const double baseX = track.left() + track.width() * baseRatio;
         painter.setPen(QPen(QColor("#80FFD2"), 3.0));
         painter.drawLine(QPointF(baseX, track.top() + 2.0),
@@ -433,51 +489,41 @@ private:
 } // namespace
 
 ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
+    setAttribute(Qt::WA_Hover, true);
+
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(2);
 
     auto* row = new QHBoxLayout();
-    row->setSpacing(5);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(4);
 
-    expandButton_ = new QToolButton(this);
-    expandButton_->setFixedSize(18, 22);
-    expandButton_->setText(QStringLiteral(">"));
-    expandButton_->setToolTip(QStringLiteral("Show modulation"));
-    expandButton_->setStyleSheet(QStringLiteral(
-        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
-        "QToolButton:hover{color:#80FFD2;}"));
-    row->addWidget(expandButton_);
+    // Resolume-style hover gear on the far left of the parameter row: invisible when idle
+    // in Basic mode, revealed on hover (or highlighted in mint when a modulation mode is
+    // active). Clicking it opens the Slider Type popup directly.
+    gearButton_ = new QToolButton(this);
+    gearButton_->setFixedSize(16, 20);
+    gearButton_->setIconSize(QSize(13, 13));
+    gearButton_->setCursor(Qt::PointingHandCursor);
+    gearButton_->setToolTip(QStringLiteral("Slider type (modulation mode)"));
+    row->addWidget(gearButton_);
 
-    auto makeNudge = [this, row](const QString& text, float direction, const QString& tip) {
-        auto* button = new QToolButton(this);
-        button->setFixedSize(15, 22);
-        button->setText(text);
-        button->setToolTip(tip);
-        button->setStyleSheet(QStringLiteral(
-            "QToolButton{border:none;background:transparent;color:#6E6E73;"
-            "font-size:11px;padding:0;}"
-            "QToolButton:hover{background:#1E1E1E;color:#C8C8C8;border-radius:2px;}"));
-        connect(button, &QToolButton::clicked, this, [this, direction] {
-            setBase(config_.base + direction * step_, true);
-        });
-        row->addWidget(button);
-        return button;
-    };
-    minusButton_ = makeNudge(QStringLiteral("-"), -1.0f, QStringLiteral("Decrease"));
-    plusButton_ = makeNudge(QStringLiteral("+"), 1.0f, QStringLiteral("Increase"));
-
-    bar_ = new ParamSliderBar(this);
-    row->addWidget(bar_, 1);
+    titleLabel_ = new QLabel(this);
+    titleLabel_->setFixedWidth(56);
+    titleLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    titleLabel_->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;padding-right:2px;"));
+    titleLabel_->setVisible(false);
+    row->addWidget(titleLabel_);
 
     valueEdit_ = new QLineEdit(this);
     valueEdit_->setReadOnly(true);
-    valueEdit_->setFixedWidth(60);
-    valueEdit_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    valueEdit_->setFixedWidth(48);
+    valueEdit_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     valueEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit{border:none;background:transparent;color:#8E8E93;font-size:10px;"
+        "QLineEdit{border:none;background:transparent;color:#E8E8EC;font-size:10px;"
         "padding:0 2px;}"
-        "QLineEdit:hover{background:#1A1A1A;color:#C8C8C8;border-radius:2px;}"
+        "QLineEdit:hover{background:#1A1A1A;color:#FFFFFF;border-radius:2px;}"
         "QLineEdit:focus{background:#101012;color:#F2F2F7;border:1px solid #80FFD2;"
         "border-radius:2px;}"));
     valueEdit_->setToolTip(QStringLiteral("Double-click to type a value"));
@@ -496,12 +542,33 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     });
     row->addWidget(valueEdit_);
 
+    auto makeNudge = [this, row](const QString& text, float direction, const QString& tip) {
+        auto* button = new QToolButton(this);
+        button->setFixedSize(15, 20);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;color:#C8C8CC;"
+            "font-size:11px;font-weight:600;padding:0;}"
+            "QToolButton:hover{background:#1E1E1E;color:#80FFD2;border-radius:2px;}"));
+        connect(button, &QToolButton::clicked, this, [this, direction] {
+            setBase(config_.base + direction * step_, true);
+        });
+        row->addWidget(button);
+        return button;
+    };
+    minusButton_ = makeNudge(QStringLiteral("\u2212"), -1.0f, QStringLiteral("Decrease"));
+    plusButton_ = makeNudge(QStringLiteral("+"), 1.0f, QStringLiteral("Increase"));
+
+    bar_ = new ParamSliderBar(this);
+    row->addWidget(bar_, 1);
+
     resetButton_ = new QToolButton(this);
-    resetButton_->setFixedSize(18, 22);
+    resetButton_->setFixedSize(16, 20);
     resetButton_->setText(QStringLiteral("R"));
     resetButton_->setToolTip(QStringLiteral("Reset to default"));
     resetButton_->setStyleSheet(QStringLiteral(
-        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:12px;}"
+        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:10px;}"
         "QToolButton:hover{color:#80FFD2;}"));
     row->addWidget(resetButton_);
 
@@ -509,24 +576,24 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
 
     drawer_ = new QWidget(this);
     auto* drawerLayout = new QVBoxLayout(drawer_);
-    drawerLayout->setContentsMargins(24, 4, 0, 6);
+    drawerLayout->setContentsMargins(20, 4, 0, 6);
     drawerLayout->setSpacing(4);
 
     auto* header = new QHBoxLayout();
     header->setSpacing(5);
     modeButton_ = new QToolButton(drawer_);
     modeButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    modeButton_->setMinimumHeight(22);
+    modeButton_->setMinimumHeight(20);
     modeButton_->setCursor(Qt::PointingHandCursor);
-    modeButton_->setText(QStringLiteral("Basic  v"));
+    modeButton_->setText(QStringLiteral("Basic  \u25be"));
     header->addWidget(modeButton_, 1);
     polarityButton_ = new QToolButton(drawer_);
-    polarityButton_->setFixedSize(24, 22);
+    polarityButton_->setFixedSize(24, 20);
     polarityButton_->setText(QStringLiteral("+/-"));
     polarityButton_->setToolTip(QStringLiteral("Bipolar / unipolar"));
     polarityButton_->setStyleSheet(QStringLiteral(
         "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-        "color:#D8D8DC;font-size:11px;}QToolButton:hover{color:#80FFD2;}"));
+        "color:#D8D8DC;font-size:10px;}QToolButton:hover{color:#80FFD2;}"));
     header->addWidget(polarityButton_);
     drawerLayout->addLayout(header);
 
@@ -536,12 +603,12 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     drawerLayout->addLayout(body_);
     outer->addWidget(drawer_);
 
-    connect(expandButton_, &QToolButton::clicked, this,
-            [this] { setDrawerOpen(!config_.drawer_open, true); });
+    // Clicking the left gear opens the Resolume-style Slider Type popup menu.
+    connect(gearButton_, &QToolButton::clicked, this, [this] { showModeMenu(gearButton_); });
     connect(resetButton_, &QToolButton::clicked, this, [this] {
         setBase(defaultValue_, true);
     });
-    connect(modeButton_, &QToolButton::clicked, this, [this] { showModeMenu(); });
+    connect(modeButton_, &QToolButton::clicked, this, [this] { showModeMenu(modeButton_); });
     connect(polarityButton_, &QToolButton::clicked, this, [this] {
         config_.polarity = config_.polarity == core::ModPolarity::Bipolar
                                ? core::ModPolarity::Unipolar
@@ -566,8 +633,12 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
 void ModSlider::setTrigger(bool enabled) {
     trigger_ = enabled;
     if (!enabled) return;
+    titleLabel_->setVisible(false);
     valueEdit_->setVisible(false);
+    minusButton_->setVisible(false);
+    plusButton_->setVisible(false);
     resetButton_->setVisible(false);
+    bar_->setLabel(paramName_);
     bar_->setTrigger(true);
     bar_->setShowNeedle(false);
     bar_->setShowRange(false);
@@ -581,7 +652,17 @@ void ModSlider::installWheelGuards() {
         widget->installEventFilter(this);
 }
 
-void ModSlider::setLabel(const QString& text) { bar_->setLabel(text); }
+void ModSlider::setLabel(const QString& text) {
+    paramName_ = text;
+    if (trigger_) {
+        titleLabel_->setVisible(false);
+        bar_->setLabel(text);
+    } else {
+        titleLabel_->setText(text);
+        titleLabel_->setVisible(!text.isEmpty());
+        bar_->setLabel(QString());
+    }
+}
 
 void ModSlider::setDisplay(float multiplier, const QString& suffix) {
     displayScale_ = multiplier <= 0.0f ? 1.0f : multiplier;
@@ -615,7 +696,7 @@ void ModSlider::setDefaultValue(float value) {
 
 void ModSlider::setModulatable(bool enabled) {
     modulatable_ = enabled;
-    expandButton_->setVisible(enabled);
+    gearButton_->setEnabled(enabled);
     if (!enabled) {
         config_.drawer_open = false;
         drawer_->hide();
@@ -653,9 +734,19 @@ void ModSlider::setConfig(const core::ModConfig& config) {
     bar_->setRangeLimits(minimum_, maximum_);
     bar_->setRangeHandles(config_.modMin, config_.modMax);
     bar_->setBase(config_.base);
-    setDrawerOpen(config_.drawer_open);
+    setDrawerOpen(config_.drawer_open || config_.mode != core::ModMode::Basic);
     rebuildBody();
     setEffective(config_.base);
+    if (const QByteArray target = qgetenv("RONA_SLIDER_POPUP"); !target.isEmpty()) {
+        const QString want = QString::fromUtf8(target);
+        if (want == QStringLiteral("1") || paramName_.compare(want, Qt::CaseInsensitive) == 0) {
+            QTimer::singleShot(350, this, [this] {
+                rowHovered_ = true;
+                updateBadge();
+                QTimer::singleShot(120, this, [this] { showModeMenu(gearButton_); });
+            });
+        }
+    }
 }
 
 void ModSlider::setOnChange(std::function<void(const core::ModConfig&)> callback) {
@@ -670,6 +761,10 @@ void ModSlider::setEffective(float value) {
     bar_->setEffective(effective_);
     updateBadge();
     if (!editing_) updateValueText();
+}
+
+void ModSlider::openTypePopup() {
+    showModeMenu(gearButton_);
 }
 
 void ModSlider::setBase(float value, bool notify) {
@@ -690,6 +785,8 @@ void ModSlider::setRangeHandles(float low, float high) {
 
 void ModSlider::setMode(core::ModMode mode) {
     config_.mode = mode;
+    config_.drawer_open = (mode != core::ModMode::Basic);
+    drawer_->setVisible(modulatable_ && config_.drawer_open);
     updateModeButton();
     setEffective(effective_);
     rebuildBody();
@@ -698,8 +795,8 @@ void ModSlider::setMode(core::ModMode mode) {
 
 void ModSlider::updateModeButton() {
     const bool modulated = config_.mode != core::ModMode::Basic;
-    const QString name = QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]);
-    modeButton_->setText(name + QStringLiteral("  v"));
+    const QString name = QString::fromLatin1(modeLabel(config_.mode));
+    modeButton_->setText(name + QStringLiteral("  \u25be"));
     const QString color = modulated ? QStringLiteral("#80FFD2") : QStringLiteral("#8E8E93");
     const QString background = modulated ? QStringLiteral("#132320") : QStringLiteral("#101012");
     modeButton_->setStyleSheet(
@@ -710,62 +807,201 @@ void ModSlider::updateModeButton() {
             .arg(color, background));
 }
 
-void ModSlider::showModeMenu() {
+void ModSlider::showModeMenu(QWidget* anchor) {
     if (!modulatable_) return;
+    if (!anchor) anchor = gearButton_;
+
     QMenu menu(this);
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu{background:#232326;color:#E8E8EC;border:1px solid #34343A;"
+        "padding:4px 0;font-size:11px;}"
+        "QMenu::item{padding:5px 24px 5px 8px;background:transparent;}"
+        "QMenu::item:selected{background:#2E3338;color:#FFFFFF;}"
+        "QMenu::item:disabled{color:#6E6E73;}"
+        "QMenu::separator{height:1px;background:#34343A;margin:4px 0;}"
+        "QMenu::icon{padding-left:6px;}"));
+
+    // Header row showing the parameter name ("Scale", "Opacity", ...), matching Resolume's
+    // slider type popup.
+    {
+        auto* headerAction = new QWidgetAction(&menu);
+        auto* headerLabel =
+            new QLabel(paramName_.isEmpty() ? QStringLiteral("Parameter") : paramName_, &menu);
+        headerLabel->setStyleSheet(QStringLiteral(
+            "QLabel{color:#9A9AA0;font-size:11px;font-weight:700;"
+            "padding:5px 16px 6px 26px;background:#232326;}"));
+        headerAction->setDefaultWidget(headerLabel);
+        menu.addAction(headerAction);
+        menu.addSeparator();
+    }
+
     auto add = [&](const char* label, core::ModMode mode) {
-        QAction* action = menu.addAction(QString::fromLatin1(label));
-        action->setCheckable(true);
-        action->setChecked(config_.mode == mode);
+        const bool active = (config_.mode == mode);
+        QAction* action = menu.addAction(modeDotIcon(active), QString::fromLatin1(label));
         connect(action, &QAction::triggered, this, [this, mode] { setMode(mode); });
     };
 
+    // Resolume Slider Type popup order:
+    // Basic, Timeline, BPM Sync, Dashboard, Clip Position, Clip FFT,
+    // CrossFader Phase, External FFT, Composition FFT | Envelope (+ MIDI/OSC/DMX) |
+    // Start Settings ▸, Presets ▸
     add("Basic", core::ModMode::Basic);
-    menu.addSection(QStringLiteral("Time"));
     add("Timeline", core::ModMode::Timeline);
     add("BPM Sync", core::ModMode::BpmSync);
-    add("Envelope", core::ModMode::Envelope);
-    menu.addSection(QStringLiteral("FFT"));
+    add("Dashboard", core::ModMode::Dashboard);
+    add("Clip Position", core::ModMode::ClipPosition);
+    add("Clip FFT", core::ModMode::ClipFft);
+    add("CrossFader Phase", core::ModMode::CrossfaderPhase);
     add("External FFT", core::ModMode::ExternalFft);
     add("Composition FFT", core::ModMode::CompositionFft);
-    add("Clip FFT", core::ModMode::ClipFft);
-    menu.addSection(QStringLiteral("Global"));
-    add("Dashboard", core::ModMode::Dashboard);
-    menu.addSection(QStringLiteral("External"));
+
+    menu.addSeparator();
+    add("Envelope", core::ModMode::Envelope);
     add("MIDI / OSC / DMX", core::ModMode::ExternalControl);
 
-    menu.exec(modeButton_->mapToGlobal(QPoint(0, modeButton_->height())));
+    menu.addSeparator();
+    {
+        QMenu* startMenu = menu.addMenu(QStringLiteral("Start Settings"));
+        startMenu->setStyleSheet(menu.styleSheet());
+        QAction* retriggerAct =
+            startMenu->addAction(QStringLiteral("Retrigger on clip start"));
+        retriggerAct->setCheckable(true);
+        retriggerAct->setChecked(config_.retrigger);
+        connect(retriggerAct, &QAction::toggled, this, [this](bool on) {
+            config_.retrigger = on;
+            rebuildBody();
+            emitChange();
+        });
+        QAction* bipolarAct = startMenu->addAction(QStringLiteral("Bipolar (+/-)"));
+        bipolarAct->setCheckable(true);
+        bipolarAct->setChecked(config_.polarity == core::ModPolarity::Bipolar);
+        connect(bipolarAct, &QAction::toggled, this, [this](bool on) {
+            config_.polarity =
+                on ? core::ModPolarity::Bipolar : core::ModPolarity::Unipolar;
+            polarityButton_->setText(on ? QStringLiteral("+/-") : QStringLiteral("+"));
+            emitChange();
+        });
+        if (config_.mode != core::ModMode::Basic) {
+            startMenu->addSeparator();
+            QAction* toggleDrawer = startMenu->addAction(
+                config_.drawer_open ? QStringLiteral("Hide modulation controls")
+                                    : QStringLiteral("Show modulation controls"));
+            connect(toggleDrawer, &QAction::triggered, this, [this] {
+                setDrawerOpen(!config_.drawer_open, true);
+            });
+        }
+    }
+    {
+        QMenu* presetsMenu = menu.addMenu(QStringLiteral("Presets"));
+        presetsMenu->setStyleSheet(menu.styleSheet());
+        QAction* resetDefault = presetsMenu->addAction(QStringLiteral("Reset to Default"));
+        connect(resetDefault, &QAction::triggered, this, [this] {
+            config_.mode = core::ModMode::Basic;
+            config_.drawer_open = false;
+            config_.modMin = minimum_;
+            config_.modMax = maximum_;
+            config_.depth = 1.0f;
+            drawer_->setVisible(false);
+            bar_->setRangeHandles(config_.modMin, config_.modMax);
+            updateModeButton();
+            setBase(defaultValue_, true);
+            setEffective(defaultValue_);
+            rebuildBody();
+        });
+        QAction* fullRange = presetsMenu->addAction(QStringLiteral("Full Range (0% – 100%)"));
+        connect(fullRange, &QAction::triggered, this, [this] {
+            setRangeHandles(minimum_, maximum_);
+        });
+        QAction* halfRange = presetsMenu->addAction(QStringLiteral("Centered Half Range"));
+        connect(halfRange, &QAction::triggered, this, [this] {
+            const float mid = 0.5f * (minimum_ + maximum_);
+            const float quarter = 0.25f * (maximum_ - minimum_);
+            setRangeHandles(mid - quarter, mid + quarter);
+        });
+    }
+
+    menuOpen_ = true;
+    updateBadge();
+    // Pop up immediately to the left of the gear when there is room, or to the right of
+    // the gear (or aligned above the bottom screen edge) so the Parameter row and the
+    // full popup menu remain visible without covering the gear icon.
+    const QSize hint = menu.sizeHint();
+    const QPoint gearGlobal = anchor->mapToGlobal(QPoint(0, 0));
+    QPoint pos = anchor->mapToGlobal(QPoint(anchor->width() + 2, -6));
+    if (anchor == gearButton_ && gearGlobal.x() >= hint.width() + 8) {
+        pos = anchor->mapToGlobal(QPoint(-hint.width() - 4, -8));
+    }
+    if (QScreen* screen = anchor->screen()) {
+        const QRect avail = screen->availableGeometry();
+        if (pos.y() + hint.height() > avail.bottom() - 4)
+            pos.setY(std::max(avail.top() + 4, avail.bottom() - hint.height() - 4));
+        if (pos.y() < avail.top() + 4)
+            pos.setY(avail.top() + 4);
+    }
+    menu.exec(pos);
+    menuOpen_ = false;
+    rowHovered_ = underMouse();
+    updateBadge();
 }
 
 void ModSlider::setDrawerOpen(bool open, bool notify) {
     if (!modulatable_) open = false;
     config_.drawer_open = open;
     drawer_->setVisible(open);
-    expandButton_->setText(open ? QStringLiteral("v") : QStringLiteral(">"));
     updateBadge();
     if (notify) emitChange();
 }
 
 void ModSlider::updateBadge() {
+    if (!gearButton_) return;
+    if (!modulatable_) {
+        gearButton_->setIcon(QIcon());
+        gearButton_->setStyleSheet(
+            QStringLiteral("QToolButton{border:none;background:transparent;}"));
+        return;
+    }
     const bool modulated = config_.mode != core::ModMode::Basic;
-    expandButton_->setStyleSheet(
-        modulated ? QStringLiteral("QToolButton{border:none;background:transparent;"
-                                   "color:#80FFD2;font-size:12px;}"
-                                   "QToolButton:hover{color:#8EF6EC;}")
-                  : QStringLiteral("QToolButton{border:none;background:transparent;"
-                                   "color:#6E6E73;font-size:12px;}"
-                                   "QToolButton:hover{color:#80FFD2;}"));
-    expandButton_->setToolTip(
-        modulated ? QStringLiteral("Modulated (%1)").arg(
-                        QString::fromLatin1(kModeLabels[static_cast<int>(config_.mode)]))
-                  : QStringLiteral("Show modulation"));
+    const bool showGear = rowHovered_ || menuOpen_ || modulated;
+    if (!showGear) {
+        gearButton_->setIcon(QIcon());
+        gearButton_->setStyleSheet(
+            QStringLiteral("QToolButton{border:none;background:transparent;}"));
+    } else {
+        const QColor color = modulated ? QColor("#80FFD2")
+                             : (menuOpen_ || gearButton_->underMouse()) ? QColor("#E8E8EC")
+                                                                        : QColor("#9A9AA2");
+        gearButton_->setIcon(gearIcon(color));
+        gearButton_->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;padding:0;}"
+            "QToolButton:hover{background:#232328;border-radius:3px;}"));
+    }
+    gearButton_->setToolTip(
+        modulated ? QStringLiteral("Slider type: %1 (click to change)")
+                        .arg(QString::fromLatin1(modeLabel(config_.mode)))
+                  : QStringLiteral("Slider type (click to choose modulation mode)"));
+}
+
+void ModSlider::enterEvent(QEnterEvent* event) {
+    rowHovered_ = true;
+    updateBadge();
+    QWidget::enterEvent(event);
+}
+
+void ModSlider::leaveEvent(QEvent* event) {
+    if (!menuOpen_) rowHovered_ = false;
+    updateBadge();
+    QWidget::leaveEvent(event);
 }
 
 QString ModSlider::formatValue(float value) const {
-    const bool percent = displayScale_ > 1.0f;
+    const bool percent = displayScale_ > 1.0f || suffix_ == QStringLiteral("%") ||
+                         suffix_ == QStringLiteral("\u00B0");
     return QStringLiteral("%1%2")
         .arg(static_cast<double>(value) * displayScale_, 0, 'f', percent ? 0 : 2)
-        .arg(suffix_);
+        .arg(suffix_.isEmpty() ? QString()
+                               : (suffix_.startsWith(QLatin1Char(' '))
+                                      ? suffix_
+                                      : QStringLiteral(" ") + suffix_));
 }
 
 void ModSlider::updateValueText() {
@@ -776,11 +1012,15 @@ void ModSlider::updateValueText() {
     valueEdit_->setToolTip(
         config_.mode == core::ModMode::Basic
             ? QStringLiteral("Double-click to type a value")
-            : QStringLiteral("Base %1 · double-click to edit base")
+            : QStringLiteral("Base %1 \u00b7 double-click to edit base")
                   .arg(formatValue(config_.base)));
 }
 
 bool ModSlider::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Enter || event->type() == QEvent::Leave) {
+        rowHovered_ = underMouse() || menuOpen_;
+        updateBadge();
+    }
     if (event->type() == QEvent::Wheel) {
         QWidget* parent = parentWidget();
         while (parent && !qobject_cast<QScrollArea*>(parent))
@@ -802,9 +1042,11 @@ bool ModSlider::eventFilter(QObject* watched, QEvent* event) {
         editing_ = true;
         valueEdit_->setReadOnly(false);
         valueEdit_->selectAll();
+        const bool whole = displayScale_ > 1.0f || suffix_ == QStringLiteral("%") ||
+                           suffix_ == QStringLiteral("\u00B0");
         valueEdit_->setText(QString::number(
             static_cast<double>(config_.base) * displayScale_, 'f',
-            displayScale_ > 1.0f ? 0 : 2));
+            whole ? 0 : 2));
         return true;
     }
     return QWidget::eventFilter(watched, event);
@@ -880,7 +1122,9 @@ void ModSlider::rebuildBody() {
     addRow(QStringLiteral("Depth"), depth);
 
     switch (config_.mode) {
-    case core::ModMode::Timeline: {
+    case core::ModMode::Timeline:
+    case core::ModMode::ClipPosition:
+    case core::ModMode::CrossfaderPhase: {
         auto* start = new QDoubleSpinBox(this);
         start->setRange(0.0, 1.0);
         start->setDecimals(2);
@@ -913,21 +1157,23 @@ void ModSlider::rebuildBody() {
         });
         addRow(QStringLiteral("Direction"), pingPong);
 
-        // Clips without a media duration (HTML, image, text, generator) run Timeline over a
-        // fixed window; this is where that window is set. Media clips ignore it and follow
-        // their own playhead.
-        auto* seconds = new QDoubleSpinBox(this);
-        seconds->setRange(0.1, 120.0);
-        seconds->setDecimals(2);
-        seconds->setSingleStep(0.25);
-        seconds->setSuffix(QStringLiteral(" s"));
-        seconds->setValue(config_.timelineSeconds > 0.05f ? config_.timelineSeconds : 4.0f);
-        connect(seconds, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this](double value) {
-                    config_.timelineSeconds = static_cast<float>(value);
-                    emitChange();
-                });
-        addRow(QStringLiteral("Length"), seconds);
+        if (config_.mode == core::ModMode::Timeline) {
+            // Clips without a media duration (HTML, image, text, generator) run Timeline over a
+            // fixed window; this is where that window is set. Media clips ignore it and follow
+            // their own playhead.
+            auto* seconds = new QDoubleSpinBox(this);
+            seconds->setRange(0.1, 120.0);
+            seconds->setDecimals(2);
+            seconds->setSingleStep(0.25);
+            seconds->setSuffix(QStringLiteral(" s"));
+            seconds->setValue(config_.timelineSeconds > 0.05f ? config_.timelineSeconds : 4.0f);
+            connect(seconds, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) {
+                        config_.timelineSeconds = static_cast<float>(value);
+                        emitChange();
+                    });
+            addRow(QStringLiteral("Length"), seconds);
+        }
         break;
     }
     case core::ModMode::BpmSync: {

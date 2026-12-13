@@ -22,6 +22,8 @@ enum class ModMode {
     ClipFft,
     Dashboard,
     ExternalControl,
+    ClipPosition,
+    CrossfaderPhase,
 };
 
 enum class ModShape { Sine, Saw, Triangle, Square, Random };
@@ -89,6 +91,7 @@ struct ModContext {
     double time = 0.0;
     double beat = 0.0;
     float clipProgress = 0.0f;    ///< 0..1 for the clip that owns the slider
+    float crossfaderPhase = 0.5f; ///< 0..1 from the global A/B crossfader
     double envelopeElapsed = -1.0; ///< seconds since trigger, < 0 when not running
     std::array<float, 3> externalFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> compositionFft{0.0f, 0.0f, 0.0f};

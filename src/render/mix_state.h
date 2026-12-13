@@ -163,6 +163,7 @@ struct MixView {
     uint64_t reset_generation = 0;
     std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
+    float crossfader_phase = 0.5f;
 };
 
 inline MixView takeView(MixState& state) {
@@ -175,6 +176,7 @@ inline MixView takeView(MixState& state) {
     if (!state.comp) return view;
     view.comp_master = state.comp->master;
     view.dashboard = state.comp->dashboard;
+    view.crossfader_phase = state.comp->crossfader.position;
     view.comp_effects = state.comp->effects;
 
     const auto& layers = state.comp->layers;
@@ -245,6 +247,7 @@ struct ProgramView {
     bool any_solo = false;
     std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
+    float crossfader_phase = 0.5f;
     std::vector<LayerView> layers;
 };
 
@@ -263,6 +266,7 @@ inline ProgramView takeProgramView(MixState& state) {
         state.comp ? state.comp->crossfader : state.program.comp.crossfader;
     view.comp_master = state.comp ? state.comp->master : state.program.comp.master;
     view.dashboard = state.program.comp.dashboard;
+    view.crossfader_phase = crossfader.position;
     view.comp_effects = state.program.comp.effects;
 
     const auto& layers = state.program.comp.layers;
@@ -336,6 +340,8 @@ struct PreviewView {
     double time = 0.0;
     float beat = 0.0f;
     uint64_t reset_generation = 0;
+    std::array<float, 8> dashboard{};
+    float crossfader_phase = 0.5f;
 };
 
 inline PreviewView takePreview(MixState& state) {
@@ -346,6 +352,10 @@ inline PreviewView takePreview(MixState& state) {
     view.time = state.time;
     view.beat = state.beat;
     view.reset_generation = state.resetGeneration;
+    if (state.comp) {
+        view.dashboard = state.comp->dashboard;
+        view.crossfader_phase = state.comp->crossfader.position;
+    }
     return view;
 }
 

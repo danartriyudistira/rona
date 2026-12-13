@@ -49,6 +49,8 @@ constexpr std::pair<const char*, ModMode> kModes[] = {
     {"clip_fft", ModMode::ClipFft},
     {"dashboard", ModMode::Dashboard},
     {"external_control", ModMode::ExternalControl},
+    {"clip_position", ModMode::ClipPosition},
+    {"crossfader_phase", ModMode::CrossfaderPhase},
 };
 constexpr std::pair<const char*, ModShape> kShapes[] = {
     {"sine", ModShape::Sine},
@@ -145,12 +147,24 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     switch (config.mode) {
     case ModMode::Basic:
         break;
-    case ModMode::Timeline: {
+    case ModMode::Timeline:
+    case ModMode::ClipPosition: {
         float low = config.start;
         float high = config.end;
         if (low > high) std::swap(low, high);
         const float span = std::max(0.0001f, high - low);
         float progress = (context.clipProgress - low) / span;
+        progress = std::clamp(progress, 0.0f, 1.0f);
+        if (config.pingPong) progress = 1.0f - std::fabs(2.0f * progress - 1.0f);
+        signal = progress;
+        break;
+    }
+    case ModMode::CrossfaderPhase: {
+        float low = config.start;
+        float high = config.end;
+        if (low > high) std::swap(low, high);
+        const float span = std::max(0.0001f, high - low);
+        float progress = (context.crossfaderPhase - low) / span;
         progress = std::clamp(progress, 0.0f, 1.0f);
         if (config.pingPong) progress = 1.0f - std::fabs(2.0f * progress - 1.0f);
         signal = progress;

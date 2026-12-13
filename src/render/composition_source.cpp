@@ -1365,7 +1365,8 @@ void drawPreview(CompositionStub* ctx) {
         core::ModContext transformContext;
         transformContext.time = ctx->time;
         transformContext.beat = view.beat;
-        transformContext.dashboard = {};
+        transformContext.dashboard = view.dashboard;
+        transformContext.crossfaderPhase = view.crossfader_phase;
         transformContext.envelopeElapsed = -1.0;
         if (media) {
             const int64_t duration = obs_source_media_get_duration(source);
@@ -1429,6 +1430,8 @@ void drawPreview(CompositionStub* ctx) {
             core::ModContext modContext;
             modContext.time = view.time;
             modContext.beat = view.beat;
+            modContext.dashboard = view.dashboard;
+            modContext.crossfaderPhase = view.crossfader_phase;
             if (media) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);
@@ -1624,6 +1627,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 transformContext.time = view.time;
                 transformContext.beat = view.beat;
                 transformContext.dashboard = view.dashboard;
+                transformContext.crossfaderPhase = view.crossfader_phase;
                 transformContext.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
                 if (media) {
@@ -1665,6 +1669,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 context.time = view.time;
                 context.beat = view.beat;
                 context.dashboard = view.dashboard;
+                context.crossfaderPhase = view.crossfader_phase;
                 context.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
                 if (slot.source && isMediaSource(sourceId(clip->source))) {
@@ -1872,6 +1877,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.time = view.time;
         modContext.beat = view.beat;
         modContext.dashboard = view.dashboard;
+        modContext.crossfaderPhase = view.crossfader_phase;
         const bool media = isMediaSource(sourceId(clip->source));
         if (media) {
             const int64_t duration = obs_source_media_get_duration(source);
@@ -1927,6 +1933,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                     context.time = view.time;
                     context.beat = view.beat;
                     context.dashboard = view.dashboard;
+                    context.crossfaderPhase = view.crossfader_phase;
                     clipOpacity = core::evaluateModulation(mod->second, context);
                 }
                 const float opacity = layer.video * clipOpacity;
@@ -1980,11 +1987,13 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     double time = 0.0;
     float beat = 0.0f;
     std::array<float, 8> dashboard{};
+    float crossfaderPhase = 0.5f;
     {
         std::lock_guard<std::recursive_mutex> lock(mix->mutex);
         time = mix->time;
         beat = mix->beat;
         dashboard = mix->comp->dashboard;
+        crossfaderPhase = mix->comp->crossfader.position;
         const uint64_t id = mix->transformEdit.clip_id;
         if (id != 0) {
             for (const auto& layer : mix->comp->layers) {
@@ -2068,6 +2077,7 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
             modContext.time = time;
             modContext.beat = beat;
             modContext.dashboard = dashboard;
+            modContext.crossfaderPhase = crossfaderPhase;
             if (isMediaSource(sourceId(clip.source))) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);

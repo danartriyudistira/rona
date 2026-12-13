@@ -8,6 +8,7 @@
 #include "core/modulation.h"
 
 class QComboBox;
+class QEnterEvent;
 class QLabel;
 class QLineEdit;
 class QToolButton;
@@ -20,9 +21,10 @@ namespace rona::ui {
 
 class ParamSliderBar;
 
-/// A parameter slider with a Resolume-style compact row and collapsible modulation
-/// drawer. The bar edits `baseValue`; the drawer configures the active mode. The actual
-/// effective value is pushed in by the host each tick.
+/// A parameter slider with a Resolume-style compact row, hover-revealed left gear popup
+/// ("slider type"), and collapsible modulation drawer. The bar edits `baseValue`; the gear
+/// popup selects the modulation mode ("slider type"); the drawer configures the active mode.
+/// The actual effective value is pushed in by the host each tick.
 class ModSlider : public QWidget {
     Q_OBJECT
 
@@ -48,9 +50,12 @@ public:
 
     void setOnChange(std::function<void(const core::ModConfig&)> callback);
     void setEffective(float value);
+    void openTypePopup();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
+    void leaveEvent(QEvent* event) override;
 
 private:
     void setBase(float value, bool emitChange);
@@ -58,7 +63,7 @@ private:
     void setMode(core::ModMode mode);
     void setDrawerOpen(bool open, bool notify = false);
     void rebuildBody();
-    void showModeMenu();
+    void showModeMenu(QWidget* anchor = nullptr);
     void updateModeButton();
     void emitChange();
     void updateValueText();
@@ -68,7 +73,8 @@ private:
     QString formatValue(float value) const;
 
     ParamSliderBar* bar_ = nullptr;
-    QToolButton* expandButton_ = nullptr;
+    QToolButton* gearButton_ = nullptr;
+    QLabel* titleLabel_ = nullptr;
     QToolButton* minusButton_ = nullptr;
     QToolButton* plusButton_ = nullptr;
     QLineEdit* valueEdit_ = nullptr;
@@ -80,6 +86,7 @@ private:
     QVBoxLayout* body_ = nullptr;
 
     core::ModConfig config_{};
+    QString paramName_;
     float minimum_ = 0.0f;
     float maximum_ = 1.0f;
     float displayScale_ = 1.0f;
@@ -91,6 +98,8 @@ private:
     bool updating_ = false;
     bool modulatable_ = true;
     bool trigger_ = false;
+    bool rowHovered_ = false;
+    bool menuOpen_ = false;
     std::function<void(const core::ModConfig&)> onChange_;
 };
 
