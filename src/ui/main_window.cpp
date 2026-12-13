@@ -2830,6 +2830,10 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         crossfader_->setValue(50);
         return true;
     }
+    if (watched == masterSlider_ && event->type() == QEvent::MouseButtonDblClick) {
+        masterSlider_->setValue(100);
+        return true;
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         // A drag is one undo step: commit once the gesture is over instead of per value.
         QTimer::singleShot(0, this, [this] { commitUndo(); });
@@ -3351,11 +3355,13 @@ void MainWindow::rebuildGrid() {
     masterSlider_->setRange(0, 100);
     masterSlider_->setValue(static_cast<int>(comp_.master * 100.0f));
     masterSlider_->setMinimumWidth(50);
+    masterSlider_->setToolTip(QStringLiteral("Composition master (double-click to reset 100%)"));
     connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.master = static_cast<float>(v) / 100.0f;
         if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
     });
+    masterSlider_->installEventFilter(this);
     cornerLayout->addWidget(masterSlider_, 1);
 
     masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), corner);
@@ -5462,7 +5468,12 @@ void MainWindow::transformPress(const QPointF& point, Qt::KeyboardModifiers modi
     if (!display->mapToComposition(point.toPoint(), x, y)) return;
 
     const float compW = static_cast<float>(comp_.width);
-    const float tolerance = std::max(4.0f, compW * 0.012f);
+    const float compH = static_cast<float>(comp_.height);
+    const core::FitRegion region =
+        display->canvasRegion(static_cast<float>(display->width()),
+                              static_cast<float>(display->height()));
+    const float pxScale = region.w > 1.0f ? compW / region.w : 1.0f;
+    const float tolerance = std::max(4.0f, 10.0f * pxScale);
 
     auto startDrag = [&](const core::Clip& clip) {
         const core::TransformRect rect = clipTransformRectFor(clip);
@@ -5554,6 +5565,11 @@ void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modif
     const float compW = static_cast<float>(comp_.width);
     const float compH = static_cast<float>(comp_.height);
     if (compW <= 0.0f || compH <= 0.0f) return;
+    const core::FitRegion region =
+        display->canvasRegion(static_cast<float>(display->width()),
+                              static_cast<float>(display->height()));
+    const float pxScale = region.w > 1.0f ? compW / region.w : 1.0f;
+    const float tolerance = std::max(4.0f, 10.0f * pxScale);
 
     if (!transformDragActive_) {
         if (transformClipId_ == 0) {
@@ -5573,8 +5589,7 @@ void MainWindow::transformMove(const QPointF& point, Qt::KeyboardModifiers modif
         }
         if (!found) return;
         const core::TransformRect rect = clipTransformRectFor(selected);
-        const core::TransformHandle handle =
-            core::hitTest(rect, x, y, std::max(4.0f, compW * 0.012f));
+        const core::TransformHandle handle = core::hitTest(rect, x, y, tolerance);
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             mix_.transformEdit.hover = static_cast<int>(handle);
@@ -8746,11 +8761,16 @@ void MainWindow::buildMediaClipPanel(
                 previewCell_->second == static_cast<size_t>(column))
                 mix_.preview.clip = c;
         }
-        render::SourceUpdate update;
-        update.clip_id = id;
-        update.id = sourceId;
-        update.settings = snapshot;
-        render::sendSourceUpdate(mix_, std::move(update));
+        const int token = ++speedTokens_[id];
+        QTimer::singleShot(140, this, [this, id, sourceId, snapshot, token] {
+            const auto active = speedTokens_.find(id);
+            if (active == speedTokens_.end() || active->second != token) return;
+            render::SourceUpdate update;
+            update.clip_id = id;
+            update.id = sourceId;
+            update.settings = snapshot;
+            render::sendSourceUpdate(mix_, std::move(update));
+        });
     };
 
     {
@@ -8797,33 +8817,34 @@ void MainWindow::buildMediaClipPanel(
         grid->addWidget(half, 0, 4);
         grid->addWidget(twice, 0, 5);
         grid->setColumnStretch(6, 1);
+        auto currentDuration = std::make_shared<double>(trimOut - trimIn);
         auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
-                              secondsText](double seconds) {
+                              secondsText, currentDuration](double seconds) {
             const double next =
                 std::clamp(seconds, 0.05, std::max(0.05, duration - trimIn));
+            *currentDuration = std::max(0.0, next - trimIn);
             updateClipProps([next](core::Clip& c) {
                 c.out_point = static_cast<float>(next);
                 c.duration = static_cast<float>(next);
             });
-            valueLabel->setText(secondsText(std::max(0.0, next - trimIn)));
+            valueLabel->setText(secondsText(*currentDuration));
             if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
         };
-        const double currentDuration = trimOut - trimIn;
         QObject::connect(minus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration] {
-                             applyDuration(currentDuration - 0.5);
+                         [applyDuration, currentDuration, trimIn] {
+                             applyDuration(trimIn + *currentDuration - 0.5);
                          });
         QObject::connect(plus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration] {
-                             applyDuration(currentDuration + 0.5);
+                         [applyDuration, currentDuration, trimIn] {
+                             applyDuration(trimIn + *currentDuration + 0.5);
                          });
         QObject::connect(half, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration] {
-                             applyDuration(currentDuration * 0.5);
+                         [applyDuration, currentDuration, trimIn] {
+                             applyDuration(trimIn + *currentDuration * 0.5);
                          });
         QObject::connect(twice, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration] {
-                             applyDuration(currentDuration * 2.0);
+                         [applyDuration, currentDuration, trimIn] {
+                             applyDuration(trimIn + *currentDuration * 2.0);
                          });
         transport->addWidget(durationWrap);
     }

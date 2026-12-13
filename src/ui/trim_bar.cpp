@@ -128,17 +128,16 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
     const double inX = xFor(in_);
     const double outX = xFor(out_);
 
-    // Extra grab margin at the very ends of the track so In=0 / Out=duration are easy
-    // to pick up.
-    if (x <= 8.0 || std::fabs(x - inX) <= 10.0) {
+    // Grab the In or Out trim marker only when clicking near the actual handle position.
+    if (std::fabs(x - inX) <= 7.0) {
         drag_ = DragIn;
         return;
     }
-    if (x >= width() - 8.0 || std::fabs(x - outX) <= 10.0) {
+    if (std::fabs(x - outX) <= 7.0) {
         drag_ = DragOut;
         return;
     }
-    const int cue = cueNear(x, 7.0);
+    const int cue = cueNear(x, 6.0);
     if (cue >= 0) {
         drag_ = DragPlayhead;
         if (onScrub) onScrub(true);

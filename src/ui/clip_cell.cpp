@@ -297,11 +297,13 @@ void ClipCell::mouseReleaseEvent(QMouseEvent* event) {
         suppressClick_ = false;
         pressed_ = false;
         dragReady_ = false;
+        emit triggerReleased();
         return;
     }
     const bool wasPressed = pressed_;
     pressed_ = false;
     dragReady_ = false;
+    emit triggerReleased();
     if (!wasPressed || !rect().contains(event->pos())) return;
     switch (regionAt(event->pos())) {
         case Region::Thumbnail:
@@ -335,7 +337,10 @@ void ClipCell::enterEvent(QEnterEvent* event) {
 
 void ClipCell::leaveEvent(QEvent* event) {
     hover_ = false;
-    pressed_ = false;
+    if (pressed_) {
+        pressed_ = false;
+        emit triggerReleased();
+    }
     update();
     QWidget::leaveEvent(event);
 }

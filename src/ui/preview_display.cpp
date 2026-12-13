@@ -426,6 +426,15 @@ void PreviewDisplay::mousePressEvent(QMouseEvent* event) {
     sendButton(event, false);
 }
 
+void PreviewDisplay::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::MiddleButton && !interaction_) {
+        resetZoom();
+        event->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
 void PreviewDisplay::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::MiddleButton && panning_) {
         panning_ = false;

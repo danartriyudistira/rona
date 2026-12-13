@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QEnterEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QKeyEvent>
@@ -254,15 +255,19 @@ protected:
         const double lowX = width() * (handleLow_ - minimum_) / span;
         const double highX = width() * (handleHigh_ - minimum_) / span;
         const double x = event->position().x();
+        dragStartX_ = x;
 
         if (showRange_ && std::fabs(x - lowX) < 7.0 && handleLow_ < handleHigh_) {
             drag_ = DragLow;
+            dragStartValue_ = handleLow_;
         } else if (showRange_ && std::fabs(x - highX) < 7.0 &&
                    handleLow_ < handleHigh_) {
             drag_ = DragHigh;
+            dragStartValue_ = handleHigh_;
         } else {
             drag_ = DragBase;
             applyBase(x);
+            dragStartValue_ = base_;
         }
     }
 
@@ -270,13 +275,25 @@ protected:
         if (drag_ == DragNone) return;
         if (trigger_) return; // a trigger does not scrub
         const double x = event->position().x();
+        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
+        const double barW = std::max(1.0, static_cast<double>(width()));
+        const bool fine = (event->modifiers() & Qt::ShiftModifier) != 0;
         if (drag_ == DragBase) {
-            applyBase(x);
+            if (fine) {
+                const double deltaRatio = ((x - dragStartX_) / barW) * 0.15;
+                base_ = std::clamp(
+                    dragStartValue_ + static_cast<float>(span * deltaRatio),
+                    minimum_, maximum_);
+                if (onBaseChanged) onBaseChanged(base_);
+                update();
+            } else {
+                applyBase(x);
+                dragStartX_ = x;
+                dragStartValue_ = base_;
+            }
             return;
         }
-        const double span = std::max(0.0001, static_cast<double>(maximum_ - minimum_));
-        const double ratio = std::clamp(x / std::max(1.0, static_cast<double>(width())),
-                                        0.0, 1.0);
+        const double ratio = std::clamp(x / barW, 0.0, 1.0);
         float value = minimum_ + static_cast<float>(span * ratio);
         if (drag_ == DragLow) {
             handleLow_ = std::min(value, handleHigh_);
@@ -331,6 +348,8 @@ private:
     bool showNeedle_ = false;
     bool trigger_ = false;
     int drag_ = DragNone;
+    double dragStartX_ = 0.0;
+    float dragStartValue_ = 0.0f;
     QString label_;
 };
 
@@ -552,7 +571,11 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
             "font-size:11px;font-weight:600;padding:0;}"
             "QToolButton:hover{background:#1E1E1E;color:#80FFD2;border-radius:2px;}"));
         connect(button, &QToolButton::clicked, this, [this, direction] {
-            setBase(config_.base + direction * step_, true);
+            const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
+            const float factor = (mods & Qt::ShiftModifier)     ? 0.1f
+                                 : (mods & Qt::ControlModifier) ? 10.0f
+                                                                : 1.0f;
+            setBase(config_.base + direction * step_ * factor, true);
         });
         row->addWidget(button);
         return button;

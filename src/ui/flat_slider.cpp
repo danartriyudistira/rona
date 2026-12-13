@@ -3,6 +3,9 @@
 #include <QMouseEvent>
 #include <QStyle>
 
+#include <algorithm>
+#include <cmath>
+
 namespace rona::ui {
 
 FlatSlider::FlatSlider(Qt::Orientation orientation, QWidget* parent)
@@ -14,11 +17,12 @@ FlatSlider::FlatSlider(Qt::Orientation orientation, QWidget* parent)
 }
 
 void FlatSlider::setValueFromPosition(qreal position) {
-    const int extent = orientation() == Qt::Horizontal ? width() : height();
-    const int pos = static_cast<int>(position);
-    const int value = style()->sliderValueFromPosition(minimum(), maximum(), pos, extent,
-                                                       orientation() == Qt::Vertical);
-    setValue(value);
+    const int extent = std::max(1, orientation() == Qt::Horizontal ? width() : height());
+    const double ratio = std::clamp(static_cast<double>(position) / extent, 0.0, 1.0);
+    const double t = (orientation() == Qt::Vertical) ? (1.0 - ratio) : ratio;
+    const int span = maximum() - minimum();
+    const int next = minimum() + static_cast<int>(std::lround(span * t));
+    setValue(std::clamp(next, minimum(), maximum()));
 }
 
 void FlatSlider::mousePressEvent(QMouseEvent* event) {

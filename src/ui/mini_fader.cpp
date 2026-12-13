@@ -123,7 +123,6 @@ void MiniFader::enterEvent(QEnterEvent* event) {
 
 void MiniFader::leaveEvent(QEvent* event) {
     hover_ = false;
-    dragging_ = false;
     update();
     QWidget::leaveEvent(event);
 }
