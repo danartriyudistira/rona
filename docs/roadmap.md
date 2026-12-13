@@ -26,6 +26,9 @@ RONA. CPU ditulis sebagai persen **satu core** (8 logical core di mesin ini).
 Pan, cursor-centered zoom, H/F framing, marquee + multi-select, group drag, context menu,
 buat/hapus kabel, insert node di kabel, parameter slider + reset, pin parameter ke Clip
 panel, kategori Visual/Audio/MIDI.
+- **Search palette ? SELESAI** (P0-2): double-click kanvas kosong atau `Tab` membuka
+  palette pencarian fuzzy (tipe ketiksalah satu huruf, mis. "blu" menemukan Blend),
+  grup Recent + kategori, `Enter` menyisipkan node di posisi kursor, `Esc` menutup.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.

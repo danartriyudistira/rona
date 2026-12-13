@@ -3,6 +3,7 @@
 #include <functional>
 
 #include <QDialog>
+#include <QPointF>
 
 #include "core/node_graph.h"
 
@@ -16,6 +17,7 @@ class QWidget;
 namespace rona::ui {
 
 class NodeCanvas;
+class SearchPalette;
 
 /// Floating node editor for one `rona_nodes` clip. Edits a local graph and reports every
 /// change through a callback; the host writes it into the clip and the live source.
@@ -34,6 +36,8 @@ protected:
 
 private:
     void addNode(const QString& type);
+    void addNodeAt(const QString& type, const QPointF& graphPos);
+    void openPalette(const QPointF& graphPos, const QString& seed = QString());
     void deleteSelected();
     void refreshNodePanel();
     void notifyChanged();
@@ -42,6 +46,7 @@ private:
     bool applyMidiFile(uint32_t nodeId, const QString& path);
 
     NodeCanvas* canvas_ = nullptr;
+    SearchPalette* palette_ = nullptr;
     QComboBox* typeCombo_ = nullptr;
     QLabel* nodeTitle_ = nullptr;
     QFormLayout* paramForm_ = nullptr;

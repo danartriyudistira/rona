@@ -10,6 +10,7 @@
 
 #include <QColorDialog>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QBrush>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -32,12 +33,17 @@
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPushButton>
+#include <QHideEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSettings>
+#include <QKeySequence>
+#include <QShortcut>
 #include <QSlider>
 #include <QStandardItemModel>
 #include <QToolButton>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -346,7 +352,297 @@ private:
     std::function<void(double)> onChange_;
 };
 
+/// True when `a` can become `b` with at most one insertion, deletion or substitution.
+bool withinOneEdit(const QString& a, const QString& b) {
+    if (std::abs(a.size() - b.size()) > 1) return false;
+    int i = 0, j = 0, edits = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] == b[j]) { ++i; ++j; continue; }
+        if (++edits > 1) return false;
+        if (a.size() == b.size()) { ++i; ++j; }
+        else if (a.size() > b.size()) ++i;
+        else ++j;
+    }
+    return edits + (a.size() - i) + (b.size() - j) <= 1;
+}
+
+/// Subsequence match with a bonus for prefixes and contiguous runs, so "blu" ranks
+/// Blend first instead of burying it behind every node that merely holds a "b".
+/// One typo is tolerated against the text prefix: "blu" still finds Blend ("ble").
+int fuzzyScore(const QString& query, const QString& text) {
+    const QString needle = query.toLower();
+    const QString hay = text.toLower();
+    if (needle.isEmpty()) return 0;
+    const int direct = hay.indexOf(needle);
+    if (direct == 0) return 10000;
+    if (direct > 0) return 5000 - direct;
+    int index = 0;
+    int gaps = 0;
+    for (const QChar letter : needle) {
+        const int hit = hay.indexOf(letter, index);
+        if (hit < 0) {
+            // A single wrong letter still counts, so "blu" finds Blend ("ble").
+            if (needle.size() >= 3 && withinOneEdit(needle, hay.left(needle.size())))
+                return 700;
+            return -1;
+        }
+        gaps += hit - index;
+        index = hit + 1;
+    }
+    return 1000 - gaps * 4;
+}
+
+/// Best score over the label and the type id, so ids like "audio_noise" are findable.
+int nodeScore(const QString& query, const core::NodeTypeSpec& spec) {
+    return std::max(fuzzyScore(query, QString::fromStdString(spec.label)),
+                    fuzzyScore(query, QString::fromStdString(spec.type)));
+}
+
+/// Node types added lately, newest first, so the palette offers them before the whole
+/// catalog. Same QSettings file the rest of the UI already uses.
+QStringList recentNodeTypes() {
+    QSettings settings;
+    return settings.value(QStringLiteral("nodes/recent")).toStringList();
+}
+
+void rememberNodeType(const QString& type) {
+    if (type.isEmpty()) return;
+    QSettings settings;
+    QStringList recent = settings.value(QStringLiteral("nodes/recent")).toStringList();
+    recent.removeAll(type);
+    recent.prepend(type);
+    while (recent.size() > 8) recent.removeLast();
+    settings.setValue(QStringLiteral("nodes/recent"), recent);
+}
+
 } // namespace
+
+/// TouchDesigner-style node search: type to filter, Enter or double-click inserts the
+/// node at the graph point the palette was opened on. Lives outside NodeCanvas so the
+/// canvas stays a pure graph view.
+class SearchPalette : public QWidget {
+public:
+    using PickCallback = std::function<void(const QString& type, const QPointF& pos)>;
+    using DismissCallback = std::function<void()>;
+
+    explicit SearchPalette(QWidget* parent = nullptr)
+        : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint) {
+        setAttribute(Qt::WA_DeleteOnClose, false);
+        auto* frame = new QFrame(this);
+        frame->setStyleSheet(QStringLiteral(
+            "QFrame{background:#141516;border:1px solid #34343A;}"
+            "QLineEdit{background:#1B1C1F;color:#E8E8EC;border:1px solid #34343A;"
+            "border-radius:3px;padding:4px 6px;font-size:12px;}"
+            "QLineEdit:focus{border-color:#80FFD2;}"
+            "QTreeWidget{background:#111214;border:none;outline:0;font-size:12px;}"
+            "QTreeWidget::item{height:20px;padding:1px 2px;color:#C8C8CC;}"
+            "QTreeWidget::item:selected{background:#1F3B33;color:#80FFD2;}"
+            "QTreeWidget::item:hover{background:#1C1E21;}"
+            "QLabel{color:#6E6E73;font-size:10px;}"));
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->addWidget(frame);
+        auto* inner = new QVBoxLayout(frame);
+        inner->setContentsMargins(6, 6, 6, 6);
+        inner->setSpacing(4);
+
+        search_ = new QLineEdit(frame);
+        search_->setPlaceholderText(QStringLiteral("Search nodes..."));
+        search_->setClearButtonEnabled(true);
+        search_->installEventFilter(this);
+        inner->addWidget(search_);
+
+        list_ = new QTreeWidget(frame);
+        list_->setHeaderHidden(true);
+        list_->setRootIsDecorated(false);
+        list_->setIndentation(12);
+        list_->setFocusPolicy(Qt::StrongFocus);
+        list_->installEventFilter(this);
+        inner->addWidget(list_, 1);
+
+        auto* hint = new QLabel(QStringLiteral("Enter adds the node     Esc closes"), frame);
+        hint->setAlignment(Qt::AlignCenter);
+        inner->addWidget(hint);
+
+        connect(search_, &QLineEdit::textChanged, this, [this] { rebuild(); });
+        connect(list_, &QTreeWidget::itemDoubleClicked, this,
+                [this](QTreeWidgetItem* item) { pick(item); });
+        resize(320, 380);
+    }
+
+    void setCallbacks(PickCallback pick, DismissCallback dismiss) {
+        onPick_ = std::move(pick);
+        onDismiss_ = std::move(dismiss);
+    }
+
+    /// Opens above the graph position that should receive the new node.
+    void openAt(const QPointF& graphPos, const QString& seed) {
+        graphPos_ = graphPos;
+        {
+            const QSignalBlocker block(search_);
+            search_->setText(seed);
+        }
+        rebuild();
+        placeNearCursor();
+        show();
+        raise();
+        activateWindow();
+        search_->setFocus();
+        search_->selectAll();
+    }
+
+protected:
+    void hideEvent(QHideEvent* event) override {
+        QWidget::hideEvent(event);
+        // Covers Esc, an outside click and a pick, so focus always returns to the canvas.
+        if (onDismiss_) onDismiss_();
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::KeyPress) {
+            auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape) {
+                hide();
+                return true;
+            }
+            if (watched == search_) {
+                if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                    pick(list_->currentItem() ? list_->currentItem() : firstMatch_);
+                    return true;
+                }
+                if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up) {
+                    moveSelection(key->key() == Qt::Key_Down ? 1 : -1);
+                    return true;
+                }
+            }
+            if (watched == list_ &&
+                (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+                pick(list_->currentItem());
+                return true;
+            }
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+private:
+    void rebuild() {
+        const QString query = search_->text().trimmed();
+        list_->clear();
+        matches_.clear();
+        firstMatch_ = nullptr;
+
+        struct Group {
+            QString title;
+            QColor color;
+            std::vector<const core::NodeTypeSpec*> specs;
+        };
+        std::vector<Group> groups;
+
+        if (query.isEmpty()) {
+            const QStringList recent = recentNodeTypes();
+            if (!recent.isEmpty()) {
+                Group group{QStringLiteral("Recent"), QColor("#80FFD2"), {}};
+                for (const QString& type : recent)
+                    if (const core::NodeTypeSpec* spec =
+                            core::findNodeType(type.toStdString()))
+                        group.specs.push_back(spec);
+                if (!group.specs.empty()) groups.push_back(std::move(group));
+            }
+        }
+
+        for (const core::NodeCategory category : kCategoryOrder) {
+            Group group{categoryTitle(category), categoryColor(category),
+                        {}};
+            for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
+                if (spec.category != category) continue;
+                if (query.isEmpty() || nodeScore(query, spec) >= 0)
+                    group.specs.push_back(&spec);
+            }
+            if (group.specs.empty()) continue;
+            if (!query.isEmpty()) {
+                std::stable_sort(group.specs.begin(), group.specs.end(),
+                                 [&](const core::NodeTypeSpec* a, const core::NodeTypeSpec* b) {
+                                     return nodeScore(query, *a) > nodeScore(query, *b);
+                                 });
+            }
+            groups.push_back(std::move(group));
+        }
+
+        for (const Group& group : groups) {
+            auto* header = new QTreeWidgetItem(list_);
+            header->setText(0, group.title);
+            header->setFlags(Qt::ItemIsEnabled);
+            header->setForeground(0, group.color);
+            header->setBackground(0, QColor("#17171A"));
+            QFont font = header->font(0);
+            font.setBold(true);
+            header->setFont(0, font);
+            for (const core::NodeTypeSpec* spec : group.specs) {
+                auto* item = new QTreeWidgetItem(header);
+                item->setText(0, QString::fromStdString(spec->label));
+                item->setIcon(0, categoryDot(spec->category));
+                item->setData(0, Qt::UserRole, QString::fromStdString(spec->type));
+                item->setToolTip(0, QString::fromStdString(spec->type));
+                matches_.push_back(item);
+                if (!firstMatch_) firstMatch_ = item;
+            }
+            header->setExpanded(true);
+        }
+
+        if (firstMatch_) {
+            list_->setCurrentItem(firstMatch_);
+        } else {
+            auto* empty = new QTreeWidgetItem(list_);
+            empty->setText(0, QStringLiteral("No node matches \"%1\"").arg(query));
+            empty->setFlags(Qt::ItemIsEnabled);
+            empty->setForeground(0, QColor("#6E6E73"));
+        }
+    }
+
+    void pick(QTreeWidgetItem* item) {
+        if (!item || !item->parent()) return;
+        const QString type = item->data(0, Qt::UserRole).toString();
+        if (type.isEmpty()) return;
+        const QPointF at = graphPos_;
+        hide();
+        if (onPick_) onPick_(type, at);
+    }
+
+    void moveSelection(int delta) {
+        if (matches_.empty()) return;
+        int index = 0;
+        auto it = std::find(matches_.begin(), matches_.end(), list_->currentItem());
+        if (it != matches_.end()) index = static_cast<int>(it - matches_.begin());
+        index = std::clamp(index + delta, 0, static_cast<int>(matches_.size()) - 1);
+        list_->setCurrentItem(matches_[static_cast<size_t>(index)]);
+        list_->scrollToItem(matches_[static_cast<size_t>(index)]);
+    }
+
+    /// Keep the popup inside the editor window whatever the screen edge does.
+    void placeNearCursor() {
+        QWidget* host = parentWidget();
+        if (!host) {
+            move(QCursor::pos());
+            return;
+        }
+        const QPoint origin = host->mapToGlobal(QPoint(0, 0));
+        const QRect area(origin, host->size());
+        QPoint at = QCursor::pos();
+        at.setX(std::clamp(at.x(), area.left() + 8,
+                           std::max(area.left() + 8, area.right() - width() - 8)));
+        at.setY(std::clamp(at.y(), area.top() + 8,
+                           std::max(area.top() + 8, area.bottom() - height() - 8)));
+        move(at);
+    }
+
+    QLineEdit* search_ = nullptr;
+    QTreeWidget* list_ = nullptr;
+    QTreeWidgetItem* firstMatch_ = nullptr;
+    std::vector<QTreeWidgetItem*> matches_;
+    QPointF graphPos_{0.0, 0.0};
+    PickCallback onPick_;
+    DismissCallback onDismiss_;
+};
 
 class NodeCanvas : public QWidget {
 public:
@@ -369,9 +665,17 @@ public:
     core::NodeGraph& graph() { return graph_; }
     const core::NodeGraph& graph() const { return graph_; }
     uint32_t selectedId() const { return selected_; }
+    QPointF lastMouseGraph() const { return lastMouseGraph_; }
     void setOnChanged(std::function<void()> callback) { onChanged_ = std::move(callback); }
     void setOnSelection(std::function<void()> callback) {
         onSelection_ = std::move(callback);
+    }
+    /// One insertion path for the toolbar, the context menu and the search palette.
+    void setOnAddNode(std::function<void(const QString&, const QPointF&)> callback) {
+        onAddNode_ = std::move(callback);
+    }
+    void setOnOpenPalette(std::function<void(const QPointF&)> callback) {
+        onOpenPalette_ = std::move(callback);
     }
     void selectNode(uint32_t id) {
         selection_.clear();
@@ -659,32 +963,7 @@ protected:
                                                    QString::fromStdString(spec.label));
                 const QString type = QString::fromStdString(spec.type);
                 connect(action, &QAction::triggered, this, [this, type, pos] {
-                    const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
-                    if (!spec) return;
-                    core::NodeGraphNode node;
-                    node.id = graph_.nextNodeId();
-                    node.type = type.toStdString();
-                    node.width = static_cast<float>(defaultNodeWidth(node.type));
-                    node.height = static_cast<float>(defaultNodeHeight(node.type));
-                    node.x = static_cast<float>(pos.x());
-                    node.y = static_cast<float>(pos.y());
-                    node.params = core::defaultParams(*spec);
-                    if (node.type == "midi_clip")
-                        node.data = core::json{{"notes", core::json::array()}};
-                    else if (node.type == "image")
-                        node.data = core::json{{"path", ""}};
-                    else if (node.type == "audio_loop")
-                        node.data = core::json{{"path", ""},
-                                               {"loop_start", 0.0},
-                                               {"loop_end", 1.0}};
-                    else if (node.type == "midi_out" || node.type == "midi_clock_out")
-                        node.data = core::json{{"device", ""}};
-                    graph_.nodes.push_back(std::move(node));
-                    selection_.clear();
-                    selection_.insert(graph_.nodes.back().id);
-                    selected_ = graph_.nodes.back().id;
-                    if (onSelection_) onSelection_();
-                    changed();
+                    if (onAddNode_) onAddNode_(type, QPointF(pos));
                 });
             }
         }
@@ -908,9 +1187,36 @@ protected:
         update();
     }
 
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mouseDoubleClickEvent(event);
+            return;
+        }
+        const QPoint pos = toGraph(event->position().toPoint()).toPoint();
+        if (hitNode(pos) >= 0 || cableAt(pos) >= 0 || !onOpenPalette_) {
+            QWidget::mouseDoubleClickEvent(event);
+            return;
+        }
+        // The second press of a double-click already started a pan; drop it so the
+        // canvas does not keep dragging behind the popup.
+        panning_ = false;
+        middlePanning_ = false;
+        marqueeActive_ = false;
+        cableDrag_ = false;
+        rightPending_ = false;
+        setCursor(spaceHeld_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        update();
+        // Opening here would lose: the release that finishes the double-click arrives
+        // right after this event, and a Qt::Popup closes when a press that started
+        // outside it releases. Open on that release instead.
+        palettePending_ = true;
+        palettePendingPos_ = QPointF(pos);
+    }
+
     void mouseMoveEvent(QMouseEvent* event) override {
         const QPoint screen = event->pos();
         const QPoint pos = toGraph(screen).toPoint();
+        lastMouseGraph_ = toGraph(screen);
 
         if (rightPending_) {
             if (!rightMoved_ &&
@@ -1053,6 +1359,13 @@ protected:
             return;
         }
         if (event->button() != Qt::LeftButton) return;
+
+        if (palettePending_) {
+            palettePending_ = false;
+            if (onOpenPalette_) onOpenPalette_(palettePendingPos_);
+            update();
+            return;
+        }
 
         if (panning_) {
             panning_ = false;
@@ -1800,6 +2113,9 @@ private:
     int hoverCable_ = -1;
     int selectedCable_ = -1;
     QPointF pan_{0.0, 0.0};
+    QPointF lastMouseGraph_{0.0, 0.0};
+    bool palettePending_ = false;
+    QPointF palettePendingPos_{0.0, 0.0};
     double zoom_ = 1.0;
     QTimer* viewSaveTimer_ = nullptr;
     bool panning_ = false;
@@ -1842,6 +2158,8 @@ private:
     int selectedNote_ = -1;
     std::function<void()> onChanged_;
     std::function<void()> onSelection_;
+    std::function<void(const QString&, const QPointF&)> onAddNode_;
+    std::function<void(const QPointF&)> onOpenPalette_;
 };
 
 NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent)
@@ -1929,7 +2247,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
 
     auto* hint = new QLabel(
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
-                       "drag port to port  ·  drag a wire to rewire"),
+                       "drag port to port  ·  drag a wire to rewire  ?  double-click or Tab = search node"),
         this);
     hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     bar->addWidget(hint, 2);
@@ -1941,6 +2259,15 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     body->addWidget(canvas_, 1);
     if (qEnvironmentVariableIsSet("RONA_NODES_FRAME")) {
         QTimer::singleShot(400, canvas_, [this] { canvas_->frameAllNodes(); });
+    }
+
+    // Test hook: open the search palette with a query already typed in, so filtering
+    // can be checked without clicking. RONA_NODES_PALETTE="blu".
+    if (const QByteArray seed = qgetenv("RONA_NODES_PALETTE"); !seed.isEmpty()) {
+        QTimer::singleShot(700, this, [this, seed] {
+            openPalette(QPointF(canvas_->width() * 0.5, canvas_->height() * 0.5),
+                        QString::fromUtf8(seed));
+        });
     }
 
     auto* side = new QWidget(this);
@@ -1964,6 +2291,16 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         if (onChanged_) onChanged_(canvas_->graph());
     });
     canvas_->setOnSelection([this] { refreshNodePanel(); });
+    canvas_->setOnAddNode(
+        [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); });
+    canvas_->setOnOpenPalette([this](const QPointF& pos) { openPalette(pos, QString()); });
+
+    // Tab as a window shortcut: Qt routes plain Tab to focus navigation before the
+    // canvas ever sees the key, so the palette opener has to live at shortcut level.
+    auto* tabShortcut = new QShortcut(QKeySequence(Qt::Key_Tab), this);
+    tabShortcut->setContext(Qt::WindowShortcut);
+    connect(tabShortcut, &QShortcut::activated, this,
+            [this] { openPalette(canvas_->lastMouseGraph(), QString()); });
     if (!canvas_->graph().nodes.empty())
         canvas_->selectNode(canvas_->graph().nodes.front().id);
     else
@@ -2049,6 +2386,13 @@ void NodeEditorWindow::closeEvent(QCloseEvent* event) {
 }
 
 void NodeEditorWindow::addNode(const QString& type) {
+    // Toolbar fallback: keep the old stagger so repeated Add clicks spread out.
+    const QPointF pos(40.0 + static_cast<double>(canvas_->graph().nodes.size() % 5) * 28.0,
+                      40.0 + static_cast<double>(canvas_->graph().nodes.size() % 4) * 92.0);
+    addNodeAt(type, pos);
+}
+
+void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
     const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
     if (!spec) return;
     core::NodeGraphNode node;
@@ -2056,8 +2400,8 @@ void NodeEditorWindow::addNode(const QString& type) {
     node.type = type.toStdString();
     node.width = static_cast<float>(defaultNodeWidth(node.type));
     node.height = static_cast<float>(defaultNodeHeight(node.type));
-    node.x = 40.0f + static_cast<float>((canvas_->graph().nodes.size() % 5) * 28);
-    node.y = 40.0f + static_cast<float>((canvas_->graph().nodes.size() % 4) * 92);
+    node.x = static_cast<float>(graphPos.x());
+    node.y = static_cast<float>(graphPos.y());
     node.params = core::defaultParams(*spec);
     if (node.type == "midi_clip")
         node.data = core::json{{"notes", core::json::array()}};
@@ -2073,6 +2417,19 @@ void NodeEditorWindow::addNode(const QString& type) {
     canvas_->selectNode(canvas_->graph().nodes.back().id);
     refreshNodePanel();
     canvas_->notify();
+    rememberNodeType(type);
+}
+
+void NodeEditorWindow::openPalette(const QPointF& graphPos, const QString& seed) {
+    if (!palette_) {
+        palette_ = new SearchPalette(this);
+        palette_->setCallbacks(
+            [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); },
+            [this] {
+                if (canvas_) canvas_->setFocus();
+            });
+    }
+    palette_->openAt(graphPos, seed);
 }
 
 void NodeEditorWindow::deleteSelected() {

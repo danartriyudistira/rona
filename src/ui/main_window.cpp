@@ -6957,6 +6957,23 @@ void MainWindow::openProjectPath(const QString& path) {
             if (!qEnvironmentVariableIsSet("RONA_TAKE_OFF")) render::takeProgram(mix_);
         });
     }
+
+    // Test hook: open the Node Editor on the first Nodes clip, so editor work can be
+    // verified without driving the grid by hand. RONA_NODES_OPEN=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_OPEN")) {
+        QTimer::singleShot(1200, this, [this] {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                const auto& clips = comp_.layers[l].clips;
+                for (size_t c = 0; c < clips.size(); ++c) {
+                    if (!clips[c]) continue;
+                    if (clips[c]->source.value("id", std::string()) != "rona_nodes") continue;
+                    openNodeEditor(static_cast<int>(l), static_cast<int>(c));
+                    return;
+                }
+            }
+        });
+    }
     // Test hook: move/scale/rotate the selected clip after the take, to check that the
     // program keeps the taken state (OBS studio behaviour).
     if (qEnvironmentVariableIsSet("RONA_XFORM")) {

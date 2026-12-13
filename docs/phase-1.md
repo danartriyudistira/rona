@@ -279,6 +279,27 @@ Kontrol mouse dan viewport disamakan dengan ritme TouchDesigner:
 - **Klik kanan** mengembalikan parameter ke nilai default (angka, pilihan, warna).
 - Wheel di panel tidak mengubah nilai, jadi scroll tidak pernah "merusak" preset.
 
+## Node Editor: search palette - selesai
+
+Palette pencarian node (backlog P0-2), gaya TouchDesigner/Blender:
+
+- **Buka**: double-click kanvas kosong, atau tekan `Tab` (shortcut window-level — Qt
+  men-route Tab ke focus navigation sebelum kanvas melihatnya). Posisi palette mengikuti
+  kursor terakhir di kanvas.
+- **Filter fuzzy** atas label dan type id, dengan bonus prefiks dan run berurutan; satu
+  huruf ketiksalah ditoleransi pada prefiks, sehingga `blu` menemukan **Blend**.
+- **Grup**: Recent (8 jenis terakhir dari `QSettings`, terbaru di atas) lalu grup kategori
+  (Visual, Audio, ...). Item diurutkan menurut skor; tanpa query, Recent + katalog penuh.
+- **Enter** menyisipkan node lewat satu jalur `NodeEditorWindow::addNodeAt` di posisi
+  kursor graph; node langsung terpilih dan inspector terisi. **Esc** menutup palette tanpa
+  menutup dialog editor (fokus kembali ke kanvas lewat `hideEvent`).
+- Buka palette di dalam `mouseDoubleClickEvent` langsung akan kalah: release yang
+  menyelesaikan double-click datang sesudahnya dan menutup `Qt::Popup` yang press-nya
+  berasal dari kanvas — jadi buka ditunda ke `mouseReleaseEvent` lewat flag
+  `palettePending_`.
+- Test hook: `RONA_NODES_PALETTE="blu"` (buka palette berisi query), `RONA_NODES_OPEN=1`
+  (buka editor pada clip `rona_nodes` pertama).
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source
