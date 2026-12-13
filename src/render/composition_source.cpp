@@ -871,6 +871,14 @@ core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& cl
         geometry.pos_y = value("transform/pos_y", clip.pos_y);
         geometry.scale_x = value("transform/scale_x", clip.scale_x);
         geometry.scale_y = value("transform/scale_y", clip.scale_y);
+        if (const auto masterScale = clip.modulation.find("transform/scale");
+            masterScale != clip.modulation.end() &&
+            masterScale->second.mode != core::ModMode::Basic) {
+            const float factor =
+                (std::max)(0.0f, core::evaluateModulation(masterScale->second, *base)) / 100.0f;
+            geometry.scale_x *= factor;
+            geometry.scale_y *= factor;
+        }
         geometry.rotation_z = value("transform/rotation", clip.rotation_z);
     }
     return core::clipItemRect(geometry, compW, compH, srcW, srcH);

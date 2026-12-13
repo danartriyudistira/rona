@@ -3149,17 +3149,15 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
             }
         }
 
-        if (previewCell_) {
-            const auto [previewLayer, previewColumn] = *previewCell_;
-            if (previewLayer == static_cast<size_t>(fromLayer) &&
-                previewColumn == static_cast<size_t>(fromColumn)) {
-                previewCell_ = std::make_pair(static_cast<size_t>(toLayer),
-                                              static_cast<size_t>(toColumn));
-            } else if (previewLayer == static_cast<size_t>(toLayer) &&
-                       previewColumn == static_cast<size_t>(toColumn)) {
-                previewCell_ = std::make_pair(static_cast<size_t>(fromLayer),
-                                              static_cast<size_t>(fromColumn));
-            }
+        if (!previewCell_ ||
+            (previewCell_->first == static_cast<size_t>(fromLayer) &&
+             previewCell_->second == static_cast<size_t>(fromColumn))) {
+            previewCell_ = std::make_pair(static_cast<size_t>(toLayer),
+                                          static_cast<size_t>(toColumn));
+        } else if (previewCell_->first == static_cast<size_t>(toLayer) &&
+                   previewCell_->second == static_cast<size_t>(toColumn)) {
+            previewCell_ = std::make_pair(static_cast<size_t>(fromLayer),
+                                          static_cast<size_t>(fromColumn));
         }
         lastCell_ = std::make_pair(toLayer, toColumn);
         selectedLayer_ = toLayer;
@@ -4289,12 +4287,13 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
         clip.pos_y = 0.0f;
         clip.anchor_x = 0.0f;
         clip.anchor_y = 0.0f;
-        for (const char* key : {"transform/scale_x", "transform/scale_y",
+        for (const char* key : {"transform/scale", "transform/scale_x", "transform/scale_y",
                                 "transform/pos_x", "transform/pos_y"}) {
             const auto it = clip.modulation.find(key);
             if (it == clip.modulation.end()) continue;
             it->second.base =
-                (std::strcmp(key, "transform/scale_x") == 0 ||
+                (std::strcmp(key, "transform/scale") == 0 ||
+                 std::strcmp(key, "transform/scale_x") == 0 ||
                  std::strcmp(key, "transform/scale_y") == 0)
                     ? 100.0f
                     : 0.0f;
@@ -4844,6 +4843,7 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
                 };
                 setBase("transform/pos_x", slot->pos_x);
                 setBase("transform/pos_y", slot->pos_y);
+                setBase("transform/scale", slot->scale_x);
                 setBase("transform/scale_x", slot->scale_x);
                 setBase("transform/scale_y", slot->scale_y);
                 // The preview monitor renders its own copy of the clip, so refresh it here
@@ -4856,6 +4856,7 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
 
     const std::map<std::string, float> values{{"transform/pos_x", posX},
                                               {"transform/pos_y", posY},
+                                              {"transform/scale", scaleX},
                                               {"transform/scale_x", scaleX},
                                               {"transform/scale_y", scaleY}};
     for (auto& [key, slider] : clipInputSliders_) {
@@ -9147,11 +9148,12 @@ void MainWindow::buildMediaClipPanel(
                 c.pos_y = 0.0f;
                 c.anchor_x = 0.0f;
                 c.anchor_y = 0.0f;
-                for (const char* key : {"transform/scale_x", "transform/scale_y",
+                for (const char* key : {"transform/scale", "transform/scale_x", "transform/scale_y",
                                         "transform/pos_x", "transform/pos_y"}) {
                     const auto it = c.modulation.find(key);
                     if (it == c.modulation.end()) continue;
-                    it->second.base = (std::strcmp(key, "transform/scale_x") == 0 ||
+                    it->second.base = (std::strcmp(key, "transform/scale") == 0 ||
+                                       std::strcmp(key, "transform/scale_x") == 0 ||
                                        std::strcmp(key, "transform/scale_y") == 0)
                                           ? 100.0f
                                           : 0.0f;
@@ -9250,7 +9252,7 @@ void MainWindow::buildMediaClipPanel(
                 c.anchor_x = 0.0f;
                 c.anchor_y = 0.0f;
                 for (const char* key : {"transform/pos_x", "transform/pos_y",
-                                        "transform/scale_x", "transform/scale_y",
+                                        "transform/scale", "transform/scale_x", "transform/scale_y",
                                         "transform/rotation"})
                     c.modulation.erase(key);
             });
@@ -9295,13 +9297,18 @@ void MainWindow::buildMediaClipPanel(
                       200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
 
+        auto scaleMasterPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
-        makeTransform(
-            QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+        *scaleMasterPtr = makeTransform(
+            QStringLiteral("Scale"), "transform/scale", clip.scale_x, 0.0f, 400.0f,
             QStringLiteral("%"), [scaleWPtr, scaleHPtr](core::Clip& c, float value) {
                 c.scale_x = value;
                 c.scale_y = value;
+                if (auto it = c.modulation.find("transform/scale_x");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
                 if (auto it = c.modulation.find("transform/scale_y");
                     it != c.modulation.end()) {
                     it->second.base = value;
@@ -9310,16 +9317,30 @@ void MainWindow::buildMediaClipPanel(
                     core::ModConfig cfg = (*scaleWPtr)->config();
                     cfg.base = value;
                     (*scaleWPtr)->setConfig(cfg);
+                    (*scaleWPtr)->setEffective(value);
                 }
                 if (*scaleHPtr) {
                     core::ModConfig cfg = (*scaleHPtr)->config();
                     cfg.base = value;
                     (*scaleHPtr)->setConfig(cfg);
+                    (*scaleHPtr)->setEffective(value);
                 }
             });
-        *scaleWPtr = makeTransform(QStringLiteral("Scale W"), "transform/scale_x",
-                                   clip.scale_x, 0.0f, 400.0f, QStringLiteral("%"),
-                                   [](core::Clip& c, float value) { c.scale_x = value; });
+        *scaleWPtr = makeTransform(
+            QStringLiteral("Scale W"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+            QStringLiteral("%"), [scaleMasterPtr](core::Clip& c, float value) {
+                c.scale_x = value;
+                if (auto it = c.modulation.find("transform/scale");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
+                if (*scaleMasterPtr) {
+                    core::ModConfig cfg = (*scaleMasterPtr)->config();
+                    cfg.base = value;
+                    (*scaleMasterPtr)->setConfig(cfg);
+                    (*scaleMasterPtr)->setEffective(value);
+                }
+            });
         *scaleHPtr = makeTransform(QStringLiteral("Scale H"), "transform/scale_y",
                                    clip.scale_y, 0.0f, 400.0f, QStringLiteral("%"),
                                    [](core::Clip& c, float value) { c.scale_y = value; });
@@ -9983,13 +10004,18 @@ void MainWindow::rebuildInspector() {
                       200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_y = value; });
 
+        auto scaleMasterPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleWPtr = std::make_shared<QPointer<ModSlider>>();
         auto scaleHPtr = std::make_shared<QPointer<ModSlider>>();
-        makeTransform(
-            QStringLiteral("Scale"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+        *scaleMasterPtr = makeTransform(
+            QStringLiteral("Scale"), "transform/scale", clip.scale_x, 0.0f, 400.0f,
             QStringLiteral("%"), [scaleWPtr, scaleHPtr](core::Clip& c, float value) {
                 c.scale_x = value;
                 c.scale_y = value;
+                if (auto it = c.modulation.find("transform/scale_x");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
                 if (auto it = c.modulation.find("transform/scale_y");
                     it != c.modulation.end()) {
                     it->second.base = value;
@@ -9998,16 +10024,30 @@ void MainWindow::rebuildInspector() {
                     core::ModConfig cfg = (*scaleWPtr)->config();
                     cfg.base = value;
                     (*scaleWPtr)->setConfig(cfg);
+                    (*scaleWPtr)->setEffective(value);
                 }
                 if (*scaleHPtr) {
                     core::ModConfig cfg = (*scaleHPtr)->config();
                     cfg.base = value;
                     (*scaleHPtr)->setConfig(cfg);
+                    (*scaleHPtr)->setEffective(value);
                 }
             });
-        *scaleWPtr = makeTransform(QStringLiteral("Scale W"), "transform/scale_x",
-                                   clip.scale_x, 0.0f, 400.0f, QStringLiteral("%"),
-                                   [](core::Clip& c, float value) { c.scale_x = value; });
+        *scaleWPtr = makeTransform(
+            QStringLiteral("Scale W"), "transform/scale_x", clip.scale_x, 0.0f, 400.0f,
+            QStringLiteral("%"), [scaleMasterPtr](core::Clip& c, float value) {
+                c.scale_x = value;
+                if (auto it = c.modulation.find("transform/scale");
+                    it != c.modulation.end()) {
+                    it->second.base = value;
+                }
+                if (*scaleMasterPtr) {
+                    core::ModConfig cfg = (*scaleMasterPtr)->config();
+                    cfg.base = value;
+                    (*scaleMasterPtr)->setConfig(cfg);
+                    (*scaleMasterPtr)->setEffective(value);
+                }
+            });
         *scaleHPtr = makeTransform(QStringLiteral("Scale H"), "transform/scale_y",
                                    clip.scale_y, 0.0f, 400.0f, QStringLiteral("%"),
                                    [](core::Clip& c, float value) { c.scale_y = value; });
@@ -10078,7 +10118,7 @@ void MainWindow::rebuildInspector() {
                 c.anchor_x = 0.0f;
                 c.anchor_y = 0.0f;
                 for (const char* key : {"transform/pos_x", "transform/pos_y",
-                                        "transform/scale_x", "transform/scale_y",
+                                        "transform/scale", "transform/scale_x", "transform/scale_y",
                                         "transform/rotation"})
                     c.modulation.erase(key);
             });

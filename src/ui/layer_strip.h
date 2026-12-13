@@ -94,6 +94,7 @@ private:
     Region regionAt(const QPoint& point) const;
     QString tooltipFor(Region region) const;
     void openBlendMenu();
+    void openTransitionTimeMenu();
     void openTransitionMenu();
     void openColorMenu(const QPoint& globalPos);
     void startRename();

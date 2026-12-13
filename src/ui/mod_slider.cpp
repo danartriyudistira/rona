@@ -243,6 +243,12 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
+        // Right-click anywhere on the track resets to the default value, matching Node Editor
+        // and Resolume parameter sliders.
+        if (event->button() == Qt::RightButton) {
+            if (onReset) onReset();
+            return;
+        }
         if (event->button() != Qt::LeftButton) return;
         if (trigger_) {
             drag_ = DragBase;

@@ -267,6 +267,20 @@ TEST_CASE("modulation modes evaluate deterministically") {
     context.crossfaderPhase = 0.3f;
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.8f));
     REQUIRE(modModeFrom(toString(ModMode::CrossfaderPhase)) == ModMode::CrossfaderPhase);
+
+    // Dashboard and ExternalControl map 0..1 directly across [modMin, modMax] regardless of base.
+    config.mode = ModMode::Dashboard;
+    config.base = 1.0f;
+    config.modMin = 0.0f;
+    config.modMax = 1.0f;
+    config.depth = 1.0f;
+    config.dashboard = 2;
+    context.dashboard[2] = 0.0f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.0f));
+    context.dashboard[2] = 0.4f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.4f));
+    context.dashboard[2] = 1.0f;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
 }
 
 TEST_CASE("modulation config round-trips through JSON") {

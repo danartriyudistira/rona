@@ -411,12 +411,7 @@ void LayerStrip::mouseReleaseEvent(QMouseEvent* event) {
             break;
         }
         case Region::Transition: {
-            bool ok = false;
-            const double value = QInputDialog::getDouble(
-                this, QStringLiteral("Transition"),
-                QStringLiteral("Transition time (seconds):"), model_.transition_secs, 0.0, 10.0,
-                2, &ok);
-            if (ok) emit transitionSecsChanged(static_cast<float>(value));
+            openTransitionTimeMenu();
             break;
         }
         case Region::TransitionBlend: openTransitionMenu(); break;
@@ -545,6 +540,37 @@ void LayerStrip::openBlendMenu() {
         connect(action, &QAction::triggered, this, [this, i] { emit blendChanged(i); });
     }
     menu.exec(mapToGlobal(kBlendRect.bottomLeft()));
+}
+
+void LayerStrip::openTransitionTimeMenu() {
+    static const struct {
+        const char* label;
+        float secs;
+    } kTimes[] = {
+        {"0.0 s (Cut)", 0.0f}, {"0.25 s", 0.25f}, {"0.5 s", 0.5f}, {"1.0 s", 1.0f},
+        {"2.0 s", 2.0f},       {"4.0 s", 4.0f},   {"8.0 s", 8.0f},
+    };
+    QMenu menu(this);
+    for (const auto& entry : kTimes) {
+        QAction* action = menu.addAction(QString::fromLatin1(entry.label));
+        action->setCheckable(true);
+        action->setChecked(std::fabs(model_.transition_secs - entry.secs) < 0.01f);
+        const float secs = entry.secs;
+        connect(action, &QAction::triggered, this,
+                [this, secs] { emit transitionSecsChanged(secs); });
+    }
+    menu.addSeparator();
+    QAction* custom = menu.addAction(
+        QStringLiteral("Custom (%1 s)...").arg(model_.transition_secs, 0, 'f', 2));
+    connect(custom, &QAction::triggered, this, [this] {
+        bool ok = false;
+        const double value = QInputDialog::getDouble(
+            this, QStringLiteral("Transition"),
+            QStringLiteral("Transition time (seconds):"), model_.transition_secs, 0.0, 10.0,
+            2, &ok);
+        if (ok) emit transitionSecsChanged(static_cast<float>(value));
+    });
+    menu.exec(mapToGlobal(kTransitionRect.bottomLeft()));
 }
 
 void LayerStrip::openTransitionMenu() {

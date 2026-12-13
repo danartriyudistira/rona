@@ -201,6 +201,18 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
         break;
     }
 
+    if (config.mode == ModMode::Dashboard || config.mode == ModMode::ExternalControl) {
+        // Direct 0..1 control sources map linearly across [modMin, modMax] so a dashboard
+        // dial or MIDI CC at 0..1 sweeps the full range regardless of where base was left.
+        const float low = std::min(config.modMin, config.modMax);
+        const float high = std::max(config.modMin, config.modMax);
+        const float span = high - low;
+        float mapped = low + span * signal * std::clamp(config.depth, -1.0f, 1.0f);
+        if (config.depth < 0.0f)
+            mapped = high + span * signal * std::clamp(config.depth, -1.0f, 0.0f);
+        return clampRange(mapped, config.min, config.max);
+    }
+
     float value = config.base;
     if (config.polarity == ModPolarity::Bipolar) {
         const float signedSignal = signal * 2.0f - 1.0f;
