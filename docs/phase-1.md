@@ -300,6 +300,35 @@ Palette pencarian node (backlog P0-2), gaya TouchDesigner/Blender:
 - Test hook: `RONA_NODES_PALETTE="blu"` (buka palette berisi query), `RONA_NODES_OPEN=1`
   (buka editor pada clip `rona_nodes` pertama).
 
+## Node Editor: undo/redo lokal - selesai
+
+Undo/redo lokal di editor (backlog P0-1), snapshot-per-aksi, gaya TouchDesigner:
+
+- **Tumpukan snapshot**: `undostack_`/`redostack_` berisi salinan `core::NodeGraph`.
+  Setiap edit user merekam keadaan *sebelumnya* (`recordHistory`); baseline dibedakan
+  lewat perbandingan konten `sameContent` yang mengabaikan viewport (pan/zoom), sehingga
+  pan dan zoom bebas tanpa mencemari riwayat.
+- **Coalescing**: drag node dan drag slider membuka grup riwayat (`beginHistoryGroup` /
+  `endHistoryGroup`) — se-gesture = satu langkah undo. `endHistoryGroup` baru menulis
+  snapshot bila konten benar-benar berubah dari baseline.
+- **Shortcut**: `Ctrl+Z` (Undo), `Ctrl+Y` (Redo), dan `Ctrl+Shift+Z` (sama dengan Redo)
+  lewat `QShortcut` window-level plus fallback `keyPressEvent`/`eventFilter`. Kenapa
+  `eventFilter`: `QComboBox` yang fokus menelan huruf Z, sementara peta shortcut Qt di
+  Windows hanya mengikat Ctrl+Y untuk redo — filter menangkap pasangan tombol di mana pun
+  fokus duduk. `QLineEdit`/`QAbstractSpinBox` tetap memakai Ctrl+Z untuk teks sendiri.
+- **Apply menjaga konteks**: `applyGraphContent` menukar konten tapi mempertahankan
+  pan/zoom aktif dan memangkas selection ke id node yang masih ada; tombol Undo/Redo di
+  toolbar aktif/nonaktif mengikuti kedalaman tumpukan.
+- **Tidak bentrok dengan undo aplikasi**: `MainWindow::commitUndo(bool force)` di-skip
+  selama editor terbuka dan di-commit sekali saat editor `finished`, jadi seluruh sesi
+  editor menyusut jadi satu snapshot app-level.
+- **Perbaikan kabel tarik**: sebelum menggambar cubic drag-preview, `setBrush(
+  Qt::NoBrush)` dulu — sisa brush warna endpoint sebelumnya tidak lagi mengisi path
+  menjadi bidang vektor solid saat menyeret kabel.
+- Test hook: `RONA_NODES_HISTORY=1` menjalankan 6 add + 1 move + 20-tick slider group +
+  1 delete, lalu undo-semua/redo-semua dan memeriksa jumlah entri, keunikan id, dan
+  pembersihan redo.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

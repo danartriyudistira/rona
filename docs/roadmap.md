@@ -29,6 +29,11 @@ panel, kategori Visual/Audio/MIDI.
 - **Search palette ? SELESAI** (P0-2): double-click kanvas kosong atau `Tab` membuka
   palette pencarian fuzzy (tipe ketiksalah satu huruf, mis. "blu" menemukan Blend),
   grup Recent + kategori, `Enter` menyisipkan node di posisi kursor, `Esc` menutup.
+- **Undo/redo lokal ? SELESAI** (P0-1): command stack snapshot untuk add/delete/move/
+  param/cable/expose/paste/insert, coalescing selama drag dan slider, `Ctrl+Z` /
+  `Ctrl+Y` / `Ctrl+Shift+Z`; tidak bentrok dengan undo aplikasi (saat editor ditutup,
+  seluruh sesi menyusut jadi satu snapshot). Kabel tarik juga tidak lagi mengecat
+  bidang solid hijau saat drag.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.

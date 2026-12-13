@@ -69,6 +69,7 @@ struct NodeGraphNode {
     json params = json::object();
     /// Structured, type-specific content (MIDI notes, audio-loop markers, ...).
     json data = json::object();
+    bool operator==(const NodeGraphNode&) const = default;
 };
 
 struct NodeGraphCable {
@@ -76,12 +77,14 @@ struct NodeGraphCable {
     std::string from_port;
     uint32_t to = 0;
     std::string to_port;
+    bool operator==(const NodeGraphCable&) const = default;
 };
 
 struct NodeGraphView {
     float pan_x = 0.0f;
     float pan_y = 0.0f;
     float zoom = 1.0f;
+    bool operator==(const NodeGraphView&) const = default;
 };
 
 /// A node parameter surfaced in the clip panel ("parameter stream"). The graph stores the

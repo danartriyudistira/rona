@@ -1335,7 +1335,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     undoBaseline_ = captureUndoState();
     undoBaselineValid_ = true;
     auto* undoTimer = new QTimer(this);
-    connect(undoTimer, &QTimer::timeout, this, &MainWindow::commitUndo);
+    connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(); });
     undoTimer->start(500);
     qApp->installEventFilter(this);
 }
@@ -7529,7 +7529,12 @@ void MainWindow::openNodeEditor(int layer, int column) {
         refreshGrid();
         applyPreviewSource();
     });
-    connect(editor, &QDialog::finished, this, [this](int) { rebuildInspector(); });
+    connect(editor, &QDialog::finished, this, [this](int) {
+        // The whole Node Editor session collapses into one app-level undo snapshot.
+        nodeEditor_ = nullptr;
+        QTimer::singleShot(0, this, [this] { commitUndo(true); });
+        rebuildInspector();
+    });
     editor->show();
 }
 
@@ -7918,8 +7923,12 @@ void MainWindow::resetUndoHistory() {
     updateUndoActions();
 }
 
-void MainWindow::commitUndo() {
+void MainWindow::commitUndo(bool force) {
     if (applyingUndo_) return;
+    // The Node Editor keeps its own local history. App-level undo must not snapshot
+    // every click inside it: the entire editing session becomes one snapshot when the
+    // editor closes (the finished handler forces that commit).
+    if (nodeEditor_ && !force) return;
     // While a drag is in progress, wait for the release: one gesture must be one undo step.
     if (QGuiApplication::mouseButtons() &
         (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))

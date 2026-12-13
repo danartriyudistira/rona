@@ -12,6 +12,8 @@
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QBrush>
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -169,6 +171,13 @@ public:
         setFocusPolicy(Qt::NoFocus);
     }
 
+    /// The enclosing editor collapses the whole press-move-release gesture into one
+    /// undo step, instead of one per value tick.
+    void setOnDragBegin(std::function<void()> callback) {
+        onDragBegin_ = std::move(callback);
+    }
+    void setOnDragEnd(std::function<void()> callback) { onDragEnd_ = std::move(callback); }
+
 protected:
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton) {
@@ -178,6 +187,7 @@ protected:
         dragging_ = true;
         pressX_ = event->pos().x();
         pressValue_ = value();
+        if (onDragBegin_) onDragBegin_();
         event->accept();
     }
     void mouseMoveEvent(QMouseEvent* event) override {
@@ -193,6 +203,7 @@ protected:
         event->accept();
     }
     void mouseReleaseEvent(QMouseEvent* event) override {
+        if (dragging_ && onDragEnd_) onDragEnd_();
         dragging_ = false;
         event->accept();
     }
@@ -203,6 +214,8 @@ private:
     bool dragging_ = false;
     int pressX_ = 0;
     int pressValue_ = 0;
+    std::function<void()> onDragBegin_;
+    std::function<void()> onDragEnd_;
 };
 
 /// TouchDesigner-like parameter row: a slider with a numeric readout. Double-click
@@ -256,6 +269,13 @@ public:
         updateUi(notify);
     }
     double value() const { return value_; }
+
+    void setOnDragBegin(std::function<void()> callback) {
+        slider_->setOnDragBegin(std::move(callback));
+    }
+    void setOnDragEnd(std::function<void()> callback) {
+        slider_->setOnDragEnd(std::move(callback));
+    }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
@@ -342,7 +362,7 @@ private:
         slider_->setFocus(Qt::OtherFocusReason);
     }
 
-    QSlider* slider_ = nullptr;
+    SliderBar* slider_ = nullptr;
     QLabel* valueLabel_ = nullptr;
     QDoubleSpinBox* editor_ = nullptr;
     double minimum_ = 0.0;
@@ -690,6 +710,23 @@ public:
         zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
         selection_.clear();
         selected_ = 0;
+        if (onSelection_) onSelection_();
+        update();
+    }
+    /// Undo/redo: replace the content but keep the current pan and zoom, and keep the
+    /// selection for every node that still exists.
+    void applyGraphContent(const core::NodeGraph& graph) {
+        graph_ = graph;
+        syncView();
+        for (auto it = selection_.begin(); it != selection_.end();) {
+            if (graph_.findNode(*it)) ++it;
+            else it = selection_.erase(it);
+        }
+        if (selected_ != 0 && !graph_.findNode(selected_))
+            selected_ = selection_.empty() ? 0 : *selection_.begin();
+        selectedCable_ = -1;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
         if (onSelection_) onSelection_();
         update();
     }
@@ -1914,6 +1951,9 @@ private:
                     40, static_cast<int>(std::abs(cableTo_.x() - a.x()) / 2.0));
                 path.cubicTo(a + QPointF(bend, 0), cableTo_ - QPointF(bend, 0),
                              cableTo_);
+                // No fill: the brush may still hold the last cable's endpoint colour, and
+                // an unreset brush turns the whole cubic into a solid band while dragging.
+                painter.setBrush(Qt::NoBrush);
                 painter.setPen(QPen(portColor(type), 2.0, Qt::DashLine));
                 painter.drawPath(path);
                 painter.setPen(Qt::NoPen);
@@ -2165,6 +2205,8 @@ private:
 NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Rona Nodes"));
+    // Application-wide filter: see eventFilter, Ctrl+Shift+Z must work from any child.
+    qApp->installEventFilter(this);
     resize(1320, 820);
     setStyleSheet(QStringLiteral(
         "QDialog{background:#141516;}"
@@ -2231,6 +2273,20 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     connect(deleteButton, &QPushButton::clicked, this, [this] { deleteSelected(); });
     bar->addWidget(deleteButton);
 
+    undoButton_ = new QPushButton(QStringLiteral("Undo"), this);
+    undoButton_->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
+    undoButton_->setStyleSheet(deleteButton->styleSheet());
+    undoButton_->setEnabled(false);
+    connect(undoButton_, &QPushButton::clicked, this, [this] { undo(); });
+    bar->addWidget(undoButton_);
+
+    redoButton_ = new QPushButton(QStringLiteral("Redo"), this);
+    redoButton_->setToolTip(QStringLiteral("Redo (Ctrl+Y / Ctrl+Shift+Z)"));
+    redoButton_->setStyleSheet(deleteButton->styleSheet());
+    redoButton_->setEnabled(false);
+    connect(redoButton_, &QPushButton::clicked, this, [this] { redo(); });
+    bar->addWidget(redoButton_);
+
     auto* homeButton = new QPushButton(QStringLiteral("Home"), this);
     homeButton->setToolTip(QStringLiteral("Frame all nodes (H)"));
     homeButton->setStyleSheet(deleteButton->styleSheet());
@@ -2257,6 +2313,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     body->setSpacing(8);
     canvas_ = new NodeCanvas(graph, this);
     body->addWidget(canvas_, 1);
+    resetHistory();
     if (qEnvironmentVariableIsSet("RONA_NODES_FRAME")) {
         QTimer::singleShot(400, canvas_, [this] { canvas_->frameAllNodes(); });
     }
@@ -2288,6 +2345,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     root->addLayout(body, 1);
 
     canvas_->setOnChanged([this] {
+        recordHistory();
         if (onChanged_) onChanged_(canvas_->graph());
     });
     canvas_->setOnSelection([this] { refreshNodePanel(); });
@@ -2301,6 +2359,25 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     tabShortcut->setContext(Qt::WindowShortcut);
     connect(tabShortcut, &QShortcut::activated, this,
             [this] { openPalette(canvas_->lastMouseGraph(), QString()); });
+
+    // History shortcuts live on the dialog window: the main window's Undo/Redo only
+    // sees keys while the main window itself is focused. A focused text field keeps
+    // Ctrl+Z for its own text editing.
+    auto textFieldHasFocus = [] {
+        QWidget* focus = QApplication::focusWidget();
+        return qobject_cast<QLineEdit*>(focus) != nullptr ||
+               qobject_cast<QAbstractSpinBox*>(focus) != nullptr;
+    };
+    auto* undoShortcut = new QShortcut(QKeySequence::Undo, this);
+    undoShortcut->setContext(Qt::WindowShortcut);
+    connect(undoShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus()) undo();
+    });
+    auto* redoShortcut = new QShortcut(QKeySequence::Redo, this);
+    redoShortcut->setContext(Qt::WindowShortcut);
+    connect(redoShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus()) redo();
+    });
     if (!canvas_->graph().nodes.empty())
         canvas_->selectNode(canvas_->graph().nodes.front().id);
     else
@@ -2311,8 +2388,6 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (const QByteArray script = qgetenv("RONA_NODES_EDIT"); !script.isEmpty()) {
         QTimer::singleShot(2500, this, [this, script] {
             const QString spec = QString::fromUtf8(script);
-            if (std::getenv("RONA_NODES_DEBUG"))
-                std::fprintf(stderr, "rona-nodes editor probe spec=%s\n", script.constData());
             const int colon = spec.indexOf(QLatin1Char(':'));
             const int equals = spec.indexOf(QLatin1Char('='), colon + 1);
             if (colon <= 0 || equals <= colon) return;
@@ -2345,9 +2420,6 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 edit->setText(value);
                 QMetaObject::invokeMethod(edit, "editingFinished");
             } else if (core::NodeGraphNode* node = canvas_->graph().findNode(id)) {
-                if (std::getenv("RONA_NODES_DEBUG"))
-                    std::fprintf(stderr, "rona-nodes editor probe set %s=%s\n",
-                                 key.toUtf8().constData(), value.toUtf8().constData());
                 node->params[key.toStdString()] = value.toStdString();
                 refreshNodePanel();
                 canvas_->notify();
@@ -2366,6 +2438,106 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             }
         });
     }
+
+    // Test hook: run a mixed history session without driving the UI. Six adds, one
+    // move, twenty ticks of one slider drag and one delete must undo back to the start
+    // and redo forward, with no duplicate ids. RONA_NODES_HISTORY=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_HISTORY")) {
+        QTimer::singleShot(1200, this, [this] {
+            const core::NodeGraph start = canvas_->graph();
+            std::vector<std::string> types;
+            for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs())
+                if (spec.category == core::NodeCategory::Visual)
+                    types.push_back(spec.type);
+            if (types.empty()) {
+                std::fprintf(stderr, "rona-nodes history FAIL no visual node types\n");
+                return;
+            }
+            uint32_t movedId = 0;
+            for (int i = 0; i < 6; ++i) {
+                addNodeAt(QString::fromStdString(types[static_cast<size_t>(i) % types.size()]),
+                          QPointF(50.0 + i * 40.0, 60.0 + i * 30.0));
+                if (i == 0 && !canvas_->graph().nodes.empty())
+                    movedId = canvas_->graph().nodes.back().id;
+            }
+            if (core::NodeGraphNode* moved = canvas_->graph().findNode(movedId)) {
+                moved->x += 75.0f;
+                moved->y += 40.0f;
+            }
+            canvas_->notify();
+
+            // One slider drag = twenty value ticks = one entry.
+            uint32_t targetId = 0;
+            std::string floatKey;
+            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+                const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+                if (!spec) continue;
+                for (const core::NodeParamSpec& param : spec->params) {
+                    if (param.type != core::NodeParamSpec::Type::Float) continue;
+                    targetId = node.id;
+                    floatKey = param.key;
+                    break;
+                }
+                if (!floatKey.empty()) break;
+            }
+            const size_t beforeGroup = undoStack_.size();
+            if (!floatKey.empty()) {
+                beginHistoryGroup();
+                for (int i = 0; i < 20; ++i) {
+                    if (core::NodeGraphNode* node = canvas_->graph().findNode(targetId))
+                        node->params[floatKey] = 0.05 * i;
+                    canvas_->notify();
+                }
+                endHistoryGroup();
+            }
+            const bool grouped =
+                !floatKey.empty() && undoStack_.size() == beforeGroup + 1;
+
+            if (!canvas_->graph().nodes.empty()) {
+                canvas_->selectNode(canvas_->graph().nodes.back().id);
+                canvas_->deleteSelectedNodes();
+            }
+            const core::NodeGraph finish = canvas_->graph();
+            const size_t total = undoStack_.size();
+
+            std::unordered_set<uint32_t> ids;
+            bool unique = true;
+            for (const core::NodeGraphNode& node : finish.nodes) {
+                if (node.id == 0 || !ids.insert(node.id).second) unique = false;
+            }
+
+            size_t steps = 0;
+            while (!undoStack_.empty()) {
+                undo();
+                ++steps;
+            }
+            const bool undone = sameContent(canvas_->graph(), start);
+            size_t redone = 0;
+            while (!redoStack_.empty()) {
+                redo();
+                ++redone;
+            }
+            const bool forward = sameContent(canvas_->graph(), finish);
+
+            // A fresh edit after an undo must discard the redo branch.
+            undo();
+            if (!canvas_->graph().nodes.empty()) {
+                canvas_->graph().nodes.front().x += 3.0f;
+                canvas_->notify();
+            }
+            const bool redoCleared = redoStack_.empty();
+
+            const size_t expected = 6 + 1 + (grouped ? 1 : 0) + 1;
+            const bool ok = grouped && undone && forward && unique && redoCleared &&
+                            total == expected && steps == total;
+            std::fprintf(stderr,
+                         "rona-nodes history %s entries=%zu expected=%zu steps=%zu "
+                         "redone=%zu grouped=%d undone=%d forward=%d unique=%d "
+                         "redo_cleared=%d\n",
+                         ok ? "ok" : "FAIL", total, expected, steps, redone, grouped,
+                         undone, forward, unique, redoCleared);
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -2376,13 +2548,65 @@ core::NodeGraph NodeEditorWindow::graph() const { return canvas_->graph(); }
 
 void NodeEditorWindow::setGraph(const core::NodeGraph& graph) {
     canvas_->setGraph(graph);
+    resetHistory();
     refreshNodePanel();
+}
+
+NodeEditorWindow::~NodeEditorWindow() {
+    // The dialog installs an application-wide key filter; drop it before Qt tears the
+    // object down so no stray key event reaches a half-destroyed window.
+    if (qApp) qApp->removeEventFilter(this);
 }
 
 void NodeEditorWindow::closeEvent(QCloseEvent* event) {
     // Persist pan/zoom with the patch even when the user closes without touching a node.
     if (canvas_) canvas_->saveViewport();
     QDialog::closeEvent(event);
+}
+
+void NodeEditorWindow::keyPressEvent(QKeyEvent* event) {
+    QWidget* focus = QApplication::focusWidget();
+    const bool textField = qobject_cast<QLineEdit*>(focus) != nullptr ||
+                           qobject_cast<QAbstractSpinBox*>(focus) != nullptr;
+    // Ctrl+Shift+Z is a second redo binding next to Ctrl+Y. Handling it here as well as
+    // on a shortcut keeps it working when the platform delivers the pair as a plain key
+    // event instead of matching the shortcut map.
+    if (!textField && event->key() == Qt::Key_Z &&
+        event->modifiers().testFlag(Qt::ControlModifier) &&
+        event->modifiers().testFlag(Qt::ShiftModifier)) {
+        redo();
+        return;
+    }
+    if (!textField && event->matches(QKeySequence::Undo)) {
+        undo();
+        return;
+    }
+    if (!textField && event->matches(QKeySequence::Redo)) {
+        redo();
+        return;
+    }
+    QDialog::keyPressEvent(event);
+}
+
+bool NodeEditorWindow::eventFilter(QObject* watched, QEvent* event) {
+    // Ctrl+Shift+Z is redo as well as Ctrl+Y, but Qt's shortcut map on Windows only
+    // binds Ctrl+Y, and a focused combo box eats the Z key before the dialog sees it.
+    // Watching the application's key events catches the pair wherever focus sits.
+    if (event->type() == QEvent::KeyPress && isVisible()) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        auto* target = qobject_cast<QWidget*>(watched);
+        const bool inside = target && (target == this || isAncestorOf(target));
+        if ((inside || QApplication::activeWindow() == this) &&
+            key->key() == Qt::Key_Z &&
+            key->modifiers().testFlag(Qt::ControlModifier) &&
+            key->modifiers().testFlag(Qt::ShiftModifier) &&
+            !qobject_cast<QLineEdit*>(target) &&
+            !qobject_cast<QAbstractSpinBox*>(target)) {
+            redo();
+            return true;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 void NodeEditorWindow::addNode(const QString& type) {
@@ -2491,6 +2715,8 @@ void NodeEditorWindow::refreshNodePanel() {
                 });
             slider->setObjectName(
                 QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
+            slider->setOnDragBegin([this] { beginHistoryGroup(); });
+            slider->setOnDragEnd([this] { endHistoryGroup(); });
             paramForm_->addRow(label, slider);
         } else if (param.type == core::NodeParamSpec::Type::Bool) {
             auto* check = new QCheckBox(this);
@@ -2765,6 +2991,103 @@ bool NodeEditorWindow::applyMidiFile(uint32_t nodeId, const QString& path) {
 
 void NodeEditorWindow::notifyChanged() {
     if (onChanged_) onChanged_(canvas_->graph());
+}
+
+bool NodeEditorWindow::sameContent(const core::NodeGraph& a, const core::NodeGraph& b) {
+    // Pan and zoom are viewport state, remembered with the patch but never an undo step.
+    return a.version == b.version && a.nodes == b.nodes && a.cables == b.cables &&
+           a.exposed == b.exposed;
+}
+
+void NodeEditorWindow::resetHistory() {
+    undoStack_.clear();
+    redoStack_.clear();
+    historyBaseline_ = canvas_ ? canvas_->graph() : core::NodeGraph{};
+    historyBaselineValid_ = canvas_ != nullptr;
+    applyingHistory_ = false;
+    historyGroupDepth_ = 0;
+    updateHistoryButtons();
+}
+
+void NodeEditorWindow::pushHistoryBaseline(const core::NodeGraph& current) {
+    undoStack_.push_back(historyBaseline_);
+    while (undoStack_.size() > 60) undoStack_.pop_front();
+    redoStack_.clear();
+    historyBaseline_ = current;
+    updateHistoryButtons();
+}
+
+void NodeEditorWindow::recordHistory() {
+    // During a group (a slider drag) and while restoring a snapshot, the stack stays put:
+    // the whole gesture becomes one entry when the group closes.
+    if (!canvas_ || applyingHistory_ || historyGroupDepth_ > 0) return;
+    const core::NodeGraph current = canvas_->graph();
+    if (!historyBaselineValid_) {
+        historyBaseline_ = current;
+        historyBaselineValid_ = true;
+        return;
+    }
+    if (sameContent(historyBaseline_, current)) return;
+    pushHistoryBaseline(current);
+}
+
+void NodeEditorWindow::beginHistoryGroup() {
+    if (!canvas_) return;
+    ++historyGroupDepth_;
+}
+
+void NodeEditorWindow::endHistoryGroup() {
+    if (historyGroupDepth_ == 0) return;
+    if (--historyGroupDepth_ > 0) return;
+    if (!canvas_ || applyingHistory_ || !historyBaselineValid_) return;
+    const core::NodeGraph current = canvas_->graph();
+    if (sameContent(historyBaseline_, current)) return;
+    pushHistoryBaseline(current);
+}
+
+void NodeEditorWindow::applyHistory(const core::NodeGraph& state) {
+    if (!canvas_) return;
+    applyingHistory_ = true;
+    canvas_->applyGraphContent(state);
+    // Keep the live pan/zoom that applyGraphContent preserved, and treat the applied
+    // content as the new baseline so the next edit chains from here.
+    historyBaseline_ = canvas_->graph();
+    historyBaselineValid_ = true;
+    refreshNodePanel();
+    if (onChanged_) onChanged_(canvas_->graph());
+    applyingHistory_ = false;
+    updateHistoryButtons();
+}
+
+void NodeEditorWindow::undo() {
+    if (!canvas_ || applyingHistory_ || undoStack_.empty()) return;
+    core::NodeGraph previous = std::move(undoStack_.back());
+    undoStack_.pop_back();
+    if (historyBaselineValid_) {
+        redoStack_.push_back(historyBaseline_);
+        while (redoStack_.size() > 60) redoStack_.pop_front();
+    }
+    applyHistory(previous);
+    if (std::getenv("RONA_NODES_DEBUG"))
+        std::fprintf(stderr, "rona-nodes history undo left=%zu\n", undoStack_.size());
+}
+
+void NodeEditorWindow::redo() {
+    if (!canvas_ || applyingHistory_ || redoStack_.empty()) return;
+    core::NodeGraph next = std::move(redoStack_.back());
+    redoStack_.pop_back();
+    if (historyBaselineValid_) {
+        undoStack_.push_back(historyBaseline_);
+        while (undoStack_.size() > 60) undoStack_.pop_front();
+    }
+    applyHistory(next);
+    if (std::getenv("RONA_NODES_DEBUG"))
+        std::fprintf(stderr, "rona-nodes history redo left=%zu\n", redoStack_.size());
+}
+
+void NodeEditorWindow::updateHistoryButtons() {
+    if (undoButton_) undoButton_->setEnabled(!undoStack_.empty());
+    if (redoButton_) redoButton_->setEnabled(!redoStack_.empty());
 }
 
 } // namespace rona::ui

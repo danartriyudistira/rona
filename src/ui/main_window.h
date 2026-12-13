@@ -280,7 +280,7 @@ private:
         int selectedColumn = -1;
     };
     UndoState captureUndoState();
-    void commitUndo();
+    void commitUndo(bool force = false);
     void resetUndoHistory();
     void undo();
     void redo();
