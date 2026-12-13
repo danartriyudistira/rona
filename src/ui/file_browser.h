@@ -47,6 +47,7 @@ private:
     QListWidget* favorites_ = nullptr;
     QToolButton* favoriteButton_ = nullptr;
     QCheckBox* mediaOnly_ = nullptr;
+    bool gridView_ = false;
 
     QStringList favoritePaths_;
     QStringList history_;

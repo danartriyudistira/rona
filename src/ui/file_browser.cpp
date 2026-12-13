@@ -353,6 +353,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
 
     searchEdit_ = new QLineEdit(this);
     searchEdit_->setPlaceholderText(QStringLiteral("Search"));
+    searchEdit_->setClearButtonEnabled(true);
     searchEdit_->setFixedHeight(24);
     searchEdit_->addAction(magnifierIcon(), QLineEdit::LeadingPosition);
     searchEdit_->setStyleSheet(QStringLiteral(
@@ -392,20 +393,19 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     main->addWidget(view_, 1);
     root->addLayout(main, 1);
 
-    bool gridView = false;
-    auto applyViewMode = [this, viewButton, &gridView] {
-        view_->setViewMode(gridView ? QListView::IconMode : QListView::ListMode);
-        view_->setFlow(gridView ? QListView::LeftToRight : QListView::TopToBottom);
-        view_->setWrapping(gridView);
-        view_->setIconSize(gridView ? QSize(48, 48) : QSize(16, 16));
-        view_->setGridSize(gridView ? QSize(104, 82) : QSize(0, 26));
-        view_->setWordWrap(gridView);
+    auto applyViewMode = [this, viewButton] {
+        view_->setViewMode(gridView_ ? QListView::IconMode : QListView::ListMode);
+        view_->setFlow(gridView_ ? QListView::LeftToRight : QListView::TopToBottom);
+        view_->setWrapping(gridView_);
+        view_->setIconSize(gridView_ ? QSize(48, 48) : QSize(16, 16));
+        view_->setGridSize(gridView_ ? QSize(104, 82) : QSize(0, 26));
+        view_->setWordWrap(gridView_);
         viewButton->setIcon(style()->standardIcon(
-            gridView ? QStyle::SP_FileDialogListView : QStyle::SP_FileDialogDetailedView));
+            gridView_ ? QStyle::SP_FileDialogListView : QStyle::SP_FileDialogDetailedView));
     };
     applyViewMode();
-    connect(viewButton, &QToolButton::clicked, this, [applyViewMode, &gridView] {
-        gridView = !gridView;
+    connect(viewButton, &QToolButton::clicked, this, [this, applyViewMode] {
+        gridView_ = !gridView_;
         applyViewMode();
     });
     connect(historyButton, &QToolButton::clicked, this, [this, historyButton] {

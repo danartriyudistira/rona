@@ -2241,6 +2241,11 @@ void MainWindow::buildUi() {
         return dock;
     };
 
+    for (QWidget* widget : compPage->findChildren<QWidget*>())
+        widget->installEventFilter(this);
+    for (QWidget* widget : layerPanel_->findChildren<QWidget*>())
+        widget->installEventFilter(this);
+
     compositionDock_ = makePanelDock(QStringLiteral("Composition"),
                                      QStringLiteral("compositionDock"), compPage);
     layerDock_ =
@@ -2814,13 +2819,31 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     if (event->type() == QEvent::Wheel) {
+        auto* wheel = static_cast<QWheelEvent*>(event);
+        auto* widget = qobject_cast<QWidget*>(watched);
+        // Shift + wheel over the clip grid scrolls horizontally across columns.
+        if (widget && bodyScroll_ && (wheel->modifiers() & Qt::ShiftModifier) &&
+            (widget == bodyScroll_ || bodyScroll_->isAncestorOf(widget)) &&
+            widget->metaObject()->className() != QLatin1String("rona::ui::MiniFader")) {
+            if (QScrollBar* hbar = bodyScroll_->horizontalScrollBar()) {
+                const int delta = wheel->angleDelta().y() != 0 ? wheel->angleDelta().y()
+                                                               : wheel->angleDelta().x();
+                hbar->setValue(hbar->value() - delta);
+                return true;
+            }
+        }
         // Any wheel inside the Clip inspector scrolls the panel; it must never change a
         // combo box or spin box value while mixing.
-        auto* widget = qobject_cast<QWidget*>(watched);
         if (widget && clipBody_ &&
             (widget == clipBody_ || clipBody_->isAncestorOf(widget))) {
             if (clipScroll_)
                 QCoreApplication::sendEvent(clipScroll_->verticalScrollBar(), event);
+            return true;
+        }
+        // In Composition and Layer panels, guard combo boxes and spin boxes from accidental
+        // wheel changes unless the user explicitly clicked to focus the spin box.
+        if (widget && (qobject_cast<QComboBox*>(widget) ||
+                       (qobject_cast<QAbstractSpinBox*>(widget) && !widget->hasFocus()))) {
             return true;
         }
     }
@@ -3034,17 +3057,20 @@ void MainWindow::selectLayer(int layer) {
 void MainWindow::selectCell(int layer, int column) {
     const bool sameSelection =
         lastCell_ && lastCell_->first == layer && lastCell_->second == column;
+    bool hasClip = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        if (column < 0 || column >= static_cast<int>(clips.size())) return;
+        hasClip = clips[column].has_value();
         lastCell_ = std::make_pair(layer, column);
         selectedLayer_ = layer;
         selectedColumn_ = column;
     }
     if (!sameSelection) rebuildInspector();
     refreshGrid();
+    (void)hasClip;
 }
 
 void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColumn) {
@@ -3235,6 +3261,46 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
                 comp_.layers[layer].color = i;
             }
             refreshGrid();
+        });
+    }
+
+    QAction* duplicate = menu.addAction(QStringLiteral("Duplicate Layer"));
+    connect(duplicate, &QAction::triggered, this, [this, layer] {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            core::Layer copy = comp_.layers[layer];
+            copy.name += " Copy";
+            for (auto& slot : copy.clips) {
+                if (slot) slot->id = comp_.next_id++;
+            }
+            comp_.layers.insert(comp_.layers.begin() + layer + 1, std::move(copy));
+            selectedLayer_ = layer + 1;
+        }
+        rebuildGrid();
+        refreshGrid();
+        rebuildInspector();
+    });
+    if (comp_.layers.size() > 1) {
+        QAction* remove = menu.addAction(QStringLiteral("Remove Layer"));
+        connect(remove, &QAction::triggered, this, [this, layer] {
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (comp_.layers.size() <= 1 || layer < 0 ||
+                    layer >= static_cast<int>(comp_.layers.size()))
+                    return;
+                comp_.layers.erase(comp_.layers.begin() + layer);
+                if (layer < static_cast<int>(mix_.layers.size()))
+                    mix_.layers.erase(mix_.layers.begin() + layer);
+                if (selectedLayer_ >= static_cast<int>(comp_.layers.size()))
+                    selectedLayer_ = static_cast<int>(comp_.layers.size()) - 1;
+                lastCell_.reset();
+                previewCell_.reset();
+            }
+            rebuildGrid();
+            refreshGrid();
+            rebuildInspector();
+            applyPreviewSource();
         });
     }
 
@@ -3444,8 +3510,15 @@ void MainWindow::rebuildGrid() {
             auto* cell = new ClipCell(row);
             cell->setGridPosition(layer, c);
             connect(cell, &ClipCell::playClicked, this, [this, layer, c] {
+                bool hasClip = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    const auto& clips = comp_.layers[layer].clips;
+                    hasClip = c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
+                }
                 selectCell(layer, c);
                 trigger(layer, c);
+                if (hasClip) setPreview(layer, c);
             });
             connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
                 core::TriggerStyle style = core::TriggerStyle::Normal;
@@ -9587,7 +9660,10 @@ void MainWindow::rebuildInspector() {
 
     // Show the clip panel only when the selection actually changes; otherwise the inspector
     // rebuild (canvas change, autopilot refresh) would steal focus from another panel.
-    if (clip.id != inspectorClipId_) {
+    const bool sameInspectorClip = (clip.id == inspectorClipId_);
+    const int savedInspectorScroll =
+        (sameInspectorClip && clipScroll_) ? clipScroll_->verticalScrollBar()->value() : 0;
+    if (!sameInspectorClip) {
         inspectorClipId_ = clip.id;
         showPanelDock(clipDock_);
     }
@@ -9751,6 +9827,13 @@ void MainWindow::rebuildInspector() {
     // Audio/Video source cards. Everything else keeps the generic source inspector.
     if (mediaClip) {
         buildMediaClipPanel(layer, column, clip, settings, audioOnly, updateClipProps);
+        for (QWidget* widget : clipBody_->findChildren<QWidget*>())
+            widget->installEventFilter(this);
+        if (clipScroll_) {
+            QTimer::singleShot(0, this, [this, savedInspectorScroll] {
+                if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(savedInspectorScroll);
+            });
+        }
         return;
     }
 
@@ -11695,19 +11778,26 @@ void MainWindow::rebuildInspector() {
     // sliders). Filter every freshly built widget in the panel.
     for (QWidget* widget : clipBody_->findChildren<QWidget*>())
         widget->installEventFilter(this);
-    if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(0);
+    if (clipScroll_) {
+        QTimer::singleShot(0, this, [this, savedInspectorScroll] {
+            if (clipScroll_) clipScroll_->verticalScrollBar()->setValue(savedInspectorScroll);
+        });
+    }
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
+    QWidget* focus = QApplication::focusWidget();
+    const bool textField = qobject_cast<QLineEdit*>(focus) != nullptr ||
+                           qobject_cast<QAbstractSpinBox*>(focus) != nullptr;
     if (event->matches(QKeySequence::Undo)) {
-        undo();
+        if (!textField) undo();
         return;
     }
     if (event->matches(QKeySequence::Redo)) {
-        redo();
+        if (!textField) redo();
         return;
     }
-    if (event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) {
+    if (!textField && event->key() >= Qt::Key_1 && event->key() <= Qt::Key_9) {
         const int column = event->key() - Qt::Key_1;
         if (column < static_cast<int>(comp_.columns.size())) {
             selectedColumn_ = column;
@@ -11716,7 +11806,74 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
         }
         return;
     }
-    if (event->key() == Qt::Key_P && lastCell_) {
+    if (!textField && (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+                       event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+        const int layers = static_cast<int>(comp_.layers.size());
+        const int cols = static_cast<int>(comp_.columns.size());
+        if (layers > 0 && cols > 0) {
+            int l = lastCell_ ? lastCell_->first
+                              : (selectedLayer_ >= 0 ? selectedLayer_ : layers - 1);
+            int c = lastCell_ ? lastCell_->second
+                              : (selectedColumn_ >= 0 ? selectedColumn_ : 0);
+            l = std::clamp(l, 0, layers - 1);
+            c = std::clamp(c, 0, cols - 1);
+            // Visual row 0 is the top layer (layers - 1), so Up increments layer index and
+            // Down decrements it.
+            if (event->key() == Qt::Key_Left) c = std::max(0, c - 1);
+            else if (event->key() == Qt::Key_Right) c = std::min(cols - 1, c + 1);
+            else if (event->key() == Qt::Key_Up) l = std::min(layers - 1, l + 1);
+            else if (event->key() == Qt::Key_Down) l = std::max(0, l - 1);
+            selectCell(l, c);
+            bool hasClip = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                const auto& clips = comp_.layers[l].clips;
+                hasClip = c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
+            }
+            if (hasClip) setPreview(l, c);
+            if (bodyScroll_) {
+                const size_t idx = static_cast<size_t>(l) * cols + c;
+                if (idx < cells_.size() && cells_[idx])
+                    bodyScroll_->ensureWidgetVisible(cells_[idx], 16, 16);
+            }
+            event->accept();
+            return;
+        }
+    }
+    if (!textField && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) &&
+        !(event->modifiers() & Qt::ControlModifier) && lastCell_) {
+        const int l = lastCell_->first;
+        const int c = lastCell_->second;
+        trigger(l, c);
+        bool hasClip = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (l >= 0 && l < static_cast<int>(comp_.layers.size())) {
+                const auto& clips = comp_.layers[l].clips;
+                hasClip = c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
+            }
+        }
+        if (hasClip) setPreview(l, c);
+        event->accept();
+        return;
+    }
+    if (!textField && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) &&
+        lastCell_) {
+        clearClip(lastCell_->first, lastCell_->second);
+        event->accept();
+        return;
+    }
+    if (!textField && event->key() == Qt::Key_F2 && lastCell_) {
+        const int cols = static_cast<int>(comp_.columns.size());
+        const size_t idx =
+            static_cast<size_t>(lastCell_->first) * cols + lastCell_->second;
+        if (idx < cells_.size() && cells_[idx]) {
+            renameClip(lastCell_->first, lastCell_->second);
+            event->accept();
+            return;
+        }
+    }
+    if (!textField && event->key() == Qt::Key_P && lastCell_) {
         setPreview(lastCell_->first, lastCell_->second);
         return;
     }
