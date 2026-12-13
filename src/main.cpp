@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QFile>
+#include <QIcon>
 
 #include <algorithm>
 #include <cstdio>
@@ -20,6 +22,17 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName(QStringLiteral("Rona"));
     QApplication::setApplicationDisplayName(QStringLiteral("Rona"));
     QApplication::setOrganizationName(QStringLiteral("Rona"));
+
+    for (const QString& candidate : {
+             QApplication::applicationDirPath() + QStringLiteral("/assets/icon.ico"),
+             QApplication::applicationDirPath() + QStringLiteral("/assets/icon.png"),
+             QStringLiteral("assets/icon.ico"),
+             QStringLiteral("assets/icon.png")}) {
+        if (QFile::exists(candidate)) {
+            app.setWindowIcon(QIcon(candidate));
+            break;
+        }
+    }
 
     rona::ui::applyTheme(app);
     rona::Paths::ensure();

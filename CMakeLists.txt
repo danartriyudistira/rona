@@ -55,6 +55,7 @@ if(EXISTS "${RONA_FFMPEG_DEV}/lib/avcodec.lib")
 endif()
 
 qt_add_executable(rona WIN32    src/main.cpp
+    src/rona.rc
     src/platform/obs_host.cpp
     src/platform/paths.cpp
     src/platform/preferences.cpp
