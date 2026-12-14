@@ -711,11 +711,26 @@ public:
         update();
     }
     const std::unordered_set<uint32_t>& selection() const { return selection_; }
+    enum class AlignMode {
+        Left,
+        CenterH,
+        Right,
+        Top,
+        CenterV,
+        Bottom,
+        DistributeH,
+        DistributeV,
+    };
+
     void copySelectedNodes() { copySelection(); }
     void cutSelectedNodes() { cutSelection(); }
     void pasteClipboardNodes() { pasteSelection(std::nullopt); }
     void duplicateSelectedNodes() { duplicateSelection(); }
     bool hasClipboardNodes() const { return !clipboard_.nodes.empty(); }
+    void setSnapToGrid(bool on) { snapToGrid_ = on; }
+    bool snapToGrid() const { return snapToGrid_; }
+    void nudgeSelection(float dx, float dy) { nudgeSelected(dx, dy); }
+    void alignSelection(AlignMode mode) { applyAlignment(mode); }
     void setGraph(const core::NodeGraph& graph) {
         graph_ = graph;
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
@@ -828,6 +843,87 @@ protected:
 
     bool nodeLocked(const core::NodeGraphNode& node) const {
         return node.data.is_object() && node.data.value("lock", false);
+    }
+
+    static float snapCoord(float v) {
+        return std::round(v / 24.0f) * 24.0f;
+    }
+
+    void nudgeSelected(float dx, float dy) {
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        if (ids.empty()) return;
+        bool moved = false;
+        for (core::NodeGraphNode& node : graph_.nodes) {
+            if (!ids.count(node.id) || nodeLocked(node)) continue;
+            node.x = std::clamp(node.x + dx, -100000.0f, 100000.0f);
+            node.y = std::clamp(node.y + dy, -100000.0f, 100000.0f);
+            moved = true;
+        }
+        if (moved) {
+            changed();
+            update();
+        }
+    }
+
+    void applyAlignment(AlignMode mode) {
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        if (ids.size() < 2) return;
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (ids.count(graph_.nodes[i].id) && !nodeLocked(graph_.nodes[i]))
+                indices.push_back(i);
+        }
+        if (indices.size() < 2) return;
+
+        float minLeft = 1e9f, maxRight = -1e9f, minTop = 1e9f, maxBottom = -1e9f;
+        for (size_t idx : indices) {
+            const QRect r = nodeRect(idx);
+            minLeft = std::min(minLeft, static_cast<float>(r.left()));
+            maxRight = std::max(maxRight, static_cast<float>(r.right()));
+            minTop = std::min(minTop, static_cast<float>(r.top()));
+            maxBottom = std::max(maxBottom, static_cast<float>(r.bottom()));
+        }
+        const float midX = 0.5f * (minLeft + maxRight);
+        const float midY = 0.5f * (minTop + maxBottom);
+
+        if (mode == AlignMode::DistributeH || mode == AlignMode::DistributeV) {
+            if (indices.size() < 3) return;
+            const bool horiz = (mode == AlignMode::DistributeH);
+            std::sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+                return horiz ? (graph_.nodes[a].x < graph_.nodes[b].x)
+                             : (graph_.nodes[a].y < graph_.nodes[b].y);
+            });
+            const float firstPos =
+                horiz ? graph_.nodes[indices.front()].x : graph_.nodes[indices.front()].y;
+            const float lastPos =
+                horiz ? graph_.nodes[indices.back()].x : graph_.nodes[indices.back()].y;
+            const float step =
+                (lastPos - firstPos) / static_cast<float>(indices.size() - 1);
+            for (size_t k = 1; k + 1 < indices.size(); ++k) {
+                core::NodeGraphNode& n = graph_.nodes[indices[k]];
+                const float v = firstPos + step * static_cast<float>(k);
+                if (horiz) n.x = snapToGrid_ ? snapCoord(v) : std::round(v);
+                else n.y = snapToGrid_ ? snapCoord(v) : std::round(v);
+            }
+        } else {
+            for (size_t idx : indices) {
+                core::NodeGraphNode& n = graph_.nodes[idx];
+                const QRect r = nodeRect(idx);
+                const float w = static_cast<float>(r.width());
+                const float h = static_cast<float>(r.height());
+                switch (mode) {
+                case AlignMode::Left: n.x = minLeft; break;
+                case AlignMode::CenterH: n.x = std::round(midX - w * 0.5f); break;
+                case AlignMode::Right: n.x = maxRight - w; break;
+                case AlignMode::Top: n.y = minTop; break;
+                case AlignMode::CenterV: n.y = std::round(midY - h * 0.5f); break;
+                case AlignMode::Bottom: n.y = maxBottom - h; break;
+                default: break;
+                }
+            }
+        }
+        changed();
+        update();
     }
 
     std::unordered_set<uint32_t> activeSelectionIds() const {
@@ -1093,6 +1189,25 @@ protected:
                     [this] { pasteSelection(std::nullopt); });
             QAction* duplicate = menu.addAction(QStringLiteral("Duplicate (Ctrl+D)"));
             connect(duplicate, &QAction::triggered, this, [this] { duplicateSelection(); });
+            if (activeSelectionIds().size() >= 2) {
+                QMenu* alignMenu = menu.addMenu(QStringLiteral("Align & Distribute"));
+                auto addAlign = [&](const QString& label, AlignMode mode, bool need3 = false) {
+                    QAction* act = alignMenu->addAction(label);
+                    if (need3 && activeSelectionIds().size() < 3) act->setEnabled(false);
+                    connect(act, &QAction::triggered, this,
+                            [this, mode] { applyAlignment(mode); });
+                };
+                addAlign(QStringLiteral("Align Left"), AlignMode::Left);
+                addAlign(QStringLiteral("Align Horizontal Center"), AlignMode::CenterH);
+                addAlign(QStringLiteral("Align Right"), AlignMode::Right);
+                alignMenu->addSeparator();
+                addAlign(QStringLiteral("Align Top"), AlignMode::Top);
+                addAlign(QStringLiteral("Align Vertical Center"), AlignMode::CenterV);
+                addAlign(QStringLiteral("Align Bottom"), AlignMode::Bottom);
+                alignMenu->addSeparator();
+                addAlign(QStringLiteral("Distribute Horizontally"), AlignMode::DistributeH, true);
+                addAlign(QStringLiteral("Distribute Vertically"), AlignMode::DistributeV, true);
+            }
             QAction* disconnect = menu.addAction(QStringLiteral("Disconnect wires"));
             connect(disconnect, &QAction::triggered, this,
                     [this] { disconnectSelection(); });
@@ -1464,14 +1579,22 @@ protected:
         if (draggingNode_ >= 0) {
             const QPointF delta = toGraph(screen) - dragStartGraph_;
             if (delta.manhattanLength() > 0.01) dragMoved_ = true;
+            const bool snapNow =
+                snapToGrid_ && !(event->modifiers() & Qt::AltModifier);
             for (const auto& [index, startX, startY] : dragNodes_) {
                 if (index < 0 || index >= static_cast<int>(graph_.nodes.size())) continue;
                 core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(index)];
                 if (nodeLocked(node)) continue;
-                node.x = std::clamp(startX + static_cast<float>(delta.x()), -100000.0f,
-                                    100000.0f);
-                node.y = std::clamp(startY + static_cast<float>(delta.y()), -100000.0f,
-                                    100000.0f);
+                float nx = std::clamp(startX + static_cast<float>(delta.x()), -100000.0f,
+                                      100000.0f);
+                float ny = std::clamp(startY + static_cast<float>(delta.y()), -100000.0f,
+                                      100000.0f);
+                if (snapNow) {
+                    nx = snapCoord(nx);
+                    ny = snapCoord(ny);
+                }
+                node.x = nx;
+                node.y = ny;
             }
             update();
             return;
@@ -1636,6 +1759,20 @@ protected:
         }
         if (event->key() == Qt::Key_F) {
             frameSelected();
+            return;
+        }
+        if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+            event->key() == Qt::Key_Up || event->key() == Qt::Key_Down) {
+            const float step =
+                (event->modifiers() & Qt::ShiftModifier) ? 10.0f : 1.0f;
+            float dx = 0.0f;
+            float dy = 0.0f;
+            if (event->key() == Qt::Key_Left) dx = -step;
+            else if (event->key() == Qt::Key_Right) dx = step;
+            else if (event->key() == Qt::Key_Up) dy = -step;
+            else if (event->key() == Qt::Key_Down) dy = step;
+            nudgeSelected(dx, dy);
+            event->accept();
             return;
         }
         if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
@@ -2298,6 +2435,7 @@ private:
     QTimer* viewSaveTimer_ = nullptr;
     bool panning_ = false;
     bool spaceHeld_ = false;
+    bool snapToGrid_ = false;
     QPoint panStartScreen_;
     QPointF panStart_;
     bool marqueeActive_ = false;
@@ -2439,6 +2577,42 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             [this] { canvas_->frameSelectedNodes(); });
     bar->addWidget(frameButton);
 
+    auto* snapButton = new QPushButton(QStringLiteral("Snap"), this);
+    snapButton->setCheckable(true);
+    snapButton->setToolTip(
+        QStringLiteral("Snap dragged nodes to 24 px grid (hold Alt to bypass)"));
+    snapButton->setStyleSheet(
+        deleteButton->styleSheet() +
+        QStringLiteral("QPushButton:checked{background:#17302B;color:#80FFD2;"
+                       "border-color:#80FFD2;}"));
+    bar->addWidget(snapButton);
+
+    auto* alignButton = new QPushButton(QStringLiteral("Align"), this);
+    alignButton->setToolTip(
+        QStringLiteral("Align or distribute selected nodes (select 2+ nodes)"));
+    alignButton->setStyleSheet(deleteButton->styleSheet());
+    auto* alignMenu = new QMenu(alignButton);
+    auto addAlignAct = [this, alignMenu](const QString& label, NodeCanvas::AlignMode mode) {
+        QAction* act = alignMenu->addAction(label);
+        connect(act, &QAction::triggered, this, [this, mode] {
+            if (canvas_) canvas_->alignSelection(mode);
+        });
+    };
+    addAlignAct(QStringLiteral("Align Left"), NodeCanvas::AlignMode::Left);
+    addAlignAct(QStringLiteral("Align Horizontal Center"), NodeCanvas::AlignMode::CenterH);
+    addAlignAct(QStringLiteral("Align Right"), NodeCanvas::AlignMode::Right);
+    alignMenu->addSeparator();
+    addAlignAct(QStringLiteral("Align Top"), NodeCanvas::AlignMode::Top);
+    addAlignAct(QStringLiteral("Align Vertical Center"), NodeCanvas::AlignMode::CenterV);
+    addAlignAct(QStringLiteral("Align Bottom"), NodeCanvas::AlignMode::Bottom);
+    alignMenu->addSeparator();
+    addAlignAct(QStringLiteral("Distribute Horizontally (3+ nodes)"),
+                NodeCanvas::AlignMode::DistributeH);
+    addAlignAct(QStringLiteral("Distribute Vertically (3+ nodes)"),
+                NodeCanvas::AlignMode::DistributeV);
+    alignButton->setMenu(alignMenu);
+    bar->addWidget(alignButton);
+
     auto* hint = new QLabel(
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
                        "drag port to port  ·  drag a wire to rewire  ?  double-click or Tab = search node"),
@@ -2450,6 +2624,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     auto* body = new QHBoxLayout();
     body->setSpacing(8);
     canvas_ = new NodeCanvas(graph, this);
+    connect(snapButton, &QPushButton::toggled, this, [this](bool on) {
+        if (canvas_) canvas_->setSnapToGrid(on);
+    });
     body->addWidget(canvas_, 1);
     resetHistory();
     if (qEnvironmentVariableIsSet("RONA_NODES_FRAME")) {
@@ -2754,6 +2931,51 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          compiledOk ? 1 : 0);
         });
     }
+
+    // Test hook: verify P0-4 Snap, Align & Distribute, and Arrow-Key Nudge (1 px / Shift 10 px).
+    // RONA_NODES_ALIGN=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_ALIGN")) {
+        QTimer::singleShot(1200, this, [this] {
+            std::unordered_set<uint32_t> fiveIds;
+            const float rawX[5] = {80.0f, 220.0f, 340.0f, 510.0f, 680.0f};
+            const float rawY[5] = {60.0f, 145.0f, 92.0f, 210.0f, 128.0f};
+            for (int i = 0; i < 5; ++i) {
+                addNodeAt(QStringLiteral("solid"), QPointF(rawX[i], rawY[i]));
+                fiveIds.insert(canvas_->graph().nodes.back().id);
+            }
+            canvas_->setSelection(fiveIds);
+            canvas_->alignSelection(NodeCanvas::AlignMode::Top);
+            bool topAligned = true;
+            for (uint32_t id : fiveIds) {
+                const core::NodeGraphNode* n = canvas_->graph().findNode(id);
+                if (!n || std::fabs(n->y - 60.0f) > 0.01f) topAligned = false;
+            }
+            canvas_->alignSelection(NodeCanvas::AlignMode::DistributeH);
+            std::vector<float> xs;
+            for (uint32_t id : fiveIds) {
+                if (const core::NodeGraphNode* n = canvas_->graph().findNode(id))
+                    xs.push_back(n->x);
+            }
+            std::sort(xs.begin(), xs.end());
+            bool distributed = (xs.size() == 5);
+            for (int i = 0; i < 5 && distributed; ++i) {
+                if (std::fabs(xs[static_cast<size_t>(i)] - (80.0f + i * 150.0f)) > 1.0f)
+                    distributed = false;
+            }
+            canvas_->nudgeSelection(1.0f, 0.0f);
+            canvas_->nudgeSelection(0.0f, 10.0f);
+            bool nudged = true;
+            for (uint32_t id : fiveIds) {
+                const core::NodeGraphNode* n = canvas_->graph().findNode(id);
+                if (!n || std::fabs(n->y - 70.0f) > 0.01f) nudged = false;
+            }
+            const bool ok = topAligned && distributed && nudged;
+            std::fprintf(stderr,
+                         "rona-nodes align %s top=%d dist=%d nudge=%d\n",
+                         ok ? "ok" : "FAIL", topAligned ? 1 : 0, distributed ? 1 : 0,
+                         nudged ? 1 : 0);
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -2827,15 +3049,30 @@ void NodeEditorWindow::keyPressEvent(QKeyEvent* event) {
 bool NodeEditorWindow::eventFilter(QObject* watched, QEvent* event) {
     // Ctrl+Shift+Z is redo as well as Ctrl+Y, and a focused combo box eats letter keys
     // before the dialog sees them. Watching the application's key events catches
-    // Ctrl+Shift+Z and Ctrl+C/X/V/D wherever focus sits outside a text editor.
+    // Ctrl+Shift+Z, Ctrl+C/X/V/D, and arrow-key nudge wherever focus sits outside a text editor.
     if (event->type() == QEvent::KeyPress && isVisible()) {
         auto* key = static_cast<QKeyEvent*>(event);
         auto* target = qobject_cast<QWidget*>(watched);
         const bool inside = target && (target == this || isAncestorOf(target));
         const bool textField = qobject_cast<QLineEdit*>(target) != nullptr ||
                                qobject_cast<QAbstractSpinBox*>(target) != nullptr;
+        const bool comboOrPopup = qobject_cast<QComboBox*>(target) != nullptr ||
+                                  (palette_ && (target == palette_ || palette_->isAncestorOf(target)));
         if ((inside || QApplication::activeWindow() == this) && !textField) {
             const auto mods = key->modifiers();
+            if (!comboOrPopup && canvas_ &&
+                (key->key() == Qt::Key_Left || key->key() == Qt::Key_Right ||
+                 key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)) {
+                const float step = mods.testFlag(Qt::ShiftModifier) ? 10.0f : 1.0f;
+                float dx = 0.0f;
+                float dy = 0.0f;
+                if (key->key() == Qt::Key_Left) dx = -step;
+                else if (key->key() == Qt::Key_Right) dx = step;
+                else if (key->key() == Qt::Key_Up) dy = -step;
+                else if (key->key() == Qt::Key_Down) dy = step;
+                canvas_->nudgeSelection(dx, dy);
+                return true;
+            }
             if (key->key() == Qt::Key_Z &&
                 mods.testFlag(Qt::ControlModifier) &&
                 mods.testFlag(Qt::ShiftModifier)) {

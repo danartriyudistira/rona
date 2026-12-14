@@ -348,6 +348,22 @@ Copy, cut, paste, dan duplicate subgraph (backlog P0-3):
   menjalankan copy → paste → cut → paste, dan memverifikasi jumlah node/kabel/exposed
   serta kompilasi graph.
 
+## Node Editor: snap, align & distribute, arrow-key nudge - selesai
+
+Snap to grid, align/distribute, dan nudge (backlog P0-4):
+
+- **Snap to Grid**: tombol toggle **Snap** di toolbar mengunci pergeseran drag node ke grid
+  minor `24 px` (menahan `Alt` saat drag mengabaikan snap sesaat).
+- **Arrow-Key Nudge**: tombol panah (`←` `→` `↑` `↓`) menggeser semua node yang dipilih
+  (kecuali node yang di-lock) sebesar `1 px`, atau `10 px` saat menahan `Shift`.
+- **Align & Distribute**: menu **Align** di toolbar dan submenu **Align & Distribute** pada
+  klik kanan multi-seleksi menyediakan 6 aksi perataan (**Align Left / Horizontal Center /
+  Right / Top / Vertical Center / Bottom**) dan 2 aksi pemerataan jarak (**Distribute
+  Horizontally / Vertically** untuk 3+ node) dalam satu langkah undo.
+- Test hook: `RONA_NODES_ALIGN=1` menyisipkan 5 node pada koordinat acak, menjalankan
+  `Align Top`, `Distribute Horizontally`, serta nudge `1 px` dan `10 px`, lalu memverifikasi
+  kelima node sejajar dan berjarak sama.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

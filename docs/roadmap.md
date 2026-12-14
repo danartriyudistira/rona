@@ -39,6 +39,11 @@ panel, kategori Visual/Audio/MIDI.
   multi-seleksi node dengan id unik baru (`+28 px` offset berjenjang atau di posisi klik
   kanan kanvas), menyalin kabel internal antar node yang dipilih, menyalin parameter
   `exposed`, serta membersihkan `exposed` milik node yang dihapus/dipotong.
+- **Snap, align, nudge ? SELESAI** (P0-4): toggle **Snap** ke grid `24 px` (tahan `Alt`
+  untuk bypass sesaat), arrow-key nudge `1 px` / `Shift + Panah 10 px`, serta menu
+  **Align & Distribute** (Left, Horizontal Center, Right, Top, Vertical Center, Bottom,
+  Distribute Horizontally, Distribute Vertically) di toolbar dan menu klik kanan untuk
+  multi-select.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
