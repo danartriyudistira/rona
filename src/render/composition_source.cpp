@@ -28,6 +28,7 @@
 #include "core/node_graph.h"
 #include "core/transform.h"
 #include "render/audio_engine.h"
+#include "media/audio_fft.h"
 #include "render/effect_filter.h"
 #include "render/html_server.h"
 #include "render/media_source.h"
@@ -46,6 +47,66 @@ std::vector<struct CompositionStub*> g_contexts;
 std::mutex g_contextsMutex;
 std::unordered_map<uint64_t, std::string> g_proxies;
 std::mutex g_proxiesMutex;
+
+struct NativeFftProbe {
+    uint64_t clipId = 0;
+    obs_source_t* source = nullptr;
+    media::FftAnalyzer analyzer{48000};
+    std::mutex mutex;
+};
+std::unordered_map<obs_source_t*, std::shared_ptr<NativeFftProbe>> g_fftProbes;
+std::mutex g_fftProbesMutex;
+
+void onNativeAudioCapture(void* param, obs_source_t* source, const struct audio_data* data,
+                          bool muted) {
+    auto* probe = static_cast<NativeFftProbe*>(param);
+    if (!probe || !data || data->frames == 0 || !data->data[0]) return;
+    std::array<float, 3> bands{0.0f, 0.0f, 0.0f};
+    {
+        std::lock_guard<std::mutex> lock(probe->mutex);
+        if (muted || (source && obs_source_muted(source))) {
+            probe->analyzer.decay(0.80f);
+        } else {
+            const float vol = source ? obs_source_get_volume(source) : 1.0f;
+            const auto* left = reinterpret_cast<const float*>(data->data[0]);
+            const auto* right = reinterpret_cast<const float*>(data->data[1]);
+            probe->analyzer.pushStereoPlanar(left, right, static_cast<int>(data->frames), vol);
+        }
+        bands = probe->analyzer.bands();
+    }
+    if (g_mix && probe->clipId != 0) {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        g_mix->clipFft[probe->clipId] = bands;
+    }
+}
+
+void attachNativeFftProbe(uint64_t clipId, obs_source_t* source) {
+    if (!source || clipId == 0) return;
+    if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)) return;
+    auto probe = std::make_shared<NativeFftProbe>();
+    probe->clipId = clipId;
+    probe->source = source;
+    {
+        std::lock_guard<std::mutex> lock(g_fftProbesMutex);
+        g_fftProbes[source] = probe;
+    }
+    obs_source_add_audio_capture_callback(source, &onNativeAudioCapture, probe.get());
+}
+
+void detachNativeFftProbe(obs_source_t* source) {
+    if (!source) return;
+    std::shared_ptr<NativeFftProbe> probe;
+    {
+        std::lock_guard<std::mutex> lock(g_fftProbesMutex);
+        const auto it = g_fftProbes.find(source);
+        if (it == g_fftProbes.end()) return;
+        probe = std::move(it->second);
+        g_fftProbes.erase(it);
+    }
+    if (probe) {
+        obs_source_remove_audio_capture_callback(source, &onNativeAudioCapture, probe.get());
+    }
+}
 
 struct CompositionStub {
     uint32_t width = 1280;
@@ -1086,6 +1147,7 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
                          (media || nativeMedia) ? speedPercent : -1, &clip);
     if (source) {
+        attachNativeFftProbe(clip.id, source);
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
     }
@@ -1216,6 +1278,7 @@ void releaseVideoSources(CompositionStub* ctx) {
         ctx->videos.clear();
     }
     for (obs_source_t* source : sources) {
+        detachNativeFftProbe(source);
         if (auto filter = ctx->filters.find(source); filter != ctx->filters.end()) {
             obs_source_filter_remove(source, filter->second);
             obs_source_release(filter->second);
@@ -1284,6 +1347,7 @@ void evictSources(CompositionStub* ctx, double now) {
     }
 
     for (obs_source_t* source : evicted) {
+        detachNativeFftProbe(source);
         if (auto filter = ctx->filters.find(source); filter != ctx->filters.end()) {
             obs_source_filter_remove(source, filter->second);
             obs_source_release(filter->second);
@@ -1375,6 +1439,9 @@ void drawPreview(CompositionStub* ctx) {
         transformContext.beat = view.beat;
         transformContext.dashboard = view.dashboard;
         transformContext.crossfaderPhase = view.crossfader_phase;
+        transformContext.compositionFft = view.composition_fft;
+        transformContext.externalFft = view.external_fft;
+        transformContext.clipFft = view.clip_fft;
         transformContext.envelopeElapsed = -1.0;
         if (media) {
             const int64_t duration = obs_source_media_get_duration(source);
@@ -1440,6 +1507,9 @@ void drawPreview(CompositionStub* ctx) {
             modContext.beat = view.beat;
             modContext.dashboard = view.dashboard;
             modContext.crossfaderPhase = view.crossfader_phase;
+            modContext.compositionFft = view.composition_fft;
+            modContext.externalFft = view.external_fft;
+            modContext.clipFft = view.clip_fft;
             if (media) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);
@@ -1636,6 +1706,9 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 transformContext.beat = view.beat;
                 transformContext.dashboard = view.dashboard;
                 transformContext.crossfaderPhase = view.crossfader_phase;
+                transformContext.compositionFft = view.composition_fft;
+                transformContext.externalFft = view.external_fft;
+                transformContext.clipFft = layer.clip_fft;
                 transformContext.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
                 if (media) {
@@ -1678,6 +1751,9 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 context.beat = view.beat;
                 context.dashboard = view.dashboard;
                 context.crossfaderPhase = view.crossfader_phase;
+                context.compositionFft = view.composition_fft;
+                context.externalFft = view.external_fft;
+                context.clipFft = layer.clip_fft;
                 context.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
                 if (slot.source && isMediaSource(sourceId(clip->source))) {
@@ -1886,6 +1962,9 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.beat = view.beat;
         modContext.dashboard = view.dashboard;
         modContext.crossfaderPhase = view.crossfader_phase;
+        modContext.compositionFft = view.composition_fft;
+        modContext.externalFft = view.external_fft;
+        modContext.clipFft = layer.clip_fft;
         const bool media = isMediaSource(sourceId(clip->source));
         if (media) {
             const int64_t duration = obs_source_media_get_duration(source);
@@ -1942,6 +2021,9 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                     context.beat = view.beat;
                     context.dashboard = view.dashboard;
                     context.crossfaderPhase = view.crossfader_phase;
+                    context.compositionFft = view.composition_fft;
+                    context.externalFft = view.external_fft;
+                    context.clipFft = layer.clip_fft;
                     clipOpacity = core::evaluateModulation(mod->second, context);
                 }
                 const float opacity = layer.video * clipOpacity;
@@ -1996,14 +2078,21 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     float beat = 0.0f;
     std::array<float, 8> dashboard{};
     float crossfaderPhase = 0.5f;
+    std::array<float, 3> compositionFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> externalFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> clipFft{0.0f, 0.0f, 0.0f};
     {
         std::lock_guard<std::recursive_mutex> lock(mix->mutex);
         time = mix->time;
         beat = mix->beat;
         dashboard = mix->comp->dashboard;
         crossfaderPhase = mix->comp->crossfader.position;
+        compositionFft = mix->compositionFft;
+        externalFft = mix->externalFft;
         const uint64_t id = mix->transformEdit.clip_id;
         if (id != 0) {
+            if (const auto fit = mix->clipFft.find(id); fit != mix->clipFft.end())
+                clipFft = fit->second;
             for (const auto& layer : mix->comp->layers) {
                 for (const auto& slot : layer.clips) {
                     if (slot && slot->id == id) {
@@ -2086,6 +2175,9 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
             modContext.beat = beat;
             modContext.dashboard = dashboard;
             modContext.crossfaderPhase = crossfaderPhase;
+            modContext.compositionFft = compositionFft;
+            modContext.externalFft = externalFft;
+            modContext.clipFft = clipFft;
             if (isMediaSource(sourceId(clip.source))) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);

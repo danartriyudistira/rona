@@ -792,6 +792,13 @@ void ModSlider::setEffective(float value) {
     if (!editing_) updateValueText();
 }
 
+void ModSlider::setBandLevels(const std::array<float, 3>& levels) {
+    bandLevels_ = levels;
+    if (auto* meter = static_cast<BandMeter*>(bandMeter_)) {
+        meter->setLevels(levels);
+    }
+}
+
 void ModSlider::openTypePopup() {
     showModeMenu(gearButton_);
 }
@@ -1086,6 +1093,7 @@ void ModSlider::emitChange() {
 }
 
 void ModSlider::rebuildBody() {
+    bandMeter_ = nullptr;
     while (QLayoutItem* item = body_->takeAt(0)) {
         if (QWidget* widget = item->widget()) widget->deleteLater();
         delete item;
@@ -1340,6 +1348,8 @@ void ModSlider::rebuildBody() {
         addRow(QStringLiteral("Smoothing"), smoothing);
 
         auto* meter = new BandMeter(this);
+        meter->setLevels(bandLevels_);
+        bandMeter_ = meter;
         body_->addWidget(meter);
         break;
     }

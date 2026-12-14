@@ -3993,6 +3993,52 @@ void MainWindow::tick() {
         });
     }
 
+    // Aggregate 3-band FFT across active clips and the AudioEngine bus so Clip FFT,
+    // Composition FFT and External FFT modulation and BandMeters stay live at 30 Hz.
+    {
+        auto& engine = render::AudioEngine::instance();
+        std::array<float, 3> compBands = engine.compositionFft();
+        std::array<float, 3> extBands{0.0f, 0.0f, 0.0f};
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const core::Composition* activeComp = &comp_;
+        const std::vector<render::LayerRuntime>* activeLayers = &mix_.layers;
+        if (mix_.studioMode && mix_.program.valid) {
+            activeComp = &mix_.program.comp;
+            activeLayers = &mix_.program.layers;
+        }
+        std::unordered_set<uint64_t> activeClipIds;
+        for (size_t l = 0; l < activeLayers->size() && l < activeComp->layers.size(); ++l) {
+            const auto& rt = (*activeLayers)[l];
+            if (!rt.active || *rt.active >= activeComp->layers[l].clips.size()) continue;
+            const auto& slot = activeComp->layers[l].clips[*rt.active];
+            if (!slot) continue;
+            activeClipIds.insert(slot->id);
+            std::array<float, 3> cBands = engine.clipFft(slot->id);
+            if (const auto it = mix_.clipFft.find(slot->id); it != mix_.clipFft.end()) {
+                for (int b = 0; b < 3; ++b) cBands[b] = std::max(cBands[b], it->second[b]);
+            }
+            mix_.clipFft[slot->id] = cBands;
+            const std::string sid = slot->source.value("id", std::string());
+            if (sid == "wasapi_input_capture") {
+                for (int b = 0; b < 3; ++b) extBands[b] = std::max(extBands[b], cBands[b]);
+            }
+            for (int b = 0; b < 3; ++b) compBands[b] = std::max(compBands[b], cBands[b]);
+        }
+        if (mix_.preview.clip) activeClipIds.insert(mix_.preview.clip->id);
+        for (auto& [cid, bands] : mix_.clipFft) {
+            if (!activeClipIds.count(cid)) {
+                for (float& b : bands) {
+                    b *= 0.80f;
+                    if (b < 0.002f) b = 0.0f;
+                }
+            }
+        }
+        if (extBands[0] == 0.0f && extBands[1] == 0.0f && extBands[2] == 0.0f)
+            extBands = compBands;
+        mix_.compositionFft = compBands;
+        mix_.externalFft = extBands;
+    }
+
     if (prof) profAt = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - profStart)
                                  .count();
@@ -4470,6 +4516,9 @@ void MainWindow::updateClipModulation() {
     const core::Clip* clipPtr = nullptr;
     std::array<float, 8> dashboard{};
     float crossfaderPhase = 0.5f;
+    std::array<float, 3> compFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> extFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> clipFft{0.0f, 0.0f, 0.0f};
     double activeSince = -1.0;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -4481,6 +4530,10 @@ void MainWindow::updateClipModulation() {
         clipPtr = &*clips[column];
         dashboard = comp_.dashboard;
         crossfaderPhase = comp_.crossfader.position;
+        compFft = mix_.compositionFft;
+        extFft = mix_.externalFft;
+        if (const auto fit = mix_.clipFft.find(clipPtr->id); fit != mix_.clipFft.end())
+            clipFft = fit->second;
         if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
             activeSince = mix_.layers[layer].active_since;
     }
@@ -4493,7 +4546,16 @@ void MainWindow::updateClipModulation() {
     context.clipProgress = 0.0f;
     context.crossfaderPhase = crossfaderPhase;
     context.dashboard = dashboard;
+    context.compositionFft = compFft;
+    context.externalFft = extFft;
+    context.clipFft = clipFft;
     context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
+
+    auto bandsForMode = [&](core::ModMode mode) -> const std::array<float, 3>& {
+        if (mode == core::ModMode::ClipFft) return context.clipFft;
+        if (mode == core::ModMode::ExternalFft) return context.externalFft;
+        return context.compositionFft;
+    };
 
     if (clipOpacitySlider_) {
         const auto mod = clip.modulation.find("video/opacity");
@@ -4501,6 +4563,8 @@ void MainWindow::updateClipModulation() {
         local.clipProgress =
             clipProgressFor(clip.id, mod == clip.modulation.end() ? core::ModConfig{}
                                                                  : mod->second);
+        if (mod != clip.modulation.end())
+            clipOpacitySlider_->setBandLevels(bandsForMode(mod->second.mode));
         clipOpacitySlider_->setEffective(mod == clip.modulation.end()
                                              ? clip.opacity
                                              : core::evaluateModulation(mod->second, local));
@@ -4514,6 +4578,7 @@ void MainWindow::updateClipModulation() {
         if (it == clip.modulation.end()) continue;
         core::ModContext local = context;
         local.clipProgress = clipProgressFor(clip.id, it->second);
+        slider->setBandLevels(bandsForMode(it->second.mode));
         slider->setEffective(core::evaluateModulation(it->second, local));
     }
 }
@@ -4529,10 +4594,16 @@ void MainWindow::updateNodeParamStream() {
     std::vector<Target> targets;
     std::array<float, 8> dashboard{};
     float crossfaderPhase = 0.5f;
+    std::array<float, 3> compFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> extFft{0.0f, 0.0f, 0.0f};
+    std::unordered_map<uint64_t, std::array<float, 3>> clipFftMap;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         dashboard = comp_.dashboard;
         crossfaderPhase = comp_.crossfader.position;
+        compFft = mix_.compositionFft;
+        extFft = mix_.externalFft;
+        clipFftMap = mix_.clipFft;
         auto collect = [&](const core::Clip& clip, double activeSince) {
             if (clip.source.value("id", std::string()) != "rona_nodes") return;
             for (const Target& taken : targets)
@@ -4607,9 +4678,14 @@ void MainWindow::updateNodeParamStream() {
     context.beat = clock_.beat();
     context.dashboard = dashboard;
     context.crossfaderPhase = crossfaderPhase;
+    context.compositionFft = compFft;
+    context.externalFft = extFft;
 
     for (Target& target : targets) {
         core::NodeGraph mutated = target.graph;
+        std::array<float, 3> targetClipFft{0.0f, 0.0f, 0.0f};
+        if (const auto fit = clipFftMap.find(target.id); fit != clipFftMap.end())
+            targetClipFft = fit->second;
         for (const auto& [key, config] : target.mods) {
             const size_t colon = key.find(':');
             if (colon == std::string::npos || colon <= 6) continue;
@@ -4621,6 +4697,7 @@ void MainWindow::updateNodeParamStream() {
             }
             const std::string paramKey = key.substr(colon + 1);
             core::ModContext local = context;
+            local.clipFft = targetClipFft;
             local.envelopeElapsed =
                 target.activeSince >= 0.0 ? time_ - target.activeSince : -1.0;
             local.clipProgress = clipProgressFor(target.id, config);
@@ -4676,10 +4753,16 @@ void MainWindow::updateVirtualInput() {
 
     std::array<float, 8> dashboard{};
     float crossfaderPhase = 0.5f;
+    std::array<float, 3> compFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> extFft{0.0f, 0.0f, 0.0f};
+    std::unordered_map<uint64_t, std::array<float, 3>> clipFftMap;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         dashboard = comp_.dashboard;
         crossfaderPhase = comp_.crossfader.position;
+        compFft = mix_.compositionFft;
+        extFft = mix_.externalFft;
+        clipFftMap = mix_.clipFft;
     }
 
     std::unordered_set<uint64_t> seen;
@@ -4716,6 +4799,10 @@ void MainWindow::updateVirtualInput() {
         context.beat = clock_.beat();
         context.dashboard = dashboard;
         context.crossfaderPhase = crossfaderPhase;
+        context.compositionFft = compFft;
+        context.externalFft = extFft;
+        if (const auto fit = clipFftMap.find(target.id); fit != clipFftMap.end())
+            context.clipFft = fit->second;
         context.clipProgress = 0.0f;
         context.envelopeElapsed = -1.0;
         {
@@ -6881,7 +6968,10 @@ void MainWindow::resetProject() {
         mix_.thumbRequests.clear();
         mix_.previewCommands.clear();
         mix_.sourceUpdates.clear();
-                render::clearExternalPlayheads();
+        mix_.compositionFft = {0.0f, 0.0f, 0.0f};
+        mix_.externalFft = {0.0f, 0.0f, 0.0f};
+        mix_.clipFft.clear();
+        render::clearExternalPlayheads();
     }
     rebuildGrid();
     refreshGrid();
@@ -6948,6 +7038,9 @@ void MainWindow::openProjectPath(const QString& path) {
         mix_.thumbRequests.clear();
         mix_.previewCommands.clear();
         mix_.sourceUpdates.clear();
+        mix_.compositionFft = {0.0f, 0.0f, 0.0f};
+        mix_.externalFft = {0.0f, 0.0f, 0.0f};
+        mix_.clipFft.clear();
         mix_.activeColumn = -1;
         mix_.queuedColumn = -1;
         selectedLayer_ = -1;

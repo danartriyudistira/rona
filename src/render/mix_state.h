@@ -125,6 +125,11 @@ struct MixState {
     int64_t previewTimeMs = 0;
     int64_t previewDurationMs = 0;
 
+    // Live 3-band FFT levels (Low / Mid / High, 0..1), updated by the UI/audio engine.
+    std::array<float, 3> compositionFft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> externalFft{0.0f, 0.0f, 0.0f};
+    std::unordered_map<uint64_t, std::array<float, 3>> clipFft;
+
     std::recursive_mutex mutex;
 };
 
@@ -152,6 +157,7 @@ struct LayerView {
     float video = 1.0f;
     float audio = 1.0f;
     float pan = 0.0f;
+    std::array<float, 3> clip_fft{0.0f, 0.0f, 0.0f};
 };
 
 struct MixView {
@@ -164,6 +170,8 @@ struct MixView {
     std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
     float crossfader_phase = 0.5f;
+    std::array<float, 3> composition_fft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> external_fft{0.0f, 0.0f, 0.0f};
 };
 
 inline MixView takeView(MixState& state) {
@@ -173,6 +181,8 @@ inline MixView takeView(MixState& state) {
     view.time = state.time;
     view.beat = state.beat;
     view.reset_generation = state.resetGeneration;
+    view.composition_fft = state.compositionFft;
+    view.external_fft = state.externalFft;
     if (!state.comp) return view;
     view.comp_master = state.comp->master;
     view.dashboard = state.comp->dashboard;
@@ -216,6 +226,10 @@ inline MixView takeView(MixState& state) {
         }
 
         const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;
+        if (clip) {
+            if (const auto fit = state.clipFft.find(clip->id); fit != state.clipFft.end())
+                lv.clip_fft = fit->second;
+        }
         const core::LayerGain gain = core::layerGain(
             layer, state.comp->crossfader, view.comp_master, clip, anySolo);
         lv.video = gain.video;
@@ -248,6 +262,8 @@ struct ProgramView {
     std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
     float crossfader_phase = 0.5f;
+    std::array<float, 3> composition_fft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> external_fft{0.0f, 0.0f, 0.0f};
     std::vector<LayerView> layers;
 };
 
@@ -256,6 +272,8 @@ inline ProgramView takeProgramView(MixState& state) {
     ProgramView view;
     view.time = state.time;
     view.beat = state.beat;
+    view.composition_fft = state.compositionFft;
+    view.external_fft = state.externalFft;
     if (!state.program.valid) return view;
 
     view.valid = true;
@@ -300,6 +318,10 @@ inline ProgramView takeProgramView(MixState& state) {
         }
 
         const core::Clip* clip = lv.clip ? &*lv.clip : nullptr;
+        if (clip) {
+            if (const auto fit = state.clipFft.find(clip->id); fit != state.clipFft.end())
+                lv.clip_fft = fit->second;
+        }
         const core::LayerGain gain =
             core::layerGain(layer, crossfader, view.comp_master, clip, anySolo);
         lv.video = gain.video;
@@ -342,6 +364,9 @@ struct PreviewView {
     uint64_t reset_generation = 0;
     std::array<float, 8> dashboard{};
     float crossfader_phase = 0.5f;
+    std::array<float, 3> composition_fft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> external_fft{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> clip_fft{0.0f, 0.0f, 0.0f};
 };
 
 inline PreviewView takePreview(MixState& state) {
@@ -352,6 +377,12 @@ inline PreviewView takePreview(MixState& state) {
     view.time = state.time;
     view.beat = state.beat;
     view.reset_generation = state.resetGeneration;
+    view.composition_fft = state.compositionFft;
+    view.external_fft = state.externalFft;
+    if (view.clip) {
+        if (const auto fit = state.clipFft.find(view.clip->id); fit != state.clipFft.end())
+            view.clip_fft = fit->second;
+    }
     if (state.comp) {
         view.dashboard = state.comp->dashboard;
         view.crossfader_phase = state.comp->crossfader.position;

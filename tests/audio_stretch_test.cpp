@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/transport_clock.h"
+#include "media/audio_fft.h"
 #include "media/audio_stretch.h"
 
 using namespace rona::core;
@@ -223,4 +224,63 @@ TEST_CASE("stretcher goes silent outside the media") {
     std::vector<float> left(1024), right(1024);
     voice.render(left.data(), right.data(), 1024);
     REQUIRE(rms(left) < 0.02);
+}
+
+// --- 3-band PFFFT analyzer ------------------------------------------------
+
+TEST_CASE("3-band FFT analyzer separates Low, Mid, and High tones") {
+    auto makeTone = [](double hz, float amp = 0.7f) {
+        std::vector<float> buf(4096, 0.0f);
+        for (size_t i = 0; i < buf.size(); ++i) {
+            buf[i] = amp * static_cast<float>(
+                               std::sin(2.0 * 3.14159265358979323846 * hz * i / kRate));
+        }
+        return buf;
+    };
+
+    // Silence -> all 3 bands zero.
+    {
+        FftAnalyzer fft(kRate);
+        std::vector<float> silence(2048, 0.0f);
+        fft.pushMono(silence.data(), static_cast<int>(silence.size()));
+        const auto b = fft.bands();
+        REQUIRE(b[0] == 0.0f);
+        REQUIRE(b[1] == 0.0f);
+        REQUIRE(b[2] == 0.0f);
+    }
+
+    // 100 Hz bass tone -> Low band [0] dominates over Mid [1] and High [2].
+    {
+        FftAnalyzer fft(kRate);
+        const auto bass = makeTone(100.0);
+        fft.pushMono(bass.data(), static_cast<int>(bass.size()));
+        const auto b = fft.bands();
+        REQUIRE(b[0] > 0.35f);
+        REQUIRE(b[0] > b[1] * 4.0f);
+        REQUIRE(b[0] > b[2] * 4.0f);
+    }
+
+    // 1000 Hz mid tone -> Mid band [1] dominates over Low [0] and High [2].
+    {
+        FftAnalyzer fft(kRate);
+        const auto mid = makeTone(1000.0);
+        fft.pushMono(mid.data(), static_cast<int>(mid.size()));
+        const auto b = fft.bands();
+        REQUIRE(b[1] > 0.35f);
+        REQUIRE(b[1] > b[0] * 4.0f);
+        REQUIRE(b[1] > b[2] * 4.0f);
+    }
+
+    // 6000 Hz treble tone -> High band [2] dominates over Low [0] and Mid [1].
+    {
+        FftAnalyzer fft(kRate);
+        const auto high = makeTone(6000.0);
+        fft.pushMono(high.data(), static_cast<int>(high.size()));
+        const auto b = fft.bands();
+        REQUIRE(b[2] > 0.35f);
+        REQUIRE(b[2] > b[0] * 4.0f);
+        REQUIRE(b[2] > b[1] * 4.0f);
+        fft.decay(0.5f);
+        REQUIRE(fft.bands()[2] < b[2]);
+    }
 }

@@ -19,6 +19,7 @@
 #include "media/audio_pcm.h"
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
+#include "media/audio_fft.h"
 #include "platform/preferences.h"
 #include "render/native_audio.h"
 #include "render/media_source.h"
@@ -68,6 +69,7 @@ struct Voice {
     bool endedReported = false; ///< latched once the clock reaches the end
     float lastPeak = 0.0f;
     bool primed = false;
+    media::FftAnalyzer fft{kSampleRate};
 };
 
 class Engine {
@@ -226,6 +228,16 @@ public:
 
     float peak() const { return peak_.load(); }
     int activeVoices() const { return active_.load(); }
+    std::array<float, 3> compositionFft() const {
+        return {compFft_[0].load(std::memory_order_relaxed),
+                compFft_[1].load(std::memory_order_relaxed),
+                compFft_[2].load(std::memory_order_relaxed)};
+    }
+    std::array<float, 3> clipFft(uint64_t clipId) const {
+        std::lock_guard<std::mutex> lock(fftMutex_);
+        const auto it = clipFft_.find(clipId);
+        return it != clipFft_.end() ? it->second : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+    }
     double takeMaxOffsetMs() { return offsetMs_.exchange(0.0); }
 
     /// Audio-only bus source, so the composition scene can hold it (that is what makes
@@ -442,6 +454,7 @@ private:
                 mixR[i] += voiceR[i] * gr;
             }
             voice->lastProduced = now;
+            voice->fft.pushStereoPlanar(voiceL, voiceR, produced, gain);
             float peak = 0.0f;
             for (int i = 0; i < produced; ++i)
                 peak = std::max(peak, std::max(std::fabs(voiceL[i]), std::fabs(voiceR[i])));
@@ -465,10 +478,22 @@ private:
             mixR[i] = std::clamp(mixR[i], -1.0f, 1.0f);
             peak = std::max(peak, std::max(std::fabs(mixL[i]), std::fabs(mixR[i])));
         }
+        compFftAnalyzer_.pushStereoPlanar(mixL, mixR, frames, 1.0f);
+        const auto compBands = compFftAnalyzer_.bands();
+        for (int b = 0; b < 3; ++b)
+            compFft_[b].store(compBands[b], std::memory_order_relaxed);
+        {
+            std::unordered_map<uint64_t, std::array<float, 3>> nextClipFft;
+            nextClipFft.reserve(voices_.size());
+            for (const auto& [clipId, voice] : voices_)
+                nextClipFft[clipId] = voice->fft.bands();
+            std::lock_guard<std::mutex> lock(fftMutex_);
+            clipFft_.swap(nextClipFft);
+        }
         peak_.store(peak);
         active_.store(active);
 
-        if (now - lastStatus_ >= 0.1) {
+        if (now - lastStatus_ >= 0.033) {
             lastStatus_ = now;
             publishStatus(scene, now);
         }
@@ -643,6 +668,7 @@ private:
                     it->second->lastProduced > 0.0 && now - it->second->lastProduced < 0.5;
                 status.ended = it->second->endedReported;
                 status.peak = it->second->lastPeak;
+                status.fft = it->second->fft.bands();
             } else if (!spec.path.empty()) {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
                 status.decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
@@ -713,6 +739,10 @@ private:
 
     std::atomic<float> peak_{0.0f};
     std::atomic<int> active_{0};
+    media::FftAnalyzer compFftAnalyzer_{kSampleRate};
+    std::array<std::atomic<float>, 3> compFft_{0.0f, 0.0f, 0.0f};
+    mutable std::mutex fftMutex_;
+    std::unordered_map<uint64_t, std::array<float, 3>> clipFft_;
     std::atomic<double> offsetMs_{0.0};
     std::atomic<uint64_t> pushedTs_{0};
     mutable std::atomic<double> lastConsumed_{0.0};
@@ -872,6 +902,23 @@ int AudioEngine::activeVoices() const {
     return engine().activeVoices();
 #else
     return 0;
+#endif
+}
+
+std::array<float, 3> AudioEngine::compositionFft() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().compositionFft();
+#else
+    return {0.0f, 0.0f, 0.0f};
+#endif
+}
+
+std::array<float, 3> AudioEngine::clipFft(uint64_t clipId) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().clipFft(clipId);
+#else
+    (void)clipId;
+    return {0.0f, 0.0f, 0.0f};
 #endif
 }
 

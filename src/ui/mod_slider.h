@@ -50,6 +50,7 @@ public:
 
     void setOnChange(std::function<void(const core::ModConfig&)> callback);
     void setEffective(float value);
+    void setBandLevels(const std::array<float, 3>& levels);
     void openTypePopup();
 
 protected:
@@ -84,6 +85,8 @@ private:
     QToolButton* modeButton_ = nullptr;
     QToolButton* polarityButton_ = nullptr;
     QVBoxLayout* body_ = nullptr;
+    QWidget* bandMeter_ = nullptr;
+    std::array<float, 3> bandLevels_{0.0f, 0.0f, 0.0f};
 
     core::ModConfig config_{};
     QString paramName_;

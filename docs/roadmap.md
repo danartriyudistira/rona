@@ -57,7 +57,11 @@ panel, kategori Visual/Audio/MIDI.
 - Audio engine (stretcher) + audio native OBS.
 - Transport per clip (speed, pitch, direction, play mode), audio bus routing.
 - Native audio clip lama di-mute saat clip keluar dari output (`gateNativeAudio`).
-- Belum: FFT analyzer nyata (level masih 0), audio loop/warp, polyphony.
+- **3-Band FFT Analyzer nyata (`media::FftAnalyzer` berbasis PFFFT) ? SELESAI**: menganalisis
+  band Low (~20–250 Hz), Mid (~250–2500 Hz), dan High (~2.5–16.5 kHz) baik dari voice
+  `AudioEngine` maupun OBS `obs_source_add_audio_capture_callback` untuk source native/input,
+  menggerakkan modulasi `Clip FFT`, `Composition FFT`, `External FFT`, dan `BandMeter` live.
+- Belum: audio loop/warp, polyphony.
 
 ### Proyek
 - Format `.rona` (package), undo/redo snapshot, autosave? (tidak), layout/preset,
@@ -91,7 +95,7 @@ panel, kategori Visual/Audio/MIDI.
 
 
 ### Test
-- **1106 assertions / 58 test cases** lulus.
+- **1122 assertions / 59 test cases** lulus.
 
 ---
 
@@ -141,7 +145,10 @@ Catatan:
    (`studioMode_`) dan clip yang sama dipreview, biaya Node berlipat.
 5. **Layer effects belum benar-benar per-layer**: efek layer ditempel pada source clip
    aktif, jadi saat crossfade efek berjalan pada masing-masing clip, bukan hasil gabungan.
-6. **FFT masih stub 0** padahal sumber modulasi FFT ditawarkan di UI.
+6. **FFT analyzer nyata (Low / Mid / High) ? SELESAI.** `media::FftAnalyzer` (PFFFT 1024-sample
+   Hann window + envelope attack/release) terpasang pada setiap voice `AudioEngine`, master bus,
+   serta probe `obs_source_add_audio_capture_callback` pada setiap source audio OBS native,
+   sehingga `Clip FFT`, `Composition FFT`, `External FFT`, dan bar `BandMeter` bekerja real-time.
 7. **Efek belum bisa dimodulasi** (BPM/FFT/Envelope/Dashboard), padahal `Param` sudah
    mendukung modulasi.
 8. **Group panel/effect group** masih placeholder; model `LayerGroup::effects` ada tetapi

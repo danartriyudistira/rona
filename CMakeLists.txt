@@ -44,9 +44,10 @@ add_library(rona-audio STATIC
     src/media/audio_pcm.cpp
     src/media/audio_stretch.cpp
     src/media/audio_cache.cpp
+    src/media/audio_fft.cpp
 )
 target_include_directories(rona-audio PUBLIC src)
-target_link_libraries(rona-audio PUBLIC rona-bungee)
+target_link_libraries(rona-audio PUBLIC rona-bungee rona-pffft)
 
 # --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
 set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")

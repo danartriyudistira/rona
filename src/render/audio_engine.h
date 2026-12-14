@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@ struct AudioClipStatus {
     bool ended = false;   ///< the clock reached the end point (once/autopilot trigger)
     uint64_t generation = 0;
     float peak = 0.0f;
+    std::array<float, 3> fft{0.0f, 0.0f, 0.0f}; ///< Low/Mid/High 0..1 levels
 };
 
 /// What libobs is doing with the audio the engine pushes.
@@ -106,6 +108,8 @@ public:
     void requestSeek(uint64_t clipId, double seconds);
     float peak() const;
     int activeVoices() const;
+    std::array<float, 3> compositionFft() const;
+    std::array<float, 3> clipFft(uint64_t clipId) const;
 
     /// Largest offset seen since the last call, in milliseconds, between the transport
     /// observation and the engine playhead. It is a measurement (OBS reports media time in
