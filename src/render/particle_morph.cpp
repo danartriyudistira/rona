@@ -43,22 +43,27 @@ struct Canvas {
     int width = 0;
     int height = 0;
 
-    inline void blend(QRgb* row, int x, float alpha, float r, float g, float b) const {
+    inline void blendFixed(QRgb* row, int x, int a256, int ir, int ig, int ib) const {
+        if (a256 <= 0) return;
         const QRgb dst = row[x];
-        const float keep = 1.0f - alpha;
-        const int nr = std::min(255, static_cast<int>(r * alpha * 255.0f + (dst >> 16 & 0xFF) * keep));
-        const int ng = std::min(255, static_cast<int>(g * alpha * 255.0f + (dst >> 8 & 0xFF) * keep));
-        const int nb = std::min(255, static_cast<int>(b * alpha * 255.0f + (dst & 0xFF) * keep));
-        const int na = std::min(255, static_cast<int>(alpha * 255.0f + (dst >> 24 & 0xFF) * keep));
+        const int keep = 256 - a256;
+        const int nr = std::min<int>(255, (ir * a256 + static_cast<int>((dst >> 16) & 0xFF) * keep) >> 8);
+        const int ng = std::min<int>(255, (ig * a256 + static_cast<int>((dst >> 8) & 0xFF) * keep) >> 8);
+        const int nb = std::min<int>(255, (ib * a256 + static_cast<int>(dst & 0xFF) * keep) >> 8);
+        const int na = std::min<int>(255, (255 * a256 + static_cast<int>((dst >> 24) & 0xFF) * keep) >> 8);
         row[x] = qRgba(nr, ng, nb, na);
     }
 
     void dot(float cx, float cy, float radius, float r, float g, float b, float alpha) {
         if (radius <= 0.0f || alpha <= 0.0f) return;
+        const int ir = std::clamp(static_cast<int>(r * 255.0f + 0.5f), 0, 255);
+        const int ig = std::clamp(static_cast<int>(g * 255.0f + 0.5f), 0, 255);
+        const int ib = std::clamp(static_cast<int>(b * 255.0f + 0.5f), 0, 255);
+        const float alpha256 = alpha * 256.0f;
         const float outer = radius + 0.5f;
         const float outer2 = outer * outer;
         const float inner2 = (radius - 0.5f) * (radius - 0.5f);
-        const float feather = std::max(1e-3f, outer2 - inner2);
+        const float invFeather = 1.0f / std::max(1e-3f, outer2 - inner2);
         const float reach = outer + 0.5f;
         const int x0 = std::max(0, static_cast<int>(std::floor(cx - reach)));
         const int x1 = std::min(width - 1, static_cast<int>(std::ceil(cx + reach)));
@@ -73,14 +78,19 @@ struct Canvas {
                 const float distance2 = dx * dx + dy2;
                 if (distance2 > outer2) continue;
                 // One-pixel soft edge, measured in squared distance so no sqrt is needed.
-                const float coverage = std::clamp((outer2 - distance2) / feather, 0.0f, 1.0f);
-                if (coverage > 0.0f) blend(row, x, alpha * coverage, r, g, b);
+                const float coverage = std::clamp((outer2 - distance2) * invFeather, 0.0f, 1.0f);
+                const int a256 = static_cast<int>(alpha256 * coverage);
+                if (a256 > 0) blendFixed(row, x, a256, ir, ig, ib);
             }
         }
     }
 
     void line(float x0, float y0, float x1, float y1, float thickness, float r, float g,
               float b, float alpha) {
+        const int ir = std::clamp(static_cast<int>(r * 255.0f + 0.5f), 0, 255);
+        const int ig = std::clamp(static_cast<int>(g * 255.0f + 0.5f), 0, 255);
+        const int ib = std::clamp(static_cast<int>(b * 255.0f + 0.5f), 0, 255);
+        const float alpha256 = alpha * 256.0f;
         const float half = std::max(0.35f, thickness * 0.5f);
         const float reach = half + 0.75f;
         const int bx0 = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - reach)));
@@ -92,32 +102,36 @@ struct Canvas {
         const float vx = x1 - x0;
         const float vy = y1 - y0;
         const float length2 = vx * vx + vy * vy;
+        const float invLength2 = length2 > 1e-6f ? (1.0f / length2) : 0.0f;
         const float outer = half + 0.5f;
         const float outer2 = outer * outer;
         const float inner2 = std::max(0.0f, (half - 0.5f) * (half - 0.5f));
-        const float feather = std::max(1e-3f, outer2 - inner2);
+        const float invFeather = 1.0f / std::max(1e-3f, outer2 - inner2);
         for (int y = by0; y <= by1; ++y) {
             QRgb* row = reinterpret_cast<QRgb*>(bits + static_cast<size_t>(y) * bytesPerLine);
             const float py = (y + 0.5f) - y0;
             for (int x = bx0; x <= bx1; ++x) {
                 const float px = (x + 0.5f) - x0;
-                const float t = length2 > 1e-6f ? clamp01((px * vx + py * vy) / length2) : 0.0f;
+                const float t = clamp01((px * vx + py * vy) * invLength2);
                 const float dx = px - vx * t;
                 const float dy = py - vy * t;
                 const float distance2 = dx * dx + dy * dy;
                 if (distance2 > outer2) continue;
-                const float coverage = std::clamp((outer2 - distance2) / feather, 0.0f, 1.0f);
-                if (coverage > 0.0f) blend(row, x, alpha * coverage, r, g, b);
+                const float coverage = std::clamp((outer2 - distance2) * invFeather, 0.0f, 1.0f);
+                const int a256 = static_cast<int>(alpha256 * coverage);
+                if (a256 > 0) blendFixed(row, x, a256, ir, ig, ib);
             }
         }
     }
 
-    /// A grain drawn as a flat quad oriented along the blow angle.
-    void plane(float cx, float cy, float angle, float halfLength, float halfWidth, float r,
+    /// A grain drawn as a flat quad oriented along the blow angle (precomputed cos/sin).
+    void plane(float cx, float cy, float ca, float sa, float halfLength, float halfWidth, float r,
                float g, float b, float alpha) {
         if (halfLength <= 0.0f || halfWidth <= 0.0f || alpha <= 0.0f) return;
-        const float ca = std::cos(angle);
-        const float sa = std::sin(angle);
+        const int ir = std::clamp(static_cast<int>(r * 255.0f + 0.5f), 0, 255);
+        const int ig = std::clamp(static_cast<int>(g * 255.0f + 0.5f), 0, 255);
+        const int ib = std::clamp(static_cast<int>(b * 255.0f + 0.5f), 0, 255);
+        const float alpha256 = alpha * 256.0f;
         // Tight axis-aligned bounds of the rotated quad; a square bbox costs several
         // times more pixels for a long, thin grain.
         const float extentX = std::abs(ca) * halfLength + std::abs(sa) * halfWidth + 0.75f;
@@ -136,7 +150,8 @@ struct Canvas {
                 const float coverage =
                     std::clamp(halfWidth + 0.5f - std::abs(ly), 0.0f, 1.0f) *
                     std::clamp(halfLength + 0.5f - std::abs(lx), 0.0f, 1.0f);
-                if (coverage > 0.0f) blend(row, x, alpha * coverage, r, g, b);
+                const int a256 = static_cast<int>(alpha256 * coverage);
+                if (a256 > 0) blendFixed(row, x, a256, ir, ig, ib);
             }
         }
     }
@@ -144,20 +159,48 @@ struct Canvas {
 
 // --- source pictures ------------------------------------------------------
 
+qint64 imageFingerprint(const QImage& image) {
+    if (image.isNull()) return 0;
+    const int w = image.width();
+    const int h = image.height();
+    uint64_t hash = 1469598103934665603ull;
+    auto mix64 = [&hash](uint64_t v) {
+        hash ^= v;
+        hash *= 1099511628211ull;
+    };
+    mix64(static_cast<uint64_t>(w));
+    mix64(static_cast<uint64_t>(h));
+    const int stepY = std::max(1, h / 16);
+    const int stepX = std::max(1, w / 16);
+    for (int y = stepY / 2; y < h; y += stepY) {
+        const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = stepX / 2; x < w; x += stepX) {
+            mix64(static_cast<uint64_t>(row[x]));
+        }
+    }
+    return static_cast<qint64>(hash);
+}
+
 QImage prepare(const QImage& source, int width, int height) {
     if (source.isNull()) return QImage();
+    if (source.size() == QSize(width, height) &&
+        (source.format() == QImage::Format_ARGB32 ||
+         source.format() == QImage::Format_ARGB32_Premultiplied)) {
+        return source;
+    }
     // A picture node hands over the same image every frame, so the scaled copy is cached;
     // rescaling a 900x900 photo to 1280x720 per frame would cost more than the rest of the
     // module together.
     static std::unordered_map<qint64, QImage> cache;
-    const qint64 key = (static_cast<qint64>(source.cacheKey()) << 20) ^
+    const qint64 key = imageFingerprint(source) ^
                        (static_cast<qint64>(width) << 10) ^ static_cast<qint64>(height);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QImage image = source;
     if (image.size() != QSize(width, height))
         image = image.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    if (image.format() != QImage::Format_ARGB32)
+    if (image.format() != QImage::Format_ARGB32 &&
+        image.format() != QImage::Format_ARGB32_Premultiplied)
         image = image.convertToFormat(QImage::Format_ARGB32);
     if (cache.size() > 6) cache.clear();
     cache.emplace(key, image);
@@ -300,6 +343,8 @@ struct Grain {
     float z = 0.5f;
     float delay = 0.0f;
     float jitter = 0.0f;
+    float cosJitter = 1.0f;
+    float sinJitter = 0.0f;
     float magnitude = 1.0f;
     float sizeMul = 1.0f;
     float alphaMul = 1.0f;
@@ -409,6 +454,8 @@ std::vector<Grain> buildGrains(const QImage& first, const QImage& second,
         grain.z = nextRandom();
         grain.delay = nextRandom();
         grain.jitter = (nextRandom() - 0.5f) * 1.1f;
+        grain.cosJitter = std::cos(grain.jitter);
+        grain.sinJitter = std::sin(grain.jitter);
         grain.magnitude = 0.35f + nextRandom() * 1.3f;
         grain.sizeMul = 0.55f + nextRandom() * 0.9f;
         grain.alphaMul = 0.45f + nextRandom() * 0.55f;
@@ -460,7 +507,6 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
     const float angleRadians = settings.angle * kPi / 180.0f;
     const float directionX = std::cos(angleRadians);
     const float directionY = -std::sin(angleRadians);
-    const float planeAngle = std::atan2(directionY, directionX);
     const float diagonal = std::sqrt(static_cast<float>(width) * width +
                                      static_cast<float>(height) * height);
     const float pixelScale = static_cast<float>(height) / 720.0f;
@@ -479,8 +525,8 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
     // Pairing both pictures into one table is the expensive half of the module, so the
     // result is cached: a picture that has not changed keeps its sand between frames.
     static std::unordered_map<qint64, std::vector<Grain>> tables;
-    const qint64 firstKey = builtin ? 0x51ED27 : first.cacheKey();
-    const qint64 secondKey = builtin ? 0x51ED27 : second.cacheKey();
+    const qint64 firstKey = builtin ? 0x51ED27 : imageFingerprint(first);
+    const qint64 secondKey = builtin ? 0x51ED27 : imageFingerprint(second);
     const qint64 tableKey =
         hash32(static_cast<uint32_t>(firstKey) ^ hash32(static_cast<uint32_t>(secondKey))) ^
         (static_cast<qint64>(hash32(static_cast<uint32_t>(settings.seed) * 0x9E3779B9u +
@@ -488,15 +534,14 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
         (static_cast<qint64>(width) << 40) ^ (static_cast<qint64>(height) << 20) ^
         (settings.nearest ? 0x11 : 0x22);
 
-    std::vector<Grain> grains;
-    const auto cachedTable = tables.find(tableKey);
-    if (cachedTable != tables.end()) {
-        grains = cachedTable->second;
-    } else {
-        grains = buildGrains(first, second, settings, count, width, height);
+    auto cachedTable = tables.find(tableKey);
+    if (cachedTable == tables.end()) {
         if (tables.size() > 4) tables.clear();
-        tables.emplace(tableKey, grains);
+        cachedTable =
+            tables.emplace(tableKey, buildGrains(first, second, settings, count, width, height))
+                .first;
     }
+    const std::vector<Grain>& grains = cachedTable->second;
 
     Canvas canvas{frame.bits(), static_cast<int>(frame.bytesPerLine()), width, height};
     std::vector<Tracker> trackers;
@@ -508,20 +553,17 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
         const Grain& grain = grains[index];
         const float t = clamp01((progress - grain.delay * spread) / staggerBase);
         const float eased = easeAsym(t, kick, gather);
-        const float previous = easeAsym(std::max(0.0f, t - 0.05f), kick, gather);
         const float bow = std::sin(kPi * eased);
-        const float bowPrevious = std::sin(kPi * previous);
 
-        const float dirAngle = angleRadians + grain.jitter;
+        // cos(angle + jitter) and -sin(angle + jitter) via angle-addition identity:
+        // directionX = cos(angle), directionY = -sin(angle).
+        const float cosDir = directionX * grain.cosJitter + directionY * grain.sinJitter;
+        const float negSinDir = directionY * grain.cosJitter - directionX * grain.sinJitter;
         const float arc = blow * 0.26f * diagonal * grain.magnitude;
         const float parallax = (grain.z - 0.5f) * depth * 0.06f * height;
 
-        const float x = mix(grain.ax, grain.bx, eased) + std::cos(dirAngle) * arc * bow;
-        const float y = mix(grain.ay, grain.by, eased) - std::sin(dirAngle) * arc * bow + parallax;
-        const float previousX =
-            mix(grain.ax, grain.bx, previous) + std::cos(dirAngle) * arc * bowPrevious;
-        const float previousY =
-            mix(grain.ay, grain.by, previous) - std::sin(dirAngle) * arc * bowPrevious + parallax;
+        const float x = mix(grain.ax, grain.bx, eased) + cosDir * arc * bow;
+        const float y = mix(grain.ay, grain.by, eased) + negSinDir * arc * bow + parallax;
 
         const float alpha = grain.alphaMul;
         const float size = std::max(
@@ -532,6 +574,11 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
         const float b = std::clamp(mix(grain.ab, grain.bb, eased) * tintB, 0.0f, 1.0f);
 
         if (settings.hairline && bow > 0.02f && (index & 1u) == 0) {
+            const float previous = easeAsym(std::max(0.0f, t - 0.05f), kick, gather);
+            const float bowPrevious = std::sin(kPi * previous);
+            const float previousX = mix(grain.ax, grain.bx, previous) + cosDir * arc * bowPrevious;
+            const float previousY =
+                mix(grain.ay, grain.by, previous) + negSinDir * arc * bowPrevious + parallax;
             const float velocity =
                 std::sqrt((x - previousX) * (x - previousX) + (y - previousY) * (y - previousY));
             const float length = std::min(18.0f * pixelScale, velocity * 2.6f);
@@ -544,7 +591,7 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
             canvas.dot(x, y, size * 2.2f, r, g, b, alpha * glow * 0.16f);
 
         if (settings.planes)
-            canvas.plane(x, y, planeAngle, std::max(1.0f, size * 1.25f),
+            canvas.plane(x, y, directionX, directionY, std::max(1.0f, size * 1.25f),
                          std::max(0.45f, size * 0.62f), r, g, b, alpha * 0.92f);
         else
             canvas.dot(x, y, size, r, g, b, alpha);

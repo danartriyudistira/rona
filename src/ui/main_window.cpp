@@ -2242,6 +2242,7 @@ void MainWindow::buildUi() {
 
     // --- status bar ---
     status_ = new QLabel(QStringLiteral("Ready"), this);
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
         QStringLiteral("1-9 columns  ·  click triggers  ·  double-click clip to edit  ·  "
@@ -2251,6 +2252,8 @@ void MainWindow::buildUi() {
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
     fpsLabel_ = new QLabel(QStringLiteral("- fps"), this);
+    fpsLabel_->setFixedWidth(48);
+    fpsLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     fpsLabel_->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(fpsLabel_);
 
@@ -2631,10 +2634,27 @@ static int g_statusSetCount = 0;
 
 void MainWindow::refreshDockHeaders() {
     if (!compositionDock_) return;
-    ++g_dockRefreshCount;
     const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
                                        layerDock_,       clipDock_,       sourcesDock_,
                                        filesDock_,       groupDock_,      effectsDock_};
+    uint64_t topologyHash = 1469598103934665603ull;
+    for (QDockWidget* dock : docks) {
+        uint64_t state = 0;
+        if (dock) {
+            const bool floating = dock->isFloating();
+            const int tabCount = floating ? 0 : tabifiedDockWidgets(dock).size();
+            const bool hasTitle = dock->titleBarWidget() != nullptr;
+            state = (floating ? 1ull : 0ull) | (dock->isVisible() ? 2ull : 0ull) |
+                    (hasTitle ? 4ull : 0ull) | (static_cast<uint64_t>(tabCount) << 4);
+        }
+        topologyHash ^= state + 0x9e3779b97f4a7c15ull;
+        topologyHash *= 1099511628211ull;
+    }
+    static uint64_t s_lastTopologyHash = 0;
+    if (topologyHash == s_lastTopologyHash) return;
+    s_lastTopologyHash = topologyHash;
+
+    ++g_dockRefreshCount;
     // Walk the tab bars once, not once per dock.
     const QList<QTabBar*> tabBars = findChildren<QTabBar*>();
     for (QDockWidget* dock : docks) {
@@ -3890,18 +3910,19 @@ void MainWindow::tick() {
             }
         }
 
-        const QString bpmStatus =
-            QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
-                .arg(clock_.bpm(), 0, 'f', 1)
-                .arg(clock_.beat(), 0, 'f', 1)
-                .arg(activeCount)
-                .arg(queuedCount) + audioStatusText();
         // setText re-lays out the status bar and requests a window layout, which in turn
         // wakes the dock-header pass. 10 Hz is plenty for a beat readout.
         if (time_ >= nextStatusUpdate_ || statusNoticeUntil_ > time_) {
             nextStatusUpdate_ = time_ + 0.1;
             const QString statusText =
-                statusNoticeUntil_ > time_ && !statusNotice_.isEmpty() ? statusNotice_ : bpmStatus;
+                (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
+                    ? statusNotice_
+                    : (QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
+                           .arg(clock_.bpm(), 0, 'f', 1)
+                           .arg(clock_.beat(), 0, 'f', 1)
+                           .arg(activeCount)
+                           .arg(queuedCount) +
+                       audioStatusText());
             if (statusText != lastStatusText_) {
                 lastStatusText_ = statusText;
                 status_->setText(statusText);
@@ -4628,6 +4649,14 @@ void MainWindow::updateNodeParamStream() {
             if (clip.source.value("id", std::string()) != "rona_nodes") return;
             for (const Target& taken : targets)
                 if (taken.id == clip.id) return;
+            bool hasActiveParamMod = false;
+            for (const auto& [k, cfg] : clip.modulation) {
+                if (cfg.mode != core::ModMode::Basic && k.rfind("param/", 0) == 0) {
+                    hasActiveParamMod = true;
+                    break;
+                }
+            }
+            if (!hasActiveParamMod) return;
             if (!clip.source.contains("settings") ||
                 !clip.source["settings"].is_object())
                 return;
@@ -5924,14 +5953,20 @@ void MainWindow::updateClipTransport() {
         clipTrimBar_->setCuePoints(clip.cue_points);
 
         if (clipInSpin_ && !clipInSpin_->hasFocus()) {
-            const QSignalBlocker block(clipInSpin_);
-            clipInSpin_->setRange(0.0, duration);
-            clipInSpin_->setValue(trimIn);
+            if (std::fabs(clipInSpin_->maximum() - duration) > 1e-3 ||
+                std::fabs(clipInSpin_->value() - trimIn) > 1e-3) {
+                const QSignalBlocker block(clipInSpin_);
+                clipInSpin_->setRange(0.0, duration);
+                clipInSpin_->setValue(trimIn);
+            }
         }
         if (clipOutSpin_ && !clipOutSpin_->hasFocus()) {
-            const QSignalBlocker block(clipOutSpin_);
-            clipOutSpin_->setRange(0.0, duration);
-            clipOutSpin_->setValue(trimOut);
+            if (std::fabs(clipOutSpin_->maximum() - duration) > 1e-3 ||
+                std::fabs(clipOutSpin_->value() - trimOut) > 1e-3) {
+                const QSignalBlocker block(clipOutSpin_);
+                clipOutSpin_->setRange(0.0, duration);
+                clipOutSpin_->setValue(trimOut);
+            }
         }
     }
 
@@ -5939,13 +5974,18 @@ void MainWindow::updateClipTransport() {
     // never pull it away from the mouse during a playhead scrub.
     if (!uiScrubActive_) clipTrimBar_->setPlayhead(playhead);
     if (clipPositionSlider_ && !uiScrubActive_ && duration > 0.0) {
-        const QSignalBlocker block(clipPositionSlider_);
-        clipPositionSlider_->setValue(static_cast<int>(
-            std::clamp(playhead / duration * 1000.0, 0.0, 1000.0)));
+        const int targetVal =
+            static_cast<int>(std::clamp(playhead / duration * 1000.0, 0.0, 1000.0));
+        if (clipPositionSlider_->value() != targetVal) {
+            const QSignalBlocker block(clipPositionSlider_);
+            clipPositionSlider_->setValue(targetVal);
+        }
     }
-    if (!uiScrubActive_ && clipPlayheadLabel_)
-        clipPlayheadLabel_->setText(
-            QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2));
+    if (!uiScrubActive_ && clipPlayheadLabel_) {
+        const QString text =
+            QStringLiteral("%1 / %2 s").arg(playhead, 0, 'f', 2).arg(duration, 0, 'f', 2);
+        if (clipPlayheadLabel_->text() != text) clipPlayheadLabel_->setText(text);
+    }
 }
 
 QString MainWindow::audioStatusText() {

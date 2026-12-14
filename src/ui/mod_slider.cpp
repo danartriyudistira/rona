@@ -61,7 +61,7 @@ QLabel* smallLabel(const QString& text, QWidget* parent) {
 }
 
 /// Custom-painted gear icon (8 teeth + center ring) so it renders crisp on every font setup.
-QIcon gearIcon(const QColor& color) {
+QIcon paintGearIcon(const QColor& color) {
     QPixmap pixmap(14, 14);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -81,6 +81,15 @@ QIcon gearIcon(const QColor& color) {
                          QPointF(c.x() + std::cos(a) * 5.2, c.y() + std::sin(a) * 5.2));
     }
     return QIcon(pixmap);
+}
+
+const QIcon& gearIcon(const QColor& color) {
+    static const QIcon kMint = paintGearIcon(QColor("#80FFD2"));
+    static const QIcon kBright = paintGearIcon(QColor("#E8E8EC"));
+    static const QIcon kDim = paintGearIcon(QColor("#9A9AA2"));
+    if (color == QColor("#80FFD2")) return kMint;
+    if (color == QColor("#E8E8EC")) return kBright;
+    return kDim;
 }
 
 /// Resolume-style mint dot indicator for the active slider type in the popup menu.
@@ -113,33 +122,44 @@ public:
     std::function<void()> onReset;
 
     void setRangeLimits(float minimum, float maximum) {
+        if (std::fabs(minimum_ - minimum) < 1e-6f && std::fabs(maximum_ - maximum) < 1e-6f)
+            return;
         minimum_ = minimum;
         maximum_ = maximum;
         update();
     }
     void setBase(float value) {
+        if (std::fabs(base_ - value) < 1e-5f) return;
         base_ = value;
         update();
     }
     void setEffective(float value) {
+        if (std::fabs(effective_ - value) < 1e-5f) return;
         effective_ = value;
-        update();
+        if (showNeedle_) update();
     }
     void setRangeHandles(float low, float high) {
-        handleLow_ = std::clamp(low, minimum_, maximum_);
-        handleHigh_ = std::clamp(high, minimum_, maximum_);
-        if (handleLow_ > handleHigh_) std::swap(handleLow_, handleHigh_);
+        float nextLow = std::clamp(low, minimum_, maximum_);
+        float nextHigh = std::clamp(high, minimum_, maximum_);
+        if (nextLow > nextHigh) std::swap(nextLow, nextHigh);
+        if (std::fabs(handleLow_ - nextLow) < 1e-5f && std::fabs(handleHigh_ - nextHigh) < 1e-5f)
+            return;
+        handleLow_ = nextLow;
+        handleHigh_ = nextHigh;
         update();
     }
     void setShowRange(bool show) {
+        if (showRange_ == show) return;
         showRange_ = show;
         update();
     }
     void setShowNeedle(bool show) {
+        if (showNeedle_ == show) return;
         showNeedle_ = show;
         update();
     }
     void setLabel(const QString& label) {
+        if (label_ == label) return;
         label_ = label;
         update();
     }
@@ -412,6 +432,11 @@ public:
     explicit BandMeter(QWidget* parent = nullptr) : QWidget(parent) { setFixedHeight(16); }
 
     void setLevels(const std::array<float, 3>& levels) {
+        if (std::fabs(levels_[0] - levels[0]) < 0.002f &&
+            std::fabs(levels_[1] - levels[1]) < 0.002f &&
+            std::fabs(levels_[2] - levels[2]) < 0.002f) {
+            return;
+        }
         levels_ = levels;
         update();
     }
@@ -783,12 +808,13 @@ void ModSlider::setOnChange(std::function<void(const core::ModConfig&)> callback
 }
 
 void ModSlider::setEffective(float value) {
-    effective_ = std::clamp(value, minimum_, maximum_);
+    const float next = std::clamp(value, minimum_, maximum_);
     const bool modulated = modulatable_ && config_.mode != core::ModMode::Basic;
     bar_->setShowRange(modulated);
     bar_->setShowNeedle(modulated);
+    if (std::fabs(effective_ - next) < 1e-4f) return;
+    effective_ = next;
     bar_->setEffective(effective_);
-    updateBadge();
     if (!editing_) updateValueText();
 }
 
@@ -1042,14 +1068,15 @@ QString ModSlider::formatValue(float value) const {
 
 void ModSlider::updateValueText() {
     if (editing_) return;
-    valueEdit_->setText(formatValue(config_.mode == core::ModMode::Basic
-                                       ? config_.base
-                                       : effective_));
-    valueEdit_->setToolTip(
+    const QString nextText =
+        formatValue(config_.mode == core::ModMode::Basic ? config_.base : effective_);
+    if (valueEdit_->text() != nextText) valueEdit_->setText(nextText);
+    const QString nextTip =
         config_.mode == core::ModMode::Basic
             ? QStringLiteral("Double-click to type a value")
             : QStringLiteral("Base %1 \u00b7 double-click to edit base")
-                  .arg(formatValue(config_.base)));
+                  .arg(formatValue(config_.base));
+    if (valueEdit_->toolTip() != nextTip) valueEdit_->setToolTip(nextTip);
 }
 
 bool ModSlider::eventFilter(QObject* watched, QEvent* event) {

@@ -820,10 +820,14 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
 
     const int attempt = ctx->thumbAttempts[clipId]++;
     gs_texrender_reset(ctx->thumbTr);
-    // Save the display viewport before the offscreen target changes it.
+    // Save the display viewport and projection before the offscreen target changes them.
     gs_viewport_push();
+    gs_projection_push();
     if (!gs_texrender_begin(ctx->thumbTr, 160, 90)) {
+        gs_projection_pop();
         gs_viewport_pop();
+        obs_sceneitem_remove(ctx->thumbItem);
+        ctx->thumbItem = nullptr;
         return;
     }
     vec4 black;
@@ -834,6 +838,8 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     gs_ortho(0.0f, 160.0f, 0.0f, 90.0f, -100.0f, 100.0f);
     obs_source_video_render(ctx->thumbSceneSrc);
     gs_texrender_end(ctx->thumbTr);
+    gs_projection_pop();
+    gs_viewport_pop();
     gs_texture_t* tex = gs_texrender_get_texture(ctx->thumbTr);
     if (tex) {
         gs_stage_texture(ctx->thumbStage, tex);
@@ -1213,9 +1219,15 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
             const auto graphIt = settings.find("graph");
             if (graphIt != settings.end() && graphIt->is_object())
                 settings["graph"] = graphIt->dump();
-            // A graph edit changes the picture; let the next tick recapture the thumbnail
-            // instead of waiting for the periodic refresh.
-            ctx->captured.erase(update.clip_id);
+            // Only clear `captured` if the clip has not yet published its initial still to
+            // `knownThumbs`; otherwise 30 Hz parameter modulation streams would trigger
+            // repeated GPU stage-surface readbacks and inspector rebuilds.
+            bool alreadyKnown = false;
+            if (g_mix) {
+                std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+                alreadyKnown = g_mix->knownThumbs.count(update.clip_id) > 0;
+            }
+            if (!alreadyKnown) ctx->captured.erase(update.clip_id);
             if (std::getenv("RONA_NODES_DEBUG"))
                 std::fprintf(stderr, "rona-nodes source update clip=%llu graph=%zu bytes\n",
                              static_cast<unsigned long long>(update.clip_id),

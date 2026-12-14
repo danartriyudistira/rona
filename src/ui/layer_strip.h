@@ -114,6 +114,7 @@ private:
     bool dropActive_ = false;
     QPoint pressPos_;
     QPixmap monitor_;
+    QPixmap scaledMonitor_;
 
     MiniFader* masterFader_ = nullptr;
     MiniFader* audioFader_ = nullptr;

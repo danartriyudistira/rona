@@ -204,15 +204,22 @@ QImage cachedTestCard(int width, int height, const QColor& line, const QColor& b
 
 QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int width,
                     int height, const QImage& noiseTile) {
-    QImage empty(width, height, QImage::Format_ARGB32_Premultiplied);
-    empty.fill(Qt::transparent);
-    if (width <= 0 || height <= 0) return empty;
+    if (width <= 0 || height <= 0) return QImage();
+
+    QImage empty;
+    auto lazyEmpty = [&]() -> const QImage& {
+        if (empty.isNull()) {
+            empty = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+            empty.fill(Qt::transparent);
+        }
+        return empty;
+    };
 
     std::unordered_map<uint32_t, QImage> images;
     std::unordered_map<uint32_t, float> floatOutputs;
     const NodeGraph& graph = compiled.graph;
-    QImage result = empty;
-    QImage lastVisual = empty;
+    QImage result;
+    QImage lastVisual;
     bool foundOutput = false;
 
     for (size_t index : compiled.order) {
@@ -262,11 +269,11 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
 
         auto inputImage = [&](const char* port) -> QImage {
             const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return empty;
+            if (nodeIt == compiled.inputs.end()) return lazyEmpty();
             const auto cableIt = nodeIt->second.find(port);
-            if (cableIt == nodeIt->second.end()) return empty;
+            if (cableIt == nodeIt->second.end()) return lazyEmpty();
             const auto imageIt = images.find(graph.nodes[cableIt->second].id);
-            return imageIt == images.end() ? empty : imageIt->second;
+            return imageIt == images.end() ? lazyEmpty() : imageIt->second;
         };
 
         auto evalParam = [&](const char* key, float fallback) -> float {
@@ -291,205 +298,23 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             return clamp(base + fIt->second * span * 0.5f, low, high);
         };
 
-        QImage output(width, height, QImage::Format_ARGB32_Premultiplied);
-        output.fill(Qt::transparent);
-        QPainter painter(&output);
-        painter.setRenderHint(QPainter::Antialiasing, true);
         const auto nodeStart = std::chrono::steady_clock::now();
 
-        if (node.type == "solid") {
-            painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
-        } else if (node.type == "gradient") {
-            const double angle = evalParam("angle", 0.0f) * 3.14159265358979 / 180.0;
-            const double dx = std::cos(angle) * width * 0.5;
-            const double dy = std::sin(angle) * height * 0.5;
-            QLinearGradient gradient(width * 0.5 - dx, height * 0.5 - dy,
-                                     width * 0.5 + dx, height * 0.5 + dy);
-            gradient.setColorAt(0.0, paramColor(params, "color_a", "#101314"));
-            gradient.setColorAt(1.0, paramColor(params, "color_b", "#80FFD2"));
-            painter.fillRect(output.rect(), gradient);
-        } else if (node.type == "noise") {
-            const float scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
-            const float speed = evalParam("speed", 0.2f);
-            const int tileSize = std::max(8, static_cast<int>(256.0f * scale));
-            const double offset = std::fmod(time * speed * 60.0, static_cast<double>(tileSize));
-            const QColor tint = paramColor(params, "tint", "#FFFFFF");
-            if (!noiseTile.isNull()) {
-                QBrush brush(noiseTile);
-                brush.setTransform(QTransform::fromTranslate(-offset, -offset));
-                painter.fillRect(output.rect(), brush);
-                if (tint != QColor("#FFFFFF")) {
-                    painter.setCompositionMode(QPainter::CompositionMode_Multiply);
-                    painter.fillRect(output.rect(), tint);
-                }
-            }
-        } else if (node.type == "shape") {
-            const float size = clamp(evalParam("size", 0.5f), 0.01f, 1.0f);
-            const int extent = static_cast<int>(std::min(width, height) * size);
-            const QRect rect((width - extent) / 2, (height - extent) / 2, extent, extent);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(paramColor(params, "color", "#80FFD2"));
-            if (paramString(params, "shape", "circle") == QStringLiteral("rect"))
-                painter.drawRect(rect);
-            else
-                painter.drawEllipse(rect);
-        } else if (node.type == "transform") {
+        if (node.type == "output") {
             const QImage input = inputImage("in");
-            if (!input.isNull()) {
-                const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
-                const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
-                const double scale = clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) /
-                                     100.0;
-                const double rotation = evalParam("rotation", 0.0f);
-                painter.translate(width * 0.5 + posX, height * 0.5 + posY);
-                painter.rotate(rotation);
-                painter.scale(scale, scale);
-                painter.drawImage(-width * 0.5, -height * 0.5, input);
-            }
-        } else if (node.type == "blend") {
-            const QImage a = inputImage("a");
-            const QImage b = inputImage("b");
-            if (!a.isNull()) painter.drawImage(0, 0, a);
-            if (!b.isNull()) {
-                const QString mode = paramString(params, "mode", "normal");
-                if (mode == QStringLiteral("add"))
-                    painter.setCompositionMode(QPainter::CompositionMode_Plus);
-                else if (mode == QStringLiteral("screen"))
-                    painter.setCompositionMode(QPainter::CompositionMode_Screen);
-                else if (mode == QStringLiteral("multiply"))
-                    painter.setCompositionMode(QPainter::CompositionMode_Multiply);
-                painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
-                painter.drawImage(0, 0, b);
-            }
-        } else if (node.type == "image") {
-            const QString path = node.data.is_object()
-                                     ? QString::fromStdString(
-                                           node.data.value("path", std::string()))
-                                     : QString();
-            const QImage picture = cachedPicture(path);
-            if (!picture.isNull()) {
-                const QString fit = paramString(params, "fit", "cover");
-                QRectF target(0, 0, width, height);
-                if (fit != QStringLiteral("stretch")) {
-                    const double sx = static_cast<double>(width) / picture.width();
-                    const double sy = static_cast<double>(height) / picture.height();
-                    const double scale = fit == QStringLiteral("contain")
-                                             ? std::min(sx, sy)
-                                             : std::max(sx, sy);
-                    const double w = picture.width() * scale;
-                    const double h = picture.height() * scale;
-                    target = QRectF((width - w) * 0.5, (height - h) * 0.5, w, h);
-                }
-                painter.setClipRect(output.rect());
-                painter.drawImage(target, picture);
-                painter.setClipping(false);
-            }
-        } else if (node.type == "checker") {
-            const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
-            const double cell = std::max(4.0, std::min(width, height) / cells);
-            const double scroll =
-                evalParam("offset", 0.0f) * cell +
-                std::fmod(time * evalParam("speed", 0.0f) * cell, cell * 2.0);
-            const QColor a = paramColor(params, "color_a", "#0E1012");
-            const QColor b = paramColor(params, "color_b", "#80FFD2");
-            const int cols = static_cast<int>(std::ceil(width / cell)) + 2;
-            const int rows = static_cast<int>(std::ceil(height / cell)) + 2;
-            const int startCol = static_cast<int>(std::floor(-scroll / cell)) - 1;
-            const int startRow = -1;
-            for (int row = 0; row < rows; ++row) {
-                for (int col = 0; col < cols; ++col) {
-                    const int cx = startCol + col;
-                    const QColor& color = ((cx + startRow + row) & 1) ? b : a;
-                    painter.fillRect(QRectF(cx * cell + scroll, (startRow + row) * cell,
-                                            cell + 1.0, cell + 1.0),
-                                     color);
-                }
-            }
-        } else if (node.type == "testcard") {
-            painter.drawImage(0, 0,
-                              cachedTestCard(width, height, paramColor(params, "line", "#80FFD2"),
-                                             paramColor(params, "background", "#0A0B0C"),
-                                             paramBool(params, "bars", true),
-                                             paramBool(params, "grid", true),
-                                             paramBool(params, "circles", true)));
-        } else if (node.type == "pattern") {
-            const QString mode = paramString(params, "mode", "lines");
-            const double minDim = std::min(width, height);
-            const double count = clamp(evalParam("count", 18.0f), 1.0f, 96.0f);
-            const double thickness =
-                std::max(1.0, static_cast<double>(evalParam("thickness", 0.02f)) *
-                                  minDim);
-            const double spacing =
-                std::max(2.0, static_cast<double>(evalParam("spacing", 0.08f)) *
-                                  minDim);
-            const double rotation = evalParam("angle", 45.0f) +
-                                    time * evalParam("speed", 0.05f) * 360.0;
-            const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
-            if (backdrop > 0.001) {
-                QColor background = paramColor(params, "background", "#000000");
-                background.setAlphaF(backdrop);
-                painter.fillRect(output.rect(), background);
-            }
-            // Wide strokes are the expensive part of this family: antialiasing a thick,
-            // screen-long line costs far more than it improves the look, so it is only
-            // used for hairlines.
-            painter.setRenderHint(QPainter::Antialiasing, thickness < 2.5);
-            QPen pen(paramColor(params, "color", "#80FFD2"));
-            pen.setWidthF(thickness);
-            pen.setCapStyle(Qt::RoundCap);
-            pen.setJoinStyle(Qt::RoundJoin);
-            painter.setPen(pen);
-            painter.setBrush(Qt::NoBrush);
-            painter.translate(width * 0.5, height * 0.5);
-            if (mode == QStringLiteral("lines")) {
-                painter.rotate(rotation);
-                const double span = std::hypot(width, height);
-                for (int i = 0; i < static_cast<int>(count); ++i) {
-                    const double offset = (i - (count - 1.0) * 0.5) * spacing;
-                    painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
-                }
-            } else if (mode == QStringLiteral("rings")) {
-                const double phase = std::fmod(time * evalParam("speed", 0.05f) *
-                                                   spacing * 4.0,
-                                               spacing);
-                for (int i = 0; i < static_cast<int>(count); ++i) {
-                    const double radius = (i + 1) * spacing + phase;
-                    painter.drawEllipse(QPointF(0, 0), radius, radius);
-                }
-            } else {
-                const double turns = std::max(1.0, count / 6.0);
-                const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
-                QPainterPath path;
-                const double phase = time * evalParam("speed", 0.05f) * 6.28318;
-                for (int i = 0; i <= steps; ++i) {
-                    const double t = static_cast<double>(i) / steps;
-                    const double angle = t * turns * 6.28318 + phase;
-                    const double radius = t * spacing * count * 0.5;
-                    const QPointF point(std::cos(angle) * radius, std::sin(angle) * radius);
-                    if (i == 0) path.moveTo(point); else path.lineTo(point);
-                }
-                painter.drawPath(path);
-            }
-            painter.resetTransform();
-            painter.setRenderHint(QPainter::Antialiasing, true);
-        } else if (node.type == "strobe") {
-            const double division =
-                std::max(1.0, static_cast<double>(evalParam("division", 1.0f)));
-            double phase = std::fmod(beat / division, 1.0);
-            if (phase < 0.0) phase += 1.0;
-            const double duty = clamp(evalParam("duty", 0.25f), 0.01f, 0.99f);
-            const double softness = clamp(evalParam("fade", 0.15f), 0.0f, 0.49f);
-            double level = phase < duty ? 1.0 : 0.0;
-            if (softness > 0.001) {
-                const double rise = std::min(1.0, phase / softness);
-                const double fall = std::min(1.0, std::max(0.0, duty - phase) / softness);
-                level = phase < duty ? std::min(rise, fall) : 0.0;
-            }
-            if (paramBool(params, "invert", false)) level = 1.0 - level;
-            painter.fillRect(output.rect(), paramColor(params, "background", "#000000"));
-            QColor flash = paramColor(params, "color", "#FFFFFF");
-            flash.setAlphaF(flash.alphaF() * level);
-            painter.fillRect(output.rect(), flash);
+            result = input.isNull() ? lazyEmpty() : input;
+            images[node.id] = result;
+            foundOutput = true;
+            continue;
+        }
+
+        QImage output;
+        if (node.type == "testcard") {
+            output = cachedTestCard(width, height, paramColor(params, "line", "#80FFD2"),
+                                    paramColor(params, "background", "#0A0B0C"),
+                                    paramBool(params, "bars", true),
+                                    paramBool(params, "grid", true),
+                                    paramBool(params, "circles", true));
         } else if (node.type == "hypercube") {
             HyperCubeSettings cube;
             cube.rot3dX = evalParam("rot3d_x", 190.0f);
@@ -511,7 +336,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             cube.color = paramColor(params, "color", "#5DFF00");
             cube.backdrop = paramColor(params, "backdrop", "#000000");
             cube.backdropOpacity = evalParam("backdrop_opacity", 0.0f);
-            painter.drawImage(0, 0, renderHyperCube(cube, time, beat, width, height));
+            output = renderHyperCube(cube, time, beat, width, height);
         } else if (node.type == "text") {
             TypographySettings type;
             type.text = paramString(params, "text", "RONA");
@@ -538,7 +363,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             type.stagger = evalParam("stagger", 0.35f);
             type.amount = evalParam("amount", 40.0f);
             type.bpmSync = paramBool(params, "bpm_sync", false);
-            painter.drawImage(0, 0, renderTypography(type, time, beat, width, height));
+            output = renderTypography(type, time, beat, width, height);
         } else if (node.type == "particle_morph") {
             ParticleMorphSettings settings;
             settings.count = static_cast<int>(
@@ -575,9 +400,8 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 return inputImage(port);
             };
             const auto morphStart = std::chrono::steady_clock::now();
-            const QImage morphFrame = renderParticleMorph(settings, wiredImage("a"),
-                                                          wiredImage("b"), time, width, height);
-            painter.drawImage(0, 0, morphFrame);
+            output = renderParticleMorph(settings, wiredImage("a"),
+                                         wiredImage("b"), time, width, height);
             static const bool logTiming = std::getenv("RONA_NODES_DEBUG") != nullptr;
             if (logTiming) {
                 const auto morphEnd = std::chrono::steady_clock::now();
@@ -586,16 +410,203 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                                  .count(),
                              settings.count);
             }
-        } else if (node.type == "output") {
+        } else {
+            output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+            if (node.type != "solid" && node.type != "gradient" &&
+                node.type != "checker" && node.type != "strobe") {
+                output.fill(Qt::transparent);
+            }
+            QPainter painter(&output);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+
+            if (node.type == "solid") {
+                painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
+            } else if (node.type == "gradient") {
+                const double angle = evalParam("angle", 0.0f) * 3.14159265358979 / 180.0;
+                const double dx = std::cos(angle) * width * 0.5;
+                const double dy = std::sin(angle) * height * 0.5;
+                QLinearGradient gradient(width * 0.5 - dx, height * 0.5 - dy,
+                                         width * 0.5 + dx, height * 0.5 + dy);
+                gradient.setColorAt(0.0, paramColor(params, "color_a", "#101314"));
+                gradient.setColorAt(1.0, paramColor(params, "color_b", "#80FFD2"));
+                painter.fillRect(output.rect(), gradient);
+            } else if (node.type == "noise") {
+                const float scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
+                const float speed = evalParam("speed", 0.2f);
+                const int tileSize = std::max(8, static_cast<int>(256.0f * scale));
+                const double offset =
+                    std::fmod(time * speed * 60.0, static_cast<double>(tileSize));
+                const QColor tint = paramColor(params, "tint", "#FFFFFF");
+                if (!noiseTile.isNull()) {
+                    QBrush brush(noiseTile);
+                    brush.setTransform(QTransform::fromTranslate(-offset, -offset));
+                    painter.fillRect(output.rect(), brush);
+                    if (tint != QColor("#FFFFFF")) {
+                        painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+                        painter.fillRect(output.rect(), tint);
+                    }
+                }
+            } else if (node.type == "shape") {
+                const float size = clamp(evalParam("size", 0.5f), 0.01f, 1.0f);
+                const int extent = static_cast<int>(std::min(width, height) * size);
+                const QRect rect((width - extent) / 2, (height - extent) / 2, extent, extent);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(paramColor(params, "color", "#80FFD2"));
+                if (paramString(params, "shape", "circle") == QStringLiteral("rect"))
+                    painter.drawRect(rect);
+                else
+                    painter.drawEllipse(rect);
+            } else if (node.type == "transform") {
+                const QImage input = inputImage("in");
+                if (!input.isNull()) {
+                    const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
+                    const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
+                    const double scale =
+                        clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                    const double rotation = evalParam("rotation", 0.0f);
+                    painter.translate(width * 0.5 + posX, height * 0.5 + posY);
+                    painter.rotate(rotation);
+                    painter.scale(scale, scale);
+                    painter.drawImage(-width * 0.5, -height * 0.5, input);
+                }
+            } else if (node.type == "blend") {
+                const QImage a = inputImage("a");
+                const QImage b = inputImage("b");
+                if (!a.isNull()) painter.drawImage(0, 0, a);
+                if (!b.isNull()) {
+                    const QString mode = paramString(params, "mode", "normal");
+                    if (mode == QStringLiteral("add"))
+                        painter.setCompositionMode(QPainter::CompositionMode_Plus);
+                    else if (mode == QStringLiteral("screen"))
+                        painter.setCompositionMode(QPainter::CompositionMode_Screen);
+                    else if (mode == QStringLiteral("multiply"))
+                        painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+                    painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
+                    painter.drawImage(0, 0, b);
+                }
+            } else if (node.type == "image") {
+                const QString path = node.data.is_object()
+                                         ? QString::fromStdString(
+                                               node.data.value("path", std::string()))
+                                         : QString();
+                const QImage picture = cachedPicture(path);
+                if (!picture.isNull()) {
+                    const QString fit = paramString(params, "fit", "cover");
+                    QRectF target(0, 0, width, height);
+                    if (fit != QStringLiteral("stretch")) {
+                        const double sx = static_cast<double>(width) / picture.width();
+                        const double sy = static_cast<double>(height) / picture.height();
+                        const double scale = fit == QStringLiteral("contain")
+                                                 ? std::min(sx, sy)
+                                                 : std::max(sx, sy);
+                        const double w = picture.width() * scale;
+                        const double h = picture.height() * scale;
+                        target = QRectF((width - w) * 0.5, (height - h) * 0.5, w, h);
+                    }
+                    painter.setClipRect(output.rect());
+                    painter.drawImage(target, picture);
+                    painter.setClipping(false);
+                }
+            } else if (node.type == "checker") {
+                const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
+                const double cell = std::max(4.0, std::min(width, height) / cells);
+                const double scroll =
+                    evalParam("offset", 0.0f) * cell +
+                    std::fmod(time * evalParam("speed", 0.0f) * cell, cell * 2.0);
+                const QColor a = paramColor(params, "color_a", "#0E1012");
+                const QColor b = paramColor(params, "color_b", "#80FFD2");
+                const int cols = static_cast<int>(std::ceil(width / cell)) + 2;
+                const int rows = static_cast<int>(std::ceil(height / cell)) + 2;
+                const int startCol = static_cast<int>(std::floor(-scroll / cell)) - 1;
+                const int startRow = -1;
+                for (int row = 0; row < rows; ++row) {
+                    for (int col = 0; col < cols; ++col) {
+                        const int cx = startCol + col;
+                        const QColor& color = ((cx + startRow + row) & 1) ? b : a;
+                        painter.fillRect(QRectF(cx * cell + scroll, (startRow + row) * cell,
+                                                cell + 1.0, cell + 1.0),
+                                         color);
+                    }
+                }
+            } else if (node.type == "pattern") {
+                const QString mode = paramString(params, "mode", "lines");
+                const double minDim = std::min(width, height);
+                const double count = clamp(evalParam("count", 18.0f), 1.0f, 96.0f);
+                const double thickness =
+                    std::max(1.0, static_cast<double>(evalParam("thickness", 0.02f)) *
+                                      minDim);
+                const double spacing =
+                    std::max(2.0, static_cast<double>(evalParam("spacing", 0.08f)) *
+                                      minDim);
+                const double rotation = evalParam("angle", 45.0f) +
+                                        time * evalParam("speed", 0.05f) * 360.0;
+                const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
+                if (backdrop > 0.001) {
+                    QColor background = paramColor(params, "background", "#000000");
+                    background.setAlphaF(backdrop);
+                    painter.fillRect(output.rect(), background);
+                }
+                painter.setRenderHint(QPainter::Antialiasing, thickness < 2.5);
+                QPen pen(paramColor(params, "color", "#80FFD2"));
+                pen.setWidthF(thickness);
+                pen.setCapStyle(Qt::RoundCap);
+                pen.setJoinStyle(Qt::RoundJoin);
+                painter.setPen(pen);
+                painter.setBrush(Qt::NoBrush);
+                painter.translate(width * 0.5, height * 0.5);
+                if (mode == QStringLiteral("lines")) {
+                    painter.rotate(rotation);
+                    const double span = std::hypot(width, height);
+                    for (int i = 0; i < static_cast<int>(count); ++i) {
+                        const double offset = (i - (count - 1.0) * 0.5) * spacing;
+                        painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
+                    }
+                } else if (mode == QStringLiteral("rings")) {
+                    const double phase = std::fmod(time * evalParam("speed", 0.05f) *
+                                                       spacing * 4.0,
+                                                   spacing);
+                    for (int i = 0; i < static_cast<int>(count); ++i) {
+                        const double radius = (i + 1) * spacing + phase;
+                        painter.drawEllipse(QPointF(0, 0), radius, radius);
+                    }
+                } else {
+                    const double turns = std::max(1.0, count / 6.0);
+                    const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
+                    QPainterPath path;
+                    const double phase = time * evalParam("speed", 0.05f) * 6.28318;
+                    for (int i = 0; i <= steps; ++i) {
+                        const double t = static_cast<double>(i) / steps;
+                        const double angle = t * turns * 6.28318 + phase;
+                        const double radius = t * spacing * count * 0.5;
+                        const QPointF point(std::cos(angle) * radius, std::sin(angle) * radius);
+                        if (i == 0) path.moveTo(point); else path.lineTo(point);
+                    }
+                    painter.drawPath(path);
+                }
+                painter.resetTransform();
+                painter.setRenderHint(QPainter::Antialiasing, true);
+            } else if (node.type == "strobe") {
+                const double division =
+                    std::max(1.0, static_cast<double>(evalParam("division", 1.0f)));
+                double phase = std::fmod(beat / division, 1.0);
+                if (phase < 0.0) phase += 1.0;
+                const double duty = clamp(evalParam("duty", 0.25f), 0.01f, 0.99f);
+                const double softness = clamp(evalParam("fade", 0.15f), 0.0f, 0.49f);
+                double level = phase < duty ? 1.0 : 0.0;
+                if (softness > 0.001) {
+                    const double rise = std::min(1.0, phase / softness);
+                    const double fall = std::min(1.0, std::max(0.0, duty - phase) / softness);
+                    level = phase < duty ? std::min(rise, fall) : 0.0;
+                }
+                if (paramBool(params, "invert", false)) level = 1.0 - level;
+                painter.fillRect(output.rect(), paramColor(params, "background", "#000000"));
+                QColor flash = paramColor(params, "color", "#FFFFFF");
+                flash.setAlphaF(flash.alphaF() * level);
+                painter.fillRect(output.rect(), flash);
+            }
             painter.end();
-            const QImage input = inputImage("in");
-            result = input.isNull() ? empty : input;
-            images[node.id] = result;
-            foundOutput = true;
-            continue;
         }
 
-        painter.end();
         images[node.id] = output;
         lastVisual = output;
         // RONA_NODES_DEBUG prints nodes that dominate a frame; a full-frame QImage plus
@@ -608,7 +619,8 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             if (ms >= 1.5) std::fprintf(stderr, "nodes: %s %.1f ms\n", node.type.c_str(), ms);
         }
     }
-    return foundOutput ? result : lastVisual;
+    const QImage chosen = foundOutput ? result : lastVisual;
+    return chosen.isNull() ? lazyEmpty() : chosen;
 }
 
 // --- audio graph ----------------------------------------------------------
@@ -634,12 +646,45 @@ struct MidiPreviewNote {
 };
 
 
-float waveform(const QString& kind, double phase) {
+enum class WaveKind : uint8_t { Sine = 0, Saw = 1, Square = 2 };
+
+WaveKind parseWaveKind(const core::json& params, const char* key) {
+    const QString kind = paramString(params, key, "sine");
+    if (kind == QStringLiteral("square")) return WaveKind::Square;
+    if (kind == QStringLiteral("saw")) return WaveKind::Saw;
+    return WaveKind::Sine;
+}
+
+float waveformKind(WaveKind kind, double phase) {
     const double wrapped = phase - std::floor(phase);
-    if (kind == QStringLiteral("square")) return wrapped < 0.5 ? 1.0f : -1.0f;
-    if (kind == QStringLiteral("saw")) return static_cast<float>(wrapped * 2.0 - 1.0);
+    if (kind == WaveKind::Square) return wrapped < 0.5 ? 1.0f : -1.0f;
+    if (kind == WaveKind::Saw) return static_cast<float>(wrapped * 2.0 - 1.0);
     return static_cast<float>(std::sin(wrapped * 2.0 * 3.14159265358979));
 }
+
+enum class AudioOpKind : uint8_t {
+    MidiClip,
+    Lfo,
+    Envelope,
+    Oscillator,
+    AudioNoise,
+    Filter,
+    Gain,
+    AudioOutput
+};
+
+struct PreparedAudioOp {
+    size_t index = 0;
+    AudioOpKind kind = AudioOpKind::Lfo;
+    WaveKind wave = WaveKind::Sine;
+    float p0 = 0.0f;
+    float p1 = 0.0f;
+    float p2 = 0.0f;
+    float p3 = 0.0f;
+    int inPort = -1;
+    int modPortA = -1;
+    int modPortB = -1;
+};
 
 struct AudioBlock {
     float left = 0.0f;
@@ -653,8 +698,10 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
     if (states.size() != graph.nodes.size()) states.resize(graph.nodes.size());
     std::vector<float> values(graph.nodes.size(), 0.0f);
     std::vector<std::vector<MidiPreviewNote>> midiNotes(graph.nodes.size());
+    bool hasAudioOutput = false;
     for (size_t index = 0; index < graph.nodes.size(); ++index) {
         const core::NodeGraphNode& node = graph.nodes[index];
+        if (node.type == "audio_output") hasAudioOutput = true;
         if (node.type != "midi_clip" || !node.data.is_object()) continue;
         const auto it = node.data.find("notes");
         if (it == node.data.end() || !it->is_array()) continue;
@@ -796,34 +843,97 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
         }
     }
 
+    if (!hasAudioOutput) {
+        std::fill(left.begin(), left.end(), 0.0f);
+        std::fill(right.begin(), right.end(), 0.0f);
+        return;
+    }
+
+    // Pre-resolve audio node types, parameters, and input port indices once per block so the
+    // 48 kHz inner sample loop performs zero JSON lookups, QString allocations, or map searches.
+    auto resolveInputIdx = [&](size_t index, const char* port) -> int {
+        const auto nodeIt = compiled.inputs.find(index);
+        if (nodeIt == compiled.inputs.end()) return -1;
+        const auto cableIt = nodeIt->second.find(port);
+        if (cableIt == nodeIt->second.end()) return -1;
+        return static_cast<int>(cableIt->second);
+    };
+
+    std::vector<PreparedAudioOp> ops;
+    ops.reserve(compiled.order.size());
+    for (size_t index : compiled.order) {
+        if (index >= graph.nodes.size()) continue;
+        const core::NodeGraphNode& node = graph.nodes[index];
+        const NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec || spec->domain != core::NodeDomain::Audio) continue;
+        const core::json& params = node.params;
+        PreparedAudioOp op;
+        op.index = index;
+        if (node.type == "midi_clip") {
+            op.kind = AudioOpKind::MidiClip;
+            op.wave = parseWaveKind(params, "wave");
+            op.p0 = std::clamp(paramFloat(params, "length_beats", 4.0f), 0.25f, 64.0f);
+            op.p1 = paramFloat(params, "gain", 0.35f);
+        } else if (node.type == "lfo") {
+            op.kind = AudioOpKind::Lfo;
+            op.wave = parseWaveKind(params, "wave");
+            op.p0 = paramFloat(params, "rate", 0.5f);
+            op.p1 = paramFloat(params, "depth", 1.0f);
+        } else if (node.type == "envelope") {
+            op.kind = AudioOpKind::Envelope;
+            op.p0 = std::max(0.125f, paramFloat(params, "beats", 1.0f));
+            op.p1 = std::max(0.001f, paramFloat(params, "attack", 0.01f));
+            op.p2 = std::max(0.001f, paramFloat(params, "decay", 0.18f));
+            op.p3 = clamp(paramFloat(params, "sustain", 0.65f), 0.0f, 1.0f);
+        } else if (node.type == "oscillator") {
+            op.kind = AudioOpKind::Oscillator;
+            op.wave = parseWaveKind(params, "wave");
+            op.p0 = paramFloat(params, "freq", 220.0f);
+            op.p1 = paramFloat(params, "gain", 0.4f);
+            op.modPortA = resolveInputIdx(index, "freq");
+            op.modPortB = resolveInputIdx(index, "gain");
+        } else if (node.type == "audio_noise") {
+            op.kind = AudioOpKind::AudioNoise;
+            op.p0 = paramFloat(params, "gain", 0.15f);
+        } else if (node.type == "filter") {
+            op.kind = AudioOpKind::Filter;
+            op.p0 = paramFloat(params, "cutoff", 1400.0f);
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "cutoff");
+        } else if (node.type == "gain") {
+            op.kind = AudioOpKind::Gain;
+            op.p0 = paramFloat(params, "gain", 1.0f);
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "gain");
+        } else if (node.type == "audio_output") {
+            op.kind = AudioOpKind::AudioOutput;
+            op.p0 = paramFloat(params, "gain", 1.0f);
+            op.p1 = paramFloat(params, "pan", 0.0f);
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "gain");
+            op.modPortB = resolveInputIdx(index, "pan");
+        } else {
+            continue;
+        }
+        ops.push_back(op);
+    }
+
     double time = startTime;
+    const float dt = 1.0f / static_cast<float>(sampleRate);
+    const double invSampleRate = 1.0 / static_cast<double>(sampleRate);
+    const float maxCutoff = static_cast<float>(sampleRate) * 0.45f;
 
     for (size_t i = 0; i < left.size(); ++i) {
         const float beat = static_cast<float>(time * bpm / 60.0);
-        values.assign(graph.nodes.size(), 0.0f);
         AudioBlock mix;
 
-        auto inputValue = [&](size_t index, const char* port, float fallback) {
-            const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return fallback;
-            const auto cableIt = nodeIt->second.find(port);
-            if (cableIt == nodeIt->second.end()) return fallback;
-            return values[cableIt->second];
-        };
-
-        for (size_t index : compiled.order) {
-            if (index >= graph.nodes.size()) continue;
-            const core::NodeGraphNode& node = graph.nodes[index];
-            const NodeTypeSpec* spec = core::findNodeType(node.type);
-            if (!spec || spec->domain != core::NodeDomain::Audio) continue;
+        for (const PreparedAudioOp& op : ops) {
+            const size_t index = op.index;
             AudioNodeState& state = states[index];
-            const core::json& params = node.params;
-            const float dt = 1.0f / static_cast<float>(sampleRate);
 
-            if (node.type == "midi_clip") {
-                const double lengthBeats =
-                    std::clamp(static_cast<double>(paramFloat(params, "length_beats", 4.0f)),
-                               0.25, 64.0);
+            switch (op.kind) {
+            case AudioOpKind::MidiClip: {
+                const double lengthBeats = static_cast<double>(op.p0);
                 const double localBeat =
                     beat - std::floor(beat / lengthBeats) * lengthBeats;
                 int active = -1;
@@ -846,35 +956,36 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                     }
                     const double freq =
                         440.0 * std::pow(2.0, (note.pitch - 69) / 12.0);
-                    state.midiPhase += freq / static_cast<double>(sampleRate);
+                    state.midiPhase += freq * invSampleRate;
                     state.midiPhase -= std::floor(state.midiPhase);
                     state.midiEnv = std::min(1.0f, state.midiEnv + dt * 80.0f);
-                    const float gain = paramFloat(params, "gain", 0.35f);
                     values[index] =
-                        waveform(paramString(params, "wave", "sine"), state.midiPhase) *
-                        gain * note.velocity * state.midiEnv;
+                        waveformKind(op.wave, state.midiPhase) *
+                        op.p1 * note.velocity * state.midiEnv;
                 } else {
                     state.midiPitch = -1;
                     state.midiEnv = std::max(0.0f, state.midiEnv - dt * 25.0f);
                     values[index] = 0.0f;
                 }
-            } else if (node.type == "lfo") {
-                const double rateHz = paramFloat(params, "rate", 0.5f);
-                state.phase += rateHz / sampleRate;
+                break;
+            }
+            case AudioOpKind::Lfo: {
+                state.phase += static_cast<double>(op.p0) * invSampleRate;
                 state.phase -= std::floor(state.phase);
-                const float depth = paramFloat(params, "depth", 1.0f);
-                values[index] = waveform(paramString(params, "wave", "sine"), state.phase) * depth;
-            } else if (node.type == "envelope") {
-                const double interval = std::max(0.125f, paramFloat(params, "beats", 1.0f));
+                values[index] = waveformKind(op.wave, state.phase) * op.p1;
+                break;
+            }
+            case AudioOpKind::Envelope: {
+                const double interval = static_cast<double>(op.p0);
                 const int trigger = static_cast<int>(std::floor(beat / interval));
                 if (trigger != state.lastTrigger) {
                     state.lastTrigger = trigger;
                     state.envelopeTime = 0.0;
                 }
                 state.envelopeTime += dt;
-                const float attack = std::max(0.001f, paramFloat(params, "attack", 0.01f));
-                const float decay = std::max(0.001f, paramFloat(params, "decay", 0.18f));
-                const float sustain = clamp(paramFloat(params, "sustain", 0.65f), 0.0f, 1.0f);
+                const float attack = op.p1;
+                const float decay = op.p2;
+                const float sustain = op.p3;
                 const double t = state.envelopeTime;
                 if (t < attack)
                     state.envelope = static_cast<float>(t / attack);
@@ -885,52 +996,64 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                     state.envelope = sustain;
                 }
                 values[index] = state.envelope;
-            } else if (node.type == "oscillator") {
-                const QString wave = paramString(params, "wave", "sine");
-                float freq = paramFloat(params, "freq", 220.0f);
-                freq *= clamp(1.0f + inputValue(index, "freq", 0.0f), 0.05f, 8.0f);
+                break;
+            }
+            case AudioOpKind::Oscillator: {
+                float freq = op.p0;
+                const float freqMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                freq *= clamp(1.0f + freqMod, 0.05f, 8.0f);
                 freq = clamp(freq, 10.0f, 12000.0f);
-                float gain = paramFloat(params, "gain", 0.4f);
-                gain *= clamp(inputValue(index, "gain", 1.0f), 0.0f, 1.0f);
-                state.phase += static_cast<double>(freq) / sampleRate;
+                float gain = op.p1;
+                const float gainMod = op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 1.0f;
+                gain *= clamp(gainMod, 0.0f, 1.0f);
+                state.phase += static_cast<double>(freq) * invSampleRate;
                 state.phase -= std::floor(state.phase);
-                values[index] = waveform(wave, state.phase) * gain;
-            } else if (node.type == "audio_noise") {
+                values[index] = waveformKind(op.wave, state.phase) * gain;
+                break;
+            }
+            case AudioOpKind::AudioNoise: {
                 state.rng ^= state.rng << 13;
                 state.rng ^= state.rng >> 17;
                 state.rng ^= state.rng << 5;
                 const float n = static_cast<float>(state.rng & 0xFFFF) / 32768.0f - 1.0f;
-                values[index] = n * paramFloat(params, "gain", 0.15f);
-            } else if (node.type == "filter") {
-                const float input = inputValue(index, "in", 0.0f);
-                float cutoff = paramFloat(params, "cutoff", 1400.0f);
-                cutoff *= clamp(1.0f + inputValue(index, "cutoff", 0.0f), 0.05f, 8.0f);
-                cutoff = clamp(cutoff, 20.0f, static_cast<float>(sampleRate) * 0.45f);
-                const float alpha = 1.0f - std::exp(-2.0f * 3.14159265f * cutoff /
-                                                    static_cast<float>(sampleRate));
+                values[index] = n * op.p0;
+                break;
+            }
+            case AudioOpKind::Filter: {
+                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                float cutoff = op.p0;
+                const float cutMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                cutoff *= clamp(1.0f + cutMod, 0.05f, 8.0f);
+                cutoff = clamp(cutoff, 20.0f, maxCutoff);
+                const float alpha = 1.0f - std::exp(-2.0f * 3.14159265f * cutoff * dt);
                 state.filter += (input - state.filter) * alpha;
                 values[index] = state.filter;
-            } else if (node.type == "gain") {
-                const float input = inputValue(index, "in", 0.0f);
-                const float gain = paramFloat(params, "gain", 1.0f) *
-                                   clamp(inputValue(index, "gain", 1.0f), 0.0f, 1.0f);
+                break;
+            }
+            case AudioOpKind::Gain: {
+                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float gainMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 1.0f;
+                const float gain = op.p0 * clamp(gainMod, 0.0f, 1.0f);
                 values[index] = input * gain;
-            } else if (node.type == "audio_output") {
-                const float input = inputValue(index, "in", 0.0f);
-                const float gain = paramFloat(params, "gain", 1.0f) *
-                                   clamp(inputValue(index, "gain", 1.0f), 0.0f, 1.0f);
-                const float pan = clamp(paramFloat(params, "pan", 0.0f) +
-                                            inputValue(index, "pan", 0.0f),
-                                        -1.0f, 1.0f);
+                break;
+            }
+            case AudioOpKind::AudioOutput: {
+                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float gainMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 1.0f;
+                const float panMod = op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float gain = op.p0 * clamp(gainMod, 0.0f, 1.0f);
+                const float pan = clamp(op.p1 + panMod, -1.0f, 1.0f);
                 const float value = input * gain;
                 mix.left += value * (pan > 0.0f ? 1.0f - pan : 1.0f);
                 mix.right += value * (pan < 0.0f ? 1.0f + pan : 1.0f);
+                break;
+            }
             }
         }
 
         left[i] = std::clamp(mix.left, -1.0f, 1.0f);
         right[i] = std::clamp(mix.right, -1.0f, 1.0f);
-        time += rate / static_cast<double>(sampleRate);
+        time += rate * invSampleRate;
     }
 }
 
@@ -956,6 +1079,7 @@ struct NodeGraphSource {
 
     std::atomic<uint64_t> graphVersion{0};
     std::atomic<bool> staticVisual{false};
+    std::atomic<bool> hasAudioOrMidi{false};
     std::atomic<bool> frameDirty{true};
     std::atomic<bool> textureDirty{true};
     uint64_t audioGraphVersion = 0;
@@ -1026,11 +1150,21 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
         return;
     }
 
+    bool hasAudioOrMidi = false;
+    for (const core::NodeGraphNode& node : graph.nodes) {
+        if (node.type == "audio_output" || node.type == "midi_out" ||
+            node.type == "midi_clock_out") {
+            hasAudioOrMidi = true;
+            break;
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(data->graphMutex);
         data->compiled = std::move(compiled);
         data->graphVersion.fetch_add(1);
     }
+    data->hasAudioOrMidi.store(hasAudioOrMidi);
+    if (!hasAudioOrMidi) data->audioClockValid.store(false);
     data->staticVisual.store(core::nodeGraphIsStatic(graph));
     data->frameDirty.store(true);
     data->textureDirty.store(true);
@@ -1114,33 +1248,42 @@ void nodeTick(void* p, float seconds) {
     double time = data->videoTime.load();
     if (audioRecent) {
         time = data->audioTime.load();
+        data->videoTime.store(time);
     } else {
         time += static_cast<double>(seconds) * rate;
         data->videoTime.store(time);
     }
 
-    std::shared_ptr<const CompiledGraph> compiled;
-    {
-        std::lock_guard<std::mutex> lock(data->graphMutex);
-        compiled = data->compiled;
+    if (!data->staticVisual.load()) {
+        data->frameDirty.store(true);
     }
-    if (!compiled) return;
-
-    const int width = data->width.load();
-    const int height = data->height.load();
-    if (data->staticVisual.load() && !data->frameDirty.load() &&
-        data->frame.width() == width && data->frame.height() == height)
-        return;
-    const double beat = time * data->bpm.load() / 60.0;
-    data->frame = renderVisual(*compiled, time, beat, width, height, data->noiseTile);
-    data->visualTime = time;
-    data->frameDirty.store(false);
-    data->textureDirty.store(true);
 }
 
 void nodeRender(void* p, gs_effect_t*) {
     auto* data = static_cast<NodeGraphSource*>(p);
-    if (!data || data->frame.isNull()) return;
+    if (!data) return;
+
+    const int targetW = data->width.load();
+    const int targetH = data->height.load();
+    const bool sizeChanged =
+        data->frame.isNull() || data->frame.width() != targetW || data->frame.height() != targetH;
+
+    if (data->frameDirty.exchange(false) || sizeChanged) {
+        std::shared_ptr<const CompiledGraph> compiled;
+        {
+            std::lock_guard<std::mutex> lock(data->graphMutex);
+            compiled = data->compiled;
+        }
+        if (compiled) {
+            const double time = data->videoTime.load();
+            const double beat = time * data->bpm.load() / 60.0;
+            data->frame = renderVisual(*compiled, time, beat, targetW, targetH, data->noiseTile);
+            data->visualTime = time;
+            data->textureDirty.store(true);
+        }
+    }
+
+    if (data->frame.isNull()) return;
     const int width = data->frame.width();
     const int height = data->frame.height();
     if (!data->texture || data->textureWidth != width || data->textureHeight != height) {
@@ -1191,6 +1334,17 @@ void audioThreadMain(NodeGraphSource* data) {
     uint64_t timestamp = os_gettime_ns();
 
     while (!data->audioQuit.load()) {
+        if (!data->hasAudioOrMidi.load()) {
+            data->audioClockValid.store(false);
+            timestamp += static_cast<uint64_t>(AUDIO_OUTPUT_FRAMES) * 1000000000ull /
+                         static_cast<uint64_t>(kSampleRate);
+            next += std::chrono::microseconds(static_cast<long long>(AUDIO_OUTPUT_FRAMES) *
+                                              1000000ll / static_cast<long long>(kSampleRate));
+            const auto now = std::chrono::steady_clock::now();
+            if (next < now - std::chrono::milliseconds(200)) next = now;
+            std::this_thread::sleep_until(next);
+            continue;
+        }
         std::shared_ptr<const CompiledGraph> compiled;
         {
             std::lock_guard<std::mutex> lock(data->graphMutex);

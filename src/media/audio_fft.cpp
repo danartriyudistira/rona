@@ -156,9 +156,19 @@ void FftAnalyzer::reset() {
 
 void FftAnalyzer::computeFrame() {
     if (!setup_ || !alignedIn_ || !alignedOut_ || !alignedWork_) return;
+    float maxAbs = 0.0f;
     for (int i = 0; i < kFftSize; ++i) {
         const int idx = (writePos_ + i) & (kFftSize - 1);
-        alignedIn_[i] = ring_[idx] * hann_[i];
+        const float sample = ring_[idx];
+        maxAbs = std::max(maxAbs, std::fabs(sample));
+        alignedIn_[i] = sample * hann_[i];
+    }
+    if (maxAbs < 1e-6f) {
+        for (int b = 0; b < 3; ++b) {
+            bands_[b] *= 0.75f;
+            if (bands_[b] < 0.002f) bands_[b] = 0.0f;
+        }
+        return;
     }
     pffft_transform_ordered(setup_, alignedIn_, alignedOut_, alignedWork_, PFFFT_FORWARD);
     const std::array<float, 3> target = computeBandsFromSpectrum(alignedOut_, sampleRate_);

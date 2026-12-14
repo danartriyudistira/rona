@@ -132,17 +132,17 @@ QImage renderHyperCube(const HyperCubeSettings& settings, double time, double be
 
     // Faces, back to front.
     if (settings.faces) {
-        std::vector<std::pair<float, int>> order;
-        order.reserve(kQuadCount);
+        std::array<std::pair<float, int>, kQuadCount> order{};
         for (int q = 0; q < kQuadCount; ++q) {
             float depth = 0.0f;
             for (int k = 0; k < 4; ++k)
                 depth += projected[static_cast<size_t>(kQuads[q][k])].depth;
-            order.emplace_back(depth * 0.25f, q);
+            order[static_cast<size_t>(q)] = {depth * 0.25f, q};
         }
         std::sort(order.begin(), order.end());
         for (const auto& [depth, index] : order) {
             QPolygonF polygon;
+            polygon.reserve(4);
             float alpha = 0.0f;
             for (int k = 0; k < 4; ++k) {
                 const ScreenVertex& vertex = projected[static_cast<size_t>(kQuads[index][k])];
@@ -160,19 +160,24 @@ QImage renderHyperCube(const HyperCubeSettings& settings, double time, double be
 
     // Edges: unique vertex pairs from the quads, so the tesseract reads as a wireframe.
     if (settings.edges) {
-        QSet<quint64> seen;
-        std::vector<std::pair<int, int>> edges;
-        for (int q = 0; q < kQuadCount; ++q) {
-            for (int k = 0; k < 4; ++k) {
-                int a = kQuads[q][k];
-                int b = kQuads[q][(k + 1) % 4];
-                if (a > b) std::swap(a, b);
-                const quint64 key = (static_cast<quint64>(a) << 32) | static_cast<quint64>(b);
-                if (seen.contains(key)) continue;
-                seen.insert(key);
-                edges.emplace_back(a, b);
+        static const std::vector<std::pair<int, int>> kBaseEdges = [] {
+            QSet<quint64> seen;
+            std::vector<std::pair<int, int>> list;
+            list.reserve(32);
+            for (int q = 0; q < kQuadCount; ++q) {
+                for (int k = 0; k < 4; ++k) {
+                    int a = kQuads[q][k];
+                    int b = kQuads[q][(k + 1) % 4];
+                    if (a > b) std::swap(a, b);
+                    const quint64 key = (static_cast<quint64>(a) << 32) | static_cast<quint64>(b);
+                    if (seen.contains(key)) continue;
+                    seen.insert(key);
+                    list.emplace_back(a, b);
+                }
             }
-        }
+            return list;
+        }();
+        std::vector<std::pair<int, int>> edges = kBaseEdges;
         std::sort(edges.begin(), edges.end(), [&](const auto& lhs, const auto& rhs) {
             const float la = projected[static_cast<size_t>(lhs.first)].depth +
                              projected[static_cast<size_t>(lhs.second)].depth;

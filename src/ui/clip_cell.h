@@ -93,6 +93,7 @@ private:
     QString name_;
     QString kind_;
     QPixmap thumbnail_;
+    QPixmap scaledThumbnail_;
     QLineEdit* nameEdit_ = nullptr;
 };
 

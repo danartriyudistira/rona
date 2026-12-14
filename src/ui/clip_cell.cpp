@@ -103,6 +103,12 @@ void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
     name_ = name;
     kind_ = kind;
     thumbnail_ = thumbnail;
+    if (hasClip_ && !thumbnail_.isNull()) {
+        scaledThumbnail_ = thumbnail_.scaled(QSize(metrics::kCellWidth, metrics::kThumbHeight),
+                                             Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    } else {
+        scaledThumbnail_ = QPixmap();
+    }
     if (!hasClip_) {
         preview_ = false;
         selected_ = false;
@@ -167,12 +173,10 @@ void ClipCell::paintEvent(QPaintEvent*) {
 
     painter.fillRect(thumb, token("bg.cell"));
 
-    if (hasClip_ && !thumbnail_.isNull()) {
-        const QPixmap scaled = thumbnail_.scaled(thumb.size(), Qt::KeepAspectRatio,
-                                                 Qt::SmoothTransformation);
-        const QPoint topLeft(thumb.x() + (thumb.width() - scaled.width()) / 2,
-                             thumb.y() + (thumb.height() - scaled.height()) / 2);
-        painter.drawPixmap(topLeft, scaled);
+    if (hasClip_ && !scaledThumbnail_.isNull()) {
+        const QPoint topLeft(thumb.x() + (thumb.width() - scaledThumbnail_.width()) / 2,
+                             thumb.y() + (thumb.height() - scaledThumbnail_.height()) / 2);
+        painter.drawPixmap(topLeft, scaledThumbnail_);
     }
 
     if (colorTag_ > 0) {

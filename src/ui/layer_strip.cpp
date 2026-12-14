@@ -167,6 +167,12 @@ void LayerStrip::setModel(const core::Layer& layer, bool selected, bool active, 
 void LayerStrip::setMonitorPixmap(const QPixmap& pixmap) {
     if (monitor_.cacheKey() == pixmap.cacheKey()) return;
     monitor_ = pixmap;
+    if (!monitor_.isNull()) {
+        scaledMonitor_ = monitor_.scaled(kMonitorRect.size(), Qt::KeepAspectRatio,
+                                         Qt::SmoothTransformation);
+    } else {
+        scaledMonitor_ = QPixmap();
+    }
     update();
 }
 
@@ -263,12 +269,10 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     drawCaret(painter, kBlendRect, token("text.dim"));
 
     painter.fillRect(kMonitorRect, token("bg.cell"));
-    if (!monitor_.isNull()) {
-        const QPixmap scaled = monitor_.scaled(kMonitorRect.size(), Qt::KeepAspectRatio,
-                                              Qt::SmoothTransformation);
-        painter.drawPixmap(kMonitorRect.x() + (kMonitorRect.width() - scaled.width()) / 2,
-                           kMonitorRect.y() + (kMonitorRect.height() - scaled.height()) / 2,
-                           scaled);
+    if (!scaledMonitor_.isNull()) {
+        painter.drawPixmap(kMonitorRect.x() + (kMonitorRect.width() - scaledMonitor_.width()) / 2,
+                           kMonitorRect.y() + (kMonitorRect.height() - scaledMonitor_.height()) / 2,
+                           scaledMonitor_);
     }
 
     // Right block: sync / autopilot / transport.

@@ -15,6 +15,7 @@
 #include <QListView>
 #include <QMenu>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
@@ -36,11 +37,18 @@ namespace rona::ui {
 namespace {
 
 bool isSupportedFile(const QString& path) {
-    static const QStringList suffixes = {
-        "mov", "mp4",  "m4v",  "mkv",  "webm", "avi",  "mxf",  "mp3", "wav",
-        "ogg", "aac",  "flac", "m4a",  "opus", "png",  "jpg",  "jpeg", "gif",
-        "webp", "bmp",  "html", "htm"};
-    return suffixes.contains(QFileInfo(path).suffix().toLower());
+    static const QSet<QString> suffixes = {
+        QStringLiteral("mov"),  QStringLiteral("mp4"),  QStringLiteral("m4v"),
+        QStringLiteral("mkv"),  QStringLiteral("webm"), QStringLiteral("avi"),
+        QStringLiteral("mxf"),  QStringLiteral("mp3"),  QStringLiteral("wav"),
+        QStringLiteral("ogg"),  QStringLiteral("aac"),  QStringLiteral("flac"),
+        QStringLiteral("m4a"),  QStringLiteral("opus"), QStringLiteral("png"),
+        QStringLiteral("jpg"),  QStringLiteral("jpeg"), QStringLiteral("gif"),
+        QStringLiteral("webp"), QStringLiteral("bmp"),  QStringLiteral("html"),
+        QStringLiteral("htm")};
+    const int dot = path.lastIndexOf(QLatin1Char('.'));
+    if (dot < 0 || dot + 1 >= path.size()) return false;
+    return suffixes.contains(path.mid(dot + 1).toLower());
 }
 
 QString cleanedDirectory(const QString& path) {
@@ -204,13 +212,6 @@ public:
                     return folderGlyph();
                 }
                 if (role == Qt::DecorationRole) return fileGlyph();
-            }
-        }
-        if (role == Qt::DecorationRole && index.isValid()) {
-            auto* fs = qobject_cast<QFileSystemModel*>(sourceModel());
-            if (fs) {
-                const QModelIndex source = mapToSource(index);
-                return fs->isDir(source) ? folderGlyph() : fileGlyph();
             }
         }
         return QSortFilterProxyModel::data(index, role);

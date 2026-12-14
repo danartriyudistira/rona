@@ -19,32 +19,46 @@ TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
 }
 
 void TrimBar::setDuration(double seconds) {
-    duration_ = std::max(0.0, seconds);
-    if (duration_ > 0.0) {
-        in_ = std::clamp(in_, 0.0, duration_);
-        out_ = std::clamp(out_ > 0.0 ? out_ : duration_, 0.0, duration_);
-        if (out_ <= in_) out_ = std::min(duration_, in_ + 0.05);
+    const double nextDur = std::max(0.0, seconds);
+    double nextIn = in_;
+    double nextOut = out_;
+    if (nextDur > 0.0) {
+        nextIn = std::clamp(nextIn, 0.0, nextDur);
+        nextOut = std::clamp(nextOut > 0.0 ? nextOut : nextDur, 0.0, nextDur);
+        if (nextOut <= nextIn) nextOut = std::min(nextDur, nextIn + 0.05);
     }
+    if (std::fabs(duration_ - nextDur) < 1e-4 && std::fabs(in_ - nextIn) < 1e-4 &&
+        std::fabs(out_ - nextOut) < 1e-4)
+        return;
+    duration_ = nextDur;
+    in_ = nextIn;
+    out_ = nextOut;
     update();
 }
 
 void TrimBar::setRange(double in_point, double out_point) {
-    in_ = std::max(0.0, in_point);
-    out_ = out_point > 0.0 ? out_point : duration_;
+    double nextIn = std::max(0.0, in_point);
+    double nextOut = out_point > 0.0 ? out_point : duration_;
     if (duration_ > 0.0) {
-        in_ = std::clamp(in_, 0.0, duration_);
-        out_ = std::clamp(out_, 0.0, duration_);
-        if (out_ <= in_) out_ = std::min(duration_, in_ + 0.05);
+        nextIn = std::clamp(nextIn, 0.0, duration_);
+        nextOut = std::clamp(nextOut, 0.0, duration_);
+        if (nextOut <= nextIn) nextOut = std::min(duration_, nextIn + 0.05);
     }
+    if (std::fabs(in_ - nextIn) < 1e-4 && std::fabs(out_ - nextOut) < 1e-4) return;
+    in_ = nextIn;
+    out_ = nextOut;
     update();
 }
 
 void TrimBar::setPlayhead(double seconds) {
-    playhead_ = std::max(0.0, seconds);
+    const double next = std::max(0.0, seconds);
+    if (std::fabs(playhead_ - next) < 1e-3) return;
+    playhead_ = next;
     update();
 }
 
 void TrimBar::setCuePoints(const std::vector<float>& cues) {
+    if (cues_ == cues) return;
     cues_ = cues;
     update();
 }

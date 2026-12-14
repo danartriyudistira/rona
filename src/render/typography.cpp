@@ -258,22 +258,26 @@ QImage renderTypography(const TypographySettings& settings, double time, double 
         copies = std::max(1, static_cast<int>(std::ceil(width / marqueeSpan)) + 1);
     }
 
+    float lastAlpha = 1.0f;
     for (int copy = 0; copy < copies; ++copy) {
         const float baseX = marquee ? marqueeStart + copy * marqueeSpan : blockX;
         for (const Glyph& glyph : layout.glyphs) {
             const MotionState motion = motionFor(glyph.index, count, settings, t, em);
             if (motion.alpha <= 0.02f) continue;
-            painter.save();
-            painter.setOpacity(motion.alpha);
+            if (std::fabs(motion.alpha - lastAlpha) > 1e-4f) {
+                painter.setOpacity(motion.alpha);
+                lastAlpha = motion.alpha;
+            }
+            painter.resetTransform();
             painter.translate(baseX + glyph.origin.x() + motion.dx,
                               blockY + glyph.origin.y() + motion.dy);
             if (motion.rotation != 0.0f) painter.rotate(motion.rotation);
             if (motion.scaleX != 1.0f || motion.scaleY != 1.0f)
                 painter.scale(motion.scaleX, motion.scaleY);
             painter.fillPath(glyph.path, fill);
-            painter.restore();
         }
     }
+    painter.resetTransform();
 
     if (settings.motion == 2) {
         // Typewriter caret follows the last revealed glyph.
