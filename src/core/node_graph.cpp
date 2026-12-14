@@ -290,6 +290,12 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
     out.push_back(audioNode("midi_clock_out", "MIDI Clock Out", {}, {}, {}));
     out.back().category = NodeCategory::Midi;
 
+    out.push_back(visualNode(
+        "frame", "Group Frame", {}, {},
+        {textParam("title", "Title", "Group"),
+         colorParam("color", "Color", "#3A7F6E"),
+         textParam("comment", "Comment", "")}));
+
     return out;
 }
 
@@ -527,7 +533,7 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         const json& params = node.params;
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
-            node.type == "transform" || node.type == "output") {
+            node.type == "transform" || node.type == "output" || node.type == "frame") {
             continue;
         }
         if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {

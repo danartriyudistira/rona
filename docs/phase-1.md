@@ -405,6 +405,26 @@ Polish kabel dan port (backlog P0-6):
 - Test hook: `RONA_NODES_CABLES=1` membangun graph 50 node + 48 kabel dan mengukur waktu
   render per frame pada mode Orthogonal dan Bezier (`< 16.6 ms` / 60 fps).
 
+## Node Editor: group/comment frame + collapse node body - selesai
+
+Group Frame dan collapse body kartu node (backlog P0-7):
+
+- **Group Frame (`type = "frame"`)**: node frame berlatar semi-transparan dengan parameter
+  `title`, `color`, dan `comment`, dapat dibuat lewat tombol **Group** di toolbar (otomatis
+  membungkus bounding box node yang sedang dipilih dengan margin rapi), menu klik kanan
+  **Group in frame** / **Add Group Frame**, atau Search Palette.
+- **Ikut menggeser isi**: frame digambar pada pass paling belakang (di bawah kabel dan
+  operator), dapat di-resize dari sudut kanan bawah, dan saat di-drag atau di-nudge dengan
+  tombol panah otomatis membawa semua node yang titik tengahnya berada di dalam area frame.
+- **Collapse node body**: setiap kartu operator memiliki tombol chevron (`▾`/`▸`) di sisi
+  kiri header (dan opsi klik kanan **Collapse body**) yang menyimpan `data["collapsed"]`.
+  Saat terlipat, tinggi kartu menyusut menjadi strip header `34 px`, soket port merapat ke
+  tengah tepi kiri/kanan sehingga kabel tetap terhubung, dan seluruh parameter di inspector
+  tetap utuh.
+- Test hook: `RONA_NODES_FRAME_GROUP=1` membungkus 2 node ke dalam Group Frame, me-nudge
+  frame untuk memverifikasi kedua node ikut bergeser, serta melipat body node dan
+  memverifikasi parameter tetap tersimpan.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

@@ -54,6 +54,12 @@ panel, kategori Visual/Audio/MIDI.
   Bezier mulus vs jalur orthogonal 90° untuk kabel dan drag preview), highlight jalur
   kabel saat hover di atas kabel maupun node yang terhubung, serta label port yang hanya
   muncul saat hover.
+- **Group/comment frame + collapse node body ? SELESAI** (P0-7): tipe node `frame`
+  (**Group Frame**: `title`, `color`, `comment`, dapat di-resize, digambar di belakang
+  kabel/node, dan ikut menggeser seluruh node di dalamnya saat di-drag atau di-nudge),
+  tombol **Group** di toolbar & menu konteks, serta chevron collapse (`▾`/`▸`) di kiri
+  header kartu node yang melipat body kartu menjadi strip kompak tanpa menghapus parameter
+  maupun koneksi kabel.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.

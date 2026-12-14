@@ -67,10 +67,12 @@ constexpr int kNodeMinWidth = 160;
 constexpr int kNodeMinHeight = 70;
 
 int defaultNodeWidth(const std::string& type) {
+    if (type == "frame") return 340;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
 
 int defaultNodeHeight(const std::string& type) {
+    if (type == "frame") return 220;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
     return 0; // computed from ports
@@ -742,6 +744,7 @@ public:
     bool orthogonalCables() const { return orthogonalCables_; }
     void nudgeSelection(float dx, float dy) { nudgeSelected(dx, dy); }
     void alignSelection(AlignMode mode) { applyAlignment(mode); }
+    void groupSelectedInFrame() { createFrameAroundSelection(); }
     QString nodeError(uint32_t id) const {
         const auto it = nodeErrors_.find(id);
         return it != nodeErrors_.end() ? it->second : QString();
@@ -873,13 +876,64 @@ protected:
         return node.data.is_object() && node.data.value("lock", false);
     }
 
+    bool nodeCollapsed(const core::NodeGraphNode& node) const {
+        return node.data.is_object() && node.data.value("collapsed", false);
+    }
+
+    static QRect collapseRect(const QRect& nodeRect) {
+        return QRect(nodeRect.left() + 6, nodeRect.top() + 8, 12, 14);
+    }
+
+    void createFrameAroundSelection() {
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        QRectF bounds;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (!ids.count(graph_.nodes[i].id) || graph_.nodes[i].type == "frame") continue;
+            const QRectF r(nodeRect(i));
+            bounds = bounds.isNull() ? r : bounds.united(r);
+        }
+        if (bounds.isNull()) {
+            bounds = QRectF(lastMouseGraph_.x(), lastMouseGraph_.y(), 320.0, 200.0);
+        } else {
+            bounds = bounds.adjusted(-28.0, -42.0, 28.0, 28.0);
+            bounds.setWidth(std::max(180.0, bounds.width()));
+            bounds.setHeight(std::max(120.0, bounds.height()));
+        }
+        const core::NodeTypeSpec* spec = core::findNodeType("frame");
+        if (!spec) return;
+        core::NodeGraphNode frame;
+        frame.id = graph_.nextNodeId();
+        frame.type = "frame";
+        frame.x = static_cast<float>(bounds.x());
+        frame.y = static_cast<float>(bounds.y());
+        frame.width = static_cast<float>(bounds.width());
+        frame.height = static_cast<float>(bounds.height());
+        frame.params = core::defaultParams(*spec);
+        frame.data = core::json::object();
+        graph_.nodes.insert(graph_.nodes.begin(), frame);
+        selection_.clear();
+        selection_.insert(frame.id);
+        selected_ = frame.id;
+        if (onSelection_) onSelection_();
+        changed();
+    }
+
     static float snapCoord(float v) {
         return std::round(v / 24.0f) * 24.0f;
     }
 
     void nudgeSelected(float dx, float dy) {
-        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        std::unordered_set<uint32_t> ids = activeSelectionIds();
         if (ids.empty()) return;
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (!ids.count(graph_.nodes[i].id) || graph_.nodes[i].type != "frame") continue;
+            const QRect fRect = nodeRect(i);
+            for (size_t j = 0; j < graph_.nodes.size(); ++j) {
+                if (i == j || graph_.nodes[j].type == "frame") continue;
+                if (fRect.contains(nodeRect(j).center()))
+                    ids.insert(graph_.nodes[j].id);
+            }
+        }
         bool moved = false;
         for (core::NodeGraphNode& node : graph_.nodes) {
             if (!ids.count(node.id) || nodeLocked(node)) continue;
@@ -1206,6 +1260,23 @@ protected:
                     changed();
                 }
             });
+            if (node.type != "frame") {
+                QAction* collapse = menu.addAction(QStringLiteral("Collapse body"));
+                collapse->setCheckable(true);
+                collapse->setChecked(nodeCollapsed(node));
+                connect(collapse, &QAction::triggered, this, [this, id](bool on) {
+                    if (core::NodeGraphNode* target = graph_.findNode(id)) {
+                        if (!target->data.is_object()) target->data = core::json::object();
+                        target->data["collapsed"] = on;
+                        changed();
+                    }
+                });
+            }
+            if (activeSelectionIds().size() >= 1 && node.type != "frame") {
+                QAction* frameSel = menu.addAction(QStringLiteral("Group in frame"));
+                connect(frameSel, &QAction::triggered, this,
+                        [this] { createFrameAroundSelection(); });
+            }
             menu.addSeparator();
             QAction* copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"));
             connect(copyAct, &QAction::triggered, this, [this] { copySelection(); });
@@ -1276,6 +1347,11 @@ protected:
                 connect(pasteHere, &QAction::triggered, this,
                         [this, pos] { pasteSelection(QPointF(pos)); });
             }
+            menu.addSeparator();
+            QAction* addFrameHere = menu.addAction(QStringLiteral("Add Group Frame"));
+            connect(addFrameHere, &QAction::triggered, this, [this, pos] {
+                if (onAddNode_) onAddNode_(QStringLiteral("frame"), QPointF(pos));
+            });
         }
         menu.exec(global);
     }
@@ -1312,14 +1388,22 @@ protected:
         const int flagsNode = hitNode(pos);
         if (flagsNode >= 0) {
             const QRect rect = nodeRect(static_cast<size_t>(flagsNode));
-            const char* keys[] = {"bypass", "view", "lock"};
-            for (int f = 0; f < 3; ++f) {
-                if (!flagRect(rect, f).contains(pos)) continue;
-                core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(flagsNode)];
-                if (!node.data.is_object()) node.data = core::json::object();
-                node.data[keys[f]] = !node.data.value(keys[f], false);
+            core::NodeGraphNode& fNode = graph_.nodes[static_cast<size_t>(flagsNode)];
+            if (fNode.type != "frame" && collapseRect(rect).contains(pos)) {
+                if (!fNode.data.is_object()) fNode.data = core::json::object();
+                fNode.data["collapsed"] = !fNode.data.value("collapsed", false);
                 changed();
                 return;
+            }
+            if (fNode.type != "frame") {
+                const char* keys[] = {"bypass", "view", "lock"};
+                for (int f = 0; f < 3; ++f) {
+                    if (!flagRect(rect, f).contains(pos)) continue;
+                    if (!fNode.data.is_object()) fNode.data = core::json::object();
+                    fNode.data[keys[f]] = !fNode.data.value(keys[f], false);
+                    changed();
+                    return;
+                }
             }
         }
 
@@ -1373,6 +1457,7 @@ protected:
         }
 
         for (size_t i = graph_.nodes.size(); i-- > 0;) {
+            if (graph_.nodes[i].type != "frame" && nodeCollapsed(graph_.nodes[i])) continue;
             const QRect r = nodeRect(i);
             if (QRect(r.right() - 14, r.bottom() - 14, 14, 14).contains(pos)) {
                 resizingNode_ = static_cast<int>(i);
@@ -1468,8 +1553,19 @@ protected:
             }
             dragStartGraph_ = toGraph(screen);
             dragNodes_.clear();
+            std::unordered_set<uint32_t> movingIds = selection_;
             for (size_t i = 0; i < graph_.nodes.size(); ++i) {
-                if (!selection_.count(graph_.nodes[i].id)) continue;
+                if (!selection_.count(graph_.nodes[i].id) || graph_.nodes[i].type != "frame")
+                    continue;
+                const QRect fRect = nodeRect(i);
+                for (size_t j = 0; j < graph_.nodes.size(); ++j) {
+                    if (i == j || graph_.nodes[j].type == "frame") continue;
+                    if (fRect.contains(nodeRect(j).center()))
+                        movingIds.insert(graph_.nodes[j].id);
+                }
+            }
+            for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+                if (!movingIds.count(graph_.nodes[i].id)) continue;
                 dragNodes_.emplace_back(static_cast<int>(i), graph_.nodes[i].x,
                                         graph_.nodes[i].y);
             }
@@ -1951,6 +2047,12 @@ private:
 
     QRect nodeRect(size_t index) const {
         const core::NodeGraphNode& node = graph_.nodes[index];
+        const int width = node.width > 0.0f ? static_cast<int>(node.width)
+                                            : defaultNodeWidth(node.type);
+        if (node.type != "frame" && nodeCollapsed(node)) {
+            return QRect(static_cast<int>(node.x), static_cast<int>(node.y), width,
+                         kNodeHeader + 4);
+        }
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         const size_t rows = spec ? std::max(spec->inputs.size(), spec->outputs.size()) : 1;
         const int defaultHeight = defaultNodeHeight(node.type);
@@ -1959,12 +2061,19 @@ private:
             (viewOn && spec && spec->domain == core::NodeDomain::Visual) ? 54 : 0;
         const int computedHeight =
             kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + viewExtra + kNodeFooter;
-        const int width = node.width > 0.0f ? static_cast<int>(node.width)
-                                            : defaultNodeWidth(node.type);
         const int height = node.height > 0.0f
                                ? static_cast<int>(node.height)
                                : std::max(computedHeight, defaultHeight);
         return QRect(static_cast<int>(node.x), static_cast<int>(node.y), width, height);
+    }
+
+    int portCenterY(size_t nodeIndex, int row) const {
+        const core::NodeGraphNode& node = graph_.nodes[nodeIndex];
+        const QRect rect = nodeRect(nodeIndex);
+        if (node.type != "frame" && nodeCollapsed(node)) {
+            return rect.center().y();
+        }
+        return rect.top() + kNodeHeader + 12 + row * kPortRow;
     }
 
     QRect midiGridRect(const QRect& nodeRect) const {
@@ -2040,9 +2149,8 @@ private:
         }
         const QRect fromRect = nodeRect(*fromIndex);
         const QRect toRect = nodeRect(*toIndex);
-        *from = QPoint(fromRect.right(), fromRect.top() + kNodeHeader + 12 +
-                                            fromRow * kPortRow);
-        *to = QPoint(toRect.left(), toRect.top() + kNodeHeader + 12 + toRow * kPortRow);
+        *from = QPoint(fromRect.right(), portCenterY(*fromIndex, fromRow));
+        *to = QPoint(toRect.left(), portCenterY(*toIndex, toRow));
         *path = buildWirePath(*from, *to, orthogonalCables_);
         *type = foundType;
         return true;
@@ -2059,7 +2167,7 @@ private:
             if (ports[i].name == hit.port) row = static_cast<int>(i);
         const QRect rect = nodeRect(hit.nodeIndex);
         return QPointF(hit.output ? rect.right() : rect.left(),
-                       rect.top() + kNodeHeader + 12 + row * kPortRow);
+                       portCenterY(hit.nodeIndex, row));
     }
 
     int cableAt(const QPoint& pos) const {
@@ -2077,7 +2185,13 @@ private:
     }
 
     int hitNode(const QPoint& pos) const {
+        // Non-frame nodes sit visually above group frames; check them first.
         for (size_t i = graph_.nodes.size(); i-- > 0;) {
+            if (graph_.nodes[i].type == "frame") continue;
+            if (nodeRect(i).contains(pos)) return static_cast<int>(i);
+        }
+        for (size_t i = graph_.nodes.size(); i-- > 0;) {
+            if (graph_.nodes[i].type != "frame") continue;
             if (nodeRect(i).contains(pos)) return static_cast<int>(i);
         }
         return -1;
@@ -2086,19 +2200,18 @@ private:
     PortHit hitPort(const QPoint& pos) const {
         for (size_t i = 0; i < graph_.nodes.size(); ++i) {
             const core::NodeGraphNode& node = graph_.nodes[i];
+            if (node.type == "frame") continue;
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
             for (size_t p = 0; p < spec->inputs.size(); ++p) {
-                const QPoint center(rect.left(), rect.top() + kNodeHeader + 12 +
-                                                    static_cast<int>(p) * kPortRow);
+                const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
                 if ((pos - center).manhattanLength() <= 10)
                     return PortHit{true, false, i, spec->inputs[p].name,
                                    spec->inputs[p].type};
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
-                const QPoint center(rect.right(), rect.top() + kNodeHeader + 12 +
-                                                     static_cast<int>(p) * kPortRow);
+                const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
                 if ((pos - center).manhattanLength() <= 10)
                     return PortHit{true, true, i, spec->outputs[p].name,
                                    spec->outputs[p].type};
@@ -2548,6 +2661,65 @@ private:
         const QRect visibleAligned = visibleGraph.normalized().toAlignedRect().adjusted(
             -48, -48, 48, 48);
 
+        // 0. Group/comment frames sit behind cables and operator nodes.
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            const core::NodeGraphNode& node = graph_.nodes[i];
+            if (node.type != "frame") continue;
+            const QRect rect = nodeRect(i);
+            if (!rect.intersects(visibleAligned)) continue;
+            const bool selected =
+                selection_.count(node.id) != 0 || node.id == selected_;
+            const bool hovered = static_cast<int>(i) == hoverNode_;
+            const QColor baseColor = thumbColor(node.params, "color", "#3A7F6E");
+            QColor fill = baseColor;
+            fill.setAlpha(selected ? 46 : 28);
+            QColor headerFill = baseColor;
+            headerFill.setAlpha(selected ? 120 : 85);
+            QColor border = selected ? baseColor.lighter(145)
+                            : hovered ? baseColor.lighter(120)
+                                      : baseColor;
+            border.setAlpha(selected ? 235 : 170);
+
+            painter.setPen(QPen(border, selected ? 2.0 : 1.3));
+            painter.setBrush(fill);
+            painter.drawRoundedRect(rect, 7, 7);
+
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(headerFill);
+            painter.drawRoundedRect(
+                QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2, kNodeHeader), 6, 6);
+            painter.fillRect(
+                QRect(rect.left() + 1, rect.top() + kNodeHeader - 5, rect.width() - 2, 5),
+                headerFill);
+
+            QFont f = painter.font();
+            f.setPixelSize(11);
+            f.setBold(true);
+            painter.setFont(f);
+            painter.setPen(QColor("#F2F5F7"));
+            const QString title = thumbStr(node.params, "title", "Group");
+            painter.drawText(QRect(rect.left() + 10, rect.top(), rect.width() - 20, kNodeHeader),
+                             Qt::AlignVCenter | Qt::AlignLeft, title);
+
+            const QString comment = thumbStr(node.params, "comment", "");
+            if (!comment.isEmpty()) {
+                f.setPixelSize(9);
+                f.setBold(false);
+                painter.setFont(f);
+                painter.setPen(QColor(235, 240, 245, 190));
+                painter.drawText(rect.adjusted(10, kNodeHeader + 6, -10, -10),
+                                 Qt::AlignTop | Qt::AlignLeft | Qt::TextWordWrap, comment);
+            }
+
+            if (selected || hovered) {
+                painter.setPen(QPen(border, 1.0));
+                for (int k = 1; k <= 3; ++k) {
+                    painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
+                                     rect.right() - 2, rect.bottom() - k * 3);
+                }
+            }
+        }
+
         // Cables first, so nodes sit on top of the wires.
         const uint32_t hoveredNodeId =
             (hoverNode_ >= 0 && hoverNode_ < static_cast<int>(graph_.nodes.size()))
@@ -2619,8 +2791,7 @@ private:
                             type = spec->outputs[i].type;
                         }
                 const QRect rect = nodeRect(*fromIndex);
-                const QPoint a(rect.right(), rect.top() + kNodeHeader + 12 +
-                                                    row * kPortRow);
+                const QPoint a(rect.right(), portCenterY(*fromIndex, row));
                 const QPainterPath path = buildWirePath(a, cableTo_, orthogonalCables_);
                 // No fill: the brush may still hold the last cable's endpoint colour, and
                 // an unreset brush turns the whole cubic into a solid band while dragging.
@@ -2635,6 +2806,7 @@ private:
 
         for (size_t i = 0; i < graph_.nodes.size(); ++i) {
             const core::NodeGraphNode& node = graph_.nodes[i];
+            if (node.type == "frame") continue;
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
@@ -2643,6 +2815,7 @@ private:
                 selection_.count(node.id) != 0 || node.id == selected_;
             const bool hovered = static_cast<int>(i) == hoverNode_;
             const bool bypass = node.data.is_object() && node.data.value("bypass", false);
+            const bool collapsed = nodeCollapsed(node);
             const auto errIt = nodeErrors_.find(node.id);
             const bool hasError = (errIt != nodeErrors_.end());
             const QColor accent = categoryColor(spec->category);
@@ -2672,26 +2845,49 @@ private:
             painter.setPen(Qt::NoPen);
             painter.setBrush(headerTint);
             painter.drawRoundedRect(QRect(rect.left() + 1, rect.top() + 1,
-                                          rect.width() - 2, kNodeHeader),
+                                          rect.width() - 2, collapsed ? rect.height() - 2 : kNodeHeader),
                                     5, 5);
-            painter.fillRect(QRect(rect.left() + 1, rect.top() + kNodeHeader - 5,
-                                   rect.width() - 2, 5),
-                             headerTint);
+            if (!collapsed) {
+                painter.fillRect(QRect(rect.left() + 1, rect.top() + kNodeHeader - 5,
+                                       rect.width() - 2, 5),
+                                 headerTint);
+            }
             painter.fillRect(QRect(rect.left() + 1, rect.top() + 5, 3, rect.height() - 10),
                              QColor(accent.red(), accent.green(), accent.blue(),
                                     bypass ? 90 : 200));
-            QColor footerFill("#111315");
-            painter.setBrush(footerFill);
-            painter.drawRoundedRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
-                                          rect.width() - 2, kNodeFooter - 1),
-                                    4, 4);
-            painter.fillRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
-                                   rect.width() - 2, 4),
-                             footerFill);
+            if (!collapsed) {
+                QColor footerFill("#111315");
+                painter.setBrush(footerFill);
+                painter.drawRoundedRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
+                                              rect.width() - 2, kNodeFooter - 1),
+                                        4, 4);
+                painter.fillRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
+                                       rect.width() - 2, 4),
+                                 footerFill);
 
-            painter.setPen(QPen(QColor("#24272B"), 1.0));
-            painter.drawLine(rect.left() + 3, rect.bottom() - kNodeFooter,
-                             rect.right(), rect.bottom() - kNodeFooter);
+                painter.setPen(QPen(QColor("#24272B"), 1.0));
+                painter.drawLine(rect.left() + 3, rect.bottom() - kNodeFooter,
+                                 rect.right(), rect.bottom() - kNodeFooter);
+            }
+
+            // Collapse chevron in the header's left slot.
+            {
+                const QRect cRect = collapseRect(rect);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor("#A7ADB4"));
+                QPolygonF tri;
+                const QPointF c = cRect.center();
+                if (collapsed) {
+                    tri << QPointF(c.x() - 2.5, c.y() - 3.5)
+                        << QPointF(c.x() + 3.0, c.y())
+                        << QPointF(c.x() - 2.5, c.y() + 3.5);
+                } else {
+                    tri << QPointF(c.x() - 3.5, c.y() - 2.0)
+                        << QPointF(c.x() + 3.5, c.y() - 2.0)
+                        << QPointF(c.x(), c.y() + 3.0);
+                }
+                painter.drawPolygon(tri);
+            }
 
             QFont font = painter.font();
             font.setPixelSize(11);
@@ -2699,8 +2895,8 @@ private:
             painter.setFont(font);
             painter.setPen(bypass ? QColor("#8A8F96") : QColor("#E4E7EA"));
             const QString title = painter.fontMetrics().elidedText(
-                nodeTitle(*spec), Qt::ElideRight, rect.width() - 66);
-            painter.drawText(QRect(rect.left() + 11, rect.top(), rect.width() - 58,
+                nodeTitle(*spec), Qt::ElideRight, rect.width() - 76);
+            painter.drawText(QRect(rect.left() + 20, rect.top(), rect.width() - 68,
                                    kNodeHeader),
                              Qt::AlignVCenter | Qt::AlignLeft, title);
 
@@ -2722,11 +2918,11 @@ private:
                 painter.drawText(flag, Qt::AlignCenter, QString::fromLatin1(flagLabels[f]));
             }
 
-            if (node.type == "midi_clip") paintMidiEditor(painter, node, rect);
+            if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
-            // (< 0.55) to keep panning at 60 fps on dense graphs.
-            if (zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
+            // (< 0.55) or when the node body is collapsed.
+            if (!collapsed && zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
                 const auto thumbIt = nodeThumbs_.find(node.id);
                 if (thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
                     const bool viewOn =
@@ -2768,14 +2964,14 @@ private:
             }
 
             const bool showLabels =
-                hovered || (hoveredCablePtr &&
-                            (hoveredCablePtr->from == node.id || hoveredCablePtr->to == node.id));
+                !collapsed &&
+                (hovered || (hoveredCablePtr &&
+                             (hoveredCablePtr->from == node.id || hoveredCablePtr->to == node.id)));
             font.setBold(false);
             font.setPixelSize(9);
             painter.setFont(font);
             for (size_t p = 0; p < spec->inputs.size(); ++p) {
-                const QPoint center(rect.left(), rect.top() + kNodeHeader + 12 +
-                                                    static_cast<int>(p) * kPortRow);
+                const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
                 const bool connected = portConnected(node.id, spec->inputs[p].name, false);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->to == node.id &&
                                      hoveredCablePtr->to_port == spec->inputs[p].name;
@@ -2794,8 +2990,7 @@ private:
                 }
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
-                const QPoint center(rect.right(), rect.top() + kNodeHeader + 12 +
-                                                     static_cast<int>(p) * kPortRow);
+                const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
                 const bool connected = portConnected(node.id, spec->outputs[p].name, true);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->from == node.id &&
                                      hoveredCablePtr->from_port == spec->outputs[p].name;
@@ -2814,46 +3009,49 @@ private:
                 }
             }
 
-            // Category badge, so the group is readable from the card itself.
-            QFont badgeFont = font;
-            badgeFont.setPixelSize(6);
-            badgeFont.setBold(true);
-            painter.setFont(badgeFont);
-            const QString badge =
-                QString::fromLatin1(core::nodeCategoryLabel(spec->category));
-            const QRect badgeRect(rect.left() + 7, rect.bottom() - kNodeFooter + 3,
-                                  painter.fontMetrics().horizontalAdvance(badge) + 8,
-                                  kNodeFooter - 6);
-            QColor badgeFill = accent;
-            badgeFill.setAlpha(48);
-            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.0));
-            painter.setBrush(badgeFill);
-            painter.drawRoundedRect(badgeRect, 2, 2);
-            painter.setPen(accent);
-            painter.drawText(badgeRect, Qt::AlignCenter, badge);
+            if (!collapsed) {
+                // Category badge, so the group is readable from the card itself.
+                QFont badgeFont = font;
+                badgeFont.setPixelSize(6);
+                badgeFont.setBold(true);
+                painter.setFont(badgeFont);
+                const QString badge =
+                    QString::fromLatin1(core::nodeCategoryLabel(spec->category));
+                const QRect badgeRect(rect.left() + 7, rect.bottom() - kNodeFooter + 3,
+                                      painter.fontMetrics().horizontalAdvance(badge) + 8,
+                                      kNodeFooter - 6);
+                QColor badgeFill = accent;
+                badgeFill.setAlpha(48);
+                painter.setPen(
+                    QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.0));
+                painter.setBrush(badgeFill);
+                painter.drawRoundedRect(badgeRect, 2, 2);
+                painter.setPen(accent);
+                painter.drawText(badgeRect, Qt::AlignCenter, badge);
 
-            font.setPixelSize(7);
-            font.setBold(false);
-            painter.setFont(font);
-            painter.setPen(QColor("#6F757C"));
-            const int typeLeft = badgeRect.right() + 6;
-            painter.drawText(QRect(typeLeft, rect.bottom() - kNodeFooter + 1,
-                                   rect.right() - typeLeft - 62, kNodeFooter - 1),
-                             Qt::AlignVCenter | Qt::AlignLeft,
-                             QString::fromStdString(node.type));
-            painter.drawText(QRect(rect.left() + rect.width() / 2,
-                                   rect.bottom() - kNodeFooter + 1,
-                                   rect.width() / 2 - 22, kNodeFooter - 1),
-                             Qt::AlignVCenter | Qt::AlignRight,
-                             QStringLiteral("%1 in / %2 out")
-                                 .arg(static_cast<int>(spec->inputs.size()))
-                                 .arg(static_cast<int>(spec->outputs.size())));
+                font.setPixelSize(7);
+                font.setBold(false);
+                painter.setFont(font);
+                painter.setPen(QColor("#6F757C"));
+                const int typeLeft = badgeRect.right() + 6;
+                painter.drawText(QRect(typeLeft, rect.bottom() - kNodeFooter + 1,
+                                       rect.right() - typeLeft - 62, kNodeFooter - 1),
+                                 Qt::AlignVCenter | Qt::AlignLeft,
+                                 QString::fromStdString(node.type));
+                painter.drawText(QRect(rect.left() + rect.width() / 2,
+                                       rect.bottom() - kNodeFooter + 1,
+                                       rect.width() / 2 - 22, kNodeFooter - 1),
+                                 Qt::AlignVCenter | Qt::AlignRight,
+                                 QStringLiteral("%1 in / %2 out")
+                                     .arg(static_cast<int>(spec->inputs.size()))
+                                     .arg(static_cast<int>(spec->outputs.size())));
 
-            if (selected || hovered) {
-                painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
-                for (int k = 1; k <= 3; ++k) {
-                    painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
-                                     rect.right() - 2, rect.bottom() - k * 3);
+                if (selected || hovered) {
+                    painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
+                    for (int k = 1; k <= 3; ++k) {
+                        painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
+                                         rect.right() - 2, rect.bottom() - k * 3);
+                    }
                 }
             }
             painter.restore();
@@ -3089,6 +3287,15 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 NodeCanvas::AlignMode::DistributeV);
     alignButton->setMenu(alignMenu);
     bar->addWidget(alignButton);
+
+    auto* groupButton = new QPushButton(QStringLiteral("Group"), this);
+    groupButton->setToolTip(
+        QStringLiteral("Wrap selected nodes in a Group Frame (moves contained nodes with it)"));
+    groupButton->setStyleSheet(deleteButton->styleSheet());
+    connect(groupButton, &QPushButton::clicked, this, [this] {
+        if (canvas_) canvas_->groupSelectedInFrame();
+    });
+    bar->addWidget(groupButton);
 
     auto* hint = new QLabel(
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
@@ -3537,6 +3744,49 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          "rona-nodes cables %s nodes=%zu cables=%zu ortho_ms=%.2f bezier_ms=%.2f\n",
                          ok ? "ok" : "FAIL", canvas_->graph().nodes.size(),
                          canvas_->graph().cables.size(), msOrtho, msBezier);
+        });
+    }
+
+    // Test hook: verify P0-7 Group Frame (wrapping selection + moving contained nodes) and
+    // collapsing node body while keeping parameters intact. RONA_NODES_FRAME_GROUP=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_FRAME_GROUP")) {
+        QTimer::singleShot(1200, this, [this] {
+            addNodeAt(QStringLiteral("solid"), QPointF(200.0, 200.0));
+            const uint32_t idA = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("gradient"), QPointF(380.0, 220.0));
+            const uint32_t idB = canvas_->graph().nodes.back().id;
+
+            canvas_->setSelection({idA, idB});
+            canvas_->groupSelectedInFrame();
+            const uint32_t frameId = canvas_->selectedId();
+            const core::NodeGraphNode* frameNode = canvas_->graph().findNode(frameId);
+            const bool frameCreated = (frameNode && frameNode->type == "frame");
+
+            // Nudging the selected frame must move contained nodes idA and idB with it.
+            canvas_->nudgeSelection(30.0f, 15.0f);
+            const core::NodeGraphNode* nodeA = canvas_->graph().findNode(idA);
+            const core::NodeGraphNode* nodeB = canvas_->graph().findNode(idB);
+            const bool childrenMoved =
+                nodeA && nodeB && std::fabs(nodeA->x - 230.0f) < 0.1f &&
+                std::fabs(nodeA->y - 215.0f) < 0.1f && std::fabs(nodeB->x - 410.0f) < 0.1f &&
+                std::fabs(nodeB->y - 235.0f) < 0.1f;
+
+            // Collapsing a node hides its body visually without removing its parameters.
+            if (core::NodeGraphNode* mutA = canvas_->graph().findNode(idA)) {
+                if (!mutA->data.is_object()) mutA->data = core::json::object();
+                mutA->data["collapsed"] = true;
+                canvas_->notify();
+            }
+            const core::NodeGraphNode* checkA = canvas_->graph().findNode(idA);
+            const bool collapsedPreserved =
+                checkA && checkA->data.value("collapsed", false) &&
+                checkA->params.contains("color");
+
+            const bool ok = frameCreated && childrenMoved && collapsedPreserved;
+            std::fprintf(stderr,
+                         "rona-nodes frame_group %s frame=%d moved=%d collapsed=%d\n",
+                         ok ? "ok" : "FAIL", frameCreated ? 1 : 0, childrenMoved ? 1 : 0,
+                         collapsedPreserved ? 1 : 0);
         });
     }
 }

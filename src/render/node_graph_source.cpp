@@ -217,6 +217,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
     for (size_t index : compiled.order) {
         if (index >= graph.nodes.size()) continue;
         const core::NodeGraphNode& node = graph.nodes[index];
+        if (node.type == "frame") continue;
         const NodeTypeSpec* spec = core::findNodeType(node.type);
         if (!spec || spec->domain != core::NodeDomain::Visual) continue;
 
