@@ -329,6 +329,25 @@ Undo/redo lokal di editor (backlog P0-1), snapshot-per-aksi, gaya TouchDesigner:
   1 delete, lalu undo-semua/redo-semua dan memeriksa jumlah entri, keunikan id, dan
   pembersihan redo.
 
+## Node Editor: copy / cut / paste / duplicate dengan kabel - selesai
+
+Copy, cut, paste, dan duplicate subgraph (backlog P0-3):
+
+- **Shortcut & menu konteks**: `Ctrl+C` (Copy), `Ctrl+X` (Cut), `Ctrl+V` (Paste), dan
+  `Ctrl+D` (Duplicate) lewat `QShortcut`, `keyPressEvent`, dan `eventFilter` aplikasi
+  (tetap meneruskan ke `QLineEdit`/spinbox saat mengetik angka/teks), serta aksi di menu
+  klik kanan node dan kanvas kosong (**Paste** di posisi klik).
+- **ID unik & kabel internal**: `pasteSelection` dan `duplicateSelection` mengalokasikan
+  id berurutan mulai dari `graph_.nextNodeId()` tanpa duplikasi, menggeser posisi
+  `+28 px` per paste beruntun (`serial`), memetakan ulang kabel internal (`from` dan `to`
+  keduanya berada di dalam seleksi), dan mengabaikan kabel ke node luar/terhapus.
+- **Parameter exposed**: pin parameter (`exposed`) ikut digandakan ke id node baru; saat
+  node dihapus atau di-cut (`deleteSelected`), entri `exposed` milik node tersebut ikut
+  dibersihkan.
+- Test hook: `RONA_NODES_CLIPBOARD=1` membangun subgraph 3 node + 2 kabel + 1 exposed,
+  menjalankan copy → paste → cut → paste, dan memverifikasi jumlah node/kabel/exposed
+  serta kompilasi graph.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

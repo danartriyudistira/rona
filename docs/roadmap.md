@@ -34,6 +34,11 @@ panel, kategori Visual/Audio/MIDI.
   `Ctrl+Y` / `Ctrl+Shift+Z`; tidak bentrok dengan undo aplikasi (saat editor ditutup,
   seluruh sesi menyusut jadi satu snapshot). Kabel tarik juga tidak lagi mengecat
   bidang solid hijau saat drag.
+- **Copy / Cut / Paste / Duplicate dengan kabel ? SELESAI** (P0-3): `Ctrl+C`, `Ctrl+X`,
+  `Ctrl+V`, `Ctrl+D` (dan menu klik kanan) menyalin/memotong/menempel/menggandakan
+  multi-seleksi node dengan id unik baru (`+28 px` offset berjenjang atau di posisi klik
+  kanan kanvas), menyalin kabel internal antar node yang dipilih, menyalin parameter
+  `exposed`, serta membersihkan `exposed` milik node yang dihapus/dipotong.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.

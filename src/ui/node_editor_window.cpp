@@ -704,6 +704,18 @@ public:
         if (onSelection_) onSelection_();
         update();
     }
+    void setSelection(const std::unordered_set<uint32_t>& ids) {
+        selection_ = ids;
+        selected_ = selection_.empty() ? 0 : *selection_.begin();
+        if (onSelection_) onSelection_();
+        update();
+    }
+    const std::unordered_set<uint32_t>& selection() const { return selection_; }
+    void copySelectedNodes() { copySelection(); }
+    void cutSelectedNodes() { cutSelection(); }
+    void pasteClipboardNodes() { pasteSelection(std::nullopt); }
+    void duplicateSelectedNodes() { duplicateSelection(); }
+    bool hasClipboardNodes() const { return !clipboard_.nodes.empty(); }
     void setGraph(const core::NodeGraph& graph) {
         graph_ = graph;
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
@@ -818,14 +830,102 @@ protected:
         return node.data.is_object() && node.data.value("lock", false);
     }
 
+    std::unordered_set<uint32_t> activeSelectionIds() const {
+        std::unordered_set<uint32_t> ids = selection_;
+        if (ids.empty() && selected_ != 0) ids.insert(selected_);
+        return ids;
+    }
+
+    void copySelection() {
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        if (ids.empty()) return;
+        Clipboard next;
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (ids.count(node.id)) next.nodes.push_back(node);
+        }
+        if (next.nodes.empty()) return;
+        for (const core::NodeGraphCable& cable : graph_.cables) {
+            if (ids.count(cable.from) && ids.count(cable.to))
+                next.cables.push_back(cable);
+        }
+        for (const core::NodeGraphExposed& exp : graph_.exposed) {
+            if (ids.count(exp.node)) next.exposed.push_back(exp);
+        }
+        next.serial = 0;
+        clipboard_ = std::move(next);
+    }
+
+    void cutSelection() {
+        if (activeSelectionIds().empty()) return;
+        copySelection();
+        deleteSelected();
+    }
+
+    void pasteSelection(std::optional<QPointF> anchorPos) {
+        if (clipboard_.nodes.empty()) return;
+        ++clipboard_.serial;
+        float minX = clipboard_.nodes.front().x;
+        float minY = clipboard_.nodes.front().y;
+        for (const core::NodeGraphNode& n : clipboard_.nodes) {
+            minX = std::min(minX, n.x);
+            minY = std::min(minY, n.y);
+        }
+        float dx = 28.0f * static_cast<float>(clipboard_.serial);
+        float dy = 28.0f * static_cast<float>(clipboard_.serial);
+        if (anchorPos) {
+            dx = static_cast<float>(anchorPos->x()) - minX;
+            dy = static_cast<float>(anchorPos->y()) - minY;
+        }
+
+        uint32_t nextId = graph_.nextNodeId();
+        std::unordered_map<uint32_t, uint32_t> idMap;
+        for (const core::NodeGraphNode& src : clipboard_.nodes) {
+            core::NodeGraphNode copy = src;
+            copy.id = nextId++;
+            copy.x += dx;
+            copy.y += dy;
+            idMap[src.id] = copy.id;
+            graph_.nodes.push_back(std::move(copy));
+        }
+        for (const core::NodeGraphCable& cable : clipboard_.cables) {
+            const auto from = idMap.find(cable.from);
+            const auto to = idMap.find(cable.to);
+            if (from == idMap.end() || to == idMap.end()) continue;
+            core::NodeGraphCable copy = cable;
+            copy.from = from->second;
+            copy.to = to->second;
+            graph_.cables.push_back(std::move(copy));
+        }
+        for (const core::NodeGraphExposed& exp : clipboard_.exposed) {
+            const auto mapped = idMap.find(exp.node);
+            if (mapped == idMap.end()) continue;
+            graph_.setExposed(mapped->second, exp.key, true);
+        }
+
+        selection_.clear();
+        selected_ = 0;
+        for (const core::NodeGraphNode& src : clipboard_.nodes) {
+            const uint32_t newId = idMap[src.id];
+            selection_.insert(newId);
+            if (selected_ == 0) selected_ = newId;
+        }
+        selectedCable_ = -1;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
+        if (onSelection_) onSelection_();
+        changed();
+    }
+
     void duplicateSelection() {
-        if (selection_.empty()) return;
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        if (ids.empty()) return;
+        uint32_t nextId = graph_.nextNodeId();
         std::unordered_map<uint32_t, uint32_t> copies;
         std::vector<core::NodeGraphNode> pending;
         for (const core::NodeGraphNode& node : graph_.nodes) {
-            if (!selection_.count(node.id)) continue;
+            if (!ids.count(node.id)) continue;
             core::NodeGraphNode copy = node;
-            copy.id = graph_.nextNodeId();
+            copy.id = nextId++;
             copy.x += 28.0f;
             copy.y += 28.0f;
             copies[node.id] = copy.id;
@@ -844,19 +944,30 @@ protected:
             added.push_back(std::move(copy));
         }
         graph_.cables.insert(graph_.cables.end(), added.begin(), added.end());
+        std::vector<core::NodeGraphExposed> addedExposed;
+        for (const core::NodeGraphExposed& exp : graph_.exposed) {
+            const auto mapped = copies.find(exp.node);
+            if (mapped == copies.end()) continue;
+            addedExposed.push_back(core::NodeGraphExposed{mapped->second, exp.key});
+        }
+        for (const core::NodeGraphExposed& exp : addedExposed)
+            graph_.setExposed(exp.node, exp.key, true);
+
         selection_.clear();
         for (const auto& [oldId, newId] : copies) {
             (void)oldId;
             selection_.insert(newId);
         }
         selected_ = selection_.empty() ? 0 : *selection_.begin();
+        selectedCable_ = -1;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
         if (onSelection_) onSelection_();
         changed();
     }
 
     void deleteSelected() {
-        std::unordered_set<uint32_t> ids = selection_;
-        if (ids.empty() && selected_ != 0) ids.insert(selected_);
+        const std::unordered_set<uint32_t> ids = activeSelectionIds();
         if (ids.empty()) return;
         graph_.nodes.erase(std::remove_if(graph_.nodes.begin(), graph_.nodes.end(),
                                           [&](const core::NodeGraphNode& n) {
@@ -869,6 +980,11 @@ protected:
                                                       ids.count(c.to) != 0;
                                            }),
                             graph_.cables.end());
+        graph_.exposed.erase(std::remove_if(graph_.exposed.begin(), graph_.exposed.end(),
+                                            [&](const core::NodeGraphExposed& e) {
+                                                return ids.count(e.node) != 0;
+                                            }),
+                             graph_.exposed.end());
         selection_.clear();
         selected_ = 0;
         selectedCable_ = -1;
@@ -967,7 +1083,15 @@ protected:
                 }
             });
             menu.addSeparator();
-            QAction* duplicate = menu.addAction(QStringLiteral("Duplicate"));
+            QAction* copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"));
+            connect(copyAct, &QAction::triggered, this, [this] { copySelection(); });
+            QAction* cutAct = menu.addAction(QStringLiteral("Cut (Ctrl+X)"));
+            connect(cutAct, &QAction::triggered, this, [this] { cutSelection(); });
+            QAction* pasteAct = menu.addAction(QStringLiteral("Paste (Ctrl+V)"));
+            pasteAct->setEnabled(!clipboard_.nodes.empty());
+            connect(pasteAct, &QAction::triggered, this,
+                    [this] { pasteSelection(std::nullopt); });
+            QAction* duplicate = menu.addAction(QStringLiteral("Duplicate (Ctrl+D)"));
             connect(duplicate, &QAction::triggered, this, [this] { duplicateSelection(); });
             QAction* disconnect = menu.addAction(QStringLiteral("Disconnect wires"));
             connect(disconnect, &QAction::triggered, this,
@@ -1002,6 +1126,12 @@ protected:
                 connect(action, &QAction::triggered, this, [this, type, pos] {
                     if (onAddNode_) onAddNode_(type, QPointF(pos));
                 });
+            }
+            if (!clipboard_.nodes.empty()) {
+                menu.addSeparator();
+                QAction* pasteHere = menu.addAction(QStringLiteral("Paste (Ctrl+V)"));
+                connect(pasteHere, &QAction::triggered, this,
+                        [this, pos] { pasteSelection(QPointF(pos)); });
             }
         }
         menu.exec(global);
@@ -2146,7 +2276,15 @@ private:
         return std::nullopt;
     }
 
+    struct Clipboard {
+        std::vector<core::NodeGraphNode> nodes;
+        std::vector<core::NodeGraphCable> cables;
+        std::vector<core::NodeGraphExposed> exposed;
+        int serial = 0;
+    };
+
     core::NodeGraph graph_;
+    Clipboard clipboard_;
     uint32_t selected_ = 0;
     std::unordered_set<uint32_t> selection_;
     int hoverNode_ = -1;
@@ -2378,6 +2516,26 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     connect(redoShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
         if (!textFieldHasFocus()) redo();
     });
+    auto* copyShortcut = new QShortcut(QKeySequence::Copy, this);
+    copyShortcut->setContext(Qt::WindowShortcut);
+    connect(copyShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus() && canvas_) canvas_->copySelectedNodes();
+    });
+    auto* cutShortcut = new QShortcut(QKeySequence::Cut, this);
+    cutShortcut->setContext(Qt::WindowShortcut);
+    connect(cutShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus() && canvas_) canvas_->cutSelectedNodes();
+    });
+    auto* pasteShortcut = new QShortcut(QKeySequence::Paste, this);
+    pasteShortcut->setContext(Qt::WindowShortcut);
+    connect(pasteShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus() && canvas_) canvas_->pasteClipboardNodes();
+    });
+    auto* duplicateShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+D")), this);
+    duplicateShortcut->setContext(Qt::WindowShortcut);
+    connect(duplicateShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
+        if (!textFieldHasFocus() && canvas_) canvas_->duplicateSelectedNodes();
+    });
     if (!canvas_->graph().nodes.empty())
         canvas_->selectNode(canvas_->graph().nodes.front().id);
     else
@@ -2538,6 +2696,64 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          undone, forward, unique, redoCleared);
         });
     }
+
+    // Test hook: verify P0-3 Copy / Cut / Paste / Duplicate with internal cables and
+    // exposed parameters. RONA_NODES_CLIPBOARD=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_CLIPBOARD")) {
+        QTimer::singleShot(1200, this, [this] {
+            addNodeAt(QStringLiteral("solid"), QPointF(100.0, 100.0));
+            const uint32_t id1 = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("gradient"), QPointF(260.0, 100.0));
+            const uint32_t id2 = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("blend"), QPointF(420.0, 100.0));
+            const uint32_t id3 = canvas_->graph().nodes.back().id;
+
+            canvas_->graph().cables.push_back(core::NodeGraphCable{id1, "out", id3, "a"});
+            canvas_->graph().cables.push_back(core::NodeGraphCable{id2, "out", id3, "b"});
+            canvas_->graph().setExposed(id3, "opacity", true);
+            canvas_->notify();
+
+            const size_t baseNodes = canvas_->graph().nodes.size();
+            const size_t baseCables = canvas_->graph().cables.size();
+            const size_t baseExposed = canvas_->graph().exposed.size();
+
+            canvas_->setSelection({id1, id2, id3});
+            canvas_->copySelectedNodes();
+            canvas_->pasteClipboardNodes();
+
+            const size_t afterPasteNodes = canvas_->graph().nodes.size();
+            const size_t afterPasteCables = canvas_->graph().cables.size();
+            const size_t afterPasteExposed = canvas_->graph().exposed.size();
+            const auto pastedSel = canvas_->selection();
+
+            // Cut the pasted 3-node subgraph, then paste it back.
+            canvas_->cutSelectedNodes();
+            const size_t afterCutNodes = canvas_->graph().nodes.size();
+            const size_t afterCutCables = canvas_->graph().cables.size();
+            const size_t afterCutExposed = canvas_->graph().exposed.size();
+            canvas_->pasteClipboardNodes();
+
+            core::CompiledGraph compiled;
+            std::string compileErr;
+            const bool compiledOk =
+                core::compileNodeGraph(canvas_->graph(), compiled, &compileErr);
+
+            const bool ok = (afterPasteNodes == baseNodes + 3) &&
+                            (afterPasteCables == baseCables + 2) &&
+                            (afterPasteExposed == baseExposed + 1) &&
+                            (pastedSel.size() == 3) &&
+                            (afterCutNodes == baseNodes) &&
+                            (afterCutCables == baseCables) &&
+                            (afterCutExposed == baseExposed) &&
+                            compiledOk;
+            std::fprintf(stderr,
+                         "rona-nodes clipboard %s nodes=%zu->%zu cut=%zu cables=%zu->%zu "
+                         "exposed=%zu->%zu compiled=%d\n",
+                         ok ? "ok" : "FAIL", baseNodes, afterPasteNodes, afterCutNodes,
+                         baseCables, afterPasteCables, baseExposed, afterPasteExposed,
+                         compiledOk ? 1 : 0);
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -2585,25 +2801,66 @@ void NodeEditorWindow::keyPressEvent(QKeyEvent* event) {
         redo();
         return;
     }
+    if (!textField && canvas_) {
+        if (event->matches(QKeySequence::Copy)) {
+            canvas_->copySelectedNodes();
+            return;
+        }
+        if (event->matches(QKeySequence::Cut)) {
+            canvas_->cutSelectedNodes();
+            return;
+        }
+        if (event->matches(QKeySequence::Paste)) {
+            canvas_->pasteClipboardNodes();
+            return;
+        }
+        if (event->key() == Qt::Key_D &&
+            event->modifiers().testFlag(Qt::ControlModifier) &&
+            !event->modifiers().testFlag(Qt::ShiftModifier)) {
+            canvas_->duplicateSelectedNodes();
+            return;
+        }
+    }
     QDialog::keyPressEvent(event);
 }
 
 bool NodeEditorWindow::eventFilter(QObject* watched, QEvent* event) {
-    // Ctrl+Shift+Z is redo as well as Ctrl+Y, but Qt's shortcut map on Windows only
-    // binds Ctrl+Y, and a focused combo box eats the Z key before the dialog sees it.
-    // Watching the application's key events catches the pair wherever focus sits.
+    // Ctrl+Shift+Z is redo as well as Ctrl+Y, and a focused combo box eats letter keys
+    // before the dialog sees them. Watching the application's key events catches
+    // Ctrl+Shift+Z and Ctrl+C/X/V/D wherever focus sits outside a text editor.
     if (event->type() == QEvent::KeyPress && isVisible()) {
         auto* key = static_cast<QKeyEvent*>(event);
         auto* target = qobject_cast<QWidget*>(watched);
         const bool inside = target && (target == this || isAncestorOf(target));
-        if ((inside || QApplication::activeWindow() == this) &&
-            key->key() == Qt::Key_Z &&
-            key->modifiers().testFlag(Qt::ControlModifier) &&
-            key->modifiers().testFlag(Qt::ShiftModifier) &&
-            !qobject_cast<QLineEdit*>(target) &&
-            !qobject_cast<QAbstractSpinBox*>(target)) {
-            redo();
-            return true;
+        const bool textField = qobject_cast<QLineEdit*>(target) != nullptr ||
+                               qobject_cast<QAbstractSpinBox*>(target) != nullptr;
+        if ((inside || QApplication::activeWindow() == this) && !textField) {
+            const auto mods = key->modifiers();
+            if (key->key() == Qt::Key_Z &&
+                mods.testFlag(Qt::ControlModifier) &&
+                mods.testFlag(Qt::ShiftModifier)) {
+                redo();
+                return true;
+            }
+            if (canvas_ && mods.testFlag(Qt::ControlModifier) &&
+                !mods.testFlag(Qt::ShiftModifier) && !mods.testFlag(Qt::AltModifier)) {
+                if (key->key() == Qt::Key_C) {
+                    canvas_->copySelectedNodes();
+                    return true;
+                }
+                if (key->key() == Qt::Key_X) {
+                    canvas_->cutSelectedNodes();
+                    return true;
+                }
+                if (key->key() == Qt::Key_V) {
+                    canvas_->pasteClipboardNodes();
+                    return true;
+                }
+                if (key->key() == Qt::Key_D) {
+                    canvas_->duplicateSelectedNodes();
+                    return true;
+                }
+            }
         }
     }
     return QDialog::eventFilter(watched, event);
