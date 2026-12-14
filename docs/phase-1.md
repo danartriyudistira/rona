@@ -364,6 +364,28 @@ Snap to grid, align/distribute, dan nudge (backlog P0-4):
   `Align Top`, `Distribute Horizontally`, serta nudge `1 px` dan `10 px`, lalu memverifikasi
   kelima node sejajar dan berjarak sama.
 
+## Node Editor: status badge & preview thumbnail per node - selesai
+
+Badge status/error dan preview thumbnail per node (backlog P0-5):
+
+- **Deteksi error (`rebuildStatuses`)**: dijalankan hanya ketika graph berubah (bukan di
+  `paintEvent`), memeriksa:
+  1. Kabel tidak valid (endpoint tidak ada atau tipe port tidak cocok — digambar merah
+     putus-putus).
+  2. Siklus koneksi (cycle) lewat topological pass Kahn.
+  3. Resource hilang: node `image` atau `audio_loop` tanpa path atau file tidak ditemukan
+     di disk, serta `midi_out` / `midi_clock_out` tanpa device.
+- **Visualisasi badge**: node bermasalah menampilkan badge merah `!` di sebelah kiri tombol
+  `B V L`, border merah `#FF453A`, tooltip pesan error saat di-hover, serta banner merah di
+  bagian atas panel inspector kanan.
+- **Preview thumbnail per node (`tickPreviews`)**: mengevaluasi rantai visual pada resolusi
+  mikro `80×45` dengan throttle `120 ms` (`~8.3 fps`), melewatkan re-render bila graph
+  statis dan belum berubah (`!previewsDirty_`), serta otomatis berhenti menggambar dan
+  me-render saat `zoom_ < 0.55`. Tombol `V` (View) pada kartu node memperbesar preview di
+  dalam body kartu.
+- Test hook: `RONA_NODES_STATUS=1` memverifikasi badge pada image node tanpa path, path
+  hilang, pembersihan badge saat path valid, dan pembuatan preview thumbnail.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

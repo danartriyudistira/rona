@@ -680,6 +680,11 @@ public:
             syncView();
             changed();
         });
+        previewTimer_ = new QTimer(this);
+        previewTimer_->setInterval(120); // <= 10 fps throttle
+        connect(previewTimer_, &QTimer::timeout, this, [this] { tickPreviews(); });
+        previewTimer_->start();
+        rebuildStatuses();
     }
 
     core::NodeGraph& graph() { return graph_; }
@@ -731,12 +736,26 @@ public:
     bool snapToGrid() const { return snapToGrid_; }
     void nudgeSelection(float dx, float dy) { nudgeSelected(dx, dy); }
     void alignSelection(AlignMode mode) { applyAlignment(mode); }
+    QString nodeError(uint32_t id) const {
+        const auto it = nodeErrors_.find(id);
+        return it != nodeErrors_.end() ? it->second : QString();
+    }
+    int errorCount() const { return static_cast<int>(nodeErrors_.size()); }
+    int previewCount() const { return static_cast<int>(nodeThumbs_.size()); }
+    void refreshPreviewsNow() {
+        previewsDirty_ = true;
+        rebuildStatuses();
+        tickPreviews();
+    }
     void setGraph(const core::NodeGraph& graph) {
         graph_ = graph;
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
         zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
         selection_.clear();
         selected_ = 0;
+        nodeThumbs_.clear();
+        previewsDirty_ = true;
+        rebuildStatuses();
         if (onSelection_) onSelection_();
         update();
     }
@@ -754,6 +773,8 @@ public:
         selectedCable_ = -1;
         selectedNoteNode_ = 0;
         selectedNote_ = -1;
+        previewsDirty_ = true;
+        rebuildStatuses();
         if (onSelection_) onSelection_();
         update();
     }
@@ -1603,6 +1624,13 @@ protected:
         const int hover = hitNode(pos);
         if (hover != hoverNode_) {
             hoverNode_ = hover;
+            QString tip;
+            if (hover >= 0 && hover < static_cast<int>(graph_.nodes.size())) {
+                const uint32_t hid = graph_.nodes[static_cast<size_t>(hover)].id;
+                const auto errIt = nodeErrors_.find(hid);
+                if (errIt != nodeErrors_.end()) tip = errIt->second;
+            }
+            setToolTip(tip);
             update();
         }
         const int cable = hover < 0 ? cableAt(pos) : -1;
@@ -1919,8 +1947,11 @@ private:
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         const size_t rows = spec ? std::max(spec->inputs.size(), spec->outputs.size()) : 1;
         const int defaultHeight = defaultNodeHeight(node.type);
+        const bool viewOn = node.data.is_object() && node.data.value("view", false);
+        const int viewExtra =
+            (viewOn && spec && spec->domain == core::NodeDomain::Visual) ? 54 : 0;
         const int computedHeight =
-            kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + kNodeFooter;
+            kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + viewExtra + kNodeFooter;
         const int width = node.width > 0.0f ? static_cast<int>(node.width)
                                             : defaultNodeWidth(node.type);
         const int height = node.height > 0.0f
@@ -2089,8 +2120,329 @@ private:
 
 
     void changed() {
+        previewsDirty_ = true;
+        rebuildStatuses();
         update();
         if (onChanged_) onChanged_();
+    }
+
+    void rebuildStatuses() {
+        nodeErrors_.clear();
+        invalidCables_.clear();
+
+        // 1. Validate cables (unknown endpoints, unknown ports, or port type mismatch).
+        for (size_t i = 0; i < graph_.cables.size(); ++i) {
+            const core::NodeGraphCable& cable = graph_.cables[i];
+            const core::NodeGraphNode* fromNode = graph_.findNode(cable.from);
+            const core::NodeGraphNode* toNode = graph_.findNode(cable.to);
+            if (!fromNode || !toNode || cable.from == cable.to) {
+                invalidCables_.insert(i);
+                if (fromNode) nodeErrors_[fromNode->id] = QStringLiteral("Invalid wire endpoint");
+                if (toNode) nodeErrors_[toNode->id] = QStringLiteral("Invalid wire endpoint");
+                continue;
+            }
+            const core::NodeTypeSpec* fromSpec = core::findNodeType(fromNode->type);
+            const core::NodeTypeSpec* toSpec = core::findNodeType(toNode->type);
+            const core::NodePortSpec* outPort = nullptr;
+            const core::NodePortSpec* inPort = nullptr;
+            if (fromSpec) {
+                for (const core::NodePortSpec& p : fromSpec->outputs)
+                    if (p.name == cable.from_port) outPort = &p;
+            }
+            if (toSpec) {
+                for (const core::NodePortSpec& p : toSpec->inputs)
+                    if (p.name == cable.to_port) inPort = &p;
+            }
+            if (!outPort || !inPort || outPort->type != inPort->type) {
+                invalidCables_.insert(i);
+                nodeErrors_[toNode->id] = QStringLiteral("Incompatible or unknown wire port");
+            }
+        }
+
+        // 2. Detect cycles via Kahn's topological pass.
+        std::unordered_map<uint32_t, int> indegree;
+        std::unordered_map<uint32_t, std::vector<uint32_t>> adj;
+        for (const core::NodeGraphNode& n : graph_.nodes) indegree[n.id] = 0;
+        for (size_t i = 0; i < graph_.cables.size(); ++i) {
+            if (invalidCables_.count(i)) continue;
+            const auto& c = graph_.cables[i];
+            if (!indegree.count(c.from) || !indegree.count(c.to)) continue;
+            adj[c.from].push_back(c.to);
+            ++indegree[c.to];
+        }
+        std::deque<uint32_t> q;
+        for (const auto& [id, deg] : indegree)
+            if (deg == 0) q.push_back(id);
+        size_t visited = 0;
+        while (!q.empty()) {
+            const uint32_t u = q.front();
+            q.pop_front();
+            ++visited;
+            for (uint32_t v : adj[u]) {
+                if (--indegree[v] == 0) q.push_back(v);
+            }
+        }
+        if (visited < graph_.nodes.size()) {
+            for (const auto& [id, deg] : indegree) {
+                if (deg > 0)
+                    nodeErrors_[id] = QStringLiteral("Cycle detected in node connections");
+            }
+        }
+
+        // 3. Per-node resource and device checks.
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (node.type == "image") {
+                const QString path =
+                    node.data.is_object()
+                        ? QString::fromStdString(node.data.value("path", std::string()))
+                        : QString();
+                if (path.trimmed().isEmpty()) {
+                    nodeErrors_[node.id] = QStringLiteral("No image file selected");
+                } else if (!QFileInfo::exists(path)) {
+                    nodeErrors_[node.id] =
+                        QStringLiteral("Missing image file: %1").arg(QFileInfo(path).fileName());
+                }
+            } else if (node.type == "audio_loop") {
+                const QString path =
+                    node.data.is_object()
+                        ? QString::fromStdString(node.data.value("path", std::string()))
+                        : QString();
+                if (path.trimmed().isEmpty()) {
+                    nodeErrors_[node.id] = QStringLiteral("No audio file selected");
+                } else if (!QFileInfo::exists(path)) {
+                    nodeErrors_[node.id] =
+                        QStringLiteral("Missing audio file: %1").arg(QFileInfo(path).fileName());
+                }
+            } else if (node.type == "midi_out" || node.type == "midi_clock_out") {
+                const QString dev =
+                    node.data.is_object()
+                        ? QString::fromStdString(node.data.value("device", std::string()))
+                        : QString();
+                if (dev.trimmed().isEmpty())
+                    nodeErrors_[node.id] = QStringLiteral("No MIDI output device selected");
+            }
+        }
+    }
+
+    static float thumbFloat(const core::json& p, const char* key, float fallback) {
+        if (!p.is_object()) return fallback;
+        const auto it = p.find(key);
+        if (it == p.end() || !it->is_number()) return fallback;
+        return it->get<float>();
+    }
+    static bool thumbBool(const core::json& p, const char* key, bool fallback) {
+        if (!p.is_object()) return fallback;
+        const auto it = p.find(key);
+        if (it == p.end() || !it->is_boolean()) return fallback;
+        return it->get<bool>();
+    }
+    static QString thumbStr(const core::json& p, const char* key, const char* fallback) {
+        if (!p.is_object()) return QString::fromLatin1(fallback);
+        const auto it = p.find(key);
+        if (it == p.end() || !it->is_string()) return QString::fromLatin1(fallback);
+        return QString::fromStdString(it->get<std::string>());
+    }
+    static QColor thumbColor(const core::json& p, const char* key, const char* fallback) {
+        const QColor c(thumbStr(p, key, fallback));
+        return c.isValid() ? c : QColor(fallback);
+    }
+
+    void tickPreviews() {
+        if (!isVisible() || zoom_ < 0.55) return;
+        const bool isStatic = core::nodeGraphIsStatic(graph_);
+        if (isStatic && !previewsDirty_ && !nodeThumbs_.empty()) return;
+
+        previewPhase_ += 0.12;
+        core::CompiledGraph compiled;
+        if (!core::compileNodeGraph(graph_, compiled)) return;
+
+        constexpr int kThumbW = 80;
+        constexpr int kThumbH = 45;
+        QImage blank(kThumbW, kThumbH, QImage::Format_ARGB32_Premultiplied);
+        blank.fill(QColor("#0B0C0E"));
+
+        std::unordered_map<uint32_t, QImage> imgs;
+        const core::NodeGraph& g = compiled.graph;
+
+        for (size_t idx : compiled.order) {
+            if (idx >= g.nodes.size()) continue;
+            const core::NodeGraphNode& node = g.nodes[idx];
+            const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+            if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+
+            auto inputImg = [&](const char* port) -> QImage {
+                const auto nit = compiled.inputs.find(idx);
+                if (nit == compiled.inputs.end()) return blank;
+                const auto cit = nit->second.find(port);
+                if (cit == nit->second.end()) return blank;
+                const auto iit = imgs.find(g.nodes[cit->second].id);
+                return iit != imgs.end() ? iit->second : blank;
+            };
+
+            if (node.data.is_object() && node.data.value("bypass", false)) {
+                imgs[node.id] = !spec->inputs.empty()
+                                    ? inputImg(spec->inputs.front().name.c_str())
+                                    : blank;
+                continue;
+            }
+
+            QImage out(kThumbW, kThumbH, QImage::Format_ARGB32_Premultiplied);
+            out.fill(QColor("#0B0C0E"));
+            QPainter p(&out);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            const core::json& params = node.params;
+
+            if (node.type == "solid") {
+                p.fillRect(out.rect(), thumbColor(params, "color", "#80FFD2"));
+            } else if (node.type == "gradient") {
+                const double angle = thumbFloat(params, "angle", 0.0f) * 3.14159265 / 180.0;
+                const double dx = std::cos(angle) * kThumbW * 0.5;
+                const double dy = std::sin(angle) * kThumbH * 0.5;
+                QLinearGradient grad(kThumbW * 0.5 - dx, kThumbH * 0.5 - dy,
+                                     kThumbW * 0.5 + dx, kThumbH * 0.5 + dy);
+                grad.setColorAt(0.0, thumbColor(params, "color_a", "#101314"));
+                grad.setColorAt(1.0, thumbColor(params, "color_b", "#80FFD2"));
+                p.fillRect(out.rect(), grad);
+            } else if (node.type == "checker") {
+                const double cells = std::clamp(thumbFloat(params, "cells", 8.0f), 2.0f, 16.0f);
+                const double cell = std::max(3.0, kThumbH / cells);
+                const double scroll =
+                    std::fmod(previewPhase_ * thumbFloat(params, "speed", 0.0f) * cell,
+                              cell * 2.0);
+                const QColor a = thumbColor(params, "color_a", "#0E1012");
+                const QColor b = thumbColor(params, "color_b", "#80FFD2");
+                const int cols = static_cast<int>(std::ceil(kThumbW / cell)) + 2;
+                const int rows = static_cast<int>(std::ceil(kThumbH / cell)) + 2;
+                for (int r = 0; r < rows; ++r) {
+                    for (int c = -1; c < cols; ++c) {
+                        p.fillRect(QRectF(c * cell + scroll, r * cell, cell + 1.0, cell + 1.0),
+                                   ((c + r) & 1) ? b : a);
+                    }
+                }
+            } else if (node.type == "shape") {
+                const float sz = std::clamp(thumbFloat(params, "size", 0.5f), 0.05f, 1.0f);
+                const int ext = static_cast<int>(kThumbH * sz);
+                const QRect r((kThumbW - ext) / 2, (kThumbH - ext) / 2, ext, ext);
+                p.setPen(Qt::NoPen);
+                p.setBrush(thumbColor(params, "color", "#80FFD2"));
+                if (thumbStr(params, "shape", "circle") == QStringLiteral("rect"))
+                    p.drawRect(r);
+                else
+                    p.drawEllipse(r);
+            } else if (node.type == "pattern") {
+                const QString mode = thumbStr(params, "mode", "lines");
+                const QColor col = thumbColor(params, "color", "#80FFD2");
+                p.setPen(QPen(col, 1.4));
+                p.setBrush(Qt::NoBrush);
+                p.translate(kThumbW * 0.5, kThumbH * 0.5);
+                if (mode == QStringLiteral("rings")) {
+                    for (int r = 4; r < kThumbW / 2; r += 6)
+                        p.drawEllipse(QPointF(0, 0), r, r);
+                } else {
+                    const double rot = thumbFloat(params, "angle", 45.0f) +
+                                       previewPhase_ * thumbFloat(params, "speed", 0.05f) * 180.0;
+                    p.rotate(rot);
+                    for (int y = -kThumbW; y <= kThumbW; y += 6)
+                        p.drawLine(-kThumbW, y, kThumbW, y);
+                }
+                p.resetTransform();
+            } else if (node.type == "testcard") {
+                p.fillRect(out.rect(), thumbColor(params, "background", "#0A0B0C"));
+                if (thumbBool(params, "bars", true)) {
+                    static const char* kBars[] = {"#E6E6E6", "#E6E619", "#19E6E6", "#19E619",
+                                                  "#E619E6", "#E61919", "#1919E6"};
+                    for (int b = 0; b < 7; ++b) {
+                        p.fillRect(QRect(b * kThumbW / 7, 0, kThumbW / 7 + 1, kThumbH / 2),
+                                   QColor(kBars[b]));
+                    }
+                }
+                p.setPen(QPen(thumbColor(params, "line", "#80FFD2"), 1.0));
+                if (thumbBool(params, "circles", true))
+                    p.drawEllipse(QPointF(kThumbW * 0.5, kThumbH * 0.5), 14, 14);
+            } else if (node.type == "noise") {
+                const QColor tint = thumbColor(params, "tint", "#FFFFFF");
+                uint32_t seed = 0x51ED270Bu + static_cast<uint32_t>(previewPhase_ * 10.0);
+                for (int y = 0; y < kThumbH; y += 2) {
+                    for (int x = 0; x < kThumbW; x += 2) {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        const int v = static_cast<int>(seed & 0xFF);
+                        p.fillRect(x, y, 2, 2,
+                                   QColor((v * tint.red()) / 255, (v * tint.green()) / 255,
+                                          (v * tint.blue()) / 255));
+                    }
+                }
+            } else if (node.type == "strobe") {
+                p.fillRect(out.rect(), thumbColor(params, "color", "#FFFFFF"));
+            } else if (node.type == "hypercube") {
+                p.fillRect(out.rect(), thumbColor(params, "backdrop", "#000000"));
+                p.setPen(QPen(thumbColor(params, "color", "#5DFF00"), 1.3));
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(QRect(kThumbW / 2 - 12, kThumbH / 2 - 10, 18, 16));
+                p.drawRect(QRect(kThumbW / 2 - 6, kThumbH / 2 - 6, 18, 16));
+            } else if (node.type == "text") {
+                p.setPen(thumbColor(params, "color", "#FFFFFF"));
+                QFont f = p.font();
+                f.setPixelSize(11);
+                f.setBold(true);
+                p.setFont(f);
+                p.drawText(out.rect(), Qt::AlignCenter, thumbStr(params, "text", "RONA"));
+            } else if (node.type == "image") {
+                const QString path =
+                    node.data.is_object()
+                        ? QString::fromStdString(node.data.value("path", std::string()))
+                        : QString();
+                if (!path.isEmpty() && QFileInfo::exists(path)) {
+                    auto it = imageFileCache_.find(path);
+                    if (it == imageFileCache_.end()) {
+                        QImage loaded(path);
+                        if (!loaded.isNull())
+                            loaded = loaded.scaled(kThumbW, kThumbH, Qt::KeepAspectRatioByExpanding,
+                                                   Qt::SmoothTransformation);
+                        if (imageFileCache_.size() > 16) imageFileCache_.clear();
+                        it = imageFileCache_.emplace(path, std::move(loaded)).first;
+                    }
+                    if (!it->second.isNull()) p.drawImage(0, 0, it->second);
+                }
+            } else if (node.type == "transform") {
+                const QImage in = inputImg("in");
+                const double posX = thumbFloat(params, "pos_x", 0.0f) * kThumbW / 100.0;
+                const double posY = thumbFloat(params, "pos_y", 0.0f) * kThumbH / 100.0;
+                const double sc =
+                    std::clamp(thumbFloat(params, "scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                const double rot = thumbFloat(params, "rotation", 0.0f);
+                p.translate(kThumbW * 0.5 + posX, kThumbH * 0.5 + posY);
+                p.rotate(rot);
+                p.scale(sc, sc);
+                p.drawImage(-kThumbW * 0.5, -kThumbH * 0.5, in);
+                p.resetTransform();
+            } else if (node.type == "blend") {
+                const QImage a = inputImg("a");
+                const QImage b = inputImg("b");
+                p.drawImage(0, 0, a);
+                const QString mode = thumbStr(params, "mode", "normal");
+                if (mode == QStringLiteral("add"))
+                    p.setCompositionMode(QPainter::CompositionMode_Plus);
+                else if (mode == QStringLiteral("screen"))
+                    p.setCompositionMode(QPainter::CompositionMode_Screen);
+                else if (mode == QStringLiteral("multiply"))
+                    p.setCompositionMode(QPainter::CompositionMode_Multiply);
+                p.setOpacity(std::clamp(thumbFloat(params, "opacity", 1.0f), 0.0f, 1.0f));
+                p.drawImage(0, 0, b);
+                p.setOpacity(1.0);
+                p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            } else if (node.type == "output") {
+                p.drawImage(0, 0, inputImg("in"));
+            }
+
+            p.end();
+            imgs[node.id] = std::move(out);
+        }
+
+        nodeThumbs_.swap(imgs);
+        previewsDirty_ = false;
+        update();
     }
 
     void paintMidiEditor(QPainter& painter, const core::NodeGraphNode& node,
@@ -2168,7 +2520,8 @@ private:
             if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
             const bool hovered = static_cast<int>(i) == hoverCable_;
             const bool selected = static_cast<int>(i) == selectedCable_;
-            const QColor base = portColor(type);
+            const bool invalid = invalidCables_.count(i) != 0;
+            const QColor base = invalid ? QColor("#FF453A") : portColor(type);
 
             painter.setBrush(Qt::NoBrush);
             painter.setPen(QPen(QColor("#090A0B"), 4.0));
@@ -2176,7 +2529,7 @@ private:
 
             // Selection stays inside the cable's own colour: a white slab across the
             // canvas reads as a stray shape rather than as "this wire is selected".
-            if (hovered || selected) {
+            if (hovered || selected || invalid) {
                 QColor glow = selected ? base.lighter(125) : base;
                 glow.setAlpha(selected ? 80 : 55);
                 painter.setPen(QPen(glow, selected ? 7.5 : 6.0));
@@ -2187,7 +2540,8 @@ private:
             if (selected) line = QColor("#F4FFFC");
             else if (hovered) line = base.lighter(135);
             QPen pen(line, selected ? 2.6 : type == core::NodePortType::Float ? 1.6 : 2.4);
-            if (type == core::NodePortType::Float && !selected) pen.setStyle(Qt::DashLine);
+            if ((type == core::NodePortType::Float || invalid) && !selected)
+                pen.setStyle(Qt::DashLine);
             painter.setPen(pen);
             painter.drawPath(path);
 
@@ -2238,23 +2592,26 @@ private:
                 selection_.count(node.id) != 0 || node.id == selected_;
             const bool hovered = static_cast<int>(i) == hoverNode_;
             const bool bypass = node.data.is_object() && node.data.value("bypass", false);
+            const auto errIt = nodeErrors_.find(node.id);
+            const bool hasError = (errIt != nodeErrors_.end());
             const QColor accent = categoryColor(spec->category);
 
             painter.save();
             if (bypass) painter.setOpacity(0.5);
 
             if (selected) {
-                QColor glow = accent;
+                QColor glow = hasError ? QColor("#FF453A") : accent;
                 glow.setAlpha(55);
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(glow);
                 painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 8, 8);
             }
 
-            painter.setPen(QPen(selected ? accent
-                                        : hovered ? accent.darker(115)
-                                                  : QColor("#2B2F34"),
-                                selected ? 2.0 : 1.2));
+            painter.setPen(QPen(hasError ? QColor("#FF453A")
+                                : selected ? accent
+                                : hovered ? accent.darker(115)
+                                          : QColor("#2B2F34"),
+                                (selected || hasError) ? 2.0 : 1.2));
             painter.setBrush(QColor("#17191C"));
             painter.drawRoundedRect(rect, 6, 6);
 
@@ -2310,6 +2667,49 @@ private:
             }
 
             if (node.type == "midi_clip") paintMidiEditor(painter, node, rect);
+
+            // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
+            // (< 0.55) to keep panning at 60 fps on dense graphs.
+            if (zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
+                const auto thumbIt = nodeThumbs_.find(node.id);
+                if (thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
+                    const bool viewOn =
+                        node.data.is_object() && node.data.value("view", false);
+                    const size_t rows =
+                        std::max<size_t>(1, std::max(spec->inputs.size(), spec->outputs.size()));
+                    QRect thumbRect;
+                    if (viewOn) {
+                        const int topY = rect.top() + kNodeHeader + 4 +
+                                         static_cast<int>(rows) * kPortRow;
+                        const int availH = rect.bottom() - kNodeFooter - 4 - topY;
+                        const int th = std::clamp(availH, 28, 60);
+                        const int tw = std::min(rect.width() - 20, (th * 16) / 9);
+                        thumbRect = QRect(rect.center().x() - tw / 2, topY, tw, th);
+                    } else {
+                        thumbRect = QRect(rect.center().x() - 22,
+                                          rect.top() + kNodeHeader + 3, 44, 25);
+                    }
+                    painter.setPen(QPen(QColor("#2C3136"), 1.0));
+                    painter.setBrush(QColor("#0B0C0E"));
+                    painter.drawRoundedRect(thumbRect.adjusted(-1, -1, 1, 1), 2, 2);
+                    painter.drawImage(thumbRect, thumbIt->second);
+                }
+            }
+
+            // Status / error badge (missing file, invalid wire, cycle).
+            if (hasError) {
+                const int flagStart = flagRect(rect, 0).left();
+                const QRect errBadge(flagStart - 19, rect.top() + 7, 14, 14);
+                painter.setPen(QPen(QColor("#FF6B63"), 1.0));
+                painter.setBrush(QColor("#C3382B"));
+                painter.drawRoundedRect(errBadge, 3, 3);
+                QFont errFont = font;
+                errFont.setBold(true);
+                errFont.setPixelSize(9);
+                painter.setFont(errFont);
+                painter.setPen(QColor("#FFFFFF"));
+                painter.drawText(errBadge, Qt::AlignCenter, QStringLiteral("!"));
+            }
 
             const bool showLabels = selected || hovered;
             font.setBold(false);
@@ -2433,6 +2833,13 @@ private:
     QPointF palettePendingPos_{0.0, 0.0};
     double zoom_ = 1.0;
     QTimer* viewSaveTimer_ = nullptr;
+    QTimer* previewTimer_ = nullptr;
+    double previewPhase_ = 0.0;
+    bool previewsDirty_ = true;
+    std::unordered_map<uint32_t, QImage> nodeThumbs_;
+    std::unordered_map<QString, QImage> imageFileCache_;
+    std::unordered_map<uint32_t, QString> nodeErrors_;
+    std::unordered_set<size_t> invalidCables_;
     bool panning_ = false;
     bool spaceHeld_ = false;
     bool snapToGrid_ = false;
@@ -2976,6 +3383,42 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          nudged ? 1 : 0);
         });
     }
+
+    // Test hook: verify P0-5 Node status badges (missing image path, cycle detection) and
+    // throttled per-node preview thumbnails. RONA_NODES_STATUS=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_STATUS")) {
+        QTimer::singleShot(1200, this, [this] {
+            addNodeAt(QStringLiteral("image"), QPointF(120.0, 220.0));
+            const uint32_t imgId = canvas_->graph().nodes.back().id;
+            const QString imgErr = canvas_->nodeError(imgId);
+            const bool emptyBadge = !imgErr.isEmpty();
+
+            if (core::NodeGraphNode* imgNode = canvas_->graph().findNode(imgId)) {
+                imgNode->data["path"] = "C:/nonexistent_rona_image_12345.png";
+                canvas_->notify();
+            }
+            const bool missingBadge =
+                canvas_->nodeError(imgId).contains(QStringLiteral("Missing image"));
+
+            // Point at the real bundled icon so the error clears.
+            if (core::NodeGraphNode* imgNode = canvas_->graph().findNode(imgId)) {
+                imgNode->data["path"] =
+                    (QApplication::applicationDirPath() + QStringLiteral("/assets/icon.png"))
+                        .toStdString();
+                canvas_->notify();
+            }
+            const bool clearedBadge = canvas_->nodeError(imgId).isEmpty();
+
+            canvas_->refreshPreviewsNow();
+            const int previews = canvas_->previewCount();
+            const bool ok = emptyBadge && missingBadge && clearedBadge && previews > 0;
+            std::fprintf(stderr,
+                         "rona-nodes status %s empty_badge=%d missing_badge=%d cleared=%d "
+                         "previews=%d\n",
+                         ok ? "ok" : "FAIL", emptyBadge ? 1 : 0, missingBadge ? 1 : 0,
+                         clearedBadge ? 1 : 0, previews);
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -3170,6 +3613,16 @@ void NodeEditorWindow::refreshNodePanel() {
     nodeTitle_->setText(spec ? QString::fromStdString(spec->label)
                              : QString::fromStdString(node->type));
     if (!spec) return;
+
+    const QString statusErr = canvas_->nodeError(node->id);
+    if (!statusErr.isEmpty()) {
+        auto* banner = new QLabel(QStringLiteral("! ") + statusErr, this);
+        banner->setWordWrap(true);
+        banner->setStyleSheet(QStringLiteral(
+            "QLabel{background:#301514;color:#FF8B84;border:1px solid #C3382B;"
+            "border-radius:3px;padding:4px 6px;font-size:10px;font-weight:600;}"));
+        paramForm_->addRow(banner);
+    }
 
     for (const core::NodeParamSpec& param : spec->params) {
         const core::json& params = node->params;

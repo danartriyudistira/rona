@@ -44,6 +44,11 @@ panel, kategori Visual/Audio/MIDI.
   **Align & Distribute** (Left, Horizontal Center, Right, Top, Vertical Center, Bottom,
   Distribute Horizontally, Distribute Vertically) di toolbar dan menu klik kanan untuk
   multi-select.
+- **Status node & preview ? SELESAI** (P0-5): badge merah `!` + border merah + banner
+  inspector + tooltip saat file hilang (`image`/`audio_loop`), device MIDI belum dipilih,
+  kabel tidak valid, atau ada siklus (cycle); thumbnail preview live per node visual
+  (`80×45`, throttle `≤10 fps`, cache untuk graph statis, membesar saat tombol `V` aktif,
+  otomatis mati saat `zoom < 0.55`).
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
