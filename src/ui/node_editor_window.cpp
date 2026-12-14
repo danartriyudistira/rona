@@ -3,6 +3,7 @@
 #include "ui/node_editor_window.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -734,6 +735,11 @@ public:
     bool hasClipboardNodes() const { return !clipboard_.nodes.empty(); }
     void setSnapToGrid(bool on) { snapToGrid_ = on; }
     bool snapToGrid() const { return snapToGrid_; }
+    void setOrthogonalCables(bool on) {
+        orthogonalCables_ = on;
+        update();
+    }
+    bool orthogonalCables() const { return orthogonalCables_; }
     void nudgeSelection(float dx, float dy) { nudgeSelected(dx, dy); }
     void alignSelection(AlignMode mode) { applyAlignment(mode); }
     QString nodeError(uint32_t id) const {
@@ -747,6 +753,7 @@ public:
         rebuildStatuses();
         tickPreviews();
     }
+    void paintWith(QPainter& painter) { paintOn(painter); }
     void setGraph(const core::NodeGraph& graph) {
         graph_ = graph;
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
@@ -1985,6 +1992,30 @@ private:
         return false;
     }
 
+    static QPainterPath buildWirePath(const QPointF& a, const QPointF& b, bool orthogonal) {
+        QPainterPath path(a);
+        if (!orthogonal) {
+            const double bend = std::max(40.0, std::abs(b.x() - a.x()) * 0.5);
+            path.cubicTo(a + QPointF(bend, 0.0), b - QPointF(bend, 0.0), b);
+            return path;
+        }
+        const double stub = 20.0;
+        if (b.x() >= a.x() + stub * 1.5) {
+            const double midX = 0.5 * (a.x() + b.x());
+            path.lineTo(midX, a.y());
+            path.lineTo(midX, b.y());
+            path.lineTo(b);
+        } else {
+            const double midY = 0.5 * (a.y() + b.y());
+            path.lineTo(a.x() + stub, a.y());
+            path.lineTo(a.x() + stub, midY);
+            path.lineTo(b.x() - stub, midY);
+            path.lineTo(b.x() - stub, b.y());
+            path.lineTo(b);
+        }
+        return path;
+    }
+
     bool cableGeometry(const core::NodeGraphCable& cable, QPoint* from, QPoint* to,
                        QPainterPath* path, core::NodePortType* type) const {
         const auto fromIndex = nodeIndexFor(cable.from);
@@ -2012,9 +2043,7 @@ private:
         *from = QPoint(fromRect.right(), fromRect.top() + kNodeHeader + 12 +
                                             fromRow * kPortRow);
         *to = QPoint(toRect.left(), toRect.top() + kNodeHeader + 12 + toRow * kPortRow);
-        path->moveTo(*from);
-        const int bend = std::max(40, std::abs(to->x() - from->x()) / 2);
-        path->cubicTo(*from + QPoint(bend, 0), *to - QPoint(bend, 0), *to);
+        *path = buildWirePath(*from, *to, orthogonalCables_);
         *type = foundType;
         return true;
     }
@@ -2488,7 +2517,11 @@ private:
 
     void paint() {
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
+        paintOn(painter);
+    }
+
+    void paintOn(QPainter& painter) {
+        painter.setRenderHint(QPainter::Antialiasing, false);
         painter.fillRect(rect(), QColor("#0F1113"));
 
         const auto drawGrid = [&](double spacing, const QColor& color) {
@@ -2507,10 +2540,24 @@ private:
         drawGrid(24.0, QColor("#191C1F"));
         drawGrid(120.0, QColor("#262A2E"));
 
+        painter.setRenderHint(QPainter::Antialiasing, true);
         painter.save();
         painter.setTransform(viewTransform());
+        const QRectF visibleGraph(toGraph(QPoint(0, 0)),
+                                  toGraph(QPoint(width(), height())));
+        const QRect visibleAligned = visibleGraph.normalized().toAlignedRect().adjusted(
+            -48, -48, 48, 48);
 
         // Cables first, so nodes sit on top of the wires.
+        const uint32_t hoveredNodeId =
+            (hoverNode_ >= 0 && hoverNode_ < static_cast<int>(graph_.nodes.size()))
+                ? graph_.nodes[static_cast<size_t>(hoverNode_)].id
+                : 0u;
+        const core::NodeGraphCable* hoveredCablePtr =
+            (hoverCable_ >= 0 && hoverCable_ < static_cast<int>(graph_.cables.size()))
+                ? &graph_.cables[static_cast<size_t>(hoverCable_)]
+                : nullptr;
+
         for (size_t i = 0; i < graph_.cables.size(); ++i) {
             const core::NodeGraphCable& cable = graph_.cables[i];
             QPoint from;
@@ -2518,27 +2565,34 @@ private:
             QPainterPath path;
             core::NodePortType type = core::NodePortType::Float;
             if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
+            if (!QRect(from, to).normalized().adjusted(-48, -48, 48, 48).intersects(
+                    visibleAligned))
+                continue;
             const bool hovered = static_cast<int>(i) == hoverCable_;
             const bool selected = static_cast<int>(i) == selectedCable_;
+            const bool nodePathLit =
+                hoveredNodeId != 0 && (cable.from == hoveredNodeId || cable.to == hoveredNodeId);
             const bool invalid = invalidCables_.count(i) != 0;
             const QColor base = invalid ? QColor("#FF453A") : portColor(type);
 
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(QColor("#090A0B"), 4.0));
-            painter.drawPath(path);
+            if (hovered || selected) {
+                painter.setPen(QPen(QColor("#090A0B"), 4.2));
+                painter.drawPath(path);
+            }
 
             // Selection stays inside the cable's own colour: a white slab across the
             // canvas reads as a stray shape rather than as "this wire is selected".
-            if (hovered || selected || invalid) {
+            if (hovered || selected || nodePathLit || invalid) {
                 QColor glow = selected ? base.lighter(125) : base;
-                glow.setAlpha(selected ? 80 : 55);
-                painter.setPen(QPen(glow, selected ? 7.5 : 6.0));
+                glow.setAlpha(selected ? 85 : hovered ? 65 : 42);
+                painter.setPen(QPen(glow, selected ? 7.5 : hovered ? 6.2 : 5.2));
                 painter.drawPath(path);
             }
 
             QColor line = base;
             if (selected) line = QColor("#F4FFFC");
-            else if (hovered) line = base.lighter(135);
+            else if (hovered || nodePathLit) line = base.lighter(135);
             QPen pen(line, selected ? 2.6 : type == core::NodePortType::Float ? 1.6 : 2.4);
             if ((type == core::NodePortType::Float || invalid) && !selected)
                 pen.setStyle(Qt::DashLine);
@@ -2567,11 +2621,7 @@ private:
                 const QRect rect = nodeRect(*fromIndex);
                 const QPoint a(rect.right(), rect.top() + kNodeHeader + 12 +
                                                     row * kPortRow);
-                QPainterPath path(a);
-                const int bend = std::max(
-                    40, static_cast<int>(std::abs(cableTo_.x() - a.x()) / 2.0));
-                path.cubicTo(a + QPointF(bend, 0), cableTo_ - QPointF(bend, 0),
-                             cableTo_);
+                const QPainterPath path = buildWirePath(a, cableTo_, orthogonalCables_);
                 // No fill: the brush may still hold the last cable's endpoint colour, and
                 // an unreset brush turns the whole cubic into a solid band while dragging.
                 painter.setBrush(Qt::NoBrush);
@@ -2588,6 +2638,7 @@ private:
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
+            if (!rect.intersects(visibleAligned)) continue;
             const bool selected =
                 selection_.count(node.id) != 0 || node.id == selected_;
             const bool hovered = static_cast<int>(i) == hoverNode_;
@@ -2615,23 +2666,28 @@ private:
             painter.setBrush(QColor("#17191C"));
             painter.drawRoundedRect(rect, 6, 6);
 
-            // Header tint, clipped to the rounded frame.
-            QPainterPath clip;
-            clip.addRoundedRect(rect, 6, 6);
-            painter.save();
-            painter.setClipPath(clip);
+            // Header and footer fills without expensive QPainterPath clipping.
             QColor headerTint = accent;
             headerTint.setAlpha(bypass ? 18 : 40);
-            painter.fillRect(QRect(rect.left(), rect.top(), rect.width(), kNodeHeader),
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(headerTint);
+            painter.drawRoundedRect(QRect(rect.left() + 1, rect.top() + 1,
+                                          rect.width() - 2, kNodeHeader),
+                                    5, 5);
+            painter.fillRect(QRect(rect.left() + 1, rect.top() + kNodeHeader - 5,
+                                   rect.width() - 2, 5),
                              headerTint);
-            painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()),
+            painter.fillRect(QRect(rect.left() + 1, rect.top() + 5, 3, rect.height() - 10),
                              QColor(accent.red(), accent.green(), accent.blue(),
                                     bypass ? 90 : 200));
             QColor footerFill("#111315");
-            painter.fillRect(QRect(rect.left(), rect.bottom() - kNodeFooter + 1,
-                                   rect.width(), kNodeFooter - 1),
+            painter.setBrush(footerFill);
+            painter.drawRoundedRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
+                                          rect.width() - 2, kNodeFooter - 1),
+                                    4, 4);
+            painter.fillRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
+                                   rect.width() - 2, 4),
                              footerFill);
-            painter.restore();
 
             painter.setPen(QPen(QColor("#24272B"), 1.0));
             painter.drawLine(rect.left() + 3, rect.bottom() - kNodeFooter,
@@ -2711,7 +2767,9 @@ private:
                 painter.drawText(errBadge, Qt::AlignCenter, QStringLiteral("!"));
             }
 
-            const bool showLabels = selected || hovered;
+            const bool showLabels =
+                hovered || (hoveredCablePtr &&
+                            (hoveredCablePtr->from == node.id || hoveredCablePtr->to == node.id));
             font.setBold(false);
             font.setPixelSize(9);
             painter.setFont(font);
@@ -2719,14 +2777,16 @@ private:
                 const QPoint center(rect.left(), rect.top() + kNodeHeader + 12 +
                                                     static_cast<int>(p) * kPortRow);
                 const bool connected = portConnected(node.id, spec->inputs[p].name, false);
+                const bool portLit = hoveredCablePtr && hoveredCablePtr->to == node.id &&
+                                     hoveredCablePtr->to_port == spec->inputs[p].name;
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
-                painter.setPen(QPen(portColor(spec->inputs[p].type), 1.4));
+                painter.setPen(QPen(portColor(spec->inputs[p].type), portLit ? 2.2 : 1.4));
                 painter.setBrush(connected
                                      ? portColor(spec->inputs[p].type)
                                      : QColor("#101214"));
                 painter.drawRoundedRect(socket, 2, 2);
                 if (showLabels) {
-                    painter.setPen(QColor("#A7ADB4"));
+                    painter.setPen(portLit ? QColor("#F4FFFC") : QColor("#A7ADB4"));
                     painter.drawText(QRect(rect.left() + 12, center.y() - 8,
                                            rect.width() - 32, 16),
                                      Qt::AlignVCenter | Qt::AlignLeft,
@@ -2737,14 +2797,16 @@ private:
                 const QPoint center(rect.right(), rect.top() + kNodeHeader + 12 +
                                                      static_cast<int>(p) * kPortRow);
                 const bool connected = portConnected(node.id, spec->outputs[p].name, true);
+                const bool portLit = hoveredCablePtr && hoveredCablePtr->from == node.id &&
+                                     hoveredCablePtr->from_port == spec->outputs[p].name;
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
-                painter.setPen(QPen(portColor(spec->outputs[p].type), 1.4));
+                painter.setPen(QPen(portColor(spec->outputs[p].type), portLit ? 2.2 : 1.4));
                 painter.setBrush(connected
                                      ? portColor(spec->outputs[p].type)
                                      : QColor("#101214"));
                 painter.drawRoundedRect(socket, 2, 2);
                 if (showLabels) {
-                    painter.setPen(QColor("#A7ADB4"));
+                    painter.setPen(portLit ? QColor("#F4FFFC") : QColor("#A7ADB4"));
                     painter.drawText(QRect(rect.left() + 30, center.y() - 8,
                                            rect.width() - 42, 16),
                                      Qt::AlignVCenter | Qt::AlignRight,
@@ -2843,6 +2905,7 @@ private:
     bool panning_ = false;
     bool spaceHeld_ = false;
     bool snapToGrid_ = false;
+    bool orthogonalCables_ = false;
     QPoint panStartScreen_;
     QPointF panStart_;
     bool marqueeActive_ = false;
@@ -2994,6 +3057,13 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                        "border-color:#80FFD2;}"));
     bar->addWidget(snapButton);
 
+    auto* orthoButton = new QPushButton(QStringLiteral("Ortho"), this);
+    orthoButton->setCheckable(true);
+    orthoButton->setToolTip(
+        QStringLiteral("Toggle orthogonal (90\u00b0 stepped) vs smooth Bezier cables"));
+    orthoButton->setStyleSheet(snapButton->styleSheet());
+    bar->addWidget(orthoButton);
+
     auto* alignButton = new QPushButton(QStringLiteral("Align"), this);
     alignButton->setToolTip(
         QStringLiteral("Align or distribute selected nodes (select 2+ nodes)"));
@@ -3033,6 +3103,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     canvas_ = new NodeCanvas(graph, this);
     connect(snapButton, &QPushButton::toggled, this, [this](bool on) {
         if (canvas_) canvas_->setSnapToGrid(on);
+    });
+    connect(orthoButton, &QPushButton::toggled, this, [this](bool on) {
+        if (canvas_) canvas_->setOrthogonalCables(on);
     });
     body->addWidget(canvas_, 1);
     resetHistory();
@@ -3417,6 +3490,53 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          "previews=%d\n",
                          ok ? "ok" : "FAIL", emptyBadge ? 1 : 0, missingBadge ? 1 : 0,
                          clearedBadge ? 1 : 0, previews);
+        });
+    }
+
+    // Test hook: verify P0-6 cable polish (Bezier vs Orthogonal toggle and 50-node pan
+    // paint throughput). RONA_NODES_CABLES=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_CABLES")) {
+        QTimer::singleShot(1200, this, [this] {
+            uint32_t prevId = 0;
+            for (int i = 0; i < 48; ++i) {
+                const int col = i % 8;
+                const int row = i / 8;
+                addNodeAt(QStringLiteral("transform"),
+                          QPointF(60.0 + col * 210.0, 60.0 + row * 120.0));
+                const uint32_t curId = canvas_->graph().nodes.back().id;
+                if (prevId != 0) {
+                    canvas_->graph().cables.push_back(
+                        core::NodeGraphCable{prevId, "out", curId, "in"});
+                }
+                prevId = curId;
+            }
+            canvas_->notify();
+            canvas_->setOrthogonalCables(true);
+            const bool orthoOn = canvas_->orthogonalCables();
+            QImage scratch(canvas_->width(), canvas_->height(),
+                           QImage::Format_ARGB32_Premultiplied);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int f = 0; f < 30; ++f) {
+                QPainter p(&scratch);
+                canvas_->paintWith(p);
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            canvas_->setOrthogonalCables(false);
+            for (int f = 0; f < 30; ++f) {
+                QPainter p(&scratch);
+                canvas_->paintWith(p);
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+            const double msOrtho =
+                std::chrono::duration<double, std::milli>(t1 - t0).count() / 30.0;
+            const double msBezier =
+                std::chrono::duration<double, std::milli>(t2 - t1).count() / 30.0;
+            const bool ok =
+                orthoOn && canvas_->graph().nodes.size() >= 50 && msOrtho < 16.6 && msBezier < 16.6;
+            std::fprintf(stderr,
+                         "rona-nodes cables %s nodes=%zu cables=%zu ortho_ms=%.2f bezier_ms=%.2f\n",
+                         ok ? "ok" : "FAIL", canvas_->graph().nodes.size(),
+                         canvas_->graph().cables.size(), msOrtho, msBezier);
         });
     }
 }

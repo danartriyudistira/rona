@@ -386,6 +386,25 @@ Badge status/error dan preview thumbnail per node (backlog P0-5):
 - Test hook: `RONA_NODES_STATUS=1` memverifikasi badge pada image node tanpa path, path
   hilang, pembersihan badge saat path valid, dan pembuatan preview thumbnail.
 
+## Node Editor: polish kabel - selesai
+
+Polish kabel dan port (backlog P0-6):
+
+- **Warna per tipe port**: Texture (`#80FFD2` mint), Audio (`#FF9F0A` oranye), MIDI
+  (`#B18CFF` ungu), Float (`#B8B8C0` abu-abu putus-putus), serta merah putus-putus
+  (`#FF453A`) untuk kabel yang tidak valid.
+- **Toggle Bezier vs Orthogonal (`Ortho`)**: tombol checkable **Ortho** di toolbar
+  mengganti geometri seluruh kabel dan drag preview antara kurva Bezier mulus dan jalur
+  orthogonal 90° (`buildWirePath`, lengkap dengan detour 5-segmen saat target berada di
+  sebelah kiri source). Hit-testing (`cableAt`) mengikuti path aktif.
+- **Highlight jalur saat hover & label port saat hover saja**: mengarahkan mouse ke sebuah
+  node menyalakan glow pada seluruh kabel yang keluar/masuk node tersebut; mengarahkan
+  mouse ke sebuah kabel menyalakan soket dan label port di kedua ujungnya. Label port hanya
+  ditampilkan saat di-hover (bukan terus-menerus pada semua node yang dipilih) agar kartu
+  tetap bersih.
+- Test hook: `RONA_NODES_CABLES=1` membangun graph 50 node + 48 kabel dan mengukur waktu
+  render per frame pada mode Orthogonal dan Bezier (`< 16.6 ms` / 60 fps).
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

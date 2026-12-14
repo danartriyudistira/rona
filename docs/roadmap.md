@@ -49,6 +49,11 @@ panel, kategori Visual/Audio/MIDI.
   kabel tidak valid, atau ada siklus (cycle); thumbnail preview live per node visual
   (`80×45`, throttle `≤10 fps`, cache untuk graph statis, membesar saat tombol `V` aktif,
   otomatis mati saat `zoom < 0.55`).
+- **Polish kabel ? SELESAI** (P0-6): warna per tipe port (Texture `#80FFD2`, Audio
+  `#FF9F0A`, MIDI `#B18CFF`, Float `#B8B8C0` putus-putus), tombol toggle **Ortho** (kurva
+  Bezier mulus vs jalur orthogonal 90° untuk kabel dan drag preview), highlight jalur
+  kabel saat hover di atas kabel maupun node yang terhubung, serta label port yang hanya
+  muncul saat hover.
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
