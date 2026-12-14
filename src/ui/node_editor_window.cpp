@@ -1271,6 +1271,19 @@ protected:
                         changed();
                     }
                 });
+                if (collapse) {
+                    QAction* showParamPorts = menu.addAction(QStringLiteral("Show parameter ports"));
+                    showParamPorts->setCheckable(true);
+                    showParamPorts->setChecked(node.data.is_object() &&
+                                               node.data.value("show_param_ports", false));
+                    connect(showParamPorts, &QAction::triggered, this, [this, id](bool on) {
+                        if (core::NodeGraphNode* target = graph_.findNode(id)) {
+                            if (!target->data.is_object()) target->data = core::json::object();
+                            target->data["show_param_ports"] = on;
+                            changed();
+                        }
+                    });
+                }
             }
             if (activeSelectionIds().size() >= 1 && node.type != "frame") {
                 QAction* frameSel = menu.addAction(QStringLiteral("Group in frame"));
@@ -2045,6 +2058,36 @@ private:
         return -1;
     }
 
+    std::vector<core::NodePortSpec> visibleInputs(size_t index) const {
+        std::vector<core::NodePortSpec> out;
+        if (index >= graph_.nodes.size()) return out;
+        const core::NodeGraphNode& node = graph_.nodes[index];
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec) return out;
+        const bool isFloatDrag = [&] {
+            if (!cableDrag_) return false;
+            const auto fromIdx = nodeIndexFor(cableFromNode_);
+            if (!fromIdx) return false;
+            const core::NodeTypeSpec* fromSpec =
+                core::findNodeType(graph_.nodes[*fromIdx].type);
+            if (!fromSpec) return false;
+            for (const core::NodePortSpec& p : fromSpec->outputs)
+                if (p.name == cableFromPort_) return p.type == core::NodePortType::Float;
+            return false;
+        }();
+        const bool showAllFloatPorts =
+            (spec->domain == core::NodeDomain::Audio) || isFloatDrag ||
+            (static_cast<int>(index) == hoverNode_ && spec->inputs.size() <= 8) ||
+            (node.data.is_object() && node.data.value("show_param_ports", false));
+        for (const core::NodePortSpec& p : spec->inputs) {
+            if (p.type != core::NodePortType::Float || showAllFloatPorts ||
+                portConnected(node.id, p.name, false)) {
+                out.push_back(p);
+            }
+        }
+        return out;
+    }
+
     QRect nodeRect(size_t index) const {
         const core::NodeGraphNode& node = graph_.nodes[index];
         const int width = node.width > 0.0f ? static_cast<int>(node.width)
@@ -2054,7 +2097,9 @@ private:
                          kNodeHeader + 4);
         }
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
-        const size_t rows = spec ? std::max(spec->inputs.size(), spec->outputs.size()) : 1;
+        const auto visIn = visibleInputs(index);
+        const size_t rows =
+            spec ? std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())) : 1;
         const int defaultHeight = defaultNodeHeight(node.type);
         const bool viewOn = node.data.is_object() && node.data.value("view", false);
         const int viewExtra =
@@ -2144,8 +2189,9 @@ private:
                 foundType = fromSpec->outputs[i].type;
             }
         }
-        for (size_t i = 0; i < toSpec->inputs.size(); ++i) {
-            if (toSpec->inputs[i].name == cable.to_port) toRow = static_cast<int>(i);
+        const auto visIn = visibleInputs(*toIndex);
+        for (size_t i = 0; i < visIn.size(); ++i) {
+            if (visIn[i].name == cable.to_port) toRow = static_cast<int>(i);
         }
         const QRect fromRect = nodeRect(*fromIndex);
         const QRect toRect = nodeRect(*toIndex);
@@ -2162,9 +2208,14 @@ private:
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         if (!spec) return {};
         int row = 0;
-        const auto& ports = hit.output ? spec->outputs : spec->inputs;
-        for (size_t i = 0; i < ports.size(); ++i)
-            if (ports[i].name == hit.port) row = static_cast<int>(i);
+        if (hit.output) {
+            for (size_t i = 0; i < spec->outputs.size(); ++i)
+                if (spec->outputs[i].name == hit.port) row = static_cast<int>(i);
+        } else {
+            const auto visIn = visibleInputs(hit.nodeIndex);
+            for (size_t i = 0; i < visIn.size(); ++i)
+                if (visIn[i].name == hit.port) row = static_cast<int>(i);
+        }
         const QRect rect = nodeRect(hit.nodeIndex);
         return QPointF(hit.output ? rect.right() : rect.left(),
                        portCenterY(hit.nodeIndex, row));
@@ -2204,11 +2255,11 @@ private:
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
-            for (size_t p = 0; p < spec->inputs.size(); ++p) {
+            const auto visIn = visibleInputs(i);
+            for (size_t p = 0; p < visIn.size(); ++p) {
                 const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
                 if ((pos - center).manhattanLength() <= 10)
-                    return PortHit{true, false, i, spec->inputs[p].name,
-                                   spec->inputs[p].type};
+                    return PortHit{true, false, i, visIn[p].name, visIn[p].type};
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
                 const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
@@ -2404,13 +2455,70 @@ private:
         blank.fill(QColor("#0B0C0E"));
 
         std::unordered_map<uint32_t, QImage> imgs;
+        std::unordered_map<uint32_t, float> floatVals;
         const core::NodeGraph& g = compiled.graph;
 
         for (size_t idx : compiled.order) {
             if (idx >= g.nodes.size()) continue;
             const core::NodeGraphNode& node = g.nodes[idx];
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
-            if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+            if (!spec) continue;
+            const core::json& params = node.params;
+
+            if (spec->domain == core::NodeDomain::Audio) {
+                if (node.type == "lfo") {
+                    const double rateHz =
+                        std::max(0.0, static_cast<double>(thumbFloat(params, "rate", 0.5f)));
+                    const double phase = std::fmod(previewPhase_ * rateHz, 1.0);
+                    const float depth = thumbFloat(params, "depth", 1.0f);
+                    const QString wave = thumbStr(params, "wave", "sine");
+                    double w = std::sin(phase * 6.283185307179586);
+                    if (wave == QStringLiteral("saw")) w = phase * 2.0 - 1.0;
+                    else if (wave == QStringLiteral("square")) w = phase < 0.5 ? 1.0 : -1.0;
+                    floatVals[node.id] = static_cast<float>(w) * depth;
+                } else if (node.type == "envelope") {
+                    const double interval =
+                        std::max(0.125, static_cast<double>(thumbFloat(params, "beats", 1.0f)));
+                    const double beatNow = previewPhase_ * 2.0;
+                    const double localBeats =
+                        beatNow - std::floor(beatNow / interval) * interval;
+                    const double elapsed = localBeats * 0.5;
+                    const double attack =
+                        std::max(0.001, static_cast<double>(thumbFloat(params, "attack", 0.01f)));
+                    const double decay =
+                        std::max(0.001, static_cast<double>(thumbFloat(params, "decay", 0.18f)));
+                    const double sustain = std::clamp(
+                        static_cast<double>(thumbFloat(params, "sustain", 0.65f)), 0.0, 1.0);
+                    double env = sustain;
+                    if (elapsed < attack) env = elapsed / attack;
+                    else if (elapsed < attack + decay)
+                        env = 1.0 + (sustain - 1.0) * ((elapsed - attack) / decay);
+                    floatVals[node.id] = static_cast<float>(env);
+                }
+                continue;
+            }
+            if (spec->domain != core::NodeDomain::Visual) continue;
+
+            auto evalThumbParam = [&](const char* key, float fallback) -> float {
+                float base = thumbFloat(params, key, fallback);
+                const auto nit = compiled.inputs.find(idx);
+                if (nit == compiled.inputs.end()) return base;
+                const auto cit = nit->second.find(key);
+                if (cit == nit->second.end()) return base;
+                const uint32_t srcId = g.nodes[cit->second].id;
+                const auto fit = floatVals.find(srcId);
+                if (fit == floatVals.end()) return base;
+                float low = 0.0f;
+                float high = 1.0f;
+                for (const core::NodeParamSpec& pSpec : spec->params) {
+                    if (pSpec.key == key) {
+                        low = pSpec.minimum;
+                        high = pSpec.maximum;
+                        break;
+                    }
+                }
+                return std::clamp(base + fit->second * (high - low) * 0.5f, low, high);
+            };
 
             auto inputImg = [&](const char* port) -> QImage {
                 const auto nit = compiled.inputs.find(idx);
@@ -2422,7 +2530,8 @@ private:
             };
 
             if (node.data.is_object() && node.data.value("bypass", false)) {
-                imgs[node.id] = !spec->inputs.empty()
+                imgs[node.id] = (!spec->inputs.empty() &&
+                                 spec->inputs.front().type == core::NodePortType::Texture)
                                     ? inputImg(spec->inputs.front().name.c_str())
                                     : blank;
                 continue;
@@ -2432,12 +2541,11 @@ private:
             out.fill(QColor("#0B0C0E"));
             QPainter p(&out);
             p.setRenderHint(QPainter::Antialiasing, true);
-            const core::json& params = node.params;
 
             if (node.type == "solid") {
                 p.fillRect(out.rect(), thumbColor(params, "color", "#80FFD2"));
             } else if (node.type == "gradient") {
-                const double angle = thumbFloat(params, "angle", 0.0f) * 3.14159265 / 180.0;
+                const double angle = evalThumbParam("angle", 0.0f) * 3.14159265 / 180.0;
                 const double dx = std::cos(angle) * kThumbW * 0.5;
                 const double dy = std::sin(angle) * kThumbH * 0.5;
                 QLinearGradient grad(kThumbW * 0.5 - dx, kThumbH * 0.5 - dy,
@@ -2446,10 +2554,11 @@ private:
                 grad.setColorAt(1.0, thumbColor(params, "color_b", "#80FFD2"));
                 p.fillRect(out.rect(), grad);
             } else if (node.type == "checker") {
-                const double cells = std::clamp(thumbFloat(params, "cells", 8.0f), 2.0f, 16.0f);
+                const double cells =
+                    std::clamp(evalThumbParam("cells", 8.0f), 2.0f, 16.0f);
                 const double cell = std::max(3.0, kThumbH / cells);
                 const double scroll =
-                    std::fmod(previewPhase_ * thumbFloat(params, "speed", 0.0f) * cell,
+                    std::fmod(previewPhase_ * evalThumbParam("speed", 0.0f) * cell,
                               cell * 2.0);
                 const QColor a = thumbColor(params, "color_a", "#0E1012");
                 const QColor b = thumbColor(params, "color_b", "#80FFD2");
@@ -2462,7 +2571,7 @@ private:
                     }
                 }
             } else if (node.type == "shape") {
-                const float sz = std::clamp(thumbFloat(params, "size", 0.5f), 0.05f, 1.0f);
+                const float sz = std::clamp(evalThumbParam("size", 0.5f), 0.05f, 1.0f);
                 const int ext = static_cast<int>(kThumbH * sz);
                 const QRect r((kThumbW - ext) / 2, (kThumbH - ext) / 2, ext, ext);
                 p.setPen(Qt::NoPen);
@@ -2481,8 +2590,8 @@ private:
                     for (int r = 4; r < kThumbW / 2; r += 6)
                         p.drawEllipse(QPointF(0, 0), r, r);
                 } else {
-                    const double rot = thumbFloat(params, "angle", 45.0f) +
-                                       previewPhase_ * thumbFloat(params, "speed", 0.05f) * 180.0;
+                    const double rot = evalThumbParam("angle", 45.0f) +
+                                       previewPhase_ * evalThumbParam("speed", 0.05f) * 180.0;
                     p.rotate(rot);
                     for (int y = -kThumbW; y <= kThumbW; y += 6)
                         p.drawLine(-kThumbW, y, kThumbW, y);
@@ -2549,11 +2658,11 @@ private:
                 }
             } else if (node.type == "transform") {
                 const QImage in = inputImg("in");
-                const double posX = thumbFloat(params, "pos_x", 0.0f) * kThumbW / 100.0;
-                const double posY = thumbFloat(params, "pos_y", 0.0f) * kThumbH / 100.0;
+                const double posX = evalThumbParam("pos_x", 0.0f) * kThumbW / 100.0;
+                const double posY = evalThumbParam("pos_y", 0.0f) * kThumbH / 100.0;
                 const double sc =
-                    std::clamp(thumbFloat(params, "scale", 100.0f), 0.0f, 400.0f) / 100.0;
-                const double rot = thumbFloat(params, "rotation", 0.0f);
+                    std::clamp(evalThumbParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                const double rot = evalThumbParam("rotation", 0.0f);
                 p.translate(kThumbW * 0.5 + posX, kThumbH * 0.5 + posY);
                 p.rotate(rot);
                 p.scale(sc, sc);
@@ -2570,7 +2679,7 @@ private:
                     p.setCompositionMode(QPainter::CompositionMode_Screen);
                 else if (mode == QStringLiteral("multiply"))
                     p.setCompositionMode(QPainter::CompositionMode_Multiply);
-                p.setOpacity(std::clamp(thumbFloat(params, "opacity", 1.0f), 0.0f, 1.0f));
+                p.setOpacity(std::clamp(evalThumbParam("opacity", 1.0f), 0.0f, 1.0f));
                 p.drawImage(0, 0, b);
                 p.setOpacity(1.0);
                 p.setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -2922,13 +3031,14 @@ private:
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
             // (< 0.55) or when the node body is collapsed.
+            const auto visIn = visibleInputs(i);
             if (!collapsed && zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
                 const auto thumbIt = nodeThumbs_.find(node.id);
                 if (thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
                     const bool viewOn =
                         node.data.is_object() && node.data.value("view", false);
                     const size_t rows =
-                        std::max<size_t>(1, std::max(spec->inputs.size(), spec->outputs.size()));
+                        std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size()));
                     QRect thumbRect;
                     if (viewOn) {
                         const int topY = rect.top() + kNodeHeader + 4 +
@@ -2970,15 +3080,15 @@ private:
             font.setBold(false);
             font.setPixelSize(9);
             painter.setFont(font);
-            for (size_t p = 0; p < spec->inputs.size(); ++p) {
+            for (size_t p = 0; p < visIn.size(); ++p) {
                 const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
-                const bool connected = portConnected(node.id, spec->inputs[p].name, false);
+                const bool connected = portConnected(node.id, visIn[p].name, false);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->to == node.id &&
-                                     hoveredCablePtr->to_port == spec->inputs[p].name;
+                                     hoveredCablePtr->to_port == visIn[p].name;
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
-                painter.setPen(QPen(portColor(spec->inputs[p].type), portLit ? 2.2 : 1.4));
+                painter.setPen(QPen(portColor(visIn[p].type), portLit ? 2.2 : 1.4));
                 painter.setBrush(connected
-                                     ? portColor(spec->inputs[p].type)
+                                     ? portColor(visIn[p].type)
                                      : QColor("#101214"));
                 painter.drawRoundedRect(socket, 2, 2);
                 if (showLabels) {
@@ -2986,7 +3096,7 @@ private:
                     painter.drawText(QRect(rect.left() + 12, center.y() - 8,
                                            rect.width() - 32, 16),
                                      Qt::AlignVCenter | Qt::AlignLeft,
-                                     QString::fromStdString(spec->inputs[p].name));
+                                     QString::fromStdString(visIn[p].name));
                 }
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
@@ -3787,6 +3897,40 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          "rona-nodes frame_group %s frame=%d moved=%d collapsed=%d\n",
                          ok ? "ok" : "FAIL", frameCreated ? 1 : 0, childrenMoved ? 1 : 0,
                          collapsedPreserved ? 1 : 0);
+        });
+    }
+
+    // Test hook: verify P1-9 in-graph Float parameter port modulation (LFO -> Shape.size
+    // and Transform.rotation). RONA_NODES_PARAM_PORTS=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_PARAM_PORTS")) {
+        QTimer::singleShot(1200, this, [this] {
+            canvas_->setGraph(core::NodeGraph::createDefault());
+            addNodeAt(QStringLiteral("lfo"), QPointF(100.0, 140.0));
+            const uint32_t lfoId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("shape"), QPointF(300.0, 140.0));
+            const uint32_t shapeId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("transform"), QPointF(500.0, 140.0));
+            const uint32_t xformId = canvas_->graph().nodes.back().id;
+
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{lfoId, "out", shapeId, "size"});
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{lfoId, "out", xformId, "rotation"});
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{shapeId, "out", xformId, "in"});
+            canvas_->notify();
+
+            core::CompiledGraph compiled;
+            std::string err;
+            const bool compiledOk =
+                core::compileNodeGraph(canvas_->graph(), compiled, &err);
+            const bool nonStatic = !core::nodeGraphIsStatic(canvas_->graph());
+            canvas_->refreshPreviewsNow();
+            const int previews = canvas_->previewCount();
+            const bool ok = compiledOk && nonStatic && previews >= 3;
+            std::fprintf(stderr,
+                         "rona-nodes param_ports %s compiled=%d non_static=%d previews=%d\n",
+                         ok ? "ok" : "FAIL", compiledOk ? 1 : 0, nonStatic ? 1 : 0, previews);
         });
     }
 }

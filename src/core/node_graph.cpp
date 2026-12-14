@@ -61,6 +61,17 @@ NodeTypeSpec visualNode(std::string type, std::string label,
                         std::vector<NodePortSpec> inputs,
                         std::vector<NodePortSpec> outputs = {{"out", NodePortType::Texture}},
                         std::vector<NodeParamSpec> params = {}) {
+    for (const NodeParamSpec& p : params) {
+        if (p.type != NodeParamSpec::Type::Float) continue;
+        bool alreadyPresent = false;
+        for (const NodePortSpec& port : inputs) {
+            if (port.name == p.key) {
+                alreadyPresent = true;
+                break;
+            }
+        }
+        if (!alreadyPresent) inputs.push_back(NodePortSpec{p.key, NodePortType::Float});
+    }
     NodeTypeSpec spec;
     spec.type = std::move(type);
     spec.label = std::move(label);
@@ -531,6 +542,11 @@ bool paramIsStaticSpeed(const json& params, const char* key) {
 bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
         const json& params = node.params;
+        if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
+            node.type == "audio_noise" || node.type == "midi_clip" || node.type == "synth" ||
+            node.type == "audio_loop") {
+            return false;
+        }
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
             node.type == "transform" || node.type == "output" || node.type == "frame") {

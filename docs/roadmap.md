@@ -60,6 +60,10 @@ panel, kategori Visual/Audio/MIDI.
   tombol **Group** di toolbar & menu konteks, serta chevron collapse (`▾`/`▸`) di kiri
   header kartu node yang melipat body kartu menjadi strip kompak tanpa menghapus parameter
   maupun koneksi kabel.
+- **Port parameter Float in-graph ? SELESAI** (P1-9): setiap parameter `Float` pada node
+  visual diekspos sebagai port input `NodePortType::Float` sehingga `LFO` dan `Envelope`
+  dapat memodulasi parameter visual secara langsung di dalam graph (visibilitas port pintar
+  saat tarik kabel `Float`, hover node kompak, atau toggle klik kanan **Show parameter ports**).
 
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
@@ -124,7 +128,7 @@ panel, kategori Visual/Audio/MIDI.
 
 
 ### Test
-- **1128 assertions / 59 test cases** lulus.
+- **1167 assertions / 60 test cases** lulus.
 
 ---
 

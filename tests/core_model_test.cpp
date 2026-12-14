@@ -1517,7 +1517,9 @@ TEST_CASE("text node carries text, font and motion parameters") {
     REQUIRE(spec->domain == NodeDomain::Visual);
     REQUIRE(spec->category == NodeCategory::Visual);
     REQUIRE(spec->label == "Text");
-    REQUIRE(spec->inputs.empty());
+    for (const NodePortSpec& port : spec->inputs)
+        REQUIRE(port.type == NodePortType::Float);
+    REQUIRE(spec->inputs.size() == 7);
     REQUIRE(spec->outputs.size() == 1);
     REQUIRE(spec->outputs[0].type == NodePortType::Texture);
 
@@ -1637,9 +1639,13 @@ TEST_CASE("particle morph node exposes the module parameters") {
     const NodeTypeSpec* spec = findNodeType("particle_morph");
     REQUIRE(spec != nullptr);
     REQUIRE(spec->domain == NodeDomain::Visual);
-    REQUIRE(spec->inputs.size() == 2);
+    REQUIRE(spec->inputs.size() == 13);
     REQUIRE(spec->inputs[0].name == "a");
+    REQUIRE(spec->inputs[0].type == NodePortType::Texture);
     REQUIRE(spec->inputs[1].name == "b");
+    REQUIRE(spec->inputs[1].type == NodePortType::Texture);
+    for (size_t i = 2; i < spec->inputs.size(); ++i)
+        REQUIRE(spec->inputs[i].type == NodePortType::Float);
     REQUIRE(spec->outputs.size() == 1);
     REQUIRE(spec->outputs[0].type == NodePortType::Texture);
 
@@ -1857,4 +1863,60 @@ TEST_CASE("column trigger honours the layer never-ignore override") {
     // Never ignore (2): a clip that asked to be skipped still launches.
     REQUIRE(columnTriggerApplies(2, false));
     REQUIRE(columnTriggerApplies(2, true));
+}
+
+TEST_CASE("in-graph Float parameter ports compile LFO/Envelope cables and mark graph animated") {
+    const NodeTypeSpec* shapeSpec = findNodeType("shape");
+    REQUIRE(shapeSpec != nullptr);
+    REQUIRE(shapeSpec->inputs.size() == 1);
+    REQUIRE(shapeSpec->inputs[0].name == "size");
+    REQUIRE(shapeSpec->inputs[0].type == NodePortType::Float);
+
+    const NodeTypeSpec* transformSpec = findNodeType("transform");
+    REQUIRE(transformSpec != nullptr);
+    REQUIRE(transformSpec->inputs.size() == 5);
+    REQUIRE(transformSpec->inputs[0].name == "in");
+    REQUIRE(transformSpec->inputs[0].type == NodePortType::Texture);
+    REQUIRE(transformSpec->inputs[4].name == "rotation");
+    REQUIRE(transformSpec->inputs[4].type == NodePortType::Float);
+
+    NodeGraph graph;
+    NodeGraphNode lfo;
+    lfo.id = 1;
+    lfo.type = "lfo";
+    lfo.params = defaultParams(*findNodeType("lfo"));
+
+    NodeGraphNode shape;
+    shape.id = 2;
+    shape.type = "shape";
+    shape.params = defaultParams(*shapeSpec);
+
+    NodeGraphNode transform;
+    transform.id = 3;
+    transform.type = "transform";
+    transform.params = defaultParams(*transformSpec);
+
+    NodeGraphNode output;
+    output.id = 4;
+    output.type = "output";
+
+    graph.nodes = {lfo, shape, transform, output};
+    graph.cables = {NodeGraphCable{1, "out", 2, "size"},
+                    NodeGraphCable{1, "out", 3, "rotation"},
+                    NodeGraphCable{2, "out", 3, "in"},
+                    NodeGraphCable{3, "out", 4, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE(compiled.inputs[1]["size"] == 0);
+    REQUIRE(compiled.inputs[2]["rotation"] == 0);
+    REQUIRE(compiled.inputs[2]["in"] == 1);
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
+
+    // A Texture output still cannot plug into a Float parameter port.
+    NodeGraph invalid = graph;
+    invalid.cables.push_back(NodeGraphCable{2, "out", 3, "scale"});
+    REQUIRE_FALSE(compileNodeGraph(invalid, compiled, &error));
 }

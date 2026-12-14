@@ -209,6 +209,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
     if (width <= 0 || height <= 0) return empty;
 
     std::unordered_map<uint32_t, QImage> images;
+    std::unordered_map<uint32_t, float> floatOutputs;
     const NodeGraph& graph = compiled.graph;
     QImage result = empty;
     QImage lastVisual = empty;
@@ -219,7 +220,45 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
         const core::NodeGraphNode& node = graph.nodes[index];
         if (node.type == "frame") continue;
         const NodeTypeSpec* spec = core::findNodeType(node.type);
-        if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+        if (!spec) continue;
+        const core::json& params = node.params;
+
+        if (spec->domain == core::NodeDomain::Audio) {
+            // Evaluate Float-producing audio/control nodes at the current frame time/beat so
+            // in-graph Float cables can modulate visual node parameters (P1-9).
+            if (node.type == "lfo") {
+                const double rateHz =
+                    std::max(0.0, static_cast<double>(paramFloat(params, "rate", 0.5f)));
+                const double phase = std::fmod(time * rateHz, 1.0);
+                const float depth = paramFloat(params, "depth", 1.0f);
+                const QString wave = paramString(params, "wave", "sine");
+                double w = std::sin(phase * 6.283185307179586);
+                if (wave == QStringLiteral("saw")) w = phase * 2.0 - 1.0;
+                else if (wave == QStringLiteral("square")) w = phase < 0.5 ? 1.0 : -1.0;
+                floatOutputs[node.id] = static_cast<float>(w) * depth;
+            } else if (node.type == "envelope") {
+                const double interval =
+                    std::max(0.125, static_cast<double>(paramFloat(params, "beats", 1.0f)));
+                const double localBeats =
+                    beat - std::floor(beat / interval) * interval;
+                const double bpmRate = (time > 1e-6 && beat > 1e-6) ? (beat / time) : 2.0;
+                const double elapsed = localBeats / std::max(0.1, bpmRate);
+                const double attack =
+                    std::max(0.001, static_cast<double>(paramFloat(params, "attack", 0.01f)));
+                const double decay =
+                    std::max(0.001, static_cast<double>(paramFloat(params, "decay", 0.18f)));
+                const double sustain =
+                    std::clamp(static_cast<double>(paramFloat(params, "sustain", 0.65f)), 0.0, 1.0);
+                double env = sustain;
+                if (elapsed < attack)
+                    env = elapsed / attack;
+                else if (elapsed < attack + decay)
+                    env = 1.0 + (sustain - 1.0) * ((elapsed - attack) / decay);
+                floatOutputs[node.id] = static_cast<float>(env);
+            }
+            continue;
+        }
+        if (spec->domain != core::NodeDomain::Visual) continue;
 
         auto inputImage = [&](const char* port) -> QImage {
             const auto nodeIt = compiled.inputs.find(index);
@@ -230,17 +269,38 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             return imageIt == images.end() ? empty : imageIt->second;
         };
 
+        auto evalParam = [&](const char* key, float fallback) -> float {
+            float base = paramFloat(params, key, fallback);
+            const auto nodeIt = compiled.inputs.find(index);
+            if (nodeIt == compiled.inputs.end()) return base;
+            const auto cableIt = nodeIt->second.find(key);
+            if (cableIt == nodeIt->second.end()) return base;
+            const uint32_t srcId = graph.nodes[cableIt->second].id;
+            const auto fIt = floatOutputs.find(srcId);
+            if (fIt == floatOutputs.end()) return base;
+            float low = 0.0f;
+            float high = 1.0f;
+            for (const core::NodeParamSpec& pSpec : spec->params) {
+                if (pSpec.key == key) {
+                    low = pSpec.minimum;
+                    high = pSpec.maximum;
+                    break;
+                }
+            }
+            const float span = high - low;
+            return clamp(base + fIt->second * span * 0.5f, low, high);
+        };
+
         QImage output(width, height, QImage::Format_ARGB32_Premultiplied);
         output.fill(Qt::transparent);
         QPainter painter(&output);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const core::json& params = node.params;
         const auto nodeStart = std::chrono::steady_clock::now();
 
         if (node.type == "solid") {
             painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
         } else if (node.type == "gradient") {
-            const double angle = paramFloat(params, "angle", 0.0f) * 3.14159265358979 / 180.0;
+            const double angle = evalParam("angle", 0.0f) * 3.14159265358979 / 180.0;
             const double dx = std::cos(angle) * width * 0.5;
             const double dy = std::sin(angle) * height * 0.5;
             QLinearGradient gradient(width * 0.5 - dx, height * 0.5 - dy,
@@ -249,8 +309,8 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             gradient.setColorAt(1.0, paramColor(params, "color_b", "#80FFD2"));
             painter.fillRect(output.rect(), gradient);
         } else if (node.type == "noise") {
-            const float scale = clamp(paramFloat(params, "scale", 1.0f), 0.05f, 8.0f);
-            const float speed = paramFloat(params, "speed", 0.2f);
+            const float scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
+            const float speed = evalParam("speed", 0.2f);
             const int tileSize = std::max(8, static_cast<int>(256.0f * scale));
             const double offset = std::fmod(time * speed * 60.0, static_cast<double>(tileSize));
             const QColor tint = paramColor(params, "tint", "#FFFFFF");
@@ -264,7 +324,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 }
             }
         } else if (node.type == "shape") {
-            const float size = clamp(paramFloat(params, "size", 0.5f), 0.01f, 1.0f);
+            const float size = clamp(evalParam("size", 0.5f), 0.01f, 1.0f);
             const int extent = static_cast<int>(std::min(width, height) * size);
             const QRect rect((width - extent) / 2, (height - extent) / 2, extent, extent);
             painter.setPen(Qt::NoPen);
@@ -276,11 +336,11 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
         } else if (node.type == "transform") {
             const QImage input = inputImage("in");
             if (!input.isNull()) {
-                const double posX = paramFloat(params, "pos_x", 0.0f) * width / 100.0;
-                const double posY = paramFloat(params, "pos_y", 0.0f) * height / 100.0;
-                const double scale = clamp(paramFloat(params, "scale", 100.0f), 0.0f, 400.0f) /
+                const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
+                const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
+                const double scale = clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) /
                                      100.0;
-                const double rotation = paramFloat(params, "rotation", 0.0f);
+                const double rotation = evalParam("rotation", 0.0f);
                 painter.translate(width * 0.5 + posX, height * 0.5 + posY);
                 painter.rotate(rotation);
                 painter.scale(scale, scale);
@@ -298,7 +358,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     painter.setCompositionMode(QPainter::CompositionMode_Screen);
                 else if (mode == QStringLiteral("multiply"))
                     painter.setCompositionMode(QPainter::CompositionMode_Multiply);
-                painter.setOpacity(clamp(paramFloat(params, "opacity", 1.0f), 0.0f, 1.0f));
+                painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
                 painter.drawImage(0, 0, b);
             }
         } else if (node.type == "image") {
@@ -325,11 +385,11 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 painter.setClipping(false);
             }
         } else if (node.type == "checker") {
-            const double cells = clamp(paramFloat(params, "cells", 8.0f), 2.0f, 64.0f);
+            const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
             const double cell = std::max(4.0, std::min(width, height) / cells);
             const double scroll =
-                paramFloat(params, "offset", 0.0f) * cell +
-                std::fmod(time * paramFloat(params, "speed", 0.0f) * cell, cell * 2.0);
+                evalParam("offset", 0.0f) * cell +
+                std::fmod(time * evalParam("speed", 0.0f) * cell, cell * 2.0);
             const QColor a = paramColor(params, "color_a", "#0E1012");
             const QColor b = paramColor(params, "color_b", "#80FFD2");
             const int cols = static_cast<int>(std::ceil(width / cell)) + 2;
@@ -355,16 +415,16 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
         } else if (node.type == "pattern") {
             const QString mode = paramString(params, "mode", "lines");
             const double minDim = std::min(width, height);
-            const double count = clamp(paramFloat(params, "count", 18.0f), 1.0f, 96.0f);
+            const double count = clamp(evalParam("count", 18.0f), 1.0f, 96.0f);
             const double thickness =
-                std::max(1.0, static_cast<double>(paramFloat(params, "thickness", 0.02f)) *
+                std::max(1.0, static_cast<double>(evalParam("thickness", 0.02f)) *
                                   minDim);
             const double spacing =
-                std::max(2.0, static_cast<double>(paramFloat(params, "spacing", 0.08f)) *
+                std::max(2.0, static_cast<double>(evalParam("spacing", 0.08f)) *
                                   minDim);
-            const double rotation = paramFloat(params, "angle", 45.0f) +
-                                    time * paramFloat(params, "speed", 0.05f) * 360.0;
-            const double backdrop = clamp(paramFloat(params, "backdrop_opacity", 0.0f), 0.0f, 1.0f);
+            const double rotation = evalParam("angle", 45.0f) +
+                                    time * evalParam("speed", 0.05f) * 360.0;
+            const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
             if (backdrop > 0.001) {
                 QColor background = paramColor(params, "background", "#000000");
                 background.setAlphaF(backdrop);
@@ -389,7 +449,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
                 }
             } else if (mode == QStringLiteral("rings")) {
-                const double phase = std::fmod(time * paramFloat(params, "speed", 0.05f) *
+                const double phase = std::fmod(time * evalParam("speed", 0.05f) *
                                                    spacing * 4.0,
                                                spacing);
                 for (int i = 0; i < static_cast<int>(count); ++i) {
@@ -400,7 +460,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 const double turns = std::max(1.0, count / 6.0);
                 const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
                 QPainterPath path;
-                const double phase = time * paramFloat(params, "speed", 0.05f) * 6.28318;
+                const double phase = time * evalParam("speed", 0.05f) * 6.28318;
                 for (int i = 0; i <= steps; ++i) {
                     const double t = static_cast<double>(i) / steps;
                     const double angle = t * turns * 6.28318 + phase;
@@ -414,11 +474,11 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             painter.setRenderHint(QPainter::Antialiasing, true);
         } else if (node.type == "strobe") {
             const double division =
-                std::max(1.0, static_cast<double>(paramFloat(params, "division", 1.0f)));
+                std::max(1.0, static_cast<double>(evalParam("division", 1.0f)));
             double phase = std::fmod(beat / division, 1.0);
             if (phase < 0.0) phase += 1.0;
-            const double duty = clamp(paramFloat(params, "duty", 0.25f), 0.01f, 0.99f);
-            const double softness = clamp(paramFloat(params, "fade", 0.15f), 0.0f, 0.49f);
+            const double duty = clamp(evalParam("duty", 0.25f), 0.01f, 0.99f);
+            const double softness = clamp(evalParam("fade", 0.15f), 0.0f, 0.49f);
             double level = phase < duty ? 1.0 : 0.0;
             if (softness > 0.001) {
                 const double rise = std::min(1.0, phase / softness);
@@ -432,34 +492,34 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             painter.fillRect(output.rect(), flash);
         } else if (node.type == "hypercube") {
             HyperCubeSettings cube;
-            cube.rot3dX = paramFloat(params, "rot3d_x", 190.0f);
-            cube.rot3dY = paramFloat(params, "rot3d_y", -70.0f);
-            cube.rot3dZ = paramFloat(params, "rot3d_z", 160.0f);
-            cube.hyperX = paramFloat(params, "hyper_x", 180.0f);
-            cube.hyperY = paramFloat(params, "hyper_y", 490.0f);
-            cube.hyperZ = paramFloat(params, "hyper_z", 120.0f);
-            cube.speed = paramFloat(params, "speed", 1.0f);
-            cube.distance = paramFloat(params, "distance", 4.2f);
-            cube.scale = paramFloat(params, "scale", 100.0f);
-            cube.lineWidth = paramFloat(params, "line_width", 2.0f);
-            cube.faceAlpha = paramFloat(params, "face_alpha", 0.73f);
-            cube.glow = paramFloat(params, "glow", 0.45f);
+            cube.rot3dX = evalParam("rot3d_x", 190.0f);
+            cube.rot3dY = evalParam("rot3d_y", -70.0f);
+            cube.rot3dZ = evalParam("rot3d_z", 160.0f);
+            cube.hyperX = evalParam("hyper_x", 180.0f);
+            cube.hyperY = evalParam("hyper_y", 490.0f);
+            cube.hyperZ = evalParam("hyper_z", 120.0f);
+            cube.speed = evalParam("speed", 1.0f);
+            cube.distance = evalParam("distance", 4.2f);
+            cube.scale = evalParam("scale", 100.0f);
+            cube.lineWidth = evalParam("line_width", 2.0f);
+            cube.faceAlpha = evalParam("face_alpha", 0.73f);
+            cube.glow = evalParam("glow", 0.45f);
             cube.edges = paramBool(params, "edges", true);
             cube.faces = paramBool(params, "faces", true);
             cube.dots = paramBool(params, "dots", false);
             cube.bpmSync = paramBool(params, "bpm_sync", false);
             cube.color = paramColor(params, "color", "#5DFF00");
             cube.backdrop = paramColor(params, "backdrop", "#000000");
-            cube.backdropOpacity = paramFloat(params, "backdrop_opacity", 0.0f);
+            cube.backdropOpacity = evalParam("backdrop_opacity", 0.0f);
             painter.drawImage(0, 0, renderHyperCube(cube, time, beat, width, height));
         } else if (node.type == "text") {
             TypographySettings type;
             type.text = paramString(params, "text", "RONA");
             type.font = paramString(params, "font", "Segoe UI");
-            type.size = paramFloat(params, "size", 140.0f);
-            type.weight = paramFloat(params, "weight", 700.0f);
-            type.tracking = paramFloat(params, "tracking", 0.0f);
-            type.leading = paramFloat(params, "leading", 1.05f);
+            type.size = evalParam("size", 140.0f);
+            type.weight = evalParam("weight", 700.0f);
+            type.tracking = evalParam("tracking", 0.0f);
+            type.leading = evalParam("leading", 1.05f);
             const QString align = paramString(params, "align", "center");
             type.align = align == QStringLiteral("left")
                              ? 0
@@ -474,25 +534,25 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     type.motion = i;
                     break;
                 }
-            type.speed = paramFloat(params, "speed", 0.6f);
-            type.stagger = paramFloat(params, "stagger", 0.35f);
-            type.amount = paramFloat(params, "amount", 40.0f);
+            type.speed = evalParam("speed", 0.6f);
+            type.stagger = evalParam("stagger", 0.35f);
+            type.amount = evalParam("amount", 40.0f);
             type.bpmSync = paramBool(params, "bpm_sync", false);
             painter.drawImage(0, 0, renderTypography(type, time, beat, width, height));
         } else if (node.type == "particle_morph") {
             ParticleMorphSettings settings;
             settings.count = static_cast<int>(
-                std::lround(paramFloat(params, "particles", 7000.0f)));
-            settings.size = paramFloat(params, "size", 2.2f);
-            settings.blow = paramFloat(params, "blow", 80.0f);
-            settings.kick = paramFloat(params, "kick", 99.0f);
-            settings.gather = paramFloat(params, "gather", 33.0f);
-            settings.depth = paramFloat(params, "depth", 80.0f);
-            settings.angle = paramFloat(params, "angle", 99.0f);
+                std::lround(evalParam("particles", 7000.0f)));
+            settings.size = evalParam("size", 2.2f);
+            settings.blow = evalParam("blow", 80.0f);
+            settings.kick = evalParam("kick", 99.0f);
+            settings.gather = evalParam("gather", 33.0f);
+            settings.depth = evalParam("depth", 80.0f);
+            settings.angle = evalParam("angle", 99.0f);
             settings.nearest =
                 paramString(params, "travel", "nearest") != QStringLiteral("new_place");
-            settings.speed = paramFloat(params, "speed", 0.16f);
-            settings.glow = paramFloat(params, "glow", 0.45f);
+            settings.speed = evalParam("speed", 0.16f);
+            settings.glow = evalParam("glow", 0.45f);
             settings.trackers = paramBool(params, "trackers", true);
             settings.hairline = paramBool(params, "hairline", true);
             settings.planes = paramBool(params, "planes", true);
@@ -503,9 +563,9 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
             settings.tint = paramColor(params, "tint", "#FFFFFF");
             settings.backdrop = paramColor(params, "backdrop", "#000000");
             settings.backdropOpacity =
-                paramFloat(params, "backdrop_opacity", 0.0f);
+                evalParam("backdrop_opacity", 0.0f);
             settings.seed = static_cast<uint32_t>(
-                std::max(0.0f, paramFloat(params, "seed", 7.0f)));
+                std::max(0.0f, evalParam("seed", 7.0f)));
             // An unwired port must stay null so the module can use its built-in targets;
             // an empty frame would read as "a picture with nothing in it".
             auto wiredImage = [&](const char* port) -> QImage {

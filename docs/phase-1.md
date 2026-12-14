@@ -425,6 +425,31 @@ Group Frame dan collapse body kartu node (backlog P0-7):
   frame untuk memverifikasi kedua node ikut bergeser, serta melipat body node dan
   memverifikasi parameter tetap tersimpan.
 
+## Node Editor: port parameter modulasi Float in-graph - selesai
+
+Port parameter Float in-graph (backlog P1-9):
+
+- **Auto-ekspos port `Float` pada node visual (`visualNode`)**: setiap `NodeParamSpec::Type::Float`
+  pada operator visual (`gradient.angle`, `shape.size`, `transform.pos_x/pos_y/scale/rotation`,
+  `blend.opacity`, `checker.cells/offset/speed`, `pattern.*`, `strobe.*`, `hypercube.*`,
+  `text.*`, `particle_morph.*`) otomatis terdaftar sebagai input port bertipe
+  `NodePortType::Float`, sehingga output `LFO` atau `Envelope` dapat langsung disambungkan
+  ke parameter visual dan tervalidasi oleh `compileNodeGraph()`.
+- **Evaluasi modulasi di renderer & preview thumbnail**: `renderVisual()` di
+  `src/render/node_graph_source.cpp` serta `tickPreviews()` di `src/ui/node_editor_window.cpp`
+  mengevaluasi sinyal `lfo` (sine/saw/square) dan `envelope` (attack/decay/sustain sinkron
+  beat) lalu memetakan sinyal ke rentang `[minimum, maximum]` parameter (`base + signal * span * 0.5`).
+  `nodeGraphIsStatic()` menandai graph yang berisi `lfo`/`envelope` sebagai dinamis agar
+  cache statis tidak menahan animasi.
+- **Visibilitas port pintar (`visibleInputs`)**: agar kartu node dengan banyak parameter
+  (seperti `hypercube` atau `particle_morph`) tidak membengkak di kanvas, port parameter
+  `Float` yang belum terhubung hanya ditampilkan saat user menyeret kabel `Float`, saat
+  me-hover node kompak (`<= 8` input), atau saat opsi klik kanan **Show parameter ports**
+  diaktifkan pada node tersebut. Port yang sudah terhubung kabel selalu tampil.
+- Test hook: `RONA_NODES_PARAM_PORTS=1` menyambungkan `LFO` ke `Shape.size` dan
+  `Transform.rotation`, lalu memverifikasi kompilasi graph, status non-static, dan
+  render preview thumbnail.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source
