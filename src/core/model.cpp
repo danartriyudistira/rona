@@ -89,6 +89,8 @@ void from_json(const json& j, Modulation& v) {
 
 void to_json(json& j, const Param& v) {
     j = json{{"value", v.value}, {"modulation", v.modulation}};
+    if (v.mod_config.mode != ModMode::Basic || v.mod_config.drawer_open)
+        j["mod_config"] = v.mod_config;
 }
 
 void from_json(const json& j, Param& v) {
@@ -97,6 +99,10 @@ void from_json(const json& j, Param& v) {
     v.value = value_or<float>(j, "value", 0.0f);
     if (const auto it = j.find("modulation"); it != j.end() && it->is_object())
         v.modulation = it->get<Modulation>();
+    if (const auto it = j.find("mod_config"); it != j.end() && it->is_object()) {
+        v.mod_config = it->get<ModConfig>();
+        v.mod_config.base = v.value;
+    }
 }
 
 // --- Effect ---------------------------------------------------------------

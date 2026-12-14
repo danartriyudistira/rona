@@ -305,6 +305,36 @@ TEST_CASE("modulation config round-trips through JSON") {
     const json encoded = config;
     const auto back = encoded.get<ModConfig>();
     REQUIRE(back == config);
+
+    // Effect Param mod_config round-trips and evaluates across its spec range.
+    const EffectSpec* bloomSpec = findEffectSpec("bloom");
+    REQUIRE(bloomSpec != nullptr);
+    Effect fx = makeEffect(*bloomSpec);
+    fx.params["intensity"].value = 0.5f;
+    fx.params["intensity"].mod_config.mode = ModMode::BpmSync;
+    fx.params["intensity"].mod_config.beats = 1.0f;
+    fx.params["intensity"].mod_config.shape = ModShape::Sine;
+    fx.params["intensity"].mod_config.polarity = ModPolarity::Unipolar;
+    fx.params["intensity"].mod_config.depth = 0.5f;
+    fx.mix.value = 0.2f;
+    fx.mix.mod_config.mode = ModMode::CompositionFft;
+    fx.mix.mod_config.band = 0;
+    fx.mix.mod_config.gain = 1.0f;
+    fx.mix.mod_config.polarity = ModPolarity::Unipolar;
+    fx.mix.mod_config.depth = 1.0f;
+
+    const json fxJson = fx;
+    const Effect fxBack = fxJson.get<Effect>();
+    REQUIRE(fxBack.params.at("intensity").mod_config.mode == ModMode::BpmSync);
+    REQUIRE(fxBack.mix.mod_config.mode == ModMode::CompositionFft);
+
+    ModContext ctx;
+    ctx.beat = 0.25; // peak of sine
+    ctx.compositionFft = {0.6f, 0.0f, 0.0f};
+    const auto evaluated = evaluateEffectChain({fxBack}, ctx);
+    REQUIRE(evaluated.size() == 1);
+    REQUIRE(evaluated[0].params.at("intensity").value > 0.5f);
+    REQUIRE(evaluated[0].mix.value == Catch::Approx(0.8f));
 }
 
 TEST_CASE("autopilot picks the expected column") {

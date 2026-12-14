@@ -1,5 +1,8 @@
 #include "core/modulation.h"
 
+#include "core/effect_catalog.h"
+#include "core/model.h"
+
 #include <algorithm>
 #include <cmath>
 #include <nlohmann/json.hpp>
@@ -222,6 +225,42 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     }
     value = clampRange(value, config.min, config.max);
     return clampRange(value, config.modMin, config.modMax);
+}
+
+float evaluateParam(const Param& param, float minimum, float maximum,
+                    const ModContext& context) {
+    if (param.mod_config.mode == ModMode::Basic)
+        return clampRange(param.value, minimum, maximum);
+    ModConfig cfg = param.mod_config;
+    cfg.base = param.value;
+    if (cfg.min == cfg.max || (cfg.min == 0.0f && cfg.max == 1.0f &&
+                               (minimum != 0.0f || maximum != 1.0f))) {
+        cfg.min = minimum;
+        cfg.max = maximum;
+    }
+    if (cfg.modMin == cfg.modMax) {
+        cfg.modMin = cfg.min;
+        cfg.modMax = cfg.max;
+    }
+    return evaluateModulation(cfg, context);
+}
+
+std::vector<Effect> evaluateEffectChain(const std::vector<Effect>& effects,
+                                        const ModContext& context) {
+    std::vector<Effect> out = effects;
+    for (Effect& effect : out) {
+        if (!effect.enabled) continue;
+        effect.mix.value = evaluateParam(effect.mix, 0.0f, 1.0f, context);
+        const EffectSpec* spec = findEffectSpec(effect.kind);
+        if (!spec) continue;
+        for (const EffectParamSpec& pSpec : spec->params) {
+            auto it = effect.params.find(pSpec.key);
+            if (it == effect.params.end()) continue;
+            it->second.value =
+                evaluateParam(it->second, pSpec.minimum, pSpec.maximum, context);
+        }
+    }
+    return out;
 }
 
 void to_json(json& j, const ModConfig& config) {

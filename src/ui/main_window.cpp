@@ -532,79 +532,39 @@ void buildEffectScopeStack(
         return;
     }
 
-    auto addControl = [host, edit](QGridLayout* grid, int row, const QString& label,
-                                   float minimum, float maximum, float value,
-                                   std::function<void(core::Effect&, float)> write,
-                                   size_t index) {
-        auto* name = new QLabel(label, host);
-        name->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;")
-                                .arg(QLatin1String(resolume::kLabel))
-                                .arg(resolume::kFontSmall));
-        name->setFixedWidth(resolume::kLabelWidth);
-        name->setFixedHeight(resolume::kRowHeight);
-        auto* slider = new ui::FlatSlider(Qt::Horizontal, host);
-        slider->setRange(0, 1000);
-        slider->setFixedHeight(resolume::kRowHeight);
-        const float span = maximum - minimum;
-        slider->setValue(span > 0.0f
-                             ? static_cast<int>(std::lround((value - minimum) / span * 1000.0f))
-                             : 0);
-        slider->setToolTip(QStringLiteral("%1 (%2 - %3)").arg(label).arg(minimum).arg(maximum));
-        auto format = [](float v, float span) {
-            return span <= 2.0f ? QString::number(v, 'f', 2) : QString::number(v, 'f', 0);
-        };
-        auto* valueLabel = new QLabel(format(value, span), host);
-        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(resolume::kValueWidth);
-        valueLabel->setStyleSheet(QStringLiteral("color:%1;font-size:%2px;")
-                                      .arg(QLatin1String(resolume::kValue))
-                                      .arg(resolume::kFontSmall));
-        auto makeStepButton = [host](const QString& text) {
-            auto* button = new QToolButton(host);
-            button->setText(text);
-            button->setFixedSize(16, 16);
-            button->setStyleSheet(QStringLiteral(
-                "QToolButton{background:#1E1E1E;border:1px solid %1;color:#A8A8A8;"
-                "font-size:10px;padding:0;}"
-                "QToolButton:hover{background:#262626;color:#E8E8E8;}")
-                                      .arg(QLatin1String(resolume::kBorder)));
-            return button;
-        };
-        auto* minus = makeStepButton(QStringLiteral("-"));
-        auto* plus = makeStepButton(QStringLiteral("+"));
-        grid->addWidget(name, row, 0);
-        grid->addWidget(valueLabel, row, 1);
-        grid->addWidget(minus, row, 2);
-        grid->addWidget(plus, row, 3);
-        grid->addWidget(slider, row, 4);
-        grid->setColumnStretch(4, 1);
-        QObject::connect(slider, &QSlider::valueChanged, host,
-                         [edit, write, index, minimum, maximum, valueLabel, format,
-                          span](int pos) {
-                             const float next =
-                                 minimum + (maximum - minimum) * (pos / 1000.0f);
-                             edit([write, index, next](std::vector<core::Effect>& list) {
-                                 if (index < list.size()) write(list[index], next);
-                             });
-                             valueLabel->setText(format(next, span));
-                         });
-        auto nudge = [edit, write, index, minimum, maximum, slider, valueLabel, format,
-                      span](float delta) {
-            const float current = minimum + (maximum - minimum) * (slider->value() / 1000.0f);
-            const float next = std::clamp(current + delta, minimum, maximum);
-            edit([write, index, next](std::vector<core::Effect>& list) {
-                if (index < list.size()) write(list[index], next);
+        auto addControl = [host, edit](QVBoxLayout* targetLayout, const QString& label,
+                                       float minimum, float maximum, float defaultValue,
+                                       const core::Param& paramValue,
+                                       std::function<void(core::Effect&, const core::ModConfig&)> write,
+                                       size_t index, const std::string& paramKey) {
+            core::ModConfig cfg = paramValue.mod_config;
+            cfg.base = paramValue.value;
+            if (cfg.min == cfg.max || (cfg.min == 0.0f && cfg.max == 1.0f &&
+                                       (minimum != 0.0f || maximum != 1.0f))) {
+                cfg.min = minimum;
+                cfg.max = maximum;
+            }
+            if (cfg.modMin == cfg.modMax || (cfg.modMin == 0.0f && cfg.modMax == 1.0f &&
+                                             (minimum != 0.0f || maximum != 1.0f))) {
+                cfg.modMin = minimum;
+                cfg.modMax = maximum;
+            }
+            auto* slider = new ModSlider(host);
+            slider->setLabel(label);
+            slider->setRange(minimum, maximum);
+            slider->setDefaultValue(defaultValue);
+            slider->setConfig(cfg);
+            slider->setProperty("fxIndex", static_cast<qulonglong>(index));
+            slider->setProperty("fxParamKey", QString::fromStdString(paramKey));
+            slider->setProperty("fxMin", minimum);
+            slider->setProperty("fxMax", maximum);
+            slider->setOnChange([edit, write, index](const core::ModConfig& nextCfg) {
+                edit([write, index, nextCfg](std::vector<core::Effect>& list) {
+                    if (index < list.size()) write(list[index], nextCfg);
+                });
             });
-            const QSignalBlocker block(slider);
-            slider->setValue(span > 0.0f
-                                 ? static_cast<int>(std::lround((next - minimum) / span * 1000.0f))
-                                 : 0);
-            valueLabel->setText(format(next, span));
+            targetLayout->addWidget(slider);
         };
-        const float step = span > 0.0f ? span / 100.0f : 0.01f;
-        QObject::connect(minus, &QToolButton::clicked, host, [nudge, step] { nudge(-step); });
-        QObject::connect(plus, &QToolButton::clicked, host, [nudge, step] { nudge(step); });
-    };
 
     for (size_t index = 0; index < effects.size(); ++index) {
         const core::Effect& effect = effects[index];
@@ -667,8 +627,13 @@ void buildEffectScopeStack(
                                      edit([index, values](std::vector<core::Effect>& list) {
                                          if (index >= list.size()) return;
                                          for (const auto& [key, value] : values) {
-                                             if (list[index].params.count(key))
+                                             if (list[index].params.count(key)) {
                                                  list[index].params[key].value = value;
+                                                 if (list[index].params[key].mod_config.mode !=
+                                                     core::ModMode::Basic)
+                                                     list[index].params[key].mod_config.base =
+                                                         value;
+                                             }
                                          }
                                      });
                                      QTimer::singleShot(0, host, refresh);
@@ -689,29 +654,39 @@ void buildEffectScopeStack(
         headLayout->addWidget(remove);
         cardLayout->addWidget(head);
 
-        auto* grid = new QGridLayout();
-        grid->setContentsMargins(6, 2, 6, 2);
-        grid->setHorizontalSpacing(4);
-        grid->setVerticalSpacing(0);
-        grid->setColumnStretch(1, 1);
-        int row = 0;
+        auto* rowsLayout = new QVBoxLayout();
+        rowsLayout->setContentsMargins(2, 2, 4, 2);
+        rowsLayout->setSpacing(2);
         if (spec) {
             for (const core::EffectParamSpec& param : spec->params) {
                 const auto found = effect.params.find(param.key);
-                const float value =
-                    found != effect.params.end() ? found->second.value : param.default_value;
+                core::Param currentParam;
+                currentParam.value = param.default_value;
+                currentParam.mod_config.base = param.default_value;
+                if (found != effect.params.end()) currentParam = found->second;
                 const std::string key = param.key;
-                addControl(grid, row++, QString::fromStdString(param.label), param.minimum,
-                           param.maximum, value,
-                           [key](core::Effect& target, float v) {
-                               target.params[key].value = v;
+                addControl(rowsLayout, QString::fromStdString(param.label), param.minimum,
+                           param.maximum, param.default_value, currentParam,
+                           [key](core::Effect& target, const core::ModConfig& nextCfg) {
+                               target.params[key].value = nextCfg.base;
+                               if (nextCfg.mode == core::ModMode::Basic && !nextCfg.drawer_open)
+                                   target.params[key].mod_config = core::ModConfig{};
+                               else
+                                   target.params[key].mod_config = nextCfg;
                            },
-                           index);
+                           index, key);
             }
         }
-        addControl(grid, row++, QStringLiteral("Mix"), 0.0f, 1.0f, effect.mix.value,
-                   [](core::Effect& target, float v) { target.mix.value = v; }, index);
-        cardLayout->addLayout(grid);
+        addControl(rowsLayout, QStringLiteral("Mix"), 0.0f, 1.0f, 1.0f, effect.mix,
+                   [](core::Effect& target, const core::ModConfig& nextCfg) {
+                       target.mix.value = nextCfg.base;
+                       if (nextCfg.mode == core::ModMode::Basic && !nextCfg.drawer_open)
+                           target.mix.mod_config = core::ModConfig{};
+                       else
+                           target.mix.mod_config = nextCfg;
+                   },
+                   index, "__mix__");
+        cardLayout->addLayout(rowsLayout);
         body->addWidget(card);
 
         QObject::connect(bypass, &QToolButton::toggled, host,
@@ -4508,37 +4483,38 @@ float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config
 }
 
 void MainWindow::updateClipModulation() {
-    if ((!clipOpacitySlider_ && !clipSpeedSlider_ && clipInputSliders_.empty()) || !lastCell_)
-        return;
-    // Effective values are only drawn in the Clip panel; do not repaint hidden sliders at
-    // the 30 Hz tick while the user is working on Composition or Layer.
-    if (!clipPanelVisible()) return;
-    const core::Clip* clipPtr = nullptr;
     std::array<float, 8> dashboard{};
     float crossfaderPhase = 0.5f;
     std::array<float, 3> compFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> extFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> clipFft{0.0f, 0.0f, 0.0f};
+    const core::Clip* clipPtr = nullptr;
+    const core::Layer* layerPtr = nullptr;
     double activeSince = -1.0;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        const int layer = lastCell_->first;
-        const int column = lastCell_->second;
-        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-        const auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        clipPtr = &*clips[column];
         dashboard = comp_.dashboard;
         crossfaderPhase = comp_.crossfader.position;
         compFft = mix_.compositionFft;
         extFft = mix_.externalFft;
-        if (const auto fit = mix_.clipFft.find(clipPtr->id); fit != mix_.clipFft.end())
-            clipFft = fit->second;
-        if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
-            activeSince = mix_.layers[layer].active_since;
+        if (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size()))
+            layerPtr = &comp_.layers[selectedLayer_];
+        if (lastCell_) {
+            const int layer = lastCell_->first;
+            const int column = lastCell_->second;
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                    clipPtr = &*clips[column];
+                    if (const auto fit = mix_.clipFft.find(clipPtr->id);
+                        fit != mix_.clipFft.end())
+                        clipFft = fit->second;
+                }
+                if (layer < static_cast<int>(mix_.layers.size()) && mix_.layers[layer].active)
+                    activeSince = mix_.layers[layer].active_since;
+            }
+        }
     }
-    if (!clipPtr) return;
-    const core::Clip& clip = *clipPtr;
 
     core::ModContext context;
     context.time = time_;
@@ -4551,11 +4527,55 @@ void MainWindow::updateClipModulation() {
     context.clipFft = clipFft;
     context.envelopeElapsed = activeSince >= 0.0 ? time_ - activeSince : -1.0;
 
-    auto bandsForMode = [&](core::ModMode mode) -> const std::array<float, 3>& {
-        if (mode == core::ModMode::ClipFft) return context.clipFft;
-        if (mode == core::ModMode::ExternalFft) return context.externalFft;
-        return context.compositionFft;
+    auto bandsForMode = [&](core::ModMode mode, const core::ModContext& ctx) -> const std::array<float, 3>& {
+        if (mode == core::ModMode::ClipFft) return ctx.clipFft;
+        if (mode == core::ModMode::ExternalFft) return ctx.externalFft;
+        return ctx.compositionFft;
     };
+
+    auto updateEffectSlidersIn = [&](QWidget* container, const std::vector<core::Effect>& fxList,
+                                     const core::ModContext& baseCtx, uint64_t ownerClipId) {
+        if (!container || !container->isVisible() || fxList.empty()) return;
+        for (ModSlider* slider : container->findChildren<ModSlider*>()) {
+            if (!slider || !slider->property("fxParamKey").isValid()) continue;
+            const size_t idx = static_cast<size_t>(slider->property("fxIndex").toULongLong());
+            if (idx >= fxList.size()) continue;
+            const std::string key = slider->property("fxParamKey").toString().toStdString();
+            const float minimum = slider->property("fxMin").toFloat();
+            const float maximum = slider->property("fxMax").toFloat();
+            const core::Effect& fx = fxList[idx];
+            const core::Param* param = nullptr;
+            if (key == "__mix__") {
+                param = &fx.mix;
+            } else {
+                const auto it = fx.params.find(key);
+                if (it != fx.params.end()) param = &it->second;
+            }
+            if (!param) continue;
+            core::ModContext local = baseCtx;
+            if (ownerClipId != 0)
+                local.clipProgress = clipProgressFor(ownerClipId, param->mod_config);
+            slider->setBandLevels(bandsForMode(param->mod_config.mode, local));
+            slider->setEffective(core::evaluateParam(*param, minimum, maximum, local));
+        }
+    };
+
+    // Update Composition and Layer effect sliders whenever their dock is visible.
+    if (compEffectsBody_) {
+        core::ModContext compCtx = context;
+        compCtx.clipFft = compFft;
+        updateEffectSlidersIn(compEffectsBody_->parentWidget(), comp_.effects, compCtx, 0);
+    }
+    if (layerPanel_ && layerPtr) {
+        core::ModContext layerCtx = context;
+        layerCtx.clipFft = compFft;
+        updateEffectSlidersIn(layerPanel_, layerPtr->effects, layerCtx, 0);
+    }
+
+    if (!clipPtr || !clipPanelVisible()) return;
+    const core::Clip& clip = *clipPtr;
+
+    updateEffectSlidersIn(clipBody_, clip.effects, context, clip.id);
 
     if (clipOpacitySlider_) {
         const auto mod = clip.modulation.find("video/opacity");
@@ -4564,7 +4584,7 @@ void MainWindow::updateClipModulation() {
             clipProgressFor(clip.id, mod == clip.modulation.end() ? core::ModConfig{}
                                                                  : mod->second);
         if (mod != clip.modulation.end())
-            clipOpacitySlider_->setBandLevels(bandsForMode(mod->second.mode));
+            clipOpacitySlider_->setBandLevels(bandsForMode(mod->second.mode, local));
         clipOpacitySlider_->setEffective(mod == clip.modulation.end()
                                              ? clip.opacity
                                              : core::evaluateModulation(mod->second, local));
@@ -4578,7 +4598,7 @@ void MainWindow::updateClipModulation() {
         if (it == clip.modulation.end()) continue;
         core::ModContext local = context;
         local.clipProgress = clipProgressFor(clip.id, it->second);
-        slider->setBandLevels(bandsForMode(it->second.mode));
+        slider->setBandLevels(bandsForMode(it->second.mode, local));
         slider->setEffective(core::evaluateModulation(it->second, local));
     }
 }
@@ -8542,7 +8562,7 @@ void MainWindow::buildMediaClipPanel(
         QStringLiteral("media:Transport"), QStringLiteral("media:Cue Points"),
         QStringLiteral("media:Transition"), QStringLiteral("media:Audio"),
         QStringLiteral("media:Video"),     QStringLiteral("media:Transform"),
-        QStringLiteral("media:Advanced")};
+        QStringLiteral("media:Advanced"),  QStringLiteral("media:Effects")};
 
     // --- top strip: clip name, still, search and panel settings -----------------
     {
@@ -9680,8 +9700,23 @@ void MainWindow::buildMediaClipPanel(
         body->addLayout(flipRow);
     }
 
-    // Push collapsed headers/cards tightly to the top so collapsing sections does not
+    //Push collapsed headers/cards tightly to the top so collapsing sections does not
     // distribute the leftover viewport height as wide empty gaps between green headers.
+    {
+        auto* effectsSection = addSection(QStringLiteral("Effects"), !clip.effects.empty());
+        QVBoxLayout* fxBody = effectsSection->body();
+        auto editClipEffects =
+            [updateClipProps](const std::function<void(std::vector<core::Effect>&)>& change) {
+                updateClipProps([change](core::Clip& c) { change(c.effects); });
+            };
+        buildEffectScopeStack(
+            clipBody_, fxBody, clip.effects, editClipEffects,
+            [this] { rebuildInspector(); }, [this] {
+                setEffectScope(EffectScope::Clip);
+                if (effectsDock_) showPanelDock(effectsDock_);
+            });
+    }
+
     clipForm_->addStretch();
 }
 

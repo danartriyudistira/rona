@@ -1386,12 +1386,29 @@ void drawPreview(CompositionStub* ctx) {
 
     obs_source_t* borrowed = acquireOutputSource(view.clip->id);
     obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
-    if (source && !borrowed) syncClipEffects(source, view.clip->effects);
     if (!source) {
         stopPreview(ctx);
         return;
     }
     const bool media = isMediaSource(sourceId(view.clip->source));
+    if (source && !borrowed) {
+        core::ModContext fxContext;
+        fxContext.time = view.time;
+        fxContext.beat = view.beat;
+        fxContext.dashboard = view.dashboard;
+        fxContext.crossfaderPhase = view.crossfader_phase;
+        fxContext.compositionFft = view.composition_fft;
+        fxContext.externalFft = view.external_fft;
+        fxContext.clipFft = view.clip_fft;
+        if (media) {
+            const int64_t duration = obs_source_media_get_duration(source);
+            const int64_t position = obs_source_media_get_time(source);
+            if (duration > 0)
+                fxContext.clipProgress = std::clamp(
+                    static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
+        }
+        syncClipEffects(source, core::evaluateEffectChain(view.clip->effects, fxContext));
+    }
 
     if (!ctx->previewScene) {
         ctx->previewScene = obs_scene_create_private("Rona Preview");
@@ -1625,13 +1642,6 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             slot.generation = 0;
         } else if (isObsClip(clip->source)) {
             obs_source_t* source = sourceForClip(ctx, *clip, view.time);
-            if (source) {
-                // Layer effects persist across clips: apply the clip chain first, then the
-                // layer chain, on whichever clip this layer is playing.
-                std::vector<core::Effect> chain = clip->effects;
-                chain.insert(chain.end(), layer.effects.begin(), layer.effects.end());
-                syncClipEffects(source, chain);
-            }
             if (!source) {
                 if (slot.item) {
                     startFadeOut(ctx, slot, view.time, 0.0);
@@ -1643,6 +1653,36 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id);
             const bool nodeGraph = id == "rona_nodes";
+
+            {
+                // Layer effects persist across clips: apply the clip chain first, then the
+                // layer chain, on whichever clip this layer is playing. Evaluate any active
+                // parameter modulation (BPM Sync, Timeline, FFT, Envelope, Dashboard) each
+                // frame before syncing the filter uniforms.
+                core::ModContext fxContext;
+                fxContext.time = view.time;
+                fxContext.beat = view.beat;
+                fxContext.dashboard = view.dashboard;
+                fxContext.crossfaderPhase = view.crossfader_phase;
+                fxContext.compositionFft = view.composition_fft;
+                fxContext.externalFft = view.external_fft;
+                fxContext.clipFft = layer.clip_fft;
+                fxContext.envelopeElapsed =
+                    slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
+                if (media) {
+                    const int64_t dur = obs_source_media_get_duration(source);
+                    const int64_t pos = obs_source_media_get_time(source);
+                    if (dur > 0)
+                        fxContext.clipProgress = std::clamp(
+                            static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
+                }
+                std::vector<core::Effect> chain =
+                    core::evaluateEffectChain(clip->effects, fxContext);
+                const std::vector<core::Effect> layerChain =
+                    core::evaluateEffectChain(layer.effects, fxContext);
+                chain.insert(chain.end(), layerChain.begin(), layerChain.end());
+                syncClipEffects(source, chain);
+            }
 
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -1857,9 +1897,19 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
     evictSources(ctx, view.time);
 
-    if (texture && !view.comp_effects.empty())
-        texture = applyEffectChain(ctx->canvasFxTr, texture, view.comp_effects, canvasW,
-                                   canvasH);
+    if (texture && !view.comp_effects.empty()) {
+        core::ModContext compFxContext;
+        compFxContext.time = view.time;
+        compFxContext.beat = view.beat;
+        compFxContext.dashboard = view.dashboard;
+        compFxContext.crossfaderPhase = view.crossfader_phase;
+        compFxContext.compositionFft = view.composition_fft;
+        compFxContext.externalFft = view.external_fft;
+        compFxContext.clipFft = view.composition_fft;
+        texture = applyEffectChain(ctx->canvasFxTr, texture,
+                                   core::evaluateEffectChain(view.comp_effects, compFxContext),
+                                   canvasW, canvasH);
+    }
 
     ctx->canvasOutput = texture;
     ctx->canvasFrame = frame;
@@ -2038,9 +2088,19 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         texture = gs_texrender_get_texture(ctx->programTr);
     }
 
-    if (texture && !view.comp_effects.empty())
-        texture = applyEffectChain(ctx->programFxTr, texture, view.comp_effects, width,
-                                   height);
+    if (texture && !view.comp_effects.empty()) {
+        core::ModContext compFxContext;
+        compFxContext.time = view.time;
+        compFxContext.beat = view.beat;
+        compFxContext.dashboard = view.dashboard;
+        compFxContext.crossfaderPhase = view.crossfader_phase;
+        compFxContext.compositionFft = view.composition_fft;
+        compFxContext.externalFft = view.external_fft;
+        compFxContext.clipFft = view.composition_fft;
+        texture = applyEffectChain(ctx->programFxTr, texture,
+                                   core::evaluateEffectChain(view.comp_effects, compFxContext),
+                                   width, height);
+    }
 
     ctx->programOutput = texture;
     ctx->programFrame = frame;
@@ -2184,6 +2244,16 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
                 if (duration > 0)
                     modContext.clipProgress = std::clamp(
                         static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
+            }
+            bool clipIsLive = false;
+            for (const auto& slot : ctx->slots) {
+                if (slot.source == source) {
+                    clipIsLive = true;
+                    break;
+                }
+            }
+            if (!clipIsLive) {
+                syncClipEffects(source, core::evaluateEffectChain(clip.effects, modContext));
             }
             applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext,
                             &ctx->selectionTransform);

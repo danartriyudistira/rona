@@ -103,6 +103,15 @@ struct ModContext {
 /// Deterministic effective value, clamped to [min, max].
 float evaluateModulation(const ModConfig& config, const ModContext& context);
 
+/// Evaluates an effect parameter (`Param`), applying its `mod_config` over `[min, max]`
+/// when modulated, or returning `param.value` in Basic mode.
+struct Param;
+struct Effect;
+float evaluateParam(const Param& param, float minimum, float maximum,
+                    const ModContext& context);
+std::vector<Effect> evaluateEffectChain(const std::vector<Effect>& effects,
+                                        const ModContext& context);
+
 /// Envelope value 0..1 for `elapsed` seconds since trigger.
 float envelopeValue(const ModConfig& config, double elapsed);
 

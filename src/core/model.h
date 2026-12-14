@@ -32,6 +32,7 @@ struct Modulation {
 struct Param {
     float value = 0.0f;
     Modulation modulation{};
+    ModConfig mod_config{};
 
     bool operator==(const Param&) const = default;
 };

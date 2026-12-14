@@ -39,8 +39,11 @@ panel, kategori Visual/Audio/MIDI.
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
 - Scope **clip**, **layer**, dan **composition**.
 - Header hijau gaya Resolume dengan **B** (bypass), **P** (preset), **X** (hapus);
-  parameter slider + Mix; bypass/urutan/hapus; undo.
-- Preset bawaan per efek; preset user/modulasi parameter/binding FFT belum.
+  setiap parameter dan `Mix` memakai **`ModSlider` lengkap dengan gerigi hover + popup
+  Slider Tipe** (`Basic`, `Timeline`, `BPM Sync`, `Dashboard`, `Clip Position`,
+  `Clip FFT`, `CrossFader Phase`, `External FFT`, `Composition FFT`, `Envelope`,
+  `MIDI / OSC / DMX`); bypass/urutan/hapus; undo.
+- Preset bawaan per efek; preset user belum.
 
 ### Monitor & mixing
 - Preview Monitor dan Composition Monitor terpisah.
@@ -95,7 +98,7 @@ panel, kategori Visual/Audio/MIDI.
 
 
 ### Test
-- **1122 assertions / 59 test cases** lulus.
+- **1128 assertions / 59 test cases** lulus.
 
 ---
 
@@ -149,8 +152,9 @@ Catatan:
    Hann window + envelope attack/release) terpasang pada setiap voice `AudioEngine`, master bus,
    serta probe `obs_source_add_audio_capture_callback` pada setiap source audio OBS native,
    sehingga `Clip FFT`, `Composition FFT`, `External FFT`, dan bar `BandMeter` bekerja real-time.
-7. **Efek belum bisa dimodulasi** (BPM/FFT/Envelope/Dashboard), padahal `Param` sudah
-   mendukung modulasi.
+7. **Modulasi parameter efek (`ModSlider` pada Clip / Layer / Composition effects) ? SELESAI.**
+   Setiap `core::Param` pada efek menyimpan `mod_config` (ikut round-trip JSON `.rona`) dan
+   dievaluasi setiap frame oleh `core::evaluateEffectChain()` sebelum uniform shader dikirim.
 8. **Group panel/effect group** masih placeholder; model `LayerGroup::effects` ada tetapi
    belum dirender.
 9. **CEF memory**: satu halaman ±475 MB; tidak ada batas jumlah halaman aktif/reuse.
