@@ -402,6 +402,176 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("drive", "Saturation Drive", 0.0f, 1.0f, 0.25f),
          floatParam("gain", "Gain", 0.0f, 1.0f, 0.65f)}));
     out.push_back(audioNode(
+        "euclidean_sequencer", "Euclidean Sequencer",
+        {},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float}},
+        {floatParam("steps0", "Ring 0 Steps", 0.0f, 32.0f, 4.0f),
+         floatParam("onsets0", "Ring 0 Onsets", 0.0f, 32.0f, 4.0f),
+         floatParam("rotation0", "Ring 0 Rotation", -16.0f, 16.0f, 0.0f),
+         floatParam("offset0", "Ring 0 Offset", -0.25f, 0.25f, 0.0f),
+         floatParam("note0", "Ring 0 Pitch/Pad", 0.0f, 127.0f, 0.0f),
+         floatParam("steps1", "Ring 1 Steps", 0.0f, 32.0f, 12.0f),
+         floatParam("onsets1", "Ring 1 Onsets", 0.0f, 32.0f, 2.0f),
+         floatParam("rotation1", "Ring 1 Rotation", -16.0f, 16.0f, 3.0f),
+         floatParam("offset1", "Ring 1 Offset", -0.25f, 0.25f, 0.0f),
+         floatParam("note1", "Ring 1 Pitch/Pad", 0.0f, 127.0f, 1.0f),
+         floatParam("steps2", "Ring 2 Steps", 0.0f, 32.0f, 8.0f),
+         floatParam("onsets2", "Ring 2 Onsets", 0.0f, 32.0f, 4.0f),
+         floatParam("rotation2", "Ring 2 Rotation", -16.0f, 16.0f, 1.0f),
+         floatParam("offset2", "Ring 2 Offset", -0.25f, 0.25f, 0.0f),
+         floatParam("note2", "Ring 2 Pitch/Pad", 0.0f, 127.0f, 2.0f),
+         floatParam("steps3", "Ring 3 Steps", 0.0f, 32.0f, 10.0f),
+         floatParam("onsets3", "Ring 3 Onsets", 0.0f, 32.0f, 2.0f),
+         floatParam("rotation3", "Ring 3 Rotation", -16.0f, 16.0f, 2.0f),
+         floatParam("offset3", "Ring 3 Offset", -0.25f, 0.25f, 0.0f),
+         floatParam("note3", "Ring 3 Pitch/Pad", 0.0f, 127.0f, 3.0f),
+         boolParam("short_notes", "Short Notes (16n)", false),
+         floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "m185_sequencer", "M185 Sequencer",
+        {},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float}},
+        {choiceParam("preset", "M185 Pattern",
+                     {"acid_303", "berlin_arp", "gamelan_balungan", "poly_odd", "custom"},
+                     "acid_303"),
+         choiceParam("interval", "Pulse Interval",
+                     {"4n", "4nt", "8n", "8nt", "16n", "16nt", "32n"}, "16n"),
+         choiceParam("scale", "Scale",
+                     {"minor", "major", "dorian", "phrygian", "pentatonic", "blues",
+                      "pelog", "slendro", "chromatic"},
+                     "minor"),
+         floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
+         floatParam("octave", "Octave", 1.0f, 6.0f, 3.0f),
+         floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "karplus_strong", "Karplus-Strong Pluck",
+        {{"in", NodePortType::Midi},
+         {"audio_in", NodePortType::Audio},
+         {"feedback_mod", NodePortType::Float},
+         {"filter_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("source_type", "Exciter Source",
+                     {"mix", "sin", "noise", "saw", "input"}, "mix"),
+         floatParam("filter", "String Damping (filter)", 0.05f, 3.0f, 1.0f),
+         floatParam("feedback", "Sustain (feedback)", 0.80f, 0.9995f, 0.985f),
+         boolParam("invert", "Invert Polarity (Hollow)", false),
+         floatParam("exciter_freq", "Exciter Freq (Hz)", 20.0f, 1000.0f, 140.0f),
+         floatParam("exciter_attack", "Exciter Attack (ms)", 0.5f, 50.0f, 2.0f),
+         floatParam("exciter_decay", "Exciter Decay (ms)", 1.0f, 100.0f, 6.0f),
+         floatParam("excitation", "Continuous Excitation", 0.0f, 0.25f, 0.0f),
+         floatParam("pitch_tone", "Pitch Tone Scaling", -2.0f, 2.0f, 0.0f),
+         floatParam("gain", "Gain", 0.0f, 1.5f, 0.75f)}));
+    out.push_back(audioNode(
+        "model_d", "Model D Synth",
+        {{"in", NodePortType::Midi},
+         {"cutoff", NodePortType::Float},
+         {"reso", NodePortType::Float},
+         {"drive", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("osc1_wave", "Osc 1 Wave", {"saw", "square", "triangle", "sine"}, "saw"),
+         floatParam("osc1_oct", "Osc 1 Octave", -2.0f, 2.0f, 0.0f),
+         floatParam("osc1_vol", "Osc 1 Level", 0.0f, 1.0f, 0.85f),
+         choiceParam("osc2_wave", "Osc 2 Wave", {"saw", "square", "triangle", "sine"}, "saw"),
+         floatParam("osc2_oct", "Osc 2 Octave", -2.0f, 2.0f, 0.0f),
+         floatParam("osc2_detune", "Osc 2 Detune (cents)", -50.0f, 50.0f, 7.0f),
+         floatParam("osc2_vol", "Osc 2 Level", 0.0f, 1.0f, 0.65f),
+         choiceParam("osc3_wave", "Osc 3 Wave", {"saw", "square", "triangle", "sine"}, "square"),
+         floatParam("osc3_oct", "Osc 3 Octave", -2.0f, 2.0f, -1.0f),
+         floatParam("osc3_detune", "Osc 3 Detune (cents)", -50.0f, 50.0f, -9.0f),
+         floatParam("osc3_vol", "Osc 3 Level", 0.0f, 1.0f, 0.55f),
+         floatParam("noise", "Pink Noise Level", 0.0f, 1.0f, 0.04f),
+         choiceParam("filter_mode", "Moog Ladder Mode",
+                     {"lowpass", "bandpass", "highpass"}, "lowpass"),
+         floatParam("cutoff", "Ladder Cutoff (Hz)", 20.0f, 12000.0f, 1600.0f),
+         floatParam("resonance", "Ladder Resonance", 0.0f, 0.96f, 0.35f),
+         floatParam("filter_drive", "Ladder Drive", 0.0f, 1.0f, 0.25f),
+         floatParam("filter_env", "Filter Env Amount", 0.0f, 1.0f, 0.60f),
+         floatParam("kbd_track", "Filter Key Track", 0.0f, 1.0f, 0.40f),
+         floatParam("attack", "Attack", 0.001f, 2.0f, 0.005f),
+         floatParam("decay", "Decay", 0.01f, 2.0f, 0.24f),
+         floatParam("sustain", "Sustain", 0.0f, 1.0f, 0.50f),
+         floatParam("release", "Release", 0.005f, 4.0f, 0.20f),
+         floatParam("gain", "Gain", 0.0f, 1.5f, 0.65f)}));
+    out.push_back(audioNode(
+        "granulator", "Live Granulator",
+        {{"in", NodePortType::Audio},
+         {"speed_mod", NodePortType::Float},
+         {"length_mod", NodePortType::Float},
+         {"pos_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {floatParam("grain_length", "Grain Length (ms)", 10.0f, 400.0f, 65.0f),
+         floatParam("overlap", "Grain Overlap", 1.0f, 16.0f, 8.0f),
+         floatParam("speed", "Grain Speed", -2.0f, 3.0f, 1.0f),
+         floatParam("pos_rnd", "Pos Randomize (ms)", 0.0f, 500.0f, 25.0f),
+         floatParam("speed_rnd", "Speed Randomize", 0.0f, 1.0f, 0.04f),
+         floatParam("spacing_rnd", "Spacing Randomize", 0.0f, 1.0f, 0.35f),
+         boolParam("octaves", "Octave / Fifth Shimmer", false),
+         floatParam("width", "Stereo Width", 0.0f, 1.0f, 0.85f),
+         boolParam("freeze", "Freeze Buffer", false),
+         floatParam("wet", "Dry / Wet Mix", 0.0f, 1.0f, 0.75f)}));
+    out.push_back(audioNode(
+        "stutter", "Beat Stutter",
+        {{"in", NodePortType::Audio},
+         {"trigger", NodePortType::Float},
+         {"speed_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("interval", "Stutter Grid",
+                     {"4n", "8n", "8nt", "16n", "16nt", "32n", "64n", "free"}, "16n"),
+         boolParam("engage", "Engage (Manual Hold)", false),
+         boolParam("auto_stutter", "Auto Beat Stutter", true),
+         floatParam("chance", "Auto Chance", 0.0f, 1.0f, 0.35f),
+         floatParam("speed_start", "Speed Start (-=Rev)", -2.0f, 2.0f, 1.0f),
+         floatParam("speed_end", "Speed End (Dive/Rise)", -2.0f, 2.0f, 1.0f),
+         boolParam("fade", "Fade Each Repeat", false),
+         floatParam("free_ms", "Free Length (ms)", 10.0f, 500.0f, 75.0f),
+         floatParam("wet", "Wet Blend", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(audioNode(
+        "reverb", "Freeverb Stereo",
+        {{"in", NodePortType::Audio},
+         {"room_mod", NodePortType::Float},
+         {"wet_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio}},
+        {floatParam("room_size", "Room Size", 0.1f, 1.0f, 0.75f),
+         floatParam("damp", "Damping (%)", 0.0f, 100.0f, 40.0f),
+         floatParam("width", "Stereo Width (%)", 0.0f, 100.0f, 85.0f),
+         floatParam("wet", "Wet Level", 0.0f, 1.0f, 0.35f),
+         floatParam("dry", "Dry Level", 0.0f, 1.0f, 0.85f),
+         boolParam("freeze", "Freeze Tail", false)}));
+    out.push_back(audioNode(
+        "multitap_delay", "Multitap Delay",
+        {{"in", NodePortType::Audio},
+         {"time_mod", NodePortType::Float},
+         {"feedback_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio}},
+        {choiceParam("sync_mode", "Timing Mode", {"bpm_sync", "free_ms"}, "bpm_sync"),
+         choiceParam("interval", "Tap Division", {"4n", "8n", "8nt", "16n", "16nt"}, "8n"),
+         floatParam("delay_ms", "Free Delay (ms)", 20.0f, 2000.0f, 375.0f),
+         floatParam("taps", "Active Taps", 1.0f, 4.0f, 4.0f),
+         floatParam("feedback", "Feedback", 0.0f, 0.93f, 0.48f),
+         floatParam("damp_hz", "Feedback Damp (Hz)", 400.0f, 12000.0f, 4200.0f),
+         floatParam("spread", "Ping-Pong Spread", 0.0f, 1.0f, 0.75f),
+         floatParam("wet", "Wet Level", 0.0f, 1.0f, 0.45f),
+         floatParam("dry", "Dry Level", 0.0f, 1.0f, 0.90f)}));
+    out.push_back(audioNode(
+        "pumper", "Sidechain Pumper",
+        {{"in", NodePortType::Audio},
+         {"amount_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("interval", "Pump Interval", {"1n", "2n", "4n", "8n", "16n", "32n"}, "4n"),
+         floatParam("amount", "Duck Amount", 0.0f, 1.0f, 0.80f),
+         floatParam("length", "Recovery Length", 0.05f, 0.95f, 0.45f),
+         floatParam("attack", "Duck Attack", 0.005f, 0.45f, 0.05f),
+         floatParam("curve", "Recovery Curve", -1.0f, 1.0f, -0.45f)}));
+    out.push_back(audioNode(
         "audio_loop", "Audio Loop", {}, {{"out", NodePortType::Audio}},
         {choiceParam("mode", "Warp mode", {"repitch", "stretch"}, "stretch"),
          floatParam("original_bpm", "Original BPM", 20.0f, 300.0f, 120.0f),
@@ -498,6 +668,13 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             if (node.type == "typography") node.type = "text";
             if (node.type == "drumsequencer") node.type = "drum_sequencer";
             if (node.type == "drumplayer") node.type = "drum_player";
+            if (node.type == "euclideansequencer") node.type = "euclidean_sequencer";
+            if (node.type == "m185sequencer") node.type = "m185_sequencer";
+            if (node.type == "karplusstrong") node.type = "karplus_strong";
+            if (node.type == "modeld") node.type = "model_d";
+            if (node.type == "livegranulator") node.type = "granulator";
+            if (node.type == "freeverb") node.type = "reverb";
+            if (node.type == "multitapdelay") node.type = "multitap_delay";
             node.x = jsonFloat(item, "x", 0.0f);
             node.y = jsonFloat(item, "y", 0.0f);
             node.width = jsonFloat(item, "width", 0.0f);
@@ -661,6 +838,10 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
             node.type == "audio_noise" || node.type == "midi_clip" || node.type == "sequencer" ||
             node.type == "drum_sequencer" || node.type == "drum_player" ||
+            node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
+            node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||
+            node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
+            node.type == "pumper" ||
             node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
             return false;
         }

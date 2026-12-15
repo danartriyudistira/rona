@@ -3,6 +3,7 @@
 #include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
+#include "core/syntetika_modules.h"
 #include "platform/midi_output.h"
 #include "ui/node_editor_window.h"
 
@@ -73,18 +74,25 @@ constexpr int kNodeMinHeight = 70;
 int defaultNodeWidth(const std::string& type) {
     if (type == "frame") return 340;
     if (type == "drum_sequencer") return 320;
-    if (type == "sequencer") return 300;
+    if (type == "sequencer" || type == "euclidean_sequencer" || type == "m185_sequencer")
+        return 300;
     if (type == "drum_player") return 260;
-    if (type == "synth" || type == "drum_synth") return 230;
+    if (type == "synth" || type == "drum_synth" || type == "karplus_strong" ||
+        type == "model_d" || type == "granulator" || type == "stutter" ||
+        type == "reverb" || type == "multitap_delay" || type == "pumper")
+        return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
 
 int defaultNodeHeight(const std::string& type) {
     if (type == "frame") return 220;
-    if (type == "drum_sequencer") return 190;
-    if (type == "sequencer") return 175;
+    if (type == "drum_sequencer" || type == "euclidean_sequencer") return 190;
+    if (type == "sequencer" || type == "m185_sequencer") return 175;
     if (type == "drum_player") return 185;
-    if (type == "synth" || type == "drum_synth") return 155;
+    if (type == "synth" || type == "drum_synth" || type == "karplus_strong" ||
+        type == "model_d" || type == "granulator" || type == "stutter" ||
+        type == "reverb" || type == "multitap_delay" || type == "pumper")
+        return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
     return 0; // computed from ports
@@ -3135,6 +3143,292 @@ private:
         painter.restore();
     }
 
+    void paintEuclideanCard(QPainter& painter, const core::NodeGraphNode& node,
+                            const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 2 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 40) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
+
+        const core::EuclideanSequencerConfig cfg =
+            core::euclideanSequencerConfigFromJson(node.params);
+        core::EuclideanSequencerEngine engine;
+        engine.configure(cfg);
+
+        // Left side: 4 concentric Euclidean rings + rotating lime transport line
+        // (Matches Syntetika-Studio EuclideanSequencer::DrawModule & EuclideanSequencerRing::Draw)
+        const int dialSize = std::min(box.height() - 8, box.width() / 2);
+        const QPointF center(box.left() + 8 + dialSize * 0.5, box.center().y());
+        const double maxR = std::max(14.0, dialSize * 0.44);
+
+        static const QColor kRingColors[4] = {
+            QColor(255, 150, 150),
+            QColor(255, 255, 150),
+            QColor(150, 255, 255),
+            QColor(150, 150, 255),
+        };
+
+        for (int r = 0; r < core::kNumEuclideanRings; ++r) {
+            const double radius = maxR * (1.0 - r * 0.21);
+            const core::EuclideanRingConfig& rc = cfg.rings[static_cast<size_t>(r)];
+            const QColor col =
+                (rc.steps == 0 || rc.onsets == 0) ? kRingColors[r].darker(180) : kRingColors[r];
+            painter.setPen(QPen(col, 1.1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(center, radius, radius);
+
+            const int len = std::clamp(rc.steps, 0, core::kEuclideanMaxSteps);
+            for (int i = 0; i < len; ++i) {
+                const double pos = (static_cast<double>(i) / len) - rc.offset;
+                const double angle = pos * 6.283185307179586;
+                const double sx = std::sin(angle);
+                const double cy = -std::cos(angle);
+                const QPointF p1(center.x() + sx * (radius - 2.0),
+                                 center.y() + cy * (radius - 2.0));
+                const QPointF p2(center.x() + sx * (radius + 2.0),
+                                 center.y() + cy * (radius + 2.0));
+                painter.drawLine(p1, p2);
+
+                const float stepVal = engine.ringStepValue(r, i);
+                if (stepVal > 0.01f) {
+                    const QPointF pt(center.x() + sx * radius, center.y() + cy * radius);
+                    painter.setBrush(col);
+                    painter.drawEllipse(pt, 2.6, 2.6);
+                }
+            }
+        }
+
+        // Rotating lime transport hand (Syntetika-Studio line 186)
+        const double barPos = std::fmod(previewPhase_ * 0.5, 1.0);
+        const double handAngle = barPos * 6.283185307179586;
+        painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+        painter.drawLine(center,
+                         QPointF(center.x() + std::sin(handAngle) * (maxR + 4.0),
+                                 center.y() - std::cos(handAngle) * (maxR + 4.0)));
+
+        // Right side: Ring summary table (E(k, n) + rotation)
+        const int tableX = box.left() + dialSize + 14;
+        const int tableW = std::max(20, box.right() - tableX - 6);
+        QFont f = painter.font();
+        f.setPixelSize(8);
+        f.setBold(true);
+        painter.setFont(f);
+        const int rowH = std::max(12, (box.height() - 10) / 4);
+        for (int r = 0; r < core::kNumEuclideanRings; ++r) {
+            const core::EuclideanRingConfig& rc = cfg.rings[static_cast<size_t>(r)];
+            painter.setPen(kRingColors[r]);
+            const QRect rRect(tableX, box.top() + 5 + r * rowH, tableW, rowH);
+            painter.drawText(
+                rRect, Qt::AlignLeft | Qt::AlignVCenter,
+                QStringLiteral("R%1: E(%2,%3) rot %4 · N%5")
+                    .arg(r)
+                    .arg(rc.onsets)
+                    .arg(rc.steps)
+                    .arg(rc.rotation)
+                    .arg(rc.pitch));
+        }
+
+        painter.restore();
+    }
+
+    void paintM185Card(QPainter& painter, const core::NodeGraphNode& node, const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 2 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 32) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
+
+        const core::M185SequencerConfig cfg =
+            core::m185SequencerConfigFromJson(node.params, node.data);
+        core::M185SequencerEngine engine;
+        engine.configure(cfg);
+
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+        painter.setPen(QColor("#B18CFF"));
+        const QRect infoRow(box.left() + 6, box.top() + 2, box.width() - 12, 13);
+        painter.drawText(
+            infoRow, Qt::AlignLeft | Qt::AlignVCenter,
+            QStringLiteral("M185 · %1 PULSES · %2")
+                .arg(engine.totalPulses())
+                .arg(QString::fromStdString(cfg.preset).toUpper()));
+
+        const QRect stageArea(box.left() + 6, infoRow.bottom() + 3, box.width() - 12,
+                              std::max(16, box.bottom() - infoRow.bottom() - 6));
+        const double stageW = static_cast<double>(stageArea.width()) / core::kNumM185Steps;
+        const int activeStage = engine.activeStageIndex(previewPhase_ * 2.0);
+        static constexpr const char* kGateNames[4] = {"RPT", "1X", "HLD", "---"};
+        f.setPixelSize(7);
+        painter.setFont(f);
+
+        for (int i = 0; i < core::kNumM185Steps; ++i) {
+            const core::M185Step& st = engine.config().steps[static_cast<size_t>(i)];
+            const int relX0 = static_cast<int>(i * stageW);
+            const int relX1 = static_cast<int>((i + 1) * stageW);
+            const int x0 = stageArea.left() + relX0;
+            const int w = std::max(4, relX1 - relX0 - 2);
+            const QRect slot(x0, stageArea.top(), w, stageArea.height());
+            const bool isAct = (i == activeStage);
+
+            painter.fillRect(slot, isAct ? QColor("#202830") : QColor("#15181C"));
+            const float normPitch = std::clamp((st.pitch - 36) / 36.0f, 0.12f, 1.0f);
+            const int barH = static_cast<int>(normPitch * (stageArea.height() - 14));
+            const QRect barRect(x0 + 1, stageArea.bottom() - 12 - barH, std::max(2, w - 2), barH);
+            const QColor barCol = (st.gate == core::M185GateType::Rest) ? QColor("#2C3036")
+                                  : isAct                               ? QColor("#80FFD2")
+                                  : (st.gate == core::M185GateType::Hold) ? QColor("#FF9F0A")
+                                                                          : QColor("#B18CFF");
+            painter.fillRect(barRect, barCol);
+
+            painter.setPen(isAct ? QColor("#FFFFFF") : QColor("#8E949C"));
+            painter.drawText(QRect(x0, stageArea.top() + 1, w, 10), Qt::AlignCenter,
+                             QStringLiteral("%1p").arg(st.pulse_count));
+            painter.drawText(QRect(x0, stageArea.bottom() - 11, w, 10), Qt::AlignCenter,
+                             QString::fromLatin1(kGateNames[static_cast<int>(st.gate) & 3]));
+        }
+
+        painter.restore();
+    }
+
+    void paintSyntetikaAudioCard(QPainter& painter, const core::NodeGraphNode& node,
+                                 const QRect& rect, int numPortRows) {
+        const int topY = rect.top() + kNodeHeader + 4 + numPortRows * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 24) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
+
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+        painter.setPen(QColor("#FF9F0A"));
+
+        const QRect headerR(box.left() + 6, box.top() + 2, box.width() - 12, 13);
+        const QRect bodyR(box.left() + 6, box.top() + 16, box.width() - 12,
+                          std::max(8, box.height() - 20));
+
+        if (node.type == "karplus_strong") {
+            const QString src = thumbStr(node.params, "source_type", "mix").toUpper();
+            const int fb = static_cast<int>(std::lround(thumbFloat(node.params, "feedback", 0.985f) * 100.0f));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("PLUCK · %1 · FB %2%").arg(src).arg(fb));
+            QPainterPath path;
+            for (int x = 0; x <= bodyR.width(); x += 2) {
+                const double t = static_cast<double>(x) / std::max(1, bodyR.width());
+                const double env = std::exp(-t * 2.8);
+                const double y = bodyR.center().y() +
+                                 std::sin(t * 28.0 + previewPhase_ * 12.0) * env *
+                                     (bodyR.height() * 0.44);
+                if (x == 0) path.moveTo(bodyR.left() + x, y);
+                else path.lineTo(bodyR.left() + x, y);
+            }
+            painter.setPen(QPen(QColor("#80FFD2"), 1.3));
+            painter.drawPath(path);
+        } else if (node.type == "model_d") {
+            const QString mode = thumbStr(node.params, "filter_mode", "lowpass").toUpper();
+            const int cut = static_cast<int>(std::lround(thumbFloat(node.params, "cutoff", 1600.0f)));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("MOOG 4-POLE · %1 · %2 Hz").arg(mode).arg(cut));
+            QPainterPath path;
+            for (int x = 0; x <= bodyR.width(); x += 2) {
+                const double t = static_cast<double>(x) / std::max(1, bodyR.width());
+                const double w = std::sin(t * 18.0 + previewPhase_ * 6.0) * 0.5 +
+                                 std::sin(t * 36.0 - previewPhase_ * 4.0) * 0.3;
+                const double y = bodyR.center().y() + w * (bodyR.height() * 0.42);
+                if (x == 0) path.moveTo(bodyR.left() + x, y);
+                else path.lineTo(bodyR.left() + x, y);
+            }
+            painter.setPen(QPen(QColor("#FF9F0A"), 1.4));
+            painter.drawPath(path);
+        } else if (node.type == "granulator") {
+            const int len = static_cast<int>(std::lround(thumbFloat(node.params, "grain_length", 65.0f)));
+            const int ov = static_cast<int>(std::lround(thumbFloat(node.params, "overlap", 8.0f)));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("GRAINS · %1 ms · %2× OVERLAP").arg(len).arg(ov));
+            painter.setPen(Qt::NoPen);
+            for (int g = 0; g < 14; ++g) {
+                const double gx = std::fmod((g * 0.173) + previewPhase_ * (0.3 + (g % 3) * 0.15), 1.0);
+                const double gy = std::fmod((g * 0.291) + 0.15, 0.85);
+                painter.setBrush((g & 1) ? QColor("#80FFD2") : QColor("#FF9F0A"));
+                painter.drawEllipse(
+                    QPointF(bodyR.left() + gx * bodyR.width(), bodyR.top() + gy * bodyR.height()),
+                    2.5, 2.5);
+            }
+        } else if (node.type == "stutter") {
+            const QString iv = thumbStr(node.params, "interval", "16n").toUpper();
+            const int ch = static_cast<int>(std::lround(thumbFloat(node.params, "chance", 0.35f) * 100.0f));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("STUTTER · %1 · %2% AUTO").arg(iv).arg(ch));
+            const int slices = 8;
+            const int sw = std::max(4, (bodyR.width() - (slices - 1) * 2) / slices);
+            const int act = static_cast<int>(std::floor(previewPhase_ * 8.0)) % slices;
+            for (int s = 0; s < slices; ++s) {
+                const QRect sr(bodyR.left() + s * (sw + 2), bodyR.top(), sw, bodyR.height());
+                painter.fillRect(sr, (s == act) ? QColor("#FF9F0A") : QColor("#1C2026"));
+            }
+        } else if (node.type == "reverb" || node.type == "multitap_delay") {
+            const bool isRev = (node.type == "reverb");
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             isRev ? QStringLiteral("FREEVERB · STEREO HALL")
+                                   : QStringLiteral("MULTITAP · PING-PONG DELAY"));
+            const int bars = isRev ? 12 : 4;
+            const int bw = std::max(4, (bodyR.width() - (bars - 1) * 3) / bars);
+            for (int b = 0; b < bars; ++b) {
+                const double decay = std::exp(-b * (isRev ? 0.18 : 0.35));
+                const int bh = std::max(3, static_cast<int>(bodyR.height() * decay));
+                const QRect br(bodyR.left() + b * (bw + 3), bodyR.bottom() - bh, bw, bh);
+                painter.fillRect(br, (b & 1) ? QColor("#80FFD2") : QColor("#FF9F0A"));
+            }
+        } else if (node.type == "pumper") {
+            // Matches Syntetika-Studio Pumper::DrawModule ducking curve + moving beat cursor
+            const QString iv = thumbStr(node.params, "interval", "4n").toUpper();
+            const int amt = static_cast<int>(std::lround(thumbFloat(node.params, "amount", 0.8f) * 100.0f));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("PUMPER · %1 · %2% DUCK").arg(iv).arg(amt));
+            core::PumperConfig pCfg = core::pumperConfigFromJson(node.params);
+            core::PumperEngine pEng;
+            pEng.configure(pCfg);
+            QPainterPath path;
+            for (int x = 0; x <= bodyR.width(); x += 2) {
+                const double bPos = static_cast<double>(x) / std::max(1, bodyR.width());
+                const float val = pEng.evaluateAtBeat(bPos);
+                const double y = bodyR.bottom() - val * (bodyR.height() - 2);
+                if (x == 0) path.moveTo(bodyR.left() + x, y);
+                else path.lineTo(bodyR.left() + x, y);
+            }
+            painter.setPen(QPen(QColor("#F53A87"), 1.5));
+            painter.drawPath(path);
+            const int curX =
+                bodyR.left() + static_cast<int>(std::fmod(previewPhase_ * 2.0, 1.0) * bodyR.width());
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
+            painter.drawLine(curX, bodyR.top(), curX, bodyR.bottom());
+        }
+
+        painter.restore();
+    }
+
     void paint() {
         QPainter painter(this);
         paintOn(painter);
@@ -3425,18 +3719,30 @@ private:
                 painter.drawText(flag, Qt::AlignCenter, QString::fromLatin1(flagLabels[f]));
             }
 
+            const auto visIn = visibleInputs(i);
+            const int portRows =
+                static_cast<int>(std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())));
             if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
             if (!collapsed && node.type == "sequencer") paintSequencerCard(painter, node, rect);
             if (!collapsed && node.type == "drum_sequencer")
                 paintDrumSequencerCard(painter, node, rect);
+            if (!collapsed && node.type == "euclidean_sequencer")
+                paintEuclideanCard(painter, node, rect);
+            if (!collapsed && node.type == "m185_sequencer")
+                paintM185Card(painter, node, rect);
             if (!collapsed && node.type == "drum_player")
                 paintDrumPlayerCard(painter, node, rect);
             if (!collapsed && (node.type == "synth" || node.type == "drum_synth"))
                 paintInstrumentCard(painter, node, rect);
+            if (!collapsed &&
+                (node.type == "karplus_strong" || node.type == "model_d" ||
+                 node.type == "granulator" || node.type == "stutter" ||
+                 node.type == "reverb" || node.type == "multitap_delay" ||
+                 node.type == "pumper"))
+                paintSyntetikaAudioCard(painter, node, rect, portRows);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
             // (< 0.55) or when the node body is collapsed.
-            const auto visIn = visibleInputs(i);
             if (!collapsed && zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
                 const auto thumbIt = nodeThumbs_.find(node.id);
                 if (thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
@@ -4957,6 +5263,65 @@ void NodeEditorWindow::refreshNodePanel() {
             matrixV->addWidget(rowW);
         }
         paramForm_->addRow(padMatrix);
+    }
+
+    // Syntetika-Studio EuclideanSequencer ("euclidean_sequencer") Initial States 1..4 + Randomize bar
+    if (node->type == "euclidean_sequencer") {
+        auto* eucBar = new QWidget(this);
+        auto* eucLayout = new QHBoxLayout(eucBar);
+        eucLayout->setContentsMargins(0, 0, 0, 4);
+        eucLayout->setSpacing(3);
+        for (int st = 0; st < 4; ++st) {
+            auto* stBtn = new QPushButton(QStringLiteral("Preset %1").arg(st + 1), eucBar);
+            stBtn->setFixedHeight(22);
+            stBtn->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+                "color:#D8D8DC;font-size:9px;font-weight:600;padding:1px 5px;}"
+                "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"));
+            connect(stBtn, &QPushButton::clicked, this, [this, id = node->id, st] {
+                if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                    core::EuclideanSequencerEngine eng;
+                    eng.configure(core::euclideanSequencerConfigFromJson(target->params));
+                    eng.applyInitialState(st);
+                    for (int r = 0; r < core::kNumEuclideanRings; ++r) {
+                        const auto& rc = eng.config().rings[static_cast<size_t>(r)];
+                        target->params["steps" + std::to_string(r)] = static_cast<float>(rc.steps);
+                        target->params["onsets" + std::to_string(r)] = static_cast<float>(rc.onsets);
+                        target->params["rotation" + std::to_string(r)] =
+                            static_cast<float>(rc.rotation);
+                    }
+                }
+                canvas_->notify();
+                refreshNodePanel();
+            });
+            eucLayout->addWidget(stBtn, 1);
+        }
+        auto* rndBtn = new QPushButton(QStringLiteral("Randomize"), eucBar);
+        rndBtn->setFixedHeight(22);
+        rndBtn->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#2A1F3D;border:1px solid #B18CFF;border-radius:3px;"
+            "color:#E6D8FF;font-size:9px;font-weight:600;padding:1px 6px;}"
+            "QPushButton:hover{color:#FFFFFF;}"));
+        connect(rndBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                const int curSeed = static_cast<int>(target->params.value("seed", 1.0f));
+                const int nextSeed = (curSeed % 9998) + 1;
+                target->params["seed"] = static_cast<float>(nextSeed);
+                core::EuclideanSequencerEngine eng;
+                eng.configure(core::euclideanSequencerConfigFromJson(target->params));
+                eng.randomize(static_cast<uint32_t>(nextSeed));
+                for (int r = 0; r < core::kNumEuclideanRings; ++r) {
+                    const auto& rc = eng.config().rings[static_cast<size_t>(r)];
+                    target->params["steps" + std::to_string(r)] = static_cast<float>(rc.steps);
+                    target->params["onsets" + std::to_string(r)] = static_cast<float>(rc.onsets);
+                    target->params["rotation" + std::to_string(r)] = static_cast<float>(rc.rotation);
+                }
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        eucLayout->addWidget(rndBtn, 1);
+        paramForm_->addRow(eucBar);
     }
 
     for (const core::NodeParamSpec& param : spec->params) {

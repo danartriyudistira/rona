@@ -35,6 +35,7 @@
 #include "core/instrument_dsp.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
+#include "core/syntetika_modules.h"
 #include "platform/midi_output.h"
 #include "render/particle_morph.h"
 #include "render/hypercube.h"
@@ -314,8 +315,42 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     static_cast<float>(stepPos - std::floor(stepPos));
                 floatOutputs[node.id] =
                     std::clamp(peakVel * std::exp(-stepPhase * 2.5f), 0.0f, 1.0f);
+            } else if (node.type == "euclidean_sequencer") {
+                core::EuclideanSequencerConfig eCfg =
+                    core::euclideanSequencerConfigFromJson(params);
+                core::EuclideanSequencerEngine eEng;
+                eEng.configure(eCfg);
+                const double posBeat = std::max(0.0, beat);
+                const double barPos = std::fmod(posBeat / 4.0, 1.0);
+                float peak = 0.0f;
+                for (int r = 0; r < core::kNumEuclideanRings; ++r) {
+                    const int len = std::max(1, eCfg.rings[static_cast<size_t>(r)].steps);
+                    const double stepPos = barPos * len;
+                    const int sIdx = static_cast<int>(std::floor(stepPos)) % len;
+                    const float stepPhase = static_cast<float>(stepPos - std::floor(stepPos));
+                    peak = std::max(peak, eEng.ringStepValue(r, sIdx) * std::exp(-stepPhase * 3.2f));
+                }
+                floatOutputs[node.id] = std::clamp(peak, 0.0f, 1.0f);
+            } else if (node.type == "m185_sequencer") {
+                core::M185SequencerConfig mCfg =
+                    core::m185SequencerConfigFromJson(params, node.data);
+                core::M185SequencerEngine mEng;
+                mEng.configure(mCfg);
+                const int stIdx = mEng.activeStageIndex(beat);
+                const core::M185Step& st = mCfg.steps[static_cast<size_t>(stIdx)];
+                const float normPitch =
+                    std::clamp(static_cast<float>(st.pitch - 36) / 48.0f, 0.1f, 1.0f);
+                floatOutputs[node.id] =
+                    (st.gate == core::M185GateType::Rest) ? 0.0f : normPitch;
+            } else if (node.type == "pumper") {
+                core::PumperConfig pCfg = core::pumperConfigFromJson(params);
+                core::PumperEngine pEng;
+                pEng.configure(pCfg);
+                floatOutputs[node.id] = pEng.evaluateAtBeat(beat);
             } else if (node.type == "synth" || node.type == "drum_synth" ||
-                       node.type == "drum_player") {
+                       node.type == "drum_player" || node.type == "karplus_strong" ||
+                       node.type == "model_d" || node.type == "granulator" ||
+                       node.type == "stutter") {
                 // Evaluate instrument envelope follower at the current beat for visual modulation.
                 // Every beat (quarter note) and every triggered 16th/ratchet step produces a
                 // punchy exponential visual envelope pulse.
@@ -869,9 +904,18 @@ struct AudioNodeState {
     bool clockStarted = false;
     core::MidiSequencerEngine sequencer;
     core::DrumSequencerEngine drumSequencer;
+    core::EuclideanSequencerEngine euclideanSequencer;
+    core::M185SequencerEngine m185Sequencer;
     core::PolySynthEngine polySynth;
     core::DrumSynthEngine drumSynth;
     core::DrumPlayerEngine drumPlayer;
+    core::KarplusStrongEngine karplusStrong;
+    core::ModelDSynthEngine modelDSynth;
+    core::LiveGranulatorEngine granulator;
+    core::StutterEngine stutter;
+    core::FreeverbEngine freeverb;
+    core::MultitapDelayEngine multitapDelay;
+    core::PumperEngine pumper;
     std::array<core::SampleMidiEvent, 128> midiBlockEvents{};
     size_t midiBlockEventCount = 0;
     size_t midiEventCursor = 0;
@@ -906,9 +950,18 @@ enum class AudioOpKind : uint8_t {
     MidiClip,
     Sequencer,
     DrumSequencer,
+    EuclideanSequencer,
+    M185Sequencer,
     Synth,
     DrumSynth,
     DrumPlayer,
+    KarplusStrong,
+    ModelD,
+    Granulator,
+    Stutter,
+    Reverb,
+    MultitapDelay,
+    Pumper,
     Lfo,
     Envelope,
     Oscillator,
@@ -1124,6 +1177,72 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             }
         }
 
+        // Evaluate all Euclidean Sequencer and M185 Sequencer nodes at 960 PPQ.
+        for (size_t index = 0; index < graph.nodes.size(); ++index) {
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "euclidean_sequencer" && node.type != "m185_sequencer") continue;
+            AudioNodeState& state = states[index];
+            std::vector<core::ScheduledMidiEvent> seqEvents;
+            float modOut = 0.0f;
+
+            if (node.type == "euclidean_sequencer") {
+                core::EuclideanSequencerConfig eCfg =
+                    core::euclideanSequencerConfigFromJson(node.params);
+                state.euclideanSequencer.configure(eCfg);
+                state.euclideanSequencer.evaluateTickRange(startTick, endTick, kPpq, seqEvents,
+                                                           modOut);
+            } else {
+                core::M185SequencerConfig mCfg =
+                    core::m185SequencerConfigFromJson(node.params, node.data);
+                state.m185Sequencer.configure(mCfg);
+                int stageIdx = 0;
+                state.m185Sequencer.evaluateTickRange(startTick, endTick, kPpq, seqEvents, stageIdx,
+                                                      modOut);
+            }
+
+            state.seqModOut = modOut;
+            state.midiBlockEventCount = 0;
+            state.midiEventCursor = 0;
+            const double tickSpan =
+                static_cast<double>(std::max<uint64_t>(1u, endTick - startTick));
+
+            for (const core::ScheduledMidiEvent& sev : seqEvents) {
+                if (state.midiBlockEventCount < state.midiBlockEvents.size()) {
+                    const double rel =
+                        (sev.execute_tick > startTick)
+                            ? static_cast<double>(sev.execute_tick - startTick) / tickSpan
+                            : 0.0;
+                    const uint32_t sampleOff = static_cast<uint32_t>(std::clamp<int>(
+                        static_cast<int>(std::lround(rel * static_cast<double>(left.size()))), 0,
+                        static_cast<int>(left.size()) - 1));
+                    state.midiBlockEvents[state.midiBlockEventCount++] =
+                        core::SampleMidiEvent{sampleOff, sev};
+                }
+                if (sev.type == core::ScheduledMidiEvent::Type::NoteOn && sev.data2 > 0) {
+                    state.midiPitch = sev.data1;
+                    state.midiVelocity = static_cast<float>(sev.data2) / 127.0f;
+                    state.midiEnv = 0.01f;
+                } else if (sev.type == core::ScheduledMidiEvent::Type::NoteOff &&
+                           state.midiPitch == static_cast<int>(sev.data1)) {
+                    state.midiPitch = -1;
+                }
+                for (const RoutedMidi& route : routes) {
+                    if (route.source != index) continue;
+                    MidiEvent outEv;
+                    outEv.beat =
+                        static_cast<double>(sev.execute_tick) / static_cast<double>(kPpq);
+                    outEv.destination = route.destination;
+                    const uint8_t ch = sev.channel & 0x0Fu;
+                    outEv.bytes[0] = static_cast<uint8_t>(
+                        (sev.type == core::ScheduledMidiEvent::Type::NoteOn ? 0x90u : 0x80u) | ch);
+                    outEv.bytes[1] = sev.data1 & 0x7Fu;
+                    outEv.bytes[2] = sev.data2 & 0x7Fu;
+                    outEv.length = 3;
+                    events.push_back(outEv);
+                }
+            }
+        }
+
         for (const RoutedMidi& route : routes) {
             const core::NodeGraphNode& destination = graph.nodes[route.destination];
             const std::string device =
@@ -1234,6 +1353,13 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
         return static_cast<int>(cableIt->second);
     };
 
+    auto isBlockSequencer = [&](int portIdx) -> bool {
+        if (portIdx < 0 || static_cast<size_t>(portIdx) >= graph.nodes.size()) return false;
+        const std::string& t = graph.nodes[static_cast<size_t>(portIdx)].type;
+        return t == "sequencer" || t == "drum_sequencer" || t == "euclidean_sequencer" ||
+               t == "m185_sequencer";
+    };
+
     std::vector<PreparedAudioOp> ops;
     ops.reserve(compiled.order.size());
     for (size_t index : compiled.order) {
@@ -1257,17 +1383,16 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             op.p0 = paramFloat(params, "gain", 0.35f);
         } else if (node.type == "drum_sequencer") {
             op.kind = AudioOpKind::DrumSequencer;
+        } else if (node.type == "euclidean_sequencer") {
+            op.kind = AudioOpKind::EuclideanSequencer;
+        } else if (node.type == "m185_sequencer") {
+            op.kind = AudioOpKind::M185Sequencer;
         } else if (node.type == "synth") {
             op.kind = AudioOpKind::Synth;
             states[index].polySynth.configure(core::polySynthConfigFromJson(params));
             states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
-            op.p3 = (op.inPort >= 0 &&
-                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
-                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
-                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
-                        ? 1.0f
-                        : 0.0f;
+            op.p3 = isBlockSequencer(op.inPort) ? 1.0f : 0.0f;
             op.modPortA = resolveInputIdx(index, "cutoff");
             op.modPortB = resolveInputIdx(index, "reso");
             op.modPortC = resolveInputIdx(index, "env_mod");
@@ -1276,12 +1401,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             states[index].drumSynth.configure(core::drumSynthConfigFromJson(params));
             states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
-            op.p3 = (op.inPort >= 0 &&
-                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
-                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
-                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
-                        ? 1.0f
-                        : 0.0f;
+            op.p3 = isBlockSequencer(op.inPort) ? 1.0f : 0.0f;
             op.modPortA = resolveInputIdx(index, "pitch_mod");
             op.modPortB = resolveInputIdx(index, "decay_mod");
             op.modPortC = resolveInputIdx(index, "drive_mod");
@@ -1291,15 +1411,58 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 core::drumPlayerConfigFromJson(params, node.data));
             states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
-            op.p3 = (op.inPort >= 0 &&
-                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
-                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
-                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
-                        ? 1.0f
-                        : 0.0f;
+            op.p3 = isBlockSequencer(op.inPort) ? 1.0f : 0.0f;
             op.modPortA = resolveInputIdx(index, "speed_mod");
             op.modPortB = resolveInputIdx(index, "pan_mod");
             op.modPortC = resolveInputIdx(index, "start_mod");
+        } else if (node.type == "karplus_strong") {
+            op.kind = AudioOpKind::KarplusStrong;
+            states[index].karplusStrong.configure(core::karplusStrongConfigFromJson(params));
+            states[index].midiEventCursor = 0;
+            op.inPort = resolveInputIdx(index, "in");
+            op.p3 = isBlockSequencer(op.inPort) ? 1.0f : 0.0f;
+            op.modPortA = resolveInputIdx(index, "audio_in");
+            op.modPortB = resolveInputIdx(index, "feedback_mod");
+            op.modPortC = resolveInputIdx(index, "filter_mod");
+        } else if (node.type == "model_d") {
+            op.kind = AudioOpKind::ModelD;
+            states[index].modelDSynth.configure(core::modelDSynthConfigFromJson(params));
+            states[index].midiEventCursor = 0;
+            op.inPort = resolveInputIdx(index, "in");
+            op.p3 = isBlockSequencer(op.inPort) ? 1.0f : 0.0f;
+            op.modPortA = resolveInputIdx(index, "cutoff");
+            op.modPortB = resolveInputIdx(index, "reso");
+            op.modPortC = resolveInputIdx(index, "drive");
+        } else if (node.type == "granulator") {
+            op.kind = AudioOpKind::Granulator;
+            states[index].granulator.configure(core::liveGranulatorConfigFromJson(params));
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "speed_mod");
+            op.modPortB = resolveInputIdx(index, "length_mod");
+            op.modPortC = resolveInputIdx(index, "pos_mod");
+        } else if (node.type == "stutter") {
+            op.kind = AudioOpKind::Stutter;
+            states[index].stutter.configure(core::stutterConfigFromJson(params));
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "trigger");
+            op.modPortB = resolveInputIdx(index, "speed_mod");
+        } else if (node.type == "reverb") {
+            op.kind = AudioOpKind::Reverb;
+            states[index].freeverb.configure(core::freeverbConfigFromJson(params));
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "room_mod");
+            op.modPortB = resolveInputIdx(index, "wet_mod");
+        } else if (node.type == "multitap_delay") {
+            op.kind = AudioOpKind::MultitapDelay;
+            states[index].multitapDelay.configure(core::multitapDelayConfigFromJson(params));
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "time_mod");
+            op.modPortB = resolveInputIdx(index, "feedback_mod");
+        } else if (node.type == "pumper") {
+            op.kind = AudioOpKind::Pumper;
+            states[index].pumper.configure(core::pumperConfigFromJson(params));
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "amount_mod");
         } else if (node.type == "lfo") {
             op.kind = AudioOpKind::Lfo;
             op.wave = parseWaveKind(params, "wave");
@@ -1416,7 +1579,9 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 valuesRight[index] = values[index];
                 break;
             }
-            case AudioOpKind::DrumSequencer: {
+            case AudioOpKind::DrumSequencer:
+            case AudioOpKind::EuclideanSequencer:
+            case AudioOpKind::M185Sequencer: {
                 values[index] = state.seqModOut;
                 valuesRight[index] = state.seqModOut;
                 break;
@@ -1525,6 +1690,152 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 float outR = 0.0f;
                 state.drumPlayer.renderStereoSample(static_cast<float>(sampleRate), outL, outR,
                                                     speedMod, panMod, startMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
+                break;
+            }
+            case AudioOpKind::KarplusStrong: {
+                if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
+                    const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
+                    if (op.p3 > 0.5f) {
+                        while (state.midiEventCursor < srcState.midiBlockEventCount &&
+                               srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
+                            state.karplusStrong.triggerEvent(
+                                srcState.midiBlockEvents[state.midiEventCursor].event);
+                            ++state.midiEventCursor;
+                        }
+                    } else if (srcState.midiPitch != state.midiPitch) {
+                        if (state.midiPitch >= 0) {
+                            core::ScheduledMidiEvent offEv;
+                            offEv.type = core::ScheduledMidiEvent::Type::NoteOff;
+                            offEv.data1 = static_cast<uint8_t>(state.midiPitch);
+                            state.karplusStrong.triggerEvent(offEv);
+                        }
+                        if (srcState.midiPitch >= 0) {
+                            core::ScheduledMidiEvent onEv;
+                            onEv.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            onEv.data1 = static_cast<uint8_t>(srcState.midiPitch);
+                            onEv.data2 = static_cast<uint8_t>(
+                                std::clamp(static_cast<int>(srcState.midiVelocity * 127.0f), 1, 127));
+                            state.karplusStrong.triggerEvent(onEv);
+                        }
+                        state.midiPitch = srcState.midiPitch;
+                    }
+                }
+                const float audioIn =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float fbMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float filtMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                values[index] = state.karplusStrong.renderSample(
+                    static_cast<float>(sampleRate), audioIn, fbMod, filtMod);
+                valuesRight[index] = values[index];
+                break;
+            }
+            case AudioOpKind::ModelD: {
+                if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
+                    const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
+                    if (op.p3 > 0.5f) {
+                        while (state.midiEventCursor < srcState.midiBlockEventCount &&
+                               srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
+                            state.modelDSynth.triggerEvent(
+                                srcState.midiBlockEvents[state.midiEventCursor].event);
+                            ++state.midiEventCursor;
+                        }
+                    } else if (srcState.midiPitch != state.midiPitch) {
+                        if (state.midiPitch >= 0) {
+                            core::ScheduledMidiEvent offEv;
+                            offEv.type = core::ScheduledMidiEvent::Type::NoteOff;
+                            offEv.data1 = static_cast<uint8_t>(state.midiPitch);
+                            state.modelDSynth.triggerEvent(offEv);
+                        }
+                        if (srcState.midiPitch >= 0) {
+                            core::ScheduledMidiEvent onEv;
+                            onEv.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            onEv.data1 = static_cast<uint8_t>(srcState.midiPitch);
+                            onEv.data2 = static_cast<uint8_t>(
+                                std::clamp(static_cast<int>(srcState.midiVelocity * 127.0f), 1, 127));
+                            state.modelDSynth.triggerEvent(onEv);
+                        }
+                        state.midiPitch = srcState.midiPitch;
+                    }
+                }
+                const float cutMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float resMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float driveMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                values[index] = state.modelDSynth.renderSample(
+                    static_cast<float>(sampleRate), cutMod, resMod, driveMod);
+                valuesRight[index] = values[index];
+                break;
+            }
+            case AudioOpKind::Granulator: {
+                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
+                const float speedMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float lenMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float posMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                float outL = 0.0f, outR = 0.0f;
+                state.granulator.processStereoSample(static_cast<float>(sampleRate), inL, inR, outL,
+                                                     outR, speedMod, lenMod, posMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
+                break;
+            }
+            case AudioOpKind::Stutter: {
+                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
+                const float trigMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float speedMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                float outL = 0.0f, outR = 0.0f;
+                state.stutter.processStereoSample(static_cast<float>(sampleRate), bpm, beat, inL,
+                                                  inR, outL, outR, trigMod, speedMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
+                break;
+            }
+            case AudioOpKind::Reverb: {
+                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
+                const float roomMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float wetMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                float outL = 0.0f, outR = 0.0f;
+                state.freeverb.processStereoSample(inL, inR, outL, outR, roomMod, wetMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
+                break;
+            }
+            case AudioOpKind::MultitapDelay: {
+                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
+                const float timeMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float fbMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                float outL = 0.0f, outR = 0.0f;
+                state.multitapDelay.processStereoSample(static_cast<float>(sampleRate), bpm, inL,
+                                                        inR, outL, outR, timeMod, fbMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
+                break;
+            }
+            case AudioOpKind::Pumper: {
+                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
+                const float amtMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                float outL = 0.0f, outR = 0.0f;
+                state.pumper.processStereoSample(beat, inL, inR, outL, outR, amtMod);
                 values[index] = outL;
                 valuesRight[index] = outR;
                 break;

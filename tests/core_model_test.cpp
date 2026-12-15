@@ -10,6 +10,7 @@
 #include "core/drum_player.h"
 #include "core/drum_sequencer.h"
 #include "core/instrument_dsp.h"
+#include "core/syntetika_modules.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
@@ -1595,8 +1596,10 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 5);
+    REQUIRE(midi == 7);
     REQUIRE(findNodeType("drum_sequencer")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("euclidean_sequencer")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("m185_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
@@ -2331,5 +2334,117 @@ TEST_CASE("Syntetika-Studio DrumSequencer and DrumPlayer modules load 808kit WAV
         }
         REQUIRE(peakKick > 0.05f);
         REQUIRE(player.lastEnvelope() > 0.02f);
+    }
+}
+
+TEST_CASE("Syntetika-Studio Wave 1 modules (Categories 1, 2, 3) operate at 960 PPQ and 48 kHz") {
+    SECTION("Category 1: EuclideanSequencer and M185Sequencer") {
+        // Test Bjorklund / bucket Euclidean algorithm E(3, 8, 0) -> "10010010"
+        const std::string e38 = EuclideanSequencerEngine::getEuclideanRhythm(3, 8, 0);
+        REQUIRE(e38.size() == 8);
+        REQUIRE(e38[0] == '1');
+        int ones = 0;
+        for (char c : e38) if (c == '1') ++ones;
+        REQUIRE(ones == 3);
+
+        EuclideanSequencerEngine euc;
+        euc.applyInitialState(1);
+        std::vector<ScheduledMidiEvent> eucEvents;
+        float eucMod = 0.0f;
+        euc.evaluateTickRange(0, 3840, 960, eucEvents, eucMod);
+        REQUIRE(eucEvents.size() >= 16);
+        REQUIRE(eucMod > 0.4f);
+
+        M185SequencerEngine m185;
+        REQUIRE(m185.totalPulses() == 16);
+        std::vector<ScheduledMidiEvent> m185Events;
+        int stageIdx = -1;
+        float m185Mod = 0.0f;
+        m185.evaluateTickRange(0, 3840, 960, m185Events, stageIdx, m185Mod);
+        REQUIRE(m185Events.size() >= 8);
+        REQUIRE(stageIdx >= 0);
+        REQUIRE(m185Mod > 0.1f);
+    }
+
+    SECTION("Category 2: KarplusStrong, ModelDSynth (Moog Ladder), and LiveGranulator") {
+        KarplusStrongEngine ks;
+        ScheduledMidiEvent onEv;
+        onEv.type = ScheduledMidiEvent::Type::NoteOn;
+        onEv.data1 = 60;
+        onEv.data2 = 120;
+        ks.triggerEvent(onEv);
+
+        float ksPeak = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            const float s = ks.renderSample(48000.0f);
+            ksPeak = std::max(ksPeak, std::fabs(s));
+        }
+        REQUIRE(ksPeak > 0.05f);
+        REQUIRE(ks.lastEnvelope() > 0.02f);
+
+        ModelDSynthEngine modelD;
+        modelD.triggerEvent(onEv);
+        float mdPeak = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            const float s = modelD.renderSample(48000.0f);
+            mdPeak = std::max(mdPeak, std::fabs(s));
+        }
+        REQUIRE(mdPeak > 0.05f);
+        REQUIRE(modelD.lastEnvelope() > 0.05f);
+
+        LiveGranulatorEngine gran;
+        float granPeak = 0.0f;
+        for (int i = 0; i < 4096; ++i) {
+            const float inSig = std::sin(i * 0.05f) * 0.5f;
+            float outL = 0.0f, outR = 0.0f;
+            gran.processStereoSample(48000.0f, inSig, inSig, outL, outR);
+            granPeak = std::max(granPeak, std::max(std::fabs(outL), std::fabs(outR)));
+        }
+        REQUIRE(granPeak > 0.05f);
+    }
+
+    SECTION("Category 3: Stutter, Freeverb, MultitapDelay, and Pumper") {
+        StutterEngine stutter;
+        StutterConfig stCfg;
+        stCfg.engage = true;
+        stutter.configure(stCfg);
+
+        float stPeak = 0.0f;
+        for (int i = 0; i < 2048; ++i) {
+            const float inSig = std::sin(i * 0.08f) * 0.6f;
+            float outL = 0.0f, outR = 0.0f;
+            stutter.processStereoSample(48000.0f, 128.0, i / 24000.0, inSig, inSig, outL, outR);
+            stPeak = std::max(stPeak, std::fabs(outL));
+        }
+        REQUIRE(stutter.isStuttering());
+        REQUIRE(stPeak > 0.05f);
+
+        FreeverbEngine reverb;
+        float revTailPeak = 0.0f;
+        for (int i = 0; i < 4096; ++i) {
+            const float inSig = (i < 512) ? std::sin(i * 0.1f) * 0.8f : 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            reverb.processStereoSample(inSig, inSig, outL, outR);
+            if (i > 2000) revTailPeak = std::max(revTailPeak, std::fabs(outL));
+        }
+        REQUIRE(revTailPeak > 0.0005f);
+
+        MultitapDelayEngine delay;
+        MultitapDelayConfig dCfg;
+        dCfg.bpm_sync = false;
+        dCfg.delay_ms = 25.0f; // 1200 samples at 48 kHz
+        delay.configure(dCfg);
+        float echoPeak = 0.0f;
+        for (int i = 0; i < 3000; ++i) {
+            const float inSig = (i < 200) ? 0.8f : 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            delay.processStereoSample(48000.0f, 120.0, inSig, inSig, outL, outR);
+            if (i >= 1200 && i <= 1500) echoPeak = std::max(echoPeak, std::max(std::fabs(outL), std::fabs(outR)));
+        }
+        REQUIRE(echoPeak > 0.05f);
+
+        PumperEngine pumper;
+        REQUIRE(pumper.evaluateAtBeat(0.05) < 0.5f); // Ducked near start of beat
+        REQUIRE(pumper.evaluateAtBeat(0.85) > 0.9f); // Recovered near end of beat
     }
 }
