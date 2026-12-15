@@ -283,8 +283,12 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 engine.configure(seqCfg);
                 floatOutputs[node.id] = engine.evaluateModulationAtBeat(beat);
             } else if (node.type == "synth" || node.type == "drum_synth") {
-                // Evaluate instrument envelope follower at the current beat for visual modulation
-                float envVal = 0.0f;
+                // Evaluate instrument envelope follower at the current beat for visual modulation.
+                // Every beat (quarter note) and every triggered 16th/ratchet step produces a
+                // punchy exponential visual envelope pulse.
+                const double posBeat = std::max(0.0, beat);
+                const double beatFrac = posBeat - std::floor(posBeat);
+                float envVal = static_cast<float>(std::exp(-beatFrac * 5.5)) * 0.65f;
                 const auto nodeIt = compiled.inputs.find(index);
                 if (nodeIt != compiled.inputs.end()) {
                     const auto cit = nodeIt->second.find("in");
@@ -294,13 +298,14 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                             core::SequencerConfig seqCfg = core::sequencerConfigFromJson(srcNode.params);
                             core::MidiSequencerEngine engine;
                             engine.configure(seqCfg);
-                            const uint32_t stepIdx =
-                                static_cast<uint32_t>(std::floor(std::max(0.0, beat) * 4.0));
-                            const float stepFrac = static_cast<float>(
-                                std::max(0.0, beat) * 4.0 - std::floor(std::max(0.0, beat) * 4.0));
+                            const uint32_t stepIdx = static_cast<uint32_t>(std::floor(posBeat * 4.0));
+                            const float stepFrac = static_cast<float>(posBeat * 4.0 - std::floor(posBeat * 4.0));
                             const core::StepSignal sig = engine.stepAt(stepIdx);
                             if (sig.trigger) {
-                                envVal = sig.velocity * std::exp(-stepFrac * 3.2f);
+                                const uint8_t ratchets = std::max<uint8_t>(1u, sig.ratchet_count);
+                                const float subFrac = std::fmod(stepFrac * ratchets, 1.0f);
+                                const float stepPulse = sig.velocity * std::exp(-subFrac * 4.2f);
+                                envVal = std::max(envVal, stepPulse);
                             }
                         }
                     }

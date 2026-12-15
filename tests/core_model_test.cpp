@@ -2194,3 +2194,24 @@ TEST_CASE("poly synth and drum synth engines render audio triggered by sequencer
         REQUIRE(synth.activeVoiceCount() == 0);
     }
 }
+
+TEST_CASE("drum_visual source family builds a complete beat-reactive audiovisual node graph") {
+    const SourceFamily* drumVis = findSourceFamily("drum_visual");
+    REQUIRE(drumVis != nullptr);
+    REQUIRE(drumVis->name == "Drum Visual");
+    REQUIRE(drumVis->presets.size() == 4);
+
+    for (const char* presetId : {"", "neon-beat", "cyber-grid", "gamelan-pulse", "industrial-slam"}) {
+        const json settings = familySettings(*drumVis, presetId, 128.0, 1280, 720);
+        const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+        REQUIRE(graph.nodes.size() == 8);
+        REQUIRE(graph.cables.size() == 11);
+        REQUIRE(graph.exposed.size() == 6);
+
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(graph, compiled, &err));
+        REQUIRE(err.empty());
+        REQUIRE_FALSE(nodeGraphIsStatic(graph));
+    }
+}
