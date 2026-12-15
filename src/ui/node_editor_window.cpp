@@ -781,6 +781,7 @@ public:
     int errorCount() const { return static_cast<int>(nodeErrors_.size()); }
     int previewCount() const { return static_cast<int>(nodeThumbs_.size()); }
     void refreshPreviewsNow() {
+        ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
         tickPreviews();
@@ -793,6 +794,7 @@ public:
         selection_.clear();
         selected_ = 0;
         nodeThumbs_.clear();
+        ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
         if (onSelection_) onSelection_();
@@ -812,6 +814,7 @@ public:
         selectedCable_ = -1;
         selectedNoteNode_ = 0;
         selectedNote_ = -1;
+        ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
         if (onSelection_) onSelection_();
@@ -2404,6 +2407,7 @@ private:
 
 
     void changed() {
+        ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
         update();
@@ -2531,14 +2535,97 @@ private:
         return c.isValid() ? c : QColor(fallback);
     }
 
+    struct CachedNodeCard {
+        core::SequencerConfig seqCfg{};
+        std::unique_ptr<core::MidiSequencerEngine> sequencer;
+        core::DrumSequencerConfig drumSeqCfg{};
+        std::unique_ptr<core::DrumSequencerEngine> drumSequencer;
+        int drumKitSeed = 1;
+        std::array<QString, 16> drumPadLabels{};
+        core::EuclideanSequencerConfig eucCfg{};
+        std::unique_ptr<core::EuclideanSequencerEngine> euclideanSequencer;
+        core::M185SequencerConfig m185Cfg{};
+        std::unique_ptr<core::M185SequencerEngine> m185Sequencer;
+        std::unique_ptr<core::PumperEngine> pumper;
+        core::WavetableSynthConfig wavetableCfg{};
+        core::BouncingBallsConfig ballsCfg{};
+        std::unique_ptr<core::BouncingBallsEngine> bouncingBalls;
+    };
+
+    void ensureCardCache() {
+        if (cachedCardRev_ == cardCacheRev_) return;
+        cachedCardRev_ = cardCacheRev_;
+        cachedGraphStatic_ = core::nodeGraphIsStatic(graph_);
+        cachedCompiled_ = core::CompiledGraph{};
+        cachedCompiledOk_ = core::compileNodeGraph(graph_, cachedCompiled_);
+        cardCache_.clear();
+        cardCache_.reserve(graph_.nodes.size());
+
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (node.type == "sequencer") {
+                CachedNodeCard entry;
+                entry.seqCfg = core::sequencerConfigFromJson(node.params);
+                entry.sequencer = std::make_unique<core::MidiSequencerEngine>();
+                entry.sequencer->configure(entry.seqCfg);
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "drum_sequencer") {
+                CachedNodeCard entry;
+                entry.drumSeqCfg = core::drumSequencerConfigFromJson(node.params, node.data);
+                entry.drumSequencer = std::make_unique<core::DrumSequencerEngine>();
+                entry.drumSequencer->configure(entry.drumSeqCfg);
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "drum_player") {
+                CachedNodeCard entry;
+                const core::DrumPlayerConfig cfg =
+                    core::drumPlayerConfigFromJson(node.params, node.data);
+                entry.drumKitSeed = cfg.kit_seed;
+                core::DrumPlayerEngine engine;
+                engine.configure(cfg);
+                for (size_t p = 0; p < 16; ++p) {
+                    QString s = QString::fromStdString(engine.padSampleName(p));
+                    if (s.length() > 10) s = s.left(10);
+                    entry.drumPadLabels[p] = std::move(s);
+                }
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "euclidean_sequencer") {
+                CachedNodeCard entry;
+                entry.eucCfg = core::euclideanSequencerConfigFromJson(node.params);
+                entry.euclideanSequencer = std::make_unique<core::EuclideanSequencerEngine>();
+                entry.euclideanSequencer->configure(entry.eucCfg);
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "m185_sequencer") {
+                CachedNodeCard entry;
+                entry.m185Cfg = core::m185SequencerConfigFromJson(node.params, node.data);
+                entry.m185Sequencer = std::make_unique<core::M185SequencerEngine>();
+                entry.m185Sequencer->configure(entry.m185Cfg);
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "pumper") {
+                CachedNodeCard entry;
+                entry.pumper = std::make_unique<core::PumperEngine>();
+                entry.pumper->configure(core::pumperConfigFromJson(node.params));
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "wavetable") {
+                CachedNodeCard entry;
+                entry.wavetableCfg = core::wavetableSynthConfigFromJson(node.params);
+                cardCache_.emplace(node.id, std::move(entry));
+            } else if (node.type == "bouncing_balls") {
+                CachedNodeCard entry;
+                entry.ballsCfg = core::bouncingBallsConfigFromJson(node.params);
+                entry.bouncingBalls = std::make_unique<core::BouncingBallsEngine>();
+                entry.bouncingBalls->configure(entry.ballsCfg);
+                cardCache_.emplace(node.id, std::move(entry));
+            }
+        }
+    }
+
     void tickPreviews() {
         if (!isVisible() || zoom_ < 0.55) return;
-        const bool isStatic = core::nodeGraphIsStatic(graph_);
-        if (isStatic && !previewsDirty_ && !nodeThumbs_.empty()) return;
+        ensureCardCache();
+        if (cachedGraphStatic_ && !previewsDirty_ && !nodeThumbs_.empty()) return;
 
         previewPhase_ += 0.12;
-        core::CompiledGraph compiled;
-        if (!core::compileNodeGraph(graph_, compiled)) return;
+        if (!cachedCompiledOk_) return;
+        const core::CompiledGraph& compiled = cachedCompiled_;
 
         constexpr int kThumbW = 80;
         constexpr int kThumbH = 45;
@@ -2586,21 +2673,22 @@ private:
                         env = 1.0 + (sustain - 1.0) * ((elapsed - attack) / decay);
                     floatVals[node.id] = static_cast<float>(env);
                 } else if (node.type == "sequencer") {
-                    core::SequencerConfig seqCfg = core::sequencerConfigFromJson(params);
-                    core::MidiSequencerEngine seqEngine;
-                    seqEngine.configure(seqCfg);
-                    floatVals[node.id] = seqEngine.evaluateModulationAtBeat(previewPhase_ * 2.0);
+                    const auto cit = cardCache_.find(node.id);
+                    if (cit != cardCache_.end() && cit->second.sequencer) {
+                        floatVals[node.id] =
+                            cit->second.sequencer->evaluateModulationAtBeat(previewPhase_ * 2.0);
+                    }
                 } else if (node.type == "drum_sequencer") {
-                    core::DrumSequencerConfig dseqCfg =
-                        core::drumSequencerConfigFromJson(params, node.data);
-                    core::DrumSequencerEngine dseq;
-                    dseq.configure(dseqCfg);
-                    const int col = static_cast<int>(std::floor(previewPhase_ * 8.0)) %
-                                    std::max(1, dseq.numSteps());
-                    float peak = 0.0f;
-                    for (int r = 0; r < dseq.numRows(); ++r)
-                        peak = std::max(peak, dseq.getCell(col, r));
-                    floatVals[node.id] = peak;
+                    const auto cit = cardCache_.find(node.id);
+                    if (cit != cardCache_.end() && cit->second.drumSequencer) {
+                        const core::DrumSequencerEngine& dseq = *cit->second.drumSequencer;
+                        const int col = static_cast<int>(std::floor(previewPhase_ * 8.0)) %
+                                        std::max(1, dseq.numSteps());
+                        float peak = 0.0f;
+                        for (int r = 0; r < dseq.numRows(); ++r)
+                            peak = std::max(peak, dseq.getCell(col, r));
+                        floatVals[node.id] = peak;
+                    }
                 } else if (node.type == "synth" || node.type == "drum_synth" ||
                            node.type == "drum_player") {
                     const double beatNow = previewPhase_ * 2.0;
@@ -2915,9 +3003,11 @@ private:
         painter.setBrush(QColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
-        const core::SequencerConfig cfg = core::sequencerConfigFromJson(node.params);
-        core::MidiSequencerEngine engine;
-        engine.configure(cfg);
+        ensureCardCache();
+        const auto cacheIt = cardCache_.find(node.id);
+        if (cacheIt == cardCache_.end() || !cacheIt->second.sequencer) return;
+        const core::SequencerConfig& cfg = cacheIt->second.seqCfg;
+        const core::MidiSequencerEngine& engine = *cacheIt->second.sequencer;
 
         // Header strip inside box: Mode badge + Scale + Lock pills
         const QRect infoRow(box.left() + 6, box.top() + 3, box.width() - 12, 14);
@@ -3067,10 +3157,14 @@ private:
         painter.save();
         painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
-        const core::DrumSequencerConfig cfg =
-            core::drumSequencerConfigFromJson(node.params, node.data);
-        core::DrumSequencerEngine engine;
-        engine.configure(cfg);
+        ensureCardCache();
+        const auto cacheIt = cardCache_.find(node.id);
+        if (cacheIt == cardCache_.end() || !cacheIt->second.drumSequencer) {
+            painter.restore();
+            return;
+        }
+        const core::DrumSequencerConfig& cfg = cacheIt->second.drumSeqCfg;
+        const core::DrumSequencerEngine& engine = *cacheIt->second.drumSequencer;
 
         const QRect infoRow(box.left() + 6, box.top() + 2, box.width() - 12, 13);
         QFont f = painter.font();
@@ -3156,10 +3250,13 @@ private:
         painter.save();
         painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
-        const core::DrumPlayerConfig cfg =
-            core::drumPlayerConfigFromJson(node.params, node.data);
-        core::DrumPlayerEngine engine;
-        engine.configure(cfg);
+        ensureCardCache();
+        const auto cacheIt = cardCache_.find(node.id);
+        if (cacheIt == cardCache_.end()) {
+            painter.restore();
+            return;
+        }
+        const CachedNodeCard& cached = cacheIt->second;
 
         QFont f = painter.font();
         f.setPixelSize(9);
@@ -3169,7 +3266,7 @@ private:
         painter.drawText(
             QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
             Qt::AlignLeft | Qt::AlignVCenter,
-            QStringLiteral("DRUMPLAYER · 16-PAD 808KIT (SEED %1)").arg(cfg.kit_seed));
+            QStringLiteral("DRUMPLAYER · 16-PAD 808KIT (SEED %1)").arg(cached.drumKitSeed));
 
         // 4x4 Drum Pad matrix (matching Syntetika-Studio DrumPlayer::GetAssociatedSampleIndex(x, y):
         // pos = x + (3 - y) * 4)
@@ -3198,10 +3295,8 @@ private:
                 painter.setBrush(lit ? QColor("#3A2408") : QColor("#16191D"));
                 painter.drawRoundedRect(pr, 2, 2);
                 painter.setPen(lit ? QColor("#FFE8C2") : QColor("#9DA3AB"));
-                QString sampleName =
-                    QString::fromStdString(engine.padSampleName(static_cast<size_t>(padIdx)));
-                if (sampleName.length() > 10) sampleName = sampleName.left(10);
-                painter.drawText(pr, Qt::AlignCenter, sampleName);
+                painter.drawText(pr, Qt::AlignCenter,
+                                 cached.drumPadLabels[static_cast<size_t>(padIdx)]);
             }
         }
         painter.restore();
@@ -3221,10 +3316,14 @@ private:
         painter.save();
         painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
-        const core::EuclideanSequencerConfig cfg =
-            core::euclideanSequencerConfigFromJson(node.params);
-        core::EuclideanSequencerEngine engine;
-        engine.configure(cfg);
+        ensureCardCache();
+        const auto cacheIt = cardCache_.find(node.id);
+        if (cacheIt == cardCache_.end() || !cacheIt->second.euclideanSequencer) {
+            painter.restore();
+            return;
+        }
+        const core::EuclideanSequencerConfig& cfg = cacheIt->second.eucCfg;
+        const core::EuclideanSequencerEngine& engine = *cacheIt->second.euclideanSequencer;
 
         // Left side: 4 concentric Euclidean rings + rotating lime transport line
         // (Matches Syntetika-Studio EuclideanSequencer::DrawModule & EuclideanSequencerRing::Draw)
@@ -3315,10 +3414,14 @@ private:
         painter.save();
         painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
-        const core::M185SequencerConfig cfg =
-            core::m185SequencerConfigFromJson(node.params, node.data);
-        core::M185SequencerEngine engine;
-        engine.configure(cfg);
+        ensureCardCache();
+        const auto cacheIt = cardCache_.find(node.id);
+        if (cacheIt == cardCache_.end() || !cacheIt->second.m185Sequencer) {
+            painter.restore();
+            return;
+        }
+        const core::M185SequencerConfig& cfg = cacheIt->second.m185Cfg;
+        const core::M185SequencerEngine& engine = *cacheIt->second.m185Sequencer;
 
         QFont f = painter.font();
         f.setPixelSize(9);
@@ -3467,23 +3570,25 @@ private:
             }
         } else if (node.type == "pumper") {
             // Matches Syntetika-Studio Pumper::DrawModule ducking curve + moving beat cursor
+            ensureCardCache();
             const QString iv = thumbStr(node.params, "interval", "4n").toUpper();
             const int amt = static_cast<int>(std::lround(thumbFloat(node.params, "amount", 0.8f) * 100.0f));
             painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
                              QStringLiteral("PUMPER · %1 · %2% DUCK").arg(iv).arg(amt));
-            core::PumperConfig pCfg = core::pumperConfigFromJson(node.params);
-            core::PumperEngine pEng;
-            pEng.configure(pCfg);
-            QPainterPath path;
-            for (int x = 0; x <= bodyR.width(); x += 2) {
-                const double bPos = static_cast<double>(x) / std::max(1, bodyR.width());
-                const float val = pEng.evaluateAtBeat(bPos);
-                const double y = bodyR.bottom() - val * (bodyR.height() - 2);
-                if (x == 0) path.moveTo(bodyR.left() + x, y);
-                else path.lineTo(bodyR.left() + x, y);
+            const auto cacheIt = cardCache_.find(node.id);
+            if (cacheIt != cardCache_.end() && cacheIt->second.pumper) {
+                const core::PumperEngine& pEng = *cacheIt->second.pumper;
+                QPainterPath path;
+                for (int x = 0; x <= bodyR.width(); x += 2) {
+                    const double bPos = static_cast<double>(x) / std::max(1, bodyR.width());
+                    const float val = pEng.evaluateAtBeat(bPos);
+                    const double y = bodyR.bottom() - val * (bodyR.height() - 2);
+                    if (x == 0) path.moveTo(bodyR.left() + x, y);
+                    else path.lineTo(bodyR.left() + x, y);
+                }
+                painter.setPen(QPen(QColor("#F53A87"), 1.5));
+                painter.drawPath(path);
             }
-            painter.setPen(QPen(QColor("#F53A87"), 1.5));
-            painter.drawPath(path);
             const int curX =
                 bodyR.left() + static_cast<int>(std::fmod(previewPhase_ * 2.0, 1.0) * bodyR.width());
             painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
@@ -3502,16 +3607,20 @@ private:
                 painter.fillRect(br, (p & 1) ? QColor("#FF9F0A") : QColor("#80FFD2"));
             }
         } else if (node.type == "wavetable") {
+            ensureCardCache();
             const QString tbl = thumbStr(node.params, "table", "basic_shapes").toUpper();
             const float wPos = thumbFloat(node.params, "wave_pos", 0.35f);
             const float warp = thumbFloat(node.params, "warp", 0.0f);
             painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
                              QStringLiteral("WT · %1 · POS %2%").arg(tbl).arg(static_cast<int>(wPos * 100)));
-            core::WavetableSynthConfig wCfg = core::wavetableSynthConfigFromJson(node.params);
+            const auto cacheIt = cardCache_.find(node.id);
+            const core::WavetableBankKind wtType =
+                (cacheIt != cardCache_.end()) ? cacheIt->second.wavetableCfg.table
+                                              : core::WavetableBankKind::BasicShapes;
             QPainterPath path;
             for (int x = 0; x <= bodyR.width(); x += 2) {
                 const double ph = static_cast<double>(x) / std::max(1, bodyR.width());
-                const float s = core::WavetableSynthEngine::sampleWavetable(wCfg.table, ph, wPos, warp);
+                const float s = core::WavetableSynthEngine::sampleWavetable(wtType, ph, wPos, warp);
                 const double y = bodyR.center().y() - s * (bodyR.height() * 0.42);
                 if (x == 0) path.moveTo(bodyR.left() + x, y);
                 else path.lineTo(bodyR.left() + x, y);
@@ -3536,25 +3645,28 @@ private:
                 painter.fillRect(br, (b < 2) ? QColor("#FF9F0A") : QColor("#80FFD2"));
             }
         } else if (node.type == "bouncing_balls") {
-            core::BouncingBallsConfig bCfg = core::bouncingBallsConfigFromJson(node.params);
-            core::BouncingBallsEngine bEng;
-            bEng.configure(bCfg);
-            painter.setPen(QColor("#B18CFF"));
-            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
-                             QStringLiteral("PHYSICS · %1 BALLS · G %2")
-                                 .arg(bCfg.num_balls)
-                                 .arg(bCfg.gravity, 0, 'f', 1));
-            painter.setPen(QPen(QColor("#2E333B"), 1.0));
-            painter.drawLine(bodyR.left(), bodyR.bottom() - 2, bodyR.right(), bodyR.bottom() - 2);
-            const int n = std::clamp(bCfg.num_balls, 1, 8);
-            const double slotW = static_cast<double>(bodyR.width()) / n;
-            painter.setPen(Qt::NoPen);
-            for (int b = 0; b < n; ++b) {
-                const float h = bEng.ballHeightAtBeat(b, previewPhase_ * 4.0);
-                const double cx = bodyR.left() + (b + 0.5) * slotW;
-                const double cy = bodyR.bottom() - 6.0 - h * (bodyR.height() - 10.0);
-                painter.setBrush((h < 0.08f) ? QColor("#80FFD2") : QColor("#B18CFF"));
-                painter.drawEllipse(QPointF(cx, cy), 4.0, 4.0);
+            ensureCardCache();
+            const auto cacheIt = cardCache_.find(node.id);
+            if (cacheIt != cardCache_.end() && cacheIt->second.bouncingBalls) {
+                const core::BouncingBallsConfig& bCfg = cacheIt->second.ballsCfg;
+                const core::BouncingBallsEngine& bEng = *cacheIt->second.bouncingBalls;
+                painter.setPen(QColor("#B18CFF"));
+                painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                                 QStringLiteral("PHYSICS · %1 BALLS · G %2")
+                                     .arg(bCfg.num_balls)
+                                     .arg(bCfg.gravity, 0, 'f', 1));
+                painter.setPen(QPen(QColor("#2E333B"), 1.0));
+                painter.drawLine(bodyR.left(), bodyR.bottom() - 2, bodyR.right(), bodyR.bottom() - 2);
+                const int n = std::clamp(bCfg.num_balls, 1, 8);
+                const double slotW = static_cast<double>(bodyR.width()) / n;
+                painter.setPen(Qt::NoPen);
+                for (int b = 0; b < n; ++b) {
+                    const float h = bEng.ballHeightAtBeat(b, previewPhase_ * 4.0);
+                    const double cx = bodyR.left() + (b + 0.5) * slotW;
+                    const double cy = bodyR.bottom() - 6.0 - h * (bodyR.height() - 10.0);
+                    painter.setBrush((h < 0.08f) ? QColor("#80FFD2") : QColor("#B18CFF"));
+                    painter.drawEllipse(QPointF(cx, cy), 4.0, 4.0);
+                }
             }
         } else if (node.type == "chorder" || node.type == "arpeggiator" ||
                    node.type == "note_echo") {
@@ -4083,6 +4195,12 @@ private:
     QTimer* previewTimer_ = nullptr;
     double previewPhase_ = 0.0;
     bool previewsDirty_ = true;
+    uint64_t cardCacheRev_ = 1;
+    uint64_t cachedCardRev_ = 0;
+    bool cachedGraphStatic_ = false;
+    bool cachedCompiledOk_ = false;
+    core::CompiledGraph cachedCompiled_;
+    std::unordered_map<uint32_t, CachedNodeCard> cardCache_;
     std::unordered_map<uint32_t, QImage> nodeThumbs_;
     std::unordered_map<QString, QImage> imageFileCache_;
     std::unordered_map<uint32_t, QString> nodeErrors_;

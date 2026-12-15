@@ -371,7 +371,7 @@ float WavetableSynthEngine::renderSample(float sampleRate, float posMod, float w
 
         // 2-pole oversampled State-Variable Filter
         const float cutHz = std::clamp(
-            config_.cutoff * std::pow(2.0f, (v.filt_env * config_.env_mod * 3.0f) + cutoffMod * 2.0f),
+            config_.cutoff * std::exp2((v.filt_env * config_.env_mod * 3.0f) + cutoffMod * 2.0f),
             40.0f, sr * 0.44f);
         const float fCoeff = 2.0f * std::sin(kPi * std::min(0.24f, cutHz / (sr * 2.0f)));
         const float damp = std::clamp(2.0f * (1.0f - config_.resonance * 0.92f), 0.1f, 2.0f);
@@ -452,7 +452,7 @@ void TransientShaperEngine::processStereoSample(float sampleRate, float inL, flo
     const float effSus = std::clamp(config_.sustain + sustainMod * 0.5f, -1.0f, 1.0f);
 
     const float dbChange = (transientSignal * effAtt * 15.0f) + (sustainSignal * effSus * 15.0f);
-    const float targetGain = std::pow(10.0f, dbChange / 20.0f);
+    const float targetGain = std::exp2(dbChange * 0.16609640f); // 10^(dB / 20)
     smooth_gain_ += (targetGain - smooth_gain_) * 0.08f;
 
     float procL = inL * smooth_gain_ * config_.gain;

@@ -2661,4 +2661,51 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         dseq.evaluateTickRange(0, 3840, 960, dvEvents, curStep, modOut);
         REQUIRE(dvEvents.size() >= 12);
     }
+
+    SECTION("Real-time 48 kHz multi-engine audiovisual DSP throughput budget") {
+        ModelDSynthEngine modelD;
+        ModelDSynthConfig mdCfg;
+        mdCfg.cutoff = 1400.0f;
+        mdCfg.resonance = 0.65f;
+        modelD.configure(mdCfg);
+
+        WavetableSynthEngine wt;
+        WavetableSynthConfig wtCfg;
+        wtCfg.table = WavetableBankKind::DigitalGrit;
+        wtCfg.unison = 4;
+        wt.configure(wtCfg);
+
+        TransientShaperEngine ts;
+        ts.configure(TransientShaperConfig{});
+
+        ScheduledMidiEvent note1;
+        note1.type = ScheduledMidiEvent::Type::NoteOn;
+        note1.data1 = 36;
+        note1.data2 = 115;
+        modelD.triggerEvent(note1);
+
+        ScheduledMidiEvent note2 = note1;
+        note2.data1 = 60;
+        wt.triggerEvent(note2);
+        note2.data1 = 64;
+        wt.triggerEvent(note2);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        float peak = 0.0f;
+        constexpr int kFrames = 48000; // 1.0 full second of 48 kHz stereo synthesis
+        for (int i = 0; i < kFrames; ++i) {
+            const float s = modelD.renderSample(48000.0f, 0.15f, 0.0f, 0.0f) +
+                            wt.renderSample(48000.0f, 0.2f, 0.1f, 0.1f);
+            float outL = 0.0f, outR = 0.0f;
+            ts.processStereoSample(48000.0f, s, s, outL, outR);
+            peak = std::max(peak, std::fabs(outL));
+        }
+        const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        REQUIRE(peak > 0.05f);
+        // 1,000 ms of simultaneous polyphonic Model-D + 4x-unison Wavetable + Transient Shaper
+        // must synthesize well under real-time budget (< 250 ms even on slow CI runners).
+        REQUIRE(elapsedMs < 250.0);
+    }
 }

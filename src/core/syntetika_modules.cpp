@@ -878,15 +878,16 @@ float ModelDSynthEngine::renderSample(float sampleRate, float cutoffMod, float r
         }
 
         const float baseFreq = midiPitchToHz(static_cast<float>(v.note));
-        const float f1 = baseFreq * std::pow(2.0f, static_cast<float>(config_.osc1_oct));
-        const float f2 = baseFreq * std::pow(2.0f, static_cast<float>(config_.osc2_oct) +
-                                                       config_.osc2_detune / 1200.0f);
-        const float f3 = baseFreq * std::pow(2.0f, static_cast<float>(config_.osc3_oct) +
-                                                       config_.osc3_detune / 1200.0f);
+        const float f1 = baseFreq * std::exp2(static_cast<float>(config_.osc1_oct));
+        const float f2 = baseFreq * std::exp2(static_cast<float>(config_.osc2_oct) +
+                                              config_.osc2_detune * (1.0f / 1200.0f));
+        const float f3 = baseFreq * std::exp2(static_cast<float>(config_.osc3_oct) +
+                                              config_.osc3_detune * (1.0f / 1200.0f));
 
-        const double dt1 = static_cast<double>(f1) / sr;
-        const double dt2 = static_cast<double>(f2) / sr;
-        const double dt3 = static_cast<double>(f3) / sr;
+        const double invSr = 1.0 / static_cast<double>(sr);
+        const double dt1 = static_cast<double>(f1) * invSr;
+        const double dt2 = static_cast<double>(f2) * invSr;
+        const double dt3 = static_cast<double>(f3) * invSr;
         v.phase1 += dt1;
         v.phase1 -= std::floor(v.phase1);
         v.phase2 += dt2;
@@ -899,12 +900,12 @@ float ModelDSynthEngine::renderSample(float sampleRate, float cutoffMod, float r
                        renderModelDOsc(config_.osc3_wave, v.phase3, dt3) * config_.osc3_vol +
                        pink * config_.noise_amount * 0.3f;
 
-        // Filter cutoff modulation (matches ModelDVoice.cpp lines 108-115)
-        float filterFreq = config_.cutoff * std::pow(2.0f, cutoffMod * 2.0f);
+        // Filter cutoff modulation (combined into single exp2 instead of 3x std::pow)
         const float kbdOffset = (static_cast<float>(v.note) - 60.0f) * config_.kbd_track * 5.0f;
-        filterFreq *= std::pow(2.0f, kbdOffset / 12.0f);
         const float envSemi = v.filt_env * config_.filter_env * 48.0f;
-        filterFreq *= std::pow(2.0f, envSemi / 12.0f);
+        const float filterFreq =
+            config_.cutoff *
+            std::exp2(cutoffMod * 2.0f + (kbdOffset + envSemi) * (1.0f / 12.0f));
 
         const float effReso = std::clamp(config_.resonance + resoMod * 0.35f, 0.0f, 0.96f);
         const float effDrive = std::clamp(config_.filter_drive + driveMod * 0.4f, 0.0f, 1.0f);
