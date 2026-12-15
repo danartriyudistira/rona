@@ -3903,6 +3903,7 @@ void MainWindow::rebuildGrid() {
     headerContent_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     headerContent_->setMinimumWidth(contentWidth);
     auto* headerLayout = new QHBoxLayout(headerContent_);
+    headerLayout->setSizeConstraint(QLayout::SetMinimumSize);
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(0);
 
@@ -3913,6 +3914,7 @@ void MainWindow::rebuildGrid() {
     corner->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
     corner->setStyleSheet(QStringLiteral("background:#3A3A39;"));
     auto* cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
     cornerLayout->setContentsMargins(6, 4, 6, 4);
     cornerLayout->setSpacing(6);
 
@@ -3989,13 +3991,8 @@ void MainWindow::rebuildGrid() {
         headerLayout->addWidget(header);
         if (c + 1 < cols) headerLayout->addSpacing(metrics::kGapX);
     }
-    headerLayout->addSpacing(metrics::kGapX);
-    auto* addColHeaderBtn = new QPushButton(QStringLiteral("+"), headerContent_);
-    addColHeaderBtn->setFixedSize(26, metrics::kHeaderHeight);
-    addColHeaderBtn->setToolTip(QStringLiteral("Add a new column (Ctrl+Shift+M)"));
-    connect(addColHeaderBtn, &QPushButton::clicked, this, [this] { addColumn(-1); });
-    headerLayout->addWidget(addColHeaderBtn);
     headerLayout->addStretch();
+    headerLayout->activate();
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
 
@@ -4018,6 +4015,7 @@ void MainWindow::rebuildGrid() {
         row->setFixedHeight(metrics::kCellHeight);
         row->setStyleSheet(QStringLiteral("background:#3A3A39;"));
         auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setSizeConstraint(QLayout::SetMinimumSize);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(0);
         LayerStrip* strip = makeLayerStrip(layer);
@@ -4107,6 +4105,7 @@ void MainWindow::rebuildGrid() {
             if (c + 1 < cols) rowLayout->addSpacing(metrics::kGapX);
         }
         rowLayout->addStretch();
+        rowLayout->activate();
         rowsLayout_->addWidget(row);
         rowWidgets_[layer] = row;
     }
@@ -7965,6 +7964,14 @@ void MainWindow::openProjectPath(const QString& path) {
     }
     if (qEnvironmentVariableIsSet("RONA_COLUMN_OPS")) {
         QTimer::singleShot(1100, this, [this] {
+            const int initHdrX = (!headers_.empty() && headers_[0]) ? headers_[0]->x() : -1;
+            const int initCellX = (!cells_.empty() && cells_[0]) ? cells_[0]->x() : -1;
+            const int initHdrGridX = (!headers_.empty() && headers_[0] && gridHost_)
+                                         ? headers_[0]->mapTo(gridHost_, QPoint(0, 0)).x()
+                                         : -1;
+            const int initCellGridX = (!cells_.empty() && cells_[0] && gridHost_)
+                                          ? cells_[0]->mapTo(gridHost_, QPoint(0, 0)).x()
+                                          : -1;
             const size_t baseCols = comp_.columns.size();
             addColumn(-1);
             const size_t afterAdd = comp_.columns.size();
@@ -7972,24 +7979,51 @@ void MainWindow::openProjectPath(const QString& path) {
             const size_t afterInsert = comp_.columns.size();
             duplicateColumn(1);
             const size_t afterDup = comp_.columns.size();
+            headerContent_->layout()->activate();
+            rowContent_->layout()->activate();
+            bool nineAligned = (headers_.size() == afterDup && cells_.size() >= afterDup);
+            for (size_t c = 0; c < headers_.size() && nineAligned; ++c) {
+                if (!headers_[c] || !cells_[c] || headers_[c]->x() != cells_[c]->x())
+                    nineAligned = false;
+            }
             clearColumn(2);
             removeColumn(0);
             removeColumn(1);
             removeColumn(static_cast<int>(comp_.columns.size()) - 1);
             const size_t afterRem = comp_.columns.size();
-            bool clipsAligned = true;
-            for (const core::Layer& l : comp_.layers) {
-                if (l.clips.size() != afterRem) clipsAligned = false;
-            }
-            const bool ok = (afterAdd == baseCols + 1) &&
-                            (afterInsert == baseCols + 2) &&
-                            (afterDup == baseCols + 3) &&
-                            (afterRem == baseCols) &&
-                            (headers_.size() == baseCols) &&
-                            clipsAligned;
-            std::fprintf(stderr,
-                         "rona-columns ops %s base=%zu add=%zu insert=%zu dup=%zu final=%zu\n",
-                         ok ? "ok" : "FAIL", baseCols, afterAdd, afterInsert, afterDup, afterRem);
+            QTimer::singleShot(150, this, [this, baseCols, afterAdd, afterInsert, afterDup, afterRem,
+                                           initHdrX, initCellX, initHdrGridX, initCellGridX,
+                                           nineAligned] {
+                bool clipsAligned = true;
+                for (const core::Layer& l : comp_.layers) {
+                    if (l.clips.size() != afterRem) clipsAligned = false;
+                }
+                bool xAligned = nineAligned && (headers_.size() == afterRem && cells_.size() >= afterRem);
+                for (size_t c = 0; c < headers_.size() && xAligned; ++c) {
+                    if (!headers_[c] || !cells_[c] ||
+                        headers_[c]->mapTo(gridHost_, QPoint(0, 0)).x() !=
+                            cells_[c]->mapTo(gridHost_, QPoint(0, 0)).x())
+                        xAligned = false;
+                }
+                const bool ok = (afterAdd == baseCols + 1) &&
+                                (afterInsert == baseCols + 2) &&
+                                (afterDup == baseCols + 3) &&
+                                (afterRem == baseCols) &&
+                                (headers_.size() == baseCols) &&
+                                clipsAligned && xAligned &&
+                                (initHdrGridX == initCellGridX);
+                std::fprintf(stderr,
+                             "rona-columns ops %s base=%zu add=%zu insert=%zu dup=%zu final=%zu "
+                             "init_hdr=%d/%d init_cell=%d/%d x_aligned=%d col0_x=%d cell0_x=%d "
+                             "hscroll=%d bscroll=%d\n",
+                             ok ? "ok" : "FAIL", baseCols, afterAdd, afterInsert, afterDup, afterRem,
+                             initHdrX, initHdrGridX, initCellX, initCellGridX,
+                             xAligned ? 1 : 0,
+                             !headers_.empty() && headers_[0] ? headers_[0]->x() : -1,
+                             !cells_.empty() && cells_[0] ? cells_[0]->x() : -1,
+                             headerScroll_ ? headerScroll_->horizontalScrollBar()->value() : -1,
+                             bodyScroll_ ? bodyScroll_->horizontalScrollBar()->value() : -1);
+            });
         });
     }
 
