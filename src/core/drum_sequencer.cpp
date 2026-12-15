@@ -531,16 +531,8 @@ void DrumSequencerEngine::applyPresetPattern(const std::string& style, uint32_t 
 }
 
 void DrumSequencerEngine::configure(const DrumSequencerConfig& cfg) {
-    const bool rebuildPreset = !cfg.has_custom_grid &&
-                               (cfg.pattern_style != config_.pattern_style ||
-                                cfg.groove_part != config_.groove_part ||
-                                cfg.seed != config_.seed ||
-                                cfg.step_interval != config_.step_interval ||
-                                cfg.num_measures != config_.num_measures ||
-                                cfg.shift != config_.shift ||
-                                std::fabs(cfg.randomization_density - config_.randomization_density) > 1e-3f);
     config_ = cfg;
-    if (rebuildPreset && config_.pattern_style != "custom_grid") {
+    if (!config_.has_custom_grid && config_.pattern_style != "custom_grid") {
         applyPresetPattern(config_.pattern_style, config_.seed);
     }
 }

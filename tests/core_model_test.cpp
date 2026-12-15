@@ -2616,10 +2616,11 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         REQUIRE(echoEvents.size() >= 5);
     }
 
-    SECTION("All new Visual and Audiovisual Source Families compile valid multi-node starter patches") {
+    SECTION("All new Visual and Audio Visual (Beat/Drum, Bassline, Melody) Source Families compile valid patches") {
         static constexpr const char* kNewFamilies[] = {
-            "parametric_3d", "voronoi_plexus", "metaballs", "reaction_diffusion",
-            "lsystem_fractal", "euclidean_gamelan", "acid_tunnel", "physics_plucks"};
+            "parametric_3d",   "voronoi_plexus",   "metaballs",       "reaction_diffusion",
+            "lsystem_fractal", "euclidean_drums",  "acid_tunnel",     "wavetable_bass",
+            "euclidean_gamelan", "physics_plucks", "arp_superformula"};
         for (const char* famId : kNewFamilies) {
             const SourceFamily* fam = findSourceFamily(famId);
             REQUIRE(fam != nullptr);
@@ -2635,5 +2636,29 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
                 REQUIRE_FALSE(nodeGraphIsStatic(g));
             }
         }
+
+        // Verify Audio Visual sub-groups: Beat / Drum ("av_drum"), Bassline ("av_bassline"), Melody ("av_melody")
+        REQUIRE(findSourceFamily("drum_visual")->section == "av_drum");
+        REQUIRE(findSourceFamily("euclidean_drums")->section == "av_drum");
+        REQUIRE(findSourceFamily("acid_tunnel")->section == "av_bassline");
+        REQUIRE(findSourceFamily("wavetable_bass")->section == "av_bassline");
+        REQUIRE(findSourceFamily("euclidean_gamelan")->section == "av_melody");
+        REQUIRE(findSourceFamily("physics_plucks")->section == "av_melody");
+        REQUIRE(findSourceFamily("arp_superformula")->section == "av_melody");
+        REQUIRE(findSourceFamily("parametric_3d")->section == "video");
+
+        // Regression check: Drum Visual default ("syntetika_808", seed=1) must populate active drum steps
+        const SourceFamily* drumVis = findSourceFamily("drum_visual");
+        const json dvSettings = familySettings(*drumVis, "neon-beat", 128.0, 1280, 720);
+        const NodeGraph dvGraph = NodeGraph::fromJson(dvSettings["graph"]);
+        const NodeGraphNode& seqNode = dvGraph.nodes[0];
+        DrumSequencerEngine dseq;
+        dseq.configure(drumSequencerConfigFromJson(seqNode.params, seqNode.data));
+        REQUIRE(dseq.getCell(0, 0) > 0.5f);
+        std::vector<ScheduledMidiEvent> dvEvents;
+        int curStep = 0;
+        float modOut = 0.0f;
+        dseq.evaluateTickRange(0, 3840, 960, dvEvents, curStep, modOut);
+        REQUIRE(dvEvents.size() >= 12);
     }
 }

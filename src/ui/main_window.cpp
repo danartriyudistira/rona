@@ -2203,8 +2203,10 @@ void MainWindow::buildUi() {
     connect(sourceList_, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem* item, int) {
                 if (!item) return;
-                if (item->data(0, SourceKindRole).toString() == QStringLiteral("section"))
+                if (item->data(0, SourceKindRole).toString() == QStringLiteral("section")) {
+                    item->setExpanded(!item->isExpanded());
                     return;
+                }
                 const QString token = item->data(0, SourceTokenRole).toString();
                 if (token.isEmpty()) return;
                 addCuratedSource(token);
@@ -2261,8 +2263,10 @@ void MainWindow::buildUi() {
     connect(effectList_, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem* item, int) {
                 if (!item) return;
-                if (item->data(0, SourceKindRole).toString() == QStringLiteral("section"))
+                if (item->data(0, SourceKindRole).toString() == QStringLiteral("section")) {
+                    item->setExpanded(!item->isExpanded());
                     return;
+                }
                 const QString token = item->data(0, SourceTokenRole).toString();
                 if (token.startsWith(QStringLiteral("fx:"))) {
                     const QString rest = token.mid(3);
@@ -2561,12 +2565,25 @@ void MainWindow::refreshSourceList() {
     auto makeSection = [this](const QString& title) {
         auto* item = new QTreeWidgetItem(sourceList_);
         item->setText(0, title);
+        item->setData(0, SourceKindRole, QStringLiteral("section"));
         item->setFlags(Qt::ItemIsEnabled);
         item->setFirstColumnSpanned(true);
         QFont font = item->font(0);
         font.setBold(true);
         item->setFont(0, font);
         item->setForeground(0, QColor("#7E8A86"));
+        return item;
+    };
+    auto makeSubGroup = [](QTreeWidgetItem* parent, const QString& title) {
+        auto* item = new QTreeWidgetItem(parent);
+        item->setText(0, title);
+        item->setData(0, SourceKindRole, QStringLiteral("section"));
+        item->setFlags(Qt::ItemIsEnabled);
+        item->setFirstColumnSpanned(true);
+        QFont font = item->font(0);
+        font.setBold(true);
+        item->setFont(0, font);
+        item->setForeground(0, QColor("#80FFD2"));
         return item;
     };
     auto makeRow = [](QTreeWidgetItem* parent, const QString& text, const QString& kind,
@@ -2579,27 +2596,48 @@ void MainWindow::refreshSourceList() {
         if (!tip.isEmpty()) item->setToolTip(0, tip);
         return item;
     };
-
-    // Video generators, grouped as family -> presets, matching how a VJ source browser
-    // nests a source ("Lines") with its parameter presets ("45 Degree Pan").
-    QTreeWidgetItem* video = makeSection(QStringLiteral("VIDEO SOURCES"));
-    for (const core::SourceFamily& family : core::sourceFamilies()) {
-        if (family.section != "video") continue;
-        const QString familyId = QString::fromStdString(family.id);
-        auto* familyItem = makeRow(video, QString::fromStdString(family.name),
-                                   QStringLiteral("family"),
-                                   QStringLiteral("family:") + familyId,
-                                   QStringLiteral("Double-click to add the default preset"));
-        QFont font = familyItem->font(0);
-        font.setWeight(QFont::DemiBold);
-        familyItem->setFont(0, font);
-        for (const core::SourceFamilyPreset& entry : family.presets) {
-            const QString presetId = QString::fromStdString(entry.id);
-            makeRow(familyItem, QString::fromStdString(entry.name), QStringLiteral("preset"),
-                    QStringLiteral("family:") + familyId + QLatin1Char('/') + presetId,
-                    QStringLiteral("Preset of %1").arg(QString::fromStdString(family.name)));
+    auto populateSectionFamilies = [&](QTreeWidgetItem* parent, const char* secName) {
+        for (const core::SourceFamily& family : core::sourceFamilies()) {
+            if (family.section != secName) continue;
+            const QString familyId = QString::fromStdString(family.id);
+            auto* familyItem = makeRow(parent, QString::fromStdString(family.name),
+                                       QStringLiteral("family"),
+                                       QStringLiteral("family:") + familyId,
+                                       QStringLiteral("Double-click to add the default preset"));
+            QFont font = familyItem->font(0);
+            font.setWeight(QFont::DemiBold);
+            familyItem->setFont(0, font);
+            for (const core::SourceFamilyPreset& entry : family.presets) {
+                const QString presetId = QString::fromStdString(entry.id);
+                makeRow(familyItem, QString::fromStdString(entry.name), QStringLiteral("preset"),
+                        QStringLiteral("family:") + familyId + QLatin1Char('/') + presetId,
+                        QStringLiteral("Preset of %1").arg(QString::fromStdString(family.name)));
+            }
         }
+    };
+
+    // 1. Audio Visual sources (MIDI instruments / sound-producing audiovisual graphs),
+    // organized into Beat / Drum, Bassline, and Melody sub-groups.
+    QTreeWidgetItem* audioVisual = makeSection(QStringLiteral("AUDIO VISUAL"));
+    struct AvGroupDef {
+        const char* section;
+        const char* label;
+    };
+    static constexpr AvGroupDef kAvGroups[3] = {
+        {"av_drum", "Beat / Drum"},
+        {"av_bassline", "Bassline"},
+        {"av_melody", "Melody"},
+    };
+    for (const AvGroupDef& grp : kAvGroups) {
+        QTreeWidgetItem* sub = makeSubGroup(audioVisual, QString::fromLatin1(grp.label));
+        populateSectionFamilies(sub, grp.section);
+        sub->setExpanded(true);
     }
+    audioVisual->setExpanded(true);
+
+    // 2. Pure Video generators, grouped as family -> presets.
+    QTreeWidgetItem* video = makeSection(QStringLiteral("VIDEO SOURCES"));
+    populateSectionFamilies(video, "video");
     video->setExpanded(true);
 
     QTreeWidgetItem* capture = makeSection(QStringLiteral("CAPTURE DEVICES"));
@@ -4674,17 +4712,26 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             QAction* action = add->addAction(QString::fromLatin1(entry.label));
             action->setData(QString::fromLatin1(entry.id));
         }
-        QMenu* families = add->addMenu(QStringLiteral("Video sources"));
-        for (const core::SourceFamily& family : core::sourceFamilies()) {
-            QMenu* familyMenu = families->addMenu(QString::fromStdString(family.name));
-            QAction* plain = familyMenu->addAction(QStringLiteral("Default"));
-            plain->setData(QStringLiteral("family:") + QString::fromStdString(family.id));
-            for (const core::SourceFamilyPreset& preset : family.presets) {
-                QAction* action = familyMenu->addAction(QString::fromStdString(preset.name));
-                action->setData(QStringLiteral("family:") + QString::fromStdString(family.id) +
-                                QLatin1Char('/') + QString::fromStdString(preset.id));
+        auto populateFamilyMenu = [](QMenu* targetMenu, const char* secName) {
+            for (const core::SourceFamily& family : core::sourceFamilies()) {
+                if (family.section != secName) continue;
+                QMenu* familyMenu = targetMenu->addMenu(QString::fromStdString(family.name));
+                QAction* plain = familyMenu->addAction(QStringLiteral("Default"));
+                plain->setData(QStringLiteral("family:") + QString::fromStdString(family.id));
+                for (const core::SourceFamilyPreset& preset : family.presets) {
+                    QAction* action = familyMenu->addAction(QString::fromStdString(preset.name));
+                    action->setData(QStringLiteral("family:") + QString::fromStdString(family.id) +
+                                    QLatin1Char('/') + QString::fromStdString(preset.id));
+                }
             }
-        }
+        };
+        QMenu* avMenu = add->addMenu(QStringLiteral("Audio Visual"));
+        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Beat / Drum")), "av_drum");
+        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Bassline")), "av_bassline");
+        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Melody")), "av_melody");
+
+        QMenu* families = add->addMenu(QStringLiteral("Video sources"));
+        populateFamilyMenu(families, "video");
         menu.addSeparator();
         if (clipboard_) {
             QAction* paste = menu.addAction(QStringLiteral("Paste clip"));
@@ -12982,28 +13029,35 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
 void MainWindow::filterSourceTree(const QString& text) {
     if (!sourceList_) return;
     const QString needle = text.trimmed().toLower();
-    for (int s = 0; s < sourceList_->topLevelItemCount(); ++s) {
-        QTreeWidgetItem* section = sourceList_->topLevelItem(s);
-        bool any = false;
-        for (int f = 0; f < section->childCount(); ++f) {
-            QTreeWidgetItem* row = section->child(f);
-            const bool self = row->text(0).toLower().contains(needle);
-            bool childMatch = false;
-            for (int c = 0; c < row->childCount(); ++c) {
-                QTreeWidgetItem* child = row->child(c);
-                const bool match =
-                    needle.isEmpty() || self || child->text(0).toLower().contains(needle);
-                child->setHidden(!match);
-                childMatch = childMatch || match;
-                if (!needle.isEmpty() && match) row->setExpanded(true);
-            }
-            const bool show = needle.isEmpty() || self || childMatch;
-            row->setHidden(!show);
-            any = any || show;
-            if (!needle.isEmpty() && self) row->setExpanded(true);
+    auto filterItem = [&](auto& self, QTreeWidgetItem* item, bool ancestorMatched) -> bool {
+        const bool isSection =
+            item->data(0, SourceKindRole).toString() == QStringLiteral("section");
+        const bool selfMatch =
+            !isSection && !needle.isEmpty() && item->text(0).toLower().contains(needle);
+        const bool passDown = ancestorMatched || selfMatch;
+
+        if (item->childCount() == 0) {
+            const bool show = needle.isEmpty() || passDown;
+            item->setHidden(!show);
+            return show;
         }
-        section->setHidden(!any);
-        section->setExpanded(true);
+
+        bool anyChild = false;
+        for (int c = 0; c < item->childCount(); ++c) {
+            if (self(self, item->child(c), passDown)) {
+                anyChild = true;
+            }
+        }
+        const bool show = needle.isEmpty() || passDown || anyChild;
+        item->setHidden(!show);
+        if (isSection || (!needle.isEmpty() && (selfMatch || anyChild))) {
+            item->setExpanded(true);
+        }
+        return show;
+    };
+
+    for (int s = 0; s < sourceList_->topLevelItemCount(); ++s) {
+        filterItem(filterItem, sourceList_->topLevelItem(s), false);
     }
 }
 

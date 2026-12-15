@@ -1,3 +1,4 @@
+#include "core/drum_sequencer.h"
 #include "core/source_catalog.h"
 
 #include <algorithm>
@@ -307,7 +308,7 @@ const std::vector<SourceFamily>& sourceFamilies() {
         SourceFamily drumVisual;
         drumVisual.id = "drum_visual";
         drumVisual.name = "Drum Visual";
-        drumVisual.section = "video";
+        drumVisual.section = "av_drum";
         drumVisual.engine = "nodes";
         drumVisual.generator = "pattern";
         drumVisual.defaults = json{{"mode", "rings"},
@@ -468,10 +469,34 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(lsysFam);
 
+        SourceFamily eucDrums;
+        eucDrums.id = "euclidean_drums";
+        eucDrums.name = "Euclidean Percussion";
+        eucDrums.section = "av_drum";
+        eucDrums.engine = "nodes";
+        eucDrums.generator = "voronoi";
+        eucDrums.defaults = json{{"mode", "plexus_voronoi"},
+                                 {"color", "#80FFD2"},
+                                 {"accent", "#FF9F0A"},
+                                 {"points", 26.0f},
+                                 {"reach", 0.30f},
+                                 {"pulse", 0.38f},
+                                 {"speed", 0.70f},
+                                 {"line_width", 1.8f},
+                                 {"backdrop_opacity", 0.0f},
+                                 {"background", "#08090C"}};
+        eucDrums.presets = {
+            preset("polyrhythm-808", "Polyrhythm 808",
+                   json{{"color", "#80FFD2"}, {"accent", "#FF9F0A"}, {"points", 26.0f}}),
+            preset("tribal-euclid", "Tribal Euclidean",
+                   json{{"color", "#FF9F0A"}, {"accent", "#FF2E93"}, {"points", 32.0f}}),
+        };
+        out.push_back(eucDrums);
+
         SourceFamily eucGamelan;
         eucGamelan.id = "euclidean_gamelan";
-        eucGamelan.name = "Euclidean Gamelan AV";
-        eucGamelan.section = "video";
+        eucGamelan.name = "Euclidean Gamelan";
+        eucGamelan.section = "av_melody";
         eucGamelan.engine = "nodes";
         eucGamelan.generator = "voronoi";
         eucGamelan.defaults = json{{"mode", "plexus_voronoi"},
@@ -494,8 +519,8 @@ const std::vector<SourceFamily>& sourceFamilies() {
 
         SourceFamily acidTunnel;
         acidTunnel.id = "acid_tunnel";
-        acidTunnel.name = "Acid Model-D Tunnel AV";
-        acidTunnel.section = "video";
+        acidTunnel.name = "Acid Model-D Tunnel";
+        acidTunnel.section = "av_bassline";
         acidTunnel.engine = "nodes";
         acidTunnel.generator = "parametric_3d";
         acidTunnel.defaults = json{{"shape", "torus_knot"},
@@ -519,10 +544,31 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(acidTunnel);
 
+        SourceFamily wtBass;
+        wtBass.id = "wavetable_bass";
+        wtBass.name = "Wavetable Sub Bass";
+        wtBass.section = "av_bassline";
+        wtBass.engine = "nodes";
+        wtBass.generator = "audio_displace";
+        wtBass.defaults = json{{"mode", "radial_eq_bars"},
+                               {"amount", 0.75f},
+                               {"bands", 32.0f},
+                               {"speed", 1.1f},
+                               {"color_a", "#80FFD2"},
+                               {"color_b", "#FF2E93"},
+                               {"mix", 1.0f}};
+        wtBass.presets = {
+            preset("cyber-reese", "Cyber Reese EQ",
+                   json{{"mode", "radial_eq_bars"}, {"color_a", "#80FFD2"}, {"color_b", "#FF2E93"}}),
+            preset("fm-waterfall", "FM Grit Waterfall",
+                   json{{"mode", "waterfall_spectrum"}, {"color_a", "#FF9F0A"}, {"color_b", "#B18CFF"}}),
+        };
+        out.push_back(wtBass);
+
         SourceFamily physPlucks;
         physPlucks.id = "physics_plucks";
-        physPlucks.name = "Bouncing Plucks & Ribbon AV";
-        physPlucks.section = "video";
+        physPlucks.name = "Bouncing Plucks & Ribbon";
+        physPlucks.section = "av_melody";
         physPlucks.engine = "nodes";
         physPlucks.generator = "audio_ribbon";
         physPlucks.defaults = json{{"mode", "ribbon_3d"},
@@ -542,6 +588,31 @@ const std::vector<SourceFamily>& sourceFamilies() {
                    json{{"mode", "lissajous_xy"}, {"color_a", "#5DFF00"}, {"color_b", "#80FFD2"}}),
         };
         out.push_back(physPlucks);
+
+        SourceFamily arpSuper;
+        arpSuper.id = "arp_superformula";
+        arpSuper.name = "Berlin Arp Superformula";
+        arpSuper.section = "av_melody";
+        arpSuper.engine = "nodes";
+        arpSuper.generator = "lsystem";
+        arpSuper.defaults = json{{"mode", "gielis_supershape"},
+                                 {"iterations", 4.0f},
+                                 {"angle", 32.0f},
+                                 {"growth", 0.90f},
+                                 {"symmetry", 6.0f},
+                                 {"speed", 0.75f},
+                                 {"line_width", 1.9f},
+                                 {"color", "#80FFD2"},
+                                 {"tip_color", "#B18CFF"},
+                                 {"backdrop_opacity", 0.0f},
+                                 {"background", "#08090C"}};
+        arpSuper.presets = {
+            preset("sacred-arp", "Sacred Arp Mandala",
+                   json{{"mode", "gielis_supershape"}, {"symmetry", 6.0f}, {"color", "#80FFD2"}}),
+            preset("crystal-canopy", "Crystal Chime Canopy",
+                   json{{"mode", "crystal_snowflake"}, {"symmetry", 6.0f}, {"color", "#6EC6FF"}}),
+        };
+        out.push_back(arpSuper);
 
         return out;
     }();
@@ -618,6 +689,11 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         seq.params["r_amt"] = 1.0f;
         seq.params["swing"] = swing;
         seq.params["seed"] = seed;
+        {
+            DrumSequencerEngine initEng;
+            initEng.configure(drumSequencerConfigFromJson(seq.params, seq.data));
+            drumSequencerGridToJson(initEng.config(), seq.data);
+        }
 
         // 2. Drum Player (ported from Syntetika-Studio DrumPlayer / drumplayer, 16-pad 808kit WAV sampler)
         NodeGraphNode drum;
@@ -911,6 +987,177 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         graph.setExposed(3, "feedback", true);
         graph.setExposed(4, "wet", true);
         graph.setExposed(6, "mode", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "euclidean_drums") {
+        // Euclidean Sequencer (4-ring drum pads 0..3) -> Drum Player (808kit WAV) -> Transient Shaper -> Audio Out
+        // + Voronoi & Plexus -> Output
+        NodeGraphNode euc = makeNode(1, "euclidean_sequencer", 60.0f, 60.0f);
+        euc.params["steps0"] = 16.0f;
+        euc.params["onsets0"] = 5.0f;
+        euc.params["note0"] = 0.0f;
+        euc.params["steps1"] = 16.0f;
+        euc.params["onsets1"] = 2.0f;
+        euc.params["rotation1"] = 4.0f;
+        euc.params["note1"] = 1.0f;
+        euc.params["steps2"] = 12.0f;
+        euc.params["onsets2"] = 7.0f;
+        euc.params["note2"] = 2.0f;
+        euc.params["steps3"] = 8.0f;
+        euc.params["onsets3"] = 3.0f;
+        euc.params["note3"] = 7.0f;
+
+        NodeGraphNode dp = makeNode(2, "drum_player", 400.0f, 60.0f);
+        dp.params["vol"] = 1.15f;
+        dp.params["kit_seed"] = (presetId == "tribal-euclid") ? 6.0f : 1.0f;
+        dp.params["widen"] = 28.0f;
+
+        NodeGraphNode ts = makeNode(3, "transient_shaper", 690.0f, 60.0f);
+        ts.params["attack"] = 0.48f;
+        ts.params["sustain"] = 0.10f;
+
+        NodeGraphNode audOut = makeNode(4, "audio_output", 950.0f, 60.0f);
+        audOut.params["gain"] = 0.90f;
+
+        NodeGraphNode vor = makeNode(5, "voronoi", 400.0f, 320.0f);
+        vor.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode out = makeNode(6, "output", 720.0f, 320.0f);
+
+        graph.nodes = {euc, dp, ts, audOut, vor, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "out", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{3, "env", 5, "pulse"},
+            NodeGraphCable{5, "out", 6, "in"},
+        };
+        graph.setExposed(1, "onsets0", true);
+        graph.setExposed(1, "onsets2", true);
+        graph.setExposed(2, "kit_seed", true);
+        graph.setExposed(3, "attack", true);
+        graph.setExposed(5, "color", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "wavetable_bass") {
+        // Multi-Mode Sequencer (Bassline) -> Wavetable Synth -> Beat Stutter -> Sidechain Pumper -> Audio Out
+        // + Audio Displace & Spectrum -> Output
+        NodeGraphNode seq = makeNode(1, "sequencer", 60.0f, 60.0f);
+        seq.params["mode"] = "bassline";
+        seq.params["scale"] = "minor";
+        seq.params["pitch_min"] = 36.0f;
+        seq.params["pitch_max"] = 48.0f;
+        seq.params["pad_x"] = 0.68f;
+        seq.params["pad_y"] = 0.45f;
+
+        NodeGraphNode wt = makeNode(2, "wavetable", 400.0f, 60.0f);
+        wt.params["table"] = (presetId == "fm-waterfall") ? "fm_metallic" : "digital_grit";
+        wt.params["unison"] = 3.0f;
+        wt.params["detune"] = 0.28f;
+        wt.params["cutoff"] = 1450.0f;
+
+        NodeGraphNode stut = makeNode(3, "stutter", 660.0f, 60.0f);
+        stut.params["interval"] = "16n";
+        stut.params["chance"] = 0.22f;
+
+        NodeGraphNode pump = makeNode(4, "pumper", 920.0f, 60.0f);
+        pump.params["interval"] = "4n";
+        pump.params["amount"] = 0.76f;
+
+        NodeGraphNode audOut = makeNode(5, "audio_output", 1180.0f, 60.0f);
+        audOut.params["gain"] = 0.86f;
+
+        NodeGraphNode disp = makeNode(6, "audio_displace", 400.0f, 320.0f);
+        disp.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode out = makeNode(7, "output", 720.0f, 320.0f);
+
+        graph.nodes = {seq, wt, stut, pump, audOut, disp, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{1, "mod", 2, "pos_mod"},
+            NodeGraphCable{2, "out", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+            NodeGraphCable{4, "out", 6, "audio"},
+            NodeGraphCable{2, "env", 6, "amount"},
+            NodeGraphCable{6, "out", 7, "in"},
+        };
+        graph.setExposed(1, "pad_x", true);
+        graph.setExposed(2, "table", true);
+        graph.setExposed(2, "wave_pos", true);
+        graph.setExposed(2, "cutoff", true);
+        graph.setExposed(6, "mode", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "arp_superformula") {
+        // M185 Sequencer (Berlin Arp) -> Chorder (Seventh) -> Arpeggiator -> Wavetable Synth -> Multitap Delay -> Audio Out
+        // + L-System Superformula -> Output
+        NodeGraphNode m185 = makeNode(1, "m185_sequencer", 60.0f, 60.0f);
+        m185.params["preset"] = "berlin_arp";
+        m185.params["interval"] = "8n";
+        m185.params["octave"] = 4.0f;
+
+        NodeGraphNode chd = makeNode(2, "chorder", 380.0f, 60.0f);
+        chd.params["chord_type"] = "seventh";
+        chd.params["scale"] = "dorian";
+
+        NodeGraphNode arp = makeNode(3, "arpeggiator", 640.0f, 60.0f);
+        arp.params["mode"] = "up_down";
+        arp.params["interval"] = "16n";
+        arp.params["octaves"] = 2.0f;
+
+        NodeGraphNode wt = makeNode(4, "wavetable", 900.0f, 60.0f);
+        wt.params["table"] = "harmonic_organ";
+        wt.params["cutoff"] = 3600.0f;
+
+        NodeGraphNode dly = makeNode(5, "multitap_delay", 1160.0f, 60.0f);
+        dly.params["wet"] = 0.45f;
+        dly.params["spread"] = 0.80f;
+
+        NodeGraphNode audOut = makeNode(6, "audio_output", 1420.0f, 60.0f);
+        audOut.params["gain"] = 0.85f;
+
+        NodeGraphNode lsys = makeNode(7, "lsystem", 400.0f, 320.0f);
+        lsys.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode out = makeNode(8, "output", 720.0f, 320.0f);
+
+        graph.nodes = {m185, chd, arp, wt, dly, audOut, lsys, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "midi", 3, "in"},
+            NodeGraphCable{3, "midi", 4, "in"},
+            NodeGraphCable{3, "mod", 4, "pos_mod"},
+            NodeGraphCable{4, "out", 5, "in"},
+            NodeGraphCable{5, "out", 6, "in"},
+            NodeGraphCable{4, "env", 7, "growth"},
+            NodeGraphCable{3, "mod", 7, "angle"},
+            NodeGraphCable{7, "out", 8, "in"},
+        };
+        graph.setExposed(1, "scale", true);
+        graph.setExposed(3, "mode", true);
+        graph.setExposed(4, "wave_pos", true);
+        graph.setExposed(5, "wet", true);
+        graph.setExposed(7, "mode", true);
 
         return json{{"graph", graph.toJson()},
                     {"width", width},
