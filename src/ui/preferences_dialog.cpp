@@ -205,9 +205,10 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     appearanceLayout->addLayout(appearanceForm);
 
     auto* themeNote = new QLabel(
-        QStringLiteral("Resolume Arena is the default theme (mint accent with dark emerald "
-                       "section headers). Switching themes updates panels, faders, clip cells "
-                       "and controls immediately and saves your choice in preferences.json."),
+        QStringLiteral("Rona Monochrome is the default theme (pure monochrome grayscale). "
+                       "You can also switch to Resolume Arena or other workstation themes; "
+                       "panels, faders, clip cells and controls update immediately and your "
+                       "choice is saved in preferences.json."),
         appearancePage_);
     themeNote->setWordWrap(true);
     themeNote->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));

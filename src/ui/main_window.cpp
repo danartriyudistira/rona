@@ -1054,18 +1054,11 @@ public:
         subtitle_ = new QLabel(subtitle, head_);
         subtitle_->setStyleSheet(QStringLiteral("color:%1;font-size:9px;"
                                                 "background:transparent;border:none;")
-                                     .arg(QString::fromLatin1("#C9A7B8")));
+                                     .arg(QString::fromLatin1(resolume::kValue)));
         meta_ = new QLabel(meta, head_);
         meta_->setStyleSheet(QStringLiteral("color:%1;font-size:9px;"
                                             "background:transparent;border:none;")
-                                 .arg(QString::fromLatin1("#9B7C8C")));
-        if (background.contains(QStringLiteral("1E3A2C")) ||
-            background.contains(QStringLiteral("23523C"))) {
-            subtitle_->setStyleSheet(QStringLiteral("color:#BCE8D2;font-size:9px;"
-                                                    "background:transparent;border:none;"));
-            meta_->setStyleSheet(QStringLiteral("color:#8CBD9F;font-size:9px;"
-                                                "background:transparent;border:none;"));
-        }
+                                 .arg(QString::fromLatin1(resolume::kLabel)));
         title_->setTextInteractionFlags(Qt::NoTextInteraction);
         text->addWidget(title_);
         text->addWidget(subtitle_);
@@ -1194,8 +1187,8 @@ protected:
             triggerPath.lineTo(tx + 5.0, ty + th);
             triggerPath.lineTo(tx, ty + th * 0.5);
             triggerPath.closeSubpath();
-            painter.setPen(QPen(QColor(filled ? "#2E5C4B" : "#2C2C31"), 1.0));
-            painter.setBrush(filled ? QColor(hover ? "#4C9779" : "#3F7F66")
+            painter.setPen(QPen(filled ? ui::token("accent").darker(190) : QColor("#2C2C31"), 1.0));
+            painter.setBrush(filled ? ui::token("accent").darker(hover ? 140 : 165)
                                     : QColor(hover ? "#26262B" : "#1C1C20"));
             painter.drawPath(triggerPath);
         }
@@ -7415,7 +7408,7 @@ void MainWindow::openProjectPath(const QString& path) {
         QTimer::singleShot(1100, this, [this, wantTheme] {
             const QString spec = QString::fromUtf8(wantTheme);
             if (spec == QStringLiteral("cycle")) {
-                bool ok = (ui::availableThemes().size() >= 6);
+                bool ok = (ui::availableThemes().size() >= 7);
                 for (const ui::ThemeInfo& info : ui::availableThemes()) {
                     applyAppTheme(QString::fromLatin1(info.id));
                     if (ui::currentThemeId() != QString::fromLatin1(info.id) ||
@@ -7424,9 +7417,9 @@ void MainWindow::openProjectPath(const QString& path) {
                         ok = false;
                     }
                 }
-                applyAppTheme(QStringLiteral("resolume_arena"));
-                ok = ok && (ui::currentThemeId() == QStringLiteral("resolume_arena")) &&
-                     (Preferences::instance().theme == "resolume_arena");
+                applyAppTheme(QStringLiteral("rona_monochrome"));
+                ok = ok && (ui::currentThemeId() == QStringLiteral("rona_monochrome")) &&
+                     (Preferences::instance().theme == "rona_monochrome");
                 std::fprintf(stderr, "rona-theme cycle %s themes=%zu current=%s accent=%s\n",
                              ok ? "ok" : "FAIL", ui::availableThemes().size(),
                              ui::currentThemeId().toUtf8().constData(),
@@ -8720,11 +8713,13 @@ void MainWindow::buildMediaClipPanel(
         return QStringLiteral("%1 s").arg(seconds, 0, 'f', 2);
     };
 
-    const QString smallButtonStyle = QStringLiteral(
-        "QToolButton{border:1px solid #2A2A2E;border-radius:3px;background:#151518;"
-        "color:#C8C8CC;font-size:10px;padding:0;}"
-        "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}"
-        "QToolButton:checked{background:#17302B;color:#80FFD2;border-color:#80FFD2;}");
+    const QString accentHex = ui::token("accent").name();
+    const QString smallButtonStyle =
+        QStringLiteral("QToolButton{border:1px solid #2A2A2E;border-radius:3px;background:#151518;"
+                       "color:#C8C8CC;font-size:10px;padding:0;}"
+                       "QToolButton:hover{color:%1;border-color:%1;}"
+                       "QToolButton:checked{background:%2;color:%1;border-color:%1;}")
+            .arg(accentHex, QLatin1String(resolume::kSection));
     const QString headerButtonStyle = QStringLiteral(
         "QToolButton{border:none;background:transparent;color:#C8C8CC;font-size:12px;}"
         "QToolButton:hover{color:#FFFFFF;}");
@@ -8953,7 +8948,8 @@ void MainWindow::buildMediaClipPanel(
         timeRow->setSpacing(6);
         clipPlayheadLabel_ = new QLabel(timecode(playhead), clipBody_);
         clipPlayheadLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        clipPlayheadLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        clipPlayheadLabel_->setStyleSheet(
+            QStringLiteral("color:%1;font-size:10px;").arg(accentHex));
         timeRow->addStretch();
         timeRow->addWidget(clipPlayheadLabel_);
         transport->addLayout(timeRow);
@@ -9043,10 +9039,11 @@ void MainWindow::buildMediaClipPanel(
     {
         auto* playbackRow = new QHBoxLayout();
         playbackRow->setSpacing(4);
-        const QString playStyle = QStringLiteral(
-            "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
-            "color:#D8D8DC;font-size:11px;min-width:30px;padding:2px 6px;}"
-            "QToolButton:hover{color:#80FFD2;border-color:#80FFD2;}");
+        const QString playStyle =
+            QStringLiteral("QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
+                           "color:#D8D8DC;font-size:11px;min-width:30px;padding:2px 6px;}"
+                           "QToolButton:hover{color:%1;border-color:%1;}")
+                .arg(accentHex);
         auto* reverse = new QToolButton(clipBody_);
         reverse->setText(QStringLiteral("\u25c0"));
         reverse->setToolTip(QStringLiteral("Play reverse"));
@@ -9058,7 +9055,7 @@ void MainWindow::buildMediaClipPanel(
         auto* play = new QToolButton(clipBody_);
         play->setText(QStringLiteral("\u25b6"));
         play->setToolTip(QStringLiteral("Play forward"));
-        play->setStyleSheet(playStyle + QStringLiteral("QToolButton{color:#80FFD2;}"));
+        play->setStyleSheet(playStyle + QStringLiteral("QToolButton{color:%1;}").arg(accentHex));
         auto* restart = new QToolButton(clipBody_);
         restart->setText(QStringLiteral("\u21ba"));
         restart->setToolTip(QStringLiteral("Restart from In"));
@@ -9402,10 +9399,17 @@ void MainWindow::buildMediaClipPanel(
 
     // --- audio card ----------------------------------------------------------
     {
-        const QPixmap wave = waveformPixmap(fileName, 58, 36, QColor("#FF6EC7"));
+        const bool isMono = (ui::currentThemeId() == QStringLiteral("rona_monochrome"));
+        const QColor waveColor = isMono ? QColor("#D8D8DE") : ui::token("fader.audio").lighter(145);
+        const QPixmap wave = waveformPixmap(fileName, 58, 36, waveColor);
+        const QString audioCardBg = isMono ? QStringLiteral("#26262A")
+                                           : ui::token("fader.audio").darker(230).name();
+        const QString audioCardBorder = isMono ? QStringLiteral("#36363C")
+                                               : ui::token("fader.audio").darker(310).name();
+        const QString audioCardText = isMono ? QStringLiteral("#EAEAEF") : QStringLiteral("#FFD9E8");
         auto* card = new SourceCard(
-            QStringLiteral("#3A2430"), QStringLiteral("#241720"),
-            QStringLiteral("#FFD9E8"), fileName,
+            audioCardBg, audioCardBorder,
+            audioCardText, fileName,
             QStringLiteral("FFMPEG Audio Decoder, 48.000kHz, Stereo"),
             QStringLiteral("%1, %2 BPM")
                 .arg(timecode(duration))
@@ -9446,8 +9450,9 @@ void MainWindow::buildMediaClipPanel(
         const int shownWidth = clip.width > 0 ? clip.width : static_cast<int>(comp_.width);
         const int shownHeight = clip.height > 0 ? clip.height : static_cast<int>(comp_.height);
         auto* card = new SourceCard(
-            QStringLiteral("#1E3A2C"), QStringLiteral("#12251A"),
-            QStringLiteral("#DFF5E8"), fileName,
+            QString::fromLatin1(resolume::kSection),
+            QString::fromLatin1(resolume::kSectionBorder),
+            QString::fromLatin1(resolume::kSectionText), fileName,
             QStringLiteral("MF H264, %1x%2").arg(shownWidth).arg(shownHeight),
             timecode(duration), thumb, clipBody_);
         const std::string key = "media:Video";

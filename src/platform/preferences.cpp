@@ -33,7 +33,7 @@ std::string Preferences::filePath() {
 }
 
 void Preferences::load() {
-    theme = "resolume_arena";
+    theme = "rona_monochrome";
     audio = {};
     plugins.clear();
     version = kPreferencesVersion;
@@ -90,7 +90,7 @@ bool Preferences::save() const {
 
     nlohmann::json root = nlohmann::json::object();
     root["version"] = kPreferencesVersion;
-    root["theme"] = theme.empty() ? std::string("resolume_arena") : theme;
+    root["theme"] = theme.empty() ? std::string("rona_monochrome") : theme;
     root["audio"] = std::move(audioJson);
     nlohmann::json pluginsJson = nlohmann::json::object();
     for (const auto& [id, state] : plugins) {

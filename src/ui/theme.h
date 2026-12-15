@@ -15,16 +15,16 @@ struct ThemeInfo {
     const char* accentHex;
 };
 
-/// Returns all built-in application themes. "resolume_arena" is first and default.
+/// Returns all built-in application themes. "rona_monochrome" is first and default.
 const std::vector<ThemeInfo>& availableThemes();
 
-/// Currently active theme id (defaults to "resolume_arena").
+/// Currently active theme id (defaults to "rona_monochrome").
 QString currentThemeId();
 
-/// Display name of the currently active theme (e.g. "Resolume Arena").
+/// Display name of the currently active theme (e.g. "Rona Monochrome").
 QString currentThemeName();
 
-/// Loads the bundled fonts and applies the chosen theme (or "resolume_arena" if empty/unknown).
+/// Loads the bundled fonts and applies the chosen theme (or "rona_monochrome" if empty/unknown).
 void applyTheme(QApplication& app, const QString& themeId = {});
 
 /// Switches the active theme live on `qApp` and updates all colour tokens.

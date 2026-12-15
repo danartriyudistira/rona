@@ -19,30 +19,30 @@
 namespace rona::ui {
 
 namespace resolume {
-const char* kWindow = "#0D0D0D";
-const char* kPanel = "#141414";
-const char* kPanelHeader = "#171717";
-const char* kPanelHeaderSelected = "#1D1D1D";
-const char* kPanelHeaderText = "#C9C9C9";
-const char* kBorder = "#262626";
+const char* kWindow = "#0C0C0D";
+const char* kPanel = "#121213";
+const char* kPanelHeader = "#171719";
+const char* kPanelHeaderSelected = "#202023";
+const char* kPanelHeaderText = "#D8D8DC";
+const char* kBorder = "#28282C";
 
-const char* kSection = "#1E3A2E";
-const char* kSectionHover = "#254838";
-const char* kSectionText = "#A9D6BE";
-const char* kSectionBorder = "#2C4C3C";
+const char* kSection = "#222226";
+const char* kSectionHover = "#2B2B30";
+const char* kSectionText = "#DFDFE4";
+const char* kSectionBorder = "#323237";
 
-const char* kEffect = "#3C7457";
-const char* kEffectHover = "#478A67";
-const char* kEffectOff = "#2A3A31";
-const char* kEffectText = "#07120C";
-const char* kEffectButton = "#24452F";
-const char* kEffectButtonText = "#CFEADB";
+const char* kEffect = "#52525A";
+const char* kEffectHover = "#64646E";
+const char* kEffectOff = "#2C2C30";
+const char* kEffectText = "#0C0C0E";
+const char* kEffectButton = "#323238";
+const char* kEffectButtonText = "#E6E6EC";
 
-const char* kRow = "#141414";
-const char* kRowAlt = "#171717";
-const char* kLabel = "#8E8E93";
-const char* kValue = "#B8C0C4";
-const char* kHint = "#5E5E5E";
+const char* kRow = "#121213";
+const char* kRowAlt = "#161618";
+const char* kLabel = "#8E8E94";
+const char* kValue = "#C4C4CA";
+const char* kHint = "#5E5E64";
 } // namespace resolume
 
 namespace {
@@ -117,7 +117,24 @@ struct ThemePalette {
 };
 
 constexpr ThemePalette kThemes[] = {
-    // 1. Resolume Arena (Default — exact measured reference palette)
+    // 1. Rona Monochrome (Default — pure monochrome grayscale hierarchy)
+    {
+        "rona_monochrome",
+        "Rona Monochrome",
+        "#E4E4E8", "#121213", "#18181A", "#28282C", "#8E8E94",
+        "#1E1E21", "#303035", "#2A2A2E", "#151517", "#28282C", "#FFFFFF",
+        "#E8E8EC", "#FFFFFF", "#E8E8EC22", "#6E6E74", "#101012",
+        "#0C0C0D", "#121213", "#171719", "#202023", "#D8D8DC", "#28282C",
+        "#222226", "#2B2B30", "#DFDFE4", "#323237",
+        "#52525A", "#64646E", "#2C2C30", "#0C0C0E", "#323238", "#E6E6EC",
+        "#121213", "#161618", "#8E8E94", "#C4C4CA", "#5E5E64",
+        "#323236", "#28282C", "#36363A", "#171719", "#121213", "#262629", "#27272A",
+        "#161618", "#3A3A3F", "#6E6E76",
+        "#A8A8B2", "#D8D8E0", "#9E4A42",
+        "#FFFFFF", "#C8C8CE", "#6E6E74",
+        "#222225", "#3E3E44", "#686870", "#72727A", "#9A9AA4",
+    },
+    // 2. Resolume Arena (Exact measured Resolume Arena 7.28 reference palette)
     {
         "resolume_arena",
         "Resolume Arena",
@@ -365,11 +382,11 @@ const std::vector<ThemeInfo>& availableThemes() {
 }
 
 QString currentThemeId() {
-    return QString::fromLatin1(g_activeTheme ? g_activeTheme->id : "resolume_arena");
+    return QString::fromLatin1(g_activeTheme ? g_activeTheme->id : "rona_monochrome");
 }
 
 QString currentThemeName() {
-    return QString::fromLatin1(g_activeTheme ? g_activeTheme->name : "Resolume Arena");
+    return QString::fromLatin1(g_activeTheme ? g_activeTheme->name : "Rona Monochrome");
 }
 
 QString fontDir() { return executableDir() + QStringLiteral("/assets/fonts"); }
