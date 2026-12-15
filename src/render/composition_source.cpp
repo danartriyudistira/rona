@@ -991,6 +991,40 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
             return;
     }
 
+    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0) {
+        // For procedural node-graph sources, apply the clip's transform (including FFT/BPM
+        // modulation) inside the vector generator canvas rather than shrinking/rotating the
+        // OBS scene-item quad into a cropped rectangular box.
+        const float posXNorm = (rect.cx - compW * 0.5f) / (std::max)(1.0f, compW);
+        const float posYNorm = (rect.cy - compH * 0.5f) / (std::max)(1.0f, compH);
+        const float sx = (rect.w / (std::max)(1.0f, compW)) * (clip.flip_h ? -1.0f : 1.0f);
+        const float sy = (rect.h / (std::max)(1.0f, compH)) * (clip.flip_v ? -1.0f : 1.0f);
+        setNodeGraphClipTransform(source, posXNorm, posYNorm, sx, sy, rect.rotation);
+
+        vec2 centerPos;
+        vec2_set(&centerPos, compW * 0.5f, compH * 0.5f);
+        obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
+        obs_sceneitem_set_pos(item, &centerPos);
+        vec2 fullScale;
+        vec2_set(&fullScale, compW / srcW, compH / srcH);
+        obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
+        obs_sceneitem_set_scale(item, &fullScale);
+        obs_sceneitem_set_rot(item, 0.0f);
+        obs_sceneitem_set_visible(item, true);
+
+        if (cache) {
+            cache->valid = true;
+            cache->rect = rect;
+            cache->anchorX = anchorX;
+            cache->anchorY = anchorY;
+            cache->flipH = clip.flip_h;
+            cache->flipV = clip.flip_v;
+            cache->srcW = srcW;
+            cache->srcH = srcH;
+        }
+        return;
+    }
+
     // The anchor is the item's pivot: it sits at the rect's matching corner or edge, which
     // is also what OBS rotates around.
     vec2 pos;

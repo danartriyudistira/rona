@@ -312,22 +312,22 @@ const std::vector<SourceFamily>& sourceFamilies() {
         drumVisual.generator = "pattern";
         drumVisual.defaults = json{{"mode", "rings"},
                                    {"color", "#80FFD2"},
-                                   {"count", 14.0f},
-                                   {"thickness", 0.016f},
+                                   {"count", 10.0f},
+                                   {"thickness", 0.010f},
                                    {"angle", 0.0f},
-                                   {"speed", 0.12f},
-                                   {"spacing", 0.055f},
-                                   {"backdrop_opacity", 0.88f},
+                                   {"speed", 0.10f},
+                                   {"spacing", 0.042f},
+                                   {"backdrop_opacity", 0.0f},
                                    {"background", "#08090C"}};
         drumVisual.presets = {
             preset("neon-beat", "Neon Drum Beat",
-                   json{{"mode", "rings"}, {"color", "#80FFD2"}, {"count", 14.0f}}),
+                   json{{"mode", "rings"}, {"color", "#80FFD2"}, {"count", 10.0f}}),
             preset("cyber-grid", "Cyber Grid Beat",
-                   json{{"mode", "lines"}, {"color", "#FF2E93"}, {"count", 22.0f}, {"angle", 45.0f}}),
+                   json{{"mode", "lines"}, {"color", "#FF2E93"}, {"count", 16.0f}, {"angle", 45.0f}}),
             preset("gamelan-pulse", "Gamelan Pulse",
-                   json{{"mode", "spiral"}, {"color", "#FF9F1C"}, {"count", 28.0f}, {"speed", 0.16f}}),
+                   json{{"mode", "spiral"}, {"color", "#FF9F1C"}, {"count", 20.0f}, {"speed", 0.14f}}),
             preset("industrial-slam", "Industrial Slam",
-                   json{{"mode", "rings"}, {"color", "#E8E8EC"}, {"count", 10.0f}, {"thickness", 0.024f}}),
+                   json{{"mode", "rings"}, {"color", "#E8E8EC"}, {"count", 8.0f}, {"thickness", 0.014f}}),
         };
         out.push_back(drumVisual);
 
@@ -361,28 +361,28 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         std::string kitKind = "analog_808";
         std::string scaleKind = "minor";
         std::string coreShape = "circle";
-        float padX = 0.72f;
-        float padY = 0.52f;
+        float padX = 0.56f;
+        float padY = 0.34f;
         float swing = 0.08f;
         float seed = 7.0f;
         if (presetId == "cyber-grid") {
             kitKind = "punch_909";
             coreShape = "rect";
-            padX = 0.80f;
-            padY = 0.62f;
+            padX = 0.62f;
+            padY = 0.42f;
             seed = 19.0f;
         } else if (presetId == "gamelan-pulse") {
             kitKind = "gamelan_perc";
             scaleKind = "pelog";
-            padX = 0.68f;
-            padY = 0.58f;
-            swing = 0.14f;
+            padX = 0.54f;
+            padY = 0.38f;
+            swing = 0.12f;
             seed = 33.0f;
         } else if (presetId == "industrial-slam") {
             kitKind = "industrial";
             coreShape = "rect";
-            padX = 0.88f;
-            padY = 0.78f;
+            padX = 0.68f;
+            padY = 0.48f;
             seed = 42.0f;
         }
 
@@ -399,8 +399,8 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         seq.params["steps"] = 16.0f;
         seq.params["pad_x"] = padX;
         seq.params["pad_y"] = padY;
-        seq.params["probability"] = 0.95f;
-        seq.params["ratchet"] = 3.0f;
+        seq.params["probability"] = 0.90f;
+        seq.params["ratchet"] = 2.0f;
         seq.params["swing"] = swing;
         seq.params["seed"] = seed;
 
@@ -413,10 +413,10 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         if (const NodeTypeSpec* dSpec = findNodeType("drum_synth"))
             drum.params = defaultParams(*dSpec);
         drum.params["kit"] = kitKind;
-        drum.params["kick_punch"] = 0.82f;
-        drum.params["snare_snap"] = 0.72f;
-        drum.params["drive"] = (presetId == "industrial-slam") ? 0.55f : 0.30f;
-        drum.params["gain"] = 0.75f;
+        drum.params["kick_punch"] = 0.72f;
+        drum.params["snare_snap"] = 0.58f;
+        drum.params["drive"] = (presetId == "industrial-slam") ? 0.28f : 0.14f;
+        drum.params["gain"] = 0.72f;
 
         // 3. Audio Output
         NodeGraphNode audOut;
@@ -428,7 +428,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
             audOut.params = defaultParams(*aSpec);
         audOut.params["gain"] = 0.85f;
 
-        // 4. Pattern generator (rings / lines / spiral)
+        // 4. Pattern generator (full-canvas rings / lines / spiral, never cropped by Transform)
         NodeGraphNode pattern;
         pattern.id = 4;
         pattern.type = "pattern";
@@ -444,20 +444,20 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         shape.y = 440.0f;
         shape.params = json{{"shape", coreShape},
                             {"color", accentColor},
-                            {"size", 0.26f}};
+                            {"size", 0.22f}};
 
-        // 6. Transform (pumps scale with drum_synth.env and rotates with sequencer.mod)
+        // 6. Transform (scales and rotates the beat-core Shape, not the background canvas!)
         NodeGraphNode xform;
         xform.id = 6;
         xform.type = "transform";
         xform.x = 640.0f;
-        xform.y = 260.0f;
+        xform.y = 440.0f;
         xform.params = json{{"pos_x", 0.0f},
                             {"pos_y", 0.0f},
-                            {"scale", 105.0f},
+                            {"scale", 100.0f},
                             {"rotation", 0.0f}};
 
-        // 7. Additive Blend (Transformed Pattern + Beat Core Shape)
+        // 7. Additive Blend (Full-Canvas Pattern + Transformed Beat-Core Shape)
         NodeGraphNode blend;
         blend.id = 7;
         blend.type = "blend";
@@ -476,14 +476,14 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         graph.cables = {
             NodeGraphCable{1, "midi", 2, "in"},
             NodeGraphCable{2, "out", 3, "in"},
-            NodeGraphCable{2, "env", 4, "thickness"},
-            NodeGraphCable{1, "mod", 4, "count"},
+            NodeGraphCable{2, "env", 4, "spacing"},
+            NodeGraphCable{1, "mod", 4, "angle"},
             NodeGraphCable{2, "env", 5, "size"},
-            NodeGraphCable{4, "out", 6, "in"},
+            NodeGraphCable{5, "out", 6, "in"},
             NodeGraphCable{2, "env", 6, "scale"},
             NodeGraphCable{1, "mod", 6, "rotation"},
-            NodeGraphCable{6, "out", 7, "a"},
-            NodeGraphCable{5, "out", 7, "b"},
+            NodeGraphCable{4, "out", 7, "a"},
+            NodeGraphCable{6, "out", 7, "b"},
             NodeGraphCable{7, "out", 8, "in"},
         };
         graph.setExposed(1, "pad_x", true);

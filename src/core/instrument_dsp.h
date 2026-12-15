@@ -170,6 +170,7 @@ private:
     DrumSynthConfig config_{};
     std::array<PadVoice, kNumPads> pads_{};
     uint32_t rng_ = 0x9E3779B9u;
+    float lp_out_ = 0.0f;
     float last_env_ = 0.0f;
 };
 

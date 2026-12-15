@@ -633,25 +633,34 @@ size_t MidiSequencerEngine::evaluateTickRange(const ClockContext& clock, uint64_
         return flushed;
     }
 
-    // If transport jumped backwards (loop or restart), flush active notes so none hang.
+    // If transport jumped backwards significantly (loop or restart), flush active notes.
+    // A tiny difference (<= 32 ticks) is just float-to-tick rounding at audio block boundaries:
+    // advance startTick to last_evaluated_tick_ so ticks stay strictly contiguous with zero
+    // duplicate triggers or false resets.
     if (has_last_tick_ && startTick < last_evaluated_tick_) {
-        pending_count_ = 0;
-        for (ActiveVoice& v : voices_) {
-            if (!v.active) continue;
-            ScheduledMidiEvent offEv;
-            offEv.execute_tick = startTick;
-            offEv.type = ScheduledMidiEvent::Type::NoteOff;
-            offEv.channel = v.channel;
-            offEv.data1 = v.note;
-            offEv.data2 = 0;
-            offEv.voice_id = v.voice_id;
-            enqueuePendingEvent(offEv);
-            v.active = false;
+        if (last_evaluated_tick_ - startTick <= 32u) {
+            startTick = last_evaluated_tick_;
+        } else {
+            pending_count_ = 0;
+            for (ActiveVoice& v : voices_) {
+                if (!v.active) continue;
+                ScheduledMidiEvent offEv;
+                offEv.execute_tick = startTick;
+                offEv.type = ScheduledMidiEvent::Type::NoteOff;
+                offEv.channel = v.channel;
+                offEv.data1 = v.note;
+                offEv.data2 = 0;
+                offEv.voice_id = v.voice_id;
+                enqueuePendingEvent(offEv);
+                v.active = false;
+            }
+            last_cc_tick_ = 0;
         }
-        last_cc_tick_ = 0;
     }
     has_last_tick_ = true;
-    last_evaluated_tick_ = endTick;
+    if (endTick > last_evaluated_tick_) {
+        last_evaluated_tick_ = endTick;
+    }
 
     // 16th-note step = PPQ / 4 ticks (at 960 PPQ -> 240 ticks per step)
     const uint32_t ppq = std::max<uint32_t>(24u, clock.ppq);

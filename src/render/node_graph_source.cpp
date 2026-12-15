@@ -204,8 +204,17 @@ QImage cachedTestCard(int width, int height, const QColor& line, const QColor& b
     return image;
 }
 
+struct ClipVectorTransform {
+    float posXNorm = 0.0f;
+    float posYNorm = 0.0f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float rotationDeg = 0.0f;
+};
+
 QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int width,
-                    int height, const QImage& noiseTile) {
+                    int height, const QImage& noiseTile,
+                    const ClipVectorTransform& clipXform = {}) {
     if (width <= 0 || height <= 0) return QImage();
 
     QImage empty;
@@ -344,7 +353,157 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 }
             }
             const float span = high - low;
-            return clamp(base + fIt->second * span * 0.5f, low, high);
+            return clamp(base + fIt->second * span * 0.28f, low, high);
+        };
+
+        auto evalParamOn = [&](size_t targetIdx, const core::json& targetParams,
+                               const NodeTypeSpec* targetSpec, const char* key,
+                               float fallback) -> float {
+            float base = paramFloat(targetParams, key, fallback);
+            if (!targetSpec) return base;
+            const auto nodeIt = compiled.inputs.find(targetIdx);
+            if (nodeIt == compiled.inputs.end()) return base;
+            const auto cableIt = nodeIt->second.find(key);
+            if (cableIt == nodeIt->second.end()) return base;
+            const uint32_t srcId = graph.nodes[cableIt->second].id;
+            const auto fIt = floatOutputs.find(srcId);
+            if (fIt == floatOutputs.end()) return base;
+            float low = 0.0f;
+            float high = 1.0f;
+            for (const core::NodeParamSpec& pSpec : targetSpec->params) {
+                if (pSpec.key == key) {
+                    low = pSpec.minimum;
+                    high = pSpec.maximum;
+                    break;
+                }
+            }
+            const float span = high - low;
+            return clamp(base + fIt->second * span * 0.28f, low, high);
+        };
+
+        // Helper to paint a vector Shape or Pattern directly onto `painter` with an arbitrary
+        // vector transform (combining the clip-level FFT/Transform and any in-graph Transform
+        // node), so scaling or rotating a shape/pattern NEVER crops at an intermediate bitmap
+        // boundary or shrinks a background canvas box.
+        auto paintVectorShape = [&](QPainter& painter, size_t sIdx,
+                                    const core::json& sParams, const NodeTypeSpec* sSpec,
+                                    double extraPosX, double extraPosY, double extraScaleX,
+                                    double extraScaleY, double extraRot) {
+            const float size = clamp(evalParamOn(sIdx, sParams, sSpec, "size", 0.5f), 0.01f, 2.5f);
+            const double baseExtent = std::min(width, height) * static_cast<double>(size);
+            const double cx = width * 0.5 + clipXform.posXNorm * width + extraPosX;
+            const double cy = height * 0.5 + clipXform.posYNorm * height + extraPosY;
+            const double sx = static_cast<double>(clipXform.scaleX) * extraScaleX;
+            const double sy = static_cast<double>(clipXform.scaleY) * extraScaleY;
+            const double rot = static_cast<double>(clipXform.rotationDeg) + extraRot;
+
+            painter.save();
+            painter.translate(cx, cy);
+            if (std::fabs(rot) > 1e-4) painter.rotate(rot);
+            painter.scale(sx, sy);
+            const QRectF rect(-baseExtent * 0.5, -baseExtent * 0.5, baseExtent, baseExtent);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(paramColor(sParams, "color", "#80FFD2"));
+            if (paramString(sParams, "shape", "circle") == QStringLiteral("rect"))
+                painter.drawRect(rect);
+            else
+                painter.drawEllipse(rect);
+            painter.restore();
+        };
+
+        auto paintVectorPattern = [&](QPainter& painter, const QRect& fullRect, size_t pIdx,
+                                      const core::json& pParams, const NodeTypeSpec* pSpec,
+                                      double extraPosX, double extraPosY, double extraScaleX,
+                                      double extraScaleY, double extraRot) {
+            const QString mode = paramString(pParams, "mode", "lines");
+            const double minDim = std::min(width, height);
+            const double count = clamp(evalParamOn(pIdx, pParams, pSpec, "count", 18.0f), 1.0f, 96.0f);
+            const double thickness =
+                std::max(1.0, static_cast<double>(evalParamOn(pIdx, pParams, pSpec, "thickness", 0.02f)) *
+                                  minDim);
+            const double spacing =
+                std::max(2.0, static_cast<double>(evalParamOn(pIdx, pParams, pSpec, "spacing", 0.08f)) *
+                                  minDim);
+            const double rotation = evalParamOn(pIdx, pParams, pSpec, "angle", 45.0f) +
+                                    time * evalParamOn(pIdx, pParams, pSpec, "speed", 0.05f) * 360.0 +
+                                    static_cast<double>(clipXform.rotationDeg) + extraRot;
+            const double backdrop =
+                clamp(evalParamOn(pIdx, pParams, pSpec, "backdrop_opacity", 0.0f), 0.0f, 1.0f);
+            if (backdrop > 0.001) {
+                QColor background = paramColor(pParams, "background", "#000000");
+                background.setAlphaF(backdrop);
+                // Backdrop always fills the full uncropped canvas, never a shrunken box!
+                painter.fillRect(fullRect, background);
+            }
+            const double cx = width * 0.5 + clipXform.posXNorm * width + extraPosX;
+            const double cy = height * 0.5 + clipXform.posYNorm * height + extraPosY;
+            const double sx = static_cast<double>(clipXform.scaleX) * extraScaleX;
+            const double sy = static_cast<double>(clipXform.scaleY) * extraScaleY;
+            const double avgScale = std::max(0.05, (std::fabs(sx) + std::fabs(sy)) * 0.5);
+
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, thickness * avgScale < 3.5);
+            const QColor baseColor = paramColor(pParams, "color", "#80FFD2");
+            QPen pen(baseColor);
+            pen.setWidthF(thickness);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.translate(cx, cy);
+            painter.scale(sx, sy);
+
+            if (mode == QStringLiteral("lines")) {
+                painter.rotate(rotation);
+                const double span = std::hypot(width, height) / std::max(0.15, avgScale) * 1.5;
+                for (int i = 0; i < static_cast<int>(count); ++i) {
+                    const double offset = (i - (count - 1.0) * 0.5) * spacing;
+                    painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
+                }
+            } else if (mode == QStringLiteral("rings")) {
+                // Keep all concentric rings inside the circular safe radius (minDim * 0.44)
+                // so no ring is ever sliced flat by the top or bottom 16:9 frame edge.
+                const double maxRadius = minDim * 0.44;
+                const double effSpacing = std::min(spacing, maxRadius / std::max(1.0, count));
+                const double phase = std::fmod(
+                    time * evalParamOn(pIdx, pParams, pSpec, "speed", 0.05f) * effSpacing * 4.0,
+                    effSpacing);
+                for (int i = 0; i < static_cast<int>(count); ++i) {
+                    const double radius = (i + 0.5) * effSpacing + phase;
+                    if (radius > maxRadius * 1.06) continue;
+                    if (radius > maxRadius * 0.85) {
+                        QColor faded = baseColor;
+                        const double fade = std::clamp(
+                            (maxRadius * 1.06 - radius) / (maxRadius * 0.21), 0.0, 1.0);
+                        faded.setAlphaF(baseColor.alphaF() * fade);
+                        QPen fPen = pen;
+                        fPen.setColor(faded);
+                        painter.setPen(fPen);
+                    } else {
+                        painter.setPen(pen);
+                    }
+                    painter.drawEllipse(QPointF(0, 0), radius, radius);
+                }
+            } else {
+                const double maxRadius = minDim * 0.44;
+                const double turns = std::max(1.0, count / 6.0);
+                const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
+                QPainterPath path;
+                const double phase =
+                    time * evalParamOn(pIdx, pParams, pSpec, "speed", 0.05f) * 6.28318 +
+                    rotation * 3.14159265 / 180.0;
+                const double outerR = std::min(maxRadius, spacing * count * 0.5);
+                for (int i = 0; i <= steps; ++i) {
+                    const double t = static_cast<double>(i) / steps;
+                    const double angle = t * turns * 6.28318 + phase;
+                    const double radius = t * outerR;
+                    const QPointF point(std::cos(angle) * radius, std::sin(angle) * radius);
+                    if (i == 0) path.moveTo(point); else path.lineTo(point);
+                }
+                painter.drawPath(path);
+            }
+            painter.restore();
+            painter.setRenderHint(QPainter::Antialiasing, true);
         };
 
         const auto nodeStart = std::chrono::steady_clock::now();
@@ -496,27 +655,47 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     }
                 }
             } else if (node.type == "shape") {
-                const float size = clamp(evalParam("size", 0.5f), 0.01f, 1.0f);
-                const int extent = static_cast<int>(std::min(width, height) * size);
-                const QRect rect((width - extent) / 2, (height - extent) / 2, extent, extent);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(paramColor(params, "color", "#80FFD2"));
-                if (paramString(params, "shape", "circle") == QStringLiteral("rect"))
-                    painter.drawRect(rect);
-                else
-                    painter.drawEllipse(rect);
+                paintVectorShape(painter, index, params, spec, 0.0, 0.0, 1.0, 1.0, 0.0);
             } else if (node.type == "transform") {
-                const QImage input = inputImage("in");
-                if (!input.isNull()) {
-                    const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
-                    const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
-                    const double scale =
-                        clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
-                    const double rotation = evalParam("rotation", 0.0f);
-                    painter.translate(width * 0.5 + posX, height * 0.5 + posY);
-                    painter.rotate(rotation);
-                    painter.scale(scale, scale);
-                    painter.drawImage(-width * 0.5, -height * 0.5, input);
+                const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
+                const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
+                const double scale =
+                    clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                const double rotation = evalParam("rotation", 0.0f);
+
+                // If the upstream node is a vector Shape or Pattern, render it directly in
+                // vector space with (posX, posY, scale, rotation) so scaling/rotating never
+                // crops against an intermediate bitmap frame boundary!
+                bool handledVector = false;
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt != compiled.inputs.end()) {
+                    const auto cableIt = nodeIt->second.find("in");
+                    if (cableIt != nodeIt->second.end() && cableIt->second < graph.nodes.size()) {
+                        const size_t srcIdx = cableIt->second;
+                        const core::NodeGraphNode& srcNode = graph.nodes[srcIdx];
+                        const NodeTypeSpec* srcSpec = core::findNodeType(srcNode.type);
+                        if (srcNode.type == "shape") {
+                            paintVectorShape(painter, srcIdx, srcNode.params, srcSpec, posX, posY,
+                                             scale, scale, rotation);
+                            handledVector = true;
+                        } else if (srcNode.type == "pattern") {
+                            paintVectorPattern(painter, output.rect(), srcIdx, srcNode.params,
+                                               srcSpec, posX, posY, scale, scale, rotation);
+                            handledVector = true;
+                        }
+                    }
+                }
+                if (!handledVector) {
+                    const QImage input = inputImage("in");
+                    if (!input.isNull()) {
+                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        painter.translate(width * 0.5 + clipXform.posXNorm * width + posX,
+                                          height * 0.5 + clipXform.posYNorm * height + posY);
+                        painter.rotate(static_cast<double>(clipXform.rotationDeg) + rotation);
+                        painter.scale(static_cast<double>(clipXform.scaleX) * scale,
+                                      static_cast<double>(clipXform.scaleY) * scale);
+                        painter.drawImage(-width * 0.5, -height * 0.5, input);
+                    }
                 }
             } else if (node.type == "blend") {
                 const QImage a = inputImage("a");
@@ -578,62 +757,8 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                     }
                 }
             } else if (node.type == "pattern") {
-                const QString mode = paramString(params, "mode", "lines");
-                const double minDim = std::min(width, height);
-                const double count = clamp(evalParam("count", 18.0f), 1.0f, 96.0f);
-                const double thickness =
-                    std::max(1.0, static_cast<double>(evalParam("thickness", 0.02f)) *
-                                      minDim);
-                const double spacing =
-                    std::max(2.0, static_cast<double>(evalParam("spacing", 0.08f)) *
-                                      minDim);
-                const double rotation = evalParam("angle", 45.0f) +
-                                        time * evalParam("speed", 0.05f) * 360.0;
-                const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
-                if (backdrop > 0.001) {
-                    QColor background = paramColor(params, "background", "#000000");
-                    background.setAlphaF(backdrop);
-                    painter.fillRect(output.rect(), background);
-                }
-                painter.setRenderHint(QPainter::Antialiasing, thickness < 2.5);
-                QPen pen(paramColor(params, "color", "#80FFD2"));
-                pen.setWidthF(thickness);
-                pen.setCapStyle(Qt::RoundCap);
-                pen.setJoinStyle(Qt::RoundJoin);
-                painter.setPen(pen);
-                painter.setBrush(Qt::NoBrush);
-                painter.translate(width * 0.5, height * 0.5);
-                if (mode == QStringLiteral("lines")) {
-                    painter.rotate(rotation);
-                    const double span = std::hypot(width, height);
-                    for (int i = 0; i < static_cast<int>(count); ++i) {
-                        const double offset = (i - (count - 1.0) * 0.5) * spacing;
-                        painter.drawLine(QPointF(-span, offset), QPointF(span, offset));
-                    }
-                } else if (mode == QStringLiteral("rings")) {
-                    const double phase = std::fmod(time * evalParam("speed", 0.05f) *
-                                                       spacing * 4.0,
-                                                   spacing);
-                    for (int i = 0; i < static_cast<int>(count); ++i) {
-                        const double radius = (i + 1) * spacing + phase;
-                        painter.drawEllipse(QPointF(0, 0), radius, radius);
-                    }
-                } else {
-                    const double turns = std::max(1.0, count / 6.0);
-                    const int steps = static_cast<int>(std::max(40.0, turns * 110.0));
-                    QPainterPath path;
-                    const double phase = time * evalParam("speed", 0.05f) * 6.28318;
-                    for (int i = 0; i <= steps; ++i) {
-                        const double t = static_cast<double>(i) / steps;
-                        const double angle = t * turns * 6.28318 + phase;
-                        const double radius = t * spacing * count * 0.5;
-                        const QPointF point(std::cos(angle) * radius, std::sin(angle) * radius);
-                        if (i == 0) path.moveTo(point); else path.lineTo(point);
-                    }
-                    painter.drawPath(path);
-                }
-                painter.resetTransform();
-                painter.setRenderHint(QPainter::Antialiasing, true);
+                paintVectorPattern(painter, output.rect(), index, params, spec, 0.0, 0.0, 1.0, 1.0,
+                                   0.0);
             } else if (node.type == "strobe") {
                 const double division =
                     std::max(1.0, static_cast<double>(evalParam("division", 1.0f)));
@@ -813,8 +938,10 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
 
         // Evaluate all Multi-Mode Sequencer nodes at 960 PPQ across [startBeat, endBeat).
         constexpr uint32_t kPpq = 960u;
-        const uint64_t startTick = static_cast<uint64_t>(std::max(0.0, std::floor(startBeat * kPpq)));
-        const uint64_t endTick = static_cast<uint64_t>(std::max(0.0, std::ceil(endBeat * kPpq)));
+        const uint64_t startTick =
+            static_cast<uint64_t>(std::max<long long>(0, std::llround(startBeat * kPpq)));
+        const uint64_t endTick =
+            static_cast<uint64_t>(std::max<long long>(0, std::llround(endBeat * kPpq)));
         for (size_t index = 0; index < graph.nodes.size(); ++index) {
             const core::NodeGraphNode& node = graph.nodes[index];
             if (node.type != "sequencer") continue;
@@ -1019,6 +1146,11 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             states[index].polySynth.configure(core::polySynthConfigFromJson(params));
             states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
+            op.p3 = (op.inPort >= 0 &&
+                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
+                     graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer")
+                        ? 1.0f
+                        : 0.0f;
             op.modPortA = resolveInputIdx(index, "cutoff");
             op.modPortB = resolveInputIdx(index, "reso");
             op.modPortC = resolveInputIdx(index, "env_mod");
@@ -1027,6 +1159,11 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             states[index].drumSynth.configure(core::drumSynthConfigFromJson(params));
             states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
+            op.p3 = (op.inPort >= 0 &&
+                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
+                     graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer")
+                        ? 1.0f
+                        : 0.0f;
             op.modPortA = resolveInputIdx(index, "pitch_mod");
             op.modPortB = resolveInputIdx(index, "decay_mod");
             op.modPortC = resolveInputIdx(index, "drive_mod");
@@ -1148,7 +1285,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             case AudioOpKind::Synth: {
                 if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
                     const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
-                    if (srcState.midiBlockEventCount > 0) {
+                    if (op.p3 > 0.5f) {
                         while (state.midiEventCursor < srcState.midiBlockEventCount &&
                                srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
                             state.polySynth.triggerEvent(
@@ -1186,7 +1323,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             case AudioOpKind::DrumSynth: {
                 if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
                     const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
-                    if (srcState.midiBlockEventCount > 0) {
+                    if (op.p3 > 0.5f) {
                         while (state.midiEventCursor < srcState.midiBlockEventCount &&
                                srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
                             state.drumSynth.triggerEvent(
@@ -1328,6 +1465,11 @@ struct NodeGraphSource {
     std::atomic<bool> hasAudioOrMidi{false};
     std::atomic<bool> frameDirty{true};
     std::atomic<bool> textureDirty{true};
+    std::atomic<float> clipPosXNorm{0.0f};
+    std::atomic<float> clipPosYNorm{0.0f};
+    std::atomic<float> clipScaleX{1.0f};
+    std::atomic<float> clipScaleY{1.0f};
+    std::atomic<float> clipRotationDeg{0.0f};
     uint64_t audioGraphVersion = 0;
     std::vector<AudioNodeState> audioStates;
     std::thread audioThread;
@@ -1523,7 +1665,14 @@ void nodeRender(void* p, gs_effect_t*) {
         if (compiled) {
             const double time = data->videoTime.load();
             const double beat = time * data->bpm.load() / 60.0;
-            data->frame = renderVisual(*compiled, time, beat, targetW, targetH, data->noiseTile);
+            ClipVectorTransform clipXform;
+            clipXform.posXNorm = data->clipPosXNorm.load();
+            clipXform.posYNorm = data->clipPosYNorm.load();
+            clipXform.scaleX = data->clipScaleX.load();
+            clipXform.scaleY = data->clipScaleY.load();
+            clipXform.rotationDeg = data->clipRotationDeg.load();
+            data->frame = renderVisual(*compiled, time, beat, targetW, targetH, data->noiseTile,
+                                       clipXform);
             data->visualTime = time;
             data->textureDirty.store(true);
         }
@@ -1609,10 +1758,10 @@ void audioThreadMain(NodeGraphSource* data) {
             const uint64_t version = data->graphVersion.load();
             if (version != data->audioGraphVersion) {
                 data->audioGraphVersion = version;
-                data->audioStates.assign(compiled->graph.nodes.size(), AudioNodeState{});
+                data->audioStates.resize(compiled->graph.nodes.size());
             }
             if (data->audioStates.size() != compiled->graph.nodes.size())
-                data->audioStates.assign(compiled->graph.nodes.size(), AudioNodeState{});
+                data->audioStates.resize(compiled->graph.nodes.size());
 
             if (playing) {
                 double time = data->audioTime.load();
@@ -1764,5 +1913,46 @@ const obs_source_info kNodeGraphInfo = [] {
 
 void registerNodeGraphSource() { obs_register_source(&kNodeGraphInfo); }
 
+void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, float scaleX,
+                               float scaleY, float rotationDeg) {
+    if (!source) return;
+    auto* obsSource = static_cast<obs_source_t*>(source);
+    const char* id = obs_source_get_id(obsSource);
+    if (!id || std::strcmp(id, "rona_nodes") != 0) return;
+    auto* data = static_cast<NodeGraphSource*>(obs_obj_get_data(obsSource));
+    if (!data) return;
+
+    constexpr float kEps = 1e-4f;
+    bool changed = false;
+    if (std::fabs(data->clipPosXNorm.load() - posXNorm) > kEps) {
+        data->clipPosXNorm.store(posXNorm);
+        changed = true;
+    }
+    if (std::fabs(data->clipPosYNorm.load() - posYNorm) > kEps) {
+        data->clipPosYNorm.store(posYNorm);
+        changed = true;
+    }
+    if (std::fabs(data->clipScaleX.load() - scaleX) > kEps) {
+        data->clipScaleX.store(scaleX);
+        changed = true;
+    }
+    if (std::fabs(data->clipScaleY.load() - scaleY) > kEps) {
+        data->clipScaleY.store(scaleY);
+        changed = true;
+    }
+    if (std::fabs(data->clipRotationDeg.load() - rotationDeg) > kEps) {
+        data->clipRotationDeg.store(rotationDeg);
+        changed = true;
+    }
+    if (changed) {
+        data->frameDirty.store(true);
+    }
+}
+
+} // namespace rona::render
+#else
+namespace rona::render {
+void registerNodeGraphSource() {}
+void setNodeGraphClipTransform(void*, float, float, float, float, float) {}
 } // namespace rona::render
 #endif

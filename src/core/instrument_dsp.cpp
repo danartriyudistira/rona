@@ -354,7 +354,7 @@ void DrumSynthEngine::triggerEvent(const ScheduledMidiEvent& ev) {
     const int padIdx = padForMidiNote(ev.data1);
     if (padIdx < 0 || padIdx >= static_cast<int>(kNumPads)) return;
 
-    // Closed Hat (pad 2) chokes Open Hat (pad 3) just like a real hi-hat stand
+    // Closed Hat (pad 2) chokes Open Hat (pad 3) cleanly
     if (padIdx == 2) {
         pads_[3].active = false;
         pads_[3].amp_env = 0.0f;
@@ -362,16 +362,17 @@ void DrumSynthEngine::triggerEvent(const ScheduledMidiEvent& ev) {
     }
 
     PadVoice& p = pads_[static_cast<size_t>(padIdx)];
+    // Keep oscillator phase continuous if already active to prevent zero-crossing clicks
+    if (!p.active) {
+        p.phaseA = 0.0;
+        p.phaseB = 0.0;
+    }
     p.active = true;
     p.velocity = std::clamp(static_cast<float>(ev.data2) / 127.0f, 0.05f, 1.0f);
     p.amp_env = 1.0f;
     p.pitch_env = 1.0f;
     p.noise_env = 1.0f;
     p.elapsed = 0.0f;
-    if (padIdx == 0 || padIdx == 1 || padIdx == 5 || padIdx == 6) {
-        p.phaseA = 0.0;
-        p.phaseB = 0.0;
-    }
 }
 
 void DrumSynthEngine::allNotesOff() {
@@ -390,11 +391,11 @@ float DrumSynthEngine::renderSample(float sampleRate, float pitchMod, float deca
     const float tuneMul = std::pow(2.0f, tuneSemi / 12.0f);
     const float decScale = std::clamp(config_.decay * (1.0f + decayMod * 0.6f), 0.15f, 3.0f);
     const float effDrive =
-        std::clamp(config_.drive + driveMod * 0.4f +
-                       (config_.kit == DrumKitKind::Industrial ? 0.35f : 0.0f),
-                   0.0f, 1.0f);
+        std::clamp(config_.drive * 0.55f + driveMod * 0.25f +
+                       (config_.kit == DrumKitKind::Industrial ? 0.22f : 0.0f),
+                   0.0f, 0.85f);
 
-    static constexpr float kMetalFreqs[6] = {205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f};
+    static constexpr float kMetalFreqs[6] = {245.0f, 318.5f, 412.0f, 538.0f, 675.0f, 840.0f};
     const float noise = nextNoise();
 
     float mix = 0.0f;
@@ -404,124 +405,137 @@ float DrumSynthEngine::renderSample(float sampleRate, float pitchMod, float deca
         PadVoice& p = pads_[i];
         if (!p.active) continue;
         p.elapsed += dt;
+        // Smooth 1.2 ms de-click attack envelope on every drum voice
+        const float attackRamp = std::min(1.0f, p.elapsed * 850.0f);
 
         float sample = 0.0f;
         switch (i) {
-        case 0: { // Pad 0: Kick (sub body + pitch sweep + click transient)
+        case 0: { // Pad 0: Warm Analog Sub Kick (808/909 smooth pitch sweep + warm beater thump)
             const float bodyHz =
-                ((config_.kit == DrumKitKind::Punch909) ? 54.0f
-                 : (config_.kit == DrumKitKind::GamelanPerc) ? 65.0f
-                                                             : 46.0f) *
+                ((config_.kit == DrumKitKind::Punch909) ? 52.0f
+                 : (config_.kit == DrumKitKind::GamelanPerc) ? 62.0f
+                                                             : 45.0f) *
                 tuneMul;
-            const float sweepSpan = (120.0f + config_.kick_punch * 210.0f) * tuneMul;
+            const float sweepSpan = (75.0f + config_.kick_punch * 130.0f) * tuneMul;
             const float freq = bodyHz + sweepSpan * p.pitch_env;
             p.phaseA += static_cast<double>(freq) * dt;
             p.phaseA -= std::floor(p.phaseA);
-            p.pitch_env *= std::exp(-dt * (38.0f + (1.0f - config_.kick_punch) * 20.0f));
-            p.amp_env *= std::exp(-dt / (0.28f * decScale));
-            const float click = (p.elapsed < 0.004f) ? (noise * (1.0f - p.elapsed * 250.0f) * 0.45f) : 0.0f;
-            sample = (std::sin(static_cast<float>(p.phaseA) * kTwoPi) + click) * p.amp_env * 1.15f;
+            p.pitch_env *= std::exp(-dt * (48.0f + (1.0f - config_.kick_punch) * 24.0f));
+            p.amp_env *= std::exp(-dt / (0.32f * decScale));
+            // Warm low-passed beater thump instead of raw white noise click
+            p.bp_state1 += (noise - p.bp_state1) * 0.12f;
+            const float thump = (p.elapsed < 0.008f)
+                                    ? (p.bp_state1 * (1.0f - p.elapsed * 125.0f) * 0.25f)
+                                    : 0.0f;
+            const float fundamental = std::sin(static_cast<float>(p.phaseA) * kTwoPi);
+            // Gentle second-harmonic warmth
+            const float subWarmth = std::sin(static_cast<float>(p.phaseA) * kTwoPi * 2.0f) *
+                                    0.12f * p.pitch_env;
+            sample = (fundamental + subWarmth + thump) * p.amp_env * attackRamp * 0.95f;
             break;
         }
-        case 1: { // Pad 1: Snare (dual membrane + snappy high-passed noise)
-            const float f1 = (180.0f + 95.0f * p.pitch_env) * tuneMul;
-            const float f2 = (330.0f + 110.0f * p.pitch_env) * tuneMul;
+        case 1: { // Pad 1: Warm Analog Snare (dual sine body + band-limited snare wires)
+            const float f1 = (168.0f + 70.0f * p.pitch_env) * tuneMul;
+            const float f2 = (295.0f + 85.0f * p.pitch_env) * tuneMul;
             p.phaseA += static_cast<double>(f1) * dt;
             p.phaseA -= std::floor(p.phaseA);
             p.phaseB += static_cast<double>(f2) * dt;
             p.phaseB -= std::floor(p.phaseB);
-            p.pitch_env *= std::exp(-dt * 55.0f);
-            p.amp_env *= std::exp(-dt / (0.11f * decScale));
-            p.noise_env *= std::exp(-dt / (0.16f * decScale));
-            // Simple high-pass on noise for crisp snare wires
-            const float hpNoise = noise - p.bp_state1;
-            p.bp_state1 += (noise - p.bp_state1) * 0.25f;
-            const float body = (std::sin(static_cast<float>(p.phaseA) * kTwoPi) * 0.65f +
-                                std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 0.35f) *
+            p.pitch_env *= std::exp(-dt * 65.0f);
+            p.amp_env *= std::exp(-dt / (0.095f * decScale));
+            p.noise_env *= std::exp(-dt / (0.145f * decScale));
+            // Band-pass snare wires between 900 Hz and 5.5 kHz (removes harsh low rumble & high fizz)
+            p.bp_state1 += (noise - p.bp_state1) * 0.42f; // LP ~5.5 kHz
+            p.bp_state2 += (p.bp_state1 - p.bp_state2) * 0.10f; // HP ~900 Hz
+            const float wireNoise = p.bp_state1 - p.bp_state2;
+            const float body = (std::sin(static_cast<float>(p.phaseA) * kTwoPi) * 0.70f +
+                                std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 0.30f) *
                                p.amp_env;
-            sample = body * (1.0f - config_.snare_snap * 0.35f) +
-                     hpNoise * p.noise_env * (0.45f + config_.snare_snap * 0.70f);
+            sample = (body * 0.75f + wireNoise * p.noise_env * (0.25f + config_.snare_snap * 0.38f)) *
+                     attackRamp;
             break;
         }
-        case 2:   // Pad 2: Closed Hat
-        case 3: { // Pad 3: Open Hat
+        case 2:   // Pad 2: Silky Closed Hat
+        case 3: { // Pad 3: Silky Open Hat
+            // Band-limited FM metallic partials instead of harsh aliasing square waves
             float metalSum = 0.0f;
             for (int m = 0; m < 6; ++m) {
                 p.metal_phases[m] += static_cast<double>(kMetalFreqs[m] * tuneMul) * dt;
                 p.metal_phases[m] -= std::floor(p.metal_phases[m]);
-                metalSum += (p.metal_phases[m] < 0.5 ? 1.0f : -1.0f);
+                metalSum += std::sin(static_cast<float>(p.metal_phases[m]) * kTwoPi);
             }
-            const float raw = (metalSum * (1.0f / 6.0f)) * 0.65f + noise * 0.35f;
-            // High-pass filter at ~5 kHz
-            const float hp = raw - p.bp_state1;
-            p.bp_state1 += (raw - p.bp_state1) * 0.52f;
+            const float shimmer = std::sin(metalSum * 1.35f) * 0.35f + noise * 0.45f;
+            // Band-pass air filter (HP ~5.5 kHz, LP ~11 kHz)
+            p.bp_state1 += (shimmer - p.bp_state1) * 0.68f;
+            p.bp_state2 += (p.bp_state1 - p.bp_state2) * 0.45f;
+            const float crisp = p.bp_state1 - p.bp_state2;
             const float hatDur =
-                (i == 2) ? (0.042f * (0.5f + config_.hat_decay) * decScale)
-                         : (0.28f * (0.4f + config_.hat_decay) * decScale);
+                (i == 2) ? (0.036f * (0.5f + config_.hat_decay) * decScale)
+                         : (0.22f * (0.4f + config_.hat_decay) * decScale);
             p.amp_env *= std::exp(-dt / std::max(0.01f, hatDur));
-            sample = hp * p.amp_env * 0.75f;
+            sample = crisp * p.amp_env * attackRamp * 0.55f;
             break;
         }
-        case 4: { // Pad 4: Clap (3 micro-bursts spaced by 11 ms + reverb tail)
+        case 4: { // Pad 4: Warm Studio Handclap (softened multi-burst band-passed noise)
             float env = 0.0f;
-            if (p.elapsed < 0.011f) {
-                env = 1.0f - (p.elapsed / 0.011f) * 0.7f;
-            } else if (p.elapsed < 0.022f) {
-                env = 1.0f - ((p.elapsed - 0.011f) / 0.011f) * 0.7f;
-            } else if (p.elapsed < 0.033f) {
-                env = 1.0f - ((p.elapsed - 0.022f) / 0.011f) * 0.6f;
+            if (p.elapsed < 0.010f) {
+                env = (p.elapsed / 0.010f) * 0.75f;
+            } else if (p.elapsed < 0.020f) {
+                env = 0.85f - ((p.elapsed - 0.010f) / 0.010f) * 0.50f;
+            } else if (p.elapsed < 0.030f) {
+                env = 0.95f - ((p.elapsed - 0.020f) / 0.010f) * 0.45f;
             } else {
-                p.amp_env *= std::exp(-dt / (0.15f * decScale));
-                env = p.amp_env * 0.75f;
+                p.amp_env *= std::exp(-dt / (0.12f * decScale));
+                env = p.amp_env * 0.65f;
             }
-            if (p.elapsed < 0.033f) p.amp_env = env;
-            // Band-pass around 1.2 kHz
-            p.bp_state1 += (noise - p.bp_state1) * 0.22f;
+            if (p.elapsed < 0.030f) p.amp_env = env;
+            // Warm mid-band filter around 1.1 kHz - 2.8 kHz
+            p.bp_state1 += (noise - p.bp_state1) * 0.26f;
+            p.bp_state2 += (p.bp_state1 - p.bp_state2) * 0.08f;
             const float bp = p.bp_state1 - p.bp_state2;
-            p.bp_state2 += (p.bp_state1 - p.bp_state2) * 0.06f;
-            sample = bp * env * 1.35f;
+            sample = bp * env * attackRamp * 0.68f;
             break;
         }
-        case 5: { // Pad 5: Low/Mid Tom or Gamelan Kenong/Kendang
+        case 5: { // Pad 5: Warm Tom / Gamelan Kenong
             const float baseHz =
-                ((config_.kit == DrumKitKind::GamelanPerc) ? 220.0f : 110.0f) * tuneMul;
-            const float freq = baseHz + 85.0f * tuneMul * p.pitch_env;
+                ((config_.kit == DrumKitKind::GamelanPerc) ? 210.0f : 105.0f) * tuneMul;
+            const float freq = baseHz + 55.0f * tuneMul * p.pitch_env;
             p.phaseA += static_cast<double>(freq) * dt;
             p.phaseA -= std::floor(p.phaseA);
             p.phaseB += static_cast<double>(freq * 1.52f) * dt;
             p.phaseB -= std::floor(p.phaseB);
-            p.pitch_env *= std::exp(-dt * 28.0f);
-            p.amp_env *= std::exp(-dt / (0.22f * decScale));
+            p.pitch_env *= std::exp(-dt * 32.0f);
+            p.amp_env *= std::exp(-dt / (0.20f * decScale));
             const float fm = (config_.kit == DrumKitKind::GamelanPerc)
-                                 ? std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 1.4f
+                                 ? std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 0.85f * p.amp_env
                                  : 0.0f;
-            sample = std::sin(static_cast<float>(p.phaseA) * kTwoPi + fm) * p.amp_env * 0.95f;
+            sample = std::sin(static_cast<float>(p.phaseA) * kTwoPi + fm) * p.amp_env * attackRamp * 0.78f;
             break;
         }
-        case 6: { // Pad 6: Rimshot / Metallic Clave
-            const float f1 = 460.0f * tuneMul;
-            const float f2 = 1180.0f * tuneMul;
+        case 6: { // Pad 6: Warm Wood/Rim Clave
+            const float f1 = 420.0f * tuneMul;
+            const float f2 = 980.0f * tuneMul;
             p.phaseA += static_cast<double>(f1) * dt;
             p.phaseA -= std::floor(p.phaseA);
             p.phaseB += static_cast<double>(f2) * dt;
             p.phaseB -= std::floor(p.phaseB);
-            p.amp_env *= std::exp(-dt / (0.038f * decScale));
-            sample = (std::sin(static_cast<float>(p.phaseA) * kTwoPi) +
-                      std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 0.8f) *
-                     p.amp_env * 0.75f;
+            p.amp_env *= std::exp(-dt / (0.032f * decScale));
+            sample = (std::sin(static_cast<float>(p.phaseA) * kTwoPi) * 0.7f +
+                      std::sin(static_cast<float>(p.phaseB) * kTwoPi) * 0.4f) *
+                     p.amp_env * attackRamp * 0.55f;
             break;
         }
-        case 7: { // Pad 7: Cymbal / Ride / Gamelan Gong chime
-            const float f1 = 520.0f * tuneMul;
+        case 7: { // Pad 7: Smooth Ride / Gamelan Gong Chime
+            const float f1 = 440.0f * tuneMul;
             const float f2 = f1 * ((config_.kit == DrumKitKind::GamelanPerc) ? 2.76f : 1.414f);
             p.phaseA += static_cast<double>(f1) * dt;
             p.phaseA -= std::floor(p.phaseA);
             p.phaseB += static_cast<double>(f2) * dt;
             p.phaseB -= std::floor(p.phaseB);
-            p.amp_env *= std::exp(-dt / (0.45f * decScale));
-            const float ring = std::sin(static_cast<float>(p.phaseA) * kTwoPi) *
-                               std::sin(static_cast<float>(p.phaseB) * kTwoPi);
-            sample = (ring * 0.7f + noise * 0.25f) * p.amp_env * 0.75f;
+            p.amp_env *= std::exp(-dt / (0.38f * decScale));
+            const float chime = std::sin(static_cast<float>(p.phaseA) * kTwoPi +
+                                         0.6f * std::sin(static_cast<float>(p.phaseB) * kTwoPi));
+            sample = chime * p.amp_env * attackRamp * 0.50f;
             break;
         }
         }
@@ -538,7 +552,10 @@ float DrumSynthEngine::renderSample(float sampleRate, float pitchMod, float deca
     }
 
     last_env_ = peakEnv;
-    return softClip(mix, effDrive) * config_.gain;
+    const float clipped = softClip(mix, effDrive) * config_.gain;
+    // Gentle analog warmth low-pass (~11.5 kHz) removes any high-frequency digital edge
+    lp_out_ += (clipped - lp_out_) * 0.72f;
+    return lp_out_;
 }
 
 void DrumSynthEngine::renderBlock(float sampleRate, const SampleMidiEvent* events,
