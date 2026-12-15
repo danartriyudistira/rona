@@ -2516,12 +2516,54 @@ TEST_CASE("Infinite deduplicated upgrade: 10-genre A/B/C DrumSequencer grooves +
         REQUIRE(onsetPeak > 0.1f);
     }
 
-    SECTION("All 4 unique Infinite visual nodes are registered in the Visual category") {
-        for (const char* vType : {"audio_ribbon", "reaction_diffusion", "voronoi", "fx_glitch"}) {
+    SECTION("All 12 unique Infinite visual nodes are registered and compile in multi-stage graphs") {
+        static constexpr const char* kVisTypes[12] = {
+            "audio_ribbon",   "reaction_diffusion", "voronoi",       "fx_glitch",
+            "trails",         "kaleidoscope",       "audio_displace","parametric_3d",
+            "lsystem",        "metaballs",          "color_map",     "switcher"};
+        for (const char* vType : kVisTypes) {
             const NodeTypeSpec* spec = findNodeType(vType);
             REQUIRE(spec != nullptr);
             REQUIRE(spec->domain == NodeDomain::Visual);
             REQUIRE(spec->category == NodeCategory::Visual);
         }
+
+        // Build a complete graph chaining Parametric 3D + LSystem + Metaballs -> Switcher -> Kaleidoscope -> Trails -> ColorMap -> Output
+        NodeGraph graph;
+        auto addN = [&](uint32_t id, const char* type) {
+            NodeGraphNode n;
+            n.id = id;
+            n.type = type;
+            if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
+            graph.nodes.push_back(n);
+        };
+        addN(1, "parametric_3d");
+        addN(2, "lsystem");
+        addN(3, "metaballs");
+        addN(4, "audio_ribbon");
+        addN(5, "switcher");
+        addN(6, "kaleidoscope");
+        addN(7, "trails");
+        addN(8, "color_map");
+        addN(9, "audio_displace");
+        addN(10, "output");
+
+        graph.cables = {
+            NodeGraphCable{1, "out", 5, "in1"},
+            NodeGraphCable{2, "out", 5, "in2"},
+            NodeGraphCable{3, "out", 5, "in3"},
+            NodeGraphCable{4, "out", 5, "in4"},
+            NodeGraphCable{5, "out", 6, "in"},
+            NodeGraphCable{6, "out", 7, "in"},
+            NodeGraphCable{7, "out", 8, "in"},
+            NodeGraphCable{8, "out", 9, "in"},
+            NodeGraphCable{9, "out", 10, "in"},
+        };
+
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(graph, compiled, &err));
+        REQUIRE(err.empty());
+        REQUIRE_FALSE(nodeGraphIsStatic(graph));
     }
 }

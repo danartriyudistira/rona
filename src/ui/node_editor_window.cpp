@@ -2791,6 +2791,61 @@ private:
                 p.drawImage(0, 0, b);
                 p.setOpacity(1.0);
                 p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            } else if (node.type == "audio_ribbon" || node.type == "audio_displace") {
+                p.fillRect(out.rect(), QColor("#08090C"));
+                const QImage in = inputImg("in");
+                if (!in.isNull()) p.drawImage(0, 0, in);
+                p.setPen(QPen(thumbColor(params, "color_a", "#80FFD2"), 1.3));
+                QPainterPath wp;
+                for (int x = 0; x <= kThumbW; x += 3) {
+                    const double u = static_cast<double>(x) / kThumbW;
+                    const double y = kThumbH * 0.5 +
+                                     std::sin(u * 10.0 + previewPhase_ * 8.0) * (kThumbH * 0.32);
+                    if (x == 0) wp.moveTo(x, y);
+                    else wp.lineTo(x, y);
+                }
+                p.drawPath(wp);
+            } else if (node.type == "reaction_diffusion" || node.type == "metaballs") {
+                p.fillRect(out.rect(), QColor("#08090C"));
+                const QColor ca = thumbColor(params, "color_a", "#80FFD2");
+                p.setPen(Qt::NoPen);
+                p.setBrush(ca);
+                for (int b = 0; b < 5; ++b) {
+                    const double bx = kThumbW * (0.22 + 0.14 * b + 0.06 * std::sin(previewPhase_ * 4.0 + b));
+                    const double by = kThumbH * (0.5 + 0.22 * std::cos(previewPhase_ * 3.0 + b * 1.4));
+                    p.drawEllipse(QPointF(bx, by), 6.5, 6.5);
+                }
+            } else if (node.type == "voronoi" || node.type == "parametric_3d" ||
+                       node.type == "lsystem") {
+                p.fillRect(out.rect(), QColor("#08090C"));
+                p.setPen(QPen(thumbColor(params, "color", "#80FFD2"), 1.2));
+                p.setBrush(Qt::NoBrush);
+                const QPointF c(kThumbW * 0.5, kThumbH * 0.5);
+                for (int k = 0; k < 6; ++k) {
+                    const double a = k * 1.0472 + previewPhase_ * 2.0;
+                    const QPointF pt(c.x() + std::cos(a) * 14.0, c.y() + std::sin(a) * 11.0);
+                    p.drawLine(c, pt);
+                    p.drawEllipse(pt, 2.0, 2.0);
+                }
+            } else if (node.type == "fx_glitch" || node.type == "trails" ||
+                       node.type == "kaleidoscope" || node.type == "color_map") {
+                const QImage in = inputImg("in");
+                if (!in.isNull()) {
+                    p.drawImage(0, 0, in);
+                    if (node.type == "trails") {
+                        p.setOpacity(0.5);
+                        p.drawImage(QRect(6, 4, kThumbW - 12, kThumbH - 8), in);
+                        p.setOpacity(1.0);
+                    } else if (node.type == "kaleidoscope") {
+                        p.drawImage(kThumbW / 2, 0,
+                                    in.scaled(kThumbW / 2, kThumbH).mirrored(true, false));
+                    }
+                }
+            } else if (node.type == "switcher") {
+                const QImage in1 = inputImg("in1");
+                const QImage in2 = inputImg("in2");
+                const bool second = std::fmod(previewPhase_ * 2.0, 2.0) >= 1.0 && !in2.isNull();
+                p.drawImage(0, 0, second ? in2 : in1);
             } else if (node.type == "output") {
                 p.drawImage(0, 0, inputImg("in"));
             }

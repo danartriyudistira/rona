@@ -1167,6 +1167,637 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                         }
                     }
                 }
+            } else if (node.type == "trails") {
+                const QImage src = inputImage("in");
+                if (!src.isNull()) {
+                    const QString mode = paramString(params, "mode", "infinite_tunnel");
+                    const double decay = clamp(evalParam("decay", 0.78f), 0.1f, 0.96f);
+                    const int echoes = std::clamp(
+                        static_cast<int>(std::lround(evalParam("echoes", 6.0f))), 2, 12);
+                    const double zoomStep = clamp(evalParam("zoom", 92.0f), 70.0f, 130.0f) / 100.0;
+                    const double rotStep = evalParam("rotation", 8.0f);
+                    const double shiftX = evalParam("shift_x", 0.0f) * width / 100.0;
+                    const double shiftY = evalParam("shift_y", 0.0f) * height / 100.0;
+
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    if (mode == QStringLiteral("rgb_echo") ||
+                        mode == QStringLiteral("infinite_tunnel")) {
+                        painter.setCompositionMode(QPainter::CompositionMode_Plus);
+                    }
+                    // Paint deepest echo first, newest input frame last on top
+                    for (int e = echoes; e >= 0; --e) {
+                        const double op = std::pow(decay, static_cast<double>(e));
+                        if (op < 0.015) continue;
+                        const double sc = std::pow(zoomStep, static_cast<double>(e));
+                        const double rot =
+                            rotStep * e +
+                            ((mode == QStringLiteral("spiral_vortex")) ? time * 18.0 * (e * 0.2) : 0.0);
+                        painter.save();
+                        painter.setOpacity(op);
+                        painter.translate(width * 0.5 + shiftX * e, height * 0.5 + shiftY * e);
+                        if (std::fabs(rot) > 1e-4) painter.rotate(rot);
+                        painter.scale(sc, sc);
+                        painter.drawImage(-width * 0.5, -height * 0.5, src);
+                        painter.restore();
+                    }
+                    painter.setOpacity(1.0);
+                    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                }
+            } else if (node.type == "kaleidoscope") {
+                const QImage src = inputImage("in");
+                if (!src.isNull()) {
+                    const QString mode = paramString(params, "mode", "radial_kaleido");
+                    const int segs = std::clamp(
+                        static_cast<int>(std::lround(evalParam("segments", 6.0f))), 2, 24);
+                    const double baseAngle =
+                        evalParam("angle", 0.0f) + time * evalParam("speed", 0.4f) * 45.0;
+                    const double zoom = clamp(evalParam("zoom", 110.0f), 50.0f, 250.0f) / 100.0;
+
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    if (mode == QStringLiteral("quad_mirror")) {
+                        const int hw = width / 2;
+                        const int hh = height / 2;
+                        const QImage quad = src.scaled(hw, hh, Qt::IgnoreAspectRatio,
+                                                       Qt::SmoothTransformation);
+                        painter.drawImage(0, 0, quad);
+                        painter.drawImage(hw, 0, quad.mirrored(true, false));
+                        painter.drawImage(0, hh, quad.mirrored(false, true));
+                        painter.drawImage(hw, hh, quad.mirrored(true, true));
+                    } else {
+                        const double sliceDeg = 360.0 / segs;
+                        const double rad = std::hypot(width, height) * 0.6;
+                        for (int s = 0; s < segs; ++s) {
+                            painter.save();
+                            painter.translate(width * 0.5, height * 0.5);
+                            painter.rotate(s * sliceDeg);
+
+                            QPainterPath wedge;
+                            wedge.moveTo(0.0, 0.0);
+                            const double halfA = (sliceDeg * 0.52) * 3.14159265 / 180.0;
+                            wedge.lineTo(std::cos(-halfA) * rad, std::sin(-halfA) * rad);
+                            wedge.lineTo(std::cos(halfA) * rad, std::sin(halfA) * rad);
+                            wedge.closeSubpath();
+                            painter.setClipPath(wedge);
+
+                            if (s & 1) painter.scale(1.0, -1.0);
+                            painter.rotate(baseAngle);
+                            painter.scale(zoom, zoom);
+                            painter.drawImage(-width * 0.5, -height * 0.5, src);
+                            painter.restore();
+                        }
+                    }
+                }
+            } else if (node.type == "audio_displace") {
+                const QImage src = inputImage("in");
+                const QString mode = paramString(params, "mode", "scanline_displace");
+                const float amount = clamp(evalParam("amount", 0.55f), 0.0f, 1.5f);
+                const int bands =
+                    std::clamp(static_cast<int>(std::lround(evalParam("bands", 28.0f))), 8, 64);
+                const float speed = evalParam("speed", 1.0f);
+                const float mix = clamp(evalParam("mix", 1.0f), 0.0f, 1.0f);
+                const QColor colA = paramColor(params, "color_a", "#80FFD2");
+                const QColor colB = paramColor(params, "color_b", "#FF2E93");
+
+                float audioDrive = 0.65f;
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt != compiled.inputs.end()) {
+                    const auto cit = nodeIt->second.find("audio");
+                    if (cit != nodeIt->second.end() && cit->second < graph.nodes.size()) {
+                        const auto fit = floatOutputs.find(graph.nodes[cit->second].id);
+                        if (fit != floatOutputs.end()) audioDrive = 0.35f + fit->second * 1.4f;
+                    }
+                }
+
+                if (mode == QStringLiteral("scanline_displace") && !src.isNull()) {
+                    const int rowH = std::max(2, height / bands);
+                    for (int y = 0; y < height; y += rowH) {
+                        const int h = std::min(rowH, height - y);
+                        const double u = static_cast<double>(y) / height;
+                        const double wave = std::sin(u * 18.0 + time * speed * 6.0) * 0.65 +
+                                            std::cos(u * 37.0 - beat * 3.14159) * 0.35;
+                        const int dx =
+                            static_cast<int>(wave * width * 0.09 * amount * audioDrive * mix);
+                        painter.drawImage(QPoint(dx, y), src, QRect(0, y, width, h));
+                    }
+                } else if (mode == QStringLiteral("radial_shockwave") && !src.isNull()) {
+                    painter.drawImage(0, 0, src);
+                    const double pulse = 1.0 + 0.14 * amount * audioDrive *
+                                                   std::exp(-std::fmod(beat, 1.0) * 3.5);
+                    painter.save();
+                    painter.setOpacity(0.55 * mix);
+                    painter.setCompositionMode(QPainter::CompositionMode_Plus);
+                    painter.translate(width * 0.5, height * 0.5);
+                    painter.scale(pulse, pulse);
+                    painter.drawImage(-width * 0.5, -height * 0.5, src);
+                    painter.restore();
+                } else {
+                    // Radial EQ Bars or Waterfall Spectrogram
+                    if (!src.isNull()) painter.drawImage(0, 0, src);
+                    const double cx = width * 0.5 + clipXform.posXNorm * width;
+                    const double cy = height * 0.5 + clipXform.posYNorm * height;
+                    const double minDim = std::min(width, height);
+                    painter.save();
+                    painter.translate(cx, cy);
+                    painter.scale(clipXform.scaleX, clipXform.scaleY);
+
+                    if (mode == QStringLiteral("radial_eq_bars")) {
+                        const double innerR = minDim * 0.16;
+                        const double maxBar = minDim * 0.24 * amount * audioDrive;
+                        for (int b = 0; b < bands; ++b) {
+                            const double t = static_cast<double>(b) / bands;
+                            const double ang = t * 6.2831853 + time * speed * 0.4;
+                            const double spec =
+                                std::fabs(std::sin(b * 0.55 + time * speed * 4.5)) *
+                                std::exp(-t * 0.8);
+                            const double r1 = innerR + spec * maxBar;
+                            QColor bc(static_cast<int>(colA.red() + (colB.red() - colA.red()) * t),
+                                      static_cast<int>(colA.green() + (colB.green() - colA.green()) * t),
+                                      static_cast<int>(colA.blue() + (colB.blue() - colA.blue()) * t),
+                                      static_cast<int>(235 * mix));
+                            painter.setPen(QPen(bc, std::max(2.0, minDim * 0.012), Qt::SolidLine,
+                                                Qt::RoundCap));
+                            painter.drawLine(QPointF(std::cos(ang) * innerR, std::sin(ang) * innerR),
+                                             QPointF(std::cos(ang) * r1, std::sin(ang) * r1));
+                        }
+                    } else {
+                        // Waterfall 3D horizon spectrum rows
+                        const int rows = 10;
+                        const double spanW = width * 0.80;
+                        for (int r = 0; r < rows; ++r) {
+                            const double rt = static_cast<double>(r) / (rows - 1);
+                            const double yOff = (rt - 0.5) * height * 0.52;
+                            const double persp = 0.55 + rt * 0.45;
+                            QPainterPath wf;
+                            for (int b = 0; b <= bands; ++b) {
+                                const double u = static_cast<double>(b) / bands;
+                                const double px = (u - 0.5) * spanW * persp;
+                                const double peak =
+                                    std::pow(std::fabs(std::sin(u * 9.0 + time * speed * 3.0 - r * 0.45)),
+                                             2.0) *
+                                    std::sin(u * 3.14159) * (height * 0.16 * amount * audioDrive);
+                                const double py = yOff - peak;
+                                if (b == 0) wf.moveTo(px, py);
+                                else wf.lineTo(px, py);
+                            }
+                            QColor lc(static_cast<int>(colB.red() + (colA.red() - colB.red()) * rt),
+                                      static_cast<int>(colB.green() + (colA.green() - colB.green()) * rt),
+                                      static_cast<int>(colB.blue() + (colA.blue() - colB.blue()) * rt),
+                                      static_cast<int>(220 * (0.35 + 0.65 * rt) * mix));
+                            painter.setPen(QPen(lc, 2.0));
+                            painter.setBrush(Qt::NoBrush);
+                            painter.drawPath(wf);
+                        }
+                    }
+                    painter.restore();
+                }
+            } else if (node.type == "parametric_3d") {
+                const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
+                if (backdrop > 0.001) {
+                    QColor bg = paramColor(params, "background", "#08090C");
+                    bg.setAlphaF(backdrop);
+                    painter.fillRect(output.rect(), bg);
+                }
+                const QString shape = paramString(params, "shape", "torus_knot");
+                const double pWind = std::max<double>(1.0, std::round(evalParam("p_wind", 3.0f)));
+                const double qWind = std::max<double>(1.0, std::round(evalParam("q_wind", 5.0f)));
+                const double morph = clamp(evalParam("morph", 0.45f), 0.0f, 1.0f);
+                const double speed = evalParam("speed", 0.8f);
+                const double rx = (evalParam("rot_x", 35.0f) + time * speed * 22.0) * 3.14159265 / 180.0;
+                const double ry = (evalParam("rot_y", 25.0f) + time * speed * 36.0) * 3.14159265 / 180.0;
+                const double sc = clamp(evalParam("scale", 100.0f), 20.0f, 200.0f) / 100.0;
+                const double lw = clamp(evalParam("line_width", 1.8f), 0.5f, 6.0f);
+                const QColor col1 = paramColor(params, "color", "#80FFD2");
+                const QColor col2 = paramColor(params, "secondary_color", "#B18CFF");
+
+                const double cosX = std::cos(rx), sinX = std::sin(rx);
+                const double cosY = std::cos(ry), sinY = std::sin(ry);
+                const double unitR = std::min(width, height) * 0.24 * sc;
+                const double cx = width * 0.5 + clipXform.posXNorm * width;
+                const double cy = height * 0.5 + clipXform.posYNorm * height;
+
+                auto project3D = [&](double x, double y, double z, double& depthOut) -> QPointF {
+                    const double x1 = x * cosY + z * sinY;
+                    const double z1 = -x * sinY + z * cosY;
+                    const double y2 = y * cosX - z1 * sinX;
+                    const double z2 = y * sinX + z1 * cosX;
+                    const double persp = 3.6 / std::max(0.8, 3.6 + z2 * 0.65);
+                    depthOut = std::clamp((z2 + 1.8) / 3.6, 0.0, 1.0);
+                    return QPointF(x1 * unitR * persp, y2 * unitR * persp);
+                };
+
+                painter.save();
+                painter.translate(cx, cy);
+                if (std::fabs(clipXform.rotationDeg) > 1e-4f)
+                    painter.rotate(clipXform.rotationDeg);
+                painter.scale(clipXform.scaleX, clipXform.scaleY);
+
+                if (shape == QStringLiteral("gerstner_ocean")) {
+                    const int gridN = 18;
+                    std::vector<std::vector<QPointF>> proj(gridN, std::vector<QPointF>(gridN));
+                    for (int gz = 0; gz < gridN; ++gz) {
+                        const double nz = (static_cast<double>(gz) / (gridN - 1) - 0.5) * 2.4;
+                        for (int gx = 0; gx < gridN; ++gx) {
+                            const double nx = (static_cast<double>(gx) / (gridN - 1) - 0.5) * 2.4;
+                            const double ph1 = nx * pWind + time * speed * 2.5;
+                            const double ph2 = nz * qWind - time * speed * 1.9;
+                            const double dispX = nx - 0.12 * morph * std::sin(ph1);
+                            const double dispY =
+                                (std::cos(ph1) * 0.55 + std::sin(ph2) * 0.45) * 0.42 * morph;
+                            double d = 0.5;
+                            proj[gz][gx] = project3D(dispX, -dispY, nz, d);
+                        }
+                    }
+                    for (int gz = 0; gz < gridN; ++gz) {
+                        const double t = static_cast<double>(gz) / (gridN - 1);
+                        QColor lc(static_cast<int>(col2.red() + (col1.red() - col2.red()) * t),
+                                  static_cast<int>(col2.green() + (col1.green() - col2.green()) * t),
+                                  static_cast<int>(col2.blue() + (col1.blue() - col2.blue()) * t),
+                                  215);
+                        painter.setPen(QPen(lc, lw));
+                        for (int gx = 0; gx + 1 < gridN; ++gx) {
+                            painter.drawLine(proj[gz][gx], proj[gz][gx + 1]);
+                            if (gz + 1 < gridN) painter.drawLine(proj[gz][gx], proj[gz + 1][gx]);
+                        }
+                    }
+                } else {
+                    // Torus Knot (p, q), Mobius Strip, or 3D Supershape ribbon rings
+                    const int steps = 220;
+                    const int strands = (shape == QStringLiteral("mobius_strip")) ? 5 : 3;
+                    for (int st = 0; st < strands; ++st) {
+                        const double vOff = (st - (strands - 1) * 0.5) * 0.22;
+                        QPointF prev;
+                        for (int i = 0; i <= steps; ++i) {
+                            const double u = (static_cast<double>(i) / steps) * 6.2831853;
+                            double x = 0.0, y = 0.0, z = 0.0;
+                            if (shape == QStringLiteral("mobius_strip")) {
+                                const double halfU = u * 0.5;
+                                const double r = 1.25 + vOff * std::cos(halfU) * (0.6 + morph);
+                                x = r * std::cos(u);
+                                y = r * std::sin(u);
+                                z = vOff * std::sin(halfU) * (0.8 + morph);
+                            } else if (shape == QStringLiteral("supershape_3d")) {
+                                const double m = std::max(2.0, pWind * 2.0);
+                                const double r1 = 0.8 + 0.45 * morph * std::cos(m * u * 0.5);
+                                const double phi = vOff * 3.2 + time * speed * 0.5;
+                                x = r1 * std::cos(u) * std::cos(phi);
+                                y = r1 * std::sin(u) * std::cos(phi);
+                                z = r1 * std::sin(phi);
+                            } else {
+                                // Torus Knot (p, q)
+                                const double r = 0.95 + (0.32 + 0.25 * morph) * std::cos(qWind * u);
+                                x = r * std::cos(pWind * u) + vOff * 0.35 * std::cos(qWind * u);
+                                y = r * std::sin(pWind * u) + vOff * 0.35 * std::sin(qWind * u);
+                                z = (0.38 + 0.25 * morph) * std::sin(qWind * u);
+                            }
+                            double depth = 0.5;
+                            const QPointF pt = project3D(x, y, z, depth);
+                            if (i > 0) {
+                                QColor segCol(
+                                    static_cast<int>(col1.red() + (col2.red() - col1.red()) * depth),
+                                    static_cast<int>(col1.green() + (col2.green() - col1.green()) * depth),
+                                    static_cast<int>(col1.blue() + (col2.blue() - col1.blue()) * depth),
+                                    static_cast<int>(240 * (1.0 - depth * 0.35)));
+                                painter.setPen(QPen(segCol, lw));
+                                painter.drawLine(prev, pt);
+                            }
+                            prev = pt;
+                        }
+                    }
+                }
+                painter.restore();
+            } else if (node.type == "lsystem") {
+                const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
+                if (backdrop > 0.001) {
+                    QColor bg = paramColor(params, "background", "#08090C");
+                    bg.setAlphaF(backdrop);
+                    painter.fillRect(output.rect(), bg);
+                }
+                const QString mode = paramString(params, "mode", "fractal_tree");
+                const int depthMax =
+                    std::clamp(static_cast<int>(std::lround(evalParam("iterations", 5.0f))), 1, 6);
+                const double branchDeg = evalParam("angle", 28.0f);
+                const double growth = clamp(evalParam("growth", 0.85f), 0.1f, 1.5f);
+                const int sym =
+                    std::clamp(static_cast<int>(std::lround(evalParam("symmetry", 4.0f))), 1, 12);
+                const double speed = evalParam("speed", 0.65f);
+                const double lw = clamp(evalParam("line_width", 1.8f), 0.5f, 6.0f);
+                const QColor trunkCol = paramColor(params, "color", "#80FFD2");
+                const QColor tipCol = paramColor(params, "tip_color", "#FF9F0A");
+
+                const double minDim = std::min(width, height);
+                const double cx = width * 0.5 + clipXform.posXNorm * width;
+                const double cy = height * 0.5 + clipXform.posYNorm * height;
+
+                painter.save();
+                painter.translate(cx, cy);
+                if (std::fabs(clipXform.rotationDeg) > 1e-4f)
+                    painter.rotate(clipXform.rotationDeg);
+                painter.scale(clipXform.scaleX, clipXform.scaleY);
+
+                if (mode == QStringLiteral("gielis_supershape")) {
+                    // Gielis 2D Superformula: r(phi) = (|cos(m*phi/4)|^n2 + |sin(m*phi/4)|^n3)^(-1/n1)
+                    const double m = std::max(2.0, static_cast<double>(sym * 2));
+                    const double n1 = std::max(0.35, branchDeg / 25.0);
+                    const double n2 = 0.7 + 0.6 * std::sin(time * speed * 1.4);
+                    const double n3 = 0.7 + 0.6 * std::cos(time * speed * 1.1);
+                    const double baseR = minDim * 0.24 * growth;
+                    const int rings = std::clamp(depthMax, 1, 5);
+                    for (int rIdx = 0; rIdx < rings; ++rIdx) {
+                        const double rt = static_cast<double>(rIdx + 1) / rings;
+                        QPainterPath sf;
+                        const int steps = 240;
+                        for (int i = 0; i <= steps; ++i) {
+                            const double phi = (static_cast<double>(i) / steps) * 6.2831853 +
+                                               time * speed * 0.35 * (rIdx & 1 ? -1.0 : 1.0);
+                            const double t1 = std::pow(std::fabs(std::cos(m * phi * 0.25)), n2);
+                            const double t2 = std::pow(std::fabs(std::sin(m * phi * 0.25)), n3);
+                            const double r =
+                                std::min(minDim * 0.44,
+                                         baseR * rt * std::pow(std::max(0.08, t1 + t2), -1.0 / n1));
+                            const QPointF pt(std::cos(phi) * r, std::sin(phi) * r);
+                            if (i == 0) sf.moveTo(pt);
+                            else sf.lineTo(pt);
+                        }
+                        QColor rc(
+                            static_cast<int>(trunkCol.red() + (tipCol.red() - trunkCol.red()) * rt),
+                            static_cast<int>(trunkCol.green() + (tipCol.green() - trunkCol.green()) * rt),
+                            static_cast<int>(trunkCol.blue() + (tipCol.blue() - trunkCol.blue()) * rt),
+                            225);
+                        painter.setPen(QPen(rc, lw));
+                        painter.setBrush(Qt::NoBrush);
+                        painter.drawPath(sf);
+                    }
+                } else {
+                    // Recursive L-System branching with radial symmetry
+                    const double sway = std::sin(time * speed * 2.0) * 6.0;
+                    const double baseLen = minDim * 0.13 * growth;
+                    auto drawBranch = [&](auto& self, QPointF p0, double angleDeg, double len,
+                                          int depth) -> void {
+                        if (depth <= 0 || len < 1.5) return;
+                        const double rad = angleDeg * 3.14159265 / 180.0;
+                        const QPointF p1(p0.x() + std::cos(rad) * len,
+                                         p0.y() + std::sin(rad) * len);
+                        const double dt =
+                            1.0 - static_cast<double>(depth) / std::max(1, depthMax);
+                        QColor bc(
+                            static_cast<int>(trunkCol.red() + (tipCol.red() - trunkCol.red()) * dt),
+                            static_cast<int>(trunkCol.green() + (tipCol.green() - trunkCol.green()) * dt),
+                            static_cast<int>(trunkCol.blue() + (tipCol.blue() - trunkCol.blue()) * dt),
+                            230);
+                        painter.setPen(QPen(bc, std::max(0.7, lw * (1.0 - dt * 0.55)),
+                                            Qt::SolidLine, Qt::RoundCap));
+                        painter.drawLine(p0, p1);
+
+                        const double nextLen = len * 0.72;
+                        const double jitter =
+                            (mode == QStringLiteral("lightning_arc"))
+                                ? std::sin(depth * 3.7 + time * speed * 12.0) * 18.0
+                                : sway;
+                        self(self, p1, angleDeg - branchDeg + jitter, nextLen, depth - 1);
+                        self(self, p1, angleDeg + branchDeg + jitter, nextLen, depth - 1);
+                        if (mode == QStringLiteral("crystal_snowflake") && depth > 2) {
+                            self(self, p1, angleDeg, nextLen * 0.85, depth - 2);
+                        }
+                    };
+
+                    const int arms = (mode == QStringLiteral("fractal_tree") && sym <= 1) ? 1 : sym;
+                    for (int a = 0; a < arms; ++a) {
+                        const double startDeg =
+                            (arms == 1) ? -90.0 : (a * 360.0 / arms + time * speed * 12.0);
+                        const QPointF root =
+                            (arms == 1) ? QPointF(0.0, minDim * 0.34) : QPointF(0.0, 0.0);
+                        drawBranch(drawBranch, root, startDeg, baseLen, depthMax);
+                    }
+                }
+                painter.restore();
+            } else if (node.type == "metaballs") {
+                const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
+                const QColor colA = paramColor(params, "color_a", "#80FFD2");
+                const QColor colB = paramColor(params, "color_b", "#B18CFF");
+                if (backdrop > 0.001) {
+                    painter.fillRect(output.rect(), QColor(8, 9, 12, static_cast<int>(backdrop * 255)));
+                }
+                const int numBlobs =
+                    std::clamp(static_cast<int>(std::lround(evalParam("blobs", 7.0f))), 2, 14);
+                const double blobR = clamp(evalParam("radius", 0.45f), 0.1f, 1.0f) * 0.14;
+                const double thresh = clamp(evalParam("threshold", 0.52f), 0.2f, 0.9f);
+                const double spread = clamp(evalParam("spread", 0.55f), 0.1f, 1.0f) * 0.28;
+                const double pulse = clamp(evalParam("pulse", 0.30f), 0.0f, 1.0f);
+                const double speed = evalParam("speed", 0.85f);
+                const bool outlineOnly = paramBool(params, "outline_only", false);
+
+                struct BlobCenter {
+                    double x = 0.0;
+                    double y = 0.0;
+                    double r2 = 0.01;
+                };
+                std::vector<BlobCenter> blobs(static_cast<size_t>(numBlobs));
+                const double rScale = blobR * (1.0 + pulse * 0.30);
+                for (int b = 0; b < numBlobs; ++b) {
+                    const double a1 = time * speed * (0.7 + b * 0.19) + b * 1.85;
+                    const double a2 = time * speed * (0.55 + b * 0.23) + b * 2.4;
+                    blobs[static_cast<size_t>(b)].x = std::cos(a1) * spread;
+                    blobs[static_cast<size_t>(b)].y = std::sin(a2) * spread;
+                    const double rb = rScale * (0.75 + 0.35 * (b % 3) * 0.5);
+                    blobs[static_cast<size_t>(b)].r2 = rb * rb;
+                }
+
+                const int gridW = std::clamp(width / 5, 56, 240);
+                const int gridH = std::clamp(height / 5, 32, 140);
+                QImage mbImg(gridW, gridH, QImage::Format_ARGB32_Premultiplied);
+                const double aspect = static_cast<double>(width) / std::max(1, height);
+                const double sx = std::max(0.15, static_cast<double>(std::fabs(clipXform.scaleX)));
+                const double sy = std::max(0.15, static_cast<double>(std::fabs(clipXform.scaleY)));
+                const double invThresh = 1.0 / std::max(0.05, 1.5 - thresh);
+
+                for (int y = 0; y < gridH; ++y) {
+                    QRgb* scan = reinterpret_cast<QRgb*>(mbImg.scanLine(y));
+                    const double py =
+                        ((static_cast<double>(y) / gridH - 0.5) - clipXform.posYNorm) / sy;
+                    for (int x = 0; x < gridW; ++x) {
+                        const double px =
+                            (((static_cast<double>(x) / gridW - 0.5) - clipXform.posXNorm) / sx) *
+                            aspect;
+                        double field = 0.0;
+                        for (const BlobCenter& bc : blobs) {
+                            const double dx = px - bc.x;
+                            const double dy = py - bc.y;
+                            field += bc.r2 / (dx * dx + dy * dy + 0.0008);
+                        }
+                        if (field < invThresh) {
+                            scan[x] = 0;
+                            continue;
+                        }
+                        const double norm = std::clamp((field - invThresh) * 0.65, 0.0, 1.0);
+                        double alpha = std::clamp(norm * 3.5, 0.0, 1.0);
+                        if (outlineOnly) {
+                            const double ring = std::fabs(std::sin(norm * 12.0));
+                            alpha *= (norm < 0.22 || ring > 0.85) ? 1.0 : 0.08;
+                        }
+                        const int a = static_cast<int>(alpha * 255.0);
+                        const int r = static_cast<int>(
+                            ((colB.red() + (colA.red() - colB.red()) * norm) * a) / 255.0);
+                        const int g = static_cast<int>(
+                            ((colB.green() + (colA.green() - colB.green()) * norm) * a) / 255.0);
+                        const int b = static_cast<int>(
+                            ((colB.blue() + (colA.blue() - colB.blue()) * norm) * a) / 255.0);
+                        scan[x] = qRgba(r, g, b, a);
+                    }
+                }
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                painter.drawImage(output.rect(), mbImg);
+            } else if (node.type == "color_map") {
+                const QImage src = inputImage("in");
+                if (!src.isNull()) {
+                    const QString mode = paramString(params, "mode", "gradient_map");
+                    const QColor shCol = paramColor(params, "shadow_color", "#0A0D14");
+                    const QColor midCol = paramColor(params, "mid_color", "#B18CFF");
+                    const QColor hiCol = paramColor(params, "highlight_color", "#80FFD2");
+                    const QColor keyCol = paramColor(params, "key_color", "#00FF00");
+                    const float thresh = clamp(evalParam("threshold", 0.35f), 0.0f, 1.0f);
+                    const float soft = clamp(evalParam("softness", 0.15f), 0.01f, 0.5f);
+                    const bool inv = paramBool(params, "invert", false);
+                    const float mix = clamp(evalParam("mix", 1.0f), 0.0f, 1.0f);
+
+                    QImage graded = src.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                    const int gw = graded.width();
+                    const int gh = graded.height();
+
+                    // Precompute 256-entry RGB lookup table for ultra-fast Gradient Map / Duotone / Solarize
+                    std::array<QRgb, 256> lut{};
+                    for (int i = 0; i < 256; ++i) {
+                        float t = static_cast<float>(i) / 255.0f;
+                        if (inv) t = 1.0f - t;
+                        if (mode == QStringLiteral("solarize")) {
+                            t = std::fabs(std::sin(t * 3.14159265f * (1.5f + thresh * 3.0f)));
+                        }
+                        int r = 0, g = 0, b = 0;
+                        if (mode == QStringLiteral("duotone_neon")) {
+                            r = static_cast<int>(shCol.red() + (hiCol.red() - shCol.red()) * t);
+                            g = static_cast<int>(shCol.green() + (hiCol.green() - shCol.green()) * t);
+                            b = static_cast<int>(shCol.blue() + (hiCol.blue() - shCol.blue()) * t);
+                        } else {
+                            if (t < 0.5f) {
+                                const float u = t * 2.0f;
+                                r = static_cast<int>(shCol.red() + (midCol.red() - shCol.red()) * u);
+                                g = static_cast<int>(shCol.green() + (midCol.green() - shCol.green()) * u);
+                                b = static_cast<int>(shCol.blue() + (midCol.blue() - shCol.blue()) * u);
+                            } else {
+                                const float u = (t - 0.5f) * 2.0f;
+                                r = static_cast<int>(midCol.red() + (hiCol.red() - midCol.red()) * u);
+                                g = static_cast<int>(midCol.green() + (hiCol.green() - midCol.green()) * u);
+                                b = static_cast<int>(midCol.blue() + (hiCol.blue() - midCol.blue()) * u);
+                            }
+                        }
+                        lut[static_cast<size_t>(i)] = qRgb(r, g, b);
+                    }
+
+                    const bool isLumaKey = (mode == QStringLiteral("luma_key"));
+                    const bool isChromaKey = (mode == QStringLiteral("chroma_key"));
+                    const float kr = keyCol.redF(), kg = keyCol.greenF(), kb = keyCol.blueF();
+
+                    for (int y = 0; y < gh; ++y) {
+                        QRgb* scan = reinterpret_cast<QRgb*>(graded.scanLine(y));
+                        for (int x = 0; x < gw; ++x) {
+                            const QRgb px = scan[x];
+                            const int a = qAlpha(px);
+                            if (a == 0) continue;
+                            const int pr = (qRed(px) * 255) / a;
+                            const int pg = (qGreen(px) * 255) / a;
+                            const int pb = (qBlue(px) * 255) / a;
+                            const int luma = (77 * pr + 150 * pg + 29 * pb) >> 8;
+
+                            if (isLumaKey || isChromaKey) {
+                                float metric = 0.0f;
+                                if (isLumaKey) {
+                                    metric = static_cast<float>(luma) / 255.0f;
+                                } else {
+                                    const float dr = (pr / 255.0f) - kr;
+                                    const float dg = (pg / 255.0f) - kg;
+                                    const float db = (pb / 255.0f) - kb;
+                                    metric = std::sqrt(dr * dr + dg * dg + db * db) * 0.58f;
+                                }
+                                float mask = std::clamp((metric - thresh) / soft, 0.0f, 1.0f);
+                                if (inv) mask = 1.0f - mask;
+                                mask = (1.0f - mix) + mask * mix;
+                                const int na = static_cast<int>(a * mask);
+                                scan[x] = qRgba((pr * na) / 255, (pg * na) / 255, (pb * na) / 255, na);
+                            } else {
+                                const QRgb mapped = lut[static_cast<size_t>(std::clamp(luma, 0, 255))];
+                                const int nr = static_cast<int>(pr * (1.0f - mix) + qRed(mapped) * mix);
+                                const int ng = static_cast<int>(pg * (1.0f - mix) + qGreen(mapped) * mix);
+                                const int nb = static_cast<int>(pb * (1.0f - mix) + qBlue(mapped) * mix);
+                                scan[x] = qRgba((nr * a) / 255, (ng * a) / 255, (nb * a) / 255, a);
+                            }
+                        }
+                    }
+                    painter.drawImage(0, 0, graded);
+                }
+            } else if (node.type == "switcher") {
+                const QString mode = paramString(params, "mode", "bpm_cycle");
+                const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
+                const char* kPorts[4] = {"in1", "in2", "in3", "in4"};
+                std::vector<QImage> activeInputs;
+                std::array<QImage, 4> allInputs;
+                for (int k = 0; k < 4; ++k) {
+                    allInputs[static_cast<size_t>(k)] = inputImage(kPorts[k]);
+                    const auto nodeIt = compiled.inputs.find(index);
+                    if (nodeIt != compiled.inputs.end() &&
+                        nodeIt->second.find(kPorts[k]) != nodeIt->second.end()) {
+                        activeInputs.push_back(allInputs[static_cast<size_t>(k)]);
+                    }
+                }
+                if (activeInputs.empty()) activeInputs.push_back(allInputs[0]);
+
+                painter.setOpacity(opacity);
+                if (mode == QStringLiteral("stack_4_add") ||
+                    mode == QStringLiteral("stack_4_screen")) {
+                    if (mode == QStringLiteral("stack_4_add"))
+                        painter.setCompositionMode(QPainter::CompositionMode_Plus);
+                    else
+                        painter.setCompositionMode(QPainter::CompositionMode_Screen);
+                    for (int k = 0; k < 4; ++k) {
+                        if (!allInputs[static_cast<size_t>(k)].isNull())
+                            painter.drawImage(0, 0, allInputs[static_cast<size_t>(k)]);
+                    }
+                    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                } else if (mode == QStringLiteral("quad_split")) {
+                    const int hw = width / 2;
+                    const int hh = height / 2;
+                    const QRect targets[4] = {QRect(0, 0, hw, hh), QRect(hw, 0, width - hw, hh),
+                                              QRect(0, hh, hw, height - hh),
+                                              QRect(hw, hh, width - hw, height - hh)};
+                    for (int k = 0; k < 4; ++k) {
+                        if (!allInputs[static_cast<size_t>(k)].isNull())
+                            painter.drawImage(targets[k], allInputs[static_cast<size_t>(k)]);
+                    }
+                } else if (mode == QStringLiteral("manual_select")) {
+                    const int sel = std::clamp(
+                        static_cast<int>(std::lround(evalParam("select", 1.0f))) - 1, 0, 3);
+                    if (!allInputs[static_cast<size_t>(sel)].isNull())
+                        painter.drawImage(0, 0, allInputs[static_cast<size_t>(sel)]);
+                } else {
+                    // BPM Auto-Cycle with optional crossfade transition
+                    const int count = static_cast<int>(activeInputs.size());
+                    const double div = std::max(0.25, static_cast<double>(evalParam("division", 2.0f)));
+                    const double cyclePos = std::max(0.0, beat) / div;
+                    const int curIdx = static_cast<int>(std::floor(cyclePos)) % count;
+                    const int nextIdx = (curIdx + 1) % count;
+                    const double frac = cyclePos - std::floor(cyclePos);
+                    const double trans = clamp(evalParam("transition", 0.35f), 0.0f, 0.95f);
+
+                    if (!activeInputs[static_cast<size_t>(curIdx)].isNull()) {
+                        painter.drawImage(0, 0, activeInputs[static_cast<size_t>(curIdx)]);
+                    }
+                    if (count > 1 && trans > 0.01 && frac > (1.0 - trans)) {
+                        const double fade = (frac - (1.0 - trans)) / trans;
+                        painter.setOpacity(opacity * fade);
+                        if (!activeInputs[static_cast<size_t>(nextIdx)].isNull()) {
+                            painter.drawImage(0, 0, activeInputs[static_cast<size_t>(nextIdx)]);
+                        }
+                    }
+                }
+                painter.setOpacity(1.0);
             }
             painter.end();
         }
