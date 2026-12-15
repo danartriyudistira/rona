@@ -33,6 +33,7 @@ std::string Preferences::filePath() {
 }
 
 void Preferences::load() {
+    theme = "resolume_arena";
     audio = {};
     plugins.clear();
     version = kPreferencesVersion;
@@ -46,6 +47,8 @@ void Preferences::load() {
         if (!root.is_object()) return;
         if (const auto it = root.find("version"); it != root.end() && it->is_number_integer())
             version = it->get<int>();
+        if (const std::string savedTheme = jsonString(root, "theme"); !savedTheme.empty())
+            theme = savedTheme;
         if (const auto it = root.find("audio"); it != root.end() && it->is_object()) {
             audio.monitorDeviceId = jsonString(*it, "monitorDeviceId");
             audio.monitorDeviceName = jsonString(*it, "monitorDeviceName");
@@ -87,6 +90,7 @@ bool Preferences::save() const {
 
     nlohmann::json root = nlohmann::json::object();
     root["version"] = kPreferencesVersion;
+    root["theme"] = theme.empty() ? std::string("resolume_arena") : theme;
     root["audio"] = std::move(audioJson);
     nlohmann::json pluginsJson = nlohmann::json::object();
     for (const auto& [id, state] : plugins) {

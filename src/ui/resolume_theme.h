@@ -1,38 +1,37 @@
 #pragma once
 
-/// Visual metrics sampled from Resolume Arena 7.28. Keeping them in one place makes the
-/// inspector sections, effect stacks and panel headers agree on sizes and colours instead of
-/// drifting per widget.
+/// Visual metrics sampled from Resolume Arena 7.28 (default theme), updated dynamically
+/// when the user switches the application theme via `rona::ui::setTheme()`.
 namespace rona::ui::resolume {
 
-// Panel chrome.
-constexpr const char* kWindow = "#0D0D0D";
-constexpr const char* kPanel = "#141414";
-constexpr const char* kPanelHeader = "#171717";
-constexpr const char* kPanelHeaderSelected = "#1D1D1D";
-constexpr const char* kPanelHeaderText = "#C9C9C9";
-constexpr const char* kBorder = "#262626";
+// Panel chrome (updated by theme.cpp on theme switch).
+extern const char* kWindow;
+extern const char* kPanel;
+extern const char* kPanelHeader;
+extern const char* kPanelHeaderSelected;
+extern const char* kPanelHeaderText;
+extern const char* kBorder;
 
-// Section headers (dark green, light text).
-constexpr const char* kSection = "#1E3A2E";
-constexpr const char* kSectionHover = "#254838";
-constexpr const char* kSectionText = "#A9D6BE";
-constexpr const char* kSectionBorder = "#2C4C3C";
+// Section headers.
+extern const char* kSection;
+extern const char* kSectionHover;
+extern const char* kSectionText;
+extern const char* kSectionBorder;
 
-// Effect headers (brighter green, near-black text) and their B/P/X buttons.
-constexpr const char* kEffect = "#3C7457";
-constexpr const char* kEffectHover = "#478A67";
-constexpr const char* kEffectOff = "#2A3A31";
-constexpr const char* kEffectText = "#07120C";
-constexpr const char* kEffectButton = "#24452F";
-constexpr const char* kEffectButtonText = "#CFEADB";
+// Effect headers and their B/P/X buttons.
+extern const char* kEffect;
+extern const char* kEffectHover;
+extern const char* kEffectOff;
+extern const char* kEffectText;
+extern const char* kEffectButton;
+extern const char* kEffectButtonText;
 
 // Rows and controls.
-constexpr const char* kRow = "#141414";
-constexpr const char* kRowAlt = "#171717";
-constexpr const char* kLabel = "#8E8E93";
-constexpr const char* kValue = "#B8C0C4";
-constexpr const char* kHint = "#5E5E5E";
+extern const char* kRow;
+extern const char* kRowAlt;
+extern const char* kLabel;
+extern const char* kValue;
+extern const char* kHint;
 
 constexpr int kPanelHeaderHeight = 26;
 constexpr int kSectionHeight = 22;

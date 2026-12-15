@@ -33,6 +33,7 @@ public:
     bool save() const;
 
     int version = 2;
+    std::string theme = "resolume_arena";
     AudioPreferences audio;
     std::map<std::string, PluginPreferences> plugins;
 

@@ -1,5 +1,6 @@
 #include "ui/main_window.h"
 
+#include <QActionGroup>
 #include <QBuffer>
 #include <QColor>
 #include <QApplication>
@@ -924,6 +925,7 @@ public:
         headerLayout->setSpacing(4);
 
         header_ = new QToolButton(headerRow);
+        header_->setObjectName(QStringLiteral("ronaSectionButton"));
         header_->setText(title);
         header_->setCheckable(false);
         header_->setArrowType(Qt::RightArrow);
@@ -1175,7 +1177,7 @@ protected:
             cuePath.quadTo(cue.left(), cue.top(), cue.left() + 3.0, cue.top());
             painter.setPen(filled ? QPen(Qt::NoPen)
                                   : QPen(QColor(hover ? "#4A4A52" : "#34343A"), 1.0));
-            painter.setBrush(filled ? QColor("#80FFD2")
+            painter.setBrush(filled ? ui::token("accent")
                                     : QColor(hover ? "#2E2E34" : "#232327"));
             painter.drawPath(cuePath);
 
@@ -1380,8 +1382,10 @@ void MainWindow::buildUi() {
     bar->setMovable(false);
 
     auto* brand = new QLabel(QStringLiteral("Rona"), this);
+    brand->setObjectName(QStringLiteral("ronaBrandLabel"));
     brand->setFont(ui::brandFont(18));
-    brand->setStyleSheet(QStringLiteral("color:#80FFD2;padding:0 4px;"));
+    brand->setStyleSheet(
+        QStringLiteral("color:%1;padding:0 4px;").arg(ui::token("accent").name()));
     bar->addWidget(brand);
 
     auto* alpha = new QLabel(QStringLiteral("alpha"), this);
@@ -1488,9 +1492,13 @@ void MainWindow::buildUi() {
 
     auto* deckBar = new QHBoxLayout();
     auto* deck1 = new QPushButton(QStringLiteral("Deck 1"), central);
+    deck1->setObjectName(QStringLiteral("ronaDeck1Button"));
     deck1->setCheckable(true);
     deck1->setChecked(true);
-    deck1->setStyleSheet(QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid #80FFD2;color:#80FFD2;border-radius:4px;padding:3px 12px;}"));
+    deck1->setStyleSheet(
+        QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
+                       "border-radius:4px;padding:3px 12px;}")
+            .arg(ui::token("accent").name()));
     deckBar->addWidget(deck1);
     auto* addDeck = new QPushButton(QStringLiteral("+"), central);
     addDeck->setEnabled(false);
@@ -2309,6 +2317,34 @@ void MainWindow::buildUi() {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
         panelsMenu->addAction(dock->toggleViewAction());
+    }
+    auto* themeMenu = viewMenu->addMenu(QStringLiteral("Theme"));
+    themeMenu->setObjectName(QStringLiteral("ronaThemeMenu"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    const QString activeTheme = ui::currentThemeId();
+    const auto& themes = ui::availableThemes();
+    for (size_t i = 0; i < themes.size(); ++i) {
+        const QString id = QString::fromLatin1(themes[i].id);
+        const QString label = (i == 0)
+                                  ? QStringLiteral("%1 (Default)")
+                                        .arg(QString::fromLatin1(themes[i].name))
+                                  : QString::fromLatin1(themes[i].name);
+        QPixmap swatch(12, 12);
+        swatch.fill(Qt::transparent);
+        {
+            QPainter p(&swatch);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
+            p.drawEllipse(QPointF(6.0, 6.0), 4.5, 4.5);
+        }
+        QAction* act = themeMenu->addAction(QIcon(swatch), label);
+        act->setCheckable(true);
+        act->setData(id);
+        act->setChecked(id.compare(activeTheme, Qt::CaseInsensitive) == 0);
+        themeGroup->addAction(act);
+        connect(act, &QAction::triggered, this, [this, id] { applyAppTheme(id); });
     }
     studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode"));
     studioAction_->setCheckable(true);
@@ -3933,9 +3969,12 @@ void MainWindow::tick() {
         if (beatDots_[0]) {
             const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
             if (lit != lastBeatDot_) {
+                const QString litCss =
+                    QStringLiteral("background:%1;border-radius:4px;")
+                        .arg(ui::token("accent").name());
                 for (int i = 0; i < 4; ++i)
                     beatDots_[i]->setStyleSheet(
-                        i == lit ? QStringLiteral("background:#80FFD2;border-radius:4px;")
+                        i == lit ? litCss
                                  : QStringLiteral("background:#353538;border-radius:4px;"));
                 lastBeatDot_ = lit;
             }
@@ -7372,6 +7411,35 @@ void MainWindow::openProjectPath(const QString& path) {
     if (qEnvironmentVariableIsSet("RONA_OPEN_PLUGINS")) {
         QTimer::singleShot(1200, this, [this] { openPluginPreferences(); });
     }
+    if (const QByteArray wantTheme = qgetenv("RONA_THEME"); !wantTheme.isEmpty()) {
+        QTimer::singleShot(1100, this, [this, wantTheme] {
+            const QString spec = QString::fromUtf8(wantTheme);
+            if (spec == QStringLiteral("cycle")) {
+                bool ok = (ui::availableThemes().size() >= 6);
+                for (const ui::ThemeInfo& info : ui::availableThemes()) {
+                    applyAppTheme(QString::fromLatin1(info.id));
+                    if (ui::currentThemeId() != QString::fromLatin1(info.id) ||
+                        ui::token("accent").name().compare(QString::fromLatin1(info.accentHex),
+                                                           Qt::CaseInsensitive) != 0) {
+                        ok = false;
+                    }
+                }
+                applyAppTheme(QStringLiteral("resolume_arena"));
+                ok = ok && (ui::currentThemeId() == QStringLiteral("resolume_arena")) &&
+                     (Preferences::instance().theme == "resolume_arena");
+                std::fprintf(stderr, "rona-theme cycle %s themes=%zu current=%s accent=%s\n",
+                             ok ? "ok" : "FAIL", ui::availableThemes().size(),
+                             ui::currentThemeId().toUtf8().constData(),
+                             ui::token("accent").name().toUtf8().constData());
+            } else {
+                applyAppTheme(spec);
+                std::fprintf(stderr, "rona-theme set current=%s name=%s accent=%s\n",
+                             ui::currentThemeId().toUtf8().constData(),
+                             ui::currentThemeName().toUtf8().constData(),
+                             ui::token("accent").name().toUtf8().constData());
+            }
+        });
+    }
 
     // Test hook: open the node editor for the first Nodes clip, so the graph canvas can be
     // inspected without driving the inspector by hand.
@@ -7634,14 +7702,87 @@ void MainWindow::saveProject(bool saveAs) {
 }
 
 void MainWindow::openPreferences() {
-    PreferencesDialog dialog(this);
+    PreferencesDialog dialog(this, [this](const QString& themeId) { applyAppTheme(themeId); });
     dialog.exec();
 }
 
 void MainWindow::openPluginPreferences() {
-    PreferencesDialog dialog(this);
+    PreferencesDialog dialog(this, [this](const QString& themeId) { applyAppTheme(themeId); });
     dialog.showPluginsTab();
     dialog.exec();
+}
+
+void MainWindow::applyAppTheme(const QString& themeId) {
+    ui::setTheme(themeId);
+    const QString resolvedId = ui::currentThemeId();
+    Preferences::instance().theme = resolvedId.toStdString();
+    Preferences::instance().save();
+
+    if (auto* themeMenu = findChild<QMenu*>(QStringLiteral("ronaThemeMenu"))) {
+        for (QAction* act : themeMenu->actions()) {
+            if (!act) continue;
+            const QSignalBlocker blocker(act);
+            act->setChecked(act->data().toString().compare(resolvedId, Qt::CaseInsensitive) == 0);
+        }
+    }
+
+    const QString accentHex = ui::token("accent").name();
+    setStyleSheet(QStringLiteral(
+        "QTabBar{background:%1;}"
+        "QTabBar::tab{background:%1;color:#A8A8A8;padding:5px 10px;border:none;"
+        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;"
+        "min-width:96px;}"
+        "QTabBar::tab:selected{background:%4;color:#E8E8E8;}"
+        "QTabBar::tab:hover{background:#202020;color:#D8D8D8;}")
+                      .arg(QLatin1String(resolume::kPanelHeader))
+                      .arg(QLatin1String(resolume::kBorder))
+                      .arg(resolume::kFontHeader)
+                      .arg(QLatin1String(resolume::kPanelHeaderSelected)));
+
+    if (auto* brand = findChild<QLabel*>(QStringLiteral("ronaBrandLabel"))) {
+        brand->setStyleSheet(QStringLiteral("color:%1;padding:0 4px;").arg(accentHex));
+    }
+    if (auto* deck1 = findChild<QPushButton*>(QStringLiteral("ronaDeck1Button"))) {
+        deck1->setStyleSheet(
+            QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
+                           "border-radius:4px;padding:3px 12px;}")
+                .arg(accentHex));
+    }
+    for (QDockWidget* dock :
+         {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
+          sourcesDock_, effectsDock_, filesDock_, groupDock_}) {
+        if (dock) {
+            styleDockTitle(dock);
+            dock->setProperty("ronaTitleStyled", true);
+        }
+    }
+    const QString secHeadCss =
+        QStringLiteral("QWidget#ronaSectionHead{background:%1;border-bottom:1px solid %2;}")
+            .arg(QLatin1String(resolume::kSection))
+            .arg(QLatin1String(resolume::kSectionBorder));
+    for (QWidget* head : findChildren<QWidget*>(QStringLiteral("ronaSectionHead"))) {
+        if (head) head->setStyleSheet(secHeadCss);
+    }
+    const QString secBtnCss =
+        QStringLiteral("QToolButton{border:none;background:transparent;"
+                       "color:%1;font-size:%2px;font-weight:600;padding:0 4px;text-align:left;}"
+                       "QToolButton:hover{color:#FFFFFF;}")
+            .arg(QLatin1String(resolume::kSectionText))
+            .arg(resolume::kFontSmall);
+    for (QToolButton* btn : findChildren<QToolButton*>(QStringLiteral("ronaSectionButton"))) {
+        if (btn) btn->setStyleSheet(secBtnCss);
+    }
+
+    lastBeatDot_ = -1;
+    rebuildInspector();
+    refreshLayerPanel();
+    refreshBusPanel();
+    refreshGrid();
+    update();
+    for (QWidget* w : findChildren<QWidget*>()) {
+        if (w) w->update();
+    }
+    setStatusNotice(QStringLiteral("Theme: %1").arg(ui::currentThemeName()), 2.5);
 }
 
 void MainWindow::remindCablesPlugin() {

@@ -258,6 +258,7 @@ private:
     /// Double-click on a clip: open whatever editor that clip has.
     void openClipEditor(int layer, int column);
     void openPreferences();
+    void applyAppTheme(const QString& themeId);
     void closeNodeEditor();
     void rebuildInspector();
     /// Resolume-style clip panel for media clips: transport, cue points, transition and the

@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ui/theme.h"
+
 namespace rona::ui {
 
 TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
@@ -112,14 +114,15 @@ void TrimBar::paintEvent(QPaintEvent*) {
         painter.drawPolygon(diamond);
     }
 
-    // In/out handles. In = cyan, out = magenta so the trim bounds stay readable even
+    // In/out handles. In = theme accent, out = magenta so the trim bounds stay readable even
     // when the playhead sits on top of them.
-    painter.setPen(QPen(QColor("#80FFD2"), 3.0));
+    const QColor accent = token("accent");
+    painter.setPen(QPen(accent, 3.0));
     painter.drawLine(QPointF(xFor(in_), track.top()), QPointF(xFor(in_), track.bottom()));
     painter.setPen(QPen(QColor("#FF6EC7"), 3.0));
     painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor("#80FFD2"));
+    painter.setBrush(accent);
     painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 3.0, 6.0, 5.0));
     painter.setBrush(QColor("#FF6EC7"));
     painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 2.0, 6.0, 5.0));

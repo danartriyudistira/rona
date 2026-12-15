@@ -12,8 +12,11 @@
 #include <QDir>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
@@ -26,6 +29,7 @@
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "ui/feature_flags.h"
+#include "ui/theme.h"
 #include "render/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -90,9 +94,11 @@ std::vector<AudioDevice> inputDevices() {
 
 } // namespace
 
-PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
+PreferencesDialog::PreferencesDialog(QWidget* parent,
+                                     std::function<void(const QString&)> onThemeChanged)
+    : QDialog(parent), onThemeChanged_(std::move(onThemeChanged)) {
     setWindowTitle(QStringLiteral("Preferences"));
-    resize(600, 360);
+    resize(600, 380);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
@@ -159,6 +165,70 @@ PreferencesDialog::PreferencesDialog(QWidget* parent) : QDialog(parent) {
     audioLayout->addWidget(status_);
 
     tabs_->addTab(audioPage, QStringLiteral("Audio"));
+
+    // --- Appearance / Theme ------------------------------------------------
+    appearancePage_ = new QWidget(tabs_);
+    auto* appearanceLayout = new QVBoxLayout(appearancePage_);
+    appearanceLayout->setContentsMargins(10, 10, 10, 10);
+    appearanceLayout->setSpacing(10);
+
+    auto* appearanceForm = new QFormLayout();
+    appearanceForm->setLabelAlignment(Qt::AlignLeft);
+    appearanceForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    themeBox_ = new QComboBox(appearancePage_);
+    themeBox_->setMinimumWidth(340);
+    const QString activeTheme = currentThemeId();
+    int themeSelected = 0;
+    const auto& themes = availableThemes();
+    for (size_t i = 0; i < themes.size(); ++i) {
+        QPixmap swatch(14, 14);
+        swatch.fill(Qt::transparent);
+        {
+            QPainter p(&swatch);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(QColor("#2E2E34"), 1.0));
+            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
+            p.drawRoundedRect(QRectF(1.0, 1.0, 12.0, 12.0), 3.0, 3.0);
+        }
+        const QString id = QString::fromLatin1(themes[i].id);
+        const QString label = (i == 0)
+                                  ? QStringLiteral("%1 (Default)")
+                                        .arg(QString::fromLatin1(themes[i].name))
+                                  : QString::fromLatin1(themes[i].name);
+        themeBox_->addItem(QIcon(swatch), label, id);
+        if (id.compare(activeTheme, Qt::CaseInsensitive) == 0)
+            themeSelected = static_cast<int>(i);
+    }
+    themeBox_->setCurrentIndex(themeSelected);
+    appearanceForm->addRow(QStringLiteral("Application theme"), themeBox_);
+    appearanceLayout->addLayout(appearanceForm);
+
+    auto* themeNote = new QLabel(
+        QStringLiteral("Resolume Arena is the default theme (mint accent with dark emerald "
+                       "section headers). Switching themes updates panels, faders, clip cells "
+                       "and controls immediately and saves your choice in preferences.json."),
+        appearancePage_);
+    themeNote->setWordWrap(true);
+    themeNote->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    appearanceLayout->addWidget(themeNote);
+    appearanceLayout->addStretch();
+
+    connect(themeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+                if (index < 0 || !themeBox_) return;
+                const QString chosenId = themeBox_->itemData(index).toString();
+                if (chosenId.isEmpty()) return;
+                Preferences::instance().theme = chosenId.toStdString();
+                Preferences::instance().save();
+                if (onThemeChanged_) {
+                    onThemeChanged_(chosenId);
+                } else {
+                    setTheme(chosenId);
+                }
+            });
+
+    tabs_->addTab(appearancePage_, QStringLiteral("Appearance"));
 
     // --- Plugins -----------------------------------------------------------
     if (kCablesEnabled) {
@@ -333,20 +403,33 @@ void PreferencesDialog::refreshDevices() {
 }
 
 bool PreferencesDialog::apply() {
+    Preferences& preferences = Preferences::instance();
+    if (themeBox_ && themeBox_->currentData().isValid()) {
+        const QString chosenTheme = themeBox_->currentData().toString();
+        if (!chosenTheme.isEmpty()) {
+            preferences.theme = chosenTheme.toStdString();
+            if (onThemeChanged_)
+                onThemeChanged_(chosenTheme);
+            else
+                setTheme(chosenTheme);
+        }
+    }
+
     const QString id = monitorDevice_->currentData().toString();
     const QString name = monitorDevice_->currentText();
     if (id.isEmpty()) {
+        preferences.save();
         status_->setText(QStringLiteral("No output device selected."));
-        return false;
+        return true;
     }
 
     if (!render::AudioEngine::instance().setMonitoringDevice(name.toStdString(),
                                                               id.toStdString())) {
+        preferences.save();
         status_->setText(QStringLiteral("OBS could not switch to that device."));
         return false;
     }
 
-    Preferences& preferences = Preferences::instance();
     preferences.audio.monitorDeviceId = id.toStdString();
     preferences.audio.monitorDeviceName = name.toStdString();
     preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
@@ -363,6 +446,10 @@ bool PreferencesDialog::apply() {
 
 void PreferencesDialog::showPluginsTab() {
     if (tabs_ && pluginsPage_) tabs_->setCurrentWidget(pluginsPage_);
+}
+
+void PreferencesDialog::showAppearanceTab() {
+    if (tabs_ && appearancePage_) tabs_->setCurrentWidget(appearancePage_);
 }
 
 void PreferencesDialog::refreshPluginPage() {

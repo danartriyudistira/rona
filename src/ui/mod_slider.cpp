@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ui/theme.h"
+
 namespace rona::ui {
 namespace {
 
@@ -84,15 +86,20 @@ QIcon paintGearIcon(const QColor& color) {
 }
 
 const QIcon& gearIcon(const QColor& color) {
-    static const QIcon kMint = paintGearIcon(QColor("#80FFD2"));
+    static QColor s_cachedAccentColor;
+    static QIcon s_cachedAccentIcon;
     static const QIcon kBright = paintGearIcon(QColor("#E8E8EC"));
     static const QIcon kDim = paintGearIcon(QColor("#9A9AA2"));
-    if (color == QColor("#80FFD2")) return kMint;
     if (color == QColor("#E8E8EC")) return kBright;
-    return kDim;
+    if (color == QColor("#9A9AA2")) return kDim;
+    if (color != s_cachedAccentColor || s_cachedAccentIcon.isNull()) {
+        s_cachedAccentColor = color;
+        s_cachedAccentIcon = paintGearIcon(color);
+    }
+    return s_cachedAccentIcon;
 }
 
-/// Resolume-style mint dot indicator for the active slider type in the popup menu.
+/// Resolume-style accent dot indicator for the active slider type in the popup menu.
 QIcon modeDotIcon(bool active) {
     QPixmap pixmap(12, 12);
     pixmap.fill(Qt::transparent);
@@ -100,7 +107,7 @@ QIcon modeDotIcon(bool active) {
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#80FFD2"));
+        painter.setBrush(token("accent"));
         painter.drawEllipse(QPointF(6.0, 6.0), 3.6, 3.6);
     }
     return QIcon(pixmap);
@@ -209,7 +216,7 @@ protected:
         painter.setBrush(QColor("#2C2C2C"));
         painter.drawRoundedRect(fill, 2.5, 2.5);
         const double baseX = track.left() + track.width() * baseRatio;
-        painter.setPen(QPen(QColor("#80FFD2"), 3.0));
+        painter.setPen(QPen(token("accent"), 3.0));
         painter.drawLine(QPointF(baseX, track.top() + 2.0),
                          QPointF(baseX, track.bottom() - 2.0));
 
@@ -254,7 +261,7 @@ protected:
             QRectF live(track.left() + 1.0, track.bottom() - 2.0,
                         (track.width() - 2.0) * ratio, 1.0);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor("#80FFD2"));
+            painter.setBrush(token("accent"));
             painter.drawRect(live);
             painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
             painter.drawLine(QPointF(x, track.top() + 2.0),
@@ -417,7 +424,7 @@ protected:
             else
                 path.lineTo(point);
         }
-        painter.setPen(QPen(QColor("#80FFD2"), 1.5));
+        painter.setPen(QPen(token("accent"), 1.5));
         painter.drawPath(path);
     }
 
@@ -456,7 +463,7 @@ protected:
             QRectF fill = bar.adjusted(1, 1, -1, -1);
             fill.setWidth(fill.width() * level);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor("#80FFD2"));
+            painter.setBrush(token("accent"));
             painter.drawRoundedRect(fill, 2.0, 2.0);
         }
     }
@@ -859,13 +866,13 @@ void ModSlider::updateModeButton() {
     const bool modulated = config_.mode != core::ModMode::Basic;
     const QString name = QString::fromLatin1(modeLabel(config_.mode));
     modeButton_->setText(name + QStringLiteral("  \u25be"));
-    const QString color = modulated ? QStringLiteral("#80FFD2") : QStringLiteral("#8E8E93");
+    const QString color = modulated ? token("accent").name() : QStringLiteral("#8E8E93");
     const QString background = modulated ? QStringLiteral("#132320") : QStringLiteral("#101012");
     modeButton_->setStyleSheet(
         QStringLiteral("QToolButton{border:1px solid %1;border-radius:3px;"
                        "background:%2;color:%1;font-size:10px;text-align:left;"
                        "padding:0 6px;}"
-                       "QToolButton:hover{color:#8EF6EC;}")
+                       "QToolButton:hover{color:#FFFFFF;}")
             .arg(color, background));
 }
 
@@ -1029,7 +1036,7 @@ void ModSlider::updateBadge() {
         gearButton_->setStyleSheet(
             QStringLiteral("QToolButton{border:none;background:transparent;}"));
     } else {
-        const QColor color = modulated ? QColor("#80FFD2")
+        const QColor color = modulated ? token("accent")
                              : (menuOpen_ || gearButton_->underMouse()) ? QColor("#E8E8EC")
                                                                         : QColor("#9A9AA2");
         gearButton_->setIcon(gearIcon(color));

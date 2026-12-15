@@ -34,9 +34,9 @@ int main(int argc, char** argv) {
         }
     }
 
-    rona::ui::applyTheme(app);
     rona::Paths::ensure();
     rona::Preferences::instance().load();
+    rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
 
     rona::ObsHost host;
     const bool obs = host.start();
