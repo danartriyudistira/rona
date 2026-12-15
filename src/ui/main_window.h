@@ -149,6 +149,12 @@ private:
     void addLayer(int insertIndex = -1);
     void duplicateLayer(int layer);
     void removeLayer(int layer);
+    void showColumnMenu(int column, const QPoint& globalPos);
+    void addColumn(int insertIndex = -1);
+    void duplicateColumn(int column);
+    void removeColumn(int column);
+    void renameColumn(int column);
+    void clearColumn(int column);
     void layerTransportStep(int layer, int direction);
     void applyPreviewSource();
     void updateEdgeIndicators();

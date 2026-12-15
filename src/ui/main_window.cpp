@@ -1397,6 +1397,43 @@ void MainWindow::buildUi() {
         if (selectedLayer_ >= 0) clearLayer(selectedLayer_);
     });
 
+    QMenu* columnMenu = menuBar()->addMenu(QStringLiteral("Column"));
+    auto* trigColAction = columnMenu->addAction(QStringLiteral("Trigger Column"));
+    connect(trigColAction, &QAction::triggered, this, [this] {
+        launchColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+    columnMenu->addSeparator();
+    auto* newColAction = columnMenu->addAction(QStringLiteral("New Column"));
+    newColAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")));
+    connect(newColAction, &QAction::triggered, this, [this] { addColumn(-1); });
+    auto* insertColBeforeAction = columnMenu->addAction(QStringLiteral("Insert Column Before"));
+    connect(insertColBeforeAction, &QAction::triggered, this, [this] {
+        addColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+    auto* insertColAfterAction = columnMenu->addAction(QStringLiteral("Insert Column After"));
+    connect(insertColAfterAction, &QAction::triggered, this, [this] {
+        addColumn(selectedColumn_ >= 0 ? selectedColumn_ + 1 : -1);
+    });
+    columnMenu->addSeparator();
+    auto* renameColAction = columnMenu->addAction(QStringLiteral("Rename Column..."));
+    connect(renameColAction, &QAction::triggered, this, [this] {
+        renameColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+    auto* dupColAction = columnMenu->addAction(QStringLiteral("Duplicate Column"));
+    connect(dupColAction, &QAction::triggered, this, [this] {
+        duplicateColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+    auto* remColAction = columnMenu->addAction(QStringLiteral("Remove Column"));
+    connect(remColAction, &QAction::triggered, this, [this] {
+        removeColumn(selectedColumn_ >= 0 ? selectedColumn_
+                                          : static_cast<int>(comp_.columns.size()) - 1);
+    });
+    columnMenu->addSeparator();
+    auto* clearColAction = columnMenu->addAction(QStringLiteral("Clear Column"));
+    connect(clearColAction, &QAction::triggered, this, [this] {
+        clearColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
     // --- toolbar ---
@@ -1538,6 +1575,10 @@ void MainWindow::buildUi() {
     addLayerBottomBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
     connect(addLayerBottomBtn, &QPushButton::clicked, this, [this] { addLayer(-1); });
     deckBar->addWidget(addLayerBottomBtn);
+    auto* addColumnBottomBtn = new QPushButton(QStringLiteral("+ Column"), central);
+    addColumnBottomBtn->setToolTip(QStringLiteral("Add a new column (Ctrl+Shift+M)"));
+    connect(addColumnBottomBtn, &QPushButton::clicked, this, [this] { addColumn(-1); });
+    deckBar->addWidget(addColumnBottomBtn);
 
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 0);
@@ -3527,6 +3568,287 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
     menu.exec(globalPos);
 }
 
+void MainWindow::addColumn(int insertIndex) {
+    QString createdName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int count = static_cast<int>(comp_.columns.size());
+        if (insertIndex < 0 || insertIndex > count) insertIndex = count;
+
+        int number = count + 1;
+        std::string candidate;
+        for (;;) {
+            candidate = "Column " + std::to_string(number);
+            bool clash = false;
+            for (const core::Column& existing : comp_.columns) {
+                if (existing.name == candidate) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) break;
+            ++number;
+        }
+
+        core::Column col;
+        col.name = candidate;
+        createdName = QString::fromStdString(col.name);
+        comp_.columns.insert(comp_.columns.begin() + insertIndex, std::move(col));
+
+        for (core::Layer& layer : comp_.layers) {
+            if (static_cast<int>(layer.clips.size()) < count)
+                layer.clips.resize(static_cast<size_t>(count));
+            layer.clips.insert(layer.clips.begin() + insertIndex, std::nullopt);
+        }
+        for (render::LayerRuntime& rt : mix_.layers) {
+            if (rt.active && static_cast<int>(*rt.active) >= insertIndex) ++(*rt.active);
+            if (rt.queued && static_cast<int>(*rt.queued) >= insertIndex) ++(*rt.queued);
+        }
+        for (auto& err : errorColumn_) {
+            if (err && static_cast<int>(*err) >= insertIndex) ++(*err);
+        }
+        if (mix_.activeColumn >= insertIndex) ++mix_.activeColumn;
+        if (mix_.queuedColumn >= insertIndex) ++mix_.queuedColumn;
+        if (lastCell_ && lastCell_->second >= insertIndex) ++lastCell_->second;
+        if (previewCell_ && static_cast<int>(previewCell_->second) >= insertIndex)
+            ++previewCell_->second;
+        selectedColumn_ = insertIndex;
+    }
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Added %1").arg(createdName), 2.5);
+}
+
+void MainWindow::duplicateColumn(int column) {
+    QString copyName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int count = static_cast<int>(comp_.columns.size());
+        if (column < 0 || column >= count) return;
+        const int insertIndex = column + 1;
+
+        core::Column copyCol = comp_.columns[column];
+        if (copyCol.name.empty())
+            copyCol.name = "Column " + std::to_string(column + 1) + " Copy";
+        else
+            copyCol.name += " Copy";
+        copyName = QString::fromStdString(copyCol.name);
+        comp_.columns.insert(comp_.columns.begin() + insertIndex, std::move(copyCol));
+
+        for (core::Layer& layer : comp_.layers) {
+            if (static_cast<int>(layer.clips.size()) < count)
+                layer.clips.resize(static_cast<size_t>(count));
+            std::optional<core::Clip> cloned;
+            if (column < static_cast<int>(layer.clips.size()) && layer.clips[column]) {
+                core::Clip dup = *layer.clips[column];
+                dup.id = comp_.next_id++;
+                if (const auto thumbIt = thumbs_.find(layer.clips[column]->id);
+                    thumbIt != thumbs_.end()) {
+                    thumbs_[dup.id] = thumbIt->second;
+                }
+                if (const auto pngIt = thumbPng_.find(layer.clips[column]->id);
+                    pngIt != thumbPng_.end()) {
+                    thumbPng_[dup.id] = pngIt->second;
+                }
+                cloned = std::move(dup);
+            }
+            layer.clips.insert(layer.clips.begin() + insertIndex, std::move(cloned));
+        }
+        for (render::LayerRuntime& rt : mix_.layers) {
+            if (rt.active && static_cast<int>(*rt.active) >= insertIndex) ++(*rt.active);
+            if (rt.queued && static_cast<int>(*rt.queued) >= insertIndex) ++(*rt.queued);
+        }
+        for (auto& err : errorColumn_) {
+            if (err && static_cast<int>(*err) >= insertIndex) ++(*err);
+        }
+        if (mix_.activeColumn >= insertIndex) ++mix_.activeColumn;
+        if (mix_.queuedColumn >= insertIndex) ++mix_.queuedColumn;
+        if (lastCell_ && lastCell_->second >= insertIndex) ++lastCell_->second;
+        if (previewCell_ && static_cast<int>(previewCell_->second) >= insertIndex)
+            ++previewCell_->second;
+        selectedColumn_ = insertIndex;
+    }
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Duplicated to %1").arg(copyName), 2.5);
+}
+
+void MainWindow::removeColumn(int column) {
+    QString removedName;
+    std::vector<uint64_t> removedIds;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int count = static_cast<int>(comp_.columns.size());
+        if (count <= 1 || column < 0 || column >= count) return;
+        removedName = QString::fromStdString(comp_.columns[column].name);
+        if (removedName.trimmed().isEmpty())
+            removedName = QStringLiteral("Column %1").arg(column + 1);
+        comp_.columns.erase(comp_.columns.begin() + column);
+
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            auto& clips = comp_.layers[l].clips;
+            if (column < static_cast<int>(clips.size())) {
+                if (clips[column]) {
+                    render::silenceClip(clips[column]->id);
+                    removedIds.push_back(clips[column]->id);
+                }
+                clips.erase(clips.begin() + column);
+            }
+            if (l < mix_.layers.size()) {
+                auto& rt = mix_.layers[l];
+                if (rt.active) {
+                    const int act = static_cast<int>(*rt.active);
+                    if (act == column) {
+                        rt.active.reset();
+                        rt.clip_id = 0;
+                        rt.generation++;
+                    } else if (act > column) {
+                        *rt.active = static_cast<size_t>(act - 1);
+                    }
+                }
+                if (rt.queued) {
+                    const int q = static_cast<int>(*rt.queued);
+                    if (q == column)
+                        rt.queued.reset();
+                    else if (q > column)
+                        *rt.queued = static_cast<size_t>(q - 1);
+                }
+            }
+            if (l < errorColumn_.size() && errorColumn_[l]) {
+                const int e = static_cast<int>(*errorColumn_[l]);
+                if (e == column)
+                    errorColumn_[l].reset();
+                else if (e > column)
+                    *errorColumn_[l] = static_cast<size_t>(e - 1);
+            }
+        }
+        if (mix_.activeColumn == column)
+            mix_.activeColumn = -1;
+        else if (mix_.activeColumn > column)
+            --mix_.activeColumn;
+
+        if (mix_.queuedColumn == column)
+            mix_.queuedColumn = -1;
+        else if (mix_.queuedColumn > column)
+            --mix_.queuedColumn;
+
+        if (lastCell_) {
+            if (lastCell_->second == column)
+                lastCell_.reset();
+            else if (lastCell_->second > column)
+                --lastCell_->second;
+        }
+        if (previewCell_) {
+            if (static_cast<int>(previewCell_->second) == column)
+                previewCell_.reset();
+            else if (static_cast<int>(previewCell_->second) > column)
+                --previewCell_->second;
+        }
+        if (selectedColumn_ >= static_cast<int>(comp_.columns.size()))
+            selectedColumn_ = static_cast<int>(comp_.columns.size()) - 1;
+    }
+    for (uint64_t id : removedIds) forgetClipState(id);
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Removed %1").arg(removedName), 2.5);
+}
+
+void MainWindow::renameColumn(int column) {
+    QString current;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
+        current = QString::fromStdString(comp_.columns[column].name);
+        if (current.isEmpty()) current = QStringLiteral("Column %1").arg(column + 1);
+    }
+    bool ok = false;
+    const QString next = QInputDialog::getText(
+        this, QStringLiteral("Rename Column"),
+        QStringLiteral("Column name (use # for column number):"), QLineEdit::Normal, current, &ok);
+    if (!ok || next.trimmed().isEmpty()) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
+        comp_.columns[column].name = next.trimmed().toStdString();
+    }
+    refreshGrid();
+    commitUndo();
+}
+
+void MainWindow::clearColumn(int column) {
+    std::vector<uint64_t> clearedIds;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            auto& clips = comp_.layers[l].clips;
+            if (column < static_cast<int>(clips.size()) && clips[column]) {
+                render::silenceClip(clips[column]->id);
+                clearedIds.push_back(clips[column]->id);
+                clips[column].reset();
+            }
+            if (l < mix_.layers.size()) {
+                auto& rt = mix_.layers[l];
+                if (rt.active && static_cast<int>(*rt.active) == column) {
+                    rt.active.reset();
+                    rt.clip_id = 0;
+                    rt.generation++;
+                }
+                if (rt.queued && static_cast<int>(*rt.queued) == column)
+                    rt.queued.reset();
+            }
+            if (l < errorColumn_.size() && errorColumn_[l] &&
+                static_cast<int>(*errorColumn_[l]) == column) {
+                errorColumn_[l].reset();
+            }
+        }
+        if (lastCell_ && lastCell_->second == column) lastCell_.reset();
+        if (previewCell_ && static_cast<int>(previewCell_->second) == column)
+            previewCell_.reset();
+    }
+    for (uint64_t id : clearedIds) forgetClipState(id);
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Cleared Column %1").arg(column + 1), 2.5);
+}
+
+void MainWindow::showColumnMenu(int column, const QPoint& globalPos) {
+    QMenu menu(this);
+    QAction* trig = menu.addAction(QStringLiteral("Trigger Column"));
+    connect(trig, &QAction::triggered, this, [this, column] { launchColumn(column); });
+    menu.addSeparator();
+
+    QAction* addNew = menu.addAction(QStringLiteral("New Column"));
+    connect(addNew, &QAction::triggered, this, [this] { addColumn(-1); });
+    QAction* insertBefore = menu.addAction(QStringLiteral("Insert Column Before"));
+    connect(insertBefore, &QAction::triggered, this, [this, column] { addColumn(column); });
+    QAction* insertAfter = menu.addAction(QStringLiteral("Insert Column After"));
+    connect(insertAfter, &QAction::triggered, this, [this, column] { addColumn(column + 1); });
+    menu.addSeparator();
+
+    QAction* rename = menu.addAction(QStringLiteral("Rename Column..."));
+    connect(rename, &QAction::triggered, this, [this, column] { renameColumn(column); });
+    QAction* duplicate = menu.addAction(QStringLiteral("Duplicate Column"));
+    connect(duplicate, &QAction::triggered, this, [this, column] { duplicateColumn(column); });
+    if (comp_.columns.size() > 1) {
+        QAction* remove = menu.addAction(QStringLiteral("Remove Column"));
+        connect(remove, &QAction::triggered, this, [this, column] { removeColumn(column); });
+    }
+    menu.addSeparator();
+    QAction* clear = menu.addAction(QStringLiteral("Clear Column"));
+    connect(clear, &QAction::triggered, this, [this, column] { clearColumn(column); });
+    menu.exec(globalPos);
+}
+
 void MainWindow::rebuildGrid() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
 
@@ -3653,15 +3975,26 @@ void MainWindow::rebuildGrid() {
 
     for (int c = 0; c < cols; ++c) {
         auto* header = new ColumnHeader(c, headerContent_);
+        if (c < static_cast<int>(comp_.columns.size()))
+            header->setName(QString::fromStdString(comp_.columns[c].name));
         connect(header, &ColumnHeader::selected, this, [this, c] {
             selectedColumn_ = c;
             refreshGrid();
         });
         connect(header, &ColumnHeader::triggered, this, [this, c] { launchColumn(c); });
+        connect(header, &ColumnHeader::menuRequested, this,
+                [this, c](const QPoint& pos) { showColumnMenu(c, pos); });
+        connect(header, &ColumnHeader::renameRequested, this, [this, c] { renameColumn(c); });
         headers_[c] = header;
         headerLayout->addWidget(header);
         if (c + 1 < cols) headerLayout->addSpacing(metrics::kGapX);
     }
+    headerLayout->addSpacing(metrics::kGapX);
+    auto* addColHeaderBtn = new QPushButton(QStringLiteral("+"), headerContent_);
+    addColHeaderBtn->setFixedSize(26, metrics::kHeaderHeight);
+    addColHeaderBtn->setToolTip(QStringLiteral("Add a new column (Ctrl+Shift+M)"));
+    connect(addColHeaderBtn, &QPushButton::clicked, this, [this] { addColumn(-1); });
+    headerLayout->addWidget(addColHeaderBtn);
     headerLayout->addStretch();
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
@@ -3994,6 +4327,8 @@ void MainWindow::refreshGrid() {
 
     for (int c = 0; c < cols; ++c) {
         if (headers_[c]) {
+            if (c < static_cast<int>(comp_.columns.size()))
+                headers_[c]->setName(QString::fromStdString(comp_.columns[c].name));
             headers_[c]->setState(mix_.activeColumn == c, mix_.queuedColumn == c,
                                   selectedColumn_ == c);
         }
@@ -7626,6 +7961,35 @@ void MainWindow::openProjectPath(const QString& path) {
                          "rona-layers ops %s base=%zu add=%zu insert=%zu dup=%zu final=%zu\n",
                          ok ? "ok" : "FAIL", baseCount, afterAdd, afterInsertTop, afterDup,
                          afterRem);
+        });
+    }
+    if (qEnvironmentVariableIsSet("RONA_COLUMN_OPS")) {
+        QTimer::singleShot(1100, this, [this] {
+            const size_t baseCols = comp_.columns.size();
+            addColumn(-1);
+            const size_t afterAdd = comp_.columns.size();
+            addColumn(0);
+            const size_t afterInsert = comp_.columns.size();
+            duplicateColumn(1);
+            const size_t afterDup = comp_.columns.size();
+            clearColumn(2);
+            removeColumn(0);
+            removeColumn(1);
+            removeColumn(static_cast<int>(comp_.columns.size()) - 1);
+            const size_t afterRem = comp_.columns.size();
+            bool clipsAligned = true;
+            for (const core::Layer& l : comp_.layers) {
+                if (l.clips.size() != afterRem) clipsAligned = false;
+            }
+            const bool ok = (afterAdd == baseCols + 1) &&
+                            (afterInsert == baseCols + 2) &&
+                            (afterDup == baseCols + 3) &&
+                            (afterRem == baseCols) &&
+                            (headers_.size() == baseCols) &&
+                            clipsAligned;
+            std::fprintf(stderr,
+                         "rona-columns ops %s base=%zu add=%zu insert=%zu dup=%zu final=%zu\n",
+                         ok ? "ok" : "FAIL", baseCols, afterAdd, afterInsert, afterDup, afterRem);
         });
     }
 

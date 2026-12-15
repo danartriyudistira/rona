@@ -14,7 +14,8 @@ ColumnHeader::ColumnHeader(int column, QWidget* parent) : QWidget(parent), colum
     setFixedSize(metrics::kCellWidth, metrics::kHeaderHeight);
     setCursor(Qt::PointingHandCursor);
     setAttribute(Qt::WA_Hover, true);
-    setToolTip(QStringLiteral("Trigger column %1").arg(column + 1));
+    name_ = QStringLiteral("Column %1").arg(column + 1);
+    setToolTip(QStringLiteral("Trigger %1 (right-click for column menu)").arg(name_));
 }
 
 void ColumnHeader::setState(bool active, bool queued, bool selected) {
@@ -22,6 +23,17 @@ void ColumnHeader::setState(bool active, bool queued, bool selected) {
     active_ = active;
     queued_ = queued;
     selected_ = selected;
+    update();
+}
+
+void ColumnHeader::setName(const QString& name) {
+    QString display = name.trimmed().isEmpty()
+                          ? QStringLiteral("Column %1").arg(column_ + 1)
+                          : name;
+    display.replace(QLatin1Char('#'), QString::number(column_ + 1));
+    if (name_ == display) return;
+    name_ = display;
+    setToolTip(QStringLiteral("Trigger %1 (right-click for column menu)").arg(name_));
     update();
 }
 
@@ -71,12 +83,18 @@ void ColumnHeader::paintEvent(QPaintEvent*) {
     painter.setFont(font);
     painter.setPen(nameFg);
     const QFontMetrics fm(font);
-    const QString text = fm.elidedText(QStringLiteral("Column %1").arg(column_ + 1),
-                                       Qt::ElideRight, width() - 8);
+    const QString label = name_.isEmpty() ? QStringLiteral("Column %1").arg(column_ + 1) : name_;
+    const QString text = fm.elidedText(label, Qt::ElideRight, width() - 8);
     painter.drawText(name, Qt::AlignCenter, text);
 }
 
 void ColumnHeader::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::RightButton) {
+        emit selected();
+        emit menuRequested(event->globalPosition().toPoint());
+        event->accept();
+        return;
+    }
     if (event->button() != Qt::LeftButton) return;
     pressed_ = true;
     update();
@@ -90,6 +108,16 @@ void ColumnHeader::mouseReleaseEvent(QMouseEvent* event) {
         emit selected();
         emit triggered();
     }
+}
+
+void ColumnHeader::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && event->position().y() >= metrics::kHeaderTriggerHeight) {
+        emit selected();
+        emit renameRequested();
+        event->accept();
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(event);
 }
 
 void ColumnHeader::enterEvent(QEnterEvent* event) {
