@@ -11,6 +11,7 @@
 #include "core/drum_sequencer.h"
 #include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
+#include "core/midi_fx.h"
 #include "core/syntetika_modules.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
@@ -1597,10 +1598,14 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 7);
+    REQUIRE(midi == 11);
     REQUIRE(findNodeType("drum_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("euclidean_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("m185_sequencer")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("bouncing_balls")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("chorder")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("arpeggiator")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("note_echo")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
@@ -2565,5 +2570,70 @@ TEST_CASE("Infinite deduplicated upgrade: 10-genre A/B/C DrumSequencer grooves +
         REQUIRE(compileNodeGraph(graph, compiled, &err));
         REQUIRE(err.empty());
         REQUIRE_FALSE(nodeGraphIsStatic(graph));
+    }
+}
+
+TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) and new Audiovisual Source Families") {
+    SECTION("BouncingBalls, Chorder, Arpeggiator, and NoteEcho process 960 PPQ MIDI streams end-to-end") {
+        BouncingBallsEngine balls;
+        std::vector<ScheduledMidiEvent> ballEvents;
+        float ballMod = 0.0f;
+        // Evaluate 2 bars (7680 ticks) so balls drop and bounce multiple times
+        balls.evaluateTickRange(0, 7680, 960, ballEvents, ballMod);
+        REQUIRE(ballEvents.size() >= 6);
+        REQUIRE(ballMod > 0.1f);
+
+        // Chorder expands a single NoteOn into 3+ chord tones
+        ChorderEngine chorder;
+        ChorderConfig cCfg;
+        cCfg.chord_type = ChordType::Seventh;
+        chorder.configure(cCfg);
+        ScheduledMidiEvent singleOn;
+        singleOn.execute_tick = 0;
+        singleOn.type = ScheduledMidiEvent::Type::NoteOn;
+        singleOn.data1 = 60;
+        singleOn.data2 = 100;
+        std::vector<ScheduledMidiEvent> chordEvents;
+        chorder.processBlock(0, 480, {singleOn}, chordEvents);
+        REQUIRE(chordEvents.size() == 4);
+
+        // Arpeggiator steps across the chord notes over 1 bar (3840 ticks)
+        ArpeggiatorEngine arp;
+        std::vector<ScheduledMidiEvent> arpEvents;
+        float arpMod = 0.0f;
+        arp.processBlock(0, 3840, 960, chordEvents, arpEvents, arpMod);
+        REQUIRE(arpEvents.size() >= 8);
+        REQUIRE(arpMod > 0.1f);
+
+        // NoteEcho adds echo repeats and ratchets
+        NoteEchoEngine echo;
+        NoteEchoConfig eCfg;
+        eCfg.echoes = 3;
+        eCfg.ratchet = 2;
+        echo.configure(eCfg);
+        std::vector<ScheduledMidiEvent> echoEvents;
+        echo.processBlock(0, 3840, 960, {singleOn}, echoEvents);
+        REQUIRE(echoEvents.size() >= 5);
+    }
+
+    SECTION("All new Visual and Audiovisual Source Families compile valid multi-node starter patches") {
+        static constexpr const char* kNewFamilies[] = {
+            "parametric_3d", "voronoi_plexus", "metaballs", "reaction_diffusion",
+            "lsystem_fractal", "euclidean_gamelan", "acid_tunnel", "physics_plucks"};
+        for (const char* famId : kNewFamilies) {
+            const SourceFamily* fam = findSourceFamily(famId);
+            REQUIRE(fam != nullptr);
+            REQUIRE_FALSE(fam->presets.empty());
+            for (const SourceFamilyPreset& p : fam->presets) {
+                const json settings = familySettings(*fam, p.id, 128.0, 1280, 720);
+                const NodeGraph g = NodeGraph::fromJson(settings["graph"]);
+                REQUIRE(g.nodes.size() >= 2);
+                CompiledGraph compiled;
+                std::string err;
+                REQUIRE(compileNodeGraph(g, compiled, &err));
+                REQUIRE(err.empty());
+                REQUIRE_FALSE(nodeGraphIsStatic(g));
+            }
+        }
     }
 }

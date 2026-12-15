@@ -3,7 +3,9 @@
 #include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
 #include "core/midi_file.h"
+#include "core/midi_fx.h"
 #include "core/midi_sequencer.h"
+#include "core/source_catalog.h"
 #include "core/syntetika_modules.h"
 #include "platform/midi_output.h"
 #include "ui/node_editor_window.h"
@@ -82,7 +84,8 @@ int defaultNodeWidth(const std::string& type) {
         type == "model_d" || type == "granulator" || type == "stutter" ||
         type == "reverb" || type == "multitap_delay" || type == "pumper" ||
         type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
-        type == "audio_analyze")
+        type == "audio_analyze" || type == "bouncing_balls" || type == "chorder" ||
+        type == "arpeggiator" || type == "note_echo")
         return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
@@ -96,7 +99,8 @@ int defaultNodeHeight(const std::string& type) {
         type == "model_d" || type == "granulator" || type == "stutter" ||
         type == "reverb" || type == "multitap_delay" || type == "pumper" ||
         type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
-        type == "audio_analyze")
+        type == "audio_analyze" || type == "bouncing_balls" || type == "chorder" ||
+        type == "arpeggiator" || type == "note_echo")
         return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
@@ -3531,6 +3535,57 @@ private:
                 const QRect br(bodyR.left() + b * (bw + 3), bodyR.bottom() - bh, bw, bh);
                 painter.fillRect(br, (b < 2) ? QColor("#FF9F0A") : QColor("#80FFD2"));
             }
+        } else if (node.type == "bouncing_balls") {
+            core::BouncingBallsConfig bCfg = core::bouncingBallsConfigFromJson(node.params);
+            core::BouncingBallsEngine bEng;
+            bEng.configure(bCfg);
+            painter.setPen(QColor("#B18CFF"));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("PHYSICS · %1 BALLS · G %2")
+                                 .arg(bCfg.num_balls)
+                                 .arg(bCfg.gravity, 0, 'f', 1));
+            painter.setPen(QPen(QColor("#2E333B"), 1.0));
+            painter.drawLine(bodyR.left(), bodyR.bottom() - 2, bodyR.right(), bodyR.bottom() - 2);
+            const int n = std::clamp(bCfg.num_balls, 1, 8);
+            const double slotW = static_cast<double>(bodyR.width()) / n;
+            painter.setPen(Qt::NoPen);
+            for (int b = 0; b < n; ++b) {
+                const float h = bEng.ballHeightAtBeat(b, previewPhase_ * 4.0);
+                const double cx = bodyR.left() + (b + 0.5) * slotW;
+                const double cy = bodyR.bottom() - 6.0 - h * (bodyR.height() - 10.0);
+                painter.setBrush((h < 0.08f) ? QColor("#80FFD2") : QColor("#B18CFF"));
+                painter.drawEllipse(QPointF(cx, cy), 4.0, 4.0);
+            }
+        } else if (node.type == "chorder" || node.type == "arpeggiator" ||
+                   node.type == "note_echo") {
+            painter.setPen(QColor("#B18CFF"));
+            if (node.type == "chorder") {
+                painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                                 QStringLiteral("CHORDER · %1")
+                                     .arg(thumbStr(node.params, "chord_type", "triad").toUpper()));
+            } else if (node.type == "arpeggiator") {
+                painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                                 QStringLiteral("ARP · %1 · %2")
+                                     .arg(thumbStr(node.params, "mode", "up").toUpper())
+                                     .arg(thumbStr(node.params, "interval", "16n").toUpper()));
+            } else {
+                painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                                 QStringLiteral("ECHO %1× · RATCHET %2×")
+                                     .arg(static_cast<int>(thumbFloat(node.params, "echoes", 3.0f)))
+                                     .arg(static_cast<int>(thumbFloat(node.params, "ratchet", 1.0f))));
+            }
+            const int cols = 6;
+            const int cw = std::max(6, (bodyR.width() - (cols - 1) * 4) / cols);
+            const int act = static_cast<int>(std::floor(previewPhase_ * 8.0)) % cols;
+            for (int c = 0; c < cols; ++c) {
+                const double frac =
+                    (node.type == "note_echo") ? std::exp(-c * 0.32)
+                    : (node.type == "chorder") ? (0.35 + (c % 3) * 0.30)
+                                               : (0.25 + (static_cast<double>(c) / cols) * 0.72);
+                const int bh = std::max(4, static_cast<int>(bodyR.height() * frac));
+                const QRect br(bodyR.left() + c * (cw + 4), bodyR.bottom() - bh, cw, bh);
+                painter.fillRect(br, (c == act) ? QColor("#80FFD2") : QColor("#B18CFF"));
+            }
         }
 
         painter.restore();
@@ -3847,7 +3902,9 @@ private:
                  node.type == "reverb" || node.type == "multitap_delay" ||
                  node.type == "pumper" || node.type == "metallic" ||
                  node.type == "wavetable" || node.type == "transient_shaper" ||
-                 node.type == "audio_analyze"))
+                 node.type == "audio_analyze" || node.type == "bouncing_balls" ||
+                 node.type == "chorder" || node.type == "arpeggiator" ||
+                 node.type == "note_echo"))
                 paintSyntetikaAudioCard(painter, node, rect, portRows);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
@@ -4226,6 +4283,56 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         if (canvas_) canvas_->groupSelectedInFrame();
     });
     bar->addWidget(groupButton);
+
+    auto* templatesBtn = new QPushButton(QStringLiteral("Templates \u25BE"), this);
+    templatesBtn->setToolTip(
+        QStringLiteral("Load a complete ready-to-play Audiovisual or Visual starter patch"));
+    templatesBtn->setStyleSheet(QStringLiteral(
+        "QPushButton{background:#1E2524;color:#80FFD2;border:1px solid #3A6B60;"
+        "border-radius:3px;padding:3px 9px;font-weight:600;}"
+        "QPushButton:hover{background:#253330;color:#FFFFFF;}"));
+    auto* tplMenu = new QMenu(templatesBtn);
+    tplMenu->setStyleSheet(QStringLiteral(
+        "QMenu{background:#181A1D;color:#E4E7EA;border:1px solid #34383E;padding:4px;}"
+        "QMenu::item{padding:5px 14px;border-radius:3px;}"
+        "QMenu::item:selected{background:#243B35;color:#80FFD2;}"
+        "QMenu::separator{height:1px;background:#2A2E34;margin:4px 6px;}"));
+
+    struct StarterDef {
+        const char* label;
+        const char* familyId;
+        const char* presetId;
+    };
+    static constexpr StarterDef kStarters[] = {
+        {"808 Drum Sequencer + Drum Player + Beat Rings (AV)", "drum_visual", "neon-beat"},
+        {"Euclidean Gamelan Bronze + Voronoi Kaleidoscope (AV)", "euclidean_gamelan", "pelog-bronze"},
+        {"M185 Acid 303 + Model D Moog + Infinite Tunnel (AV)", "acid_tunnel", "berlin-303"},
+        {"Bouncing Balls Physics + Karplus Plucks + Audio Ribbon (AV)", "physics_plucks", "karplus-waves"},
+        {"Laser Lissajous + Granular Plucks (AV)", "physics_plucks", "laser-lissajous"},
+        {"Parametric 3D Torus Knot (Visual)", "parametric_3d", "torus-knot"},
+        {"Gerstner 3D Ocean Grid (Visual)", "parametric_3d", "gerstner-ocean"},
+        {"Liquid Metaballs Plasma (Visual)", "metaballs", "mint-plasma"},
+        {"Reaction Diffusion Coral Labyrinth (Visual)", "reaction_diffusion", "coral-labyrinth"},
+        {"Sacred Gielis Superformula (Visual)", "lsystem_fractal", "sacred-superformula"},
+    };
+    for (size_t s = 0; s < sizeof(kStarters) / sizeof(kStarters[0]); ++s) {
+        if (s == 5) tplMenu->addSeparator();
+        const StarterDef& sd = kStarters[s];
+        tplMenu->addAction(QString::fromLatin1(sd.label), this, [this, sd] {
+            const core::SourceFamily* fam = core::findSourceFamily(sd.familyId);
+            if (!fam || !canvas_) return;
+            const core::json settings =
+                core::familySettings(*fam, sd.presetId, 128.0, 1280, 720);
+            if (!settings.contains("graph")) return;
+            const core::NodeGraph tplGraph = core::NodeGraph::fromJson(settings["graph"]);
+            canvas_->applyGraphContent(tplGraph);
+            canvas_->frameAllNodes();
+            canvas_->notify();
+            refreshNodePanel();
+        });
+    }
+    templatesBtn->setMenu(tplMenu);
+    bar->addWidget(templatesBtn);
 
     auto* hint = new QLabel(
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "

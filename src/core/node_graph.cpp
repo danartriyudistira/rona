@@ -511,6 +511,65 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          boolParam("single_voice", "Single Voice (Choke All)", false),
          boolParam("full_vel", "Full Velocity", false)}));
     out.push_back(audioNode(
+        "bouncing_balls", "Bouncing Balls (Physics MIDI)",
+        {},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float}},
+        {floatParam("balls", "Ball Count", 1.0f, 8.0f, 4.0f),
+         floatParam("gravity", "Gravity", 0.2f, 4.0f, 1.25f),
+         floatParam("bounciness", "Bounciness (Restitution)", 0.30f, 0.96f, 0.78f),
+         choiceParam("scale", "Scale",
+                     {"pentatonic", "minor", "major", "dorian", "pelog", "slendro", "chromatic"},
+                     "pentatonic"),
+         floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
+         floatParam("octave", "Base Octave", 2.0f, 6.0f, 3.0f),
+         boolParam("drum_mode", "Drum Pad Mode (0..7)", false),
+         floatParam("sync_bars", "Reset Cycle (Bars)", 1.0f, 8.0f, 4.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "chorder", "Chorder (Harmony)",
+        {{"in", NodePortType::Midi}},
+        {{"midi", NodePortType::Midi}},
+        {choiceParam("chord_type", "Chord Voicing",
+                     {"triad", "seventh", "ninth", "sus4", "power_5th", "octave_stack",
+                      "gamelan_kempyung"},
+                     "triad"),
+         choiceParam("scale", "Diatonic Scale",
+                     {"minor", "major", "dorian", "phrygian", "pentatonic", "blues",
+                      "pelog", "slendro", "chromatic"},
+                     "minor"),
+         floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
+         floatParam("inversion", "Inversion (0..3)", 0.0f, 3.0f, 0.0f),
+         floatParam("strum", "Strum Spread (ticks)", 0.0f, 120.0f, 0.0f),
+         floatParam("vel_scale", "Voice Velocity Decay", 0.50f, 1.15f, 0.88f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "arpeggiator", "Arpeggiator",
+        {{"in", NodePortType::Midi}},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float}},
+        {choiceParam("mode", "Arp Direction",
+                     {"up", "down", "up_down", "random", "as_played", "chord_pulse"}, "up"),
+         choiceParam("interval", "Arp Rate",
+                     {"8n", "8nt", "16n", "16nt", "32n"}, "16n"),
+         floatParam("octaves", "Octave Range", 1.0f, 4.0f, 2.0f),
+         floatParam("gate", "Note Gate", 0.10f, 0.98f, 0.65f),
+         floatParam("swing", "Swing", 0.0f, 0.65f, 0.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "note_echo", "Note Echo & Ratchet",
+        {{"in", NodePortType::Midi}},
+        {{"midi", NodePortType::Midi}},
+        {floatParam("echoes", "MIDI Echo Repeats", 0.0f, 8.0f, 3.0f),
+         choiceParam("interval", "Echo Delay Grid",
+                     {"4n", "8n", "8nt", "16n", "16nt", "32n"}, "8nt"),
+         floatParam("vel_decay", "Echo Velocity Decay", 0.20f, 0.95f, 0.68f),
+         floatParam("pitch_shift", "Echo Pitch Shift (st)", -12.0f, 12.0f, 0.0f),
+         floatParam("ratchet", "Ratchet Subdivisions", 1.0f, 6.0f, 1.0f),
+         floatParam("chance", "Note Probability", 0.0f, 1.0f, 1.0f),
+         floatParam("humanize", "Humanize Timing/Vel", 0.0f, 1.0f, 0.08f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
         "sequencer", "Multi-Mode Sequencer",
         {{"pad_x", NodePortType::Float},
          {"pad_y", NodePortType::Float},
@@ -1100,12 +1159,15 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
             node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
             node.type == "pumper" || node.type == "metallic" || node.type == "wavetable" ||
             node.type == "transient_shaper" || node.type == "audio_analyze" ||
+            node.type == "bouncing_balls" || node.type == "chorder" ||
+            node.type == "arpeggiator" || node.type == "note_echo" ||
             node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
             return false;
         }
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
-            node.type == "transform" || node.type == "output" || node.type == "frame") {
+            node.type == "transform" || node.type == "color_map" || node.type == "output" ||
+            node.type == "frame") {
             continue;
         }
         if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {

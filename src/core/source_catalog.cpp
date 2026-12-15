@@ -331,6 +331,218 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(drumVisual);
 
+        SourceFamily param3d;
+        param3d.id = "parametric_3d";
+        param3d.name = "Parametric 3D";
+        param3d.section = "video";
+        param3d.engine = "nodes";
+        param3d.generator = "parametric_3d";
+        param3d.defaults = json{{"shape", "torus_knot"},
+                                {"p_wind", 3.0f},
+                                {"q_wind", 5.0f},
+                                {"morph", 0.45f},
+                                {"rot_x", 35.0f},
+                                {"rot_y", 25.0f},
+                                {"speed", 0.8f},
+                                {"scale", 100.0f},
+                                {"line_width", 1.8f},
+                                {"color", "#80FFD2"},
+                                {"secondary_color", "#B18CFF"},
+                                {"backdrop_opacity", 0.0f},
+                                {"background", "#08090C"}};
+        param3d.presets = {
+            preset("torus-knot", "Torus Knot 3:5",
+                   json{{"shape", "torus_knot"}, {"p_wind", 3.0f}, {"q_wind", 5.0f}}),
+            preset("gerstner-ocean", "Gerstner Ocean",
+                   json{{"shape", "gerstner_ocean"}, {"color", "#6EC6FF"}, {"morph", 0.65f}}),
+            preset("mobius-neon", "Mobius Ribbon",
+                   json{{"shape", "mobius_strip"}, {"color", "#FF2E93"}, {"secondary_color", "#80FFD2"}}),
+            preset("supershape-orb", "Supershape 3D",
+                   json{{"shape", "supershape_3d"}, {"p_wind", 4.0f}, {"color", "#FF9F0A"}}),
+        };
+        out.push_back(param3d);
+
+        SourceFamily voronoiFam;
+        voronoiFam.id = "voronoi_plexus";
+        voronoiFam.name = "Voronoi & Plexus";
+        voronoiFam.section = "video";
+        voronoiFam.engine = "nodes";
+        voronoiFam.generator = "voronoi";
+        voronoiFam.defaults = json{{"mode", "plexus_voronoi"},
+                                   {"color", "#80FFD2"},
+                                   {"accent", "#FF9F0A"},
+                                   {"points", 24.0f},
+                                   {"reach", 0.28f},
+                                   {"pulse", 0.25f},
+                                   {"speed", 0.65f},
+                                   {"line_width", 1.6f},
+                                   {"backdrop_opacity", 0.0f},
+                                   {"background", "#08090C"}};
+        voronoiFam.presets = {
+            preset("cyber-plexus", "Cyber Plexus",
+                   json{{"mode", "plexus_only"}, {"points", 32.0f}, {"color", "#80FFD2"}}),
+            preset("voronoi-amber", "Amber Voronoi",
+                   json{{"mode", "voronoi_cells"}, {"color", "#FF9F0A"}, {"accent", "#FFFFFF"}}),
+            preset("constellation", "Constellation",
+                   json{{"mode", "plexus_voronoi"}, {"points", 20.0f}, {"color", "#B18CFF"}}),
+        };
+        out.push_back(voronoiFam);
+
+        SourceFamily metaballsFam;
+        metaballsFam.id = "metaballs";
+        metaballsFam.name = "Liquid Metaballs";
+        metaballsFam.section = "video";
+        metaballsFam.engine = "nodes";
+        metaballsFam.generator = "metaballs";
+        metaballsFam.defaults = json{{"blobs", 7.0f},
+                                     {"radius", 0.45f},
+                                     {"threshold", 0.52f},
+                                     {"spread", 0.55f},
+                                     {"pulse", 0.30f},
+                                     {"speed", 0.85f},
+                                     {"outline_only", false},
+                                     {"color_a", "#80FFD2"},
+                                     {"color_b", "#B18CFF"},
+                                     {"backdrop_opacity", 0.0f}};
+        metaballsFam.presets = {
+            preset("mint-plasma", "Mint Plasma",
+                   json{{"color_a", "#80FFD2"}, {"color_b", "#3A7F6E"}}),
+            preset("contour-topo", "Topographic Contours",
+                   json{{"outline_only", true}, {"blobs", 9.0f}, {"color_a", "#FF9F0A"}}),
+            preset("violet-mercury", "Violet Mercury",
+                   json{{"color_a", "#E6D8FF"}, {"color_b", "#7A1FA2"}, {"radius", 0.55f}}),
+        };
+        out.push_back(metaballsFam);
+
+        SourceFamily rdFam;
+        rdFam.id = "reaction_diffusion";
+        rdFam.name = "Reaction Diffusion";
+        rdFam.section = "video";
+        rdFam.engine = "nodes";
+        rdFam.generator = "reaction_diffusion";
+        rdFam.defaults = json{{"preset", "coral_maze"},
+                              {"color_a", "#80FFD2"},
+                              {"color_b", "#101318"},
+                              {"feed", 0.055f},
+                              {"kill", 0.062f},
+                              {"scale", 2.2f},
+                              {"speed", 1.0f},
+                              {"sharpness", 0.65f},
+                              {"backdrop_opacity", 0.0f}};
+        rdFam.presets = {
+            preset("coral-labyrinth", "Coral Labyrinth",
+                   json{{"preset", "coral_maze"}, {"color_a", "#80FFD2"}}),
+            preset("mitosis-cells", "Mitosis Cells",
+                   json{{"preset", "mitosis_cells"}, {"color_a", "#FF4FA3"}, {"scale", 2.8f}}),
+            preset("pulsing-solitons", "Pulsing Solitons",
+                   json{{"preset", "pulsing_solitons"}, {"color_a", "#FF9F0A"}}),
+        };
+        out.push_back(rdFam);
+
+        SourceFamily lsysFam;
+        lsysFam.id = "lsystem_fractal";
+        lsysFam.name = "L-System & Superformula";
+        lsysFam.section = "video";
+        lsysFam.engine = "nodes";
+        lsysFam.generator = "lsystem";
+        lsysFam.defaults = json{{"mode", "gielis_supershape"},
+                                {"iterations", 4.0f},
+                                {"angle", 28.0f},
+                                {"growth", 0.85f},
+                                {"symmetry", 6.0f},
+                                {"speed", 0.65f},
+                                {"line_width", 1.8f},
+                                {"color", "#80FFD2"},
+                                {"tip_color", "#FF9F0A"},
+                                {"backdrop_opacity", 0.0f},
+                                {"background", "#08090C"}};
+        lsysFam.presets = {
+            preset("sacred-superformula", "Sacred Superformula",
+                   json{{"mode", "gielis_supershape"}, {"symmetry", 6.0f}, {"color", "#80FFD2"}}),
+            preset("fractal-canopy", "Fractal Canopy",
+                   json{{"mode", "fractal_tree"}, {"symmetry", 1.0f}, {"iterations", 5.0f}}),
+            preset("electric-arc", "Electric Lightning",
+                   json{{"mode", "lightning_arc"}, {"symmetry", 5.0f}, {"color", "#B18CFF"}}),
+            preset("crystal-star", "Crystal Snowflake",
+                   json{{"mode", "crystal_snowflake"}, {"symmetry", 6.0f}, {"color", "#6EC6FF"}}),
+        };
+        out.push_back(lsysFam);
+
+        SourceFamily eucGamelan;
+        eucGamelan.id = "euclidean_gamelan";
+        eucGamelan.name = "Euclidean Gamelan AV";
+        eucGamelan.section = "video";
+        eucGamelan.engine = "nodes";
+        eucGamelan.generator = "voronoi";
+        eucGamelan.defaults = json{{"mode", "plexus_voronoi"},
+                                   {"color", "#FF9F0A"},
+                                   {"accent", "#80FFD2"},
+                                   {"points", 22.0f},
+                                   {"reach", 0.30f},
+                                   {"pulse", 0.35f},
+                                   {"speed", 0.55f},
+                                   {"line_width", 1.8f},
+                                   {"backdrop_opacity", 0.0f},
+                                   {"background", "#08090C"}};
+        eucGamelan.presets = {
+            preset("pelog-bronze", "Pelog Bronze Kaleido",
+                   json{{"color", "#FF9F0A"}, {"accent", "#80FFD2"}, {"points", 22.0f}}),
+            preset("tibetan-mandala", "Tibetan Mandala",
+                   json{{"color", "#B18CFF"}, {"accent", "#FFE4B5"}, {"points", 18.0f}}),
+        };
+        out.push_back(eucGamelan);
+
+        SourceFamily acidTunnel;
+        acidTunnel.id = "acid_tunnel";
+        acidTunnel.name = "Acid Model-D Tunnel AV";
+        acidTunnel.section = "video";
+        acidTunnel.engine = "nodes";
+        acidTunnel.generator = "parametric_3d";
+        acidTunnel.defaults = json{{"shape", "torus_knot"},
+                                   {"p_wind", 3.0f},
+                                   {"q_wind", 5.0f},
+                                   {"morph", 0.50f},
+                                   {"rot_x", 35.0f},
+                                   {"rot_y", 25.0f},
+                                   {"speed", 0.95f},
+                                   {"scale", 85.0f},
+                                   {"line_width", 2.0f},
+                                   {"color", "#80FFD2"},
+                                   {"secondary_color", "#FF2E93"},
+                                   {"backdrop_opacity", 0.0f},
+                                   {"background", "#08090C"}};
+        acidTunnel.presets = {
+            preset("berlin-303", "Berlin 303 Tunnel",
+                   json{{"shape", "torus_knot"}, {"color", "#80FFD2"}, {"secondary_color", "#FF2E93"}}),
+            preset("mobius-rave", "Mobius Acid Rave",
+                   json{{"shape", "mobius_strip"}, {"color", "#FF9F0A"}, {"secondary_color", "#B18CFF"}}),
+        };
+        out.push_back(acidTunnel);
+
+        SourceFamily physPlucks;
+        physPlucks.id = "physics_plucks";
+        physPlucks.name = "Bouncing Plucks & Ribbon AV";
+        physPlucks.section = "video";
+        physPlucks.engine = "nodes";
+        physPlucks.generator = "audio_ribbon";
+        physPlucks.defaults = json{{"mode", "ribbon_3d"},
+                                   {"color_a", "#80FFD2"},
+                                   {"color_b", "#B18CFF"},
+                                   {"layers", 6.0f},
+                                   {"amp", 1.15f},
+                                   {"thickness", 2.2f},
+                                   {"speed", 1.0f},
+                                   {"glow", 0.60f},
+                                   {"backdrop_opacity", 0.0f},
+                                   {"background", "#08090C"}};
+        physPlucks.presets = {
+            preset("karplus-waves", "Karplus Granular Waves",
+                   json{{"mode", "ribbon_3d"}, {"color_a", "#80FFD2"}, {"color_b", "#B18CFF"}}),
+            preset("laser-lissajous", "Laser Lissajous Plucks",
+                   json{{"mode", "lissajous_xy"}, {"color_a", "#5DFF00"}, {"color_b", "#80FFD2"}}),
+        };
+        out.push_back(physPlucks);
+
         return out;
     }();
     return families;
@@ -495,6 +707,210 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         graph.setExposed(2, "kit_seed", true);
         graph.setExposed(2, "speed", true);
         graph.setExposed(4, "color", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    auto makeNode = [](uint32_t id, const char* type, float x, float y) {
+        NodeGraphNode n;
+        n.id = id;
+        n.type = type;
+        n.x = x;
+        n.y = y;
+        if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
+        return n;
+    };
+
+    if (family.id == "euclidean_gamelan") {
+        // Euclidean Sequencer -> Chorder (Gamelan Kempyung) -> Metallic Resonator -> Freeverb -> Audio Out
+        // + Voronoi/Plexus -> Kaleidoscope -> Output
+        NodeGraphNode euc = makeNode(1, "euclidean_sequencer", 60.0f, 60.0f);
+        euc.params["steps0"] = 16.0f;
+        euc.params["onsets0"] = 5.0f;
+        euc.params["note0"] = 50.0f;
+        euc.params["steps1"] = 12.0f;
+        euc.params["onsets1"] = 3.0f;
+        euc.params["note1"] = 57.0f;
+        euc.params["steps2"] = 8.0f;
+        euc.params["onsets2"] = 3.0f;
+        euc.params["note2"] = 62.0f;
+        euc.params["steps3"] = 10.0f;
+        euc.params["onsets3"] = 2.0f;
+        euc.params["note3"] = 69.0f;
+
+        NodeGraphNode chorder = makeNode(2, "chorder", 400.0f, 60.0f);
+        chorder.params["chord_type"] = "gamelan_kempyung";
+        chorder.params["scale"] = "pelog";
+        chorder.params["strum"] = 24.0f;
+
+        NodeGraphNode metallic = makeNode(3, "metallic", 660.0f, 60.0f);
+        metallic.params["material"] =
+            (presetId == "tibetan-mandala") ? "tibetan_bowl" : "gamelan_bronze";
+        metallic.params["decay"] = 2.1f;
+
+        NodeGraphNode verb = makeNode(4, "reverb", 920.0f, 60.0f);
+        verb.params["room_size"] = 0.84f;
+        verb.params["wet"] = 0.42f;
+
+        NodeGraphNode audOut = makeNode(5, "audio_output", 1180.0f, 60.0f);
+        audOut.params["gain"] = 0.88f;
+
+        NodeGraphNode vor = makeNode(6, "voronoi", 400.0f, 320.0f);
+        vor.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode kal = makeNode(7, "kaleidoscope", 680.0f, 320.0f);
+        kal.params["segments"] = 6.0f;
+        kal.params["speed"] = 0.35f;
+
+        NodeGraphNode out = makeNode(8, "output", 960.0f, 320.0f);
+
+        graph.nodes = {euc, chorder, metallic, verb, audOut, vor, kal, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "midi", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+            NodeGraphCable{3, "env", 6, "pulse"},
+            NodeGraphCable{6, "out", 7, "in"},
+            NodeGraphCable{1, "mod", 7, "angle"},
+            NodeGraphCable{7, "out", 8, "in"},
+        };
+        graph.setExposed(3, "material", true);
+        graph.setExposed(3, "decay", true);
+        graph.setExposed(4, "wet", true);
+        graph.setExposed(6, "color", true);
+        graph.setExposed(7, "segments", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "acid_tunnel") {
+        // M185 Sequencer -> Note Echo -> Model D Moog Synth -> Sidechain Pumper -> Audio Out
+        // + Parametric 3D -> Feedback Trails (Infinite Tunnel) -> Output
+        NodeGraphNode m185 = makeNode(1, "m185_sequencer", 60.0f, 60.0f);
+        m185.params["preset"] = "acid_303";
+        m185.params["interval"] = "16n";
+        m185.params["octave"] = 2.0f;
+
+        NodeGraphNode echo = makeNode(2, "note_echo", 390.0f, 60.0f);
+        echo.params["echoes"] = 2.0f;
+        echo.params["interval"] = "8nt";
+        echo.params["vel_decay"] = 0.62f;
+
+        NodeGraphNode moog = makeNode(3, "model_d", 650.0f, 60.0f);
+        moog.params["cutoff"] = 950.0f;
+        moog.params["resonance"] = 0.58f;
+        moog.params["filter_drive"] = 0.35f;
+        moog.params["filter_env"] = 0.72f;
+
+        NodeGraphNode pump = makeNode(4, "pumper", 910.0f, 60.0f);
+        pump.params["interval"] = "4n";
+        pump.params["amount"] = 0.72f;
+
+        NodeGraphNode audOut = makeNode(5, "audio_output", 1170.0f, 60.0f);
+        audOut.params["gain"] = 0.85f;
+
+        NodeGraphNode p3d = makeNode(6, "parametric_3d", 400.0f, 320.0f);
+        p3d.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode trails = makeNode(7, "trails", 690.0f, 320.0f);
+        trails.params["mode"] = "infinite_tunnel";
+        trails.params["decay"] = 0.76f;
+        trails.params["echoes"] = 6.0f;
+        trails.params["zoom"] = 90.0f;
+        trails.params["rotation"] = 9.0f;
+
+        NodeGraphNode out = makeNode(8, "output", 960.0f, 320.0f);
+
+        graph.nodes = {m185, echo, moog, pump, audOut, p3d, trails, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "midi", 3, "in"},
+            NodeGraphCable{1, "mod", 3, "cutoff"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+            NodeGraphCable{3, "env", 6, "morph"},
+            NodeGraphCable{6, "out", 7, "in"},
+            NodeGraphCable{4, "env", 7, "zoom"},
+            NodeGraphCable{7, "out", 8, "in"},
+        };
+        graph.setExposed(1, "preset", true);
+        graph.setExposed(3, "cutoff", true);
+        graph.setExposed(3, "resonance", true);
+        graph.setExposed(6, "shape", true);
+        graph.setExposed(7, "decay", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "physics_plucks") {
+        // Bouncing Balls -> Arpeggiator -> Karplus-Strong Pluck -> Live Granulator -> Multitap Delay -> Audio Out
+        // + Audio Ribbon + Metaballs -> Blend -> Output
+        NodeGraphNode balls = makeNode(1, "bouncing_balls", 60.0f, 60.0f);
+        balls.params["balls"] = 4.0f;
+        balls.params["gravity"] = 1.3f;
+        balls.params["bounciness"] = 0.80f;
+        balls.params["scale"] = "pentatonic";
+
+        NodeGraphNode arp = makeNode(2, "arpeggiator", 380.0f, 60.0f);
+        arp.params["mode"] = "up_down";
+        arp.params["interval"] = "16n";
+        arp.params["octaves"] = 2.0f;
+
+        NodeGraphNode pluck = makeNode(3, "karplus_strong", 640.0f, 60.0f);
+        pluck.params["feedback"] = 0.988f;
+        pluck.params["filter"] = 0.85f;
+
+        NodeGraphNode gran = makeNode(4, "granulator", 900.0f, 60.0f);
+        gran.params["octaves"] = true;
+        gran.params["wet"] = 0.42f;
+
+        NodeGraphNode audOut = makeNode(5, "audio_output", 1160.0f, 60.0f);
+        audOut.params["gain"] = 0.88f;
+
+        NodeGraphNode ribbon = makeNode(6, "audio_ribbon", 400.0f, 300.0f);
+        ribbon.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode meta = makeNode(7, "metaballs", 400.0f, 480.0f);
+        meta.params["outline_only"] = true;
+        meta.params["blobs"] = 6.0f;
+
+        NodeGraphNode blend = makeNode(8, "blend", 700.0f, 380.0f);
+        blend.params["mode"] = "add";
+        blend.params["opacity"] = 0.85f;
+
+        NodeGraphNode out = makeNode(9, "output", 960.0f, 380.0f);
+
+        graph.nodes = {balls, arp, pluck, gran, audOut, ribbon, meta, blend, out};
+        graph.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "midi", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+            NodeGraphCable{4, "out", 6, "audio"},
+            NodeGraphCable{3, "env", 6, "amp"},
+            NodeGraphCable{1, "mod", 7, "pulse"},
+            NodeGraphCable{6, "out", 8, "a"},
+            NodeGraphCable{7, "out", 8, "b"},
+            NodeGraphCable{8, "out", 9, "in"},
+        };
+        graph.setExposed(1, "gravity", true);
+        graph.setExposed(1, "bounciness", true);
+        graph.setExposed(3, "feedback", true);
+        graph.setExposed(4, "wet", true);
+        graph.setExposed(6, "mode", true);
 
         return json{{"graph", graph.toJson()},
                     {"width", width},

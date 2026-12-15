@@ -34,6 +34,7 @@
 #include "core/drum_sequencer.h"
 #include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
+#include "core/midi_fx.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
 #include "core/syntetika_modules.h"
@@ -348,12 +349,20 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 core::PumperEngine pEng;
                 pEng.configure(pCfg);
                 floatOutputs[node.id] = pEng.evaluateAtBeat(beat);
+            } else if (node.type == "bouncing_balls") {
+                core::BouncingBallsConfig bCfg = core::bouncingBallsConfigFromJson(params);
+                core::BouncingBallsEngine bEng;
+                bEng.configure(bCfg);
+                float maxH = 0.0f;
+                for (int b = 0; b < bCfg.num_balls; ++b)
+                    maxH = std::max(maxH, bEng.ballHeightAtBeat(b, beat));
+                floatOutputs[node.id] = maxH;
             } else if (node.type == "synth" || node.type == "drum_synth" ||
                        node.type == "drum_player" || node.type == "karplus_strong" ||
                        node.type == "model_d" || node.type == "granulator" ||
                        node.type == "stutter" || node.type == "metallic" ||
                        node.type == "wavetable" || node.type == "transient_shaper" ||
-                       node.type == "audio_analyze") {
+                       node.type == "audio_analyze" || node.type == "arpeggiator") {
                 // Evaluate instrument envelope follower at the current beat for visual modulation.
                 // Every beat (quarter note) and every triggered 16th/ratchet step produces a
                 // punchy exponential visual envelope pulse.
@@ -1851,6 +1860,10 @@ struct AudioNodeState {
     core::WavetableSynthEngine wavetable;
     core::TransientShaperEngine transientShaper;
     core::AudioAnalyzeEngine audioAnalyze;
+    core::BouncingBallsEngine bouncingBalls;
+    core::ChorderEngine chorder;
+    core::ArpeggiatorEngine arpeggiator;
+    core::NoteEchoEngine noteEcho;
     std::array<core::SampleMidiEvent, 128> midiBlockEvents{};
     size_t midiBlockEventCount = 0;
     size_t midiEventCursor = 0;
@@ -2182,6 +2195,93 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             }
         }
 
+        // Evaluate Bouncing Balls & topological MIDI FX chains (Chorder -> Arpeggiator -> NoteEcho)
+        // in `compiled.order` so multi-stage MIDI -> MIDI -> Synth/MIDI-Out pipelines stay sample-accurate.
+        for (size_t index : compiled.order) {
+            if (index >= graph.nodes.size()) continue;
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "bouncing_balls" && node.type != "chorder" &&
+                node.type != "arpeggiator" && node.type != "note_echo") {
+                continue;
+            }
+            AudioNodeState& state = states[index];
+            std::vector<core::ScheduledMidiEvent> outEvents;
+
+            if (node.type == "bouncing_balls") {
+                state.bouncingBalls.configure(core::bouncingBallsConfigFromJson(node.params));
+                float modOut = 0.0f;
+                state.bouncingBalls.evaluateTickRange(startTick, endTick, kPpq, outEvents, modOut);
+                state.seqModOut = modOut;
+            } else {
+                std::vector<core::ScheduledMidiEvent> inEvents;
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt != compiled.inputs.end()) {
+                    const auto cit = nodeIt->second.find("in");
+                    if (cit != nodeIt->second.end() && cit->second < states.size()) {
+                        const AudioNodeState& srcState = states[cit->second];
+                        inEvents.reserve(srcState.midiBlockEventCount);
+                        for (size_t e = 0; e < srcState.midiBlockEventCount; ++e) {
+                            inEvents.push_back(srcState.midiBlockEvents[e].event);
+                        }
+                    }
+                }
+                if (node.type == "chorder") {
+                    state.chorder.configure(core::chorderConfigFromJson(node.params));
+                    state.chorder.processBlock(startTick, endTick, inEvents, outEvents);
+                } else if (node.type == "arpeggiator") {
+                    state.arpeggiator.configure(core::arpeggiatorConfigFromJson(node.params));
+                    float modOut = 0.0f;
+                    state.arpeggiator.processBlock(startTick, endTick, kPpq, inEvents, outEvents,
+                                                   modOut);
+                    state.seqModOut = modOut;
+                } else if (node.type == "note_echo") {
+                    state.noteEcho.configure(core::noteEchoConfigFromJson(node.params));
+                    state.noteEcho.processBlock(startTick, endTick, kPpq, inEvents, outEvents);
+                }
+            }
+
+            state.midiBlockEventCount = 0;
+            state.midiEventCursor = 0;
+            const double tickSpan =
+                static_cast<double>(std::max<uint64_t>(1u, endTick - startTick));
+
+            for (const core::ScheduledMidiEvent& sev : outEvents) {
+                if (state.midiBlockEventCount < state.midiBlockEvents.size()) {
+                    const double rel =
+                        (sev.execute_tick > startTick)
+                            ? static_cast<double>(sev.execute_tick - startTick) / tickSpan
+                            : 0.0;
+                    const uint32_t sampleOff = static_cast<uint32_t>(std::clamp<int>(
+                        static_cast<int>(std::lround(rel * static_cast<double>(left.size()))), 0,
+                        static_cast<int>(left.size()) - 1));
+                    state.midiBlockEvents[state.midiBlockEventCount++] =
+                        core::SampleMidiEvent{sampleOff, sev};
+                }
+                if (sev.type == core::ScheduledMidiEvent::Type::NoteOn && sev.data2 > 0) {
+                    state.midiPitch = sev.data1;
+                    state.midiVelocity = static_cast<float>(sev.data2) / 127.0f;
+                    state.midiEnv = 0.01f;
+                } else if (sev.type == core::ScheduledMidiEvent::Type::NoteOff &&
+                           state.midiPitch == static_cast<int>(sev.data1)) {
+                    state.midiPitch = -1;
+                }
+                for (const RoutedMidi& route : routes) {
+                    if (route.source != index) continue;
+                    MidiEvent outEv;
+                    outEv.beat =
+                        static_cast<double>(sev.execute_tick) / static_cast<double>(kPpq);
+                    outEv.destination = route.destination;
+                    const uint8_t ch = sev.channel & 0x0Fu;
+                    outEv.bytes[0] = static_cast<uint8_t>(
+                        (sev.type == core::ScheduledMidiEvent::Type::NoteOn ? 0x90u : 0x80u) | ch);
+                    outEv.bytes[1] = sev.data1 & 0x7Fu;
+                    outEv.bytes[2] = sev.data2 & 0x7Fu;
+                    outEv.length = 3;
+                    events.push_back(outEv);
+                }
+            }
+        }
+
         for (const RoutedMidi& route : routes) {
             const core::NodeGraphNode& destination = graph.nodes[route.destination];
             const std::string device =
@@ -2296,7 +2396,8 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
         if (portIdx < 0 || static_cast<size_t>(portIdx) >= graph.nodes.size()) return false;
         const std::string& t = graph.nodes[static_cast<size_t>(portIdx)].type;
         return t == "sequencer" || t == "drum_sequencer" || t == "euclidean_sequencer" ||
-               t == "m185_sequencer";
+               t == "m185_sequencer" || t == "bouncing_balls" || t == "chorder" ||
+               t == "arpeggiator" || t == "note_echo";
     };
 
     std::vector<PreparedAudioOp> ops;
@@ -2320,7 +2421,9 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                           ? WaveKind::Saw
                           : WaveKind::Sine;
             op.p0 = paramFloat(params, "gain", 0.35f);
-        } else if (node.type == "drum_sequencer") {
+        } else if (node.type == "drum_sequencer" || node.type == "bouncing_balls" ||
+                   node.type == "chorder" || node.type == "arpeggiator" ||
+                   node.type == "note_echo") {
             op.kind = AudioOpKind::DrumSequencer;
         } else if (node.type == "euclidean_sequencer") {
             op.kind = AudioOpKind::EuclideanSequencer;
