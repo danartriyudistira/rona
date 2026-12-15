@@ -231,6 +231,66 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("duty", "Duty", 0.05f, 0.95f, 0.25f),
          floatParam("fade", "Softness", 0.0f, 1.0f, 0.15f),
          boolParam("invert", "Invert", false)}));
+    out.push_back(visualNode(
+        "audio_ribbon", "Audio Ribbon / Lissajous",
+        {{"audio", NodePortType::Audio},
+         {"amp", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Render Mode", {"ribbon_3d", "lissajous_xy", "harmonic_waves"},
+                     "ribbon_3d"),
+         colorParam("color_a", "Primary Color", "#80FFD2"),
+         colorParam("color_b", "Secondary Color", "#B18CFF"),
+         floatParam("layers", "Ribbon Layers", 1.0f, 12.0f, 5.0f),
+         floatParam("amp", "Amplitude / Spread", 0.1f, 3.0f, 1.0f),
+         floatParam("thickness", "Line Width", 0.5f, 8.0f, 2.2f),
+         floatParam("speed", "Phase Speed", 0.0f, 4.0f, 1.0f),
+         floatParam("glow", "Neon Glow", 0.0f, 1.0f, 0.55f),
+         floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 0.0f),
+         colorParam("background", "Background", "#08090C")}));
+    out.push_back(visualNode(
+        "reaction_diffusion", "Reaction Diffusion",
+        {{"feed", NodePortType::Float},
+         {"kill", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("preset", "Pattern Regime",
+                     {"coral_maze", "mitosis_cells", "worms_stripes", "pulsing_solitons"},
+                     "coral_maze"),
+         colorParam("color_a", "Cell Color", "#80FFD2"),
+         colorParam("color_b", "Substrate Color", "#101318"),
+         floatParam("feed", "Feed Rate (F)", 0.01f, 0.10f, 0.055f),
+         floatParam("kill", "Kill Rate (k)", 0.03f, 0.08f, 0.062f),
+         floatParam("scale", "Cellular Scale", 0.5f, 6.0f, 2.2f),
+         floatParam("speed", "Growth Speed", 0.0f, 4.0f, 1.0f),
+         floatParam("sharpness", "Edge Sharpness", 0.1f, 1.0f, 0.65f),
+         floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "voronoi", "Voronoi / Plexus Network",
+        {{"pulse", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Topology Mode",
+                     {"plexus_voronoi", "voronoi_cells", "plexus_only", "delaunay_mesh"},
+                     "plexus_voronoi"),
+         colorParam("color", "Line / Cell Color", "#80FFD2"),
+         colorParam("accent", "Node Accent Color", "#FF9F0A"),
+         floatParam("points", "Seed Points", 6.0f, 64.0f, 24.0f),
+         floatParam("reach", "Plexus Reach", 0.08f, 0.65f, 0.28f),
+         floatParam("pulse", "Beat Expansion", 0.0f, 1.0f, 0.25f),
+         floatParam("speed", "Drift Speed", 0.0f, 3.0f, 0.65f),
+         floatParam("line_width", "Line Width", 0.5f, 6.0f, 1.6f),
+         floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 0.0f),
+         colorParam("background", "Background", "#08090C")}));
+    out.push_back(visualNode(
+        "fx_glitch", "Visual FX (Glitch / Halftone)",
+        {{"in", NodePortType::Texture},
+         {"amount", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Effect Mode",
+                     {"rgb_glitch", "slice_glitch", "halftone", "ripple", "twirl", "bloom"},
+                     "rgb_glitch"),
+         floatParam("amount", "Amount / Intensity", 0.0f, 1.0f, 0.45f),
+         floatParam("frequency", "Slice / Dot Density", 2.0f, 64.0f, 16.0f),
+         floatParam("speed", "Animation Speed", 0.0f, 4.0f, 1.0f),
+         floatParam("mix", "Dry / Wet Mix", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
 
@@ -279,10 +339,14 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         {{"midi", NodePortType::Midi},
          {"mod", NodePortType::Float},
          {"step", NodePortType::Float}},
-        {choiceParam("pattern_style", "Pattern Style",
+        {choiceParam("pattern_style", "Groove / Genre",
                      {"syntetika_808", "four_on_floor", "breakbeat", "trap_hat",
-                      "gamelan_ketawang", "custom_grid"},
+                      "gamelan_ketawang", "rock_pop", "funk_breaks", "hip_hop",
+                      "electronic", "latin_caribbean", "brazil", "mena_arabic",
+                      "india_tabla", "africa_world", "jazz_swing", "custom_grid"},
                      "syntetika_808"),
+         choiceParam("groove_part", "Arrangement Part (A/B/C)",
+                     {"part_a", "part_b", "part_c"}, "part_a"),
          choiceParam("step_interval", "Step Interval",
                      {"4n", "4nt", "8n", "8nt", "16n", "16nt", "32n", "32nt", "64n"}, "16n"),
          floatParam("measures", "Measures", 1.0f, 4.0f, 1.0f),
@@ -572,6 +636,68 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("attack", "Duck Attack", 0.005f, 0.45f, 0.05f),
          floatParam("curve", "Recovery Curve", -1.0f, 1.0f, -0.45f)}));
     out.push_back(audioNode(
+        "metallic", "Metallic Resonator",
+        {{"in", NodePortType::Midi},
+         {"decay_mod", NodePortType::Float},
+         {"hardness_mod", NodePortType::Float},
+         {"inharm_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("material", "Modal Material",
+                     {"gamelan_bronze", "tibetan_bowl", "tubular_bell", "kalimba_tine",
+                      "steel_plate"},
+                     "gamelan_bronze"),
+         floatParam("inharmonicity", "Inharmonicity", 0.0f, 1.0f, 0.45f),
+         floatParam("strike_hardness", "Strike Hardness", 0.0f, 1.0f, 0.65f),
+         floatParam("decay", "Modal Decay (s)", 0.1f, 6.0f, 1.6f),
+         floatParam("damping", "High-Mode Damping", 0.0f, 1.0f, 0.35f),
+         floatParam("detune", "Ombak Shimmer Detune", 0.0f, 1.0f, 0.18f),
+         floatParam("gain", "Gain", 0.0f, 1.5f, 0.75f)}));
+    out.push_back(audioNode(
+        "wavetable", "Wavetable Synth",
+        {{"in", NodePortType::Midi},
+         {"pos_mod", NodePortType::Float},
+         {"warp_mod", NodePortType::Float},
+         {"cutoff_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("table", "Wavetable Bank",
+                     {"basic_shapes", "formant_vocal", "pwm_pulse", "fm_metallic",
+                      "harmonic_organ", "digital_grit"},
+                     "basic_shapes"),
+         floatParam("wave_pos", "Wave Morph Pos", 0.0f, 1.0f, 0.35f),
+         floatParam("warp", "Phase Warp / Bend", -1.0f, 1.0f, 0.0f),
+         floatParam("unison", "Unison Voices", 1.0f, 4.0f, 2.0f),
+         floatParam("detune", "Unison Detune", 0.0f, 1.0f, 0.22f),
+         floatParam("cutoff", "SVF Cutoff (Hz)", 40.0f, 12000.0f, 2800.0f),
+         floatParam("resonance", "SVF Resonance", 0.0f, 0.95f, 0.30f),
+         floatParam("env_mod", "Filter Env Depth", 0.0f, 1.0f, 0.50f),
+         floatParam("attack", "Attack", 0.001f, 2.0f, 0.008f),
+         floatParam("decay", "Decay", 0.01f, 2.0f, 0.25f),
+         floatParam("sustain", "Sustain", 0.0f, 1.0f, 0.55f),
+         floatParam("release", "Release", 0.005f, 4.0f, 0.22f),
+         floatParam("gain", "Gain", 0.0f, 1.5f, 0.65f)}));
+    out.push_back(audioNode(
+        "transient_shaper", "Transient Shaper",
+        {{"in", NodePortType::Audio},
+         {"attack_mod", NodePortType::Float},
+         {"sustain_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {floatParam("attack", "Attack Punch (-/+)", -1.0f, 1.0f, 0.45f),
+         floatParam("sustain", "Sustain Tail (-/+)", -1.0f, 1.0f, 0.15f),
+         floatParam("speed", "Detector Speed", 0.2f, 3.0f, 1.0f),
+         boolParam("clip_guard", "Soft Clip Guard", true),
+         floatParam("gain", "Output Gain", 0.0f, 2.0f, 1.0f)}));
+    out.push_back(audioNode(
+        "audio_analyze", "Audio Analyze",
+        {{"in", NodePortType::Audio}},
+        {{"out", NodePortType::Float}},
+        {choiceParam("band", "Extracted Signal",
+                     {"onset", "sub_bass", "mid", "high", "rms"}, "onset"),
+         floatParam("sensitivity", "Sensitivity", 0.2f, 4.0f, 1.6f),
+         floatParam("smoothing", "Release Smoothing", 0.0f, 0.98f, 0.65f)}));
+    out.push_back(audioNode(
         "audio_loop", "Audio Loop", {}, {{"out", NodePortType::Audio}},
         {choiceParam("mode", "Warp mode", {"repitch", "stretch"}, "stretch"),
          floatParam("original_bpm", "Original BPM", 20.0f, 300.0f, 120.0f),
@@ -841,7 +967,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
             node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
             node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||
             node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
-            node.type == "pumper" ||
+            node.type == "pumper" || node.type == "metallic" || node.type == "wavetable" ||
+            node.type == "transient_shaper" || node.type == "audio_analyze" ||
             node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
             return false;
         }

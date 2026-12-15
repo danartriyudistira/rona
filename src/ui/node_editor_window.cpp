@@ -1,5 +1,6 @@
 #include "core/drum_player.h"
 #include "core/drum_sequencer.h"
+#include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
@@ -79,7 +80,9 @@ int defaultNodeWidth(const std::string& type) {
     if (type == "drum_player") return 260;
     if (type == "synth" || type == "drum_synth" || type == "karplus_strong" ||
         type == "model_d" || type == "granulator" || type == "stutter" ||
-        type == "reverb" || type == "multitap_delay" || type == "pumper")
+        type == "reverb" || type == "multitap_delay" || type == "pumper" ||
+        type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
+        type == "audio_analyze")
         return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
@@ -91,7 +94,9 @@ int defaultNodeHeight(const std::string& type) {
     if (type == "drum_player") return 185;
     if (type == "synth" || type == "drum_synth" || type == "karplus_strong" ||
         type == "model_d" || type == "granulator" || type == "stutter" ||
-        type == "reverb" || type == "multitap_delay" || type == "pumper")
+        type == "reverb" || type == "multitap_delay" || type == "pumper" ||
+        type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
+        type == "audio_analyze")
         return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
@@ -3424,6 +3429,53 @@ private:
                 bodyR.left() + static_cast<int>(std::fmod(previewPhase_ * 2.0, 1.0) * bodyR.width());
             painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
             painter.drawLine(curX, bodyR.top(), curX, bodyR.bottom());
+        } else if (node.type == "metallic") {
+            const QString mat = thumbStr(node.params, "material", "gamelan_bronze").toUpper();
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("MODAL · %1").arg(mat));
+            const int partials = 8;
+            const int pw = std::max(4, (bodyR.width() - (partials - 1) * 3) / partials);
+            for (int p = 0; p < partials; ++p) {
+                const double hFrac = std::exp(-p * 0.25) *
+                                     (0.75 + 0.25 * std::sin(previewPhase_ * 10.0 + p * 1.4));
+                const int bh = std::max(3, static_cast<int>(bodyR.height() * hFrac));
+                const QRect br(bodyR.left() + p * (pw + 3), bodyR.bottom() - bh, pw, bh);
+                painter.fillRect(br, (p & 1) ? QColor("#FF9F0A") : QColor("#80FFD2"));
+            }
+        } else if (node.type == "wavetable") {
+            const QString tbl = thumbStr(node.params, "table", "basic_shapes").toUpper();
+            const float wPos = thumbFloat(node.params, "wave_pos", 0.35f);
+            const float warp = thumbFloat(node.params, "warp", 0.0f);
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("WT · %1 · POS %2%").arg(tbl).arg(static_cast<int>(wPos * 100)));
+            core::WavetableSynthConfig wCfg = core::wavetableSynthConfigFromJson(node.params);
+            QPainterPath path;
+            for (int x = 0; x <= bodyR.width(); x += 2) {
+                const double ph = static_cast<double>(x) / std::max(1, bodyR.width());
+                const float s = core::WavetableSynthEngine::sampleWavetable(wCfg.table, ph, wPos, warp);
+                const double y = bodyR.center().y() - s * (bodyR.height() * 0.42);
+                if (x == 0) path.moveTo(bodyR.left() + x, y);
+                else path.lineTo(bodyR.left() + x, y);
+            }
+            painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+            painter.drawPath(path);
+        } else if (node.type == "transient_shaper" || node.type == "audio_analyze") {
+            const bool isAnalyze = (node.type == "audio_analyze");
+            const QString subTitle =
+                isAnalyze ? QStringLiteral("ANALYZE · %1")
+                                .arg(thumbStr(node.params, "band", "onset").toUpper())
+                          : QStringLiteral("TRANSIENT · ATT %1 / SUS %2")
+                                .arg(static_cast<int>(thumbFloat(node.params, "attack", 0.45f) * 100))
+                                .arg(static_cast<int>(thumbFloat(node.params, "sustain", 0.15f) * 100));
+            painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter, subTitle);
+            const int bands = 8;
+            const int bw = std::max(4, (bodyR.width() - (bands - 1) * 3) / bands);
+            for (int b = 0; b < bands; ++b) {
+                const double lv = 0.25 + 0.72 * std::fabs(std::sin(previewPhase_ * 7.0 + b * 0.85));
+                const int bh = std::max(3, static_cast<int>(bodyR.height() * lv));
+                const QRect br(bodyR.left() + b * (bw + 3), bodyR.bottom() - bh, bw, bh);
+                painter.fillRect(br, (b < 2) ? QColor("#FF9F0A") : QColor("#80FFD2"));
+            }
         }
 
         painter.restore();
@@ -3738,7 +3790,9 @@ private:
                 (node.type == "karplus_strong" || node.type == "model_d" ||
                  node.type == "granulator" || node.type == "stutter" ||
                  node.type == "reverb" || node.type == "multitap_delay" ||
-                 node.type == "pumper"))
+                 node.type == "pumper" || node.type == "metallic" ||
+                 node.type == "wavetable" || node.type == "transient_shaper" ||
+                 node.type == "audio_analyze"))
                 paintSyntetikaAudioCard(painter, node, rect, portRows);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
@@ -4991,8 +5045,52 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(lockBar);
     }
 
-    // Syntetika-Studio StepSequencer ("drum_sequencer") interactive toolbar + UIGrid matrix
+    // Syntetika-Studio StepSequencer + Infinite DrumPatterns ("drum_sequencer") toolbar + UIGrid
     if (node->type == "drum_sequencer") {
+        // Infinite DrumPatterns Part A (Verse) / Part B (Bridge) / Part C (Chorus+Fill) bar
+        const std::string activePart = node->params.value("groove_part", std::string("part_a"));
+        auto* partBar = new QWidget(this);
+        auto* partLayout = new QHBoxLayout(partBar);
+        partLayout->setContentsMargins(0, 0, 0, 2);
+        partLayout->setSpacing(3);
+        struct PartDef {
+            const char* key;
+            const char* label;
+        };
+        static constexpr PartDef kParts[3] = {
+            {"part_a", "Part A (Verse)"},
+            {"part_b", "Part B (Bridge)"},
+            {"part_c", "Part C (Chorus+Fill)"}};
+        for (const PartDef& pd : kParts) {
+            auto* pBtn = new QPushButton(QString::fromLatin1(pd.label), partBar);
+            pBtn->setCheckable(true);
+            pBtn->setChecked(activePart == pd.key);
+            pBtn->setFixedHeight(21);
+            pBtn->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+                "color:#A7ADB4;font-size:9px;font-weight:600;padding:1px 5px;}"
+                "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"
+                "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
+            connect(pBtn, &QPushButton::clicked, this,
+                    [this, id = node->id, partKey = std::string(pd.key)] {
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                            target->params["groove_part"] = partKey;
+                            if (target->params.value("pattern_style", std::string()) ==
+                                "custom_grid") {
+                                target->params["pattern_style"] = "syntetika_808";
+                            }
+                            if (target->data.is_object()) {
+                                target->data.erase("grid");
+                                target->data.erase("meta_masks");
+                            }
+                        }
+                        canvas_->notify();
+                        refreshNodePanel();
+                    });
+            partLayout->addWidget(pBtn, 1);
+        }
+        paramForm_->addRow(partBar);
+
         auto* actionBar = new QWidget(this);
         auto* actionLayout = new QHBoxLayout(actionBar);
         actionLayout->setContentsMargins(0, 0, 0, 4);

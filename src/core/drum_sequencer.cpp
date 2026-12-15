@@ -285,72 +285,233 @@ void DrumSequencerEngine::applyPresetPattern(const std::string& style, uint32_t 
     const float norm = stepVelocityLevel(StepVelocityType::Normal);
     const float acc = stepVelocityLevel(StepVelocityType::Accent);
 
-    // Row mapping (matching assets/drums/drums.json):
-    // 0: Kick A, 1: Clap A, 2: HatClosed A, 3: HatOpen A,
-    // 4: Kick B, 5: Snare A, 6: HatClosed B, 7: Perc A
-    for (int c = 0; c < cols; ++c) {
-        const int s16 = c % 16;
-        if (style == "four_on_floor") {
-            if (s16 % 4 == 0) config_.grid[0][static_cast<size_t>(c)] = acc;
-            if (s16 == 4 || s16 == 12) {
-                config_.grid[1][static_cast<size_t>(c)] = norm;
-                config_.grid[5][static_cast<size_t>(c)] = acc;
-            }
-            if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
-            if (s16 % 4 == 2) config_.grid[3][static_cast<size_t>(c)] = norm;
-            if (s16 == 7 || s16 == 15) config_.grid[7][static_cast<size_t>(c)] = ghost;
-        } else if (style == "breakbeat") {
-            if (s16 == 0 || s16 == 10) config_.grid[0][static_cast<size_t>(c)] = acc;
-            if (s16 == 6) config_.grid[4][static_cast<size_t>(c)] = norm;
-            if (s16 == 4 || s16 == 12) config_.grid[5][static_cast<size_t>(c)] = acc;
-            if (s16 == 7 || s16 == 9 || s16 == 15)
-                config_.grid[5][static_cast<size_t>(c)] = ghost;
-            if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
-            if (s16 == 14) config_.grid[3][static_cast<size_t>(c)] = norm;
-            if (s16 == 3 || s16 == 11) config_.grid[7][static_cast<size_t>(c)] = norm;
-        } else if (style == "trap_hat") {
-            if (s16 == 0 || s16 == 7 || s16 == 10)
-                config_.grid[0][static_cast<size_t>(c)] = acc;
-            if (s16 == 14) config_.grid[4][static_cast<size_t>(c)] = norm;
-            if (s16 == 4 || s16 == 12) {
-                config_.grid[1][static_cast<size_t>(c)] = acc;
-                config_.grid[5][static_cast<size_t>(c)] = norm;
-            }
-            config_.grid[2][static_cast<size_t>(c)] = (s16 % 2 == 0) ? norm : ghost;
-            if (s16 == 3 || s16 == 11) config_.grid[6][static_cast<size_t>(c)] = acc;
-            if (s16 == 6) config_.grid[3][static_cast<size_t>(c)] = norm;
-            if (s16 == 9 || s16 == 15) config_.grid[7][static_cast<size_t>(c)] = norm;
-        } else if (style == "gamelan_ketawang") {
-            if (s16 == 0 || s16 == 8) config_.grid[0][static_cast<size_t>(c)] = acc;
-            if (s16 == 4 || s16 == 12) config_.grid[4][static_cast<size_t>(c)] = norm;
-            if (s16 % 2 == 1) config_.grid[7][static_cast<size_t>(c)] = norm;
-            if (s16 == 2 || s16 == 6 || s16 == 10 || s16 == 14)
-                config_.grid[5][static_cast<size_t>(c)] = norm;
-            if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = ghost;
-            if (s16 == 15) config_.grid[3][static_cast<size_t>(c)] = acc;
-        } else {
-            // Default: "syntetika_808" (inspired by Syntetika-Studio drum_patternlist.py & drumseq_randomize.py)
-            if (s16 == 0 || s16 == 8 || s16 == 11)
-                config_.grid[0][static_cast<size_t>(c)] = acc;
-            if (s16 == 6) config_.grid[4][static_cast<size_t>(c)] = norm;
-            if (s16 == 4 || s16 == 12) {
-                config_.grid[1][static_cast<size_t>(c)] = acc;
-                config_.grid[5][static_cast<size_t>(c)] = norm;
-            }
-            if (s16 == 14) config_.grid[5][static_cast<size_t>(c)] = ghost;
-            if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
-            if (s16 == 2 || s16 == 10) config_.grid[3][static_cast<size_t>(c)] = norm;
-            if (s16 == 3 || s16 == 7 || s16 == 15)
-                config_.grid[7][static_cast<size_t>(c)] = (s16 == 15) ? norm : ghost;
-            // Meta-step fill on every 4th bar (bits 3 and 7 = 0x88) for step 13 & 15 snare/clap fill!
-            if (s16 == 13 || s16 == 15) {
-                config_.grid[1][static_cast<size_t>(c)] = norm;
-                config_.meta_step_masks[1][static_cast<size_t>(c)] = 0x88u;
+    // Helper for Infinite DrumPatterns.h notation ('X'=Accent, 'x'=Normal, 'o'=Ghost, '.'=Rest)
+    // mapped to our 8 DrumPlayer 808kit rows:
+    // 0: Kick A, 1: Clap A, 2: HatCl A, 3: HatOp A, 4: Kick B/Tom, 5: Snare A, 6: HatCl B, 7: Perc/Bell
+    auto applyInfiniteLanes = [&](const char* kickA, const char* snare, const char* hatCl,
+                                  const char* hatOp, const char* clap, const char* kickB,
+                                  const char* hatB, const char* perc) {
+        const char* rowPatterns[8] = {kickA, clap, hatCl, hatOp, kickB, snare, hatB, perc};
+        for (int r = 0; r < 8; ++r) {
+            const char* pat = rowPatterns[r];
+            if (!pat) continue;
+            int patLen = 0;
+            while (pat[patLen] != '\0') ++patLen;
+            if (patLen <= 0) continue;
+            for (int c = 0; c < cols; ++c) {
+                const char ch = pat[c % patLen];
+                float v = 0.0f;
+                if (ch == 'X') v = acc;
+                else if (ch == 'x') v = norm;
+                else if (ch == 'o') v = ghost;
+                config_.grid[static_cast<size_t>(r)][static_cast<size_t>(c)] = v;
             }
         }
+    };
 
-        // Apply subtle deterministic seed variation based on randomization_density when seed > 1
-        if (seed > 1u && config_.randomization_density > 0.05f) {
+    const bool isPartB = (config_.groove_part == "part_b");
+    const bool isPartC = (config_.groove_part == "part_c");
+
+    if (style == "rock_pop") {
+        if (isPartB) {
+            applyInfiniteLanes("X.......X.......", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "....X.......X...", nullptr, nullptr, nullptr);
+        } else if (isPartC) {
+            applyInfiniteLanes("X.....x.X.x.....", "....X.......X.XX", "XoxXXoxXXoxX....",
+                               "X...............", "....X.......X...", "..............x.",
+                               "...............x", "X.x.X.x.X.x.X.x.");
+        } else {
+            applyInfiniteLanes("X.....x.X.......", "....X.......X...", "XoxoXoxoXoxoXoxo",
+                               nullptr, nullptr, nullptr, nullptr, nullptr);
+        }
+    } else if (style == "funk_breaks") {
+        if (isPartB) {
+            applyInfiniteLanes("X..x......x.....", "....X..o....X...", "x.x.x.x.x.x.x.x.",
+                               nullptr, nullptr, "..o...o...o...o.", nullptr, "X..x..X...x.x...");
+        } else if (isPartC) {
+            applyInfiniteLanes("X.x...x...x..x..", "....X..o.o..X.XX", "XxxoXxxoXxxo....",
+                               "X.......X.......", "....X.......X...", "............x.x.",
+                               "..............xx", "X..x..X...x.X...");
+        } else {
+            applyInfiniteLanes("X.x.......x..x..", "....X..o.o..X..o", "XxxoXxxoXxxoXxxo",
+                               "..............x.", nullptr, nullptr, nullptr, "..x...x...x...x.");
+        }
+    } else if (style == "hip_hop") {
+        if (isPartB) {
+            applyInfiniteLanes("X..x......x.....", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "....X.......X...", ".......o.....o..", nullptr, nullptr);
+        } else if (isPartC) {
+            applyInfiniteLanes("X..x..X...x..x..", "....X.......X.xX", "X.x.X.xxx.x.X.xx",
+                               "..x.......x.....", "....X.......X...", "......x.......x.",
+                               nullptr, "X...x...X...x...");
+        } else {
+            applyInfiniteLanes("X..x......x..x..", "....X.......X..o", "X.x.x.x.X.x.x.x.",
+                               "......x.........", "....X.......X...", nullptr, nullptr, nullptr);
+        }
+    } else if (style == "electronic") {
+        if (isPartB) {
+            applyInfiniteLanes("X...X...X...X...", nullptr, "..x...x...x...x.", "..X...X...X...X.",
+                               "....X.......X...", nullptr, "x.o.x.o.x.o.x.o.", nullptr);
+        } else if (isPartC) {
+            applyInfiniteLanes("X...X...X...X.x.", "....X.......X.XX", "xoxoxoxoxoxoxoxo",
+                               "..X...X...X...X.", "....X.......X...", "..o...o...o...o.",
+                               "x.x.x.x.x.x.XXXX", "X..x..X...x.x...");
+        } else {
+            applyInfiniteLanes("X...X...X...X...", "....X.......X...", "x.x.x.x.x.x.x.x.",
+                               "..X...X...X...X.", "....X.......X...", nullptr, nullptr,
+                               "..o...o...o...o.");
+        }
+    } else if (style == "latin_caribbean") {
+        // Dembow / Reggaeton + Son Clave 3-2
+        if (isPartB) {
+            applyInfiniteLanes("X.......X.......", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "X..x..X...x.x...", "..o.o.....o.o...", nullptr, "X..x..X...x.x...");
+        } else if (isPartC) {
+            applyInfiniteLanes("X...X...X...X...", "...X..X....X..XX", "x.x.x.x.x.x.xxxx",
+                               "X.......X.......", "...X..X....X..X.", "..x...x...x...x.",
+                               nullptr, "X..x..X...x.x...");
+        } else {
+            applyInfiniteLanes("X...X...X...X...", "...X..X....X..X.", "x.x.x.x.x.x.x.x.",
+                               nullptr, nullptr, "..o...o...o...o.", nullptr, "X..x..X...x.x...");
+        }
+    } else if (style == "brazil") {
+        // Bossa Nova / Samba partido-alto
+        if (isPartB) {
+            applyInfiniteLanes("X..xX..xX..xX..x", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "X..x..x...x.x...", "X..xX..xX..xX..x", nullptr, nullptr);
+        } else if (isPartC) {
+            applyInfiniteLanes("X..xX..xX..xX..x", "..x..x..x..x.xXX", "xxxxxxxxxxxxxxxx",
+                               "......X.......X.", "X..x..x...x.x...", "..oX..oX..oX..oX",
+                               nullptr, "X.xx.xX.xx.xX.xx");
+        } else {
+            applyInfiniteLanes("X..xX..xX..xX..x", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "X..x..x...x.x...", "..o...o...o...o.", nullptr, "X..x..x...x.x...");
+        }
+    } else if (style == "mena_arabic") {
+        // Maqsum / Baladi / Malfuf
+        if (isPartB) {
+            applyInfiniteLanes("X..x..x...x.....", "....X.......X...", "x.x.x.x.x.x.x.x.",
+                               nullptr, nullptr, "X..x..x...x.....", nullptr, "x.o.x.o.x.o.x.o.");
+        } else if (isPartC) {
+            applyInfiniteLanes("X.X...X.X.......", "....X..o....X.XX", "xoxoxoxoxoxoxoxo",
+                               "X...............", "....X.......X...", "X.X...X.X...x.x.",
+                               nullptr, "X.x.X.x.X.x.XXXX");
+        } else {
+            applyInfiniteLanes("X.X.....X.......", "....X.......X...", "x.o.x.o.x.o.x.o.",
+                               nullptr, nullptr, "..x.....x.......", "......o.......o.",
+                               "X.x.x.X.x.x.X.x.");
+        }
+    } else if (style == "india_tabla") {
+        // Teen Taal / Bhajani groove
+        if (isPartB) {
+            applyInfiniteLanes("X..x..X.....x...", nullptr, "x.o.x.o.x.o.x.o.", nullptr,
+                               nullptr, "X..x..X...x.x...", "..o..o..o..o..o.", "X...X...X...X...");
+        } else if (isPartC) {
+            applyInfiniteLanes("X..x..X.X..x..X.", "....X..o....X.XX", "xoxoxoxoxoxoxoxo",
+                               "X.......X.......", nullptr, "X.x.X.x.X.x.x.x.",
+                               ".o.o.o.o.o.o.xxx", "X...X...X...XXXX");
+        } else {
+            applyInfiniteLanes("X..x..X...x.....", "....X.......X..o", "x.o.x.o.x.o.x.o.",
+                               nullptr, nullptr, "X..x..x...x.x...", ".o..o..o..o..o..",
+                               "X.......X.......");
+        }
+    } else if (style == "africa_world") {
+        // Afrobeat / 12-8 bell & polyrhythm
+        if (isPartB) {
+            applyInfiniteLanes("X.....X...x.....", nullptr, "x.x.x.x.x.x.x.x.", nullptr,
+                               "..x..x...x..x...", "X..x..X...x.x...", nullptr, "X.x.X.x.X.x.X.x.");
+        } else if (isPartC) {
+            applyInfiniteLanes("X..x..X...x.X...", "....X..o.x..X.XX", "XxxoXxxoXxxoXxxx",
+                               "......X.......X.", "..x..x...x..x...", "X..x..X...x.x...",
+                               ".o..o..o..o.xxxx", "X.x.X.x.X.x.X.x.");
+        } else {
+            applyInfiniteLanes("X..x..X...x.....", "....X..o....X...", "X.x.x.X.x.x.X.x.",
+                               "......x.......x.", nullptr, "..o..x....o..x..", nullptr,
+                               "X..x..X...x.x...");
+        }
+    } else if (style == "jazz_swing") {
+        // Jazz ride spang-a-lang + 2 & 4 hi-hat chick
+        if (isPartB) {
+            applyInfiniteLanes("X.......o.......", nullptr, "....X.......X...", nullptr,
+                               nullptr, "..o...o...o...o.", nullptr, "X..xX.x.X..xX.x.");
+        } else if (isPartC) {
+            applyInfiniteLanes("X.....o.X.....o.", "..o.X..o..o.X.XX", "....X.......X...",
+                               "X...............", nullptr, "..x...x...x.x.x.",
+                               "..............xx", "X..xX.x.X..xX.x.");
+        } else {
+            applyInfiniteLanes("X.....o.o.....o.", "........o..o..o.", "....X.......X...",
+                               nullptr, nullptr, nullptr, nullptr, "X..xX.x.X..xX.x.");
+        }
+    } else {
+        for (int c = 0; c < cols; ++c) {
+            const int s16 = c % 16;
+            if (style == "four_on_floor") {
+                if (s16 % 4 == 0) config_.grid[0][static_cast<size_t>(c)] = acc;
+                if (s16 == 4 || s16 == 12) {
+                    if (!isPartB) config_.grid[1][static_cast<size_t>(c)] = norm;
+                    config_.grid[5][static_cast<size_t>(c)] = acc;
+                }
+                if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
+                if (s16 % 4 == 2) config_.grid[3][static_cast<size_t>(c)] = norm;
+                if (s16 == 7 || s16 == 15) config_.grid[7][static_cast<size_t>(c)] = ghost;
+                if (isPartC && s16 >= 13) config_.grid[5][static_cast<size_t>(c)] = acc;
+            } else if (style == "breakbeat") {
+                if (s16 == 0 || s16 == 10) config_.grid[0][static_cast<size_t>(c)] = acc;
+                if (s16 == 6) config_.grid[4][static_cast<size_t>(c)] = norm;
+                if (!isPartB && (s16 == 4 || s16 == 12))
+                    config_.grid[5][static_cast<size_t>(c)] = acc;
+                if (s16 == 7 || s16 == 9 || s16 == 15)
+                    config_.grid[5][static_cast<size_t>(c)] = isPartC ? acc : ghost;
+                if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
+                if (s16 == 14) config_.grid[3][static_cast<size_t>(c)] = norm;
+                if (s16 == 3 || s16 == 11) config_.grid[7][static_cast<size_t>(c)] = norm;
+            } else if (style == "trap_hat") {
+                if (s16 == 0 || s16 == 7 || s16 == 10)
+                    config_.grid[0][static_cast<size_t>(c)] = acc;
+                if (s16 == 14) config_.grid[4][static_cast<size_t>(c)] = norm;
+                if (!isPartB && (s16 == 4 || s16 == 12)) {
+                    config_.grid[1][static_cast<size_t>(c)] = acc;
+                    config_.grid[5][static_cast<size_t>(c)] = norm;
+                }
+                config_.grid[2][static_cast<size_t>(c)] =
+                    isPartC ? acc : ((s16 % 2 == 0) ? norm : ghost);
+                if (s16 == 3 || s16 == 11) config_.grid[6][static_cast<size_t>(c)] = acc;
+                if (s16 == 6) config_.grid[3][static_cast<size_t>(c)] = norm;
+                if (s16 == 9 || s16 == 15) config_.grid[7][static_cast<size_t>(c)] = norm;
+            } else if (style == "gamelan_ketawang") {
+                if (s16 == 0 || s16 == 8) config_.grid[0][static_cast<size_t>(c)] = acc;
+                if (s16 == 4 || s16 == 12) config_.grid[4][static_cast<size_t>(c)] = norm;
+                if (s16 % 2 == 1) config_.grid[7][static_cast<size_t>(c)] = norm;
+                if (!isPartB && (s16 == 2 || s16 == 6 || s16 == 10 || s16 == 14))
+                    config_.grid[5][static_cast<size_t>(c)] = norm;
+                if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = ghost;
+                if (s16 == 15 || (isPartC && s16 >= 13))
+                    config_.grid[3][static_cast<size_t>(c)] = acc;
+            } else {
+                // Default: "syntetika_808"
+                if (s16 == 0 || s16 == 8 || s16 == 11)
+                    config_.grid[0][static_cast<size_t>(c)] = acc;
+                if (s16 == 6) config_.grid[4][static_cast<size_t>(c)] = norm;
+                if (!isPartB && (s16 == 4 || s16 == 12)) {
+                    config_.grid[1][static_cast<size_t>(c)] = acc;
+                    config_.grid[5][static_cast<size_t>(c)] = norm;
+                }
+                if (s16 == 14) config_.grid[5][static_cast<size_t>(c)] = ghost;
+                if (s16 % 2 == 0) config_.grid[2][static_cast<size_t>(c)] = norm;
+                if (s16 == 2 || s16 == 10) config_.grid[3][static_cast<size_t>(c)] = norm;
+                if (s16 == 3 || s16 == 7 || s16 == 15)
+                    config_.grid[7][static_cast<size_t>(c)] = (s16 == 15 || isPartC) ? norm : ghost;
+                if (s16 == 13 || s16 == 15) {
+                    config_.grid[1][static_cast<size_t>(c)] = isPartC ? acc : norm;
+                    config_.meta_step_masks[1][static_cast<size_t>(c)] = isPartC ? 0xFFu : 0x88u;
+                }
+            }
+        }
+    }
+
+    // Apply subtle deterministic seed variation based on randomization_density when seed > 1
+    if (seed > 1u && config_.randomization_density > 0.05f) {
+        for (int c = 0; c < cols; ++c) {
             for (int r = 0; r < std::min(8, config_.num_rows); ++r) {
                 const float h = hash01(seed * 131u + static_cast<uint32_t>(r * 19),
                                        static_cast<uint32_t>(c + 1));
@@ -372,6 +533,7 @@ void DrumSequencerEngine::applyPresetPattern(const std::string& style, uint32_t 
 void DrumSequencerEngine::configure(const DrumSequencerConfig& cfg) {
     const bool rebuildPreset = !cfg.has_custom_grid &&
                                (cfg.pattern_style != config_.pattern_style ||
+                                cfg.groove_part != config_.groove_part ||
                                 cfg.seed != config_.seed ||
                                 cfg.step_interval != config_.step_interval ||
                                 cfg.num_measures != config_.num_measures ||
@@ -554,6 +716,7 @@ DrumSequencerConfig drumSequencerConfigFromJson(const json& params, const json& 
     cfg.seed = static_cast<uint32_t>(
         std::clamp(static_cast<int>(std::lround(paramNum(params, "seed", 1.0f))), 1, 9999));
     cfg.pattern_style = paramStr(params, "pattern_style", "syntetika_808");
+    cfg.groove_part = paramStr(params, "groove_part", "part_a");
 
     if (nodeData.is_object()) {
         if (nodeData.contains("row_pitches") && nodeData["row_pitches"].is_array()) {

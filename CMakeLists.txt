@@ -140,6 +140,7 @@ add_library(rona-core STATIC
     src/core/drum_sequencer.cpp
     src/core/drum_player.cpp
     src/core/syntetika_modules.cpp
+    src/core/infinite_modules.cpp
     src/core/instrument_dsp.cpp
     src/core/node_graph.cpp
     src/core/playback.cpp

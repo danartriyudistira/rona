@@ -60,6 +60,7 @@ struct DrumSequencerConfig {
     int shift = 0;                         // -16 .. +16 circular column shift
     uint32_t seed = 1;                     // deterministic randomization seed
     std::string pattern_style = "syntetika_808";
+    std::string groove_part = "part_a";    // "part_a" (Verse), "part_b" (Bridge), "part_c" (Chorus+Fill)
     bool has_custom_grid = false;
 
     std::array<int, kNumStepSeqRows> row_pitches{};

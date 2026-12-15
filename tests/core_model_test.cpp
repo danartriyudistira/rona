@@ -9,6 +9,7 @@
 #include "core/code_document.h"
 #include "core/drum_player.h"
 #include "core/drum_sequencer.h"
+#include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
 #include "core/syntetika_modules.h"
 #include "core/midi_file.h"
@@ -2446,5 +2447,81 @@ TEST_CASE("Syntetika-Studio Wave 1 modules (Categories 1, 2, 3) operate at 960 P
         PumperEngine pumper;
         REQUIRE(pumper.evaluateAtBeat(0.05) < 0.5f); // Ducked near start of beat
         REQUIRE(pumper.evaluateAtBeat(0.85) > 0.9f); // Recovered near end of beat
+    }
+}
+
+TEST_CASE("Infinite deduplicated upgrade: 10-genre A/B/C DrumSequencer grooves + Metallic, Wavetable, TransientShaper, AudioAnalyze, and 4 Visual nodes") {
+    SECTION("DrumSequencer supports all 10 Infinite genre categories across Part A, Part B, and Part C") {
+        static constexpr const char* kGenres[10] = {
+            "rock_pop", "funk_breaks", "hip_hop", "electronic", "latin_caribbean",
+            "brazil", "mena_arabic", "india_tabla", "africa_world", "jazz_swing"};
+        static constexpr const char* kParts[3] = {"part_a", "part_b", "part_c"};
+
+        for (const char* genre : kGenres) {
+            for (const char* part : kParts) {
+                DrumSequencerEngine seq;
+                DrumSequencerConfig cfg;
+                cfg.pattern_style = genre;
+                cfg.groove_part = part;
+                seq.configure(cfg);
+
+                std::vector<ScheduledMidiEvent> events;
+                int curStep = 0;
+                float modOut = 0.0f;
+                seq.evaluateTickRange(0, 3840, 960, events, curStep, modOut);
+                REQUIRE_FALSE(events.empty());
+                REQUIRE(modOut > 0.2f);
+            }
+        }
+    }
+
+    SECTION("MetallicResonator, WavetableSynth, TransientShaper, and AudioAnalyze operate cleanly at 48 kHz") {
+        ScheduledMidiEvent onEv;
+        onEv.type = ScheduledMidiEvent::Type::NoteOn;
+        onEv.data1 = 62;
+        onEv.data2 = 120;
+
+        MetallicResonatorEngine metallic;
+        metallic.triggerEvent(onEv);
+        float metPeak = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            metPeak = std::max(metPeak, std::fabs(metallic.renderSample(48000.0f)));
+        }
+        REQUIRE(metPeak > 0.05f);
+        REQUIRE(metallic.lastEnvelope() > 0.02f);
+
+        WavetableSynthEngine wt;
+        wt.triggerEvent(onEv);
+        float wtPeak = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            wtPeak = std::max(wtPeak, std::fabs(wt.renderSample(48000.0f)));
+        }
+        REQUIRE(wtPeak > 0.05f);
+        REQUIRE(wt.lastEnvelope() > 0.05f);
+
+        TransientShaperEngine ts;
+        AudioAnalyzeEngine analyze;
+        float tsPeak = 0.0f;
+        float onsetPeak = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            // Sharp drum transient burst in first 128 samples
+            const float inSig = (i < 128) ? std::sin(i * 0.25f) * 0.85f : 0.0f;
+            float outL = 0.0f, outR = 0.0f;
+            ts.processStereoSample(48000.0f, inSig, inSig, outL, outR);
+            tsPeak = std::max(tsPeak, std::fabs(outL));
+            onsetPeak = std::max(onsetPeak, analyze.processSample(48000.0f, outL, outR));
+        }
+        REQUIRE(tsPeak > 0.5f);
+        REQUIRE(ts.lastTransientEnv() > 0.1f);
+        REQUIRE(onsetPeak > 0.1f);
+    }
+
+    SECTION("All 4 unique Infinite visual nodes are registered in the Visual category") {
+        for (const char* vType : {"audio_ribbon", "reaction_diffusion", "voronoi", "fx_glitch"}) {
+            const NodeTypeSpec* spec = findNodeType(vType);
+            REQUIRE(spec != nullptr);
+            REQUIRE(spec->domain == NodeDomain::Visual);
+            REQUIRE(spec->category == NodeCategory::Visual);
+        }
     }
 }
