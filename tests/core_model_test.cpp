@@ -371,7 +371,7 @@ TEST_CASE("default composition matches the Rust default") {
     REQUIRE(comp.width == 1280);
     REQUIRE(comp.height == 720);
     REQUIRE(comp.bpm == Catch::Approx(120.0f));
-    REQUIRE(comp.layers.size() == 4);
+    REQUIRE(comp.layers.size() == 3);
     REQUIRE(comp.columns.size() == 8);
     REQUIRE(comp.decks.size() == 1);
     REQUIRE(comp.next_id == 1);

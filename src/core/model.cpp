@@ -520,7 +520,7 @@ Composition Composition::create_default() {
     comp.decks.push_back(Deck{"Deck 1", {}, {}});
 
     for (int c = 0; c < 8; ++c) comp.columns.push_back(Column{"Column " + std::to_string(c + 1)});
-    for (int l = 0; l < 4; ++l) {
+    for (int l = 0; l < 3; ++l) {
         Layer layer;
         layer.name = "Layer " + std::to_string(l + 1);
         layer.clips.resize(comp.columns.size());
