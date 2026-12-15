@@ -450,6 +450,39 @@ Port parameter Float in-graph (backlog P1-9):
   `Transform.rotation`, lalu memverifikasi kompilasi graph, status non-static, dan
   render preview thumbnail.
 
+## Node Editor: Multi-Mode MIDI Sequencer - selesai
+
+Modul tunggal **Multi-Mode MIDI Sequencer** (`type = "sequencer"`, kategori `MIDI`,
+`src/core/midi_sequencer.h` & `src/core/midi_sequencer.cpp`):
+
+- **Struktur Data Inti & Evaluasi Zero-Allocation**:
+  - `ClockContext` (`bpm`, `ppq = 960`, `current_tick`, `step_index`, `bar_phase`,
+    `is_playing`, `swing_amount`), `StepSignal` (`active`, `trigger`, `ratchet_count`,
+    `pitch_normalized`, `midi_note`, `velocity`, `gate_ticks`, `micro_offset_ticks`,
+    `mod_value`), `ScheduledMidiEvent` (`execute_tick`, `type`, `channel`, `data1`, `data2`,
+    `voice_id`), dan `ModulationPacket` (`param_hash`, `value`, `midi_cc`, `midi_channel`).
+  - `MidiSequencerEngine::evaluateTickRange()` memakai tabel *fixed-capacity* tanpa alokasi
+    heap dinamis di dalam loop audio/tick, lengkap dengan pelacakan `voice_id`, antrean
+    `NoteOff` otomatis saat gate selesai / retrigger / stop transport (`flushActiveNotes`),
+    serta *CC throttling* (`cc_throttle_ticks`).
+- **4 Mode Real-Time dalam 1 Node (`Drum`, `Bassline`, `Melody`, `Experimental`)**:
+  - **2D Spatial Density & Fill Map (`pad_x`, `pad_y`)**, *bounded randomization*
+    (`pitch_min..max`, `vel_min..max`, `gate_min..max`, `micro_timing`), probabilitas
+    trigger, ratchet (`1..8`), dan *cycle/rotation*.
+  - **Scale & Harmonic Quantizer (`quantizePitchToScale`)**: mendukung tangga nada Barat
+    (`minor`, `major`, `dorian`, `phrygian`, `pentatonic`, `blues`, `chromatic`), tangga nada
+    nusantara **`pelog`** dan **`slendro`**, serta mask 12-bit **`custom`**.
+  - **Lock / Freeze per Jalur (`lock_rhythm`, `lock_pitch`, `lock_mod`)**: menjaga jalur
+    yang dikunci tetap utuh saat berganti mode atau mengganti *seed*.
+- **UI Node Editor & Koneksi Multi-Port**:
+  - Menyediakan port input `pad_x`, `pad_y`, `rate_mod`, `pitch_mod` (`Float`) serta port
+    output `midi` (`Midi` → `Synth` / `MIDI Out`), `mod` (`Float` → parameter visual/audio),
+    dan `audio` (`Audio` → preview voice).
+  - Kartu node merender visualisasi bar step live + indikator ratchet + badge mode/scale/lock;
+    panel inspector menampilkan *segmented mode selector* 4 tombol, *lock bar*, dan menyaring
+    visibilitas parameter sesuai mode aktif.
+- Test hook: `RONA_NODES_SEQUENCER=1`.
+
 ## Contoh Cables: GltfLoader - selesai
 
 **Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source

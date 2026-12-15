@@ -136,6 +136,7 @@ add_library(rona-core STATIC
     src/core/model.cpp
     src/core/modulation.cpp
     src/core/midi_file.cpp
+    src/core/midi_sequencer.cpp
     src/core/node_graph.cpp
     src/core/playback.cpp
     src/core/project.cpp

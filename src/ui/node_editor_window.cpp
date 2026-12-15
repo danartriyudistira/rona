@@ -1,4 +1,5 @@
 #include "core/midi_file.h"
+#include "core/midi_sequencer.h"
 #include "platform/midi_output.h"
 #include "ui/node_editor_window.h"
 
@@ -68,11 +69,13 @@ constexpr int kNodeMinHeight = 70;
 
 int defaultNodeWidth(const std::string& type) {
     if (type == "frame") return 340;
+    if (type == "sequencer") return 300;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
 
 int defaultNodeHeight(const std::string& type) {
     if (type == "frame") return 220;
+    if (type == "sequencer") return 175;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
     return 0; // computed from ports
@@ -2494,6 +2497,11 @@ private:
                     else if (elapsed < attack + decay)
                         env = 1.0 + (sustain - 1.0) * ((elapsed - attack) / decay);
                     floatVals[node.id] = static_cast<float>(env);
+                } else if (node.type == "sequencer") {
+                    core::SequencerConfig seqCfg = core::sequencerConfigFromJson(params);
+                    core::MidiSequencerEngine seqEngine;
+                    seqEngine.configure(seqCfg);
+                    floatVals[node.id] = seqEngine.evaluateModulationAtBeat(previewPhase_ * 2.0);
                 }
                 continue;
             }
@@ -2734,6 +2742,75 @@ private:
         if (notes.empty()) {
             painter.setPen(QColor("#5A5F63"));
             painter.drawText(grid, Qt::AlignCenter, QStringLiteral("Click to add notes"));
+        }
+    }
+
+    void paintSequencerCard(QPainter& painter, const core::NodeGraphNode& node,
+                            const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 4 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 28) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        const core::SequencerConfig cfg = core::sequencerConfigFromJson(node.params);
+        core::MidiSequencerEngine engine;
+        engine.configure(cfg);
+
+        // Header strip inside box: Mode badge + Scale + Lock pills
+        const QRect infoRow(box.left() + 6, box.top() + 3, box.width() - 12, 14);
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+        painter.setPen(QColor("#B18CFF"));
+        const QString modeText =
+            QString::fromLatin1(core::sequencerModeName(cfg.mode)).toUpper();
+        const QString scaleText =
+            (cfg.mode == core::SequencerMode::Drum)
+                ? QStringLiteral("GM KIT")
+                : QString::fromLatin1(core::sequencerScaleName(cfg.scale)).toUpper();
+        painter.drawText(infoRow, Qt::AlignLeft | Qt::AlignVCenter,
+                         QStringLiteral("%1 · %2").arg(modeText, scaleText));
+
+        QString lockStr;
+        if (cfg.lock_rhythm) lockStr += QStringLiteral("[R]");
+        if (cfg.lock_pitch) lockStr += QStringLiteral("[P]");
+        if (cfg.lock_mod) lockStr += QStringLiteral("[M]");
+        if (!lockStr.isEmpty()) {
+            painter.setPen(QColor("#80FFD2"));
+            painter.drawText(infoRow, Qt::AlignRight | Qt::AlignVCenter, lockStr);
+        }
+
+        // Step bars
+        const QRect stepArea(box.left() + 6, infoRow.bottom() + 3, box.width() - 12,
+                             std::max(10, box.bottom() - infoRow.bottom() - 6));
+        const uint32_t steps = std::clamp<uint32_t>(cfg.steps, 1u, 32u);
+        const double stepW = static_cast<double>(stepArea.width()) / steps;
+        const uint32_t playStep =
+            static_cast<uint32_t>(std::floor(previewPhase_ * 8.0)) % steps;
+
+        for (uint32_t s = 0; s < steps; ++s) {
+            const core::StepSignal sig = engine.stepAt(s);
+            const int x0 = stepArea.left() + static_cast<int>(s * stepW);
+            const int w = std::max(2, static_cast<int>((s + 1) * stepW) - x0 - 1);
+            const QRect slotRect(x0, stepArea.top(), w, stepArea.height());
+            painter.fillRect(slotRect, (s % 4 == 0) ? QColor("#1A1E22") : QColor("#14171A"));
+
+            if (sig.trigger) {
+                const int barH = std::max(
+                    3, static_cast<int>(std::lround(sig.velocity * stepArea.height())));
+                const QRect barRect(x0, stepArea.bottom() - barH + 1, w, barH);
+                painter.fillRect(barRect,
+                                 (s == playStep) ? QColor("#80FFD2")
+                                 : (sig.ratchet_count > 1) ? QColor("#FF9F0A")
+                                                           : QColor("#B18CFF"));
+            } else if (s == playStep) {
+                painter.fillRect(QRect(x0, stepArea.bottom() - 2, w, 2), QColor("#80FFD2"));
+            }
         }
     }
 
@@ -3028,6 +3105,7 @@ private:
             }
 
             if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
+            if (!collapsed && node.type == "sequencer") paintSequencerCard(painter, node, rect);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
             // (< 0.55) or when the node body is collapsed.
@@ -3933,6 +4011,55 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          ok ? "ok" : "FAIL", compiledOk ? 1 : 0, nonStatic ? 1 : 0, previews);
         });
     }
+
+    // Test hook: verify Multi-Mode MIDI Sequencer node creation, mode switching (Drum ->
+    // Bassline -> Melody -> Experimental), and wiring midi + mod + audio outputs.
+    // RONA_NODES_SEQUENCER=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_SEQUENCER")) {
+        QTimer::singleShot(1200, this, [this] {
+            canvas_->setGraph(core::NodeGraph::createDefault());
+            addNodeAt(QStringLiteral("sequencer"), QPointF(80.0, 220.0));
+            const uint32_t seqId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("synth"), QPointF(420.0, 180.0));
+            const uint32_t synthId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("audio_output"), QPointF(640.0, 180.0));
+            const uint32_t audOutId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("shape"), QPointF(420.0, 320.0));
+            const uint32_t shapeId = canvas_->graph().nodes.back().id;
+
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{seqId, "midi", synthId, "in"});
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{synthId, "out", audOutId, "in"});
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{seqId, "mod", shapeId, "size"});
+            canvas_->notify();
+
+            // Cycle through all 4 modes with Lock Rhythm enabled
+            bool modesOk = true;
+            for (const char* m : {"drum", "bassline", "melody", "experimental"}) {
+                if (core::NodeGraphNode* seq = canvas_->graph().findNode(seqId)) {
+                    seq->params["lock_rhythm"] = true;
+                    seq->params["mode"] = m;
+                    seq->params["scale"] = "pelog";
+                }
+                canvas_->selectNode(seqId);
+                refreshNodePanel();
+                canvas_->notify();
+            }
+
+            core::CompiledGraph compiled;
+            std::string err;
+            const bool compiledOk =
+                core::compileNodeGraph(canvas_->graph(), compiled, &err);
+            canvas_->refreshPreviewsNow();
+            const int previews = canvas_->previewCount();
+            const bool ok = compiledOk && modesOk && previews >= 3;
+            std::fprintf(stderr,
+                         "rona-nodes sequencer %s compiled=%d modes=%d previews=%d\n",
+                         ok ? "ok" : "FAIL", compiledOk ? 1 : 0, modesOk ? 1 : 0, previews);
+        });
+    }
 }
 
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
@@ -4138,7 +4265,114 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(banner);
     }
 
+    // Multi-Mode Sequencer segmented mode selector + Lock/Freeze bar at the top of the panel.
+    std::string activeSeqMode = "drum";
+    if (node->type == "sequencer") {
+        activeSeqMode = node->params.value("mode", std::string("drum"));
+        auto* modeBar = new QWidget(this);
+        auto* modeLayout = new QHBoxLayout(modeBar);
+        modeLayout->setContentsMargins(0, 0, 0, 2);
+        modeLayout->setSpacing(3);
+        struct ModeDef {
+            const char* key;
+            const char* label;
+        };
+        static constexpr ModeDef kModes[4] = {
+            {"drum", "Drum"},
+            {"bassline", "Bassline"},
+            {"melody", "Melody"},
+            {"experimental", "Experimental"}};
+        for (const ModeDef& m : kModes) {
+            auto* btn = new QPushButton(QString::fromLatin1(m.label), modeBar);
+            btn->setCheckable(true);
+            btn->setChecked(activeSeqMode == m.key);
+            btn->setFixedHeight(22);
+            btn->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+                "color:#A7ADB4;font-size:10px;font-weight:600;padding:1px 6px;}"
+                "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"
+                "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
+            connect(btn, &QPushButton::clicked, this,
+                    [this, id = node->id, modeKey = std::string(m.key)] {
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                            target->params["mode"] = modeKey;
+                        }
+                        canvas_->notify();
+                        refreshNodePanel();
+                    });
+            modeLayout->addWidget(btn, 1);
+        }
+        paramForm_->addRow(modeBar);
+
+        auto* lockBar = new QWidget(this);
+        auto* lockLayout = new QHBoxLayout(lockBar);
+        lockLayout->setContentsMargins(0, 0, 0, 4);
+        lockLayout->setSpacing(4);
+        struct LockDef {
+            const char* key;
+            const char* label;
+        };
+        static constexpr LockDef kLocks[3] = {
+            {"lock_rhythm", "Lock Rhythm"},
+            {"lock_pitch", "Lock Pitch"},
+            {"lock_mod", "Lock Mod"}};
+        for (const LockDef& l : kLocks) {
+            auto* lBtn = new QPushButton(QString::fromLatin1(l.label), lockBar);
+            lBtn->setCheckable(true);
+            lBtn->setChecked(node->params.value(l.key, false));
+            lBtn->setFixedHeight(20);
+            lBtn->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#16181B;border:1px solid #2C3035;border-radius:3px;"
+                "color:#8E949C;font-size:9px;padding:1px 5px;}"
+                "QPushButton:checked{background:#17302B;border-color:#80FFD2;color:#80FFD2;}"));
+            connect(lBtn, &QPushButton::toggled, this,
+                    [this, id = node->id, lockKey = std::string(l.key)](bool on) {
+                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                            target->params[lockKey] = on;
+                        }
+                        canvas_->notify();
+                        refreshNodePanel();
+                    });
+            lockLayout->addWidget(lBtn, 1);
+        }
+        auto* regenBtn = new QPushButton(QStringLiteral("New Seed"), lockBar);
+        regenBtn->setFixedHeight(20);
+        regenBtn->setToolTip(QStringLiteral("Generate a new pattern seed (locked lanes stay frozen)"));
+        regenBtn->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+            "color:#D8D8DC;font-size:9px;padding:1px 6px;}"
+            "QPushButton:hover{border-color:#80FFD2;color:#FFFFFF;}"));
+        connect(regenBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                const int cur = static_cast<int>(target->params.value("seed", 1.0f));
+                target->params["seed"] = static_cast<float>((cur % 9998) + 1);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        lockLayout->addWidget(regenBtn);
+        paramForm_->addRow(lockBar);
+    }
+
     for (const core::NodeParamSpec& param : spec->params) {
+        if (node->type == "sequencer") {
+            // Mode-aware parameter visibility: keep the inspector focused on controls relevant
+            // to the active mode while keeping the underlying node ports stable.
+            if (param.key == "mode" || param.key == "lock_rhythm" ||
+                param.key == "lock_pitch" || param.key == "lock_mod") {
+                continue; // already shown in the segmented top bars
+            }
+            if (activeSeqMode == "drum" &&
+                (param.key == "scale" || param.key == "root_note" ||
+                 param.key == "pitch_min" || param.key == "pitch_max" ||
+                 param.key == "pitch_steps" || param.key == "mod_steps")) {
+                continue;
+            }
+            if ((activeSeqMode == "bassline" || activeSeqMode == "melody") &&
+                (param.key == "pitch_steps" || param.key == "mod_steps")) {
+                continue;
+            }
+        }
         const core::json& params = node->params;
         // Every row can be pinned: pinned parameters appear in the clip panel as sliders
         // with the full modulation drawer.

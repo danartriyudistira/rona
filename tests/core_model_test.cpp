@@ -8,6 +8,7 @@
 #include "core/model.h"
 #include "core/code_document.h"
 #include "core/midi_file.h"
+#include "core/midi_sequencer.h"
 #include "core/node_graph.h"
 #include "core/playback.h"
 #include "core/project.h"
@@ -1591,7 +1592,8 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 3);
+    REQUIRE(midi == 4);
+    REQUIRE(findNodeType("sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clock_out")->category == NodeCategory::Midi);
@@ -1919,4 +1921,188 @@ TEST_CASE("in-graph Float parameter ports compile LFO/Envelope cables and mark g
     NodeGraph invalid = graph;
     invalid.cables.push_back(NodeGraphCable{2, "out", 3, "scale"});
     REQUIRE_FALSE(compileNodeGraph(invalid, compiled, &error));
+}
+
+TEST_CASE("sequencer scale quantizer supports western and pelog/slendro scales") {
+    // Pelog (root C = 0): degrees {0, 1, 3, 7, 8}
+    const std::set<int> pelogDegrees = {0, 1, 3, 7, 8};
+    for (int i = 0; i <= 20; ++i) {
+        const float norm = static_cast<float>(i) / 20.0f;
+        const int16_t note = quantizePitchToScale(norm, 60, 72, 0, SequencerScale::Pelog);
+        REQUIRE(note >= 60);
+        REQUIRE(note <= 72);
+        REQUIRE(pelogDegrees.count((note - 60) % 12) == 1);
+    }
+
+    // Slendro (root D = 2): degrees {0, 2, 5, 7, 10} relative to root 2
+    const std::set<int> slendroDegrees = {0, 2, 5, 7, 10};
+    for (int i = 0; i <= 20; ++i) {
+        const float norm = static_cast<float>(i) / 20.0f;
+        const int16_t note = quantizePitchToScale(norm, 50, 74, 2, SequencerScale::Slendro);
+        REQUIRE(note >= 50);
+        REQUIRE(note <= 74);
+        const int deg = ((note - 2) % 12 + 12) % 12;
+        REQUIRE(slendroDegrees.count(deg) == 1);
+    }
+
+    // Custom 12-bit mask: only root (0) andfifth (7)
+    const uint16_t fifthsMask = (1u << 0) | (1u << 7);
+    for (int i = 0; i <= 10; ++i) {
+        const int16_t note =
+            quantizePitchToScale(static_cast<float>(i) / 10.0f, 48, 60, 0,
+                                 SequencerScale::Custom, fifthsMask);
+        const int deg = note % 12;
+        REQUIRE((deg == 0 || deg == 7));
+    }
+}
+
+TEST_CASE("sequencer schedules ratchets, pairs voice_id NoteOffs, and cleans up on stop") {
+    MidiSequencerEngine engine;
+    SequencerConfig cfg;
+    cfg.mode = SequencerMode::Experimental;
+    cfg.pad_x = 1.0f;
+    cfg.pad_y = 1.0f;
+    cfg.probability = 1.0f;
+    cfg.max_ratchet = 4;
+    cfg.steps = 16;
+    cfg.cc_throttle_ticks = 48;
+    engine.configure(cfg);
+
+    ClockContext clock;
+    clock.bpm = 120.0;
+    clock.ppq = 960;
+    clock.is_playing = true;
+
+    std::array<ScheduledMidiEvent, 128> events{};
+    ModulationPacket mod{};
+    // Evaluate 4 full 16th steps (4 * 240 = 960 ticks = 1 beat)
+    const size_t count =
+        engine.evaluateTickRange(clock, 0, 960, events.data(), events.size(), &mod);
+    REQUIRE(count > 0);
+    REQUIRE(mod.midi_cc == cfg.midi_cc);
+
+    std::set<uint32_t> noteOnVoices;
+    std::set<uint32_t> noteOffVoices;
+    size_t ccCount = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (events[i].type == ScheduledMidiEvent::Type::NoteOn) {
+            REQUIRE(events[i].voice_id > 0);
+            noteOnVoices.insert(events[i].voice_id);
+        } else if (events[i].type == ScheduledMidiEvent::Type::NoteOff) {
+            REQUIRE(events[i].voice_id > 0);
+            noteOffVoices.insert(events[i].voice_id);
+        } else if (events[i].type == ScheduledMidiEvent::Type::ControlChange) {
+            ++ccCount;
+        }
+    }
+    REQUIRE(!noteOnVoices.empty());
+    // CC throttling limits CC packets to at most 1 per step boundary
+    REQUIRE(ccCount <= 4);
+
+    // Stopping transport must immediately flush any remaining active voices so no stuck notes survive.
+    clock.is_playing = false;
+    std::array<ScheduledMidiEvent, 64> flushEvents{};
+    const size_t flushed =
+        engine.evaluateTickRange(clock, 960, 1200, flushEvents.data(), flushEvents.size(), &mod);
+    for (size_t i = 0; i < flushed; ++i) {
+        REQUIRE(flushEvents[i].type == ScheduledMidiEvent::Type::NoteOff);
+        noteOffVoices.insert(flushEvents[i].voice_id);
+    }
+    REQUIRE(engine.activeVoiceCount() == 0);
+    for (uint32_t vid : noteOnVoices) {
+        REQUIRE(noteOffVoices.count(vid) == 1);
+    }
+}
+
+TEST_CASE("sequencer real-time mode switching and lock/freeze preserve locked lanes") {
+    MidiSequencerEngine engine;
+    SequencerConfig cfg;
+    cfg.mode = SequencerMode::Drum;
+    cfg.seed = 42;
+    cfg.pad_x = 0.65f;
+    cfg.pad_y = 0.45f;
+    cfg.probability = 1.0f;
+    engine.configure(cfg);
+
+    std::array<bool, 16> drumActive{};
+    std::array<float, 16> drumMod{};
+    for (uint32_t s = 0; s < 16; ++s) {
+        const StepSignal sig = engine.stepAt(s);
+        drumActive[s] = sig.active;
+        drumMod[s] = sig.mod_value;
+    }
+
+    // Lock Rhythm and Modulation, then switch mode to Bassline and Melody and change seed.
+    cfg.lock_rhythm = true;
+    cfg.lock_mod = true;
+    cfg.lock_pitch = false;
+    cfg.mode = SequencerMode::Bassline;
+    cfg.scale = SequencerScale::Pelog;
+    cfg.seed = 999;
+    engine.configure(cfg);
+
+    for (uint32_t s = 0; s < 16; ++s) {
+        const StepSignal sig = engine.stepAt(s);
+        REQUIRE(sig.active == drumActive[s]);
+        REQUIRE(sig.mod_value == Catch::Approx(drumMod[s]));
+    }
+
+    // Switch to Melody mode while keeping Rhythm locked and unlocking Mod
+    cfg.lock_mod = false;
+    cfg.mode = SequencerMode::Melody;
+    cfg.scale = SequencerScale::Slendro;
+    cfg.pitch_min = 60;
+    cfg.pitch_max = 84;
+    engine.configure(cfg);
+
+    for (uint32_t s = 0; s < 16; ++s) {
+        const StepSignal sig = engine.stepAt(s);
+        REQUIRE(sig.active == drumActive[s]);
+        REQUIRE(sig.midi_note >= 60);
+        REQUIRE(sig.midi_note <= 84);
+    }
+}
+
+TEST_CASE("sequencer node compiles with MIDI, Float modulation, and Audio cables") {
+    const NodeTypeSpec* seqSpec = findNodeType("sequencer");
+    REQUIRE(seqSpec != nullptr);
+    REQUIRE(seqSpec->domain == NodeDomain::Audio);
+    REQUIRE(seqSpec->category == NodeCategory::Midi);
+
+    NodeGraph graph;
+    NodeGraphNode seq;
+    seq.id = 1;
+    seq.type = "sequencer";
+    seq.params = defaultParams(*seqSpec);
+
+    NodeGraphNode synth;
+    synth.id = 2;
+    synth.type = "synth";
+    synth.params = defaultParams(*findNodeType("synth"));
+
+    NodeGraphNode audOut;
+    audOut.id = 3;
+    audOut.type = "audio_output";
+    audOut.params = defaultParams(*findNodeType("audio_output"));
+
+    NodeGraphNode shape;
+    shape.id = 4;
+    shape.type = "shape";
+    shape.params = defaultParams(*findNodeType("shape"));
+
+    NodeGraphNode out;
+    out.id = 5;
+    out.type = "output";
+
+    graph.nodes = {seq, synth, audOut, shape, out};
+    graph.cables = {NodeGraphCable{1, "midi", 2, "in"},
+                    NodeGraphCable{2, "out", 3, "in"},
+                    NodeGraphCable{1, "mod", 4, "size"},
+                    NodeGraphCable{4, "out", 5, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
 }

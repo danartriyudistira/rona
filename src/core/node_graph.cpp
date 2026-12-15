@@ -274,6 +274,46 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
                              floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
 
     out.push_back(audioNode(
+        "sequencer", "Multi-Mode Sequencer",
+        {{"pad_x", NodePortType::Float},
+         {"pad_y", NodePortType::Float},
+         {"rate_mod", NodePortType::Float},
+         {"pitch_mod", NodePortType::Float}},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float},
+         {"audio", NodePortType::Audio}},
+        {choiceParam("mode", "Mode", {"drum", "bassline", "melody", "experimental"}, "drum"),
+         choiceParam("scale", "Scale",
+                     {"minor", "major", "dorian", "phrygian", "pentatonic", "blues",
+                      "pelog", "slendro", "chromatic", "custom"},
+                     "minor"),
+         floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
+         floatParam("steps", "Steps", 1.0f, 32.0f, 16.0f),
+         floatParam("pitch_steps", "Pitch Steps (Poly)", 1.0f, 32.0f, 16.0f),
+         floatParam("mod_steps", "Mod Steps (Poly)", 1.0f, 32.0f, 16.0f),
+         floatParam("rotation", "Cycle / Rotation", 0.0f, 31.0f, 0.0f),
+         floatParam("pad_x", "2D Density (X)", 0.0f, 1.0f, 0.55f),
+         floatParam("pad_y", "2D Fill / Accent (Y)", 0.0f, 1.0f, 0.35f),
+         floatParam("probability", "Probability", 0.0f, 1.0f, 0.85f),
+         floatParam("ratchet", "Max Ratchet", 1.0f, 8.0f, 2.0f),
+         floatParam("swing", "Swing", 0.0f, 0.75f, 0.0f),
+         floatParam("pitch_min", "Pitch Min", 0.0f, 127.0f, 36.0f),
+         floatParam("pitch_max", "Pitch Max", 0.0f, 127.0f, 72.0f),
+         floatParam("vel_min", "Velocity Min", 0.0f, 1.0f, 0.45f),
+         floatParam("vel_max", "Velocity Max", 0.0f, 1.0f, 0.95f),
+         floatParam("gate_min", "Gate Min", 0.05f, 1.0f, 0.25f),
+         floatParam("gate_max", "Gate Max", 0.05f, 1.0f, 0.80f),
+         floatParam("micro_timing", "Micro-Timing (ticks)", 0.0f, 120.0f, 12.0f),
+         floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f),
+         boolParam("lock_rhythm", "Lock Rhythm", false),
+         boolParam("lock_pitch", "Lock Pitch", false),
+         boolParam("lock_mod", "Lock Modulation", false),
+         boolParam("bipolar_mod", "Bipolar Mod (-1..1)", false),
+         floatParam("channel", "MIDI Channel", 1.0f, 16.0f, 1.0f),
+         floatParam("midi_cc", "Mod MIDI CC", 0.0f, 127.0f, 74.0f),
+         floatParam("gain", "Preview Gain", 0.0f, 1.0f, 0.35f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
         "midi_clip", "Midi Clip", {},
         {{"midi", NodePortType::Midi}, {"audio", NodePortType::Audio}},
         {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
@@ -543,8 +583,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
-            node.type == "audio_noise" || node.type == "midi_clip" || node.type == "synth" ||
-            node.type == "audio_loop") {
+            node.type == "audio_noise" || node.type == "midi_clip" || node.type == "sequencer" ||
+            node.type == "synth" || node.type == "audio_loop") {
             return false;
         }
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||

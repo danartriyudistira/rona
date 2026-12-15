@@ -128,7 +128,7 @@ panel, kategori Visual/Audio/MIDI.
 
 
 ### Test
-- **1167 assertions / 60 test cases** lulus.
+- **1455 assertions / 64 test cases** lulus.
 
 ---
 

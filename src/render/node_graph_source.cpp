@@ -30,6 +30,7 @@
 #include <QPainterPath>
 #include <QTransform>
 
+#include "core/midi_sequencer.h"
 #include "core/node_graph.h"
 #include "platform/midi_output.h"
 #include "render/particle_morph.h"
@@ -262,6 +263,24 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 else if (elapsed < attack + decay)
                     env = 1.0 + (sustain - 1.0) * ((elapsed - attack) / decay);
                 floatOutputs[node.id] = static_cast<float>(env);
+            } else if (node.type == "sequencer") {
+                core::SequencerConfig seqCfg = core::sequencerConfigFromJson(params);
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt != compiled.inputs.end()) {
+                    if (const auto cit = nodeIt->second.find("pad_x"); cit != nodeIt->second.end()) {
+                        if (const auto fit = floatOutputs.find(graph.nodes[cit->second].id);
+                            fit != floatOutputs.end())
+                            seqCfg.pad_x = std::clamp(seqCfg.pad_x + fit->second * 0.5f, 0.0f, 1.0f);
+                    }
+                    if (const auto cit = nodeIt->second.find("pad_y"); cit != nodeIt->second.end()) {
+                        if (const auto fit = floatOutputs.find(graph.nodes[cit->second].id);
+                            fit != floatOutputs.end())
+                            seqCfg.pad_y = std::clamp(seqCfg.pad_y + fit->second * 0.5f, 0.0f, 1.0f);
+                    }
+                }
+                core::MidiSequencerEngine engine;
+                engine.configure(seqCfg);
+                floatOutputs[node.id] = engine.evaluateModulationAtBeat(beat);
             }
             continue;
         }
@@ -635,7 +654,10 @@ struct AudioNodeState {
     int midiPitch = -1;
     double midiPhase = 0.0;
     float midiEnv = 0.0f;
+    float midiVelocity = 0.8f;
     bool clockStarted = false;
+    core::MidiSequencerEngine sequencer;
+    float seqModOut = 0.0f;
 };
 
 struct MidiPreviewNote {
@@ -664,6 +686,8 @@ float waveformKind(WaveKind kind, double phase) {
 
 enum class AudioOpKind : uint8_t {
     MidiClip,
+    Sequencer,
+    Synth,
     Lfo,
     Envelope,
     Oscillator,
@@ -749,6 +773,65 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             uint8_t length = 0;
         };
         std::vector<MidiEvent> events;
+
+        // Evaluate all Multi-Mode Sequencer nodes at 960 PPQ across [startBeat, endBeat).
+        constexpr uint32_t kPpq = 960u;
+        const uint64_t startTick = static_cast<uint64_t>(std::max(0.0, std::floor(startBeat * kPpq)));
+        const uint64_t endTick = static_cast<uint64_t>(std::max(0.0, std::ceil(endBeat * kPpq)));
+        for (size_t index = 0; index < graph.nodes.size(); ++index) {
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "sequencer") continue;
+            AudioNodeState& state = states[index];
+            core::SequencerConfig seqCfg = core::sequencerConfigFromJson(node.params);
+            state.sequencer.configure(seqCfg);
+
+            core::ClockContext clockCtx;
+            clockCtx.bpm = bpm;
+            clockCtx.ppq = kPpq;
+            clockCtx.current_tick = startTick;
+            clockCtx.step_index = static_cast<uint32_t>((startTick / (kPpq / 4u)));
+            clockCtx.bar_phase = static_cast<float>(std::fmod(startBeat / 4.0, 1.0));
+            clockCtx.is_playing = true;
+            clockCtx.swing_amount = seqCfg.swing;
+
+            std::array<core::ScheduledMidiEvent, 128> seqEvents{};
+            core::ModulationPacket modPacket{};
+            const size_t evCount = state.sequencer.evaluateTickRange(
+                clockCtx, startTick, endTick, seqEvents.data(), seqEvents.size(), &modPacket);
+            state.seqModOut = modPacket.value;
+
+            for (size_t e = 0; e < evCount; ++e) {
+                const core::ScheduledMidiEvent& sev = seqEvents[e];
+                if (sev.type == core::ScheduledMidiEvent::Type::NoteOn && sev.data2 > 0) {
+                    state.midiPitch = sev.data1;
+                    state.midiVelocity = static_cast<float>(sev.data2) / 127.0f;
+                    state.midiEnv = 0.01f;
+                } else if (sev.type == core::ScheduledMidiEvent::Type::NoteOff &&
+                           state.midiPitch == static_cast<int>(sev.data1)) {
+                    state.midiPitch = -1;
+                }
+                for (const RoutedMidi& route : routes) {
+                    if (route.source != index) continue;
+                    MidiEvent outEv;
+                    outEv.beat = static_cast<double>(sev.execute_tick) / static_cast<double>(kPpq);
+                    outEv.destination = route.destination;
+                    const uint8_t ch = sev.channel & 0x0Fu;
+                    if (sev.type == core::ScheduledMidiEvent::Type::NoteOn)
+                        outEv.bytes[0] = static_cast<uint8_t>(0x90u | ch);
+                    else if (sev.type == core::ScheduledMidiEvent::Type::NoteOff)
+                        outEv.bytes[0] = static_cast<uint8_t>(0x80u | ch);
+                    else if (sev.type == core::ScheduledMidiEvent::Type::ControlChange)
+                        outEv.bytes[0] = static_cast<uint8_t>(0xB0u | ch);
+                    else
+                        continue;
+                    outEv.bytes[1] = sev.data1 & 0x7Fu;
+                    outEv.bytes[2] = sev.data2 & 0x7Fu;
+                    outEv.length = 3;
+                    events.push_back(outEv);
+                }
+            }
+        }
+
         for (const RoutedMidi& route : routes) {
             const core::NodeGraphNode& destination = graph.nodes[route.destination];
             const std::string device =
@@ -874,6 +957,19 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             op.wave = parseWaveKind(params, "wave");
             op.p0 = std::clamp(paramFloat(params, "length_beats", 4.0f), 0.25f, 64.0f);
             op.p1 = paramFloat(params, "gain", 0.35f);
+        } else if (node.type == "sequencer") {
+            op.kind = AudioOpKind::Sequencer;
+            op.wave = (paramString(params, "mode", "drum") == QStringLiteral("bassline"))
+                          ? WaveKind::Saw
+                          : WaveKind::Sine;
+            op.p0 = paramFloat(params, "gain", 0.35f);
+        } else if (node.type == "synth") {
+            op.kind = AudioOpKind::Synth;
+            op.wave = parseWaveKind(params, "wave");
+            op.p0 = std::max(0.001f, paramFloat(params, "attack", 0.01f));
+            op.p1 = std::max(0.001f, paramFloat(params, "release", 0.18f));
+            op.p2 = paramFloat(params, "gain", 0.3f);
+            op.inPort = resolveInputIdx(index, "in");
         } else if (node.type == "lfo") {
             op.kind = AudioOpKind::Lfo;
             op.wave = parseWaveKind(params, "wave");
@@ -965,6 +1061,55 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 } else {
                     state.midiPitch = -1;
                     state.midiEnv = std::max(0.0f, state.midiEnv - dt * 25.0f);
+                    values[index] = 0.0f;
+                }
+                break;
+            }
+            case AudioOpKind::Sequencer: {
+                if (state.midiPitch >= 0) {
+                    const double freq =
+                        440.0 * std::pow(2.0, (state.midiPitch - 69) / 12.0);
+                    state.midiPhase += freq * invSampleRate;
+                    state.midiPhase -= std::floor(state.midiPhase);
+                    state.midiEnv = std::min(1.0f, state.midiEnv + dt * 120.0f);
+                    values[index] = waveformKind(op.wave, state.midiPhase) *
+                                    op.p0 * state.midiVelocity * state.midiEnv;
+                } else {
+                    state.midiEnv = std::max(0.0f, state.midiEnv - dt * 28.0f);
+                    if (state.midiEnv > 0.001f) {
+                        values[index] = waveformKind(op.wave, state.midiPhase) *
+                                        op.p0 * state.midiVelocity * state.midiEnv;
+                    } else {
+                        values[index] = state.seqModOut;
+                    }
+                }
+                break;
+            }
+            case AudioOpKind::Synth: {
+                int srcPitch = -1;
+                float srcVel = 0.8f;
+                if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
+                    srcPitch = states[static_cast<size_t>(op.inPort)].midiPitch;
+                    srcVel = states[static_cast<size_t>(op.inPort)].midiVelocity;
+                }
+                if (srcPitch >= 0) {
+                    state.midiPitch = srcPitch;
+                    const double freq = 440.0 * std::pow(2.0, (srcPitch - 69) / 12.0);
+                    state.midiPhase += freq * invSampleRate;
+                    state.midiPhase -= std::floor(state.midiPhase);
+                    state.midiEnv = std::min(1.0f, state.midiEnv + dt / op.p0);
+                } else {
+                    state.midiEnv = std::max(0.0f, state.midiEnv - dt / op.p1);
+                }
+                if (state.midiEnv > 0.001f && state.midiPitch >= 0) {
+                    const double freq = 440.0 * std::pow(2.0, (state.midiPitch - 69) / 12.0);
+                    if (srcPitch < 0) {
+                        state.midiPhase += freq * invSampleRate;
+                        state.midiPhase -= std::floor(state.midiPhase);
+                    }
+                    values[index] =
+                        waveformKind(op.wave, state.midiPhase) * op.p2 * srcVel * state.midiEnv;
+                } else {
                     values[index] = 0.0f;
                 }
                 break;
