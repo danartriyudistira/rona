@@ -7,6 +7,7 @@
 #include "core/gain.h"
 #include "core/model.h"
 #include "core/code_document.h"
+#include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
@@ -2105,4 +2106,91 @@ TEST_CASE("sequencer node compiles with MIDI, Float modulation, and Audio cables
     REQUIRE(compileNodeGraph(graph, compiled, &error));
     REQUIRE(error.empty());
     REQUIRE_FALSE(nodeGraphIsStatic(graph));
+}
+
+TEST_CASE("poly synth and drum synth engines render audio triggered by sequencer events") {
+    MidiSequencerEngine seq;
+    SequencerConfig seqCfg;
+    seqCfg.mode = SequencerMode::Drum;
+    seqCfg.pad_x = 0.85f;
+    seqCfg.pad_y = 0.65f;
+    seqCfg.probability = 1.0f;
+    seqCfg.max_ratchet = 3;
+    seq.configure(seqCfg);
+
+    ClockContext clock;
+    clock.bpm = 128.0;
+    clock.ppq = 960;
+    clock.is_playing = true;
+
+    std::array<ScheduledMidiEvent, 128> events{};
+    const size_t evCount = seq.evaluateTickRange(clock, 0, 960, events.data(), events.size());
+    REQUIRE(evCount > 0);
+
+    std::vector<SampleMidiEvent> sampleEvents;
+    for (size_t i = 0; i < evCount; ++i) {
+        const uint32_t offset =
+            static_cast<uint32_t>(std::min<uint64_t>(1023u, (events[i].execute_tick * 1024u) / 960u));
+        sampleEvents.push_back(SampleMidiEvent{offset, events[i]});
+    }
+
+    // 1. Test DrumSynthEngine across all 4 kits (analog_808, punch_909, industrial, gamelan_perc)
+    for (DrumKitKind kit : {DrumKitKind::Analog808, DrumKitKind::Punch909,
+                            DrumKitKind::Industrial, DrumKitKind::GamelanPerc}) {
+        DrumSynthEngine drum;
+        DrumSynthConfig drumCfg;
+        drumCfg.kit = kit;
+        drum.configure(drumCfg);
+
+        std::vector<float> audio(1024, 0.0f);
+        drum.renderBlock(48000.0f, sampleEvents.data(), sampleEvents.size(), audio.data(),
+                         audio.size());
+        float peak = 0.0f;
+        for (float s : audio) peak = std::max(peak, std::fabs(s));
+        REQUIRE(peak > 0.05f);
+        REQUIRE(peak <= 1.0f);
+        REQUIRE(drum.lastEnvelope() > 0.0f);
+    }
+
+    // 2. TestClosed Hat (42) choking Open Hat (46)
+    {
+        DrumSynthEngine drum;
+        ScheduledMidiEvent openHat{};
+        openHat.type = ScheduledMidiEvent::Type::NoteOn;
+        openHat.data1 = 46;
+        openHat.data2 = 120;
+        drum.triggerEvent(openHat);
+        REQUIRE(drum.padEnvelope(3) > 0.5f);
+
+        ScheduledMidiEvent closedHat{};
+        closedHat.type = ScheduledMidiEvent::Type::NoteOn;
+        closedHat.data1 = 42;
+        closedHat.data2 = 110;
+        drum.triggerEvent(closedHat);
+        REQUIRE(drum.padEnvelope(3) == Catch::Approx(0.0f));
+        REQUIRE(drum.padEnvelope(2) > 0.5f);
+    }
+
+    // 3. Test PolySynthEngine (Bassline / Melody / FM Bell with voice_id NoteOff & CC 74 cutoff)
+    {
+        PolySynthEngine synth;
+        PolySynthConfig synthCfg;
+        synthCfg.wave = SynthWave::SuperSaw;
+        synthCfg.cutoff = 1800.0f;
+        synthCfg.resonance = 0.55f;
+        synthCfg.env_mod = 0.70f;
+        synth.configure(synthCfg);
+
+        std::vector<float> audio(1024, 0.0f);
+        synth.renderBlock(48000.0f, sampleEvents.data(), sampleEvents.size(), audio.data(),
+                          audio.size());
+        float peak = 0.0f;
+        for (float s : audio) peak = std::max(peak, std::fabs(s));
+        REQUIRE(peak > 0.02f);
+        REQUIRE(peak <= 1.0f);
+
+        synth.allNotesOff();
+        for (int i = 0; i < 16000; ++i) synth.renderSample(48000.0f);
+        REQUIRE(synth.activeVoiceCount() == 0);
+    }
 }

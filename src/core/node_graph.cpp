@@ -321,12 +321,44 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          choiceParam("wave", "Preview wave", {"sine", "saw", "square"}, "sine")}));
     out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
-        "synth", "Synth", {{"in", NodePortType::Midi}},
-        {{"out", NodePortType::Audio}},
-        {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "saw"),
+        "synth", "Poly / Acid Synth",
+        {{"in", NodePortType::Midi},
+         {"cutoff", NodePortType::Float},
+         {"reso", NodePortType::Float},
+         {"env_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("wave", "Wave",
+                     {"saw", "square", "sine", "triangle", "super_saw", "fm_bell"}, "saw"),
+         floatParam("sub_gain", "Sub Osc (-1 Oct)", 0.0f, 1.0f, 0.35f),
+         floatParam("detune", "Detune / Unison", 0.0f, 1.0f, 0.18f),
+         floatParam("cutoff", "Filter Cutoff (Hz)", 60.0f, 12000.0f, 2200.0f),
+         floatParam("resonance", "Resonance", 0.0f, 0.95f, 0.35f),
+         floatParam("env_mod", "Filter Env Depth", 0.0f, 1.0f, 0.55f),
          floatParam("attack", "Attack", 0.001f, 2.0f, 0.01f),
+         floatParam("decay", "Decay", 0.01f, 2.0f, 0.22f),
+         floatParam("sustain", "Sustain", 0.0f, 1.0f, 0.45f),
          floatParam("release", "Release", 0.001f, 4.0f, 0.18f),
+         floatParam("glide", "Glide / Portamento", 0.0f, 0.5f, 0.02f),
+         floatParam("drive", "Analog Drive", 0.0f, 1.0f, 0.20f),
          floatParam("gain", "Gain", 0.0f, 1.0f, 0.3f)}));
+    out.push_back(audioNode(
+        "drum_synth", "Drum Machine",
+        {{"in", NodePortType::Midi},
+         {"pitch_mod", NodePortType::Float},
+         {"decay_mod", NodePortType::Float},
+         {"drive_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {choiceParam("kit", "Drum Kit",
+                     {"analog_808", "punch_909", "industrial", "gamelan_perc"}, "analog_808"),
+         floatParam("tune", "Tune (semitones)", -12.0f, 12.0f, 0.0f),
+         floatParam("kick_punch", "Kick Punch", 0.0f, 1.0f, 0.70f),
+         floatParam("snare_snap", "Snare Snap", 0.0f, 1.0f, 0.65f),
+         floatParam("hat_decay", "Hi-Hat Decay", 0.05f, 1.0f, 0.35f),
+         floatParam("decay", "Global Decay", 0.2f, 2.5f, 1.0f),
+         floatParam("drive", "Saturation Drive", 0.0f, 1.0f, 0.25f),
+         floatParam("gain", "Gain", 0.0f, 1.0f, 0.65f)}));
     out.push_back(audioNode(
         "audio_loop", "Audio Loop", {}, {{"out", NodePortType::Audio}},
         {choiceParam("mode", "Warp mode", {"repitch", "stretch"}, "stretch"),
@@ -584,7 +616,7 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
             node.type == "audio_noise" || node.type == "midi_clip" || node.type == "sequencer" ||
-            node.type == "synth" || node.type == "audio_loop") {
+            node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
             return false;
         }
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||

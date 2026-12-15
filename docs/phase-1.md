@@ -481,6 +481,21 @@ Modul tunggal **Multi-Mode MIDI Sequencer** (`type = "sequencer"`, kategori `MID
   - Kartu node merender visualisasi bar step live + indikator ratchet + badge mode/scale/lock;
     panel inspector menampilkan *segmented mode selector* 4 tombol, *lock bar*, dan menyaring
     visibilitas parameter sesuai mode aktif.
+- **Instrumen Pendamping (`Poly / Acid Synth` & `Drum Machine`)** (`src/core/instrument_dsp.h`
+  & `src/core/instrument_dsp.cpp`):
+  - **`Poly / Acid Synth` (`type = "synth"`)**: 8-voice polyphonic / mono-glide synthesizer
+    dengan osilator `saw`, `square`, `sine`, `triangle`, `super_saw`, dan `fm_bell`,
+    sub-oscillator `-1 oktaf`, detune unison, filter resonan Chamberlin SVF 2-pole (`cutoff`,
+    `resonance`, `env_mod`, merespons `CC 74` dari sequencer dan *accent velocity* `> 0.82`),
+    amplop ADSR, glide/portamento, soft-clip analog drive, serta output `out` (`Audio`) dan
+    `env` (`Float` envelope follower).
+  - **`Drum Machine` (`type = "drum_synth"`)**: 8-pad synthesizer perkusi (`BD` Kick, `SD`
+    Snare, `CH` Closed Hat yang otomatis men-choke `OH` Open Hat, `CP` multi-burst Clap, `TM`
+    Tom, `RM` Rimshot, `CY` Cymbal/Ride) dengan 4 karakter kit (`analog_808`, `punch_909`,
+    `industrial`, `gamelan_perc`), serta output `out` (`Audio`) dan `env` (`Float` envelope
+    follower).
+  - Trigger MIDI dikirim secara *sample-accurate* (`SampleMidiEvent::sample_offset`) di dalam
+    blok audio 48 kHz sehingga sub-ketukan *ratchet* cepat (`1..8`) terartikulasi tajam.
 - Test hook: `RONA_NODES_SEQUENCER=1`.
 
 ## Contoh Cables: GltfLoader - selesai

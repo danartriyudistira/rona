@@ -30,6 +30,7 @@
 #include <QPainterPath>
 #include <QTransform>
 
+#include "core/instrument_dsp.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
 #include "platform/midi_output.h"
@@ -281,6 +282,30 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 core::MidiSequencerEngine engine;
                 engine.configure(seqCfg);
                 floatOutputs[node.id] = engine.evaluateModulationAtBeat(beat);
+            } else if (node.type == "synth" || node.type == "drum_synth") {
+                // Evaluate instrument envelope follower at the current beat for visual modulation
+                float envVal = 0.0f;
+                const auto nodeIt = compiled.inputs.find(index);
+                if (nodeIt != compiled.inputs.end()) {
+                    const auto cit = nodeIt->second.find("in");
+                    if (cit != nodeIt->second.end() && cit->second < graph.nodes.size()) {
+                        const core::NodeGraphNode& srcNode = graph.nodes[cit->second];
+                        if (srcNode.type == "sequencer") {
+                            core::SequencerConfig seqCfg = core::sequencerConfigFromJson(srcNode.params);
+                            core::MidiSequencerEngine engine;
+                            engine.configure(seqCfg);
+                            const uint32_t stepIdx =
+                                static_cast<uint32_t>(std::floor(std::max(0.0, beat) * 4.0));
+                            const float stepFrac = static_cast<float>(
+                                std::max(0.0, beat) * 4.0 - std::floor(std::max(0.0, beat) * 4.0));
+                            const core::StepSignal sig = engine.stepAt(stepIdx);
+                            if (sig.trigger) {
+                                envVal = sig.velocity * std::exp(-stepFrac * 3.2f);
+                            }
+                        }
+                    }
+                }
+                floatOutputs[node.id] = std::clamp(envVal, 0.0f, 1.0f);
             }
             continue;
         }
@@ -657,6 +682,11 @@ struct AudioNodeState {
     float midiVelocity = 0.8f;
     bool clockStarted = false;
     core::MidiSequencerEngine sequencer;
+    core::PolySynthEngine polySynth;
+    core::DrumSynthEngine drumSynth;
+    std::array<core::SampleMidiEvent, 128> midiBlockEvents{};
+    size_t midiBlockEventCount = 0;
+    size_t midiEventCursor = 0;
     float seqModOut = 0.0f;
 };
 
@@ -688,6 +718,7 @@ enum class AudioOpKind : uint8_t {
     MidiClip,
     Sequencer,
     Synth,
+    DrumSynth,
     Lfo,
     Envelope,
     Oscillator,
@@ -708,6 +739,7 @@ struct PreparedAudioOp {
     int inPort = -1;
     int modPortA = -1;
     int modPortB = -1;
+    int modPortC = -1;
 };
 
 struct AudioBlock {
@@ -799,9 +831,23 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             const size_t evCount = state.sequencer.evaluateTickRange(
                 clockCtx, startTick, endTick, seqEvents.data(), seqEvents.size(), &modPacket);
             state.seqModOut = modPacket.value;
+            state.midiBlockEventCount = 0;
+            state.midiEventCursor = 0;
+            const double tickSpan =
+                static_cast<double>(std::max<uint64_t>(1u, endTick - startTick));
 
             for (size_t e = 0; e < evCount; ++e) {
                 const core::ScheduledMidiEvent& sev = seqEvents[e];
+                if (state.midiBlockEventCount < state.midiBlockEvents.size()) {
+                    const double rel = (sev.execute_tick > startTick)
+                                           ? static_cast<double>(sev.execute_tick - startTick) / tickSpan
+                                           : 0.0;
+                    const uint32_t sampleOff = static_cast<uint32_t>(std::clamp<int>(
+                        static_cast<int>(std::lround(rel * static_cast<double>(left.size()))),
+                        0, static_cast<int>(left.size()) - 1));
+                    state.midiBlockEvents[state.midiBlockEventCount++] =
+                        core::SampleMidiEvent{sampleOff, sev};
+                }
                 if (sev.type == core::ScheduledMidiEvent::Type::NoteOn && sev.data2 > 0) {
                     state.midiPitch = sev.data1;
                     state.midiVelocity = static_cast<float>(sev.data2) / 127.0f;
@@ -965,11 +1011,20 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             op.p0 = paramFloat(params, "gain", 0.35f);
         } else if (node.type == "synth") {
             op.kind = AudioOpKind::Synth;
-            op.wave = parseWaveKind(params, "wave");
-            op.p0 = std::max(0.001f, paramFloat(params, "attack", 0.01f));
-            op.p1 = std::max(0.001f, paramFloat(params, "release", 0.18f));
-            op.p2 = paramFloat(params, "gain", 0.3f);
+            states[index].polySynth.configure(core::polySynthConfigFromJson(params));
+            states[index].midiEventCursor = 0;
             op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "cutoff");
+            op.modPortB = resolveInputIdx(index, "reso");
+            op.modPortC = resolveInputIdx(index, "env_mod");
+        } else if (node.type == "drum_synth") {
+            op.kind = AudioOpKind::DrumSynth;
+            states[index].drumSynth.configure(core::drumSynthConfigFromJson(params));
+            states[index].midiEventCursor = 0;
+            op.inPort = resolveInputIdx(index, "in");
+            op.modPortA = resolveInputIdx(index, "pitch_mod");
+            op.modPortB = resolveInputIdx(index, "decay_mod");
+            op.modPortC = resolveInputIdx(index, "drive_mod");
         } else if (node.type == "lfo") {
             op.kind = AudioOpKind::Lfo;
             op.wave = parseWaveKind(params, "wave");
@@ -1086,32 +1141,73 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 break;
             }
             case AudioOpKind::Synth: {
-                int srcPitch = -1;
-                float srcVel = 0.8f;
                 if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
-                    srcPitch = states[static_cast<size_t>(op.inPort)].midiPitch;
-                    srcVel = states[static_cast<size_t>(op.inPort)].midiVelocity;
-                }
-                if (srcPitch >= 0) {
-                    state.midiPitch = srcPitch;
-                    const double freq = 440.0 * std::pow(2.0, (srcPitch - 69) / 12.0);
-                    state.midiPhase += freq * invSampleRate;
-                    state.midiPhase -= std::floor(state.midiPhase);
-                    state.midiEnv = std::min(1.0f, state.midiEnv + dt / op.p0);
-                } else {
-                    state.midiEnv = std::max(0.0f, state.midiEnv - dt / op.p1);
-                }
-                if (state.midiEnv > 0.001f && state.midiPitch >= 0) {
-                    const double freq = 440.0 * std::pow(2.0, (state.midiPitch - 69) / 12.0);
-                    if (srcPitch < 0) {
-                        state.midiPhase += freq * invSampleRate;
-                        state.midiPhase -= std::floor(state.midiPhase);
+                    const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
+                    if (srcState.midiBlockEventCount > 0) {
+                        while (state.midiEventCursor < srcState.midiBlockEventCount &&
+                               srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
+                            state.polySynth.triggerEvent(
+                                srcState.midiBlockEvents[state.midiEventCursor].event);
+                            ++state.midiEventCursor;
+                        }
+                    } else if (srcState.midiPitch != state.midiPitch) {
+                        if (state.midiPitch >= 0) {
+                            core::ScheduledMidiEvent offEv;
+                            offEv.type = core::ScheduledMidiEvent::Type::NoteOff;
+                            offEv.data1 = static_cast<uint8_t>(state.midiPitch);
+                            state.polySynth.triggerEvent(offEv);
+                        }
+                        if (srcState.midiPitch >= 0) {
+                            core::ScheduledMidiEvent onEv;
+                            onEv.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            onEv.data1 = static_cast<uint8_t>(srcState.midiPitch);
+                            onEv.data2 = static_cast<uint8_t>(
+                                std::clamp(static_cast<int>(srcState.midiVelocity * 127.0f), 1, 127));
+                            state.polySynth.triggerEvent(onEv);
+                        }
+                        state.midiPitch = srcState.midiPitch;
                     }
-                    values[index] =
-                        waveformKind(op.wave, state.midiPhase) * op.p2 * srcVel * state.midiEnv;
-                } else {
-                    values[index] = 0.0f;
                 }
+                const float cutMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float resMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float envMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                values[index] = state.polySynth.renderSample(
+                    static_cast<float>(sampleRate), cutMod, resMod, envMod);
+                break;
+            }
+            case AudioOpKind::DrumSynth: {
+                if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
+                    const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
+                    if (srcState.midiBlockEventCount > 0) {
+                        while (state.midiEventCursor < srcState.midiBlockEventCount &&
+                               srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
+                            state.drumSynth.triggerEvent(
+                                srcState.midiBlockEvents[state.midiEventCursor].event);
+                            ++state.midiEventCursor;
+                        }
+                    } else if (srcState.midiPitch != state.midiPitch) {
+                        if (srcState.midiPitch >= 0) {
+                            core::ScheduledMidiEvent onEv;
+                            onEv.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            onEv.data1 = static_cast<uint8_t>(srcState.midiPitch);
+                            onEv.data2 = static_cast<uint8_t>(
+                                std::clamp(static_cast<int>(srcState.midiVelocity * 127.0f), 1, 127));
+                            state.drumSynth.triggerEvent(onEv);
+                        }
+                        state.midiPitch = srcState.midiPitch;
+                    }
+                }
+                const float pitchMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float decayMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float driveMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                values[index] = state.drumSynth.renderSample(
+                    static_cast<float>(sampleRate), pitchMod, decayMod, driveMod);
                 break;
             }
             case AudioOpKind::Lfo: {

@@ -1,3 +1,4 @@
+#include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
 #include "platform/midi_output.h"
@@ -70,12 +71,14 @@ constexpr int kNodeMinHeight = 70;
 int defaultNodeWidth(const std::string& type) {
     if (type == "frame") return 340;
     if (type == "sequencer") return 300;
+    if (type == "synth" || type == "drum_synth") return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
 
 int defaultNodeHeight(const std::string& type) {
     if (type == "frame") return 220;
     if (type == "sequencer") return 175;
+    if (type == "synth" || type == "drum_synth") return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
     return 0; // computed from ports
@@ -2502,6 +2505,10 @@ private:
                     core::MidiSequencerEngine seqEngine;
                     seqEngine.configure(seqCfg);
                     floatVals[node.id] = seqEngine.evaluateModulationAtBeat(previewPhase_ * 2.0);
+                } else if (node.type == "synth" || node.type == "drum_synth") {
+                    const double beatNow = previewPhase_ * 2.0;
+                    const double stepFrac = beatNow * 4.0 - std::floor(beatNow * 4.0);
+                    floatVals[node.id] = static_cast<float>(std::exp(-stepFrac * 3.0));
                 }
                 continue;
             }
@@ -2814,6 +2821,80 @@ private:
         }
     }
 
+    void paintInstrumentCard(QPainter& painter, const core::NodeGraphNode& node,
+                             const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 4 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 24) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+
+        if (node.type == "drum_synth") {
+            const QString kit = thumbStr(node.params, "kit", "analog_808").toUpper();
+            painter.setPen(QColor("#6EA8FF"));
+            painter.drawText(QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("KIT · %1").arg(kit));
+            static constexpr const char* kPadLabels[8] = {"BD", "SD", "CH", "OH",
+                                                          "CP", "TM", "RM", "CY"};
+            const QRect padsRect(box.left() + 6, box.top() + 16, box.width() - 12,
+                                 std::max(10, box.height() - 20));
+            const int padW = std::max(14, (padsRect.width() - 7 * 2) / 8);
+            const int activePad = static_cast<int>(std::floor(previewPhase_ * 6.0)) & 7;
+            f.setPixelSize(8);
+            painter.setFont(f);
+            for (int p = 0; p < 8; ++p) {
+                const QRect pr(padsRect.left() + p * (padW + 2), padsRect.top(), padW,
+                               padsRect.height());
+                const bool lit = (p == activePad) || (p == 0 && (activePad % 2 == 0));
+                painter.setPen(QPen(lit ? QColor("#80FFD2") : QColor("#2C3138"), 1.0));
+                painter.setBrush(lit ? QColor("#1A3830") : QColor("#16191D"));
+                painter.drawRoundedRect(pr, 2, 2);
+                painter.setPen(lit ? QColor("#E8FFF8") : QColor("#7E848C"));
+                painter.drawText(pr, Qt::AlignCenter, QString::fromLatin1(kPadLabels[p]));
+            }
+        } else if (node.type == "synth") {
+            const QString wave = thumbStr(node.params, "wave", "saw").toUpper();
+            const int cutoff = static_cast<int>(std::lround(thumbFloat(node.params, "cutoff", 2200.0f)));
+            const int reso = static_cast<int>(std::lround(thumbFloat(node.params, "resonance", 0.35f) * 100.0f));
+            painter.setPen(QColor("#6EA8FF"));
+            painter.drawText(QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("%1 · %2 Hz · Q %3%").arg(wave).arg(cutoff).arg(reso));
+
+            // Draw ADSR filter envelope preview curve
+            const QRect curveRect(box.left() + 6, box.top() + 16, box.width() - 12,
+                                  std::max(8, box.height() - 20));
+            const float att = std::clamp(thumbFloat(node.params, "attack", 0.01f), 0.001f, 1.0f);
+            const float dec = std::clamp(thumbFloat(node.params, "decay", 0.22f), 0.01f, 1.0f);
+            const float sus = std::clamp(thumbFloat(node.params, "sustain", 0.45f), 0.0f, 1.0f);
+            const float rel = std::clamp(thumbFloat(node.params, "release", 0.18f), 0.01f, 1.0f);
+            const float total = att + dec + 0.35f + rel;
+            const double xA = curveRect.left() + curveRect.width() * (att / total);
+            const double xD = xA + curveRect.width() * (dec / total);
+            const double xS = xD + curveRect.width() * (0.35f / total);
+            const double ySus = curveRect.bottom() - curveRect.height() * sus;
+
+            QPainterPath envPath;
+            envPath.moveTo(curveRect.left(), curveRect.bottom());
+            envPath.lineTo(xA, curveRect.top() + 1.0);
+            envPath.lineTo(xD, ySus);
+            envPath.lineTo(xS, ySus);
+            envPath.lineTo(curveRect.right(), curveRect.bottom());
+            painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(envPath);
+        }
+    }
+
     void paint() {
         QPainter painter(this);
         paintOn(painter);
@@ -3106,6 +3187,8 @@ private:
 
             if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
             if (!collapsed && node.type == "sequencer") paintSequencerCard(painter, node, rect);
+            if (!collapsed && (node.type == "synth" || node.type == "drum_synth"))
+                paintInstrumentCard(painter, node, rect);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
             // (< 0.55) or when the node body is collapsed.
@@ -4020,19 +4103,23 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             canvas_->setGraph(core::NodeGraph::createDefault());
             addNodeAt(QStringLiteral("sequencer"), QPointF(80.0, 220.0));
             const uint32_t seqId = canvas_->graph().nodes.back().id;
-            addNodeAt(QStringLiteral("synth"), QPointF(420.0, 180.0));
+            addNodeAt(QStringLiteral("synth"), QPointF(420.0, 120.0));
             const uint32_t synthId = canvas_->graph().nodes.back().id;
-            addNodeAt(QStringLiteral("audio_output"), QPointF(640.0, 180.0));
+            addNodeAt(QStringLiteral("drum_synth"), QPointF(420.0, 300.0));
+            const uint32_t drumId = canvas_->graph().nodes.back().id;
+            addNodeAt(QStringLiteral("audio_output"), QPointF(680.0, 180.0));
             const uint32_t audOutId = canvas_->graph().nodes.back().id;
-            addNodeAt(QStringLiteral("shape"), QPointF(420.0, 320.0));
+            addNodeAt(QStringLiteral("shape"), QPointF(680.0, 340.0));
             const uint32_t shapeId = canvas_->graph().nodes.back().id;
 
             canvas_->graph().cables.push_back(
                 core::NodeGraphCable{seqId, "midi", synthId, "in"});
             canvas_->graph().cables.push_back(
-                core::NodeGraphCable{synthId, "out", audOutId, "in"});
+                core::NodeGraphCable{seqId, "midi", drumId, "in"});
             canvas_->graph().cables.push_back(
-                core::NodeGraphCable{seqId, "mod", shapeId, "size"});
+                core::NodeGraphCable{drumId, "out", audOutId, "in"});
+            canvas_->graph().cables.push_back(
+                core::NodeGraphCable{drumId, "env", shapeId, "size"});
             canvas_->notify();
 
             // Cycle through all 4 modes with Lock Rhythm enabled
