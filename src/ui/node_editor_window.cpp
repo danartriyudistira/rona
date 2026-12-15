@@ -1571,6 +1571,68 @@ protected:
                 }
             }
 
+            if (node.type == "drum_sequencer" && !nodeCollapsed(node)) {
+                const QRect rect = nodeRect(nodeIndex);
+                const int topY = rect.top() + kNodeHeader + 4 + 3 * kPortRow;
+                const int botY = rect.bottom() - kNodeFooter - 4;
+                if (botY - topY >= 32) {
+                    const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+                    const QRect infoRow(box.left() + 6, box.top() + 2, box.width() - 12, 13);
+                    const int labelW = 18;
+                    const QRect gridRect(box.left() + 6 + labelW, infoRow.bottom() + 3,
+                                         box.width() - 12 - labelW,
+                                         std::max(16, box.bottom() - infoRow.bottom() - 6));
+                    if (gridRect.contains(pos)) {
+                        core::DrumSequencerConfig cfg =
+                            core::drumSequencerConfigFromJson(node.params, node.data);
+                        core::DrumSequencerEngine eng;
+                        eng.configure(cfg);
+                        const int cols = std::clamp(eng.numSteps(), 1, 32);
+                        const int rows = std::clamp(eng.numRows(), 1, 16);
+                        const double cellW = static_cast<double>(gridRect.width()) / cols;
+                        const double cellH = static_cast<double>(gridRect.height()) / rows;
+                        const int col = std::clamp(
+                            static_cast<int>((pos.x() - gridRect.left()) / cellW), 0, cols - 1);
+                        const int drawRow = std::clamp(
+                            static_cast<int>((pos.y() - gridRect.top()) / cellH), 0, rows - 1);
+                        const int row = (rows - 1) - drawRow;
+                        const float cur = eng.getCell(col, row);
+                        const float strength = core::stepVelocityLevel(cfg.velocity_type);
+                        const float next =
+                            (std::fabs(cur - strength) > 0.05f && cur < 0.01f) ? strength : 0.0f;
+                        eng.setCell(col, row, next);
+                        node.params["pattern_style"] = "custom_grid";
+                        core::drumSequencerGridToJson(eng.config(), node.data);
+                        changed();
+                        if (onSelection_) onSelection_();
+                        update();
+                        return;
+                    }
+                }
+            }
+            if (node.type == "drum_player" && !nodeCollapsed(node)) {
+                const QRect rect = nodeRect(nodeIndex);
+                const int topY = rect.top() + kNodeHeader + 4 + 4 * kPortRow;
+                const int botY = rect.bottom() - kNodeFooter - 4;
+                if (botY - topY >= 32) {
+                    const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+                    const QRect gridRect(box.left() + 6, box.top() + 16, box.width() - 12,
+                                         std::max(16, box.height() - 20));
+                    if (gridRect.contains(pos)) {
+                        const int gx = std::clamp(
+                            (pos.x() - gridRect.left()) * 4 / std::max(1, gridRect.width()), 0, 3);
+                        const int gy = std::clamp(
+                            (pos.y() - gridRect.top()) * 4 / std::max(1, gridRect.height()), 0, 3);
+                        const int padIdx = gx + (3 - gy) * 4;
+                        if (!node.data.is_object()) node.data = core::json::object();
+                        node.data["selected_pad"] = padIdx;
+                        if (onSelection_) onSelection_();
+                        update();
+                        return;
+                    }
+                }
+            }
+
             if (nodeLocked(node)) {
                 draggingNode_ = -1;
                 update();
@@ -2820,8 +2882,10 @@ private:
 
         for (uint32_t s = 0; s < steps; ++s) {
             const core::StepSignal sig = engine.stepAt(s);
-            const int x0 = stepArea.left() + static_cast<int>(s * stepW);
-            const int w = std::max(2, static_cast<int>((s + 1) * stepW) - x0 - 1);
+            const int relX0 = static_cast<int>(s * stepW);
+            const int relX1 = static_cast<int>((s + 1) * stepW);
+            const int x0 = stepArea.left() + relX0;
+            const int w = std::max(2, relX1 - relX0 - 1);
             const QRect slotRect(x0, stepArea.top(), w, stepArea.height());
             painter.fillRect(slotRect, (s % 4 == 0) ? QColor("#1A1E22") : QColor("#14171A"));
 
@@ -2849,6 +2913,9 @@ private:
         painter.setPen(QPen(QColor("#2A2E34"), 1.0));
         painter.setBrush(QColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
         QFont f = painter.font();
         f.setPixelSize(9);
@@ -2911,6 +2978,7 @@ private:
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(envPath);
         }
+        painter.restore();
     }
 
     void paintDrumSequencerCard(QPainter& painter, const core::NodeGraphNode& node,
@@ -2923,6 +2991,9 @@ private:
         painter.setPen(QPen(QColor("#2A2E34"), 1.0));
         painter.setBrush(QColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
         const core::DrumSequencerConfig cfg =
             core::drumSequencerConfigFromJson(node.params, node.data);
@@ -2944,22 +3015,43 @@ private:
         painter.setPen(QColor("#80FFD2"));
         painter.drawText(infoRow, Qt::AlignRight | Qt::AlignVCenter, styleText);
 
-        // Draw Syntetika-Studio UIGrid matrix (rows flipped bottom-to-top like mGrid->SetFlip(true))
-        const QRect gridRect(box.left() + 6, infoRow.bottom() + 2, box.width() - 12,
-                             std::max(16, box.bottom() - infoRow.bottom() - 5));
+        // Draw Syntetika-Studio UIGrid matrix inside box with compact row labels on the left
+        const int labelW = 18;
+        const QRect gridRect(box.left() + 6 + labelW, infoRow.bottom() + 3,
+                             std::max(32, box.width() - 12 - labelW),
+                             std::max(16, box.bottom() - infoRow.bottom() - 6));
         const int cols = std::clamp(engine.numSteps(), 1, 32);
         const int rows = std::clamp(engine.numRows(), 1, 16);
         const double cellW = static_cast<double>(gridRect.width()) / cols;
         const double cellH = static_cast<double>(gridRect.height()) / rows;
         const int playCol = static_cast<int>(std::floor(previewPhase_ * 8.0)) % cols;
 
+        static constexpr const char* kShortRowLabels[16] = {
+            "K1", "CP", "HC", "HO", "K2", "SN", "H2", "PC",
+            "K3", "C2", "H3", "O2", "K4", "S2", "H4", "P2"};
+        f.setPixelSize(7);
+        f.setBold(false);
+        painter.setFont(f);
+
         for (int r = 0; r < rows; ++r) {
             const int drawRow = (rows - 1) - r; // row 0 (Kick) at bottom, like mGrid->SetFlip(true)
-            const int y0 = gridRect.top() + static_cast<int>(drawRow * cellH);
-            const int h = std::max(2, static_cast<int>((drawRow + 1) * cellH) - y0 - 1);
+            const int relY0 = static_cast<int>(drawRow * cellH);
+            const int relY1 = static_cast<int>((drawRow + 1) * cellH);
+            const int y0 = gridRect.top() + relY0;
+            const int h = std::max(2, relY1 - relY0 - 1);
+
+            if (h >= 5) {
+                painter.setPen(QColor("#6E747C"));
+                painter.drawText(QRect(box.left() + 5, y0, labelW - 2, h),
+                                 Qt::AlignRight | Qt::AlignVCenter,
+                                 QString::fromLatin1(kShortRowLabels[r & 15]));
+            }
+
             for (int c = 0; c < cols; ++c) {
-                const int x0 = gridRect.left() + static_cast<int>(c * cellW);
-                const int w = std::max(2, static_cast<int>((c + 1) * cellW) - x0 - 1);
+                const int relX0 = static_cast<int>(c * cellW);
+                const int relX1 = static_cast<int>((c + 1) * cellW);
+                const int x0 = gridRect.left() + relX0;
+                const int w = std::max(2, relX1 - relX0 - 1);
                 const QRect cellRect(x0, y0, w, h);
                 const float val = engine.getCell(c, r);
                 const bool colOn = (c == playCol);
@@ -2970,11 +3062,12 @@ private:
                     fill = colOn ? QColor("#4EBFA0") : QColor("#664E96");
                 } else {
                     fill = colOn ? QColor("#252B33")
-                           : ((c % 4 == 0) ? QColor("#1A1E23") : QColor("#14171B"));
+                           : ((c % 4 == 0) ? QColor("#1D2127") : QColor("#15181C"));
                 }
                 painter.fillRect(cellRect, fill);
             }
         }
+        painter.restore();
     }
 
     void paintDrumPlayerCard(QPainter& painter, const core::NodeGraphNode& node,
@@ -2987,6 +3080,9 @@ private:
         painter.setPen(QPen(QColor("#2A2E34"), 1.0));
         painter.setBrush(QColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
+
+        painter.save();
+        painter.setClipRect(box.adjusted(1, 1, -1, -1));
 
         const core::DrumPlayerConfig cfg =
             core::drumPlayerConfigFromJson(node.params, node.data);
@@ -3010,6 +3106,8 @@ private:
         const int padW = std::max(12, (gridRect.width() - 3 * 2) / 4);
         const int padH = std::max(8, (gridRect.height() - 3 * 2) / 4);
         const int activeStep = static_cast<int>(std::floor(previewPhase_ * 8.0)) & 15;
+        const int selectedPad =
+            node.data.is_object() ? std::clamp(node.data.value("selected_pad", -1), -1, 15) : -1;
         f.setPixelSize(7);
         painter.setFont(f);
 
@@ -3020,7 +3118,11 @@ private:
                                gridRect.top() + gy * (padH + 2), padW, padH);
                 const bool lit = (padIdx == (activeStep % 8)) ||
                                  (padIdx == 0 && (activeStep % 4 == 0));
-                painter.setPen(QPen(lit ? QColor("#FF9F0A") : QColor("#2C3138"), 1.0));
+                const bool isSel = (padIdx == selectedPad);
+                painter.setPen(QPen(isSel ? QColor("#80FFD2")
+                                    : lit ? QColor("#FF9F0A")
+                                          : QColor("#2C3138"),
+                                    1.0));
                 painter.setBrush(lit ? QColor("#3A2408") : QColor("#16191D"));
                 painter.drawRoundedRect(pr, 2, 2);
                 painter.setPen(lit ? QColor("#FFE8C2") : QColor("#9DA3AB"));
@@ -3030,6 +3132,7 @@ private:
                 painter.drawText(pr, Qt::AlignCenter, sampleName);
             }
         }
+        painter.restore();
     }
 
     void paint() {
