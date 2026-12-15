@@ -1368,6 +1368,35 @@ void MainWindow::buildUi() {
     connect(redoAction_, &QAction::triggered, this, &MainWindow::redo);
     undoAction_->setEnabled(false);
     redoAction_->setEnabled(false);
+
+    QMenu* layerMenu = menuBar()->addMenu(QStringLiteral("Layer"));
+    auto* newLayerAction = layerMenu->addAction(QStringLiteral("New Layer"));
+    newLayerAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+    connect(newLayerAction, &QAction::triggered, this, [this] { addLayer(-1); });
+    auto* insertAboveAction = layerMenu->addAction(QStringLiteral("Insert Layer Above"));
+    connect(insertAboveAction, &QAction::triggered, this, [this] {
+        addLayer(selectedLayer_ >= 0 ? selectedLayer_ : 0);
+    });
+    auto* insertBelowAction = layerMenu->addAction(QStringLiteral("Insert Layer Below"));
+    connect(insertBelowAction, &QAction::triggered, this, [this] {
+        addLayer(selectedLayer_ >= 0 ? selectedLayer_ + 1 : -1);
+    });
+    layerMenu->addSeparator();
+    auto* dupLayerAction = layerMenu->addAction(QStringLiteral("Duplicate Layer"));
+    connect(dupLayerAction, &QAction::triggered, this, [this] {
+        duplicateLayer(selectedLayer_ >= 0 ? selectedLayer_ : 0);
+    });
+    auto* removeLayerAction = layerMenu->addAction(QStringLiteral("Remove Layer"));
+    connect(removeLayerAction, &QAction::triggered, this, [this] {
+        removeLayer(selectedLayer_ >= 0 ? selectedLayer_
+                                        : static_cast<int>(comp_.layers.size()) - 1);
+    });
+    layerMenu->addSeparator();
+    auto* clearLayerAction = layerMenu->addAction(QStringLiteral("Clear Layer"));
+    connect(clearLayerAction, &QAction::triggered, this, [this] {
+        if (selectedLayer_ >= 0) clearLayer(selectedLayer_);
+    });
+
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("View"));
 
     // --- toolbar ---
@@ -1445,6 +1474,12 @@ void MainWindow::buildUi() {
     addLayerBox_->setToolTip(QStringLiteral("Layer that Add Media puts clips on"));
     bar->addWidget(addLayerBox_);
 
+    auto* addLayerBtn = new QPushButton(QStringLiteral("+"), this);
+    addLayerBtn->setFixedWidth(24);
+    addLayerBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
+    connect(addLayerBtn, &QPushButton::clicked, this, [this] { addLayer(-1); });
+    bar->addWidget(addLayerBtn);
+
     auto* add = new QPushButton(QStringLiteral("Add Media..."), this);
     connect(add, &QPushButton::clicked, this, &MainWindow::addVideosDialog);
     bar->addWidget(add);
@@ -1499,6 +1534,10 @@ void MainWindow::buildUi() {
     addDeck->setFixedWidth(28);
     deckBar->addWidget(addDeck);
     deckBar->addStretch();
+    auto* addLayerBottomBtn = new QPushButton(QStringLiteral("+ Layer"), central);
+    addLayerBottomBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
+    connect(addLayerBottomBtn, &QPushButton::clicked, this, [this] { addLayer(-1); });
+    deckBar->addWidget(addLayerBottomBtn);
 
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 0);
@@ -1969,6 +2008,28 @@ void MainWindow::buildUi() {
         grid->addWidget(layerAudioOutCombo_, 6, 1, 1, 2);
 
         layerBody->addLayout(grid);
+
+        auto* layerActions = new QHBoxLayout();
+        layerActions->setSpacing(4);
+        auto* addLayerPanelBtn = new QPushButton(QStringLiteral("+ Add Layer"), layerPanel_);
+        addLayerPanelBtn->setToolTip(QStringLiteral("Add a new layer below the selected layer"));
+        connect(addLayerPanelBtn, &QPushButton::clicked, this, [this] {
+            addLayer(selectedLayer_ >= 0 ? selectedLayer_ + 1 : -1);
+        });
+        auto* dupLayerPanelBtn = new QPushButton(QStringLiteral("Duplicate"), layerPanel_);
+        dupLayerPanelBtn->setToolTip(QStringLiteral("Duplicate the selected layer"));
+        connect(dupLayerPanelBtn, &QPushButton::clicked, this, [this] {
+            duplicateLayer(selectedLayer_ >= 0 ? selectedLayer_ : 0);
+        });
+        auto* remLayerPanelBtn = new QPushButton(QStringLiteral("Remove Layer"), layerPanel_);
+        remLayerPanelBtn->setToolTip(QStringLiteral("Remove the selected layer"));
+        connect(remLayerPanelBtn, &QPushButton::clicked, this, [this] {
+            removeLayer(selectedLayer_ >= 0 ? selectedLayer_ : 0);
+        });
+        layerActions->addWidget(addLayerPanelBtn);
+        layerActions->addWidget(dupLayerPanelBtn);
+        layerActions->addWidget(remLayerPanelBtn);
+        layerBody->addLayout(layerActions);
 
         auto* note = new QLabel(
             QStringLiteral("Pan menggeser audio layer kiri/kanan. Column mengatur apakah "
@@ -3271,8 +3332,150 @@ void MainWindow::swapLayers(int fromLayer, int toLayer) {
     applyPreviewSource();
 }
 
+void MainWindow::addLayer(int insertIndex) {
+    QString createdName;
+    int finalIndex = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int count = static_cast<int>(comp_.layers.size());
+        if (insertIndex < 0 || insertIndex > count) insertIndex = count;
+
+        int number = count + 1;
+        std::string candidate;
+        for (;;) {
+            candidate = "Layer " + std::to_string(number);
+            bool clash = false;
+            for (const core::Layer& existing : comp_.layers) {
+                if (existing.name == candidate) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) break;
+            ++number;
+        }
+
+        core::Layer layer;
+        layer.name = candidate;
+        layer.clips.resize(comp_.columns.size());
+        layer.color = insertIndex % 6;
+        createdName = QString::fromStdString(layer.name);
+
+        comp_.layers.insert(comp_.layers.begin() + insertIndex, std::move(layer));
+        if (mix_.layers.size() < comp_.layers.size() - 1)
+            mix_.layers.resize(comp_.layers.size() - 1);
+        mix_.layers.insert(mix_.layers.begin() + insertIndex, render::LayerRuntime{});
+        if (errorColumn_.size() < comp_.layers.size() - 1)
+            errorColumn_.resize(comp_.layers.size() - 1);
+        errorColumn_.insert(errorColumn_.begin() + insertIndex, std::nullopt);
+
+        if (lastCell_ && lastCell_->first >= insertIndex) ++lastCell_->first;
+        if (previewCell_ && static_cast<int>(previewCell_->first) >= insertIndex)
+            ++previewCell_->first;
+        selectedLayer_ = insertIndex;
+        finalIndex = insertIndex;
+    }
+    rebuildGrid();
+    if (addLayerBox_ && finalIndex >= 0 && finalIndex < addLayerBox_->count()) {
+        const QSignalBlocker blocker(addLayerBox_);
+        addLayerBox_->setCurrentIndex(finalIndex);
+    }
+    refreshGrid();
+    rebuildInspector();
+    refreshLayerPanel();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Added %1").arg(createdName), 2.5);
+}
+
+void MainWindow::duplicateLayer(int layer) {
+    QString copyName;
+    int finalIndex = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        core::Layer copy = comp_.layers[layer];
+        copy.name += " Copy";
+        copyName = QString::fromStdString(copy.name);
+        for (auto& slot : copy.clips) {
+            if (slot) slot->id = comp_.next_id++;
+        }
+        const int insertIndex = layer + 1;
+        comp_.layers.insert(comp_.layers.begin() + insertIndex, std::move(copy));
+        if (mix_.layers.size() < comp_.layers.size() - 1)
+            mix_.layers.resize(comp_.layers.size() - 1);
+        mix_.layers.insert(mix_.layers.begin() + insertIndex, render::LayerRuntime{});
+        if (errorColumn_.size() < comp_.layers.size() - 1)
+            errorColumn_.resize(comp_.layers.size() - 1);
+        errorColumn_.insert(errorColumn_.begin() + insertIndex, std::nullopt);
+
+        if (lastCell_ && lastCell_->first >= insertIndex) ++lastCell_->first;
+        if (previewCell_ && static_cast<int>(previewCell_->first) >= insertIndex)
+            ++previewCell_->first;
+        selectedLayer_ = insertIndex;
+        finalIndex = insertIndex;
+    }
+    rebuildGrid();
+    if (addLayerBox_ && finalIndex >= 0 && finalIndex < addLayerBox_->count()) {
+        const QSignalBlocker blocker(addLayerBox_);
+        addLayerBox_->setCurrentIndex(finalIndex);
+    }
+    refreshGrid();
+    rebuildInspector();
+    refreshLayerPanel();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Duplicated to %1").arg(copyName), 2.5);
+}
+
+void MainWindow::removeLayer(int layer) {
+    QString removedName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (comp_.layers.size() <= 1 || layer < 0 ||
+            layer >= static_cast<int>(comp_.layers.size()))
+            return;
+        removedName = QString::fromStdString(comp_.layers[layer].name);
+        for (const auto& slot : comp_.layers[layer].clips) {
+            if (slot) render::silenceClip(slot->id);
+        }
+        comp_.layers.erase(comp_.layers.begin() + layer);
+        if (layer < static_cast<int>(mix_.layers.size()))
+            mix_.layers.erase(mix_.layers.begin() + layer);
+        if (layer < static_cast<int>(errorColumn_.size()))
+            errorColumn_.erase(errorColumn_.begin() + layer);
+        if (selectedLayer_ >= static_cast<int>(comp_.layers.size()))
+            selectedLayer_ = static_cast<int>(comp_.layers.size()) - 1;
+        if (lastCell_) {
+            if (lastCell_->first == layer)
+                lastCell_.reset();
+            else if (lastCell_->first > layer)
+                --lastCell_->first;
+        }
+        if (previewCell_) {
+            if (static_cast<int>(previewCell_->first) == layer)
+                previewCell_.reset();
+            else if (static_cast<int>(previewCell_->first) > layer)
+                --previewCell_->first;
+        }
+    }
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    refreshLayerPanel();
+    applyPreviewSource();
+    commitUndo();
+    setStatusNotice(QStringLiteral("Removed %1").arg(removedName), 2.5);
+}
+
 void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
     QMenu menu(this);
+    QAction* addNew = menu.addAction(QStringLiteral("New Layer"));
+    connect(addNew, &QAction::triggered, this, [this] { addLayer(-1); });
+    QAction* insertAbove = menu.addAction(QStringLiteral("Insert Layer Above"));
+    connect(insertAbove, &QAction::triggered, this, [this, layer] { addLayer(layer); });
+    QAction* insertBelow = menu.addAction(QStringLiteral("Insert Layer Below"));
+    connect(insertBelow, &QAction::triggered, this, [this, layer] { addLayer(layer + 1); });
+    menu.addSeparator();
+
     QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
     connect(rename, &QAction::triggered, this, [this, layer] { renameLayer(layer); });
 
@@ -3289,43 +3492,10 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
     }
 
     QAction* duplicate = menu.addAction(QStringLiteral("Duplicate Layer"));
-    connect(duplicate, &QAction::triggered, this, [this, layer] {
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-            core::Layer copy = comp_.layers[layer];
-            copy.name += " Copy";
-            for (auto& slot : copy.clips) {
-                if (slot) slot->id = comp_.next_id++;
-            }
-            comp_.layers.insert(comp_.layers.begin() + layer + 1, std::move(copy));
-            selectedLayer_ = layer + 1;
-        }
-        rebuildGrid();
-        refreshGrid();
-        rebuildInspector();
-    });
+    connect(duplicate, &QAction::triggered, this, [this, layer] { duplicateLayer(layer); });
     if (comp_.layers.size() > 1) {
         QAction* remove = menu.addAction(QStringLiteral("Remove Layer"));
-        connect(remove, &QAction::triggered, this, [this, layer] {
-            {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                if (comp_.layers.size() <= 1 || layer < 0 ||
-                    layer >= static_cast<int>(comp_.layers.size()))
-                    return;
-                comp_.layers.erase(comp_.layers.begin() + layer);
-                if (layer < static_cast<int>(mix_.layers.size()))
-                    mix_.layers.erase(mix_.layers.begin() + layer);
-                if (selectedLayer_ >= static_cast<int>(comp_.layers.size()))
-                    selectedLayer_ = static_cast<int>(comp_.layers.size()) - 1;
-                lastCell_.reset();
-                previewCell_.reset();
-            }
-            rebuildGrid();
-            refreshGrid();
-            rebuildInspector();
-            applyPreviewSource();
-        });
+        connect(remove, &QAction::triggered, this, [this, layer] { removeLayer(layer); });
     }
 
     int ignore = 0;
@@ -7431,6 +7601,31 @@ void MainWindow::openProjectPath(const QString& path) {
                              ui::currentThemeName().toUtf8().constData(),
                              ui::token("accent").name().toUtf8().constData());
             }
+        });
+    }
+    if (qEnvironmentVariableIsSet("RONA_LAYER_OPS")) {
+        QTimer::singleShot(1100, this, [this] {
+            const size_t baseCount = comp_.layers.size();
+            addLayer(-1);
+            const size_t afterAdd = comp_.layers.size();
+            addLayer(0);
+            const size_t afterInsertTop = comp_.layers.size();
+            duplicateLayer(0);
+            const size_t afterDup = comp_.layers.size();
+            removeLayer(0);
+            removeLayer(0);
+            removeLayer(static_cast<int>(comp_.layers.size()) - 1);
+            const size_t afterRem = comp_.layers.size();
+            const bool ok = (afterAdd == baseCount + 1) &&
+                            (afterInsertTop == baseCount + 2) &&
+                            (afterDup == baseCount + 3) &&
+                            (afterRem == baseCount) &&
+                            (mix_.layers.size() == baseCount) &&
+                            (strips_.size() == baseCount);
+            std::fprintf(stderr,
+                         "rona-layers ops %s base=%zu add=%zu insert=%zu dup=%zu final=%zu\n",
+                         ok ? "ok" : "FAIL", baseCount, afterAdd, afterInsertTop, afterDup,
+                         afterRem);
         });
     }
 

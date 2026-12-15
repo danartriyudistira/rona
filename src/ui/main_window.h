@@ -146,6 +146,9 @@ private:
     void renameLayerTo(int layer, const QString& name);
     void renameClipTo(int layer, int column, const QString& name);
     void showLayerMenu(int layer, const QPoint& globalPos);
+    void addLayer(int insertIndex = -1);
+    void duplicateLayer(int layer);
+    void removeLayer(int layer);
     void layerTransportStep(int layer, int direction);
     void applyPreviewSource();
     void updateEdgeIndicators();
