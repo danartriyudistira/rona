@@ -274,6 +274,48 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
                              floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
 
     out.push_back(audioNode(
+        "drum_sequencer", "Drum Sequencer",
+        {{"pulse", NodePortType::Midi}},
+        {{"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float},
+         {"step", NodePortType::Float}},
+        {choiceParam("pattern_style", "Pattern Style",
+                     {"syntetika_808", "four_on_floor", "breakbeat", "trap_hat",
+                      "gamelan_ketawang", "custom_grid"},
+                     "syntetika_808"),
+         choiceParam("step_interval", "Step Interval",
+                     {"4n", "4nt", "8n", "8nt", "16n", "16nt", "32n", "32nt", "64n"}, "16n"),
+         floatParam("measures", "Measures", 1.0f, 4.0f, 1.0f),
+         floatParam("rows", "Rows (Pads)", 1.0f, 16.0f, 8.0f),
+         choiceParam("velocity_type", "Velocity Type", {"ghost", "normal", "accent"}, "normal"),
+         floatParam("vel", "Strength / Vel", 0.05f, 1.0f, 0.8f),
+         floatParam("r_den", "Random Density (r den)", 0.0f, 1.0f, 0.25f),
+         floatParam("r_amt", "Random Amount (r amt)", 0.0f, 1.0f, 1.0f),
+         floatParam("swing", "Swing", 0.0f, 0.65f, 0.0f),
+         floatParam("shift", "Step Shift (< / >)", -16.0f, 16.0f, 0.0f),
+         floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
+        "drum_player", "Drum Player",
+        {{"in", NodePortType::Midi},
+         {"speed_mod", NodePortType::Float},
+         {"pan_mod", NodePortType::Float},
+         {"start_mod", NodePortType::Float}},
+        {{"out", NodePortType::Audio},
+         {"env", NodePortType::Float}},
+        {floatParam("vol", "Volume (vol)", 0.0f, 2.0f, 1.0f),
+         floatParam("speed", "Speed", 0.2f, 3.0f, 1.0f),
+         floatParam("speed_rnd", "Speed Rnd", 0.0f, 0.2f, 0.0f),
+         floatParam("kit_seed", "808Kit Shuffle Seed", 0.0f, 64.0f, 0.0f),
+         floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f),
+         floatParam("widen", "Stereo Widen (samples)", -150.0f, 150.0f, 0.0f),
+         floatParam("start", "Start Offset", 0.0f, 0.9f, 0.0f),
+         boolParam("use_envelope", "Envelope", false),
+         floatParam("env_ms", "View ms (Envelope)", 10.0f, 2000.0f, 200.0f),
+         boolParam("mono", "Mono Output", false),
+         boolParam("single_voice", "Single Voice (Choke All)", false),
+         boolParam("full_vel", "Full Velocity", false)}));
+    out.push_back(audioNode(
         "sequencer", "Multi-Mode Sequencer",
         {{"pad_x", NodePortType::Float},
          {"pad_y", NodePortType::Float},
@@ -454,6 +496,8 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
             node.type = jsonString(item, "type", std::string());
             // Projects saved while the node was called "typography" keep working.
             if (node.type == "typography") node.type = "text";
+            if (node.type == "drumsequencer") node.type = "drum_sequencer";
+            if (node.type == "drumplayer") node.type = "drum_player";
             node.x = jsonFloat(item, "x", 0.0f);
             node.y = jsonFloat(item, "y", 0.0f);
             node.width = jsonFloat(item, "width", 0.0f);
@@ -616,6 +660,7 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
             node.type == "audio_noise" || node.type == "midi_clip" || node.type == "sequencer" ||
+            node.type == "drum_sequencer" || node.type == "drum_player" ||
             node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
             return false;
         }

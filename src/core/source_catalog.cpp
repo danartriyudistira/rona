@@ -358,65 +358,68 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
     if (family.id == "drum_visual") {
         const json patParams = familyPresetParams(family, presetId);
         const std::string accentColor = patParams.value("color", std::string("#80FFD2"));
-        std::string kitKind = "analog_808";
-        std::string scaleKind = "minor";
+        std::string patternStyle = "syntetika_808";
         std::string coreShape = "circle";
-        float padX = 0.56f;
-        float padY = 0.34f;
-        float swing = 0.08f;
-        float seed = 7.0f;
+        float rDen = 0.25f;
+        float swing = 0.0f;
+        float seed = 1.0f;
+        float kitSeed = 0.0f;
+        float widen = 18.0f;
         if (presetId == "cyber-grid") {
-            kitKind = "punch_909";
+            patternStyle = "four_on_floor";
             coreShape = "rect";
-            padX = 0.62f;
-            padY = 0.42f;
-            seed = 19.0f;
+            rDen = 0.30f;
+            seed = 3.0f;
+            kitSeed = 2.0f;
+            widen = 32.0f;
         } else if (presetId == "gamelan-pulse") {
-            kitKind = "gamelan_perc";
-            scaleKind = "pelog";
-            padX = 0.54f;
-            padY = 0.38f;
-            swing = 0.12f;
-            seed = 33.0f;
+            patternStyle = "gamelan_ketawang";
+            rDen = 0.28f;
+            swing = 0.10f;
+            seed = 7.0f;
+            kitSeed = 5.0f;
+            widen = 24.0f;
         } else if (presetId == "industrial-slam") {
-            kitKind = "industrial";
+            patternStyle = "trap_hat";
             coreShape = "rect";
-            padX = 0.68f;
-            padY = 0.48f;
-            seed = 42.0f;
+            rDen = 0.38f;
+            seed = 11.0f;
+            kitSeed = 9.0f;
+            widen = 45.0f;
         }
 
-        // 1. Multi-Mode Sequencer (Drum mode)
+        // 1. Drum Sequencer (ported from Syntetika-Studio StepSequencer / drumsequencer)
         NodeGraphNode seq;
         seq.id = 1;
-        seq.type = "sequencer";
+        seq.type = "drum_sequencer";
         seq.x = 60.0f;
         seq.y = 60.0f;
-        if (const NodeTypeSpec* sSpec = findNodeType("sequencer"))
+        if (const NodeTypeSpec* sSpec = findNodeType("drum_sequencer"))
             seq.params = defaultParams(*sSpec);
-        seq.params["mode"] = "drum";
-        seq.params["scale"] = scaleKind;
-        seq.params["steps"] = 16.0f;
-        seq.params["pad_x"] = padX;
-        seq.params["pad_y"] = padY;
-        seq.params["probability"] = 0.90f;
-        seq.params["ratchet"] = 2.0f;
+        seq.params["pattern_style"] = patternStyle;
+        seq.params["step_interval"] = "16n";
+        seq.params["measures"] = 1.0f;
+        seq.params["rows"] = 8.0f;
+        seq.params["velocity_type"] = "normal";
+        seq.params["vel"] = 0.85f;
+        seq.params["r_den"] = rDen;
+        seq.params["r_amt"] = 1.0f;
         seq.params["swing"] = swing;
         seq.params["seed"] = seed;
 
-        // 2. Drum Machine (8-pad percussion synthesizer)
+        // 2. Drum Player (ported from Syntetika-Studio DrumPlayer / drumplayer, 16-pad 808kit WAV sampler)
         NodeGraphNode drum;
         drum.id = 2;
-        drum.type = "drum_synth";
+        drum.type = "drum_player";
         drum.x = 400.0f;
         drum.y = 60.0f;
-        if (const NodeTypeSpec* dSpec = findNodeType("drum_synth"))
+        if (const NodeTypeSpec* dSpec = findNodeType("drum_player"))
             drum.params = defaultParams(*dSpec);
-        drum.params["kit"] = kitKind;
-        drum.params["kick_punch"] = 0.72f;
-        drum.params["snare_snap"] = 0.58f;
-        drum.params["drive"] = (presetId == "industrial-slam") ? 0.28f : 0.14f;
-        drum.params["gain"] = 0.72f;
+        drum.params["vol"] = 1.15f;
+        drum.params["speed"] = 1.0f;
+        drum.params["speed_rnd"] = 0.02f;
+        drum.params["kit_seed"] = kitSeed;
+        drum.params["widen"] = widen;
 
         // 3. Audio Output
         NodeGraphNode audOut;
@@ -426,7 +429,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         audOut.y = 60.0f;
         if (const NodeTypeSpec* aSpec = findNodeType("audio_output"))
             audOut.params = defaultParams(*aSpec);
-        audOut.params["gain"] = 0.85f;
+        audOut.params["gain"] = 0.90f;
 
         // 4. Pattern generator (full-canvas rings / lines / spiral, never cropped by Transform)
         NodeGraphNode pattern;
@@ -436,7 +439,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         pattern.y = 260.0f;
         pattern.params = patParams;
 
-        // 5. Shape beat core (expands on every Kick/Snare hit via drum_synth.env)
+        // 5. Shape beat core (expands on every Kick/Snare hit via drum_player.env)
         NodeGraphNode shape;
         shape.id = 5;
         shape.type = "shape";
@@ -486,11 +489,11 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
             NodeGraphCable{6, "out", 7, "b"},
             NodeGraphCable{7, "out", 8, "in"},
         };
-        graph.setExposed(1, "pad_x", true);
-        graph.setExposed(1, "pad_y", true);
+        graph.setExposed(1, "pattern_style", true);
+        graph.setExposed(1, "r_den", true);
         graph.setExposed(1, "swing", true);
-        graph.setExposed(2, "kit", true);
-        graph.setExposed(2, "drive", true);
+        graph.setExposed(2, "kit_seed", true);
+        graph.setExposed(2, "speed", true);
         graph.setExposed(4, "color", true);
 
         return json{{"graph", graph.toJson()},

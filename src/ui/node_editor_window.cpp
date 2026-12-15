@@ -1,3 +1,5 @@
+#include "core/drum_player.h"
+#include "core/drum_sequencer.h"
 #include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
@@ -70,14 +72,18 @@ constexpr int kNodeMinHeight = 70;
 
 int defaultNodeWidth(const std::string& type) {
     if (type == "frame") return 340;
+    if (type == "drum_sequencer") return 320;
     if (type == "sequencer") return 300;
+    if (type == "drum_player") return 260;
     if (type == "synth" || type == "drum_synth") return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
 
 int defaultNodeHeight(const std::string& type) {
     if (type == "frame") return 220;
+    if (type == "drum_sequencer") return 190;
     if (type == "sequencer") return 175;
+    if (type == "drum_player") return 185;
     if (type == "synth" || type == "drum_synth") return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
@@ -2505,7 +2511,19 @@ private:
                     core::MidiSequencerEngine seqEngine;
                     seqEngine.configure(seqCfg);
                     floatVals[node.id] = seqEngine.evaluateModulationAtBeat(previewPhase_ * 2.0);
-                } else if (node.type == "synth" || node.type == "drum_synth") {
+                } else if (node.type == "drum_sequencer") {
+                    core::DrumSequencerConfig dseqCfg =
+                        core::drumSequencerConfigFromJson(params, node.data);
+                    core::DrumSequencerEngine dseq;
+                    dseq.configure(dseqCfg);
+                    const int col = static_cast<int>(std::floor(previewPhase_ * 8.0)) %
+                                    std::max(1, dseq.numSteps());
+                    float peak = 0.0f;
+                    for (int r = 0; r < dseq.numRows(); ++r)
+                        peak = std::max(peak, dseq.getCell(col, r));
+                    floatVals[node.id] = peak;
+                } else if (node.type == "synth" || node.type == "drum_synth" ||
+                           node.type == "drum_player") {
                     const double beatNow = previewPhase_ * 2.0;
                     const double stepFrac = beatNow * 4.0 - std::floor(beatNow * 4.0);
                     floatVals[node.id] = static_cast<float>(std::exp(-stepFrac * 3.0));
@@ -2895,6 +2913,125 @@ private:
         }
     }
 
+    void paintDrumSequencerCard(QPainter& painter, const core::NodeGraphNode& node,
+                                const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 3 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 32) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        const core::DrumSequencerConfig cfg =
+            core::drumSequencerConfigFromJson(node.params, node.data);
+        core::DrumSequencerEngine engine;
+        engine.configure(cfg);
+
+        const QRect infoRow(box.left() + 6, box.top() + 2, box.width() - 12, 13);
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+        painter.setPen(QColor("#B18CFF"));
+        const QString styleText = QString::fromStdString(cfg.pattern_style).toUpper();
+        const QString intervalText =
+            QString::fromLatin1(core::drumStepIntervalToString(cfg.step_interval)).toUpper();
+        painter.drawText(
+            infoRow, Qt::AlignLeft | Qt::AlignVCenter,
+            QStringLiteral("STEPSEQ · %1 · %2×%3").arg(intervalText).arg(engine.numRows()).arg(engine.numSteps()));
+        painter.setPen(QColor("#80FFD2"));
+        painter.drawText(infoRow, Qt::AlignRight | Qt::AlignVCenter, styleText);
+
+        // Draw Syntetika-Studio UIGrid matrix (rows flipped bottom-to-top like mGrid->SetFlip(true))
+        const QRect gridRect(box.left() + 6, infoRow.bottom() + 2, box.width() - 12,
+                             std::max(16, box.bottom() - infoRow.bottom() - 5));
+        const int cols = std::clamp(engine.numSteps(), 1, 32);
+        const int rows = std::clamp(engine.numRows(), 1, 16);
+        const double cellW = static_cast<double>(gridRect.width()) / cols;
+        const double cellH = static_cast<double>(gridRect.height()) / rows;
+        const int playCol = static_cast<int>(std::floor(previewPhase_ * 8.0)) % cols;
+
+        for (int r = 0; r < rows; ++r) {
+            const int drawRow = (rows - 1) - r; // row 0 (Kick) at bottom, like mGrid->SetFlip(true)
+            const int y0 = gridRect.top() + static_cast<int>(drawRow * cellH);
+            const int h = std::max(2, static_cast<int>((drawRow + 1) * cellH) - y0 - 1);
+            for (int c = 0; c < cols; ++c) {
+                const int x0 = gridRect.left() + static_cast<int>(c * cellW);
+                const int w = std::max(2, static_cast<int>((c + 1) * cellW) - x0 - 1);
+                const QRect cellRect(x0, y0, w, h);
+                const float val = engine.getCell(c, r);
+                const bool colOn = (c == playCol);
+                QColor fill;
+                if (val > 0.75f) {
+                    fill = colOn ? QColor("#80FFD2") : QColor("#B18CFF");
+                } else if (val > 0.01f) {
+                    fill = colOn ? QColor("#4EBFA0") : QColor("#664E96");
+                } else {
+                    fill = colOn ? QColor("#252B33")
+                           : ((c % 4 == 0) ? QColor("#1A1E23") : QColor("#14171B"));
+                }
+                painter.fillRect(cellRect, fill);
+            }
+        }
+    }
+
+    void paintDrumPlayerCard(QPainter& painter, const core::NodeGraphNode& node,
+                             const QRect& rect) {
+        const int topY = rect.top() + kNodeHeader + 4 + 4 * kPortRow;
+        const int botY = rect.bottom() - kNodeFooter - 4;
+        if (botY - topY < 32) return;
+
+        const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
+        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
+        painter.setBrush(QColor("#101214"));
+        painter.drawRoundedRect(box, 3, 3);
+
+        const core::DrumPlayerConfig cfg =
+            core::drumPlayerConfigFromJson(node.params, node.data);
+        core::DrumPlayerEngine engine;
+        engine.configure(cfg);
+
+        QFont f = painter.font();
+        f.setPixelSize(9);
+        f.setBold(true);
+        painter.setFont(f);
+        painter.setPen(QColor("#FF9F0A"));
+        painter.drawText(
+            QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
+            Qt::AlignLeft | Qt::AlignVCenter,
+            QStringLiteral("DRUMPLAYER · 16-PAD 808KIT (SEED %1)").arg(cfg.kit_seed));
+
+        // 4x4 Drum Pad matrix (matching Syntetika-Studio DrumPlayer::GetAssociatedSampleIndex(x, y):
+        // pos = x + (3 - y) * 4)
+        const QRect gridRect(box.left() + 6, box.top() + 16, box.width() - 12,
+                             std::max(16, box.height() - 20));
+        const int padW = std::max(12, (gridRect.width() - 3 * 2) / 4);
+        const int padH = std::max(8, (gridRect.height() - 3 * 2) / 4);
+        const int activeStep = static_cast<int>(std::floor(previewPhase_ * 8.0)) & 15;
+        f.setPixelSize(7);
+        painter.setFont(f);
+
+        for (int gy = 0; gy < 4; ++gy) {
+            for (int gx = 0; gx < 4; ++gx) {
+                const int padIdx = gx + (3 - gy) * 4;
+                const QRect pr(gridRect.left() + gx * (padW + 2),
+                               gridRect.top() + gy * (padH + 2), padW, padH);
+                const bool lit = (padIdx == (activeStep % 8)) ||
+                                 (padIdx == 0 && (activeStep % 4 == 0));
+                painter.setPen(QPen(lit ? QColor("#FF9F0A") : QColor("#2C3138"), 1.0));
+                painter.setBrush(lit ? QColor("#3A2408") : QColor("#16191D"));
+                painter.drawRoundedRect(pr, 2, 2);
+                painter.setPen(lit ? QColor("#FFE8C2") : QColor("#9DA3AB"));
+                QString sampleName =
+                    QString::fromStdString(engine.padSampleName(static_cast<size_t>(padIdx)));
+                if (sampleName.length() > 10) sampleName = sampleName.left(10);
+                painter.drawText(pr, Qt::AlignCenter, sampleName);
+            }
+        }
+    }
+
     void paint() {
         QPainter painter(this);
         paintOn(painter);
@@ -3187,6 +3324,10 @@ private:
 
             if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
             if (!collapsed && node.type == "sequencer") paintSequencerCard(painter, node, rect);
+            if (!collapsed && node.type == "drum_sequencer")
+                paintDrumSequencerCard(painter, node, rect);
+            if (!collapsed && node.type == "drum_player")
+                paintDrumPlayerCard(painter, node, rect);
             if (!collapsed && (node.type == "synth" || node.type == "drum_synth"))
                 paintInstrumentCard(painter, node, rect);
 
@@ -4439,6 +4580,280 @@ void NodeEditorWindow::refreshNodePanel() {
         });
         lockLayout->addWidget(regenBtn);
         paramForm_->addRow(lockBar);
+    }
+
+    // Syntetika-Studio StepSequencer ("drum_sequencer") interactive toolbar + UIGrid matrix
+    if (node->type == "drum_sequencer") {
+        auto* actionBar = new QWidget(this);
+        auto* actionLayout = new QHBoxLayout(actionBar);
+        actionLayout->setContentsMargins(0, 0, 0, 4);
+        actionLayout->setSpacing(4);
+
+        auto styleBtn = [](QPushButton* b) {
+            b->setFixedHeight(22);
+            b->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+                "color:#D8D8DC;font-size:10px;font-weight:600;padding:1px 6px;}"
+                "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"));
+        };
+
+        auto* shiftLBtn = new QPushButton(QStringLiteral("< Shift"), actionBar);
+        styleBtn(shiftLBtn);
+        connect(shiftLBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                core::DrumSequencerConfig cfg =
+                    core::drumSequencerConfigFromJson(target->params, target->data);
+                core::DrumSequencerEngine eng;
+                eng.configure(cfg);
+                eng.shiftSteps(-1);
+                target->params["pattern_style"] = "custom_grid";
+                core::drumSequencerGridToJson(eng.config(), target->data);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        actionLayout->addWidget(shiftLBtn, 1);
+
+        auto* shiftRBtn = new QPushButton(QStringLiteral("Shift >"), actionBar);
+        styleBtn(shiftRBtn);
+        connect(shiftRBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                core::DrumSequencerConfig cfg =
+                    core::drumSequencerConfigFromJson(target->params, target->data);
+                core::DrumSequencerEngine eng;
+                eng.configure(cfg);
+                eng.shiftSteps(1);
+                target->params["pattern_style"] = "custom_grid";
+                core::drumSequencerGridToJson(eng.config(), target->data);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        actionLayout->addWidget(shiftRBtn, 1);
+
+        auto* randBtn = new QPushButton(QStringLiteral("Randomize"), actionBar);
+        styleBtn(randBtn);
+        connect(randBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                const int curSeed = static_cast<int>(target->params.value("seed", 1.0f));
+                const int nextSeed = (curSeed % 9998) + 1;
+                target->params["seed"] = static_cast<float>(nextSeed);
+                core::DrumSequencerConfig cfg =
+                    core::drumSequencerConfigFromJson(target->params, target->data);
+                core::DrumSequencerEngine eng;
+                eng.configure(cfg);
+                eng.randomizeAll(static_cast<uint32_t>(nextSeed * 97));
+                target->params["pattern_style"] = "custom_grid";
+                core::drumSequencerGridToJson(eng.config(), target->data);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        actionLayout->addWidget(randBtn, 1);
+
+        auto* clearBtn = new QPushButton(QStringLiteral("Clear"), actionBar);
+        styleBtn(clearBtn);
+        connect(clearBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                core::DrumSequencerConfig cfg =
+                    core::drumSequencerConfigFromJson(target->params, target->data);
+                core::DrumSequencerEngine eng;
+                eng.configure(cfg);
+                eng.clear();
+                target->params["pattern_style"] = "custom_grid";
+                core::drumSequencerGridToJson(eng.config(), target->data);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        actionLayout->addWidget(clearBtn, 1);
+        paramForm_->addRow(actionBar);
+
+        // Interactive StepSequencer UIGrid (up to 8 visible rows x 16 steps)
+        core::DrumSequencerConfig dseqCfg =
+            core::drumSequencerConfigFromJson(node->params, node->data);
+        core::DrumSequencerEngine dseqEng;
+        dseqEng.configure(dseqCfg);
+        const int visRows = std::clamp(dseqEng.numRows(), 1, 8);
+        const int visCols = std::clamp(dseqEng.numSteps(), 1, 16);
+
+        auto* gridBox = new QWidget(this);
+        auto* gridVLayout = new QVBoxLayout(gridBox);
+        gridVLayout->setContentsMargins(0, 2, 0, 4);
+        gridVLayout->setSpacing(2);
+
+        for (int r = visRows - 1; r >= 0; --r) {
+            auto* rowW = new QWidget(gridBox);
+            auto* rowL = new QHBoxLayout(rowW);
+            rowL->setContentsMargins(0, 0, 0, 0);
+            rowL->setSpacing(2);
+            auto* rLbl = new QLabel(QString::fromLatin1(core::DrumSequencerEngine::rowName(r)), rowW);
+            rLbl->setFixedWidth(48);
+            rLbl->setStyleSheet(QStringLiteral("color:#8E949C;font-size:9px;"));
+            rowL->addWidget(rLbl);
+
+            for (int c = 0; c < visCols; ++c) {
+                const float cellVal = dseqEng.getCell(c, r);
+                auto* cellBtn = new QPushButton(rowW);
+                cellBtn->setFixedSize(13, 14);
+                const QString bg = (cellVal > 0.75f)  ? QStringLiteral("#B18CFF")
+                                   : (cellVal > 0.01f) ? QStringLiteral("#664E96")
+                                   : ((c % 4 == 0) ? QStringLiteral("#1E2228")
+                                                   : QStringLiteral("#15181C"));
+                cellBtn->setStyleSheet(QStringLiteral(
+                    "QPushButton{background:%1;border:1px solid #2A2F36;border-radius:2px;}"
+                    "QPushButton:hover{border-color:#80FFD2;}")
+                                           .arg(bg));
+                connect(cellBtn, &QPushButton::clicked, this, [this, id = node->id, r, c] {
+                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                        core::DrumSequencerConfig cfg =
+                            core::drumSequencerConfigFromJson(target->params, target->data);
+                        core::DrumSequencerEngine eng;
+                        eng.configure(cfg);
+                        const float cur = eng.getCell(c, r);
+                        const float strength =
+                            core::stepVelocityLevel(cfg.velocity_type);
+                        // Matches Syntetika-Studio StepSequencer::OnGridButton (lines 318-322):
+                        // toggle between active velocity strength and 0
+                        const float next = (std::fabs(cur - strength) > 0.05f && cur < 0.01f)
+                                               ? strength
+                                               : 0.0f;
+                        eng.setCell(c, r, next);
+                        target->params["pattern_style"] = "custom_grid";
+                        core::drumSequencerGridToJson(eng.config(), target->data);
+                    }
+                    canvas_->notify();
+                    refreshNodePanel();
+                });
+                rowL->addWidget(cellBtn);
+            }
+            gridVLayout->addWidget(rowW);
+        }
+        paramForm_->addRow(gridBox);
+    }
+
+    // Syntetika-Studio DrumPlayer ("drum_player") 4x4 Pad Matrix & 808kit Sample Browser
+    if (node->type == "drum_player") {
+        core::DrumPlayerConfig dpCfg =
+            core::drumPlayerConfigFromJson(node->params, node->data);
+        core::DrumPlayerEngine dpEng;
+        dpEng.configure(dpCfg);
+
+        const int selectedPad =
+            node->data.is_object() ? std::clamp(node->data.value("selected_pad", 0), 0, 15) : 0;
+
+        auto* topBar = new QWidget(this);
+        auto* topLayout = new QHBoxLayout(topBar);
+        topLayout->setContentsMargins(0, 0, 0, 4);
+        topLayout->setSpacing(4);
+
+        auto* shuffleBtn = new QPushButton(QStringLiteral("Shuffle 808Kit"), topBar);
+        shuffleBtn->setFixedHeight(22);
+        shuffleBtn->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#2A1E10;border:1px solid #FF9F0A;border-radius:3px;"
+            "color:#FFE4B5;font-size:10px;font-weight:600;padding:1px 8px;}"
+            "QPushButton:hover{background:#3D2B14;color:#FFFFFF;}"));
+        connect(shuffleBtn, &QPushButton::clicked, this, [this, id = node->id] {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                const int curSeed = static_cast<int>(target->params.value("kit_seed", 0.0f));
+                const int nextSeed = (curSeed + 1) % 64;
+                target->params["kit_seed"] = static_cast<float>(nextSeed);
+                if (target->data.is_object()) target->data.erase("pads");
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        topLayout->addWidget(shuffleBtn, 1);
+
+        auto* prevSampleBtn = new QPushButton(QStringLiteral("< Prev"), topBar);
+        auto* nextSampleBtn = new QPushButton(QStringLiteral("Next >"), topBar);
+        auto* loadWavBtn = new QPushButton(QStringLiteral("Load WAV..."), topBar);
+        for (QPushButton* b : {prevSampleBtn, nextSampleBtn, loadWavBtn}) {
+            b->setFixedHeight(22);
+            b->setStyleSheet(QStringLiteral(
+                "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+                "color:#D8D8DC;font-size:9px;font-weight:600;padding:1px 6px;}"
+                "QPushButton:hover{border-color:#FF9F0A;color:#FFFFFF;}"));
+        }
+
+        auto stepPadSample = [this, id = node->id, selectedPad](int delta) {
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                core::DrumPlayerConfig cfg =
+                    core::drumPlayerConfigFromJson(target->params, target->data);
+                core::DrumHitConfig& hitCfg = cfg.pads[static_cast<size_t>(selectedPad)];
+                const int count = std::max(
+                    1, core::DrumSampleBank::instance().sampleCountInCategory(hitCfg.category));
+                hitCfg.sample_index = ((hitCfg.sample_index + delta) % count + count) % count;
+                hitCfg.custom_path.clear();
+                if (!target->data.is_object()) target->data = core::json::object();
+                target->data["pads"] = core::drumPlayerPadsToJson(cfg.pads);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        };
+        connect(prevSampleBtn, &QPushButton::clicked, this, [stepPadSample] { stepPadSample(-1); });
+        connect(nextSampleBtn, &QPushButton::clicked, this, [stepPadSample] { stepPadSample(1); });
+        connect(loadWavBtn, &QPushButton::clicked, this, [this, id = node->id, selectedPad] {
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Load Drum Pad WAV Sample"), QString(),
+                QStringLiteral("WAV Audio (*.wav *.WAV)"));
+            if (file.isEmpty()) return;
+            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                core::DrumPlayerConfig cfg =
+                    core::drumPlayerConfigFromJson(target->params, target->data);
+                cfg.pads[static_cast<size_t>(selectedPad)].custom_path = file.toStdString();
+                if (!target->data.is_object()) target->data = core::json::object();
+                target->data["pads"] = core::drumPlayerPadsToJson(cfg.pads);
+            }
+            canvas_->notify();
+            refreshNodePanel();
+        });
+        topLayout->addWidget(prevSampleBtn);
+        topLayout->addWidget(nextSampleBtn);
+        topLayout->addWidget(loadWavBtn);
+        paramForm_->addRow(topBar);
+
+        // 4x4 Drum Pad Grid (matches Syntetika-Studio DrumPlayer::GetAssociatedSampleIndex)
+        auto* padMatrix = new QWidget(this);
+        auto* matrixV = new QVBoxLayout(padMatrix);
+        matrixV->setContentsMargins(0, 0, 0, 4);
+        matrixV->setSpacing(3);
+        for (int gy = 0; gy < 4; ++gy) {
+            auto* rowW = new QWidget(padMatrix);
+            auto* rowH = new QHBoxLayout(rowW);
+            rowH->setContentsMargins(0, 0, 0, 0);
+            rowH->setSpacing(3);
+            for (int gx = 0; gx < 4; ++gx) {
+                const int padIdx = gx + (3 - gy) * 4;
+                const QString sampleName =
+                    QString::fromStdString(dpEng.padSampleName(static_cast<size_t>(padIdx)));
+                auto* padBtn = new QPushButton(
+                    QStringLiteral("%1: %2").arg(padIdx).arg(sampleName.left(11)), rowW);
+                padBtn->setCheckable(true);
+                padBtn->setChecked(padIdx == selectedPad);
+                padBtn->setFixedHeight(24);
+                padBtn->setToolTip(QStringLiteral("Pad %1 (%2) — %3")
+                                       .arg(padIdx)
+                                       .arg(QString::fromStdString(
+                                           dpEng.padCategory(static_cast<size_t>(padIdx))))
+                                       .arg(sampleName));
+                padBtn->setStyleSheet(QStringLiteral(
+                    "QPushButton{background:#16191D;border:1px solid #2C3138;border-radius:3px;"
+                    "color:#A7ADB4;font-size:9px;font-weight:600;padding:1px 4px;text-align:left;}"
+                    "QPushButton:hover{border-color:#FF9F0A;color:#FFFFFF;}"
+                    "QPushButton:checked{background:#33210A;border-color:#FF9F0A;color:#FFE4B5;}"));
+                connect(padBtn, &QPushButton::clicked, this, [this, id = node->id, padIdx] {
+                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                        if (!target->data.is_object()) target->data = core::json::object();
+                        target->data["selected_pad"] = padIdx;
+                    }
+                    refreshNodePanel();
+                });
+                rowH->addWidget(padBtn, 1);
+            }
+            matrixV->addWidget(rowW);
+        }
+        paramForm_->addRow(padMatrix);
     }
 
     for (const core::NodeParamSpec& param : spec->params) {

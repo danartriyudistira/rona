@@ -7,6 +7,8 @@
 #include "core/gain.h"
 #include "core/model.h"
 #include "core/code_document.h"
+#include "core/drum_player.h"
+#include "core/drum_sequencer.h"
 #include "core/instrument_dsp.h"
 #include "core/midi_file.h"
 #include "core/midi_sequencer.h"
@@ -1593,7 +1595,8 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 4);
+    REQUIRE(midi == 5);
+    REQUIRE(findNodeType("drum_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
@@ -2213,5 +2216,120 @@ TEST_CASE("drum_visual source family builds a complete beat-reactive audiovisual
         REQUIRE(compileNodeGraph(graph, compiled, &err));
         REQUIRE(err.empty());
         REQUIRE_FALSE(nodeGraphIsStatic(graph));
+        REQUIRE(graph.nodes[0].type == "drum_sequencer");
+        REQUIRE(graph.nodes[1].type == "drum_player");
+    }
+}
+
+TEST_CASE("Syntetika-Studio DrumSequencer and DrumPlayer modules load 808kit WAVs and render sample-accurate audio") {
+    SECTION("drum_sequencer and drum_player node types are registered with full ports and parameters") {
+        const NodeTypeSpec* seqSpec = findNodeType("drum_sequencer");
+        REQUIRE(seqSpec != nullptr);
+        REQUIRE(seqSpec->category == NodeCategory::Midi);
+        REQUIRE(seqSpec->outputs.size() == 3);
+
+        const NodeTypeSpec* playerSpec = findNodeType("drum_player");
+        REQUIRE(playerSpec != nullptr);
+        REQUIRE(playerSpec->category == NodeCategory::Audio);
+        REQUIRE(playerSpec->inputs.size() == 4);
+        REQUIRE(playerSpec->outputs.size() == 2);
+    }
+
+    SECTION("DrumSampleBank loads 808kit WAV samples and default 16-pad categories from assets/drums") {
+        auto& bank = DrumSampleBank::instance();
+        const auto cats = bank.categories();
+        REQUIRE_FALSE(cats.empty());
+        const auto defPads = bank.defaultPadCategories();
+        REQUIRE(defPads[0] == "808kit/Kick");
+        REQUIRE(defPads[1] == "808kit/Clap");
+        REQUIRE(defPads[2] == "808kit/HatClosed");
+        REQUIRE(defPads[3] == "808kit/HatOpen");
+
+        auto kickSample = bank.sampleInCategory("808kit/Kick", 0);
+        REQUIRE(kickSample != nullptr);
+        REQUIRE_FALSE(kickSample->empty());
+        REQUIRE(kickSample->lengthInSamples() > 1000);
+    }
+
+    SECTION("DrumSequencerEngine supports 16 rows, velocity levels, meta-step masks, row offsets, shift, and 960 PPQ evaluation") {
+        DrumSequencerEngine seq;
+        REQUIRE(seq.numRows() == 8);
+        REQUIRE(seq.numSteps() == 16);
+
+        // Downbeat Kick (col 0, row 0) is active in syntetika_808 preset
+        REQUIRE(seq.getCell(0, 0) == Catch::Approx(1.0f));
+
+        // Meta-step mask toggling (8-bar loop mask)
+        REQUIRE(seq.getMetaStepMask(0, 0) == 0xFFu);
+        seq.toggleMetaStepBit(0, 0, 0);
+        REQUIRE(seq.getMetaStepMask(0, 0) == 0xFEu);
+        REQUIRE_FALSE(seq.isMetaStepActive(0, 0, 0));
+        REQUIRE(seq.isMetaStepActive(1, 0, 0));
+        seq.setMetaStepMask(0, 0, 0xFFu);
+
+        // Shift right by 1 step moves col 0 Kick to col 1
+        seq.clear();
+        seq.setCell(0, 0, stepVelocityLevel(StepVelocityType::Accent));
+        seq.shiftSteps(1);
+        REQUIRE(seq.getCell(0, 0) == Catch::Approx(0.0f));
+        REQUIRE(seq.getCell(1, 0) == Catch::Approx(1.0f));
+
+        // Save and load pattern slot
+        seq.savePattern(3);
+        REQUIRE(seq.hasPattern(3));
+        seq.clear();
+        REQUIRE(seq.getCell(1, 0) == Catch::Approx(0.0f));
+        REQUIRE(seq.loadPattern(3));
+        REQUIRE(seq.getCell(1, 0) == Catch::Approx(1.0f));
+
+        // Evaluate 1 bar (3840 ticks at 960 PPQ)
+        seq.applyPresetPattern("syntetika_808", 1u);
+        std::vector<ScheduledMidiEvent> events;
+        int curStep = 0;
+        float modLevel = 0.0f;
+        seq.evaluateTickRange(0, 3840, 960, events, curStep, modLevel);
+        REQUIRE(events.size() >= 12);
+        REQUIRE(modLevel > 0.2f);
+    }
+
+    SECTION("DrumPlayerEngine renders 16-pad interpolated WAV playback with dual playhead crossfade, hat choke linkId, and stereo widener") {
+        DrumPlayerEngine player;
+        DrumPlayerConfig cfg;
+        cfg.volume = 1.2f;
+        cfg.widen = 24;
+        player.configure(cfg);
+
+        REQUIRE_FALSE(player.padSampleName(0).empty());
+
+        // Trigger Open Hat (pad 3, link_id = 0) and render 256 samples
+        player.playPad(3, 120);
+        float peakOpenHat = 0.0f;
+        for (int i = 0; i < 256; ++i) {
+            float l = 0.0f, r = 0.0f;
+            player.renderStereoSample(48000.0f, l, r);
+            peakOpenHat = std::max(peakOpenHat, std::max(std::fabs(l), std::fabs(r)));
+        }
+        REQUIRE(peakOpenHat > 0.005f);
+        REQUIRE(player.padPlayProgress(3) < 1.0f);
+
+        // Trigger Closed Hat (pad 2, link_id = 0) -> chokes Open Hat (pad 3) smoothly over 12 ms
+        player.playPad(2, 127);
+        for (int i = 0; i < 800; ++i) {
+            float l = 0.0f, r = 0.0f;
+            player.renderStereoSample(48000.0f, l, r);
+        }
+        // After > 12 ms (576 samples at 48 kHz), choked Open Hat playhead has finished fading out
+        REQUIRE(player.padPlayProgress(3) == Catch::Approx(1.0f));
+
+        // Trigger Kick (pad 0) and verify strong output and envelope follower
+        player.playPad(0, 127);
+        float peakKick = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            float l = 0.0f, r = 0.0f;
+            player.renderStereoSample(48000.0f, l, r);
+            peakKick = std::max(peakKick, std::max(std::fabs(l), std::fabs(r)));
+        }
+        REQUIRE(peakKick > 0.05f);
+        REQUIRE(player.lastEnvelope() > 0.02f);
     }
 }

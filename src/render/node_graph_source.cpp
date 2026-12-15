@@ -30,6 +30,8 @@
 #include <QPainterPath>
 #include <QTransform>
 
+#include "core/drum_player.h"
+#include "core/drum_sequencer.h"
 #include "core/instrument_dsp.h"
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
@@ -291,7 +293,29 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                 core::MidiSequencerEngine engine;
                 engine.configure(seqCfg);
                 floatOutputs[node.id] = engine.evaluateModulationAtBeat(beat);
-            } else if (node.type == "synth" || node.type == "drum_synth") {
+            } else if (node.type == "drum_sequencer") {
+                core::DrumSequencerConfig dseqCfg =
+                    core::drumSequencerConfigFromJson(params, node.data);
+                core::DrumSequencerEngine dseq;
+                dseq.configure(dseqCfg);
+                const double posBeat = std::max(0.0, beat);
+                const int stepsPerBar = core::stepsPerStandardMeasure(dseqCfg.step_interval);
+                const int totalSteps = dseq.numSteps();
+                const double stepPos = posBeat * (static_cast<double>(stepsPerBar) / 4.0);
+                const int col = static_cast<int>(std::floor(stepPos)) % std::max(1, totalSteps);
+                const int measureIdx = static_cast<int>(std::floor(posBeat / 4.0));
+                float peakVel = 0.0f;
+                for (int r = 0; r < dseq.numRows(); ++r) {
+                    if (dseq.isMetaStepActive(measureIdx, col, r)) {
+                        peakVel = std::max(peakVel, dseq.getCell(col, r));
+                    }
+                }
+                const float stepPhase =
+                    static_cast<float>(stepPos - std::floor(stepPos));
+                floatOutputs[node.id] =
+                    std::clamp(peakVel * std::exp(-stepPhase * 2.5f), 0.0f, 1.0f);
+            } else if (node.type == "synth" || node.type == "drum_synth" ||
+                       node.type == "drum_player") {
                 // Evaluate instrument envelope follower at the current beat for visual modulation.
                 // Every beat (quarter note) and every triggered 16th/ratchet step produces a
                 // punchy exponential visual envelope pulse.
@@ -314,6 +338,37 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
                                 const uint8_t ratchets = std::max<uint8_t>(1u, sig.ratchet_count);
                                 const float subFrac = std::fmod(stepFrac * ratchets, 1.0f);
                                 const float stepPulse = sig.velocity * std::exp(-subFrac * 4.2f);
+                                envVal = std::max(envVal, stepPulse);
+                            }
+                        } else if (srcNode.type == "drum_sequencer") {
+                            core::DrumSequencerConfig dseqCfg =
+                                core::drumSequencerConfigFromJson(srcNode.params, srcNode.data);
+                            core::DrumSequencerEngine dseq;
+                            dseq.configure(dseqCfg);
+                            const int stepsPerBar =
+                                core::stepsPerStandardMeasure(dseqCfg.step_interval);
+                            const int totalSteps = dseq.numSteps();
+                            const double stepPos =
+                                posBeat * (static_cast<double>(stepsPerBar) / 4.0);
+                            const int col =
+                                static_cast<int>(std::floor(stepPos)) % std::max(1, totalSteps);
+                            const float stepFrac =
+                                static_cast<float>(stepPos - std::floor(stepPos));
+                            const int measureIdx = static_cast<int>(std::floor(posBeat / 4.0));
+                            float hitStrength = 0.0f;
+                            for (int r = 0; r < dseq.numRows(); ++r) {
+                                if (!dseq.isMetaStepActive(measureIdx, col, r)) continue;
+                                const float cell = dseq.getCell(col, r);
+                                // Kick (0, 4, 8, 12), Clap (1, 9), Snare (5, 13) give strong visual punch
+                                const float rowWeight =
+                                    (r % 4 == 0) ? 1.0f
+                                    : (r % 4 == 1) ? 0.90f
+                                                   : 0.55f;
+                                hitStrength = std::max(hitStrength, cell * rowWeight);
+                            }
+                            if (hitStrength > 0.01f) {
+                                const float stepPulse =
+                                    hitStrength * std::exp(-stepFrac * 4.0f);
                                 envVal = std::max(envVal, stepPulse);
                             }
                         }
@@ -802,6 +857,7 @@ QImage renderVisual(const CompiledGraph& compiled, double time, double beat, int
 struct AudioNodeState {
     double phase = 0.0;
     float filter = 0.0f;
+    float filterRight = 0.0f;
     float envelope = 0.0f;
     double envelopeTime = 0.0;
     int lastTrigger = -1;
@@ -812,8 +868,10 @@ struct AudioNodeState {
     float midiVelocity = 0.8f;
     bool clockStarted = false;
     core::MidiSequencerEngine sequencer;
+    core::DrumSequencerEngine drumSequencer;
     core::PolySynthEngine polySynth;
     core::DrumSynthEngine drumSynth;
+    core::DrumPlayerEngine drumPlayer;
     std::array<core::SampleMidiEvent, 128> midiBlockEvents{};
     size_t midiBlockEventCount = 0;
     size_t midiEventCursor = 0;
@@ -847,8 +905,10 @@ float waveformKind(WaveKind kind, double phase) {
 enum class AudioOpKind : uint8_t {
     MidiClip,
     Sequencer,
+    DrumSequencer,
     Synth,
     DrumSynth,
+    DrumPlayer,
     Lfo,
     Envelope,
     Oscillator,
@@ -883,6 +943,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
     const NodeGraph& graph = compiled.graph;
     if (states.size() != graph.nodes.size()) states.resize(graph.nodes.size());
     std::vector<float> values(graph.nodes.size(), 0.0f);
+    std::vector<float> valuesRight(graph.nodes.size(), 0.0f);
     std::vector<std::vector<MidiPreviewNote>> midiNotes(graph.nodes.size());
     bool hasAudioOutput = false;
     for (size_t index = 0; index < graph.nodes.size(); ++index) {
@@ -1002,6 +1063,59 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                         outEv.bytes[0] = static_cast<uint8_t>(0xB0u | ch);
                     else
                         continue;
+                    outEv.bytes[1] = sev.data1 & 0x7Fu;
+                    outEv.bytes[2] = sev.data2 & 0x7Fu;
+                    outEv.length = 3;
+                    events.push_back(outEv);
+                }
+            }
+        }
+
+        // Evaluate all Drum Sequencer (Syntetika-Studio StepSequencer) nodes at 960 PPQ.
+        for (size_t index = 0; index < graph.nodes.size(); ++index) {
+            const core::NodeGraphNode& node = graph.nodes[index];
+            if (node.type != "drum_sequencer") continue;
+            AudioNodeState& state = states[index];
+            core::DrumSequencerConfig dseqCfg =
+                core::drumSequencerConfigFromJson(node.params, node.data);
+            state.drumSequencer.configure(dseqCfg);
+
+            std::vector<core::ScheduledMidiEvent> dseqEvents;
+            int curStep = 0;
+            float modOut = 0.0f;
+            state.drumSequencer.evaluateTickRange(startTick, endTick, kPpq, dseqEvents, curStep,
+                                                  modOut);
+            state.seqModOut = modOut;
+            state.midiBlockEventCount = 0;
+            state.midiEventCursor = 0;
+            const double tickSpan =
+                static_cast<double>(std::max<uint64_t>(1u, endTick - startTick));
+
+            for (const core::ScheduledMidiEvent& sev : dseqEvents) {
+                if (state.midiBlockEventCount < state.midiBlockEvents.size()) {
+                    const double rel =
+                        (sev.execute_tick > startTick)
+                            ? static_cast<double>(sev.execute_tick - startTick) / tickSpan
+                            : 0.0;
+                    const uint32_t sampleOff = static_cast<uint32_t>(std::clamp<int>(
+                        static_cast<int>(std::lround(rel * static_cast<double>(left.size()))), 0,
+                        static_cast<int>(left.size()) - 1));
+                    state.midiBlockEvents[state.midiBlockEventCount++] =
+                        core::SampleMidiEvent{sampleOff, sev};
+                }
+                if (sev.type == core::ScheduledMidiEvent::Type::NoteOn && sev.data2 > 0) {
+                    state.midiPitch = sev.data1;
+                    state.midiVelocity = static_cast<float>(sev.data2) / 127.0f;
+                    state.midiEnv = 0.01f;
+                }
+                for (const RoutedMidi& route : routes) {
+                    if (route.source != index) continue;
+                    MidiEvent outEv;
+                    outEv.beat =
+                        static_cast<double>(sev.execute_tick) / static_cast<double>(kPpq);
+                    outEv.destination = route.destination;
+                    const uint8_t ch = sev.channel & 0x0Fu;
+                    outEv.bytes[0] = static_cast<uint8_t>(0x90u | ch);
                     outEv.bytes[1] = sev.data1 & 0x7Fu;
                     outEv.bytes[2] = sev.data2 & 0x7Fu;
                     outEv.length = 3;
@@ -1141,6 +1255,8 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                           ? WaveKind::Saw
                           : WaveKind::Sine;
             op.p0 = paramFloat(params, "gain", 0.35f);
+        } else if (node.type == "drum_sequencer") {
+            op.kind = AudioOpKind::DrumSequencer;
         } else if (node.type == "synth") {
             op.kind = AudioOpKind::Synth;
             states[index].polySynth.configure(core::polySynthConfigFromJson(params));
@@ -1148,7 +1264,8 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             op.inPort = resolveInputIdx(index, "in");
             op.p3 = (op.inPort >= 0 &&
                      static_cast<size_t>(op.inPort) < graph.nodes.size() &&
-                     graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer")
+                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
+                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
                         ? 1.0f
                         : 0.0f;
             op.modPortA = resolveInputIdx(index, "cutoff");
@@ -1161,12 +1278,28 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
             op.inPort = resolveInputIdx(index, "in");
             op.p3 = (op.inPort >= 0 &&
                      static_cast<size_t>(op.inPort) < graph.nodes.size() &&
-                     graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer")
+                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
+                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
                         ? 1.0f
                         : 0.0f;
             op.modPortA = resolveInputIdx(index, "pitch_mod");
             op.modPortB = resolveInputIdx(index, "decay_mod");
             op.modPortC = resolveInputIdx(index, "drive_mod");
+        } else if (node.type == "drum_player") {
+            op.kind = AudioOpKind::DrumPlayer;
+            states[index].drumPlayer.configure(
+                core::drumPlayerConfigFromJson(params, node.data));
+            states[index].midiEventCursor = 0;
+            op.inPort = resolveInputIdx(index, "in");
+            op.p3 = (op.inPort >= 0 &&
+                     static_cast<size_t>(op.inPort) < graph.nodes.size() &&
+                     (graph.nodes[static_cast<size_t>(op.inPort)].type == "sequencer" ||
+                      graph.nodes[static_cast<size_t>(op.inPort)].type == "drum_sequencer"))
+                        ? 1.0f
+                        : 0.0f;
+            op.modPortA = resolveInputIdx(index, "speed_mod");
+            op.modPortB = resolveInputIdx(index, "pan_mod");
+            op.modPortC = resolveInputIdx(index, "start_mod");
         } else if (node.type == "lfo") {
             op.kind = AudioOpKind::Lfo;
             op.wave = parseWaveKind(params, "wave");
@@ -1280,6 +1413,12 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                         values[index] = state.seqModOut;
                     }
                 }
+                valuesRight[index] = values[index];
+                break;
+            }
+            case AudioOpKind::DrumSequencer: {
+                values[index] = state.seqModOut;
+                valuesRight[index] = state.seqModOut;
                 break;
             }
             case AudioOpKind::Synth: {
@@ -1318,6 +1457,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                     op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
                 values[index] = state.polySynth.renderSample(
                     static_cast<float>(sampleRate), cutMod, resMod, envMod);
+                valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::DrumSynth: {
@@ -1350,12 +1490,50 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                     op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
                 values[index] = state.drumSynth.renderSample(
                     static_cast<float>(sampleRate), pitchMod, decayMod, driveMod);
+                valuesRight[index] = values[index];
+                break;
+            }
+            case AudioOpKind::DrumPlayer: {
+                if (op.inPort >= 0 && static_cast<size_t>(op.inPort) < states.size()) {
+                    const AudioNodeState& srcState = states[static_cast<size_t>(op.inPort)];
+                    if (op.p3 > 0.5f) {
+                        while (state.midiEventCursor < srcState.midiBlockEventCount &&
+                               srcState.midiBlockEvents[state.midiEventCursor].sample_offset <= i) {
+                            state.drumPlayer.triggerEvent(
+                                srcState.midiBlockEvents[state.midiEventCursor].event);
+                            ++state.midiEventCursor;
+                        }
+                    } else if (srcState.midiPitch != state.midiPitch) {
+                        if (srcState.midiPitch >= 0) {
+                            core::ScheduledMidiEvent onEv;
+                            onEv.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            onEv.data1 = static_cast<uint8_t>(srcState.midiPitch);
+                            onEv.data2 = static_cast<uint8_t>(
+                                std::clamp(static_cast<int>(srcState.midiVelocity * 127.0f), 1, 127));
+                            state.drumPlayer.triggerEvent(onEv);
+                        }
+                        state.midiPitch = srcState.midiPitch;
+                    }
+                }
+                const float speedMod =
+                    op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
+                const float panMod =
+                    op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
+                const float startMod =
+                    op.modPortC >= 0 ? values[static_cast<size_t>(op.modPortC)] : 0.0f;
+                float outL = 0.0f;
+                float outR = 0.0f;
+                state.drumPlayer.renderStereoSample(static_cast<float>(sampleRate), outL, outR,
+                                                    speedMod, panMod, startMod);
+                values[index] = outL;
+                valuesRight[index] = outR;
                 break;
             }
             case AudioOpKind::Lfo: {
                 state.phase += static_cast<double>(op.p0) * invSampleRate;
                 state.phase -= std::floor(state.phase);
                 values[index] = waveformKind(op.wave, state.phase) * op.p1;
+                valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::Envelope: {
@@ -1379,6 +1557,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                     state.envelope = sustain;
                 }
                 values[index] = state.envelope;
+                valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::Oscillator: {
@@ -1392,6 +1571,7 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 state.phase += static_cast<double>(freq) * invSampleRate;
                 state.phase -= std::floor(state.phase);
                 values[index] = waveformKind(op.wave, state.phase) * gain;
+                valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::AudioNoise: {
@@ -1400,35 +1580,43 @@ void renderAudioBlock(const CompiledGraph& compiled, std::vector<AudioNodeState>
                 state.rng ^= state.rng << 5;
                 const float n = static_cast<float>(state.rng & 0xFFFF) / 32768.0f - 1.0f;
                 values[index] = n * op.p0;
+                valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::Filter: {
-                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : 0.0f;
                 float cutoff = op.p0;
                 const float cutMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 0.0f;
                 cutoff *= clamp(1.0f + cutMod, 0.05f, 8.0f);
                 cutoff = clamp(cutoff, 20.0f, maxCutoff);
                 const float alpha = 1.0f - std::exp(-2.0f * 3.14159265f * cutoff * dt);
-                state.filter += (input - state.filter) * alpha;
+                state.filter += (inputL - state.filter) * alpha;
+                state.filterRight += (inputR - state.filterRight) * alpha;
                 values[index] = state.filter;
+                valuesRight[index] = state.filterRight;
                 break;
             }
             case AudioOpKind::Gain: {
-                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : 0.0f;
                 const float gainMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 1.0f;
                 const float gain = op.p0 * clamp(gainMod, 0.0f, 1.0f);
-                values[index] = input * gain;
+                values[index] = inputL * gain;
+                valuesRight[index] = inputR * gain;
                 break;
             }
             case AudioOpKind::AudioOutput: {
-                const float input = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
+                const float inputR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inputL;
                 const float gainMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 1.0f;
                 const float panMod = op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
                 const float gain = op.p0 * clamp(gainMod, 0.0f, 1.0f);
                 const float pan = clamp(op.p1 + panMod, -1.0f, 1.0f);
-                const float value = input * gain;
-                mix.left += value * (pan > 0.0f ? 1.0f - pan : 1.0f);
-                mix.right += value * (pan < 0.0f ? 1.0f + pan : 1.0f);
+                const float valueL = inputL * gain;
+                const float valueR = inputR * gain;
+                mix.left += valueL * (pan > 0.0f ? 1.0f - pan : 1.0f);
+                mix.right += valueR * (pan < 0.0f ? 1.0f + pan : 1.0f);
                 break;
             }
             }
