@@ -467,6 +467,8 @@ private:
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
     struct TransportRuntime {
         double manualTime = -1.0;
+        double lastSeekAt = -10.0;
+        int64_t lastManualMs = -1;
         int dirSign = 1;
         bool ended = false;
         bool awaitingIn = false;
@@ -506,6 +508,7 @@ private:
         uint64_t generation = 0;
         double bias = 0.0;
         int samples = 0;
+        double lastSeekAt = -10.0;
     };
     std::unordered_map<uint64_t, VideoSync> videoSync_;
     /// Clips whose engine-reported end has already been handled (once/autopilot).

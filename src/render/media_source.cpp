@@ -69,11 +69,14 @@ struct MediaSource {
     std::thread decoder;
     std::atomic<bool> running{false};
     std::atomic<int64_t> seekRequestNs{kNoSeek};
+    std::atomic<bool> seekInFlight{false};
 
     std::mutex queueMutex;
     std::condition_variable queueCv;
     std::deque<DecodedFrame> queue;
+    std::vector<std::vector<uint8_t>> freeBgraPool; ///< recycled BGRA frame buffers (0 allocs/frame at 1080p60)
     static constexpr size_t kMaxQueued = 16;
+    static constexpr size_t kMaxPooledBuffers = 20;
     uint64_t nextSerial = 1;
 
     // Clock: owned here until the audio engine publishes a playhead for this clip.
@@ -153,8 +156,19 @@ void pushFrame(MediaSource* self, AVFrame* frame, SwsCache& cache, AVRational ti
     if (dropBeforeNs != kNoSeek) {
         if (decoded.ptsNs + 1000000 < dropBeforeNs) return; // still before the target
         dropBeforeNs = kNoSeek;                             // landed on/after it
+        self->seekInFlight.store(false, std::memory_order_release);
     }
-    decoded.bgra.resize(static_cast<size_t>(decoded.width) * decoded.height * 4);
+    const size_t neededBytes = static_cast<size_t>(decoded.width) * decoded.height * 4;
+    {
+        std::lock_guard<std::mutex> lock(self->queueMutex);
+        if (!self->freeBgraPool.empty()) {
+            decoded.bgra = std::move(self->freeBgraPool.back());
+            self->freeBgraPool.pop_back();
+        }
+    }
+    if (decoded.bgra.size() != neededBytes) {
+        decoded.bgra.resize(neededBytes);
+    }
 
     uint8_t* dst[4] = {decoded.bgra.data(), nullptr, nullptr, nullptr};
     int dstLinesize[4] = {decoded.width * 4, 0, 0, 0};
@@ -256,7 +270,9 @@ void decodeLoop(MediaSource* self) {
 
     AVCodecContext* context = avcodec_alloc_context3(codec);
     avcodec_parameters_to_context(context, stream->codecpar);
-    context->thread_count = 0;
+    // Cap software decode threads per clip to 2 so multi-layer playback on 4-core laptops
+    // never oversubscribes the CPU or starves the 48 kHz audio mixer.
+    context->thread_count = 2;
     if (avcodec_open2(context, codec, nullptr) < 0) {
         avcodec_free_context(&context);
         avformat_close_input(&format);
@@ -292,7 +308,7 @@ void decodeLoop(MediaSource* self) {
         if (audioCodec) {
             audioContext = avcodec_alloc_context3(audioCodec);
             avcodec_parameters_to_context(audioContext, audioStream->codecpar);
-            audioContext->thread_count = 0;
+            audioContext->thread_count = 1;
             if (avcodec_open2(audioContext, audioCodec, nullptr) < 0) {
                 avcodec_free_context(&audioContext);
                 audioContext = nullptr;
@@ -310,14 +326,22 @@ void decodeLoop(MediaSource* self) {
             if (audioContext) avcodec_flush_buffers(audioContext);
             dropBeforeNs = request;
             eof = false;
+            self->seekCount.fetch_add(1);
             {
                 std::lock_guard<std::mutex> lock(self->queueMutex);
-                self->queue.clear();
+                while (!self->queue.empty()) {
+                    if (self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                        !self->queue.front().bgra.empty()) {
+                        self->freeBgraPool.push_back(std::move(self->queue.front().bgra));
+                    }
+                    self->queue.pop_front();
+                }
             }
             self->queueCv.notify_all();
         }
 
         if (eof) {
+            self->seekInFlight.store(false, std::memory_order_release);
             // Nothing left to decode until the clock asks for a different position.
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
@@ -366,13 +390,24 @@ void decodeLoop(MediaSource* self) {
 const char* mediaName(void*) { return "Rona Media"; }
 
 void readSettings(MediaSource* self, obs_data_t* settings) {
-    self->clipId = static_cast<uint64_t>(obs_data_get_int(settings, "clip_id"));
-    self->inPoint = obs_data_get_double(settings, "in_point");
-    self->outPoint = obs_data_get_double(settings, "out_point");
-    self->clockMode = static_cast<int>(obs_data_get_int(settings, "play_mode"));
+    const uint64_t nextClipId = static_cast<uint64_t>(obs_data_get_int(settings, "clip_id"));
+    const double nextIn = obs_data_get_double(settings, "in_point");
+    const double nextOut = obs_data_get_double(settings, "out_point");
+    const int nextMode = static_cast<int>(obs_data_get_int(settings, "play_mode"));
     const int speed = static_cast<int>(obs_data_get_int(settings, "speed_percent"));
-    self->rate = speed > 0 ? std::clamp(speed / 100.0, 0.01, 8.0) : 1.0;
-    self->primed = false; // settings changed: re-seat on the next tick
+    const double nextRate = speed > 0 ? std::clamp(speed / 100.0, 0.01, 8.0) : 1.0;
+
+    const bool rangeJump = (self->clipId != nextClipId) ||
+                           (self->primed && self->clock.position < nextIn - 0.02) ||
+                           (self->primed && nextOut > nextIn && self->clock.position > nextOut + 0.02);
+    self->clipId = nextClipId;
+    self->inPoint = nextIn;
+    self->outPoint = nextOut;
+    self->clockMode = nextMode;
+    self->rate = nextRate;
+    // Do NOT unconditionally clear `primed`: benign OBS settings updates must never rewind a
+    // playing clip back to `inPoint`.
+    if (rangeJump) self->primed = false;
 }
 
 void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
@@ -484,10 +519,19 @@ void mediaTick(void* data, float seconds) {
         std::lock_guard<std::mutex> lock(self->queueMutex);
         if (!self->queue.empty()) newest = self->queue.back().ptsNs;
         while (!self->queue.empty() && self->queue.front().ptsNs <= targetNs) {
+            if (gotFrame && self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                !taken.bgra.empty()) {
+                self->freeBgraPool.push_back(std::move(taken.bgra));
+            }
             taken = std::move(self->queue.front());
             self->queue.pop_front();
             if (gotFrame) self->droppedFrames.fetch_add(1);
             gotFrame = true;
+        }
+        if (gotFrame && self->hasCurrent &&
+            self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+            !self->current.bgra.empty()) {
+            self->freeBgraPool.push_back(std::move(self->current.bgra));
         }
     }
     self->queueCv.notify_all();
@@ -499,14 +543,17 @@ void mediaTick(void* data, float seconds) {
         self->presentedFrames.fetch_add(1);
     }
 
-    // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub).
+    // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub),
+    // and never overwrite/cancel a seek that is currently in flight on the decoder thread.
     const int64_t anchor = self->lastPtsNs != kNoSeek ? self->lastPtsNs : newest;
     const bool farBehind = anchor != kNoSeek &&
                            targetNs - anchor > static_cast<int64_t>(kSeekThreshold * 1e9);
     const bool farAhead = anchor != kNoSeek &&
                           anchor - targetNs > static_cast<int64_t>(kSeekThreshold * 1e9);
-    if (!self->hasCurrent || farBehind || farAhead) {
+    if ((!self->hasCurrent || farBehind || farAhead) &&
+        !self->seekInFlight.load(std::memory_order_acquire)) {
         if (self->seekRequestNs.load() == kNoSeek) {
+            self->seekInFlight.store(true, std::memory_order_release);
             self->seekRequestNs.store(targetNs);
             self->lastPtsNs = kNoSeek;
         }

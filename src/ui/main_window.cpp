@@ -979,6 +979,7 @@ core::Clip makeVideoClip(const QString& path) {
                         {"local_file", path.toStdString()},
                         {"looping", true},
                         {"restart_on_activate", false},
+                        {"close_when_inactive", false},
                         {"clear_on_media_end", false},
                         {"hw_decode", true}};
     clip.source = core::json{
@@ -7857,24 +7858,31 @@ void MainWindow::enforceUiTransport() {
                     sync = VideoSync{};
                     sync.generation = entry.generation;
                 }
-                if (std::fabs(drift) > 1.0) {
-                    obs_source_media_set_time(
-                        source, static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
-                    sync = VideoSync{};
-                    sync.generation = entry.generation;
+                const bool seekCooledDown = (now - sync.lastSeekAt >= 0.55);
+                if (std::fabs(drift) > 1.5) {
+                    if (seekCooledDown) {
+                        obs_source_media_set_time(
+                            source, static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
+                        sync = VideoSync{};
+                        sync.generation = entry.generation;
+                        sync.lastSeekAt = now;
+                    }
                 } else if (sync.samples < 15) {
-                    sync.bias += drift;
-                    ++sync.samples;
-                    if (sync.samples == 15) sync.bias /= 15.0;
+                    if (now - sync.lastSeekAt >= 0.12) {
+                        sync.bias += drift;
+                        ++sync.samples;
+                        if (sync.samples == 15) sync.bias /= 15.0;
+                    }
                 } else {
                     const double error = drift - sync.bias;
                     videoDriftMs_ = std::max(videoDriftMs_, std::fabs(error) * 1000.0);
-                    if (std::fabs(error) > 0.15) {
+                    if (std::fabs(error) > 0.28 && seekCooledDown) {
                         obs_source_media_set_time(
                             source,
                             static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
                         sync = VideoSync{};
                         sync.generation = entry.generation;
+                        sync.lastSeekAt = now;
                     }
                 }
             }
@@ -7939,15 +7947,23 @@ void MainWindow::enforceUiTransport() {
             state.awaitingIn = false;
         }
 
-        // Only a plain forward timeline loop can use OBS' native looping. Every other
-        // mode is driven by our own seek/pause logic.
+        // Only a plain untrimmed forward timeline loop can use OBS' seamless packet-level
+        // native looping. Trimmed clips and non-forward modes are driven by our seek/pause logic.
+        const bool hasCustomTrim = (in > 0.015) || (out < duration - 0.04);
         const bool nativeLoop = entry.clip->play_mode == core::PlayMode::Loop &&
                                 entry.clip->direction == 0 &&
                                 (entry.clip->transport_mode == 0 ||
                                  entry.clip->transport_mode == 1) &&
-                                entry.clip->beat_loop == 0;
-        if (state.nativeLoop < 0 ||
-            state.nativeLoop != static_cast<int>(nativeLoop)) {
+                                entry.clip->beat_loop == 0 &&
+                                !hasCustomTrim;
+        if (state.nativeLoop < 0) {
+            // Seed initial state from the source's actual setting so the first UI tick after
+            // trigger does NOT fire a redundant `SourceUpdate` that restarts the decoder 33ms in!
+            obs_data_t* curData = obs_source_get_settings(source);
+            state.nativeLoop = obs_data_get_bool(curData, "looping") ? 1 : 0;
+            obs_data_release(curData);
+        }
+        if (state.nativeLoop != static_cast<int>(nativeLoop)) {
             state.nativeLoop = nativeLoop ? 1 : 0;
             const std::string id = entry.clip->source.value("id", std::string());
             const std::string type = entry.clip->source.value("type", std::string());
@@ -8058,9 +8074,12 @@ void MainWindow::enforceUiTransport() {
                     state.manualTime = in;
                 }
             }
-            obs_source_media_set_time(
-                source,
-                static_cast<int64_t>(std::llround(state.manualTime * 1000.0)));
+            const int64_t targetMs = static_cast<int64_t>(std::llround(state.manualTime * 1000.0));
+            if (targetMs != state.lastManualMs && (now - state.lastSeekAt >= 0.040)) {
+                obs_source_media_set_time(source, targetMs);
+                state.lastManualMs = targetMs;
+                state.lastSeekAt = now;
+            }
             obs_source_release(source);
             continue;
         }
@@ -8072,34 +8091,50 @@ void MainWindow::enforceUiTransport() {
             obs_source_media_play_pause(source, false);
         }
 
+        // When `nativeLoop` is active (untrimmed forward loop), let `obs-ffmpeg`'s internal
+        // demuxer loop wrap seamlessly at the packet level without ANY UI-thread seeks!
+        if (nativeLoop) {
+            state.awaitingIn = false;
+            state.ended = false;
+            obs_source_release(source);
+            continue;
+        }
+
         const double position =
             static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        const bool seekReady = (!state.awaitingIn) || (now - state.lastSeekAt >= 0.40);
         // Seek once at the boundary; re-seeking every tick restarts decoding and looks
         // chaotic because libobs only seeks to the previous keyframe.
         if (position >= effOut - 0.02) {
             if (entry.clip->play_mode == core::PlayMode::Loop) {
-                obs_source_media_set_time(
-                    source, static_cast<int64_t>(std::llround(in * 1000.0)));
-                state.awaitingIn = true;
-                state.ended = false;
-                const int after =
-                    static_cast<int>(obs_source_media_get_state(source));
-                if (after == OBS_MEDIA_STATE_ENDED ||
-                    after == OBS_MEDIA_STATE_STOPPED)
-                    obs_source_media_play_pause(source, false);
+                if (seekReady) {
+                    obs_source_media_set_time(
+                        source, static_cast<int64_t>(std::llround(in * 1000.0)));
+                    state.awaitingIn = true;
+                    state.lastSeekAt = now;
+                    state.ended = false;
+                    const int after =
+                        static_cast<int>(obs_source_media_get_state(source));
+                    if (after == OBS_MEDIA_STATE_ENDED ||
+                        after == OBS_MEDIA_STATE_STOPPED)
+                        obs_source_media_play_pause(source, false);
+                }
             } else if (entry.clip->play_mode == core::PlayMode::Random) {
-                const double r =
-                    static_cast<double>(std::rand() % 1000) / 1000.0;
-                const double target = in + r * std::max(0.0, effOut - in);
-                obs_source_media_set_time(
-                    source, static_cast<int64_t>(std::llround(target * 1000.0)));
-                state.awaitingIn = true;
-                state.ended = false;
-                const int after =
-                    static_cast<int>(obs_source_media_get_state(source));
-                if (after == OBS_MEDIA_STATE_ENDED ||
-                    after == OBS_MEDIA_STATE_STOPPED)
-                    obs_source_media_play_pause(source, false);
+                if (seekReady) {
+                    const double r =
+                        static_cast<double>(std::rand() % 1000) / 1000.0;
+                    const double target = in + r * std::max(0.0, effOut - in);
+                    obs_source_media_set_time(
+                        source, static_cast<int64_t>(std::llround(target * 1000.0)));
+                    state.awaitingIn = true;
+                    state.lastSeekAt = now;
+                    state.ended = false;
+                    const int after =
+                        static_cast<int>(obs_source_media_get_state(source));
+                    if (after == OBS_MEDIA_STATE_ENDED ||
+                        after == OBS_MEDIA_STATE_STOPPED)
+                        obs_source_media_play_pause(source, false);
+                }
             } else if (!state.ended) {
                 obs_source_media_play_pause(source, true);
                 state.ended = true;
@@ -8107,10 +8142,11 @@ void MainWindow::enforceUiTransport() {
                     ended.emplace_back(entry.layer, entry.clip->id);
             }
         } else if (position < in - 0.1) {
-            if (!state.awaitingIn) {
+            if (seekReady) {
                 obs_source_media_set_time(
                     source, static_cast<int64_t>(std::llround(in * 1000.0)));
                 state.awaitingIn = true;
+                state.lastSeekAt = now;
             }
         } else {
             state.awaitingIn = false;
@@ -8146,8 +8182,20 @@ void MainWindow::scheduleTrimSnap() {
                 return;
             clip = *clips[column];
         }
-        // Nothing to snap until the user has actually set an In point.
-        if (clip.in_point < 0.0f) return;
+        // Nothing to snap until the user has actually set a non-zero In point (0.0s is
+        // always an IDR keyframe!). Also never pause a live playing output clip for 320 ms!
+        if (clip.in_point <= 0.005f) return;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+                const auto& rt = mix_.layers[l];
+                if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
+                const auto& slot = comp_.layers[l].clips[*rt.active];
+                if (slot && slot->id == clip.id && clip.direction != 2) {
+                    return; // Live on output: do not pause for 320 ms keyframe probe!
+                }
+            }
+        }
         void* live = render::acquireSource(clip.id, false);
         if (!live) live = render::acquireSource(clip.id, true);
         if (!live) return;

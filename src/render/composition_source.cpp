@@ -488,6 +488,7 @@ obs_data_t* buildSourceSettings(const core::json& source) {
         obs_data_set_string(settings, "local_file", sourcePath(source).c_str());
         obs_data_set_bool(settings, "looping", true);
         obs_data_set_bool(settings, "restart_on_activate", false);
+        obs_data_set_bool(settings, "close_when_inactive", false);
         obs_data_set_bool(settings, "clear_on_media_end", false);
         obs_data_set_bool(settings, "hw_decode", true);
     } else if (type == "image") {
@@ -1200,14 +1201,24 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
 /// frame does not disappear, and user settings (restart on activate, close when inactive)
 /// are never overridden here.
 void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
+    const bool wantLoop =
+        clip.play_mode == core::PlayMode::Loop &&
+        clip.direction == 0 &&
+        (clip.transport_mode == 0 || clip.transport_mode == 1) &&
+        clip.beat_loop == 0 &&
+        clip.in_point <= 0.005f &&
+        clip.out_point <= 0.005f;
     obs_data_t* settings = obs_source_get_settings(source);
-    obs_data_set_bool(settings, "looping",
-                      clip.play_mode == core::PlayMode::Loop &&
-                          clip.direction == 0 &&
-                          (clip.transport_mode == 0 || clip.transport_mode == 1) &&
-                          clip.beat_loop == 0);
-    obs_data_set_bool(settings, "clear_on_media_end", false);
-    obs_source_update(source, settings);
+    const bool curLoop = obs_data_get_bool(settings, "looping");
+    const bool curClear = obs_data_get_bool(settings, "clear_on_media_end");
+    // CRITICAL: `obs-ffmpeg`'s `ffmpeg_source_update` destroys and restarts the entire FFmpeg
+    // hardware decoder whenever `obs_source_update` is called, even if settings did not change!
+    // Only call `obs_source_update` when `looping` or `clear_on_media_end` actually changed.
+    if (curLoop != wantLoop || curClear != false) {
+        obs_data_set_bool(settings, "looping", wantLoop);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_source_update(source, settings);
+    }
     obs_data_release(settings);
 }
 
@@ -1242,14 +1253,62 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                     settings["is_local_file"] = false;
                 }
             }
-            // Never let a settings update swap a proxied clip back to the original file:
-            // that would silently lose the dense keyframes used for trim precision.
+            // Never let a settings update swap a proxied clip back to the original file,
+            // UNLESS the source is currently playing the original file smoothly (defer swap
+            // until retrigger so live playback never flashes black or jumps to 0:00).
             if (!proxy.empty()) {
-                settings["is_local_file"] = true;
-                settings["local_file"] = proxy;
+                obs_data_t* curSettings = obs_source_get_settings(source);
+                const char* curLocal = obs_data_get_string(curSettings, "local_file");
+                const std::string curFile = curLocal ? curLocal : std::string();
+                obs_data_release(curSettings);
+                const bool currentlyPlaying =
+                    obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+                if (curFile == proxy || !currentlyPlaying) {
+                    settings["is_local_file"] = true;
+                    settings["local_file"] = proxy;
+                } else if (!curFile.empty()) {
+                    settings["is_local_file"] = true;
+                    settings["local_file"] = curFile;
+                }
             }
         }
         obs_data_t* data = obs_source_get_settings(source);
+        if (update.id == "ffmpeg_source" || update.id == "vlc_source") {
+            // Skip redundant `obs_source_update` calls on `ffmpeg_source` when no media
+            // decoder parameter actually changed — prevents accidental decoder teardowns!
+            bool anyDiff = false;
+            if (settings.is_object()) {
+                for (auto it = settings.begin(); it != settings.end(); ++it) {
+                    const std::string& k = it.key();
+                    if (it.value().is_boolean()) {
+                        if (obs_data_get_bool(data, k.c_str()) != it.value().get<bool>()) {
+                            anyDiff = true;
+                            break;
+                        }
+                    } else if (it.value().is_number_integer()) {
+                        if (obs_data_get_int(data, k.c_str()) != it.value().get<long long>()) {
+                            anyDiff = true;
+                            break;
+                        }
+                    } else if (it.value().is_string()) {
+                        const char* curS = obs_data_get_string(data, k.c_str());
+                        if ((curS ? std::string(curS) : std::string()) !=
+                            it.value().get<std::string>()) {
+                            anyDiff = true;
+                            break;
+                        }
+                    } else {
+                        anyDiff = true;
+                        break;
+                    }
+                }
+            }
+            if (!anyDiff) {
+                obs_data_release(data);
+                obs_source_release(source);
+                continue;
+            }
+        }
         if (update.id == "rona_nodes") {
             const auto graphIt = settings.find("graph");
             if (graphIt != settings.end() && graphIt->is_object())
@@ -1301,14 +1360,53 @@ void stopPreview(CompositionStub* ctx) {
 /// Returns the output context's source for a clip (with a reference). The preview monitor
 /// reuses it when the clip is also active: media seeking on a preview-only source is not
 /// honoured by libobs, and sharing keeps trim/scrub in sync with the output.
-obs_source_t* acquireOutputSource(uint64_t clipId) {
+obs_source_t* acquireOutputSource(const core::Clip& clip, double now) {
+    bool activeOnOutput = false;
+    if (g_mix) {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        if (g_mix->comp) {
+            for (size_t l = 0; l < g_mix->layers.size() && l < g_mix->comp->layers.size(); ++l) {
+                const auto& rt = g_mix->layers[l];
+                if (!rt.active || *rt.active >= g_mix->comp->layers[l].clips.size()) continue;
+                const auto& slot = g_mix->comp->layers[l].clips[*rt.active];
+                if (slot && slot->id == clip.id) {
+                    activeOnOutput = true;
+                    break;
+                }
+            }
+        }
+        if (!activeOnOutput && g_mix->studioMode && g_mix->program.valid) {
+            for (size_t l = 0;
+                 l < g_mix->program.layers.size() && l < g_mix->program.comp.layers.size(); ++l) {
+                const auto& rt = g_mix->program.layers[l];
+                if (!rt.active || *rt.active >= g_mix->program.comp.layers[l].clips.size())
+                    continue;
+                const auto& slot = g_mix->program.comp.layers[l].clips[*rt.active];
+                if (slot && slot->id == clip.id) {
+                    activeOnOutput = true;
+                    break;
+                }
+            }
+        }
+    }
+
     std::lock_guard<std::mutex> contexts(g_contextsMutex);
-    for (CompositionStub* ctx : g_contexts) {
-        if (ctx->isPreview) continue;
-        std::lock_guard<std::mutex> lock(ctx->videosMutex);
-        const auto found = ctx->videos.find(clipId);
-        if (found != ctx->videos.end() && found->second.src)
-            return obs_source_get_ref(found->second.src);
+    for (CompositionStub* outCtx : g_contexts) {
+        if (outCtx->isPreview) continue;
+        {
+            std::lock_guard<std::mutex> lock(outCtx->videosMutex);
+            const auto found = outCtx->videos.find(clip.id);
+            if (found != outCtx->videos.end() && found->second.src) {
+                found->second.lastUsed = now;
+                return obs_source_get_ref(found->second.src);
+            }
+        }
+        // Pre-seed into the output context on Frame 0 if already active on an output layer
+        // so Preview and Output share 1 single D3D11VA hardware decoder instead of spawning 2!
+        if (activeOnOutput) {
+            obs_source_t* created = sourceForClip(outCtx, clip, now);
+            if (created) return obs_source_get_ref(created);
+        }
     }
     return nullptr;
 }
@@ -1431,7 +1529,7 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
 
-    obs_source_t* borrowed = acquireOutputSource(view.clip->id);
+    obs_source_t* borrowed = acquireOutputSource(*view.clip, ctx->time);
     obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
     if (!source) {
         stopPreview(ctx);
@@ -1472,7 +1570,7 @@ void drawPreview(CompositionStub* ctx) {
         obs_source_inc_showing(source);
         obs_source_inc_active(source);
 
-        if (media) {
+        if (media && !borrowed) {
             applyPlayMode(source, *view.clip);
         }
         ctx->previewShown = source;
@@ -1742,8 +1840,36 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 // layer must not restart it, or the move would lose the playback position.
                 switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
                 if (media) {
+                    // Swap in any completed dense-keyframe proxy right on clip activation/retrigger
+                    // before playback begins, so live playback never flashes mid-clip!
+                    std::string readyProxy;
+                    {
+                        std::lock_guard<std::mutex> plock(g_proxiesMutex);
+                        const auto pit = g_proxies.find(clip->id);
+                        if (pit != g_proxies.end()) readyProxy = pit->second;
+                    }
+                    bool swappedProxy = false;
+                    if (!readyProxy.empty()) {
+                        obs_data_t* cur = obs_source_get_settings(source);
+                        const char* curLocal = obs_data_get_string(cur, "local_file");
+                        if (!curLocal || readyProxy != curLocal) {
+                            obs_data_set_bool(cur, "is_local_file", true);
+                            obs_data_set_string(cur, "local_file", readyProxy.c_str());
+                            obs_source_update(cur ? source : source, cur);
+                            swappedProxy = true;
+                        }
+                        obs_data_release(cur);
+                    }
                     applyPlayMode(source, *clip);
-                    if (!layer.carry) obs_source_media_restart(source);
+                    if (!layer.carry && !swappedProxy) {
+                        const int st = static_cast<int>(obs_source_media_get_state(source));
+                        const int64_t posMs = obs_source_media_get_time(source);
+                        // Avoid restarting a freshly created decoder that just began at 0 ms!
+                        if (st != OBS_MEDIA_STATE_OPENING &&
+                            !(st == OBS_MEDIA_STATE_PLAYING && posMs <= 40)) {
+                            obs_source_media_restart(source);
+                        }
+                    }
                 } else if (nodeGraph && !layer.carry) {
                     obs_source_media_restart(source);
                     obs_source_media_set_time(
@@ -2798,11 +2924,21 @@ void setProxy(uint64_t clipId, const std::string& path) {
         }
     }
     for (obs_source_t* source : sources) {
-        obs_data_t* settings = obs_source_get_settings(source);
-        obs_data_set_bool(settings, "is_local_file", true);
-        obs_data_set_string(settings, "local_file", path.c_str());
-        obs_source_update(source, settings);
-        obs_data_release(settings);
+        // NEVER hot-swap `"local_file"` on a currently playing video source: in `obs-ffmpeg`,
+        // updating `local_file` tears down the active hardware decoder, flashes black, and
+        // resets playback back to 0:00! Idle/stopped sources adopt the proxy immediately,
+        // while active playing sources adopt `g_proxies[clipId]` seamlessly on next trigger.
+        const int mState = static_cast<int>(obs_source_media_get_state(source));
+        if (mState != OBS_MEDIA_STATE_PLAYING && mState != OBS_MEDIA_STATE_OPENING) {
+            obs_data_t* settings = obs_source_get_settings(source);
+            const char* curLocal = obs_data_get_string(settings, "local_file");
+            if (!curLocal || path != curLocal) {
+                obs_data_set_bool(settings, "is_local_file", true);
+                obs_data_set_string(settings, "local_file", path.c_str());
+                obs_source_update(source, settings);
+            }
+            obs_data_release(settings);
+        }
         obs_source_release(source);
     }
 #else
