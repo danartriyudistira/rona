@@ -14,8 +14,10 @@ class QLineEdit;
 
 namespace rona::ui {
 
-/// MIME type used when dragging an entry from the Sources browser onto a clip cell.
+/// MIME type used when dragging an entry from the Sources browser onto a clip cell or Clip panel.
 inline constexpr char kSourceMimeType[] = "application/x-rona-source";
+/// MIME type used when dragging an entry from the Effects browser onto a clip cell or Clip panel.
+inline constexpr char kEffectMimeType[] = "application/x-rona-effect";
 /// MIME type used when dragging a clip cell onto another clip cell.
 inline constexpr char kClipMimeType[] = "application/x-rona-clip";
 
@@ -47,6 +49,7 @@ signals:
     void triggerReleased();
     void filesDropped(const QStringList& paths);
     void sourceDropped(const QString& id);
+    void effectDropped(const QString& effectToken);
     void renameSubmitted(const QString& name);
     /// Internal move/swap: the clip at from* is dropped on to*.
     void clipDropped(int fromLayer, int fromColumn, int toLayer, int toColumn);

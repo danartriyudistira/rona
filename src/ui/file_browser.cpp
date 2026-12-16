@@ -45,7 +45,7 @@ bool isSupportedFile(const QString& path) {
         QStringLiteral("m4a"),  QStringLiteral("opus"), QStringLiteral("png"),
         QStringLiteral("jpg"),  QStringLiteral("jpeg"), QStringLiteral("gif"),
         QStringLiteral("webp"), QStringLiteral("bmp"),  QStringLiteral("html"),
-        QStringLiteral("htm")};
+        QStringLiteral("htm"),  QStringLiteral("mid"),  QStringLiteral("midi")};
     const int dot = path.lastIndexOf(QLatin1Char('.'));
     if (dot < 0 || dot + 1 >= path.size()) return false;
     return suffixes.contains(path.mid(dot + 1).toLower());
@@ -215,6 +215,17 @@ public:
             }
         }
         return QSortFilterProxyModel::data(index, role);
+    }
+
+    Qt::ItemFlags flags(const QModelIndex& index) const override {
+        Qt::ItemFlags base = QSortFilterProxyModel::flags(index);
+        if (!index.isValid()) return base;
+        if (auto* fs = qobject_cast<QFileSystemModel*>(sourceModel())) {
+            const QModelIndex source = mapToSource(index);
+            if (fs->isDir(source)) return base & ~Qt::ItemIsDragEnabled;
+            return base | Qt::ItemIsDragEnabled;
+        }
+        return base;
     }
 
 protected:
@@ -401,6 +412,12 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
         view_->setIconSize(gridView_ ? QSize(48, 48) : QSize(16, 16));
         view_->setGridSize(gridView_ ? QSize(104, 82) : QSize(0, 26));
         view_->setWordWrap(gridView_);
+        // Note: QListView::setViewMode() resets movement/dragEnabled in Qt6! Re-assert DragOnly
+        // here so click-and-drag from Files onto ClipCell or Clip Panel always works.
+        view_->setDragEnabled(true);
+        view_->setDragDropMode(QAbstractItemView::DragOnly);
+        view_->setDefaultDropAction(Qt::CopyAction);
+        view_->setAcceptDrops(false);
         viewButton->setIcon(style()->standardIcon(
             gridView_ ? QStyle::SP_FileDialogListView : QStyle::SP_FileDialogDetailedView));
     };

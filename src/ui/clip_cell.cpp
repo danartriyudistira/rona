@@ -47,11 +47,16 @@ bool hasSourceMime(const QMimeData* mime) {
     return mime && mime->hasFormat(QLatin1String(kSourceMimeType));
 }
 
+bool hasEffectMime(const QMimeData* mime) {
+    return mime && mime->hasFormat(QLatin1String(kEffectMimeType));
+}
+
 bool hasClipMime(const QMimeData* mime) {
     return mime && mime->hasFormat(QLatin1String(kClipMimeType));
 }
 
 QColor kindColor(const QString& kind) {
+    if (kind == QStringLiteral("MIDI")) return QColor("#80FFD2");
     if (kind == QStringLiteral("GEN")) return QColor("#BF5AF2");
     if (kind == QStringLiteral("IMG")) return QColor("#FF375F");
     if (kind == QStringLiteral("VID")) return QColor("#FF9F0A");
@@ -382,7 +387,9 @@ bool ClipCell::eventFilter(QObject* watched, QEvent* event) {
 void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
     const bool clip = hasClipMime(event->mimeData());
     const bool source = hasSourceMime(event->mimeData());
-    const bool accepted = clip ? true : source ? !hasClip_ : acceptsFiles(event->mimeData());
+    const bool effect = hasEffectMime(event->mimeData());
+    const bool accepted =
+        clip ? true : source ? true : effect ? hasClip_ : acceptsFiles(event->mimeData());
     if (!accepted) {
         event->ignore();
         return;
@@ -396,7 +403,9 @@ void ClipCell::dragEnterEvent(QDragEnterEvent* event) {
 void ClipCell::dragMoveEvent(QDragMoveEvent* event) {
     const bool clip = hasClipMime(event->mimeData());
     const bool source = hasSourceMime(event->mimeData());
-    const bool accepted = clip ? true : source ? !hasClip_ : acceptsFiles(event->mimeData());
+    const bool effect = hasEffectMime(event->mimeData());
+    const bool accepted =
+        clip ? true : source ? true : effect ? hasClip_ : acceptsFiles(event->mimeData());
     if (!accepted) {
         event->ignore();
         return;
@@ -432,6 +441,15 @@ void ClipCell::dropEvent(QDropEvent* event) {
             }
         }
         event->ignore();
+        return;
+    }
+    if (hasEffectMime(event->mimeData())) {
+        const QString fxToken =
+            QString::fromUtf8(event->mimeData()->data(QLatin1String(kEffectMimeType)));
+        if (!fxToken.isEmpty() && hasClip_) {
+            event->acceptProposedAction();
+            emit effectDropped(fxToken);
+        }
         return;
     }
     if (hasSourceMime(event->mimeData())) {

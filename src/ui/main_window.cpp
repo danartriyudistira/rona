@@ -86,6 +86,7 @@
 
 #include "core/drum_player.h"
 #include "core/midi_clip_tools.h"
+#include "core/midi_file.h"
 #include "core/playback.h"
 #include "core/gain.h"
 #include "core/node_graph.h"
@@ -435,6 +436,10 @@ public:
     using QTreeWidget::QTreeWidget;
 
 protected:
+    QStringList mimeTypes() const override {
+        return {QLatin1String(kSourceMimeType), QLatin1String(kEffectMimeType)};
+    }
+
     QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override {
         if (items.isEmpty() || !items.first()) return nullptr;
         if (items.first()->data(0, SourceKindRole).toString() == QStringLiteral("section"))
@@ -442,10 +447,111 @@ protected:
         const QString token = items.first()->data(0, SourceTokenRole).toString();
         if (token.isEmpty()) return nullptr;
         auto* mime = new QMimeData;
-        mime->setData(QLatin1String(kSourceMimeType), token.toUtf8());
-        mime->setText(token);
+        if (token.startsWith(QStringLiteral("fx:"))) {
+            const QString fxPayload = token.mid(3);
+            mime->setData(QLatin1String(kEffectMimeType), fxPayload.toUtf8());
+            mime->setText(fxPayload);
+        } else {
+            mime->setData(QLatin1String(kSourceMimeType), token.toUtf8());
+            mime->setText(token);
+        }
         return mime;
     }
+};
+
+class ClipDropTargetWidget : public QWidget {
+public:
+    std::function<void(const QStringList&)> onFilesDropped;
+    std::function<void(const QString&)> onSourceDropped;
+    std::function<void(const QString&)> onEffectDropped;
+
+    explicit ClipDropTargetWidget(QWidget* parent = nullptr) : QWidget(parent) {
+        setAcceptDrops(true);
+    }
+
+protected:
+    static QStringList extractLocalFiles(const QMimeData* mime) {
+        QStringList out;
+        if (!mime || !mime->hasUrls()) return out;
+        for (const QUrl& u : mime->urls()) {
+            if (!u.isLocalFile()) continue;
+            const QString p = u.toLocalFile();
+            if (QFileInfo(p).isFile()) out.append(p);
+        }
+        return out;
+    }
+
+    static bool canAccept(const QMimeData* mime) {
+        if (!mime) return false;
+        if (mime->hasFormat(QLatin1String(kSourceMimeType))) return true;
+        if (mime->hasFormat(QLatin1String(kEffectMimeType))) return true;
+        return !extractLocalFiles(mime).isEmpty();
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (!canAccept(event->mimeData())) {
+            event->ignore();
+            return;
+        }
+        dropHover_ = true;
+        update();
+        event->acceptProposedAction();
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (!canAccept(event->mimeData())) {
+            event->ignore();
+            return;
+        }
+        event->acceptProposedAction();
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        dropHover_ = false;
+        update();
+        QWidget::dragLeaveEvent(event);
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        dropHover_ = false;
+        update();
+        const QMimeData* mime = event->mimeData();
+        if (!mime) return;
+        if (mime->hasFormat(QLatin1String(kEffectMimeType))) {
+            const QString fx = QString::fromUtf8(mime->data(QLatin1String(kEffectMimeType)));
+            if (!fx.isEmpty() && onEffectDropped) {
+                event->acceptProposedAction();
+                onEffectDropped(fx);
+            }
+            return;
+        }
+        if (mime->hasFormat(QLatin1String(kSourceMimeType))) {
+            const QString src = QString::fromUtf8(mime->data(QLatin1String(kSourceMimeType)));
+            if (!src.isEmpty() && onSourceDropped) {
+                event->acceptProposedAction();
+                onSourceDropped(src);
+            }
+            return;
+        }
+        const QStringList files = extractLocalFiles(mime);
+        if (!files.isEmpty() && onFilesDropped) {
+            event->acceptProposedAction();
+            onFilesDropped(files);
+        }
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        QWidget::paintEvent(event);
+        if (!dropHover_) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor("#80FFD2"), 1.8, Qt::DashLine));
+        p.setBrush(QColor(128, 255, 210, 18));
+        p.drawRoundedRect(rect().adjusted(2, 2, -2, -2), 5.0, 5.0);
+    }
+
+private:
+    bool dropHover_ = false;
 };
 
 bool isMediaFile(const QString& path) {
@@ -2298,7 +2404,7 @@ void MainWindow::buildUi() {
         });
     }
 
-    auto* clipPage = new QWidget(this);
+    auto* clipPage = new ClipDropTargetWidget(this);
     auto* clipLayout = new QVBoxLayout(clipPage);
     clipLayout->setContentsMargins(6, 6, 6, 6);
     clipSelection_ = new QLabel(QStringLiteral("No clip selected"), clipPage);
@@ -2308,19 +2414,59 @@ void MainWindow::buildUi() {
     clipScroll_ = clipScroll;
     clipScroll->setWidgetResizable(true);
     clipScroll->setFrameShape(QFrame::NoFrame);
+    clipScroll->setAcceptDrops(false);
+    if (clipScroll->viewport()) clipScroll->viewport()->setAcceptDrops(false);
     clipBody_ = new QWidget();
+    clipBody_->setAcceptDrops(false);
     clipForm_ = new QVBoxLayout(clipBody_);
     clipForm_->setContentsMargins(0, 0, 0, 0);
     clipForm_->setSpacing(2);
     clipScroll->setWidget(clipBody_);
     clipLayout->addWidget(clipScroll, 1);
     auto* clipHint = new QLabel(
-        QStringLiteral("Drop audio, video, mask, source or effect. Double click to search."),
+        QStringLiteral("Drop audio, video, MIDI, source or effect onto a cell or right here."),
         clipPage);
     clipHint->setAlignment(Qt::AlignCenter);
     clipHint->setWordWrap(true);
     clipHint->setStyleSheet(QStringLiteral("color:#55555A;font-size:10px;padding:6px;"));
     clipLayout->addWidget(clipHint);
+
+    auto resolveClipDropCell = [this]() -> std::pair<int, int> {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (lastCell_ && lastCell_->first >= 0 &&
+            lastCell_->first < static_cast<int>(comp_.layers.size()) &&
+            lastCell_->second >= 0 &&
+            lastCell_->second < static_cast<int>(comp_.columns.size())) {
+            return *lastCell_;
+        }
+        int lay = (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size()))
+                      ? selectedLayer_
+                      : firstLayerWithEmptySlot();
+        if (lay < 0) lay = 0;
+        int col = (selectedColumn_ >= 0 && selectedColumn_ < static_cast<int>(comp_.columns.size()))
+                      ? selectedColumn_
+                      : firstEmptyColumn(lay);
+        if (col < 0) col = 0;
+        return {lay, col};
+    };
+    clipPage->onFilesDropped = [this, resolveClipDropCell](const QStringList& paths) {
+        const auto [lay, col] = resolveClipDropCell();
+        addFilesAt(paths, lay, col);
+        selectCell(lay, col);
+        rebuildInspector();
+    };
+    clipPage->onSourceDropped = [this, resolveClipDropCell](const QString& id) {
+        const auto [lay, col] = resolveClipDropCell();
+        QTimer::singleShot(0, this, [this, id, lay, col] {
+            addCuratedSourceAt(id, lay, col);
+            selectCell(lay, col);
+            rebuildInspector();
+        });
+    };
+    clipPage->onEffectDropped = [this, resolveClipDropCell](const QString& fxToken) {
+        const auto [lay, col] = resolveClipDropCell();
+        addEffectToClipAt(lay, col, fxToken);
+    };
     // (the Clip panel becomes a dock below)
 
     {
@@ -2337,8 +2483,7 @@ void MainWindow::buildUi() {
     auto* sourcesLayout = new QVBoxLayout(sourcesPage);
     sourcesLayout->setContentsMargins(6, 6, 6, 6);
     auto* sourcesHint =
-        new QLabel(QStringLiteral("Double-click to add · drag onto an empty cell · "
-                                  "media and images come from Files"),
+        new QLabel(QStringLiteral("Double-click or drag onto any cell or the Clip panel"),
                    sourcesPage);
     sourcesHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     sourcesLayout->addWidget(sourcesHint);
@@ -2391,7 +2536,7 @@ void MainWindow::buildUi() {
     effectsLayout->setContentsMargins(6, 6, 6, 6);
     effectsLayout->setSpacing(5);
     auto* effectsHint = new QLabel(
-        QStringLiteral("Double-click an effect to add it to the selected clip"), effectsPage);
+        QStringLiteral("Double-click or drag onto any clip cell or the Clip panel"), effectsPage);
     effectsHint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     effectsLayout->addWidget(effectsHint);
     effectScopeLabel_ = new QLabel(QStringLiteral("Adds to: clip"), effectsPage);
@@ -2419,6 +2564,9 @@ void MainWindow::buildUi() {
     effectList_->setIndentation(13);
     effectList_->setExpandsOnDoubleClick(false);
     effectList_->setUniformRowHeights(true);
+    effectList_->setDragEnabled(true);
+    effectList_->setDragDropMode(QAbstractItemView::DragOnly);
+    effectList_->setDefaultDropAction(Qt::CopyAction);
     effectList_->setStyleSheet(QStringLiteral(
         "QTreeWidget{background:#141414;color:#D8D8D8;border:1px solid #242424;}"
         "QTreeWidget::item{padding:3px 2px;}"
@@ -4392,6 +4540,10 @@ void MainWindow::rebuildGrid() {
                         QTimer::singleShot(0, this, [this, id, layer, c] {
                             addCuratedSourceAt(id, layer, c);
                         });
+                    });
+            connect(cell, &ClipCell::effectDropped, this,
+                    [this, layer, c](const QString& fxToken) {
+                        addEffectToClipAt(layer, c, fxToken);
                     });
             connect(cell, &ClipCell::clipDropped, this,
                     [this](int fromLayer, int fromColumn, int toLayer, int toColumn) {
@@ -13610,7 +13762,7 @@ void MainWindow::refreshEffectList() {
         item->setText(0, text);
         item->setData(0, SourceKindRole, kind);
         item->setData(0, SourceTokenRole, token);
-        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
         if (!tip.isEmpty()) item->setToolTip(0, tip);
         return item;
     };
@@ -13776,6 +13928,44 @@ void MainWindow::addEffectToSelectedTarget(const QString& kind, const QString& p
         return;
     }
     rebuildInspector();
+    setStatusNotice(QStringLiteral("Effect added to clip: %1")
+                        .arg(QString::fromStdString(spec->label)));
+}
+
+void MainWindow::addEffectToClipAt(int layer, int column, const QString& effectToken) {
+    const int slash = effectToken.indexOf(QLatin1Char('/'));
+    const QString kind = slash < 0 ? effectToken : effectToken.left(slash);
+    const QString presetId = slash < 0 ? QString() : effectToken.mid(slash + 1);
+    const core::EffectSpec* spec = core::findEffectSpec(kind.toStdString());
+    if (!spec) return;
+    core::Effect effect = core::makeEffect(*spec, presetId.toStdString());
+
+    bool added = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) ||
+            !clips[static_cast<size_t>(column)]) {
+            setStatusNotice(QStringLiteral("Drop or load a clip on this slot first before adding an effect"));
+            return;
+        }
+        core::Clip& clip = *clips[static_cast<size_t>(column)];
+        clip.effects.push_back(effect);
+        if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column)) {
+            mix_.preview.clip = clip;
+        }
+        lastCell_ = std::make_pair(layer, column);
+        selectedLayer_ = layer;
+        selectedColumn_ = column;
+        added = true;
+    }
+    if (!added) return;
+    commitUndo(true);
+    refreshGrid();
+    rebuildInspector();
+    if (clipDock_) showPanelDock(clipDock_);
     setStatusNotice(QStringLiteral("Effect added to clip: %1")
                         .arg(QString::fromStdString(spec->label)));
 }
@@ -14240,9 +14430,11 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     int slot = column;
     bool firstFile = true;
     for (const QString& path : paths) {
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        const bool midiFile = (suffix == QStringLiteral("mid") || suffix == QStringLiteral("midi"));
         const bool media = isMediaFile(path);
         const bool html = isHtmlFile(path);
-        if (!media && !isImageFile(path) && !html) continue;
+        if (!midiFile && !media && !isImageFile(path) && !html) continue;
 
         if (!firstFile) {
             // Extra files fill the next free cells; never overwrite other clips.
@@ -14250,6 +14442,35 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             const auto& clips = comp_.layers[layer].clips;
             while (slot < static_cast<int>(clips.size()) && clips[slot]) ++slot;
             if (slot >= static_cast<int>(clips.size())) break;
+        }
+
+        if (midiFile) {
+            core::MidiSong song;
+            std::string err;
+            if (core::loadMidiFile(path.toStdString(), song, &err)) {
+                core::MidiClipData imported;
+                const double bars = std::ceil(std::max(4.0, song.lengthBeats) / 4.0);
+                imported.length_beats = static_cast<float>(std::clamp(bars * 4.0, 4.0, 64.0));
+                imported.notes.reserve(song.notes.size());
+                for (const auto& n : song.notes) {
+                    if (n.start >= imported.length_beats) continue;
+                    imported.notes.push_back({std::clamp(n.pitch, 0, 127),
+                                              std::max(0.0, n.start),
+                                              std::max(0.03125, n.length),
+                                              std::clamp(n.velocity / 127.0f, 0.05f, 1.0f),
+                                              1.0f});
+                }
+                imported.notes = core::deoverlapMidiClipNotes(imported.notes, imported.length_beats);
+                createMidiClipAt(layer, slot, imported, "poly_synth",
+                                 QFileInfo(path).completeBaseName());
+                firstFile = false;
+                ++slot;
+            } else {
+                setStatusNotice(QStringLiteral("Could not import MIDI file: %1")
+                                    .arg(QString::fromStdString(err)),
+                                4.0);
+            }
+            continue;
         }
 
         core::Clip clip = html

@@ -99,6 +99,8 @@ public:
     /// Adds an effect (or one of its presets) to the current effect target: the selected
     /// clip, the selected layer, or the composition.
     void addEffectToSelectedTarget(const QString& kind, const QString& presetId);
+    /// Adds an effect token ("bloom" or "bloom/soft-glow") directly to the clip at (layer, col).
+    void addEffectToClipAt(int layer, int column, const QString& effectToken);
     enum class EffectScope { Clip, Layer, Composition };
     void setEffectScope(EffectScope scope);
     void rebuildLayerEffects();
