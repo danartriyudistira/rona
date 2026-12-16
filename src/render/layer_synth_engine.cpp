@@ -1,0 +1,602 @@
+#include "render/layer_synth_engine.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+#include "core/drum_player.h"
+#include "core/infinite_modules.h"
+#include "core/instrument_dsp.h"
+#include "core/syntetika_modules.h"
+#include "media/audio_fft.h"
+#include "platform/midi_input.h"
+
+namespace rona::render {
+namespace {
+
+struct AuditionEvent {
+    size_t layerIndex = 0;
+    uint8_t pitch = 60;
+    uint8_t velocity = 100;
+    bool noteOn = true;
+};
+
+struct LayerFxRuntime {
+    std::string boundKind;
+    core::json lastParams;
+    std::unique_ptr<core::FreeverbEngine> reverb;
+    std::unique_ptr<core::MultitapDelayEngine> delay;
+    std::unique_ptr<core::PumperEngine> pumper;
+    std::unique_ptr<core::StutterEngine> stutter;
+    std::unique_ptr<core::LiveGranulatorEngine> granulator;
+    std::unique_ptr<core::TransientShaperEngine> transient;
+};
+
+struct LayerVoiceRuntime {
+    std::string boundKind;
+    core::json lastParams;
+
+    // Built-in instruments (lazily allocated: only the 1 active kind exists)
+    std::unique_ptr<core::DrumPlayerEngine> drumPlayer;
+    std::unique_ptr<core::DrumSynthEngine> drumSynth;
+    std::unique_ptr<core::ModelDSynthEngine> modelD;
+    std::unique_ptr<core::WavetableSynthEngine> wavetable;
+    std::unique_ptr<core::PolySynthEngine> polySynth;
+    std::unique_ptr<core::KarplusStrongEngine> karplus;
+    std::unique_ptr<core::MetallicResonatorEngine> metallic;
+
+    std::vector<LayerFxRuntime> fxChain;
+
+    // Clip sequencer state (persistent across clips on this layer)
+    uint64_t currentClipId = 0;
+    uint64_t currentGeneration = 0;
+    double clipBeatPos = 0.0;
+    std::array<uint8_t, 128> clipHeldNotes{};
+    int silentBlocks = 100;
+
+    std::unique_ptr<media::FftAnalyzer> fft;
+};
+
+struct PublishedTracks {
+    std::vector<LayerTrackSpec> tracks;
+    double bpm = 120.0;
+};
+
+} // namespace
+
+struct LayerSynthEngine::Impl {
+    int sampleRate = 48000;
+    int maxBlock = 512;
+
+    std::mutex publishMutex;
+    std::shared_ptr<const PublishedTracks> published;
+
+    // UI-thread VST cache keyed by slotKey + "|" + pluginPath
+    std::mutex uiVstMutex;
+    std::unordered_map<std::string, std::shared_ptr<VstPluginInstance>> uiVstCache;
+
+    // Lock-free audition ring (UI -> Audio thread)
+    static constexpr size_t kAudRingSize = 128;
+    std::array<AuditionEvent, kAudRingSize> audRing{};
+    std::atomic<uint32_t> audWrite{0};
+    std::atomic<uint32_t> audRead{0};
+
+    // Lock-free UI playhead feedback per layer (up to 64 layers)
+    static constexpr size_t kMaxPlayheadLayers = 64;
+    std::array<std::atomic<double>, kMaxPlayheadLayers> uiLayerBeat{};
+
+    // Audio-thread owned state
+    std::vector<LayerVoiceRuntime> voices;
+    uint64_t hwMidiCursor = 0;
+    bool hwCursorInit = false;
+
+    std::vector<float> trackL;
+    std::vector<float> trackR;
+    std::vector<float> fxOutL;
+    std::vector<float> fxOutR;
+    std::vector<core::SampleMidiEvent> sampleMidiScratch;
+    std::vector<VstMidiNoteEvent> vstMidiScratch;
+
+    Impl(int sr, int mb)
+        : sampleRate(sr > 8000 ? sr : 48000),
+          maxBlock(std::clamp(mb, 64, 4096)),
+          trackL(static_cast<size_t>(maxBlock), 0.0f),
+          trackR(static_cast<size_t>(maxBlock), 0.0f),
+          fxOutL(static_cast<size_t>(maxBlock), 0.0f),
+          fxOutR(static_cast<size_t>(maxBlock), 0.0f) {
+        sampleMidiScratch.reserve(256);
+        vstMidiScratch.reserve(256);
+        for (auto& b : uiLayerBeat) b.store(0.0, std::memory_order_relaxed);
+    }
+
+    static void dispatchBuiltInMidi(LayerVoiceRuntime& v, const std::string& kind,
+                                    const core::ScheduledMidiEvent& ev) {
+        if (kind == "drum_player" && v.drumPlayer) v.drumPlayer->triggerEvent(ev);
+        else if (kind == "drum_synth" && v.drumSynth) v.drumSynth->triggerEvent(ev);
+        else if (kind == "model_d" && v.modelD) v.modelD->triggerEvent(ev);
+        else if (kind == "wavetable" && v.wavetable) v.wavetable->triggerEvent(ev);
+        else if (kind == "poly_synth" && v.polySynth) v.polySynth->triggerEvent(ev);
+        else if (kind == "karplus_strong" && v.karplus) v.karplus->triggerEvent(ev);
+        else if (kind == "metallic" && v.metallic) v.metallic->triggerEvent(ev);
+    }
+
+    static void ensureBuiltInInstrument(LayerVoiceRuntime& v,
+                                        const core::LayerInstrumentSpec& spec) {
+        if (v.boundKind != spec.kind) {
+            v.drumPlayer.reset();
+            v.drumSynth.reset();
+            v.modelD.reset();
+            v.wavetable.reset();
+            v.polySynth.reset();
+            v.karplus.reset();
+            v.metallic.reset();
+            v.boundKind = spec.kind;
+            v.lastParams = core::json{};
+        }
+        if (spec.kind == "none" || spec.kind == "vst") return;
+        const bool needConfigure = (v.lastParams != spec.params);
+
+        if (spec.kind == "drum_player") {
+            if (!v.drumPlayer) {
+                v.drumPlayer = std::make_unique<core::DrumPlayerEngine>();
+                v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
+                v.lastParams = spec.params;
+            } else if (needConfigure) {
+                v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "drum_synth") {
+            if (!v.drumSynth || needConfigure) {
+                if (!v.drumSynth) v.drumSynth = std::make_unique<core::DrumSynthEngine>();
+                v.drumSynth->configure(core::drumSynthConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "model_d") {
+            if (!v.modelD || needConfigure) {
+                if (!v.modelD) v.modelD = std::make_unique<core::ModelDSynthEngine>();
+                v.modelD->configure(core::modelDSynthConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "wavetable") {
+            if (!v.wavetable || needConfigure) {
+                if (!v.wavetable) v.wavetable = std::make_unique<core::WavetableSynthEngine>();
+                v.wavetable->configure(core::wavetableSynthConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "poly_synth") {
+            if (!v.polySynth || needConfigure) {
+                if (!v.polySynth) v.polySynth = std::make_unique<core::PolySynthEngine>();
+                v.polySynth->configure(core::polySynthConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "karplus_strong") {
+            if (!v.karplus || needConfigure) {
+                if (!v.karplus) v.karplus = std::make_unique<core::KarplusStrongEngine>();
+                v.karplus->configure(core::karplusStrongConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        } else if (spec.kind == "metallic") {
+            if (!v.metallic || needConfigure) {
+                if (!v.metallic) v.metallic = std::make_unique<core::MetallicResonatorEngine>();
+                v.metallic->configure(core::metallicResonatorConfigFromJson(spec.params));
+                v.lastParams = spec.params;
+            }
+        }
+    }
+
+    static void ensureBuiltInFx(LayerFxRuntime& fx, const core::LayerAudioFxSpec& spec) {
+        if (fx.boundKind != spec.kind) {
+            fx = LayerFxRuntime{};
+            fx.boundKind = spec.kind;
+        }
+        const bool changed = (fx.lastParams != spec.params);
+        if (spec.kind == "reverb") {
+            if (!fx.reverb || changed) {
+                if (!fx.reverb) fx.reverb = std::make_unique<core::FreeverbEngine>();
+                fx.reverb->configure(core::freeverbConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        } else if (spec.kind == "multitap_delay") {
+            if (!fx.delay || changed) {
+                if (!fx.delay) fx.delay = std::make_unique<core::MultitapDelayEngine>();
+                fx.delay->configure(core::multitapDelayConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        } else if (spec.kind == "pumper") {
+            if (!fx.pumper || changed) {
+                if (!fx.pumper) fx.pumper = std::make_unique<core::PumperEngine>();
+                fx.pumper->configure(core::pumperConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        } else if (spec.kind == "stutter") {
+            if (!fx.stutter || changed) {
+                if (!fx.stutter) fx.stutter = std::make_unique<core::StutterEngine>();
+                fx.stutter->configure(core::stutterConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        } else if (spec.kind == "granulator") {
+            if (!fx.granulator || changed) {
+                if (!fx.granulator) fx.granulator = std::make_unique<core::LiveGranulatorEngine>();
+                fx.granulator->configure(core::liveGranulatorConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        } else if (spec.kind == "transient_shaper") {
+            if (!fx.transient || changed) {
+                if (!fx.transient) fx.transient = std::make_unique<core::TransientShaperEngine>();
+                fx.transient->configure(core::transientShaperConfigFromJson(spec.params));
+                fx.lastParams = spec.params;
+            }
+        }
+    }
+};
+
+LayerSynthEngine::LayerSynthEngine(int sampleRate, int maxBlockFrames)
+    : impl_(std::make_unique<Impl>(sampleRate, maxBlockFrames)) {}
+
+LayerSynthEngine::~LayerSynthEngine() = default;
+
+void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm) {
+    auto next = std::make_shared<PublishedTracks>();
+    next->tracks = std::move(tracks);
+    next->bpm = bpm > 1.0 ? bpm : 120.0;
+    std::lock_guard<std::mutex> lock(impl_->publishMutex);
+    impl_->published = std::move(next);
+}
+
+void LayerSynthEngine::triggerAuditionNote(size_t layerIndex, int pitch, float velocity,
+                                           bool noteOn) {
+    const uint32_t w = impl_->audWrite.load(std::memory_order_relaxed);
+    const uint32_t r = impl_->audRead.load(std::memory_order_acquire);
+    if (w - r >= Impl::kAudRingSize - 1) return;
+    AuditionEvent& slot = impl_->audRing[w % Impl::kAudRingSize];
+    slot.layerIndex = layerIndex;
+    slot.pitch = static_cast<uint8_t>(std::clamp(pitch, 0, 127));
+    slot.velocity = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(velocity * 127.0f)), 1, 127));
+    slot.noteOn = noteOn;
+    impl_->audWrite.store(w + 1, std::memory_order_release);
+}
+
+double LayerSynthEngine::layerClipBeat(size_t layerIndex) const {
+    if (layerIndex >= Impl::kMaxPlayheadLayers) return 0.0;
+    return impl_->uiLayerBeat[layerIndex].load(std::memory_order_relaxed);
+}
+
+std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
+    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64) {
+    if (pluginPath.empty()) return nullptr;
+    const std::string cacheKey = slotKey + "|" + pluginPath;
+    std::lock_guard<std::mutex> lock(impl_->uiVstMutex);
+    const auto it = impl_->uiVstCache.find(cacheKey);
+    if (it != impl_->uiVstCache.end()) return it->second;
+
+    // Remove stale plugin loaded previously in this exact slotKey
+    for (auto cit = impl_->uiVstCache.begin(); cit != impl_->uiVstCache.end();) {
+        if (cit->first.rfind(slotKey + "|", 0) == 0) cit = impl_->uiVstCache.erase(cit);
+        else ++cit;
+    }
+
+    auto loaded = VstPluginInstance::load(pluginPath, static_cast<double>(impl_->sampleRate),
+                                          impl_->maxBlock);
+    if (loaded && loaded->valid() && !initialStateB64.empty()) {
+        loaded->loadStateBase64(initialStateB64);
+    }
+    impl_->uiVstCache[cacheKey] = loaded;
+    return loaded;
+}
+
+int LayerSynthEngine::renderBlock(
+    float* ioMixL, float* ioMixR, int frames, float masterGain,
+    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft) {
+    Impl& d = *impl_;
+    if (!ioMixL || !ioMixR || frames <= 0) return 0;
+    const int nFrames = std::min(frames, d.maxBlock);
+
+    std::shared_ptr<const PublishedTracks> snap;
+    {
+        std::lock_guard<std::mutex> lock(d.publishMutex);
+        snap = d.published;
+    }
+    if (!snap || snap->tracks.empty()) return 0;
+
+    if (!d.hwCursorInit) {
+        d.hwMidiCursor = MidiInput::instance().currentCursor();
+        d.hwCursorInit = true;
+    }
+    std::array<HardwareMidiMessage, 64> hwMsgs{};
+    const size_t hwCount =
+        MidiInput::instance().readMessages(d.hwMidiCursor, hwMsgs.data(), hwMsgs.size());
+
+    std::array<AuditionEvent, 64> audEvents{};
+    size_t audCount = 0;
+    while (audCount < audEvents.size()) {
+        const uint32_t r = d.audRead.load(std::memory_order_relaxed);
+        const uint32_t w = d.audWrite.load(std::memory_order_acquire);
+        if (r == w) break;
+        audEvents[audCount++] = d.audRing[r % Impl::kAudRingSize];
+        d.audRead.store(r + 1, std::memory_order_release);
+    }
+
+    size_t maxLayerIdx = 0;
+    for (const auto& tr : snap->tracks) maxLayerIdx = std::max(maxLayerIdx, tr.layerIndex);
+    if (d.voices.size() <= maxLayerIdx) d.voices.resize(maxLayerIdx + 1);
+
+    const double bpm = snap->bpm;
+    const double srDouble = static_cast<double>(d.sampleRate);
+    const float srFloat = static_cast<float>(d.sampleRate);
+    const double beatsPerFrame = (bpm / 60.0) / srDouble;
+    const double blockBeats = beatsPerFrame * nFrames;
+
+    int activeTracks = 0;
+
+    for (const LayerTrackSpec& tr : snap->tracks) {
+        LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
+        Impl::ensureBuiltInInstrument(voice, tr.instrument);
+
+        const bool hasInst = tr.instrument.active() &&
+                             (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
+        if (!hasInst) {
+            voice.currentClipId = tr.activeClipId;
+            voice.currentGeneration = tr.clipGeneration;
+            continue;
+        }
+
+        d.sampleMidiScratch.clear();
+        d.vstMidiScratch.clear();
+
+        auto pushMidiEvent = [&](uint32_t sampleOff, bool noteOn, int pitch, int vel7) {
+            pitch = std::clamp(pitch, 0, 127);
+            vel7 = std::clamp(vel7, 0, 127);
+            sampleOff = std::min<uint32_t>(sampleOff, static_cast<uint32_t>(nFrames - 1));
+
+            core::ScheduledMidiEvent sev;
+            sev.type = (noteOn && vel7 > 0) ? core::ScheduledMidiEvent::Type::NoteOn
+                                            : core::ScheduledMidiEvent::Type::NoteOff;
+            sev.data1 = static_cast<uint8_t>(pitch);
+            sev.data2 = static_cast<uint8_t>(noteOn ? vel7 : 0);
+            d.sampleMidiScratch.push_back(core::SampleMidiEvent{sampleOff, sev});
+
+            VstMidiNoteEvent vev;
+            vev.sampleOffset = sampleOff;
+            vev.status = static_cast<uint8_t>((noteOn && vel7 > 0) ? 0x90u : 0x80u);
+            vev.data1 = static_cast<uint8_t>(pitch);
+            vev.data2 = static_cast<uint8_t>(noteOn ? vel7 : 0);
+            d.vstMidiScratch.push_back(vev);
+        };
+
+        // 1. Seamless Multi-Clip Handover on the same Layer:
+        // Release any held notes from the outgoing clip without resetting the instrument!
+        if (tr.activeClipId != voice.currentClipId || tr.clipGeneration != voice.currentGeneration) {
+            for (int p = 0; p < 128; ++p) {
+                if (voice.clipHeldNotes[static_cast<size_t>(p)]) {
+                    pushMidiEvent(0, false, p, 0);
+                    voice.clipHeldNotes[static_cast<size_t>(p)] = 0;
+                }
+            }
+            voice.currentClipId = tr.activeClipId;
+            voice.currentGeneration = tr.clipGeneration;
+            voice.clipBeatPos = 0.0;
+        }
+
+        // 2. Schedule sample-accurate notes from the active Clip's `MidiClipData`
+        const double blockStartBeat = voice.clipBeatPos;
+        if (tr.playing && tr.activeClipId != 0 && tr.midiClip && !tr.midiClip->notes.empty()) {
+            const double loopLen = std::max(0.25, static_cast<double>(tr.midiClip->length_beats));
+            const double b0 = blockStartBeat;
+            const double b1 = blockStartBeat + blockBeats;
+
+            const long long firstPass = static_cast<long long>(std::floor(b0 / loopLen)) - 1;
+            const long long lastPass = static_cast<long long>(std::floor(b1 / loopLen)) + 1;
+
+            // Translate drums (GM 35..51) -> 0..15 pads automatically if using `drum_player` and notes >= 35
+            const bool mapGmToPads = (tr.instrument.kind == "drum_player");
+            auto mapClipPitch = [&](int rawPitch) {
+                if (!mapGmToPads || rawPitch < 35) return rawPitch;
+                switch (rawPitch) {
+                case 35: return 4;
+                case 36: return 0;
+                case 37: return 10;
+                case 38: return 5;
+                case 39: return 1;
+                case 40: return 13;
+                case 41: case 43: return 8;
+                case 42: return 2;
+                case 44: return 6;
+                case 45: case 47: case 48: case 50: return 12;
+                case 46: return 3;
+                case 49: case 52: case 55: case 57: return 11;
+                default: return 7;
+                }
+            };
+
+            for (long long pass = firstPass; pass <= lastPass; ++pass) {
+                const double base = static_cast<double>(pass) * loopLen;
+                for (const core::MidiClipNote& n : tr.midiClip->notes) {
+                    if (n.start < 0.0 || n.start >= loopLen) continue;
+                    const double onBeat = base + n.start;
+                    const double offBeat = onBeat + std::max(0.01, n.length);
+                    const int mappedPitch = std::clamp(mapClipPitch(n.pitch), 0, 127);
+
+                    if (onBeat >= b0 && onBeat < b1) {
+                        const uint32_t off = static_cast<uint32_t>(
+                            std::clamp<int>(static_cast<int>(std::lround((onBeat - b0) / beatsPerFrame)),
+                                            0, nFrames - 1));
+                        const int v7 = std::clamp(static_cast<int>(std::lround(n.velocity * 127.0f)), 1, 127);
+                        pushMidiEvent(off, true, mappedPitch, v7);
+                        voice.clipHeldNotes[static_cast<size_t>(mappedPitch)] = 1;
+                    }
+                    if (offBeat >= b0 && offBeat < b1) {
+                        const uint32_t off = static_cast<uint32_t>(
+                            std::clamp<int>(static_cast<int>(std::lround((offBeat - b0) / beatsPerFrame)),
+                                            0, nFrames - 1));
+                        pushMidiEvent(off, false, mappedPitch, 0);
+                        voice.clipHeldNotes[static_cast<size_t>(mappedPitch)] = 0;
+                    }
+                }
+            }
+            voice.clipBeatPos = b1;
+            if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+                d.uiLayerBeat[tr.layerIndex].store(std::fmod(b1, loopLen), std::memory_order_relaxed);
+            }
+        } else if (tr.playing) {
+            voice.clipBeatPos += blockBeats;
+        }
+
+        // 3. Drain UI Audition Events targeting this layer
+        for (size_t a = 0; a < audCount; ++a) {
+            const AuditionEvent& ae = audEvents[a];
+            if (ae.layerIndex != tr.layerIndex) continue;
+            pushMidiEvent(0, ae.noteOn, ae.pitch, ae.velocity);
+        }
+
+        // 4. Route Live WinMM Hardware MIDI Input when this layer is selected/armed
+        if (tr.receiveHardwareMidi && hwCount > 0) {
+            for (size_t h = 0; h < hwCount; ++h) {
+                const HardwareMidiMessage& hm = hwMsgs[h];
+                const int msgChan = (hm.status & 0x0Fu) + 1;
+                if (tr.instrument.midi_channel > 0 && tr.instrument.midi_channel != msgChan)
+                    continue;
+                const uint8_t high = hm.status & 0xF0u;
+                if (high == 0x90u) pushMidiEvent(0, hm.data2 > 0, hm.data1, hm.data2);
+                else if (high == 0x80u) pushMidiEvent(0, false, hm.data1, 0);
+            }
+        }
+
+        if (!d.sampleMidiScratch.empty()) {
+            std::stable_sort(d.sampleMidiScratch.begin(), d.sampleMidiScratch.end(),
+                             [](const core::SampleMidiEvent& a, const core::SampleMidiEvent& b) {
+                                 if (a.sample_offset != b.sample_offset)
+                                     return a.sample_offset < b.sample_offset;
+                                 // Process NoteOff before NoteOn at identical sample offset
+                                 return a.event.type == core::ScheduledMidiEvent::Type::NoteOff &&
+                                        b.event.type == core::ScheduledMidiEvent::Type::NoteOn;
+                             });
+            std::stable_sort(d.vstMidiScratch.begin(), d.vstMidiScratch.end(),
+                             [](const VstMidiNoteEvent& a, const VstMidiNoteEvent& b) {
+                                 if (a.sampleOffset != b.sampleOffset)
+                                     return a.sampleOffset < b.sampleOffset;
+                                 return (a.status & 0xF0u) == 0x80u && (b.status & 0xF0u) == 0x90u;
+                             });
+            voice.silentBlocks = 0;
+        }
+
+        // Auto-sleep CPU check for built-in instruments when completely idle
+        if (tr.instrument.kind != "vst" && d.sampleMidiScratch.empty() && voice.silentBlocks > 32) {
+            continue;
+        }
+
+        // 5. Synthesize Instrument Block
+        if (tr.instrument.kind == "vst" && tr.vstInstrument) {
+            tr.vstInstrument->processAudio(nullptr, nullptr, d.trackL.data(), d.trackR.data(),
+                                           nFrames, d.vstMidiScratch.data(),
+                                           d.vstMidiScratch.size(), bpm, blockStartBeat,
+                                           tr.playing);
+        } else {
+            size_t evCursor = 0;
+            for (int i = 0; i < nFrames; ++i) {
+                while (evCursor < d.sampleMidiScratch.size() &&
+                       d.sampleMidiScratch[evCursor].sample_offset <= static_cast<uint32_t>(i)) {
+                    Impl::dispatchBuiltInMidi(voice, tr.instrument.kind,
+                                              d.sampleMidiScratch[evCursor].event);
+                    ++evCursor;
+                }
+                float sL = 0.0f, sR = 0.0f;
+                if (tr.instrument.kind == "drum_player" && voice.drumPlayer) {
+                    voice.drumPlayer->renderStereoSample(srFloat, sL, sR);
+                } else if (tr.instrument.kind == "drum_synth" && voice.drumSynth) {
+                    sL = sR = voice.drumSynth->renderSample(srFloat);
+                } else if (tr.instrument.kind == "model_d" && voice.modelD) {
+                    sL = sR = voice.modelD->renderSample(srFloat);
+                } else if (tr.instrument.kind == "wavetable" && voice.wavetable) {
+                    sL = sR = voice.wavetable->renderSample(srFloat);
+                } else if (tr.instrument.kind == "poly_synth" && voice.polySynth) {
+                    sL = sR = voice.polySynth->renderSample(srFloat);
+                } else if (tr.instrument.kind == "karplus_strong" && voice.karplus) {
+                    sL = sR = voice.karplus->renderSample(srFloat);
+                } else if (tr.instrument.kind == "metallic" && voice.metallic) {
+                    sL = sR = voice.metallic->renderSample(srFloat);
+                }
+                d.trackL[static_cast<size_t>(i)] = sL;
+                d.trackR[static_cast<size_t>(i)] = sR;
+            }
+        }
+
+        // 6. Optional Layer Audio FX Chain (Built-in DSP or VST FX)
+        if (voice.fxChain.size() != tr.audioFx.size()) voice.fxChain.resize(tr.audioFx.size());
+        for (size_t f = 0; f < tr.audioFx.size(); ++f) {
+            const core::LayerAudioFxSpec& fxSpec = tr.audioFx[f];
+            if (!fxSpec.active()) continue;
+            if (fxSpec.kind == "vst") {
+                if (f < tr.vstAudioFx.size() && tr.vstAudioFx[f] && tr.vstAudioFx[f]->valid()) {
+                    tr.vstAudioFx[f]->processAudio(d.trackL.data(), d.trackR.data(),
+                                                   d.fxOutL.data(), d.fxOutR.data(), nFrames,
+                                                   nullptr, 0, bpm, blockStartBeat, tr.playing);
+                    const float m = std::clamp(fxSpec.mix, 0.0f, 1.0f);
+                    for (int i = 0; i < nFrames; ++i) {
+                        const size_t idx = static_cast<size_t>(i);
+                        d.trackL[idx] = d.trackL[idx] * (1.0f - m) + d.fxOutL[idx] * m;
+                        d.trackR[idx] = d.trackR[idx] * (1.0f - m) + d.fxOutR[idx] * m;
+                    }
+                }
+            } else {
+                LayerFxRuntime& fxRt = voice.fxChain[f];
+                Impl::ensureBuiltInFx(fxRt, fxSpec);
+                for (int i = 0; i < nFrames; ++i) {
+                    const size_t idx = static_cast<size_t>(i);
+                    const float curBeat = static_cast<float>(blockStartBeat + i * beatsPerFrame);
+                    float oL = d.trackL[idx], oR = d.trackR[idx];
+                    if (fxSpec.kind == "reverb" && fxRt.reverb)
+                        fxRt.reverb->processStereoSample(d.trackL[idx], d.trackR[idx], oL, oR);
+                    else if (fxSpec.kind == "multitap_delay" && fxRt.delay)
+                        fxRt.delay->processStereoSample(srFloat, bpm, d.trackL[idx], d.trackR[idx], oL, oR);
+                    else if (fxSpec.kind == "pumper" && fxRt.pumper)
+                        fxRt.pumper->processStereoSample(curBeat, d.trackL[idx], d.trackR[idx], oL, oR);
+                    else if (fxSpec.kind == "stutter" && fxRt.stutter)
+                        fxRt.stutter->processStereoSample(srFloat, bpm, curBeat, d.trackL[idx], d.trackR[idx], oL, oR);
+                    else if (fxSpec.kind == "granulator" && fxRt.granulator)
+                        fxRt.granulator->processStereoSample(srFloat, d.trackL[idx], d.trackR[idx], oL, oR);
+                    else if (fxSpec.kind == "transient_shaper" && fxRt.transient)
+                        fxRt.transient->processStereoSample(srFloat, d.trackL[idx], d.trackR[idx], oL, oR);
+                    d.trackL[idx] = oL;
+                    d.trackR[idx] = oR;
+                }
+            }
+        }
+
+        // 7. Apply Layer Gain, Instrument Trim, Pan, Master, and Accumulate + FFT
+        const float totalGain = std::max(0.0f, tr.instrument.gain * tr.volume * masterGain);
+        const float pan = std::clamp(tr.pan, -1.0f, 1.0f);
+        const float gL = totalGain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+        const float gR = totalGain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+
+        float trackPeak = 0.0f;
+        for (int i = 0; i < nFrames; ++i) {
+            const size_t idx = static_cast<size_t>(i);
+            const float sL = d.trackL[idx];
+            const float sR = d.trackR[idx];
+            trackPeak = std::max(trackPeak, std::max(std::fabs(sL), std::fabs(sR)));
+            ioMixL[idx] += sL * gL;
+            ioMixR[idx] += sR * gR;
+        }
+
+        if (trackPeak < 1e-5f) {
+            ++voice.silentBlocks;
+        } else {
+            voice.silentBlocks = 0;
+            ++activeTracks;
+        }
+
+        if (tr.activeClipId != 0 && trackPeak > 1e-6f) {
+            if (!voice.fft) voice.fft = std::make_unique<media::FftAnalyzer>(d.sampleRate);
+            voice.fft->pushStereoPlanar(d.trackL.data(), d.trackR.data(), nFrames, totalGain);
+            outClipFft.emplace_back(tr.activeClipId, voice.fft->bands());
+        }
+    }
+
+    return activeTracks;
+}
+
+} // namespace rona::render

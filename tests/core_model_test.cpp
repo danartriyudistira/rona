@@ -11,6 +11,7 @@
 #include "core/drum_sequencer.h"
 #include "core/infinite_modules.h"
 #include "core/instrument_dsp.h"
+#include "core/midi_clip_tools.h"
 #include "core/midi_fx.h"
 #include "core/syntetika_modules.h"
 #include "core/midi_file.h"
@@ -1598,7 +1599,8 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 11);
+    REQUIRE(midi == 12);
+    REQUIRE(findNodeType("midi_in")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("drum_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("euclidean_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("m185_sequencer")->category == NodeCategory::Midi);
@@ -2707,5 +2709,193 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         // 1,000 ms of simultaneous polyphonic Model-D + 4x-unison Wavetable + Transient Shaper
         // must synthesize well under real-time budget (< 250 ms even on slow CI runners).
         REQUIRE(elapsedMs < 250.0);
+    }
+}
+
+TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generators & Node MIDI In") {
+    SECTION("Layer Track Instrument + VST state and multi-clip MidiClipData round-trip JSON") {
+        Composition comp = Composition::create_default();
+        REQUIRE(comp.layers.size() >= 2);
+
+        Layer& track = comp.layers[1];
+        track.name = "Bass VST Track";
+        track.instrument.kind = "vst";
+        track.instrument.plugin_path = "C:/Program Files/Common Files/VST3/Vital.vst3";
+        track.instrument.plugin_name = "Vital";
+        track.instrument.state_b64 = "VklUQUxfU1RBVEVfQ0hVTks=";
+        track.instrument.gain = 0.92f;
+
+        LayerAudioFxSpec fx;
+        fx.kind = "reverb";
+        fx.mix = 0.45f;
+        track.audio_effects = {fx};
+
+        // Two distinct MIDI Clips on the same Layer sharing 1 Layer Instrument
+        Clip clipA;
+        clipA.id = 101;
+        clipA.name = "Intro Bass";
+        clipA.source = makePureMidiClipSource();
+        clipA.midi_clip.length_beats = 4.0f;
+        clipA.midi_clip.scale_root = 2; // D
+        clipA.midi_clip.scale_mode = 1; // Natural Minor
+        clipA.midi_clip.notes = {{38, 0.0, 0.5, 0.95f, 1.0f}, {45, 1.0, 0.5, 0.80f, 1.0f}};
+
+        Clip clipB;
+        clipB.id = 102;
+        clipB.name = "Drop Bass";
+        clipB.source = makePureMidiClipSource();
+        clipB.midi_clip.length_beats = 8.0f;
+        clipB.midi_clip.notes = {{38, 0.0, 0.25, 1.0f, 1.0f}, {50, 0.5, 0.25, 0.88f, 1.0f}};
+
+        track.clips[0] = clipA;
+        track.clips[1] = clipB;
+
+        const json encoded = comp;
+        const Composition decoded = encoded.get<Composition>();
+
+        REQUIRE(decoded.layers[1].instrument == track.instrument);
+        REQUIRE(decoded.layers[1].audio_effects == track.audio_effects);
+        REQUIRE(decoded.layers[1].clips[0].has_value());
+        REQUIRE(decoded.layers[1].clips[1].has_value());
+        REQUIRE(isPureMidiClipSource(decoded.layers[1].clips[0]->source));
+        REQUIRE(decoded.layers[1].clips[0]->midi_clip == clipA.midi_clip);
+        REQUIRE(decoded.layers[1].clips[1]->midi_clip == clipB.midi_clip);
+    }
+
+    SECTION("Nota-style Random MIDI Part & Drum Generators are deterministic, in-scale, and de-overlapped") {
+        REQUIRE(midiPartGenres().size() == 21);
+
+        MidiPartGenOptions bassOpts;
+        bassOpts.part = MidiPartKind::Bassline;
+        bassOpts.genre_a = "house";
+        bassOpts.genre_b = "jazz";
+        bassOpts.mix = 0.35;
+        bassOpts.root = 0;        // C
+        bassOpts.scale_index = 1; // Natural Minor
+        bassOpts.density = 0.65;
+        bassOpts.variation = 0.40;
+
+        const auto bass1 = generateMidiPart(16.0, 4, bassOpts, 777);
+        const auto bass2 = generateMidiPart(16.0, 4, bassOpts, 777);
+        const auto bassDiff = generateMidiPart(16.0, 4, bassOpts, 778);
+        REQUIRE_FALSE(bass1.empty());
+        REQUIRE(bass1 == bass2);       // Pure deterministic seed!
+        REQUIRE(bass1 != bassDiff);    // Reroll produces new take!
+        for (const auto& n : bass1) {
+            REQUIRE(n.pitch >= 21);
+            REQUIRE(n.pitch <= 55);
+            REQUIRE(n.start >= 0.0);
+            REQUIRE(n.start + n.length <= 16.0 + 1e-6);
+            REQUIRE(isPitchInMidiClipScale(n.pitch, 0, 1));
+        }
+
+        // Pad generator produces polyphonic voice-led chords
+        MidiPartGenOptions padOpts = bassOpts;
+        padOpts.part = MidiPartKind::Pad;
+        const auto padNotes = generateMidiPart(16.0, 4, padOpts, 42);
+        REQUIRE(padNotes.size() >= 12);
+
+        // Melody generator produces motif with >= 3 distinct pitches
+        MidiPartGenOptions melOpts = bassOpts;
+        melOpts.part = MidiPartKind::Melody;
+        const auto melNotes = generateMidiPart(16.0, 4, melOpts, 42);
+        REQUIRE(melNotes.size() >= 8);
+
+        // Drum generator maps roles and prevents OpenHat + ClosedHat collisions on same step
+        DrumPatternGenOptions drumOpts;
+        drumOpts.genre_a = "house";
+        drumOpts.genre_b = "breakbeat";
+        drumOpts.alternate_bars = true;
+        drumOpts.density = 0.7;
+        drumOpts.variation = 0.5;
+        const auto voices = defaultDrumPadVoices(true); // 0..15 pads
+        const auto drumNotes = generateDrumPattern(voices, 16.0, 4, drumOpts, 1234);
+        REQUIRE(drumNotes.size() >= 16);
+
+        // ClosedHat = pad 2, OpenHat = pad 3: never hit on exact same 16th step
+        std::set<int> openSteps;
+        for (const auto& n : drumNotes) {
+            if (n.pitch == 3) openSteps.insert(static_cast<int>(std::lround(n.start * 4.0)));
+        }
+        for (const auto& n : drumNotes) {
+            if (n.pitch == 2) {
+                const int st = static_cast<int>(std::lround(n.start * 4.0));
+                REQUIRE(openSteps.count(st) == 0);
+            }
+        }
+    }
+
+    SECTION("Nota-style Piano Roll Tools (Seed, Stacks, Recombine, Ornament, Connect) respect selection scope") {
+        std::vector<MidiClipNote> motif = {
+            {60, 0.0, 0.5, 0.9f, 1.0f},
+            {63, 0.5, 0.5, 0.8f, 1.0f},
+            {67, 1.5, 0.5, 0.85f, 1.0f},
+            {65, 2.5, 0.5, 0.75f, 1.0f},
+        };
+        MidiClipToolContext ctx;
+        ctx.length_beats = 8.0;
+        ctx.scale_on = true;
+        ctx.scale_root = 0;
+        ctx.scale_index = 1; // C Minor
+        ctx.seed = 99;
+
+        MidiClipToolParams p;
+        p.amount = 0.7;
+        p.secondary = 0.4;
+        p.steps = 2;
+
+        // Seed grows the 4-note motif across the full 8-beat clip while staying in C Minor
+        const auto grown = applyMidiClipTool(MidiClipToolId::GenSeed, motif, {}, p, ctx);
+        REQUIRE(grown.size() > motif.size());
+        for (const auto& n : grown) REQUIRE(isPitchInMidiClipScale(n.pitch, 0, 1));
+
+        // Selection-scoped Stacks: only selected note index 0 grows into a chord; notes 1..3 stay untouched!
+        const auto stacked = applyMidiClipTool(MidiClipToolId::GenStacks, motif, {0}, p, ctx);
+        REQUIRE(stacked.size() == motif.size() + 2);
+
+        // Ornament Roll/Ratchet subdivides notes cleanly
+        p.mode = 5; // Roll
+        p.rate = 0.125;
+        p.amount = 1.0;
+        const auto rolled = applyMidiClipTool(MidiClipToolId::TxOrnament, motif, {0}, p, ctx);
+        REQUIRE(rolled.size() >= motif.size() + 3);
+
+        // Recombine Mirror Pitch preserves note count & timing
+        p.mode = 5; // Mirror Pitch
+        const auto mirrored = applyMidiClipTool(MidiClipToolId::TxRecombine, motif, {}, p, ctx);
+        REQUIRE(mirrored.size() == motif.size());
+    }
+
+    SECTION("MIDI In (midi_in) node compiles into MIDI FX -> Synth -> Visual modulation graph") {
+        auto makeNode = [](uint32_t id, const char* type, float x, float y) {
+            NodeGraphNode n;
+            n.id = id;
+            n.type = type;
+            n.x = x;
+            n.y = y;
+            if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
+            return n;
+        };
+        NodeGraph g;
+        NodeGraphNode mIn = makeNode(1, "midi_in", 40.0f, 40.0f);
+        NodeGraphNode chd = makeNode(2, "chorder", 280.0f, 40.0f);
+        NodeGraphNode wt = makeNode(3, "wavetable", 520.0f, 40.0f);
+        NodeGraphNode aOut = makeNode(4, "audio_output", 780.0f, 40.0f);
+        NodeGraphNode shp = makeNode(5, "shape", 520.0f, 260.0f);
+        NodeGraphNode vOut = makeNode(6, "output", 780.0f, 260.0f);
+        g.nodes = {mIn, chd, wt, aOut, shp, vOut};
+        g.cables = {
+            NodeGraphCable{1, "midi", 2, "in"},
+            NodeGraphCable{2, "midi", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{1, "env", 5, "size"},
+            NodeGraphCable{5, "out", 6, "in"},
+        };
+
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(g, compiled, &err));
+        REQUIRE(err.empty());
+        REQUIRE_FALSE(nodeGraphIsStatic(g));
     }
 }

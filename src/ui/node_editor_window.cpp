@@ -85,7 +85,7 @@ int defaultNodeWidth(const std::string& type) {
         type == "reverb" || type == "multitap_delay" || type == "pumper" ||
         type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
         type == "audio_analyze" || type == "bouncing_balls" || type == "chorder" ||
-        type == "arpeggiator" || type == "note_echo")
+        type == "arpeggiator" || type == "note_echo" || type == "midi_in")
         return 230;
     return (type == "midi_clip" || type == "audio_loop") ? 460 : kNodeWidth;
 }
@@ -100,7 +100,7 @@ int defaultNodeHeight(const std::string& type) {
         type == "reverb" || type == "multitap_delay" || type == "pumper" ||
         type == "metallic" || type == "wavetable" || type == "transient_shaper" ||
         type == "audio_analyze" || type == "bouncing_balls" || type == "chorder" ||
-        type == "arpeggiator" || type == "note_echo")
+        type == "arpeggiator" || type == "note_echo" || type == "midi_in")
         return 155;
     if (type == "midi_clip") return 260;
     if (type == "audio_loop") return 220;
@@ -3668,6 +3668,34 @@ private:
                     painter.drawEllipse(QPointF(cx, cy), 4.0, 4.0);
                 }
             }
+        } else if (node.type == "midi_in") {
+            const QString src = thumbStr(node.params, "source", "clip_and_hw");
+            const QString srcLabel = (src == QStringLiteral("clip"))       ? QStringLiteral("CLIP PANEL")
+                                     : (src == QStringLiteral("hardware")) ? QStringLiteral("HW MIDI")
+                                                                           : QStringLiteral("CLIP + HW");
+            const int ch = static_cast<int>(std::lround(thumbFloat(node.params, "channel", 0.0f)));
+            const int tr = static_cast<int>(std::lround(thumbFloat(node.params, "transpose", 0.0f)));
+            painter.setPen(QColor("#80FFD2"));
+            painter.drawText(
+                headerR, Qt::AlignLeft | Qt::AlignVCenter,
+                QStringLiteral("%1 · CH %2 · %3%4")
+                    .arg(srcLabel)
+                    .arg(ch <= 0 ? QStringLiteral("ALL") : QString::number(ch))
+                    .arg(tr >= 0 ? QStringLiteral("+") : QString())
+                    .arg(tr));
+            // Mini piano-roll stream preview bars
+            const int lanes = 5;
+            const int lh = std::max(3, (bodyR.height() - (lanes - 1) * 2) / lanes);
+            const int act = static_cast<int>(std::floor(previewPhase_ * 8.0)) % 8;
+            for (int r = 0; r < lanes; ++r) {
+                const int y = bodyR.top() + r * (lh + 2);
+                painter.fillRect(QRect(bodyR.left(), y, bodyR.width(), lh), QColor("#15191F"));
+                const int segX = bodyR.left() + (((r * 3 + act) % 8) * bodyR.width()) / 8;
+                const int segW = std::max(8, bodyR.width() / 5);
+                painter.fillRect(
+                    QRect(segX, y, std::min(segW, bodyR.right() - segX + 1), lh),
+                    (r == (act % lanes)) ? QColor("#80FFD2") : QColor("#B18CFF"));
+            }
         } else if (node.type == "chorder" || node.type == "arpeggiator" ||
                    node.type == "note_echo") {
             painter.setPen(QColor("#B18CFF"));
@@ -4016,7 +4044,7 @@ private:
                  node.type == "wavetable" || node.type == "transient_shaper" ||
                  node.type == "audio_analyze" || node.type == "bouncing_balls" ||
                  node.type == "chorder" || node.type == "arpeggiator" ||
-                 node.type == "note_echo"))
+                 node.type == "note_echo" || node.type == "midi_in"))
                 paintSyntetikaAudioCard(painter, node, rect, portRows);
 
             // Visual node preview thumbnail (P0-5): automatically disabled at low zoom

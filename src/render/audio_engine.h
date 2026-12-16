@@ -2,8 +2,11 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include "render/layer_synth_engine.h"
 
 namespace rona::render {
 
@@ -118,6 +121,14 @@ public:
 
     /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
     void clearCache();
+
+    /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
+    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm);
+    void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn);
+    double layerClipBeat(size_t layerIndex) const;
+    std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
+                                                          const std::string& pluginPath,
+                                                          const std::string& initialStateB64);
 
 private:
     AudioEngine() = default;

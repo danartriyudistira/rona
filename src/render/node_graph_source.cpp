@@ -38,6 +38,7 @@
 #include "core/midi_sequencer.h"
 #include "core/node_graph.h"
 #include "core/syntetika_modules.h"
+#include "platform/midi_input.h"
 #include "platform/midi_output.h"
 #include "render/particle_morph.h"
 #include "render/hypercube.h"
@@ -2163,6 +2164,8 @@ struct AudioNodeState {
     size_t midiBlockEventCount = 0;
     size_t midiEventCursor = 0;
     float seqModOut = 0.0f;
+    uint64_t hwMidiCursor = 0;
+    bool hwMidiCursorInit = false;
 
     template <typename T>
     static T& ensure(std::unique_ptr<T>& ptr) {
@@ -2238,6 +2241,7 @@ struct PreparedAudioOp {
 };
 
 enum class MidiStageKind : uint8_t {
+    MidiIn,
     Sequencer,
     DrumSequencer,
     EuclideanSequencer,
@@ -2253,6 +2257,10 @@ struct PreparedMidiStage {
     MidiStageKind kind = MidiStageKind::Sequencer;
     int inPort = -1;
     float swing = 0.0f;
+    uint8_t midiInSource = 0; ///< 0=clip_and_hw, 1=clip, 2=hardware
+    int midiInChannel = 0;    ///< 0=Omni, 1..16
+    int midiInTranspose = 0;
+    float midiInVelGain = 1.0f;
 };
 
 struct PreparedMidiRoute {
@@ -2329,9 +2337,9 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
     auto isBlockSequencer = [&](int portIdx) -> bool {
         if (portIdx < 0 || static_cast<size_t>(portIdx) >= n) return false;
         const std::string& t = graph.nodes[static_cast<size_t>(portIdx)].type;
-        return t == "sequencer" || t == "drum_sequencer" || t == "euclidean_sequencer" ||
-               t == "m185_sequencer" || t == "bouncing_balls" || t == "chorder" ||
-               t == "arpeggiator" || t == "note_echo";
+        return t == "midi_in" || t == "sequencer" || t == "drum_sequencer" ||
+               t == "euclidean_sequencer" || t == "m185_sequencer" || t == "bouncing_balls" ||
+               t == "chorder" || t == "arpeggiator" || t == "note_echo";
     };
 
     std::set<std::string> seenClockDevices;
@@ -2398,7 +2406,21 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
         const core::json& params = node.params;
         AudioNodeState& state = states[index];
 
-        if (node.type == "sequencer") {
+        if (node.type == "midi_in") {
+            const QString srcMode = paramString(params, "source", "clip_and_hw");
+            PreparedMidiStage ms;
+            ms.index = index;
+            ms.kind = MidiStageKind::MidiIn;
+            ms.midiInSource = (srcMode == QStringLiteral("clip"))       ? 1
+                              : (srcMode == QStringLiteral("hardware")) ? 2
+                                                                        : 0;
+            ms.midiInChannel =
+                std::clamp(static_cast<int>(std::lround(paramFloat(params, "channel", 0.0f))), 0, 16);
+            ms.midiInTranspose =
+                std::clamp(static_cast<int>(std::lround(paramFloat(params, "transpose", 0.0f))), -24, 24);
+            ms.midiInVelGain = clamp(paramFloat(params, "vel_gain", 1.0f), 0.1f, 2.0f);
+            plan.midiStages.push_back(ms);
+        } else if (node.type == "sequencer") {
             core::SequencerConfig seqCfg = core::sequencerConfigFromJson(params);
             AudioNodeState::ensure(state.sequencer).configure(seqCfg);
             plan.midiStages.push_back(
@@ -2451,9 +2473,9 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
                           ? WaveKind::Saw
                           : WaveKind::Sine;
             op.p0 = paramFloat(params, "gain", 0.35f);
-        } else if (node.type == "drum_sequencer" || node.type == "bouncing_balls" ||
-                   node.type == "chorder" || node.type == "arpeggiator" ||
-                   node.type == "note_echo") {
+        } else if (node.type == "midi_in" || node.type == "drum_sequencer" ||
+                   node.type == "bouncing_balls" || node.type == "chorder" ||
+                   node.type == "arpeggiator" || node.type == "note_echo") {
             op.kind = AudioOpKind::DrumSequencer;
         } else if (node.type == "euclidean_sequencer") {
             op.kind = AudioOpKind::EuclideanSequencer;
@@ -2613,7 +2635,8 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                       std::vector<AudioNodeState>& states, PreparedAudioPlan& plan,
                       double startTime, double bpm, double rate, size_t sampleRate,
                       std::vector<float>& left, std::vector<float>& right,
-                      LiveAudioTelemetry* telemetry = nullptr) {
+                      LiveAudioTelemetry* telemetry = nullptr,
+                      const core::MidiClipData* clipMidi = nullptr) {
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
     if (plan.version != graphVersion || states.size() != numNodes) {
@@ -2705,6 +2728,92 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
             plan.seqScratchOut.clear();
 
             switch (stage.kind) {
+            case MidiStageKind::MidiIn: {
+                // 1. Read from DAW `MIDI Clip` panel notes (`clipMidi`) across [startBeat, endBeat)
+                if ((stage.midiInSource == 0 || stage.midiInSource == 1) && clipMidi &&
+                    !clipMidi->notes.empty()) {
+                    const double loop = std::max(0.25, static_cast<double>(clipMidi->length_beats));
+                    const long long firstPass =
+                        static_cast<long long>(std::floor(startBeat / loop)) - 1;
+                    const long long lastPass =
+                        static_cast<long long>(std::floor(endBeat / loop)) + 1;
+                    for (long long pass = firstPass; pass <= lastPass; ++pass) {
+                        const double base = static_cast<double>(pass) * loop;
+                        for (const core::MidiClipNote& n : clipMidi->notes) {
+                            if (n.start < 0.0 || n.start >= loop) continue;
+                            const double onBeat = base + n.start;
+                            const double offBeat = onBeat + std::max(0.01, n.length);
+                            const int pt = std::clamp(n.pitch + stage.midiInTranspose, 0, 127);
+                            if (onBeat >= startBeat && onBeat < endBeat) {
+                                core::ScheduledMidiEvent sev;
+                                sev.execute_tick = static_cast<uint64_t>(
+                                    std::max<long long>(0, std::llround(onBeat * kPpq)));
+                                sev.type = core::ScheduledMidiEvent::Type::NoteOn;
+                                sev.data1 = static_cast<uint8_t>(pt);
+                                sev.data2 = static_cast<uint8_t>(std::clamp(
+                                    static_cast<int>(std::lround(n.velocity * stage.midiInVelGain * 127.0f)),
+                                    1, 127));
+                                plan.seqScratchOut.push_back(sev);
+                            }
+                            if (offBeat >= startBeat && offBeat < endBeat) {
+                                core::ScheduledMidiEvent sev;
+                                sev.execute_tick = static_cast<uint64_t>(
+                                    std::max<long long>(0, std::llround(offBeat * kPpq)));
+                                sev.type = core::ScheduledMidiEvent::Type::NoteOff;
+                                sev.data1 = static_cast<uint8_t>(pt);
+                                sev.data2 = 0;
+                                plan.seqScratchOut.push_back(sev);
+                            }
+                        }
+                    }
+                }
+                // 2. Read from WinMM Hardware MIDI Input
+                if (stage.midiInSource == 0 || stage.midiInSource == 2) {
+                    if (!state.hwMidiCursorInit) {
+                        state.hwMidiCursor = MidiInput::instance().currentCursor();
+                        state.hwMidiCursorInit = true;
+                    }
+                    std::array<HardwareMidiMessage, 64> hw{};
+                    const size_t hwN = MidiInput::instance().readMessages(
+                        state.hwMidiCursor, hw.data(), hw.size());
+                    for (size_t h = 0; h < hwN; ++h) {
+                        const int ch = (hw[h].status & 0x0Fu) + 1;
+                        if (stage.midiInChannel > 0 && stage.midiInChannel != ch) continue;
+                        const uint8_t high = hw[h].status & 0xF0u;
+                        const int pt = std::clamp(static_cast<int>(hw[h].data1) + stage.midiInTranspose, 0, 127);
+                        if (high == 0x90u && hw[h].data2 > 0) {
+                            core::ScheduledMidiEvent sev;
+                            sev.execute_tick = startTick;
+                            sev.type = core::ScheduledMidiEvent::Type::NoteOn;
+                            sev.channel = static_cast<uint8_t>(ch - 1);
+                            sev.data1 = static_cast<uint8_t>(pt);
+                            sev.data2 = static_cast<uint8_t>(std::clamp(
+                                static_cast<int>(std::lround(hw[h].data2 * stage.midiInVelGain)), 1, 127));
+                            plan.seqScratchOut.push_back(sev);
+                        } else if (high == 0x80u || (high == 0x90u && hw[h].data2 == 0)) {
+                            core::ScheduledMidiEvent sev;
+                            sev.execute_tick = startTick;
+                            sev.type = core::ScheduledMidiEvent::Type::NoteOff;
+                            sev.channel = static_cast<uint8_t>(ch - 1);
+                            sev.data1 = static_cast<uint8_t>(pt);
+                            sev.data2 = 0;
+                            plan.seqScratchOut.push_back(sev);
+                        }
+                    }
+                }
+                if (!plan.seqScratchOut.empty()) {
+                    std::sort(plan.seqScratchOut.begin(), plan.seqScratchOut.end(),
+                              [](const core::ScheduledMidiEvent& a, const core::ScheduledMidiEvent& b) {
+                                  return a.execute_tick < b.execute_tick;
+                              });
+                }
+                state.seqModOut = (state.midiPitch >= 0)
+                                      ? std::clamp(state.midiPitch / 127.0f, 0.0f, 1.0f)
+                                      : 0.0f;
+                recordBlockEvents(stage.index, state, plan.seqScratchOut.data(),
+                                  plan.seqScratchOut.size(), false);
+                break;
+            }
             case MidiStageKind::Sequencer: {
                 if (!state.sequencer) break;
                 core::ClockContext clockCtx;
@@ -3529,6 +3638,9 @@ struct NodeGraphSource {
     std::atomic<float> clipScaleY{1.0f};
     std::atomic<float> clipRotationDeg{0.0f};
 
+    std::mutex clipMidiMutex;
+    std::shared_ptr<const core::MidiClipData> clipMidi;
+
     uint64_t audioGraphVersion = 0;
     std::vector<AudioNodeState> audioStates;
     PreparedAudioPlan audioPlan;
@@ -3601,7 +3713,7 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
     bool hasAudioOrMidi = false;
     for (const core::NodeGraphNode& node : graph.nodes) {
         if (node.type == "audio_output" || node.type == "midi_out" ||
-            node.type == "midi_clock_out") {
+            node.type == "midi_clock_out" || node.type == "midi_in") {
             hasAudioOrMidi = true;
             break;
         }
@@ -3842,12 +3954,17 @@ void audioThreadMain(NodeGraphSource* data) {
                 data->audioStates.resize(compiled->graph.nodes.size());
 
             if (playing) {
+                std::shared_ptr<const core::MidiClipData> clipMidiSnap;
+                {
+                    std::lock_guard<std::mutex> lock(data->clipMidiMutex);
+                    clipMidiSnap = data->clipMidi;
+                }
                 double time = data->audioTime.load();
                 if (!data->audioClockValid.load()) time = data->videoTime.load();
                 renderAudioBlock(*compiled, version, data->audioStates, data->audioPlan, time,
                                  data->bpm.load(), data->rate.load(),
                                  static_cast<size_t>(kSampleRate), left, right,
-                                 &data->audioTelemetry);
+                                 &data->audioTelemetry, clipMidiSnap.get());
                 data->audioTime.store(time + static_cast<double>(AUDIO_OUTPUT_FRAMES) *
                                                  data->rate.load() / kSampleRate);
                 produced = true;
@@ -4028,10 +4145,24 @@ void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, flo
     }
 }
 
+void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip) {
+    if (!source) return;
+    auto* obsSource = static_cast<obs_source_t*>(source);
+    const char* id = obs_source_get_id(obsSource);
+    if (!id || std::strcmp(id, "rona_nodes") != 0) return;
+    auto* data = static_cast<NodeGraphSource*>(obs_obj_get_data(obsSource));
+    if (!data) return;
+
+    std::lock_guard<std::mutex> lock(data->clipMidiMutex);
+    if (data->clipMidi && *data->clipMidi == midiClip) return;
+    data->clipMidi = std::make_shared<core::MidiClipData>(midiClip);
+}
+
 } // namespace rona::render
 #else
 namespace rona::render {
 void registerNodeGraphSource() {}
 void setNodeGraphClipTransform(void*, float, float, float, float, float) {}
+void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 } // namespace rona::render
 #endif

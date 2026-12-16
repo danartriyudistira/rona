@@ -84,13 +84,17 @@
 #include <functional>
 #include <mutex>
 
+#include "core/drum_player.h"
+#include "core/midi_clip_tools.h"
 #include "core/playback.h"
 #include "core/gain.h"
 #include "core/node_graph.h"
 #include "core/project.h"
 #include "core/transform.h"
 #include "media/proxy.h"
+#include "platform/midi_input.h"
 #include "platform/paths.h"
+#include "platform/vst_host.h"
 #include "core/source_catalog.h"
 #include "core/source_size.h"
 #include "core/effect_catalog.h"
@@ -101,7 +105,9 @@
 #include "render/audio_engine.h"
 #include "render/html_server.h"
 #include "render/media_source.h"
+#include "render/node_graph_source.h"
 #include "ui/clip_cell.h"
+#include "ui/midi_clip_panel.h"
 #include "ui/resolume_theme.h"
 #include "ui/code_editor.h"
 #include "ui/file_browser.h"
@@ -195,6 +201,7 @@ constexpr int kClipBlendCount =
 QString kindOf(const core::json& source) {
     if (!source.is_object()) return QString();
     const std::string type = source.value("type", std::string());
+    if (type == "midi_clip") return QStringLiteral("MIDI");
     if (type == "video") return QStringLiteral("VID");
     if (type == "generator") return QStringLiteral("GEN");
     if (type == "isf") return QStringLiteral("GEN");
@@ -1314,6 +1321,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
     if (timer_) timer_->stop();
+    MidiInput::instance().shutdown();
     destroyOutputs();
 #if defined(RONA_HAVE_OBS)
     if (interactionSource_) {
@@ -2048,6 +2056,63 @@ void MainWindow::buildUi() {
         grid->addWidget(outText, 6, 0);
         grid->addWidget(layerAudioOutCombo_, 6, 1, 1, 2);
 
+        auto* instText = new QLabel(QStringLiteral("Synth/VST"), layerPanel_);
+        instText->setFixedWidth(52);
+        instText->setStyleSheet(labelStyle);
+        auto* instRow = new QHBoxLayout();
+        instRow->setSpacing(4);
+        layerInstrumentCombo_ = new QComboBox(layerPanel_);
+        layerInstrumentCombo_->addItem(QStringLiteral("None (Visual / Media Only)"), QStringLiteral("none"));
+        layerInstrumentCombo_->addItem(QStringLiteral("808 Drum Player (WAV)"), QStringLiteral("drum_player"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Analog Drum Machine"), QStringLiteral("drum_synth"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Model D Moog Synth"), QStringLiteral("model_d"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Wavetable Synth"), QStringLiteral("wavetable"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Poly / Acid Synth"), QStringLiteral("poly_synth"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Karplus-Strong Pluck"), QStringLiteral("karplus_strong"));
+        layerInstrumentCombo_->addItem(QStringLiteral("Metallic Gamelan"), QStringLiteral("metallic"));
+        for (const auto& vp : VstHostManager::instance().availablePlugins(false)) {
+            layerInstrumentCombo_->addItem(
+                QStringLiteral("VST: %1").arg(QString::fromStdString(vp.name)),
+                QStringLiteral("vst:") + QString::fromStdString(vp.path));
+        }
+        layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2…"), QStringLiteral("browse_vst"));
+        layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VST…"), layerPanel_);
+        layerVstBrowseBtn_->setFixedWidth(44);
+        layerVstBrowseBtn_->setToolTip(QStringLiteral("Browse .vst3 or .dll Instrument plugin"));
+        layerVstGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
+        layerVstGuiBtn_->setFixedWidth(38);
+        layerVstGuiBtn_->setVisible(false);
+        instRow->addWidget(layerInstrumentCombo_, 1);
+        instRow->addWidget(layerVstBrowseBtn_);
+        instRow->addWidget(layerVstGuiBtn_);
+        grid->addWidget(instText, 7, 0);
+        grid->addLayout(instRow, 7, 1, 1, 2);
+
+        auto* afxText = new QLabel(QStringLiteral("Audio FX"), layerPanel_);
+        afxText->setFixedWidth(52);
+        afxText->setStyleSheet(labelStyle);
+        auto* afxRow = new QHBoxLayout();
+        afxRow->setSpacing(4);
+        layerAudioFxCombo_ = new QComboBox(layerPanel_);
+        layerAudioFxCombo_->addItem(QStringLiteral("None"), QStringLiteral("none"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Freeverb Hall"), QStringLiteral("reverb"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Multitap Ping-Pong Delay"), QStringLiteral("multitap_delay"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Sidechain Pumper"), QStringLiteral("pumper"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Beat Stutter"), QStringLiteral("stutter"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX…"), QStringLiteral("browse_vst_fx"));
+        layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST…"), layerPanel_);
+        layerAudioFxVstBtn_->setFixedWidth(44);
+        layerAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
+        layerAudioFxGuiBtn_->setFixedWidth(38);
+        layerAudioFxGuiBtn_->setVisible(false);
+        afxRow->addWidget(layerAudioFxCombo_, 1);
+        afxRow->addWidget(layerAudioFxVstBtn_);
+        afxRow->addWidget(layerAudioFxGuiBtn_);
+        grid->addWidget(afxText, 8, 0);
+        grid->addLayout(afxRow, 8, 1, 1, 2);
+
         layerBody->addLayout(grid);
 
         auto* layerActions = new QHBoxLayout();
@@ -2130,6 +2195,107 @@ void MainWindow::buildUi() {
                         l.audio_output = static_cast<size_t>(std::max(0, output));
                     });
                 });
+        connect(layerInstrumentCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, editLayer](int index) {
+                    const QString token = layerInstrumentCombo_->itemData(index).toString();
+                    if (token == QStringLiteral("browse_vst")) {
+                        if (selectedLayer_ >= 0) browseLayerVstInstrument(selectedLayer_);
+                        return;
+                    }
+                    editLayer([&](core::Layer& l) {
+                        if (token.startsWith(QStringLiteral("vst:"))) {
+                            l.instrument.kind = "vst";
+                            l.instrument.plugin_path = token.mid(4).toStdString();
+                            l.instrument.plugin_name =
+                                layerInstrumentCombo_->itemText(index).toStdString();
+                            l.instrument.state_b64.clear();
+                        } else {
+                            l.instrument.kind = token.toStdString();
+                            l.instrument.plugin_path.clear();
+                            l.instrument.plugin_name.clear();
+                            l.instrument.state_b64.clear();
+                        }
+                        l.instrument.bypass = false;
+                    });
+                    commitUndo(true);
+                    refreshLayerPanel();
+                    refreshMidiClipPanel();
+                });
+        connect(layerVstBrowseBtn_, &QPushButton::clicked, this, [this] {
+            if (selectedLayer_ >= 0) browseLayerVstInstrument(selectedLayer_);
+        });
+        connect(layerVstGuiBtn_, &QPushButton::clicked, this, [this] {
+            if (selectedLayer_ >= 0) openLayerVstGui(selectedLayer_);
+        });
+
+        auto browseLayerVstFx = [this, editLayer]() {
+            if (selectedLayer_ < 0) return;
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Load Layer VST Audio Effect"),
+                QStringLiteral("C:/Program Files/Common Files/VST3"),
+                QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+            if (file.isEmpty()) return;
+            editLayer([&](core::Layer& l) {
+                core::LayerAudioFxSpec fx;
+                fx.kind = "vst";
+                fx.plugin_path = file.toStdString();
+                fx.plugin_name = QFileInfo(file).completeBaseName().toStdString();
+                fx.enabled = true;
+                l.audio_effects = {fx};
+            });
+            commitUndo(true);
+            refreshLayerPanel();
+        };
+        connect(layerAudioFxCombo_, QOverload<int>::of(&QComboBox::activated), this,
+                [this, editLayer, browseLayerVstFx](int index) {
+                    const QString token = layerAudioFxCombo_->itemData(index).toString();
+                    if (token == QStringLiteral("browse_vst_fx")) {
+                        browseLayerVstFx();
+                        return;
+                    }
+                    editLayer([&](core::Layer& l) {
+                        if (token == QStringLiteral("none")) {
+                            l.audio_effects.clear();
+                        } else if (token.startsWith(QStringLiteral("vst:"))) {
+                            core::LayerAudioFxSpec fx;
+                            fx.kind = "vst";
+                            fx.plugin_path = token.mid(4).toStdString();
+                            fx.plugin_name = layerAudioFxCombo_->itemText(index).toStdString();
+                            l.audio_effects = {fx};
+                        } else {
+                            core::LayerAudioFxSpec fx;
+                            fx.kind = token.toStdString();
+                            l.audio_effects = {fx};
+                        }
+                    });
+                    commitUndo(true);
+                    refreshLayerPanel();
+                });
+        connect(layerAudioFxVstBtn_, &QPushButton::clicked, this, browseLayerVstFx);
+        connect(layerAudioFxGuiBtn_, &QPushButton::clicked, this, [this] {
+            std::string pluginPath;
+            std::string stateB64;
+            int lay = selectedLayer_;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (lay < 0 || lay >= static_cast<int>(comp_.layers.size())) return;
+                const auto& fxList = comp_.layers[lay].audio_effects;
+                if (fxList.empty() || fxList.front().kind != "vst") return;
+                pluginPath = fxList.front().plugin_path;
+                stateB64 = fxList.front().state_b64;
+            }
+            const std::string slotKey = "layer_fx_" + std::to_string(lay) + "_0";
+            auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
+                slotKey, pluginPath, stateB64);
+            if (!plugin || !plugin->valid()) {
+                setStatusNotice(QStringLiteral("Could not load VST Audio FX"), 4.0);
+                return;
+            }
+            if (!VstHostManager::instance().openEditorWindow(
+                    plugin, "Layer " + std::to_string(lay + 1) + " FX", this)) {
+                setStatusNotice(QStringLiteral("VST Audio FX has no native GUI editor"), 4.0);
+            }
+        });
     }
 
     auto* clipPage = new QWidget(this);
@@ -2333,6 +2499,66 @@ void MainWindow::buildUi() {
     layerDock_ =
         makePanelDock(QStringLiteral("Layer"), QStringLiteral("layerDock"), layerPanel_);
     clipDock_ = makePanelDock(QStringLiteral("Clip"), QStringLiteral("clipDock"), clipPage);
+
+    midiClipPanel_ = new MidiClipPanel(this);
+    midiClipPanel_->onCreateMidiClip = [this](int layer, int col,
+                                              const core::MidiClipData& initData,
+                                              const std::string& suggestedInst) {
+        createMidiClipAt(layer, col, initData, suggestedInst);
+    };
+    midiClipPanel_->onCommitMidiClip = [this](uint64_t clipId, const core::MidiClipData& data,
+                                              bool pushUndo) {
+        bool isPureMidi = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (auto& layer : comp_.layers) {
+                for (auto& slot : layer.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    slot->midi_clip = data;
+                    isPureMidi = core::isPureMidiClipSource(slot->source);
+                    if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                        mix_.preview.clip = *slot;
+                }
+            }
+        }
+        if (isPureMidi) {
+            setClipThumbnailImage(clipId, MidiClipPanel::renderPoster(data).toImage());
+        }
+        if (pushUndo) commitUndo(true);
+        refreshGrid();
+    };
+    midiClipPanel_->onLivePreviewChanged = [this](uint64_t clipId,
+                                                  const core::MidiClipData* previewOrNull) {
+        if (previewOrNull) {
+            liveMidiPreviewClipId_ = clipId;
+            liveMidiPreviewData_ = *previewOrNull;
+        } else if (liveMidiPreviewClipId_ == clipId) {
+            liveMidiPreviewClipId_ = 0;
+            liveMidiPreviewData_.reset();
+        }
+    };
+    midiClipPanel_->onLayerInstrumentChanged = [this](int layer,
+                                                      const core::LayerInstrumentSpec& spec) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            comp_.layers[layer].instrument = spec;
+        }
+        commitUndo(true);
+        refreshLayerPanel();
+        refreshMidiClipPanel();
+    };
+    midiClipPanel_->onBrowseLayerVst = [this](int layer) { browseLayerVstInstrument(layer); };
+    midiClipPanel_->onOpenLayerVstGui = [this](int layer) { openLayerVstGui(layer); };
+    midiClipPanel_->onConnectNodeMidiIn = [this](uint64_t clipId) { connectNodeMidiIn(clipId); };
+    midiClipPanel_->onAuditionNote = [](int layer, int pitch, float vel, bool on) {
+        if (layer >= 0)
+            render::AudioEngine::instance().triggerAuditionNote(
+                static_cast<size_t>(layer), pitch, vel, on);
+    };
+    midiClipDock_ =
+        makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
+
     groupDock_ =
         makePanelDock(QStringLiteral("Group"), QStringLiteral("groupDock"), groupPanel_);
     sourcesDock_ =
@@ -2412,7 +2638,7 @@ void MainWindow::buildUi() {
     auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
     for (QDockWidget* dock :
          {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
-          sourcesDock_, effectsDock_, filesDock_}) {
+          midiClipDock_, sourcesDock_, effectsDock_, filesDock_}) {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
         panelsMenu->addAction(dock->toggleViewAction());
@@ -2471,6 +2697,13 @@ void MainWindow::buildUi() {
         if (filesDock_) tabifyDockWidget(effectsDock_, filesDock_);
         effectsDock_->show();
     }
+    if (midiClipDock_ && clipDock_) {
+        if (!midiClipDock_->isFloating() &&
+            dockWidgetArea(midiClipDock_) == Qt::NoDockWidgetArea) {
+            tabifyDockWidget(clipDock_, midiClipDock_);
+        }
+        midiClipDock_->show();
+    }
     // Layouts saved before the monitors were split do not know these docks.
     if (previewDock_) previewDock_->show();
     if (programDock_) programDock_->show();
@@ -2519,9 +2752,10 @@ void MainWindow::applyDefaultSizes() {
 }
 
 void MainWindow::applyDefaultDockLayout() {
-    const QList<QDockWidget*> docks = {mixerDock_,    previewDock_,  programDock_,
-                                       compositionDock_, layerDock_, clipDock_,
-                                       sourcesDock_,  effectsDock_,  filesDock_};
+    const QList<QDockWidget*> docks = {mixerDock_,       previewDock_,  programDock_,
+                                       compositionDock_, layerDock_,    clipDock_,
+                                       midiClipDock_,    sourcesDock_,  effectsDock_,
+                                       filesDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         dock->setFloating(false);
@@ -2533,8 +2767,10 @@ void MainWindow::applyDefaultDockLayout() {
     splitDockWidget(mixerDock_, compositionDock_, Qt::Vertical);
     addDockWidget(Qt::LeftDockWidgetArea, layerDock_);
     addDockWidget(Qt::LeftDockWidgetArea, clipDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, midiClipDock_);
     tabifyDockWidget(compositionDock_, layerDock_);
     tabifyDockWidget(layerDock_, clipDock_);
+    tabifyDockWidget(clipDock_, midiClipDock_);
 
     addDockWidget(Qt::RightDockWidgetArea, previewDock_);
     addDockWidget(Qt::RightDockWidgetArea, programDock_);
@@ -2615,6 +2851,25 @@ void MainWindow::refreshSourceList() {
             }
         }
     };
+
+    // 0. DAW MIDI Clips (work directly on Layer / VST Track without opening Node Editor).
+    QTreeWidgetItem* midiSection = makeSection(QStringLiteral("MIDI CLIPS (DAW TRACK)"));
+    makeRow(midiSection, QStringLiteral("Empty MIDI Clip"), QStringLiteral("source"),
+            QStringLiteral("midi_clip:empty"),
+            QStringLiteral("Create an empty Piano Roll / Drum MIDI Clip on the Layer Track"));
+    makeRow(midiSection, QStringLiteral("Random Drum Groove"), QStringLiteral("source"),
+            QStringLiteral("midi_clip:drum"),
+            QStringLiteral("Generate a multi-role 16th drum MIDI Clip for the Layer Track"));
+    makeRow(midiSection, QStringLiteral("Random Bassline Clip"), QStringLiteral("source"),
+            QStringLiteral("midi_clip:bassline"),
+            QStringLiteral("Generate a scale-locked Bassline MIDI Clip for the Layer Track"));
+    makeRow(midiSection, QStringLiteral("Random Pad Chords"), QStringLiteral("source"),
+            QStringLiteral("midi_clip:pad"),
+            QStringLiteral("Generate voice-led diatonic Pad Chords for the Layer Track"));
+    makeRow(midiSection, QStringLiteral("Random Melody Motif"), QStringLiteral("source"),
+            QStringLiteral("midi_clip:melody"),
+            QStringLiteral("Generate a melodic motif MIDI Clip for the Layer Track"));
+    midiSection->setExpanded(true);
 
     // 1. Audio Visual sources (MIDI instruments / sound-producing audiovisual graphs),
     // organized into Beat / Drum, Bassline, and Melody sub-groups.
@@ -2804,8 +3059,9 @@ static int g_statusSetCount = 0;
 void MainWindow::refreshDockHeaders() {
     if (!compositionDock_) return;
     const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
-                                       layerDock_,       clipDock_,       sourcesDock_,
-                                       filesDock_,       groupDock_,      effectsDock_};
+                                       layerDock_,       clipDock_,       midiClipDock_,
+                                       sourcesDock_,     filesDock_,      groupDock_,
+                                       effectsDock_};
     uint64_t topologyHash = 1469598103934665603ull;
     for (QDockWidget* dock : docks) {
         uint64_t state = 0;
@@ -4629,6 +4885,22 @@ void MainWindow::tick() {
     gateNativeAudio();
     if (prof) profGate = profMs();
 
+    if (time_ >= nextMidiPollAt_) {
+        nextMidiPollAt_ = time_ + 2.0;
+        MidiInput::instance().pollDevices();
+    }
+    if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible() && selectedLayer_ >= 0) {
+        bool layerPlaying = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ < static_cast<int>(mix_.layers.size()))
+                layerPlaying = mix_.layers[static_cast<size_t>(selectedLayer_)].active.has_value();
+        }
+        midiClipPanel_->setPlayheadBeat(
+            render::AudioEngine::instance().layerClipBeat(static_cast<size_t>(selectedLayer_)),
+            layerPlaying);
+    }
+
     if (prof) {
         static double acc[9] = {};
         static int profFrames = 0;
@@ -4705,6 +4977,19 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     QMenu menu(this);
 
     if (empty) {
+        QMenu* midiMenu = menu.addMenu(QStringLiteral("New MIDI Clip (DAW)"));
+        midiMenu->addAction(QStringLiteral("Empty MIDI Clip"))
+            ->setData(QStringLiteral("midi_clip:empty"));
+        midiMenu->addSeparator();
+        midiMenu->addAction(QStringLiteral("Random Drum Groove"))
+            ->setData(QStringLiteral("midi_clip:drum"));
+        midiMenu->addAction(QStringLiteral("Random Bassline"))
+            ->setData(QStringLiteral("midi_clip:bassline"));
+        midiMenu->addAction(QStringLiteral("Random Pad Chords"))
+            ->setData(QStringLiteral("midi_clip:pad"));
+        midiMenu->addAction(QStringLiteral("Random Melody Motif"))
+            ->setData(QStringLiteral("midi_clip:melody"));
+
         // Empty slot: offer the same source types as the Sources browser, loaded straight
         // into this cell instead of the first free slot of the selected layer.
         QMenu* add = menu.addMenu(QStringLiteral("Add source"));
@@ -4751,6 +5036,11 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     menu.addAction(QStringLiteral("Preview clip"))
         ->setObjectName(QStringLiteral("preview"));
     menu.addAction(QStringLiteral("Trigger now"))->setObjectName(QStringLiteral("trigger"));
+    QAction* editMidiAct = menu.addAction(QStringLiteral("Edit MIDI Clip"));
+    connect(editMidiAct, &QAction::triggered, this, [this, layer, column] {
+        selectCell(layer, column);
+        showPanelDock(midiClipDock_);
+    });
 
     menu.addSeparator();
     QAction* eject = menu.addAction(QStringLiteral("Eject layer"));
@@ -6743,8 +7033,84 @@ void MainWindow::syncAudioEngine() {
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
             const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
-            if (nativeMedia || forceStretch || core::clipNeedsStretch(*slot))
-                pending.push_back({&*slot, generation, gain.audio, gain.pan});
+                if (!core::isPureMidiClipSource(slot->source) &&
+                    !slot->midi_clip.mute_media_audio &&
+                    (nativeMedia || forceStretch || core::clipNeedsStretch(*slot)))
+                    pending.push_back({&*slot, generation, gain.audio, gain.pan});
+        }
+    }
+
+    // Sync DAW Layer Instrument Tracks (Built-in Synths/Drums & VST Instruments + Layer Audio FX)
+    {
+        std::vector<render::LayerTrackSpec> layerTracks;
+        double trackBpm = 120.0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const core::Composition* audioComp =
+                (mix_.studioMode && mix_.program.valid) ? &mix_.program.comp : &comp_;
+            const std::vector<render::LayerRuntime>* audioLayers =
+                (mix_.studioMode && mix_.program.valid) ? &mix_.program.layers : &mix_.layers;
+            trackBpm = std::max(1.0, static_cast<double>(clock_.bpm()));
+
+            bool anySolo = false;
+            for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
+
+            layerTracks.reserve(audioComp->layers.size());
+            for (size_t l = 0; l < audioComp->layers.size(); ++l) {
+                const core::Layer& lay = audioComp->layers[l];
+                if (!lay.instrument.active() && lay.audio_effects.empty()) continue;
+
+                render::LayerTrackSpec tr;
+                tr.layerIndex = l;
+                tr.instrument = lay.instrument;
+                if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
+                    tr.vstInstrument = engine.acquireUiVstPlugin(
+                        "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
+                        tr.instrument.state_b64);
+                }
+                tr.audioFx = lay.audio_effects;
+                tr.vstAudioFx.resize(tr.audioFx.size());
+                for (size_t f = 0; f < tr.audioFx.size(); ++f) {
+                    if (tr.audioFx[f].kind == "vst" && !tr.audioFx[f].plugin_path.empty()) {
+                        tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
+                            "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
+                            tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
+                    }
+                }
+
+                const core::Clip* activeClip = nullptr;
+                if (l < audioLayers->size()) {
+                    const auto& rt = (*audioLayers)[l];
+                    if (rt.active && *rt.active < lay.clips.size() && lay.clips[*rt.active]) {
+                        activeClip = &*lay.clips[*rt.active];
+                        tr.activeClipId = activeClip->id;
+                        tr.clipGeneration = rt.generation;
+                        tr.playing = (activeClip->direction != 2);
+                        const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                        if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
+                            midiSrc = &*liveMidiPreviewData_;
+                        }
+                        tr.midiClip = std::make_shared<core::MidiClipData>(*midiSrc);
+                    }
+                }
+                const core::LayerGain baseGain =
+                    core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
+                const core::LayerGain routedGain =
+                    core::routeThroughAudioBus(baseGain, comp_.audio_buses, lay.audio_output);
+                tr.volume = routedGain.audio;
+                tr.pan = routedGain.pan;
+                tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
+                layerTracks.push_back(std::move(tr));
+            }
+        }
+        engine.setLayerTracks(std::move(layerTracks), trackBpm);
+
+        // If a live preview is running on a `rona_nodes` clip with `MIDI In`, push it live too!
+        if (liveMidiPreviewData_ && liveMidiPreviewClipId_ != 0) {
+            if (void* raw = render::acquireSource(liveMidiPreviewClipId_, false)) {
+                render::setNodeGraphClipMidi(raw, *liveMidiPreviewData_);
+                obs_source_release(static_cast<obs_source_t*>(raw));
+            }
         }
     }
 
@@ -6995,6 +7361,7 @@ void MainWindow::enforceUiTransport() {
             const bool audioInput = std::strcmp(obs_source_get_id(source),
                                                 "wasapi_input_capture") == 0;
             const bool stretched =
+                entry.clip->midi_clip.mute_media_audio ||
                 render::AudioEngine::instance().nativeShouldBeMuted(entry.clip->id);
             if (audioInput && !Preferences::instance().audio.monitorInputs) {
                 // Feedback protection: keep capturing, but do not send the mic to the
@@ -8311,6 +8678,28 @@ void MainWindow::saveProject(bool saveAs) {
     core::Composition snapshot;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            core::Layer& lay = comp_.layers[l];
+            if (lay.instrument.kind == "vst" && !lay.instrument.plugin_path.empty()) {
+                if (auto plug = render::AudioEngine::instance().acquireUiVstPlugin(
+                        "layer_inst_" + std::to_string(l), lay.instrument.plugin_path,
+                        lay.instrument.state_b64)) {
+                    const std::string saved = plug->saveStateBase64();
+                    if (!saved.empty()) lay.instrument.state_b64 = saved;
+                }
+            }
+            for (size_t f = 0; f < lay.audio_effects.size(); ++f) {
+                auto& fx = lay.audio_effects[f];
+                if (fx.kind == "vst" && !fx.plugin_path.empty()) {
+                    if (auto plug = render::AudioEngine::instance().acquireUiVstPlugin(
+                            "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
+                            fx.plugin_path, fx.state_b64)) {
+                        const std::string saved = plug->saveStateBase64();
+                        if (!saved.empty()) fx.state_b64 = saved;
+                    }
+                }
+            }
+        }
         snapshot = comp_;
     }
 
@@ -8464,6 +8853,11 @@ void MainWindow::openClipEditor(int layer, int column) {
         const core::Clip& clip = *clips[column];
         sourceId = clip.source.value("id", std::string());
         sourceType = clip.source.value("type", std::string());
+    }
+    if (sourceType == "midi_clip" || sourceId == "rona_midi_clip") {
+        selectCell(layer, column);
+        showPanelDock(midiClipDock_);
+        return;
     }
     if (sourceId == "rona_nodes") {
         openNodeEditor(layer, column);
@@ -9272,6 +9666,8 @@ void MainWindow::refreshLayerPanel() {
             layer.ignore_column = src.ignore_column;
             layer.audio_output = src.audio_output;
             layer.effects = src.effects;
+            layer.instrument = src.instrument;
+            layer.audio_effects = src.audio_effects;
             have = true;
         }
     }
@@ -9316,6 +9712,62 @@ void MainWindow::refreshLayerPanel() {
         const int index = layerAudioOutCombo_->findData(
             static_cast<int>(std::min<size_t>(layer.audio_output, buses.size() + 1)));
         layerAudioOutCombo_->setCurrentIndex(index >= 0 ? index : 0);
+    }
+    if (layerInstrumentCombo_) {
+        const QSignalBlocker blockInst(layerInstrumentCombo_);
+        if (layer.instrument.kind == "vst" && !layer.instrument.plugin_path.empty()) {
+            const QString token =
+                QStringLiteral("vst:") + QString::fromStdString(layer.instrument.plugin_path);
+            int idx = layerInstrumentCombo_->findData(token);
+            if (idx < 0) {
+                const QString disp = layer.instrument.plugin_name.empty()
+                                         ? QStringLiteral("VST Plugin")
+                                         : QString::fromStdString(layer.instrument.plugin_name);
+                layerInstrumentCombo_->insertItem(layerInstrumentCombo_->count() - 1,
+                                                  QStringLiteral("VST: %1").arg(disp), token);
+                idx = layerInstrumentCombo_->count() - 2;
+            }
+            layerInstrumentCombo_->setCurrentIndex(std::max(0, idx));
+        } else {
+            const QString kindStr = layer.instrument.kind.empty()
+                                        ? QStringLiteral("none")
+                                        : QString::fromStdString(layer.instrument.kind);
+            const int idx = layerInstrumentCombo_->findData(kindStr);
+            layerInstrumentCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
+    }
+    if (layerVstGuiBtn_) {
+        layerVstGuiBtn_->setVisible(layer.instrument.kind == "vst" &&
+                                    !layer.instrument.plugin_path.empty());
+    }
+    if (layerAudioFxCombo_) {
+        const QSignalBlocker blockFx(layerAudioFxCombo_);
+        if (layer.audio_effects.empty()) {
+            layerAudioFxCombo_->setCurrentIndex(0);
+        } else {
+            const auto& fx = layer.audio_effects.front();
+            if (fx.kind == "vst" && !fx.plugin_path.empty()) {
+                const QString token =
+                    QStringLiteral("vst:") + QString::fromStdString(fx.plugin_path);
+                int idx = layerAudioFxCombo_->findData(token);
+                if (idx < 0) {
+                    const QString disp = fx.plugin_name.empty()
+                                             ? QStringLiteral("VST FX")
+                                             : QString::fromStdString(fx.plugin_name);
+                    layerAudioFxCombo_->insertItem(layerAudioFxCombo_->count() - 1,
+                                                   QStringLiteral("VST FX: %1").arg(disp), token);
+                    idx = layerAudioFxCombo_->count() - 2;
+                }
+                layerAudioFxCombo_->setCurrentIndex(std::max(0, idx));
+            } else {
+                const int idx = layerAudioFxCombo_->findData(QString::fromStdString(fx.kind));
+                layerAudioFxCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+            }
+        }
+    }
+    if (layerAudioFxGuiBtn_) {
+        layerAudioFxGuiBtn_->setVisible(!layer.audio_effects.empty() &&
+                                        layer.audio_effects.front().kind == "vst");
     }
 }
 
@@ -10550,6 +11002,7 @@ void MainWindow::buildMediaClipPanel(
 void MainWindow::rebuildInspector() {
     refreshLayerPanel();
     refreshBusPanel();
+    refreshMidiClipPanel();
     if (!clipForm_ || !clipSelection_) return;
 
     while (QLayoutItem* item = clipForm_->takeAt(0)) {
@@ -13406,6 +13859,60 @@ void MainWindow::saveSourcePreset(int layer, int column) {
 void MainWindow::addCuratedSource(const QString& id) { addCuratedSourceAt(id, -1, -1); }
 
 void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
+    if (id.startsWith(QStringLiteral("midi_clip:"))) {
+        const QString sub = id.mid(10);
+        int targetLayer = layer >= 0 ? layer : (selectedLayer_ >= 0 ? selectedLayer_ : firstLayerWithEmptySlot());
+        if (targetLayer < 0) targetLayer = 0;
+        int targetCol = column >= 0 ? column : firstEmptyColumn(targetLayer);
+        if (targetCol < 0) targetCol = 0;
+
+        core::MidiClipData init;
+        init.length_beats = 4.0f;
+        std::string suggestedInst = "poly_synth";
+        QString title = QStringLiteral("MIDI Clip");
+        static uint32_t sQuickSeed = 101;
+        sQuickSeed += 37;
+
+        if (sub == QStringLiteral("drum")) {
+            init.view_mode = 1;
+            core::DrumPatternGenOptions dopts;
+            dopts.genre_a = "house";
+            dopts.density = 0.55;
+            dopts.variation = 0.25;
+            init.notes = core::generateDrumPattern(core::defaultDrumPadVoices(false), 4.0, 4, dopts, sQuickSeed);
+            suggestedInst = "drum_player";
+            title = QStringLiteral("Drum Groove");
+        } else if (sub == QStringLiteral("bassline")) {
+            core::MidiPartGenOptions popts;
+            popts.part = core::MidiPartKind::Bassline;
+            popts.genre_a = "techno";
+            popts.density = 0.55;
+            init.notes = core::generateMidiPart(4.0, 4, popts, sQuickSeed);
+            suggestedInst = "model_d";
+            title = QStringLiteral("Bassline");
+        } else if (sub == QStringLiteral("pad")) {
+            init.length_beats = 8.0f;
+            core::MidiPartGenOptions popts;
+            popts.part = core::MidiPartKind::Pad;
+            popts.genre_a = "deep-house";
+            popts.density = 0.60;
+            init.notes = core::generateMidiPart(8.0, 4, popts, sQuickSeed);
+            suggestedInst = "wavetable";
+            title = QStringLiteral("Pad Chords");
+        } else if (sub == QStringLiteral("melody")) {
+            init.length_beats = 8.0f;
+            core::MidiPartGenOptions popts;
+            popts.part = core::MidiPartKind::Melody;
+            popts.genre_a = "house";
+            popts.density = 0.60;
+            init.notes = core::generateMidiPart(8.0, 4, popts, sQuickSeed);
+            suggestedInst = "poly_synth";
+            title = QStringLiteral("Melody Motif");
+        }
+        createMidiClipAt(targetLayer, targetCol, init, suggestedInst, title);
+        showPanelDock(midiClipDock_);
+        return;
+    }
     if (id.startsWith(QStringLiteral("family:"))) {
         const QString rest = id.mid(7);
         const int slash = rest.indexOf(QLatin1Char('/'));
@@ -14096,6 +14603,284 @@ void MainWindow::resetClipSpeed(int layer, int column) {
     update.settings = settings;
     render::sendSourceUpdate(mix_, std::move(update));
     rebuildInspector();
+}
+
+void MainWindow::refreshMidiClipPanel() {
+    if (!midiClipPanel_) return;
+    MidiClipPanel::Context pctx;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const int lay = lastCell_ ? lastCell_->first : selectedLayer_;
+        const int col = lastCell_ ? lastCell_->second : selectedColumn_;
+        if (lay >= 0 && lay < static_cast<int>(comp_.layers.size())) {
+            const core::Layer& lModel = comp_.layers[static_cast<size_t>(lay)];
+            pctx.layerIndex = lay;
+            pctx.columnIndex = col;
+            pctx.layerName = lModel.name;
+            pctx.layerInstrument = lModel.instrument;
+
+            if (lModel.instrument.kind == "drum_player") {
+                core::DrumPlayerEngine dp;
+                dp.configure(core::drumPlayerConfigFromJson(lModel.instrument.params,
+                                                            core::json::object()));
+                pctx.drumVoices.reserve(16);
+                for (int p = 0; p < 16; ++p) {
+                    pctx.drumVoices.push_back({p, dp.padSampleName(static_cast<size_t>(p))});
+                }
+            }
+
+            if (col >= 0 && col < static_cast<int>(lModel.clips.size()) &&
+                lModel.clips[static_cast<size_t>(col)]) {
+                const core::Clip& clip = *lModel.clips[static_cast<size_t>(col)];
+                pctx.hasClip = true;
+                pctx.clipId = clip.id;
+                pctx.clipName = clip.name;
+                pctx.midi = clip.midi_clip;
+                pctx.isPureMidiClip = core::isPureMidiClipSource(clip.source);
+                pctx.isNodeGraphClip =
+                    (clip.source.value("id", std::string()) == "rona_nodes");
+
+                if (pctx.isNodeGraphClip && clip.source.contains("settings") &&
+                    clip.source["settings"].is_object() &&
+                    clip.source["settings"].contains("graph")) {
+                    core::NodeGraph g;
+                    const auto& gj = clip.source["settings"]["graph"];
+                    if (gj.is_object()) g = core::NodeGraph::fromJson(gj);
+                    else if (gj.is_string()) {
+                        const auto parsed =
+                            core::json::parse(gj.get<std::string>(), nullptr, false);
+                        if (!parsed.is_discarded()) g = core::NodeGraph::fromJson(parsed);
+                    }
+                    for (const auto& n : g.nodes) {
+                        if (n.type == "midi_in") pctx.nodeGraphHasMidiIn = true;
+                        if (n.type == "drum_player" && pctx.drumVoices.empty()) {
+                            core::DrumPlayerEngine dp;
+                            dp.configure(core::drumPlayerConfigFromJson(n.params, n.data));
+                            for (int p = 0; p < 16; ++p) {
+                                pctx.drumVoices.push_back(
+                                    {p, dp.padSampleName(static_cast<size_t>(p))});
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (pctx.drumVoices.empty()) {
+        pctx.drumVoices = core::defaultDrumPadVoices(false);
+    }
+    midiClipPanel_->setContext(pctx);
+}
+
+void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipData& initialData,
+                                  const std::string& suggestedInstrument,
+                                  const QString& clipTitle) {
+    if (layer < 0 || column < 0) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < static_cast<int>(comp_.layers.size())) {
+            auto& inst = comp_.layers[static_cast<size_t>(layer)].instrument;
+            if ((inst.kind.empty() || inst.kind == "none") && !suggestedInstrument.empty()) {
+                inst.kind = suggestedInstrument;
+                inst.bypass = false;
+            }
+        }
+    }
+
+    core::Clip clip;
+    clip.name = clipTitle.isEmpty()
+                    ? ("MIDI Clip " + std::to_string(column + 1))
+                    : clipTitle.toStdString();
+    clip.source = core::makePureMidiClipSource();
+    clip.midi_clip = initialData;
+    clip.opacity = 1.0f;
+
+    if (placeClipAt(layer, column, clip, true)) {
+        uint64_t createdId = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < static_cast<int>(comp_.layers.size()) &&
+                column < static_cast<int>(comp_.layers[static_cast<size_t>(layer)].clips.size()) &&
+                comp_.layers[static_cast<size_t>(layer)].clips[static_cast<size_t>(column)]) {
+                createdId =
+                    comp_.layers[static_cast<size_t>(layer)].clips[static_cast<size_t>(column)]->id;
+            }
+        }
+        if (createdId != 0) {
+            setClipThumbnailImage(createdId, MidiClipPanel::renderPoster(initialData).toImage());
+        }
+        selectCell(layer, column);
+        commitUndo(true);
+        rebuildInspector();
+    }
+}
+
+void MainWindow::browseLayerVstInstrument(int layer) {
+    if (layer < 0) return;
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Load Layer VST Instrument"),
+        QStringLiteral("C:/Program Files/Common Files/VST3"),
+        QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+    if (file.isEmpty()) return;
+
+    const std::string stdPath = file.toStdString();
+    const std::string dispName = QFileInfo(file).completeBaseName().toStdString();
+    auto loaded = render::AudioEngine::instance().acquireUiVstPlugin(
+        "layer_inst_" + std::to_string(layer), stdPath, std::string());
+    if (!loaded || !loaded->valid()) {
+        setStatusNotice(
+            QStringLiteral("Failed to load VST plugin: %1").arg(QFileInfo(file).fileName()), 5.0);
+        return;
+    }
+
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& inst = comp_.layers[static_cast<size_t>(layer)].instrument;
+        inst.kind = "vst";
+        inst.plugin_path = stdPath;
+        inst.plugin_name = loaded->name().empty() ? dispName : loaded->name();
+        inst.state_b64.clear();
+        inst.bypass = false;
+    }
+    commitUndo(true);
+    refreshLayerPanel();
+    refreshMidiClipPanel();
+    if (loaded->hasEditor()) {
+        VstHostManager::instance().openEditorWindow(
+            loaded, "Layer " + std::to_string(layer + 1), this);
+    }
+    setStatusNotice(QStringLiteral("Loaded VST on Layer %1: %2")
+                        .arg(layer + 1)
+                        .arg(QString::fromStdString(loaded->name())),
+                    3.5);
+}
+
+void MainWindow::openLayerVstGui(int layer) {
+    std::string pluginPath;
+    std::string stateB64;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& inst = comp_.layers[static_cast<size_t>(layer)].instrument;
+        if (inst.kind != "vst" || inst.plugin_path.empty()) return;
+        pluginPath = inst.plugin_path;
+        stateB64 = inst.state_b64;
+    }
+    auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
+        "layer_inst_" + std::to_string(layer), pluginPath, stateB64);
+    if (!plugin || !plugin->valid()) {
+        setStatusNotice(QStringLiteral("Could not load VST Instrument"), 4.0);
+        return;
+    }
+    if (!VstHostManager::instance().openEditorWindow(
+            plugin, "Layer " + std::to_string(layer + 1), this)) {
+        setStatusNotice(QStringLiteral("This VST plugin does not expose a native GUI window"), 4.0);
+    }
+}
+
+void MainWindow::connectNodeMidiIn(uint64_t clipId) {
+    if (clipId == 0) return;
+    core::json updatedSettings;
+    core::NodeGraph updatedGraph;
+    bool modified = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (auto& layer : comp_.layers) {
+            for (auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                if (slot->source.value("id", std::string()) != "rona_nodes") return;
+                core::json settings =
+                    (slot->source.contains("settings") && slot->source["settings"].is_object())
+                        ? slot->source["settings"]
+                        : core::json::object();
+                core::NodeGraph g = core::NodeGraph::createDefault();
+                if (settings.contains("graph")) {
+                    if (settings["graph"].is_object())
+                        g = core::NodeGraph::fromJson(settings["graph"]);
+                    else if (settings["graph"].is_string()) {
+                        const auto p =
+                            core::json::parse(settings["graph"].get<std::string>(), nullptr, false);
+                        if (!p.is_discarded()) g = core::NodeGraph::fromJson(p);
+                    }
+                }
+                for (const auto& n : g.nodes) {
+                    if (n.type == "midi_in") return;
+                }
+                uint32_t maxId = 0;
+                for (const auto& n : g.nodes) maxId = std::max(maxId, n.id);
+                core::NodeGraphNode midiInNode;
+                midiInNode.id = maxId + 1;
+                midiInNode.type = "midi_in";
+                midiInNode.x = 40.0f;
+                midiInNode.y = 40.0f;
+                if (const auto* spec = core::findNodeType("midi_in"))
+                    midiInNode.params = core::defaultParams(*spec);
+                g.nodes.push_back(midiInNode);
+
+                // Auto-connect to the first synth/drum/MIDI-FX consumer in the graph (or add Poly Synth + Audio Out if none!)
+                uint32_t targetId = 0;
+                for (const auto& n : g.nodes) {
+                    if (n.type == "chorder" || n.type == "arpeggiator" || n.type == "note_echo" ||
+                        n.type == "drum_player" || n.type == "drum_synth" || n.type == "model_d" ||
+                        n.type == "wavetable" || n.type == "synth" ||
+                        n.type == "karplus_strong" || n.type == "metallic") {
+                        targetId = n.id;
+                        break;
+                    }
+                }
+                if (targetId != 0) {
+                    g.cables.erase(std::remove_if(g.cables.begin(), g.cables.end(),
+                                                  [targetId](const core::NodeGraphCable& c) {
+                                                      return c.to == targetId && c.to_port == "in";
+                                                  }),
+                                   g.cables.end());
+                    g.cables.push_back(core::NodeGraphCable{midiInNode.id, "midi", targetId, "in"});
+                } else {
+                    core::NodeGraphNode syn;
+                    syn.id = midiInNode.id + 1;
+                    syn.type = "synth";
+                    syn.x = 310.0f;
+                    syn.y = 40.0f;
+                    if (const auto* sSpec = core::findNodeType("synth"))
+                        syn.params = core::defaultParams(*sSpec);
+
+                    core::NodeGraphNode aOut;
+                    aOut.id = midiInNode.id + 2;
+                    aOut.type = "audio_output";
+                    aOut.x = 580.0f;
+                    aOut.y = 40.0f;
+                    if (const auto* oSpec = core::findNodeType("audio_output"))
+                        aOut.params = core::defaultParams(*oSpec);
+
+                    g.nodes.push_back(syn);
+                    g.nodes.push_back(aOut);
+                    g.cables.push_back(core::NodeGraphCable{midiInNode.id, "midi", syn.id, "in"});
+                    g.cables.push_back(core::NodeGraphCable{syn.id, "out", aOut.id, "in"});
+                }
+
+                settings["graph"] = g.toJson();
+                slot->source["settings"] = settings;
+                updatedSettings = settings;
+                updatedGraph = g;
+                modified = true;
+                break;
+            }
+            if (modified) break;
+        }
+    }
+    if (!modified) return;
+    render::SourceUpdate upd;
+    upd.clip_id = clipId;
+    upd.id = "rona_nodes";
+    upd.settings = updatedSettings;
+    render::sendSourceUpdate(mix_, std::move(upd));
+    if (nodeEditor_ && nodeEditorClipId_ == clipId) {
+        nodeEditor_->setGraph(updatedGraph);
+    }
+    commitUndo(true);
+    refreshMidiClipPanel();
+    setStatusNotice(QStringLiteral("Connected MIDI In module inside Node Graph"), 3.0);
 }
 
 } // namespace rona::ui

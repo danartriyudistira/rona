@@ -1000,6 +1000,7 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
         const float sx = (rect.w / (std::max)(1.0f, compW)) * (clip.flip_h ? -1.0f : 1.0f);
         const float sy = (rect.h / (std::max)(1.0f, compH)) * (clip.flip_v ? -1.0f : 1.0f);
         setNodeGraphClipTransform(source, posXNorm, posYNorm, sx, sy, rect.rotation);
+        setNodeGraphClipMidi(source, clip.midi_clip);
 
         vec2 centerPos;
         vec2_set(&centerPos, compW * 0.5f, compH * 0.5f);
@@ -1912,7 +1913,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         gs_blend_state_push();
         gs_enable_blending(true);
         for (const LayerView& layer : view.layers) {
-            if (layer.clip && !isObsClip(layer.clip->source)) {
+            if (layer.clip && !isObsClip(layer.clip->source) &&
+                !core::isPureMidiClipSource(layer.clip->source)) {
                 const float opacity =
                     layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
                 vec4 color = clipColor(layer.clip->id, view.time);
@@ -2020,7 +2022,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                 removeSlotItem(slot);
                 changed = true;
             }
-            solids.emplace_back(clip, &layer);
+            if (!core::isPureMidiClipSource(clip->source))
+                solids.emplace_back(clip, &layer);
             continue;
         }
 

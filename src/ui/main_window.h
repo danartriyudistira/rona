@@ -65,6 +65,7 @@ class TrimBar;
 class LayerStrip;
 class ColumnHeader;
 class NodeEditorWindow;
+class MidiClipPanel;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -279,6 +280,13 @@ private:
             updateClipProps);
     void refreshLayerPanel();
     void refreshBusPanel();
+    void refreshMidiClipPanel();
+    void createMidiClipAt(int layer, int column, const core::MidiClipData& initialData,
+                          const std::string& suggestedInstrument,
+                          const QString& clipTitle = QString());
+    void browseLayerVstInstrument(int layer);
+    void openLayerVstGui(int layer);
+    void connectNodeMidiIn(uint64_t clipId);
 
     /// Undo/redo: snapshots of the document plus the playback mapping. The editor commits a
     /// snapshot when a gesture ends (mouse release) and on a timer, so a drag is one step.
@@ -352,6 +360,8 @@ private:
     QDockWidget* mixerDock_ = nullptr;
     QDockWidget* compositionDock_ = nullptr;    QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
+    QDockWidget* midiClipDock_ = nullptr;
+    MidiClipPanel* midiClipPanel_ = nullptr;
     QDockWidget* groupDock_ = nullptr;
     QDockWidget* sourcesDock_ = nullptr;
     QDockWidget* effectsDock_ = nullptr;
@@ -388,6 +398,15 @@ private:
     QLabel* layerPanLabel_ = nullptr;
     QComboBox* layerColumnCombo_ = nullptr;
     QComboBox* layerAudioOutCombo_ = nullptr;
+    QComboBox* layerInstrumentCombo_ = nullptr;
+    QPushButton* layerVstBrowseBtn_ = nullptr;
+    QPushButton* layerVstGuiBtn_ = nullptr;
+    QComboBox* layerAudioFxCombo_ = nullptr;
+    QPushButton* layerAudioFxVstBtn_ = nullptr;
+    QPushButton* layerAudioFxGuiBtn_ = nullptr;
+    double nextMidiPollAt_ = 0.0;
+    uint64_t liveMidiPreviewClipId_ = 0;
+    std::optional<core::MidiClipData> liveMidiPreviewData_;
     /// Composition tab: internal audio buses (track -> bus -> master routing).
     QListWidget* busList_ = nullptr;
     QLineEdit* busNameEdit_ = nullptr;

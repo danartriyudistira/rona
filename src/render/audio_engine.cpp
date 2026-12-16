@@ -277,6 +277,8 @@ public:
         queue_.clear();
     }
 
+    LayerSynthEngine& layerSynth() { return layerSynth_; }
+
 private:
     struct Scene {
         std::vector<AudioClipSpec> clips;
@@ -472,6 +474,10 @@ private:
         }
         publishPlayheads(scene);
 
+        // Mix DAW Layer Instruments (Built-in Synths/Drums & VST Instruments + Layer Audio FX).
+        layerClipFftScratch_.clear();
+        active += layerSynth_.renderBlock(mixL, mixR, frames, scene.master, layerClipFftScratch_);
+
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
             mixL[i] = std::clamp(mixL[i], -1.0f, 1.0f);
@@ -484,9 +490,15 @@ private:
             compFft_[b].store(compBands[b], std::memory_order_relaxed);
         {
             std::unordered_map<uint64_t, std::array<float, 3>> nextClipFft;
-            nextClipFft.reserve(voices_.size());
+            nextClipFft.reserve(voices_.size() + layerClipFftScratch_.size());
             for (const auto& [clipId, voice] : voices_)
                 nextClipFft[clipId] = voice->fft.bands();
+            for (const auto& [clipId, bands] : layerClipFftScratch_) {
+                auto& dst = nextClipFft[clipId];
+                dst[0] = std::max(dst[0], bands[0]);
+                dst[1] = std::max(dst[1], bands[1]);
+                dst[2] = std::max(dst[2], bands[2]);
+            }
             std::lock_guard<std::mutex> lock(fftMutex_);
             clipFft_.swap(nextClipFft);
         }
@@ -753,6 +765,9 @@ private:
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
 
+    LayerSynthEngine layerSynth_{kSampleRate, kBlockFrames};
+    std::vector<std::pair<uint64_t, std::array<float, 3>>> layerClipFftScratch_;
+
     mutable std::mutex decodeMutex_;
     std::condition_variable decodeCv_;
     std::deque<std::string> queue_;
@@ -933,6 +948,47 @@ double AudioEngine::takeMaxOffsetMs() {
 void AudioEngine::clearCache() {
 #if defined(RONA_HAVE_OBS)
     engine().clearCache();
+#endif
+}
+
+void AudioEngine::setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm) {
+#if defined(RONA_HAVE_OBS)
+    engine().layerSynth().setTracks(std::move(tracks), bpm);
+#else
+    (void)tracks;
+    (void)bpm;
+#endif
+}
+
+void AudioEngine::triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn) {
+#if defined(RONA_HAVE_OBS)
+    engine().layerSynth().triggerAuditionNote(layerIndex, pitch, velocity, noteOn);
+#else
+    (void)layerIndex;
+    (void)pitch;
+    (void)velocity;
+    (void)noteOn;
+#endif
+}
+
+double AudioEngine::layerClipBeat(size_t layerIndex) const {
+#if defined(RONA_HAVE_OBS)
+    return engine().layerSynth().layerClipBeat(layerIndex);
+#else
+    (void)layerIndex;
+    return 0.0;
+#endif
+}
+
+std::shared_ptr<VstPluginInstance> AudioEngine::acquireUiVstPlugin(
+    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64) {
+#if defined(RONA_HAVE_OBS)
+    return engine().layerSynth().acquireUiVstPlugin(slotKey, pluginPath, initialStateB64);
+#else
+    (void)slotKey;
+    (void)pluginPath;
+    (void)initialStateB64;
+    return nullptr;
 #endif
 }
 

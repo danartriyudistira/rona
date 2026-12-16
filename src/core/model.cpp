@@ -191,7 +191,8 @@ void to_json(json& j, const Clip& v) {
              {"in_point", v.in_point},
              {"out_point", v.out_point},
              {"cue_points", v.cue_points},
-             {"playhead", v.playhead}};
+             {"playhead", v.playhead},
+             {"midi_clip", v.midi_clip}};
 }
 
 void from_json(const json& j, Clip& v) {
@@ -272,6 +273,8 @@ void from_json(const json& j, Clip& v) {
     v.out_point = value_or<float>(j, "out_point", -1.0f);
     v.cue_points = value_or<std::vector<float>>(j, "cue_points", {});
     v.playhead = value_or<double>(j, "playhead", 0.0);
+    if (const auto it = j.find("midi_clip"); it != j.end() && it->is_object())
+        v.midi_clip = it->get<MidiClipData>();
 }
 
 // --- Column / Deck --------------------------------------------------------
@@ -385,6 +388,8 @@ void to_json(json& j, const Layer& v) {
              {"overlay", v.overlay},
              {"group", v.group ? json(*v.group) : json(nullptr)},
              {"crossfade", std::string(to_string(v.crossfade))},
+             {"instrument", v.instrument},
+             {"audio_effects", v.audio_effects},
              {"clips", std::move(slots)}};
 }
 
@@ -417,6 +422,10 @@ void from_json(const json& j, Layer& v) {
     if (const auto it = j.find("group"); it != j.end() && !it->is_null())
         v.group = it->get<size_t>();
     v.crossfade = crossfade_side_from(value_or<std::string>(j, "crossfade", "none"));
+    if (const auto it = j.find("instrument"); it != j.end() && it->is_object())
+        v.instrument = it->get<LayerInstrumentSpec>();
+    if (const auto it = j.find("audio_effects"); it != j.end() && it->is_array())
+        v.audio_effects = it->get<std::vector<LayerAudioFxSpec>>();
     if (const auto it = j.find("clips"); it != j.end() && it->is_array()) {
         for (const auto& slot : *it)
             v.clips.push_back(slot.is_object() ? std::optional<Clip>(slot.get<Clip>()) : std::nullopt);

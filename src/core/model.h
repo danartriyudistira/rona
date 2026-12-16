@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/midi_clip_data.h"
 #include "core/modulation.h"
 #include "core/types.h"
 
@@ -145,6 +146,9 @@ struct Clip {
     std::vector<float> cue_points;
     double playhead = 0.0;
 
+    // --- DAW MIDI Clip data (edited via MIDI Clip Panel, feeds Layer Instrument or Node MIDI In) ---
+    MidiClipData midi_clip;
+
     bool operator==(const Clip&) const = default;
 };
 
@@ -241,6 +245,10 @@ struct Layer {
     json overlay = nullptr;
     std::optional<size_t> group;
     CrossfadeSide crossfade = CrossfadeSide::None;
+    /// DAW Track Instrument shared across all MIDI Clips on this layer (Built-in or VST).
+    LayerInstrumentSpec instrument;
+    /// Optional Layer Audio FX chain processing both the Layer Instrument and clip media audio.
+    std::vector<LayerAudioFxSpec> audio_effects;
     std::vector<std::optional<Clip>> clips;
     bool operator==(const Layer&) const = default;
 };

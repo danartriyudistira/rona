@@ -1,0 +1,67 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/midi_clip_data.h"
+#include "platform/vst_host.h"
+
+namespace rona::render {
+
+struct LayerTrackSpec {
+    size_t layerIndex = 0;
+    core::LayerInstrumentSpec instrument;
+    std::shared_ptr<VstPluginInstance> vstInstrument; ///< pre-loaded on UI thread when kind == "vst"
+
+    std::vector<core::LayerAudioFxSpec> audioFx;
+    std::vector<std::shared_ptr<VstPluginInstance>> vstAudioFx; ///< aligned with `audioFx`
+
+    uint64_t activeClipId = 0;
+    uint64_t clipGeneration = 0;
+    uint64_t midiClipRevision = 0;
+    std::shared_ptr<const core::MidiClipData> midiClip;
+
+    bool playing = true;
+    float volume = 1.0f; ///< includes Layer M, Layer A, Crossfader, Solo/Bypass, Audio Bus gain
+    float pan = 0.0f;    ///< includes Layer Pan + Clip Pan + Audio Bus Pan
+    bool receiveHardwareMidi = false;
+};
+
+/// Real-time 48 kHz DAW Layer/Track synthesizer & VST host mixer.
+/// Owned and driven inside `AudioEngine` (`rona_audio_bus`), so 1 Layer = 1 persistent Instrument
+/// shared across any number of MIDI Clips and Hybrid Audio/Video clips on that layer.
+class LayerSynthEngine {
+public:
+    explicit LayerSynthEngine(int sampleRate = 48000, int maxBlockFrames = 512);
+    ~LayerSynthEngine();
+
+    /// Publishes the current layer tracks from the UI thread (non-blocking pointer swap).
+    void setTracks(std::vector<LayerTrackSpec> tracks, double bpm);
+
+    /// Triggers an immediate audition note on `layerIndex` (piano roll key click / pad test).
+    void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn);
+
+    /// Current beat playhead [0..length_beats) of `layerIndex`'s active MIDI clip (for UI playhead).
+    double layerClipBeat(size_t layerIndex) const;
+
+    /// Acquires or loads a cached VST plugin instance on the UI thread for `(slotKey, pluginPath)`.
+    std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
+                                                          const std::string& pluginPath,
+                                                          const std::string& initialStateB64);
+
+    /// Renders all active Layer Instruments + Layer Audio FX for `frames` samples at 48 kHz
+    /// and accumulates into `ioMixL` / `ioMixR` (applying `masterGain`).
+    /// Also publishes per-clip FFT energy for active MIDI clips into `outClipPeaks`.
+    int renderBlock(float* ioMixL, float* ioMixR, int frames, float masterGain,
+                    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace rona::render

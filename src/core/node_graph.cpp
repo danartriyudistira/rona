@@ -610,6 +610,16 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("gain", "Preview Gain", 0.0f, 1.0f, 0.35f)}));
     out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
+        "midi_in", "MIDI In", {},
+        {{"midi", NodePortType::Midi},
+         {"env", NodePortType::Float},
+         {"pitch", NodePortType::Float}},
+        {choiceParam("source", "MIDI Source", {"clip_and_hw", "clip", "hardware"}, "clip_and_hw"),
+         floatParam("channel", "MIDI Channel (0=All)", 0.0f, 16.0f, 0.0f),
+         floatParam("transpose", "Transpose (st)", -24.0f, 24.0f, 0.0f),
+         floatParam("vel_gain", "Velocity Scale", 0.1f, 2.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
         "midi_clip", "Midi Clip", {},
         {{"midi", NodePortType::Midi}, {"audio", NodePortType::Audio}},
         {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
@@ -1152,7 +1162,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
-            node.type == "audio_noise" || node.type == "midi_clip" || node.type == "sequencer" ||
+            node.type == "audio_noise" || node.type == "midi_in" || node.type == "midi_clip" ||
+            node.type == "sequencer" ||
             node.type == "drum_sequencer" || node.type == "drum_player" ||
             node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
             node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||

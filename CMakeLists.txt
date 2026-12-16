@@ -65,10 +65,16 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/plugin_manager.h
     src/platform/midi_output.cpp
     src/platform/midi_output.h
+    src/platform/midi_input.cpp
+    src/platform/midi_input.h
+    src/platform/vst_host.cpp
+    src/platform/vst_host.h
     src/render/mix_state.h
     src/render/composition_source.cpp
     src/render/effect_filter.cpp
     src/render/effect_filter.h
+    src/render/layer_synth_engine.cpp
+    src/render/layer_synth_engine.h
     src/render/audio_engine.cpp
     src/render/audio_engine.h
     src/render/media_source.cpp
@@ -99,6 +105,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/flat_slider.h
     src/ui/interact_window.cpp
     src/ui/main_window.cpp
+    src/ui/midi_clip_panel.cpp
+    src/ui/midi_clip_panel.h
     src/ui/mod_slider.cpp
     src/ui/resolume_theme.h
     src/ui/node_editor_window.cpp
@@ -135,6 +143,7 @@ add_library(rona-core STATIC
     src/core/types.cpp
     src/core/model.cpp
     src/core/modulation.cpp
+    src/core/midi_clip_tools.cpp
     src/core/midi_file.cpp
     src/core/midi_sequencer.cpp
     src/core/midi_fx.cpp
