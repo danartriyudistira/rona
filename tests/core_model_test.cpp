@@ -3079,3 +3079,63 @@ TEST_CASE("Resolume-style Mirror, Cloner, and Kaleidoscope effects and Cloner no
         REQUIRE(err.empty());
     }
 }
+
+TEST_CASE("DAW MIDI Clip fixes: probability chance, bidirectional drum GM mapping, and x2 duplicate loop") {
+    SECTION("Deterministic note probability (chance) agrees across blocks and follows expected distribution") {
+        for (int pass = 0; pass < 32; ++pass) {
+            REQUIRE(midiClipNotePassesChance(1.0f, pass, 0, 60));
+            REQUIRE_FALSE(midiClipNotePassesChance(0.0f, pass, 0, 60));
+            // Same (pass, noteIdx, pitch) must always evaluate identically across NoteOn and NoteOff blocks
+            const bool a = midiClipNotePassesChance(0.5f, pass, 3, 42);
+            const bool b = midiClipNotePassesChance(0.5f, pass, 3, 42);
+            REQUIRE(a == b);
+        }
+        int hits = 0;
+        for (int pass = 0; pass < 400; ++pass) {
+            if (midiClipNotePassesChance(0.5f, pass, 1, 60)) ++hits;
+        }
+        REQUIRE(hits > 140);
+        REQUIRE(hits < 260);
+    }
+
+    SECTION("Bidirectional drum pad 0..15 <-> GM Drum 36..51 mapping works for drum_player, drum_synth, VST, and MIDI Out") {
+        // Drum Grid (viewMode=1) pad 0 (Kick), pad 5 (Snare), pad 2 (CH), pad 3 (OH) -> GM for VST/drum_synth/midi_out
+        REQUIRE(mapMidiClipPitchForInstrument(0, 1, "vst") == 36);
+        REQUIRE(mapMidiClipPitchForInstrument(5, 1, "drum_synth") == 38);
+        REQUIRE(mapMidiClipPitchForInstrument(2, 1, "midi_out") == 42);
+        REQUIRE(mapMidiClipPitchForInstrument(3, 1, "vst") == 46);
+
+        // GM Drum notes -> 0..15 pads for 808 drum_player
+        REQUIRE(mapMidiClipPitchForInstrument(36, 1, "drum_player") == 0);
+        REQUIRE(mapMidiClipPitchForInstrument(38, 1, "drum_player") == 5);
+        REQUIRE(mapMidiClipPitchForInstrument(42, 1, "drum_player") == 2);
+        REQUIRE(mapMidiClipPitchForInstrument(46, 1, "drum_player") == 3);
+
+        // Piano Roll (viewMode=0) low MIDI notes on melodic synths/VSTs remain untouched
+        REQUIRE(mapMidiClipPitchForInstrument(12, 0, "vst") == 12);
+        REQUIRE(mapMidiClipPitchForInstrument(60, 0, "poly_synth") == 60);
+    }
+
+    SECTION("duplicateMidiClipLoop (x2) doubles loop length and copies notes into second half up to 64 beats") {
+        MidiClipData src;
+        src.length_beats = 4.0f;
+        src.notes = {
+            {60, 0.0, 1.0, 0.9f, 1.0f},
+            {64, 2.0, 0.5, 0.8f, 0.75f},
+        };
+        const MidiClipData x2 = duplicateMidiClipLoop(src, 64.0f);
+        REQUIRE(x2.length_beats == Catch::Approx(8.0f));
+        REQUIRE(x2.notes.size() == 4);
+        REQUIRE(x2.notes[2].pitch == 60);
+        REQUIRE(x2.notes[2].start == Catch::Approx(4.0));
+        REQUIRE(x2.notes[3].pitch == 64);
+        REQUIRE(x2.notes[3].start == Catch::Approx(6.0));
+        REQUIRE(x2.notes[3].chance == Catch::Approx(0.75f));
+
+        // Capped at maxBeats = 64.0f (16 Bars)
+        MidiClipData maxClip = x2;
+        maxClip.length_beats = 64.0f;
+        const MidiClipData capped = duplicateMidiClipLoop(maxClip, 64.0f);
+        REQUIRE(capped.length_beats == Catch::Approx(64.0f));
+    }
+}

@@ -124,7 +124,11 @@ public:
 
     /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
     void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm);
-    void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn);
+    void syncLayerMasterBeat(double masterBeat, bool hardResync = false);
+    void seekLayerClipBeat(size_t layerIndex, double beat);
+    void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn,
+                             bool recordable = false);
+    size_t drainRecordedLayerMidi(RecordedLayerMidiEvent* outEvents, size_t maxEvents);
     double layerClipBeat(size_t layerIndex) const;
     std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
                                                           const std::string& pluginPath,

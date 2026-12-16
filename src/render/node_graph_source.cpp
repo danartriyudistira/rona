@@ -2814,8 +2814,11 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                         static_cast<long long>(std::floor(endBeat / loop)) + 1;
                     for (long long pass = firstPass; pass <= lastPass; ++pass) {
                         const double base = static_cast<double>(pass) * loop;
-                        for (const core::MidiClipNote& n : clipMidi->notes) {
+                        for (size_t ni = 0; ni < clipMidi->notes.size(); ++ni) {
+                            const core::MidiClipNote& n = clipMidi->notes[ni];
                             if (n.start < 0.0 || n.start >= loop) continue;
+                            if (!core::midiClipNotePassesChance(n.chance, pass, ni, n.pitch))
+                                continue;
                             const double onBeat = base + n.start;
                             const double offBeat = onBeat + std::max(0.01, n.length);
                             const int pt = std::clamp(n.pitch + stage.midiInTranspose, 0, 127);

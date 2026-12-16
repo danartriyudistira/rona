@@ -960,14 +960,44 @@ void AudioEngine::setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm)
 #endif
 }
 
-void AudioEngine::triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn) {
+void AudioEngine::syncLayerMasterBeat(double masterBeat, bool hardResync) {
 #if defined(RONA_HAVE_OBS)
-    engine().layerSynth().triggerAuditionNote(layerIndex, pitch, velocity, noteOn);
+    engine().layerSynth().syncMasterBeat(masterBeat, hardResync);
+#else
+    (void)masterBeat;
+    (void)hardResync;
+#endif
+}
+
+void AudioEngine::seekLayerClipBeat(size_t layerIndex, double beat) {
+#if defined(RONA_HAVE_OBS)
+    engine().layerSynth().seekLayerClipBeat(layerIndex, beat);
+#else
+    (void)layerIndex;
+    (void)beat;
+#endif
+}
+
+void AudioEngine::triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn,
+                                      bool recordable) {
+#if defined(RONA_HAVE_OBS)
+    engine().layerSynth().triggerAuditionNote(layerIndex, pitch, velocity, noteOn, recordable);
 #else
     (void)layerIndex;
     (void)pitch;
     (void)velocity;
     (void)noteOn;
+    (void)recordable;
+#endif
+}
+
+size_t AudioEngine::drainRecordedLayerMidi(RecordedLayerMidiEvent* outEvents, size_t maxEvents) {
+#if defined(RONA_HAVE_OBS)
+    return engine().layerSynth().drainRecordedMidi(outEvents, maxEvents);
+#else
+    (void)outEvents;
+    (void)maxEvents;
+    return 0;
 #endif
 }
 

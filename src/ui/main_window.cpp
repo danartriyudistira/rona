@@ -94,6 +94,7 @@
 #include "core/transform.h"
 #include "media/proxy.h"
 #include "platform/midi_input.h"
+#include "platform/midi_output.h"
 #include "platform/paths.h"
 #include "platform/vst_host.h"
 #include "core/source_catalog.h"
@@ -1596,6 +1597,7 @@ void MainWindow::buildUi() {
     connect(tap, &QPushButton::clicked, this, [this] {
         const float bpm = clock_.tap(time_);
         bpmBox_->setValue(bpm);
+        render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
     });
     bar->addWidget(tap);
 
@@ -2176,6 +2178,19 @@ void MainWindow::buildUi() {
         layerInstrumentCombo_->addItem(QStringLiteral("Poly / Acid Synth"), QStringLiteral("poly_synth"));
         layerInstrumentCombo_->addItem(QStringLiteral("Karplus-Strong Pluck"), QStringLiteral("karplus_strong"));
         layerInstrumentCombo_->addItem(QStringLiteral("Metallic Gamelan"), QStringLiteral("metallic"));
+        {
+            const auto midiDevs = MidiOutput::instance().devices();
+            if (midiDevs.empty()) {
+                layerInstrumentCombo_->addItem(QStringLiteral("External MIDI Out (Default)"),
+                                               QStringLiteral("midi_out:default"));
+            } else {
+                for (const std::string& md : midiDevs) {
+                    layerInstrumentCombo_->addItem(
+                        QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(md)),
+                        QStringLiteral("midi_out:") + QString::fromStdString(md));
+                }
+            }
+        }
         for (const auto& vp : VstHostManager::instance().availablePlugins(false)) {
             layerInstrumentCombo_->addItem(
                 QStringLiteral("VST: %1").arg(QString::fromStdString(vp.name)),
@@ -2315,6 +2330,13 @@ void MainWindow::buildUi() {
                             l.instrument.plugin_name =
                                 layerInstrumentCombo_->itemText(index).toStdString();
                             l.instrument.state_b64.clear();
+                        } else if (token.startsWith(QStringLiteral("midi_out:"))) {
+                            l.instrument.kind = "midi_out";
+                            l.instrument.plugin_path = token.mid(9).toStdString();
+                            l.instrument.plugin_name =
+                                layerInstrumentCombo_->itemText(index).toStdString();
+                            l.instrument.state_b64.clear();
+                            if (l.instrument.midi_channel <= 0) l.instrument.midi_channel = 1;
                         } else {
                             l.instrument.kind = token.toStdString();
                             l.instrument.plugin_path.clear();
@@ -2673,6 +2695,7 @@ void MainWindow::buildUi() {
     midiClipPanel_->onCommitMidiClip = [this](uint64_t clipId, const core::MidiClipData& data,
                                               bool pushUndo) {
         bool isPureMidi = false;
+        bool isNodesClip = false;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             for (auto& layer : comp_.layers) {
@@ -2680,11 +2703,26 @@ void MainWindow::buildUi() {
                     if (!slot || slot->id != clipId) continue;
                     slot->midi_clip = data;
                     isPureMidi = core::isPureMidiClipSource(slot->source);
+                    isNodesClip = (slot->source.value("id", std::string()) == "rona_nodes");
                     if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                         mix_.preview.clip = *slot;
                 }
             }
         }
+#if defined(RONA_HAVE_OBS)
+        // Push committed MIDI Clip edits immediately to any live / preview `rona_nodes` source
+        // so `MIDI In` ("midi_in") visual/synth patches update without needing a retrigger!
+        if (isNodesClip && clipId != 0) {
+            for (bool prev : {false, true}) {
+                if (void* raw = render::acquireSource(clipId, prev)) {
+                    render::setNodeGraphClipMidi(raw, data);
+                    obs_source_release(static_cast<obs_source_t*>(raw));
+                }
+            }
+        }
+#else
+        (void)isNodesClip;
+#endif
         if (isPureMidi) {
             setClipThumbnailImage(clipId, MidiClipPanel::renderPoster(data).toImage());
         }
@@ -2721,7 +2759,50 @@ void MainWindow::buildUi() {
     midiClipPanel_->onAuditionNote = [](int layer, int pitch, float vel, bool on) {
         if (layer >= 0)
             render::AudioEngine::instance().triggerAuditionNote(
-                static_cast<size_t>(layer), pitch, vel, on);
+                static_cast<size_t>(layer), pitch, vel, on, false);
+    };
+    midiClipPanel_->onComputerMidiNote = [](int layer, int pitch, float vel, bool on) {
+        if (layer >= 0)
+            render::AudioEngine::instance().triggerAuditionNote(
+                static_cast<size_t>(layer), pitch, vel, on, true);
+    };
+    midiClipPanel_->onToggleClipPlay = [this](int layer, int col) {
+        if (layer < 0 || col < 0) return;
+        bool alreadyActive = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (static_cast<size_t>(layer) < mix_.layers.size() &&
+                mix_.layers[static_cast<size_t>(layer)].active &&
+                static_cast<int>(*mix_.layers[static_cast<size_t>(layer)].active) == col) {
+                alreadyActive = true;
+            }
+        }
+        if (alreadyActive) {
+            ejectLayer(layer);
+        } else {
+            selectCell(layer, col);
+            trigger(layer, col);
+            setPreview(layer, col);
+        }
+        refreshMidiClipPanel();
+    };
+    midiClipPanel_->onSeekClipBeat = [this](int layer, int col, double beat) {
+        if (layer < 0 || col < 0) return;
+        bool alreadyActive = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (static_cast<size_t>(layer) < mix_.layers.size() &&
+                mix_.layers[static_cast<size_t>(layer)].active &&
+                static_cast<int>(*mix_.layers[static_cast<size_t>(layer)].active) == col) {
+                alreadyActive = true;
+            }
+        }
+        if (!alreadyActive) {
+            selectCell(layer, col);
+            trigger(layer, col);
+            setPreview(layer, col);
+        }
+        render::AudioEngine::instance().seekLayerClipBeat(static_cast<size_t>(layer), beat);
     };
     midiClipDock_ =
         makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
@@ -5061,20 +5142,47 @@ void MainWindow::tick() {
     gateNativeAudio();
     if (prof) profGate = profMs();
 
+    render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), false);
+
     if (time_ >= nextMidiPollAt_) {
         nextMidiPollAt_ = time_ + 2.0;
         MidiInput::instance().pollDevices();
     }
-    if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible() && selectedLayer_ >= 0) {
-        bool layerPlaying = false;
+    {
+        std::array<render::RecordedLayerMidiEvent, 64> recBuf{};
+        const size_t recCount =
+            render::AudioEngine::instance().drainRecordedLayerMidi(recBuf.data(), recBuf.size());
+        if (recCount > 0 && midiClipPanel_ && midiClipPanel_->isRecordArmed()) {
+            for (size_t ri = 0; ri < recCount; ++ri) {
+                const auto& ev = recBuf[ri];
+                midiClipPanel_->ingestRecordedMidi(static_cast<int>(ev.layerIndex), ev.pitch,
+                                                   ev.velocity / 127.0f, ev.noteOn,
+                                                   ev.clipBeatPos);
+            }
+        }
+    }
+    if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible()) {
+        int edLay = lastCell_ ? lastCell_->first : selectedLayer_;
+        int edCol = lastCell_ ? lastCell_->second : selectedColumn_;
+        bool editedClipPlaying = false;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (selectedLayer_ < static_cast<int>(mix_.layers.size()))
-                layerPlaying = mix_.layers[static_cast<size_t>(selectedLayer_)].active.has_value();
+            if (edLay >= 0 && edLay < static_cast<int>(mix_.layers.size()) &&
+                edLay < static_cast<int>(comp_.layers.size()) && edCol >= 0) {
+                const auto& rt = mix_.layers[static_cast<size_t>(edLay)];
+                if (rt.active && static_cast<int>(*rt.active) == edCol) {
+                    const auto& clips = comp_.layers[static_cast<size_t>(edLay)].clips;
+                    if (edCol < static_cast<int>(clips.size()) && clips[static_cast<size_t>(edCol)]) {
+                        editedClipPlaying = (clips[static_cast<size_t>(edCol)]->direction != 2);
+                    }
+                }
+            }
         }
-        midiClipPanel_->setPlayheadBeat(
-            render::AudioEngine::instance().layerClipBeat(static_cast<size_t>(selectedLayer_)),
-            layerPlaying);
+        if (edLay >= 0) {
+            midiClipPanel_->setPlayheadBeat(
+                render::AudioEngine::instance().layerClipBeat(static_cast<size_t>(edLay)),
+                editedClipPlaying);
+        }
     }
 
     if (prof) {
@@ -5217,6 +5325,24 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         selectCell(layer, column);
         showPanelDock(midiClipDock_);
     });
+    {
+        bool isNodes = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()) &&
+                column >= 0 && column < static_cast<int>(comp_.layers[layer].clips.size()) &&
+                comp_.layers[layer].clips[column]) {
+                isNodes =
+                    (comp_.layers[layer].clips[column]->source.value("id", std::string()) ==
+                     "rona_nodes");
+            }
+        }
+        if (isNodes) {
+            QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editor…"));
+            connect(openNodesAct, &QAction::triggered, this,
+                    [this, layer, column] { openNodeEditor(layer, column); });
+        }
+    }
     QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visual…"));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
         showAttachVisualMenu(layer, column, globalPos);
@@ -9146,6 +9272,7 @@ void MainWindow::closeNodeEditor() {
 void MainWindow::openClipEditor(int layer, int column) {
     std::string sourceId;
     std::string sourceType;
+    bool hasMidiClipNotes = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -9154,8 +9281,9 @@ void MainWindow::openClipEditor(int layer, int column) {
         const core::Clip& clip = *clips[column];
         sourceId = clip.source.value("id", std::string());
         sourceType = clip.source.value("type", std::string());
+        hasMidiClipNotes = !clip.midi_clip.notes.empty();
     }
-    if (sourceType == "midi_clip" || sourceId == "rona_midi_clip") {
+    if (sourceType == "midi_clip" || sourceId == "rona_midi_clip" || hasMidiClipNotes) {
         selectCell(layer, column);
         showPanelDock(midiClipDock_);
         return;
@@ -10033,6 +10161,18 @@ void MainWindow::refreshLayerPanel() {
                                          : QString::fromStdString(layer.instrument.plugin_name);
                 layerInstrumentCombo_->insertItem(layerInstrumentCombo_->count() - 1,
                                                   QStringLiteral("VST: %1").arg(disp), token);
+                idx = layerInstrumentCombo_->count() - 2;
+            }
+            layerInstrumentCombo_->setCurrentIndex(std::max(0, idx));
+        } else if (layer.instrument.kind == "midi_out") {
+            const std::string dev =
+                layer.instrument.plugin_path.empty() ? "default" : layer.instrument.plugin_path;
+            const QString token = QStringLiteral("midi_out:") + QString::fromStdString(dev);
+            int idx = layerInstrumentCombo_->findData(token);
+            if (idx < 0) {
+                layerInstrumentCombo_->insertItem(
+                    layerInstrumentCombo_->count() - 1,
+                    QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(dev)), token);
                 idx = layerInstrumentCombo_->count() - 2;
             }
             layerInstrumentCombo_->setCurrentIndex(std::max(0, idx));
@@ -15080,6 +15220,11 @@ void MainWindow::refreshMidiClipPanel() {
                 lModel.clips[static_cast<size_t>(col)]) {
                 const core::Clip& clip = *lModel.clips[static_cast<size_t>(col)];
                 pctx.hasClip = true;
+                if (static_cast<size_t>(lay) < mix_.layers.size() &&
+                    mix_.layers[static_cast<size_t>(lay)].active &&
+                    static_cast<int>(*mix_.layers[static_cast<size_t>(lay)].active) == col) {
+                    pctx.isPlaying = (clip.direction != 2);
+                }
                 pctx.clipId = clip.id;
                 pctx.clipName = clip.name;
                 pctx.midi = clip.midi_clip;

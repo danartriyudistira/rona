@@ -92,6 +92,101 @@ inline json makePureMidiClipSource() {
     return json{{"type", "midi_clip"}, {"id", "rona_midi_clip"}};
 }
 
+/// Deterministic per-loop-pass probability check for `MidiClipNote::chance` (`[0..1]`).
+/// Pure function of `(passIndex, noteIndex, pitch)` so `NoteOn` and `NoteOff` across blocks agree 100%.
+inline bool midiClipNotePassesChance(float chance, long long passIndex, size_t noteIndex, int pitch) {
+    if (chance >= 0.999f) return true;
+    if (chance <= 0.001f) return false;
+    uint64_t z = static_cast<uint64_t>(passIndex) * 0x9E3779B97F4A7C15ULL ^
+                 (static_cast<uint64_t>(noteIndex) * 0xBF58476D1CE4E5B9ULL) ^
+                 (static_cast<uint64_t>(pitch & 0xFF) * 0x94D049BB133111EBULL) ^
+                 0x517CC1B727220A95ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31);
+    const float u = static_cast<float>((z >> 40) & 0xFFFFFFULL) * (1.0f / 16777216.0f);
+    return u < chance;
+}
+
+/// Maps General MIDI Drum pitches (35..57) onto Rona's 16 `drum_player` pad indices (0..15).
+inline int gmDrumToPad16(int rawPitch) {
+    if (rawPitch < 35) return std::clamp(rawPitch, 0, 127);
+    switch (rawPitch) {
+    case 35: return 4;
+    case 36: return 0;
+    case 37: return 10;
+    case 38: return 5;
+    case 39: return 1;
+    case 40: return 13;
+    case 41: case 43: return 8;
+    case 42: return 2;
+    case 44: return 6;
+    case 45: case 47: case 48: case 50: return 12;
+    case 46: return 3;
+    case 49: case 52: case 55: case 57: return 11;
+    case 51: case 53: case 59: return 14;
+    default: return 7;
+    }
+}
+
+/// Maps Rona's 16 Drum Grid pad indices (0..15) onto standard General MIDI Drum notes (35..56)
+/// so VST3/VST2 Drum Plugins, `drum_synth`, and External MIDI Out trigger the expected kit pieces.
+inline int pad16ToGmDrum(int padIndex) {
+    switch (padIndex) {
+    case 0: return 36;  // Kick 1 (C1)
+    case 1: return 39;  // Clap (D#1)
+    case 2: return 42;  // Closed Hi-Hat (F#1)
+    case 3: return 46;  // Open Hi-Hat (A#1)
+    case 4: return 35;  // Sub / Acoustic Kick (B0)
+    case 5: return 38;  // Snare 1 (D1)
+    case 6: return 44;  // Pedal Hi-Hat (G#1)
+    case 7: return 56;  // Cowbell / Perc (G#2)
+    case 8: return 41;  // Low Tom (F1)
+    case 9: return 37;  // Side Stick / Rim (C#1)
+    case 10: return 37; // Clave / Rim (C#1)
+    case 11: return 49; // Crash Cymbal (C#2)
+    case 12: return 45; // Mid Tom (A1)
+    case 13: return 40; // Electric Snare (E1)
+    case 14: return 51; // Ride Cymbal (D#2)
+    case 15: return 50; // High Tom (D2)
+    default: return std::clamp(padIndex, 0, 127);
+    }
+}
+
+/// Bidirectional drum pitch mapper between `drum_player` (0..15 pads) and GM Drum instruments
+/// (`drum_synth`, `vst`, `midi_out`) when `viewMode == 1` (Drum Grid).
+inline int mapMidiClipPitchForInstrument(int rawPitch, int viewMode,
+                                         const std::string& instrumentKind) {
+    if (instrumentKind == "drum_player") {
+        return gmDrumToPad16(rawPitch);
+    }
+    if (viewMode == 1 && rawPitch >= 0 && rawPitch < 16 &&
+        (instrumentKind == "drum_synth" || instrumentKind == "vst" ||
+         instrumentKind == "midi_out")) {
+        return pad16ToGmDrum(rawPitch);
+    }
+    return std::clamp(rawPitch, 0, 127);
+}
+
+/// Ableton/Bitwig-style `×2 Duplicate Loop`: doubles `length_beats` (up to `maxBeats`) and copies
+/// all notes in `[0, L)` into `[L, 2L)`.
+inline MidiClipData duplicateMidiClipLoop(const MidiClipData& src, float maxBeats = 64.0f) {
+    MidiClipData out = src;
+    const double curLen = std::max(0.5, static_cast<double>(src.length_beats));
+    if (curLen * 2.0 > static_cast<double>(maxBeats) + 1e-4) return out;
+    out.length_beats = static_cast<float>(curLen * 2.0);
+    out.notes.reserve(src.notes.size() * 2);
+    for (const MidiClipNote& n : src.notes) {
+        if (n.start >= 0.0 && n.start < curLen) {
+            MidiClipNote copy = n;
+            copy.start += curLen;
+            copy.length = std::min(copy.length, curLen * 2.0 - copy.start);
+            out.notes.push_back(copy);
+        }
+    }
+    return out;
+}
+
 void to_json(json& j, const MidiClipNote& v);
 void from_json(const json& j, MidiClipNote& v);
 void to_json(json& j, const MidiClipData& v);

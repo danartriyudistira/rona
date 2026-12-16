@@ -14,6 +14,7 @@
 #include "core/syntetika_modules.h"
 #include "media/audio_fft.h"
 #include "platform/midi_input.h"
+#include "platform/midi_output.h"
 
 namespace rona::render {
 namespace {
@@ -34,6 +35,12 @@ struct AuditionEvent {
     uint8_t pitch = 60;
     uint8_t velocity = 100;
     bool noteOn = true;
+    bool recordable = false;
+};
+
+struct SeekBeatEvent {
+    size_t layerIndex = 0;
+    double beat = 0.0;
 };
 
 struct LayerFxRuntime {
@@ -97,6 +104,24 @@ struct LayerSynthEngine::Impl {
     std::atomic<uint32_t> audWrite{0};
     std::atomic<uint32_t> audRead{0};
 
+    // Lock-free seek ring (UI Beat Ruler scrub -> Audio thread)
+    static constexpr size_t kSeekRingSize = 32;
+    std::array<SeekBeatEvent, kSeekRingSize> seekRing{};
+    std::atomic<uint32_t> seekWrite{0};
+    std::atomic<uint32_t> seekRead{0};
+
+    // Lock-free recorded live MIDI ring (Audio thread -> UI Overdub recorder)
+    static constexpr size_t kRecRingSize = 256;
+    std::array<RecordedLayerMidiEvent, kRecRingSize> recRing{};
+    std::atomic<uint32_t> recWrite{0};
+    std::atomic<uint32_t> recRead{0};
+
+    // Master BeatClock synchronization anchor
+    std::atomic<double> pendingMasterBeat{-1.0};
+    std::atomic<bool> pendingHardResync{false};
+    double engineMasterBeat = 0.0;
+    bool engineMasterInit = false;
+
     // Lock-free UI playhead feedback per layer (up to 64 layers)
     static constexpr size_t kMaxPlayheadLayers = 64;
     std::array<std::atomic<double>, kMaxPlayheadLayers> uiLayerBeat{};
@@ -150,7 +175,7 @@ struct LayerSynthEngine::Impl {
             v.boundKind = spec.kind;
             v.lastParamsHash = 0;
         }
-        if (spec.kind == "none" || spec.kind == "vst") return;
+        if (spec.kind == "none" || spec.kind == "vst" || spec.kind == "midi_out") return;
         const bool needConfigure = (v.lastParamsHash != paramsHash);
 
         if (spec.kind == "drum_player") {
@@ -270,8 +295,25 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm)
     impl_->published = std::move(next);
 }
 
+void LayerSynthEngine::syncMasterBeat(double masterBeat, bool hardResync) {
+    impl_->pendingMasterBeat.store(masterBeat, std::memory_order_relaxed);
+    if (hardResync) {
+        impl_->pendingHardResync.store(true, std::memory_order_release);
+    }
+}
+
+void LayerSynthEngine::seekLayerClipBeat(size_t layerIndex, double beat) {
+    const uint32_t w = impl_->seekWrite.load(std::memory_order_relaxed);
+    const uint32_t r = impl_->seekRead.load(std::memory_order_acquire);
+    if (w - r >= Impl::kSeekRingSize - 1) return;
+    SeekBeatEvent& slot = impl_->seekRing[w % Impl::kSeekRingSize];
+    slot.layerIndex = layerIndex;
+    slot.beat = std::max(0.0, beat);
+    impl_->seekWrite.store(w + 1, std::memory_order_release);
+}
+
 void LayerSynthEngine::triggerAuditionNote(size_t layerIndex, int pitch, float velocity,
-                                           bool noteOn) {
+                                           bool noteOn, bool recordable) {
     const uint32_t w = impl_->audWrite.load(std::memory_order_relaxed);
     const uint32_t r = impl_->audRead.load(std::memory_order_acquire);
     if (w - r >= Impl::kAudRingSize - 1) return;
@@ -280,7 +322,21 @@ void LayerSynthEngine::triggerAuditionNote(size_t layerIndex, int pitch, float v
     slot.pitch = static_cast<uint8_t>(std::clamp(pitch, 0, 127));
     slot.velocity = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(velocity * 127.0f)), 1, 127));
     slot.noteOn = noteOn;
+    slot.recordable = recordable;
     impl_->audWrite.store(w + 1, std::memory_order_release);
+}
+
+size_t LayerSynthEngine::drainRecordedMidi(RecordedLayerMidiEvent* outEvents, size_t maxEvents) {
+    if (!outEvents || maxEvents == 0) return 0;
+    size_t count = 0;
+    while (count < maxEvents) {
+        const uint32_t r = impl_->recRead.load(std::memory_order_relaxed);
+        const uint32_t w = impl_->recWrite.load(std::memory_order_acquire);
+        if (r == w) break;
+        outEvents[count++] = impl_->recRing[r % Impl::kRecRingSize];
+        impl_->recRead.store(r + 1, std::memory_order_release);
+    }
+    return count;
 }
 
 double LayerSynthEngine::layerClipBeat(size_t layerIndex) const {
@@ -346,6 +402,16 @@ int LayerSynthEngine::renderBlock(
         d.audRead.store(r + 1, std::memory_order_release);
     }
 
+    std::array<SeekBeatEvent, 16> seekEvents{};
+    size_t seekCount = 0;
+    while (seekCount < seekEvents.size()) {
+        const uint32_t r = d.seekRead.load(std::memory_order_relaxed);
+        const uint32_t w = d.seekWrite.load(std::memory_order_acquire);
+        if (r == w) break;
+        seekEvents[seekCount++] = d.seekRing[r % Impl::kSeekRingSize];
+        d.seekRead.store(r + 1, std::memory_order_release);
+    }
+
     size_t maxLayerIdx = 0;
     for (const auto& tr : snap->tracks) maxLayerIdx = std::max(maxLayerIdx, tr.layerIndex);
     if (d.voices.size() <= maxLayerIdx) d.voices.resize(maxLayerIdx + 1);
@@ -356,14 +422,48 @@ int LayerSynthEngine::renderBlock(
     const double beatsPerFrame = (bpm / 60.0) / srDouble;
     const double blockBeats = beatsPerFrame * nFrames;
 
+    // Sample-accurate 48 kHz master beat clock with TAP / Resync support
+    const bool hardResync = d.pendingHardResync.exchange(false, std::memory_order_acq_rel);
+    const double uiMaster = d.pendingMasterBeat.load(std::memory_order_relaxed);
+    if (!d.engineMasterInit && uiMaster >= 0.0) {
+        d.engineMasterBeat = uiMaster;
+        d.engineMasterInit = true;
+    } else if (hardResync && uiMaster >= 0.0) {
+        d.engineMasterBeat = uiMaster;
+    }
+
+    bool anyOtherLayerAlreadyPlaying = false;
+    for (const LayerTrackSpec& trCheck : snap->tracks) {
+        if (trCheck.layerIndex < d.voices.size() && d.voices[trCheck.layerIndex].wasPlaying &&
+            trCheck.playing && trCheck.activeClipId != 0) {
+            anyOtherLayerAlreadyPlaying = true;
+            break;
+        }
+    }
+
+    auto pushRecordedEvent = [&](size_t layerIdx, int rawPitch, int vel7, bool noteOn, double beatPos) {
+        const uint32_t w = d.recWrite.load(std::memory_order_relaxed);
+        const uint32_t r = d.recRead.load(std::memory_order_acquire);
+        if (w - r >= Impl::kRecRingSize - 1) return;
+        RecordedLayerMidiEvent& slot = d.recRing[w % Impl::kRecRingSize];
+        slot.layerIndex = layerIdx;
+        slot.pitch = static_cast<uint8_t>(std::clamp(rawPitch, 0, 127));
+        slot.velocity = static_cast<uint8_t>(std::clamp(vel7, 0, 127));
+        slot.noteOn = noteOn && vel7 > 0;
+        slot.clipBeatPos = beatPos;
+        d.recWrite.store(w + 1, std::memory_order_release);
+    };
+
     int activeTracks = 0;
 
     for (const LayerTrackSpec& tr : snap->tracks) {
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash);
 
-        const bool hasInst = tr.instrument.active() &&
-                             (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
+        const bool isExternalMidiOut = (tr.instrument.kind == "midi_out");
+        const bool hasInst =
+            tr.instrument.active() &&
+            (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
         if (!hasInst) {
             voice.clipHeldNotes.fill(0);
             voice.wasPlaying = false;
@@ -413,13 +513,26 @@ int LayerSynthEngine::renderBlock(
             d.vstMidiScratch.push_back(vev);
         };
 
-        // 1. Seamless Multi-Clip Handover + Pause/Stop Flush on the same Layer:
-        // Release any held notes from the outgoing or paused clip without resetting the instrument!
+        const int clipViewMode = tr.midiClip ? tr.midiClip->view_mode : 0;
+        const double loopLen =
+            tr.midiClip ? std::max(0.25, static_cast<double>(tr.midiClip->length_beats)) : 4.0;
+
+        // Check explicit Beat Ruler scrub / seek requests for this layer
+        bool hasSeek = false;
+        double seekBeatTarget = 0.0;
+        for (size_t s = 0; s < seekCount; ++s) {
+            if (seekEvents[s].layerIndex == tr.layerIndex) {
+                hasSeek = true;
+                seekBeatTarget = seekEvents[s].beat;
+            }
+        }
+
+        // 1. Seamless Multi-Clip Handover + Pause/Stop + TAP Resync + Beat Ruler Scrub Flush:
         const bool clipChanged =
             (tr.activeClipId != voice.currentClipId || tr.clipGeneration != voice.currentGeneration);
         const bool pausedOrEjected =
             (voice.wasPlaying && !tr.playing) || (tr.activeClipId == 0 && voice.currentClipId != 0);
-        if (clipChanged || pausedOrEjected) {
+        if (clipChanged || pausedOrEjected || hardResync || hasSeek) {
             for (int p = 0; p < 128; ++p) {
                 if (voice.clipHeldNotes[static_cast<size_t>(p)]) {
                     pushMidiEvent(0, false, p, 0);
@@ -429,7 +542,28 @@ int LayerSynthEngine::renderBlock(
             if (clipChanged) {
                 voice.currentClipId = tr.activeClipId;
                 voice.currentGeneration = tr.clipGeneration;
-                voice.clipBeatPos = 0.0;
+                if (tr.playing && tr.activeClipId != 0) {
+                    if (anyOtherLayerAlreadyPlaying) {
+                        // Phase-lock new clip onto the sample-accurate master beat grid!
+                        voice.clipBeatPos = std::fmod(std::max(0.0, d.engineMasterBeat), loopLen);
+                    } else {
+                        // First active DAW clip anchors the master beat grid at beat 0.0!
+                        voice.clipBeatPos = 0.0;
+                        d.engineMasterBeat = 0.0;
+                        anyOtherLayerAlreadyPlaying = true;
+                    }
+                } else {
+                    voice.clipBeatPos = 0.0;
+                }
+            }
+            if (hardResync && tr.playing && tr.activeClipId != 0) {
+                voice.clipBeatPos = std::fmod(std::max(0.0, d.engineMasterBeat), loopLen);
+            }
+            if (hasSeek) {
+                voice.clipBeatPos = std::fmod(std::max(0.0, seekBeatTarget), loopLen);
+                if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+                    d.uiLayerBeat[tr.layerIndex].store(voice.clipBeatPos, std::memory_order_relaxed);
+                }
             }
         }
         voice.wasPlaying = tr.playing && (tr.activeClipId != 0);
@@ -437,41 +571,23 @@ int LayerSynthEngine::renderBlock(
         // 2. Schedule sample-accurate notes from the active Clip's `MidiClipData`
         const double blockStartBeat = voice.clipBeatPos;
         if (tr.playing && tr.activeClipId != 0 && tr.midiClip && !tr.midiClip->notes.empty()) {
-            const double loopLen = std::max(0.25, static_cast<double>(tr.midiClip->length_beats));
             const double b0 = blockStartBeat;
             const double b1 = blockStartBeat + blockBeats;
 
             const long long firstPass = static_cast<long long>(std::floor(b0 / loopLen)) - 1;
             const long long lastPass = static_cast<long long>(std::floor(b1 / loopLen)) + 1;
 
-            // Translate drums (GM 35..51) -> 0..15 pads automatically if using `drum_player` and notes >= 35
-            const bool mapGmToPads = (tr.instrument.kind == "drum_player");
-            auto mapClipPitch = [&](int rawPitch) {
-                if (!mapGmToPads || rawPitch < 35) return rawPitch;
-                switch (rawPitch) {
-                case 35: return 4;
-                case 36: return 0;
-                case 37: return 10;
-                case 38: return 5;
-                case 39: return 1;
-                case 40: return 13;
-                case 41: case 43: return 8;
-                case 42: return 2;
-                case 44: return 6;
-                case 45: case 47: case 48: case 50: return 12;
-                case 46: return 3;
-                case 49: case 52: case 55: case 57: return 11;
-                default: return 7;
-                }
-            };
-
             for (long long pass = firstPass; pass <= lastPass; ++pass) {
                 const double base = static_cast<double>(pass) * loopLen;
-                for (const core::MidiClipNote& n : tr.midiClip->notes) {
+                for (size_t ni = 0; ni < tr.midiClip->notes.size(); ++ni) {
+                    const core::MidiClipNote& n = tr.midiClip->notes[ni];
                     if (n.start < 0.0 || n.start >= loopLen) continue;
+                    if (!core::midiClipNotePassesChance(n.chance, pass, ni, n.pitch)) continue;
+
                     const double onBeat = base + n.start;
                     const double offBeat = onBeat + std::max(0.01, n.length);
-                    const int mappedPitch = std::clamp(mapClipPitch(n.pitch), 0, 127);
+                    const int mappedPitch = core::mapMidiClipPitchForInstrument(
+                        n.pitch, clipViewMode, tr.instrument.kind);
 
                     if (onBeat >= b0 && onBeat < b1) {
                         const uint32_t off = static_cast<uint32_t>(
@@ -494,6 +610,10 @@ int LayerSynthEngine::renderBlock(
             }
         } else if (tr.playing) {
             voice.clipBeatPos += blockBeats;
+            if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+                d.uiLayerBeat[tr.layerIndex].store(std::fmod(voice.clipBeatPos, loopLen),
+                                                   std::memory_order_relaxed);
+            }
         }
 
         // Update `clipHeldNotes` in exact chronological + NoteOff-before-NoteOn order so
@@ -509,11 +629,16 @@ int LayerSynthEngine::renderBlock(
 
         const size_t clipEventCount = d.sampleMidiScratch.size();
 
-        // 3. Drain UI Audition Events targeting this layer
+        // 3. Drain UI Audition & Computer MIDI Keyboard Events targeting this layer
         for (size_t a = 0; a < audCount; ++a) {
             const AuditionEvent& ae = audEvents[a];
             if (ae.layerIndex != tr.layerIndex) continue;
-            pushMidiEvent(0, ae.noteOn, ae.pitch, ae.velocity);
+            const int mappedPitch = core::mapMidiClipPitchForInstrument(
+                ae.pitch, clipViewMode, tr.instrument.kind);
+            pushMidiEvent(0, ae.noteOn, mappedPitch, ae.velocity);
+            if (ae.recordable) {
+                pushRecordedEvent(tr.layerIndex, ae.pitch, ae.velocity, ae.noteOn, blockStartBeat);
+            }
         }
 
         // 4. Route Live WinMM Hardware MIDI Input when this layer is selected/armed
@@ -524,8 +649,18 @@ int LayerSynthEngine::renderBlock(
                 if (tr.instrument.midi_channel > 0 && tr.instrument.midi_channel != msgChan)
                     continue;
                 const uint8_t high = hm.status & 0xF0u;
-                if (high == 0x90u) pushMidiEvent(0, hm.data2 > 0, hm.data1, hm.data2);
-                else if (high == 0x80u) pushMidiEvent(0, false, hm.data1, 0);
+                if (high == 0x90u) {
+                    const bool isOn = (hm.data2 > 0);
+                    const int mappedPitch = core::mapMidiClipPitchForInstrument(
+                        hm.data1, clipViewMode, tr.instrument.kind);
+                    pushMidiEvent(0, isOn, mappedPitch, hm.data2);
+                    pushRecordedEvent(tr.layerIndex, hm.data1, hm.data2, isOn, blockStartBeat);
+                } else if (high == 0x80u) {
+                    const int mappedPitch = core::mapMidiClipPitchForInstrument(
+                        hm.data1, clipViewMode, tr.instrument.kind);
+                    pushMidiEvent(0, false, mappedPitch, 0);
+                    pushRecordedEvent(tr.layerIndex, hm.data1, 0, false, blockStartBeat);
+                }
             }
         }
 
@@ -534,6 +669,31 @@ int LayerSynthEngine::renderBlock(
                 sortScratchEvents();
             }
             voice.silentBlocks = 0;
+        }
+
+        // External WinMM Hardware / Loopback MIDI Output Track
+        if (isExternalMidiOut) {
+            if (!d.vstMidiScratch.empty()) {
+                const int outCh = (tr.instrument.midi_channel >= 1 && tr.instrument.midi_channel <= 16)
+                                      ? (tr.instrument.midi_channel - 1)
+                                      : ((clipViewMode == 1) ? 9 : 0); // Ch 10 default for Drum Grid!
+                std::string devName = tr.instrument.plugin_path;
+                if (devName.empty() || devName == "default") {
+                    const auto devs = MidiOutput::instance().devices();
+                    if (!devs.empty()) devName = devs.front();
+                }
+                if (!devName.empty()) {
+                    for (const VstMidiNoteEvent& me : d.vstMidiScratch) {
+                        const uint8_t bytes[3] = {
+                            static_cast<uint8_t>((me.status & 0xF0u) | (outCh & 0x0Fu)),
+                            static_cast<uint8_t>(me.data1 & 0x7Fu),
+                            static_cast<uint8_t>(me.data2 & 0x7Fu)};
+                        const double delaySec = static_cast<double>(me.sampleOffset) / srDouble;
+                        MidiOutput::instance().send(devName, bytes, 3, delaySec);
+                    }
+                }
+            }
+            continue;
         }
 
         // Auto-sleep CPU check for built-in instruments when completely idle
@@ -650,6 +810,7 @@ int LayerSynthEngine::renderBlock(
         }
     }
 
+    d.engineMasterBeat += blockBeats;
     return activeTracks;
 }
 

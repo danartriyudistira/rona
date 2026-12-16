@@ -3,31 +3,38 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <unordered_set>
 
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTextEdit>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include "platform/midi_output.h"
 #include "platform/vst_host.h"
 
 namespace rona::ui {
 
 // ============================================================================
-// MidiRollCanvas: Interactive Piano Roll + Drum Step Grid + Velocity Lane
+// MidiRollCanvas: DAW Piano Roll + Drum Step Grid + Velocity/Probability Lane
 // ============================================================================
 
 class MidiRollCanvas final : public QWidget {
@@ -35,8 +42,32 @@ public:
     explicit MidiRollCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setMinimumHeight(190);
+        setMinimumHeight(196);
         rebuildPitchRows();
+    }
+
+    void setDrawMode(bool drawMode) {
+        if (drawToolMode_ == drawMode) return;
+        drawToolMode_ = drawMode;
+        update();
+    }
+    bool isDrawMode() const { return drawToolMode_; }
+
+    void zoomHorizontalBy(double factor, double anchorNorm = 0.5) {
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double oldVis = loopBeats / zoomX_;
+        const double anchorBeat = scrollBeat_ + std::clamp(anchorNorm, 0.0, 1.0) * oldVis;
+        zoomX_ = std::clamp(zoomX_ * factor, 1.0, 16.0);
+        const double newVis = loopBeats / zoomX_;
+        scrollBeat_ = std::clamp(anchorBeat - std::clamp(anchorNorm, 0.0, 1.0) * newVis, 0.0,
+                                 std::max(0.0, loopBeats - newVis));
+        update();
+    }
+
+    void resetZoomFit() {
+        zoomX_ = 1.0;
+        scrollBeat_ = 0.0;
+        update();
     }
 
     void setClipState(bool hasClip, const core::MidiClipData& sourceData,
@@ -47,9 +78,9 @@ public:
         previewActive_ = (previewOrNull != nullptr);
         shownData_ = previewOrNull ? *previewOrNull : sourceData;
         drumVoices_ = drumVoices.empty() ? core::defaultDrumPadVoices(false) : drumVoices;
+        clampScroll();
         rebuildPitchRows();
         computeGhostMask();
-        // Prune out-of-range selections
         for (auto it = selection_.begin(); it != selection_.end();) {
             if (*it >= shownData_.notes.size()) it = selection_.erase(it);
             else ++it;
@@ -84,11 +115,14 @@ public:
 
     void setPlayhead(double beat, bool playing) {
         if (!playing && !playheadActive_) return;
-        if (playing && playheadActive_ && std::fabs(playheadBeat_ - beat) < 0.015) return;
+        if (playing && playheadActive_ && std::fabs(playheadBeat_ - beat) < 0.012) return;
         playheadBeat_ = beat;
         playheadActive_ = playing;
         update();
     }
+
+    double playheadBeat() const { return playheadBeat_; }
+    bool playheadActive() const { return playheadActive_; }
 
     std::vector<size_t> selectedIndices() const {
         std::vector<size_t> out(selection_.begin(), selection_.end());
@@ -105,6 +139,9 @@ public:
     std::function<void(const core::MidiClipData& nextData, bool pushUndo)> onNotesEdited;
     std::function<void(int pitch, float vel, bool on)> onAudition;
     std::function<void()> onSelectionChanged;
+    std::function<void(bool drawMode)> onDrawModeChanged;
+    std::function<void()> onTogglePlayRequested;
+    std::function<void(double beat)> onSeekBeatRequested;
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -130,46 +167,69 @@ protected:
             p.setFont(f);
             p.setPen(QColor("#7D8590"));
             p.drawText(box.adjusted(0, 18, 0, 0), Qt::AlignCenter,
-                       QStringLiteral("1 Layer = 1 Instrument / VST Track · Multiple MIDI Clips per Layer · No Node Editor Required"));
+                       QStringLiteral("1 Layer = 1 Instrument / VST / MIDI Out Track · Multiple MIDI Clips per Layer"));
             return;
         }
 
         const bool isDrum = (shownData_.view_mode == 1);
-        const int keyW = isDrum ? 104 : 46;
+        const int keyW = keyColumnWidth();
         const int gridLeft = keyW;
         const int gridW = std::max(40, width() - gridLeft);
         const int rollTop = kRulerH;
         const int velTop = std::max(rollTop + 40, height() - kVelLaneH);
         const int rollH = velTop - rollTop;
         const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double visBeats = visibleBeats();
+        const double viewEndBeat = scrollBeat_ + visBeats;
         const double stepBeats = gridStepBeats();
 
         const int visRows = std::max(1, rollH / rowH_);
         const int maxTop = std::max(0, static_cast<int>(rows_.size()) - visRows);
         topRowIdx_ = std::clamp(topRowIdx_, 0, maxTop);
 
-        // 1. Top Bar / Beat Ruler
+        // 1. Top Bar / Beat Ruler (+ Horizontal Zoom Overview Thumb when zoomed in)
         p.fillRect(QRect(0, 0, width(), kRulerH), QColor("#16191E"));
         p.setPen(QColor("#282D35"));
         p.drawLine(0, kRulerH - 1, width(), kRulerH - 1);
+
+        if (zoomX_ > 1.01) {
+            const QRect ovTrack(gridLeft, 1, gridW, 5);
+            p.fillRect(ovTrack, QColor("#0D0F13"));
+            const int thumbX =
+                gridLeft + static_cast<int>(std::lround((scrollBeat_ / loopBeats) * gridW));
+            const int thumbW =
+                std::max(16, static_cast<int>(std::lround((visBeats / loopBeats) * gridW)));
+            p.fillRect(QRect(thumbX, 1, std::min(thumbW, width() - thumbX), 5),
+                       QColor("#3E8E78"));
+        }
+
         QFont rf = p.font();
         rf.setPixelSize(9);
         rf.setBold(true);
         p.setFont(rf);
 
-        const int totalBeats = std::max(1, static_cast<int>(std::ceil(loopBeats)));
-        for (int b = 0; b <= totalBeats; ++b) {
-            const int x = gridLeft + static_cast<int>(std::lround((b / loopBeats) * gridW));
+        // Tool mode badge in top-left corner above Piano Keys
+        p.setPen(QColor("#7E8896"));
+        p.drawText(QRect(3, 0, keyW - 6, kRulerH), Qt::AlignCenter,
+                   drawToolMode_ ? QStringLiteral("DRAW") : QStringLiteral("SEL"));
+
+        const int firstBeatInt = std::max(0, static_cast<int>(std::floor(scrollBeat_)));
+        const int lastBeatInt =
+            std::min(static_cast<int>(std::ceil(loopBeats)), static_cast<int>(std::ceil(viewEndBeat)));
+        const double pxPerBeat = gridW / std::max(0.25, visBeats);
+        for (int b = firstBeatInt; b <= lastBeatInt; ++b) {
+            const int x = beatToX(static_cast<double>(b));
+            if (x < gridLeft - 2 || x > width() + 2) continue;
             const bool isBar = (b % 4 == 0);
-            p.setPen(isBar ? QColor("#495260") : QColor("#292E36"));
-            p.drawLine(x, isBar ? 2 : 10, x, kRulerH - 1);
-            if (isBar && b < totalBeats) {
-                p.setPen(QColor("#A3ACB9"));
-                p.drawText(QRect(x + 4, 0, 44, kRulerH), Qt::AlignLeft | Qt::AlignVCenter,
+            p.setPen(isBar ? QColor("#4E5868") : QColor("#292E36"));
+            p.drawLine(x, isBar ? 5 : 12, x, kRulerH - 1);
+            if (isBar && b < static_cast<int>(std::ceil(loopBeats))) {
+                p.setPen(QColor("#B6C0CE"));
+                p.drawText(QRect(x + 4, 4, 44, kRulerH - 4), Qt::AlignLeft | Qt::AlignVCenter,
                            QStringLiteral("%1").arg(b / 4 + 1));
-            } else if (!isBar && gridW / totalBeats >= 34 && b < totalBeats) {
-                p.setPen(QColor("#616975"));
-                p.drawText(QRect(x + 3, 0, 36, kRulerH), Qt::AlignLeft | Qt::AlignVCenter,
+            } else if (!isBar && pxPerBeat >= 32.0 && b < static_cast<int>(std::ceil(loopBeats))) {
+                p.setPen(QColor("#66707E"));
+                p.drawText(QRect(x + 3, 4, 36, kRulerH - 4), Qt::AlignLeft | Qt::AlignVCenter,
                            QStringLiteral("%1.%2").arg(b / 4 + 1).arg((b % 4) + 1));
             }
         }
@@ -191,7 +251,6 @@ protected:
                                                               shownData_.scale_mode);
             const bool isRoot = (pc == (shownData_.scale_root % 12));
 
-            // Row background
             QColor rowBg;
             if (isDrum) {
                 rowBg = (vis % 2 == 0) ? QColor("#14171C") : QColor("#111418");
@@ -206,7 +265,6 @@ protected:
             p.setPen(isRoot && !isDrum ? QColor("#243638") : QColor("#1D2128"));
             p.drawLine(gridLeft, y + h - 1, width(), y + h - 1);
 
-            // Left Piano Key or Drum Pad Header
             const QRect keyRect(0, y, keyW - 1, h);
             const bool auditioned = (auditionPitch_ == pitch);
             if (isDrum) {
@@ -217,8 +275,8 @@ protected:
                 rf.setPixelSize(9);
                 rf.setBold(false);
                 p.setFont(rf);
-                const QString padLabel = drumLabelForPitch(pitch);
-                p.drawText(keyRect.adjusted(6, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, padLabel);
+                p.drawText(keyRect.adjusted(6, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                           drumLabelForPitch(pitch));
             } else {
                 const bool black = kBlackKey[pc];
                 p.fillRect(keyRect, auditioned ? QColor("#80FFD2")
@@ -246,49 +304,63 @@ protected:
         p.drawLine(keyW - 1, 0, keyW - 1, height());
 
         // 3. Vertical Beat & Grid Subdivision Lines
-        const int totalSubSteps =
-            std::clamp(static_cast<int>(std::lround(loopBeats / stepBeats)), 1, 256);
-        for (int s = 1; s < totalSubSteps; ++s) {
-            const double beat = s * stepBeats;
-            const int x = gridLeft + static_cast<int>(std::lround((beat / loopBeats) * gridW));
-            const bool isBar = std::fabs(std::fmod(beat, 4.0)) < 1e-4;
-            const bool isBeat = std::fabs(std::fmod(beat, 1.0)) < 1e-4;
-            p.setPen(isBar ? QColor("#363E4A") : isBeat ? QColor("#252B34") : QColor("#1A1E24"));
-            p.drawLine(x, rollTop, x, velTop);
+        const int firstStep = std::max(0, static_cast<int>(std::floor(scrollBeat_ / stepBeats)));
+        const int lastStep = std::min(static_cast<int>(std::lround(loopBeats / stepBeats)),
+                                      static_cast<int>(std::ceil(viewEndBeat / stepBeats)));
+        if ((lastStep - firstStep) <= 512) {
+            for (int s = std::max(1, firstStep); s < lastStep; ++s) {
+                const double beat = s * stepBeats;
+                const int x = beatToX(beat);
+                if (x <= gridLeft || x >= width()) continue;
+                const bool isBar = std::fabs(std::fmod(beat, 4.0)) < 1e-4;
+                const bool isBeat = std::fabs(std::fmod(beat, 1.0)) < 1e-4;
+                p.setPen(isBar ? QColor("#3A4350") : isBeat ? QColor("#262C36") : QColor("#1A1E24"));
+                p.drawLine(x, rollTop, x, velTop);
+            }
         }
 
-        // 4. Velocity Lane Background
+        // 4. Velocity / Probability (Chance) Lane Background + Toggle Pill
         p.fillRect(QRect(0, velTop, width(), height() - velTop), QColor("#121519"));
         p.setPen(QColor("#2A3038"));
         p.drawLine(0, velTop, width(), velTop);
+
+        const QRect laneToggleRect(3, velTop + 4, keyW - 7, 16);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(laneChanceMode_ ? QColor("#9F67FF") : QColor("#355E52"), 1.0));
+        p.setBrush(laneChanceMode_ ? QColor("#241938") : QColor("#172622"));
+        p.drawRoundedRect(laneToggleRect, 3.0, 3.0);
         rf.setPixelSize(8);
         rf.setBold(true);
         p.setFont(rf);
-        p.setPen(QColor("#6E7785"));
-        p.drawText(QRect(4, velTop + 2, keyW - 8, 14), Qt::AlignLeft | Qt::AlignVCenter,
-                   QStringLiteral("VEL"));
+        p.setPen(laneChanceMode_ ? QColor("#D7B8FF") : QColor("#80FFD2"));
+        p.drawText(laneToggleRect, Qt::AlignCenter,
+                   laneChanceMode_ ? QStringLiteral("CHC %") : QStringLiteral("VEL"));
 
-        // 5. Notes & Velocity Stalks
-        p.setRenderHint(QPainter::Antialiasing, true);
+        // 5. Notes & Velocity/Probability Stalks (clipped to grid region)
+        p.save();
+        p.setClipRect(QRect(gridLeft, rollTop, gridW, height() - rollTop));
         for (size_t i = 0; i < shownData_.notes.size(); ++i) {
             const core::MidiClipNote& n = shownData_.notes[i];
+            if (n.start + n.length < scrollBeat_ - 0.1 || n.start > viewEndBeat + 0.1) continue;
+
             const bool sel = selection_.count(i) > 0;
             const bool ghost = (i < ghostMask_.size() && ghostMask_[i]);
 
-            const int x0 =
-                gridLeft + static_cast<int>(std::lround((n.start / loopBeats) * gridW));
-            const int x1 = gridLeft + static_cast<int>(std::lround(
-                                          ((n.start + n.length) / loopBeats) * gridW));
+            const int x0 = beatToX(n.start);
+            const int x1 = beatToX(n.start + n.length);
             const int nw = std::max(isDrum ? 8 : 5, x1 - x0 - 1);
 
-            // Velocity stalk (always drawn even if note row is scrolled off)
+            // Stalk in bottom lane (Velocity or Chance)
+            const float laneVal =
+                laneChanceMode_ ? std::clamp(n.chance, 0.0f, 1.0f) : std::clamp(n.velocity, 0.0f, 1.0f);
             const int velAreaH = std::max(10, height() - velTop - 6);
-            const int stalkH = std::max(3, static_cast<int>(std::lround(n.velocity * velAreaH)));
+            const int stalkH = std::max(2, static_cast<int>(std::lround(laneVal * velAreaH)));
             const int stalkY = height() - 3 - stalkH;
-            QColor velCol = ghost ? QColor("#FFBD4A")
-                            : sel ? QColor("#FFFFFF")
-                                  : QColor("#80FFD2");
-            velCol.setAlphaF(0.45f + 0.55f * n.velocity);
+            QColor velCol = ghost            ? QColor("#FFBD4A")
+                            : sel            ? QColor("#FFFFFF")
+                            : laneChanceMode_ ? QColor("#B983FF")
+                                             : QColor("#80FFD2");
+            velCol.setAlphaF(0.42f + 0.58f * laneVal);
             p.setPen(QPen(velCol, 2.0));
             p.drawLine(x0 + 2, height() - 3, x0 + 2, stalkY);
             p.setPen(Qt::NoPen);
@@ -309,7 +381,6 @@ protected:
             if (sel) fill = QColor("#9CFFE0");
 
             if (ghost) {
-                // Nota-style preview ghost outline: translucent wash + crisp bright border
                 QColor wash = fill;
                 wash.setAlpha(150);
                 p.setBrush(wash);
@@ -319,6 +390,19 @@ protected:
                 p.setPen(QPen(sel ? QColor("#FFFFFF") : QColor("#0B0E11"), sel ? 1.5 : 0.9));
             }
             p.drawRoundedRect(nRect, isDrum ? 3.0 : 2.2, isDrum ? 3.0 : 2.2);
+
+            // Probability indicator dot/bar when note has chance < 100%
+            if (n.chance < 0.99f && nw >= 10 && nh >= 8) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(185, 131, 255, 220));
+                p.drawRect(QRectF(x0 + 2.0, ny + nh - 2.6, (nw - 4.0) * std::clamp(n.chance, 0.0f, 1.0f), 1.8));
+            }
+        }
+
+        // Lane Ramp Line preview
+        if (dragMode_ == DragMode::LaneRamp) {
+            p.setPen(QPen(laneChanceMode_ ? QColor("#D7B8FF") : QColor("#80FFD2"), 1.5, Qt::DashLine));
+            p.drawLine(dragStartPos_, dragCurPos_);
         }
 
         // 6. Rubber-band Marquee Selection
@@ -328,23 +412,54 @@ protected:
             p.setBrush(QColor(128, 255, 210, 32));
             p.drawRect(mRect);
         }
+        p.restore();
 
         // 7. Live Moving Playhead
         if (playheadActive_ && loopBeats > 0.0) {
             const double wrapped = std::fmod(std::max(0.0, playheadBeat_), loopBeats);
-            const int px =
-                gridLeft + static_cast<int>(std::lround((wrapped / loopBeats) * gridW));
-            p.setPen(QPen(QColor("#80FFD2"), 1.6));
-            p.drawLine(px, 0, px, height());
-            QPainterPath tri;
-            tri.moveTo(px - 4.5, 0.0);
-            tri.lineTo(px + 4.5, 0.0);
-            tri.lineTo(px, 7.0);
-            tri.closeSubpath();
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor("#80FFD2"));
-            p.drawPath(tri);
+            const int px = beatToX(wrapped);
+            if (px >= gridLeft && px <= width()) {
+                p.setPen(QPen(QColor("#80FFD2"), 1.6));
+                p.drawLine(px, 0, px, height());
+                QPainterPath tri;
+                tri.moveTo(px - 4.5, 0.0);
+                tri.lineTo(px + 4.5, 0.0);
+                tri.lineTo(px, 7.0);
+                tri.closeSubpath();
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor("#80FFD2"));
+                p.drawPath(tri);
+            }
         }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* e) override {
+        setFocus();
+        if (!hasClip_ || e->button() != Qt::LeftButton) return;
+        const int keyW = keyColumnWidth();
+        const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
+        const QPoint pos = e->pos();
+
+        // Double-click Beat Ruler resets horizontal zoom to 100% Fit
+        if (pos.x() >= keyW && pos.y() < kRulerH) {
+            resetZoomFit();
+            return;
+        }
+        if (pos.x() < keyW || pos.y() < kRulerH || pos.y() >= velTop) return;
+
+        // Ableton Live gesture: double-clicking an existing note deletes it;
+        // double-clicking empty roll space places a new note (in BOTH Select and Draw modes!).
+        bool rightEdge = false;
+        const int hitIdx = noteAtPoint(pos, rightEdge);
+        if (hitIdx >= 0) {
+            core::MidiClipData next = shownData_;
+            next.notes.erase(next.notes.begin() + hitIdx);
+            selection_.clear();
+            if (onSelectionChanged) onSelectionChanged();
+            if (onNotesEdited) onNotesEdited(next, true);
+            return;
+        }
+        placeNewNoteAtPoint(pos, e->modifiers(), true);
     }
 
     void mousePressEvent(QMouseEvent* e) override {
@@ -355,9 +470,46 @@ protected:
         }
 
         const bool isDrum = (shownData_.view_mode == 1);
-        const int keyW = isDrum ? 104 : 46;
+        const int keyW = keyColumnWidth();
         const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
         const QPoint pos = e->pos();
+
+        // Middle-mouse drag pans horizontally & vertically
+        if (e->button() == Qt::MiddleButton) {
+            dragMode_ = DragMode::PanView;
+            dragStartPos_ = pos;
+            panAnchorScrollBeat_ = scrollBeat_;
+            panAnchorTopRow_ = topRowIdx_;
+            setCursor(Qt::ClosedHandCursor);
+            return;
+        }
+
+        // Top-left Draw/Select corner toggle
+        if (pos.x() < keyW && pos.y() < kRulerH && e->button() == Qt::LeftButton) {
+            drawToolMode_ = !drawToolMode_;
+            if (onDrawModeChanged) onDrawModeChanged(drawToolMode_);
+            update();
+            return;
+        }
+
+        // Top Beat Ruler: Overview Scrollbar (top 6px when zoomed) or Playhead Scrub/Seek!
+        if (pos.x() >= keyW && pos.y() < kRulerH && e->button() == Qt::LeftButton) {
+            if (zoomX_ > 1.01 && pos.y() <= 6) {
+                dragMode_ = DragMode::OverviewScroll;
+                applyOverviewScrollAtX(pos.x());
+                return;
+            }
+            dragMode_ = DragMode::RulerScrub;
+            if (onSeekBeatRequested) onSeekBeatRequested(beatAtX(pos.x()));
+            return;
+        }
+
+        // Bottom-left VEL / CHC lane toggle button
+        if (pos.x() < keyW && pos.y() >= velTop && e->button() == Qt::LeftButton) {
+            laneChanceMode_ = !laneChanceMode_;
+            update();
+            return;
+        }
 
         // 1. Left Piano Key / Drum Pad Live Audition
         if (pos.x() < keyW && pos.y() >= kRulerH && pos.y() < velTop) {
@@ -371,11 +523,22 @@ protected:
             return;
         }
 
-        // 2. Velocity Lane Sculpting
-        if (pos.x() >= keyW && pos.y() >= velTop && e->button() == Qt::LeftButton) {
-            dragMode_ = DragMode::VelocitySweep;
+        // 2. Velocity / Probability Lane Sculpting (Left-drag = single/selected sweep; Right/Ctrl-drag = Ramp Line!)
+        if (pos.x() >= keyW && pos.y() >= velTop) {
             workingData_ = shownData_;
-            applyVelocityAtPoint(pos);
+            if (e->button() == Qt::RightButton ||
+                (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ControlModifier))) {
+                dragMode_ = DragMode::LaneRamp;
+                dragStartPos_ = pos;
+                dragCurPos_ = pos;
+                update();
+                return;
+            }
+            if (e->button() == Qt::LeftButton) {
+                dragMode_ = DragMode::VelocitySweep;
+                applyLaneValueAtPoint(pos);
+                return;
+            }
             return;
         }
 
@@ -407,19 +570,58 @@ protected:
                 update();
                 return;
             }
+
+            // DAW Drum Step Grid behavior: plain left-click in Draw mode toggles an existing drum hit OFF!
+            if (isDrum && drawToolMode_ && !(e->modifiers() & (Qt::AltModifier | Qt::ControlModifier)) &&
+                selection_.size() <= 1) {
+                core::MidiClipData next = shownData_;
+                next.notes.erase(next.notes.begin() + hitIdx);
+                selection_.clear();
+                if (onSelectionChanged) onSelectionChanged();
+                if (onNotesEdited) onNotesEdited(next, true);
+                return;
+            }
+
             if (!selection_.count(idx)) {
                 selection_.clear();
                 selection_.insert(idx);
                 if (onSelectionChanged) onSelectionChanged();
             }
+
+            if (!isDrum) {
+                lastNoteLengthBeats_ = std::max(0.0625, shownData_.notes[idx].length);
+            }
+
             workingData_ = shownData_;
+
+            // Alt+Drag or Ctrl+Drag on selected note(s): duplicate notes in-place and drag the copies!
+            if (!hitRightEdge && (e->modifiers() & (Qt::AltModifier | Qt::ControlModifier))) {
+                std::unordered_set<size_t> dupSelection;
+                std::vector<size_t> origSel(selection_.begin(), selection_.end());
+                std::sort(origSel.begin(), origSel.end());
+                int newDragNote = hitIdx;
+                for (size_t sIdx : origSel) {
+                    if (sIdx >= workingData_.notes.size()) continue;
+                    const size_t copyIdx = workingData_.notes.size();
+                    workingData_.notes.push_back(workingData_.notes[sIdx]);
+                    dupSelection.insert(copyIdx);
+                    if (static_cast<int>(sIdx) == hitIdx) {
+                        newDragNote = static_cast<int>(copyIdx);
+                    }
+                }
+                selection_ = std::move(dupSelection);
+                dragNoteIdx_ = newDragNote;
+            } else {
+                dragNoteIdx_ = hitIdx;
+            }
+
             origDragNotes_ = workingData_.notes;
             dragAnchorBeat_ = beatAtX(pos.x());
             dragAnchorPitch_ = pitchAtY(pos.y());
-            dragNoteIdx_ = hitIdx;
             dragMode_ = (hitRightEdge && !isDrum) ? DragMode::ResizeNote : DragMode::MoveNotes;
-            if (onAudition) {
-                const auto& n = workingData_.notes[idx];
+            if (onAudition && dragNoteIdx_ >= 0 &&
+                static_cast<size_t>(dragNoteIdx_) < workingData_.notes.size()) {
+                const auto& n = workingData_.notes[static_cast<size_t>(dragNoteIdx_)];
                 auditionPitch_ = n.pitch;
                 onAudition(n.pitch, n.velocity, true);
             }
@@ -427,8 +629,9 @@ protected:
             return;
         }
 
-        // Empty roll space: Shift+Drag starts Marquee selection; plain click places a new note!
-        if (e->modifiers() & Qt::ShiftModifier) {
+        // Empty roll space:
+        // In Select Mode (or Shift+Drag in Draw Mode): start rubber-band Marquee selection!
+        if (!drawToolMode_ || (e->modifiers() & Qt::ShiftModifier)) {
             dragMode_ = DragMode::Marquee;
             dragStartPos_ = pos;
             dragCurPos_ = pos;
@@ -438,63 +641,53 @@ protected:
             return;
         }
 
-        // Place new quantized note (or toggle cell in Drum Grid)
-        const int pitch = pitchAtY(pos.y());
-        if (pitch < 0) return;
-        const double step = gridStepBeats();
-        const double rawBeat = beatAtX(pos.x());
-        const double snappedStart =
-            (e->modifiers() & Qt::AltModifier)
-                ? std::max(0.0, rawBeat)
-                : std::max(0.0, std::floor(rawBeat / step) * step);
-        if (snappedStart >= shownData_.length_beats - 1e-5) return;
-
-        workingData_ = shownData_;
-        core::MidiClipNote created;
-        created.pitch = pitch;
-        created.start = snappedStart;
-        created.length = isDrum ? 0.25 : step;
-        created.velocity = (e->modifiers() & Qt::ControlModifier) ? 1.0f : 0.82f;
-        workingData_.notes.push_back(created);
-        workingData_.notes = core::deoverlapMidiClipNotes(workingData_.notes, workingData_.length_beats);
-
-        // Select newly placed note & allow immediate right-drag to extend length!
-        selection_.clear();
-        int newIdx = -1;
-        for (size_t i = 0; i < workingData_.notes.size(); ++i) {
-            if (workingData_.notes[i].pitch == pitch &&
-                std::fabs(workingData_.notes[i].start - snappedStart) < 1e-4) {
-                newIdx = static_cast<int>(i);
-                selection_.insert(i);
-                break;
-            }
-        }
-        if (onSelectionChanged) onSelectionChanged();
-        origDragNotes_ = workingData_.notes;
-        dragNoteIdx_ = newIdx;
-        dragMode_ = (!isDrum && newIdx >= 0) ? DragMode::ResizeNote : DragMode::None;
-        if (onAudition) {
-            auditionPitch_ = pitch;
-            onAudition(pitch, created.velocity, true);
-        }
-        if (onNotesEdited) onNotesEdited(workingData_, dragMode_ == DragMode::None);
+        // Draw Mode: place a new note (or start Drum Step paint-sweep!)
+        placeNewNoteAtPoint(pos, e->modifiers(), false);
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
         if (!hasClip_) return;
         const QPoint pos = e->pos();
         const bool isDrum = (shownData_.view_mode == 1);
-        const int keyW = isDrum ? 104 : 46;
+        const int keyW = keyColumnWidth();
         const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
 
         if (dragMode_ == DragMode::None) {
+            if (pos.x() >= keyW && pos.y() < kRulerH) {
+                setCursor(Qt::PointingHandCursor);
+                return;
+            }
             bool rightEdge = false;
             const int hit = (pos.x() >= keyW && pos.y() >= kRulerH && pos.y() < velTop)
                                 ? noteAtPoint(pos, rightEdge)
                                 : -1;
             if (hit >= 0 && rightEdge && !isDrum) setCursor(Qt::SizeHorCursor);
             else if (hit >= 0) setCursor(Qt::OpenHandCursor);
-            else setCursor(Qt::ArrowCursor);
+            else setCursor(drawToolMode_ ? Qt::CrossCursor : Qt::ArrowCursor);
+            return;
+        }
+
+        if (dragMode_ == DragMode::PanView) {
+            const int gridW = std::max(40, width() - keyW);
+            const double dBeats =
+                -((pos.x() - dragStartPos_.x()) / static_cast<double>(gridW)) * visibleBeats();
+            scrollBeat_ = panAnchorScrollBeat_ + dBeats;
+            clampScroll();
+            const int dRows = -(pos.y() - dragStartPos_.y()) / std::max(8, rowH_);
+            const int visRows = std::max(1, (velTop - kRulerH) / std::max(8, rowH_));
+            topRowIdx_ = std::clamp(panAnchorTopRow_ + dRows, 0,
+                                    std::max(0, static_cast<int>(rows_.size()) - visRows));
+            update();
+            return;
+        }
+
+        if (dragMode_ == DragMode::OverviewScroll) {
+            applyOverviewScrollAtX(pos.x());
+            return;
+        }
+
+        if (dragMode_ == DragMode::RulerScrub) {
+            if (onSeekBeatRequested) onSeekBeatRequested(beatAtX(pos.x()));
             return;
         }
 
@@ -509,8 +702,19 @@ protected:
             return;
         }
 
+        if (dragMode_ == DragMode::DrumPaint) {
+            paintDrumStepAtPoint(pos);
+            return;
+        }
+
         if (dragMode_ == DragMode::VelocitySweep) {
-            applyVelocityAtPoint(pos);
+            applyLaneValueAtPoint(pos);
+            return;
+        }
+
+        if (dragMode_ == DragMode::LaneRamp) {
+            dragCurPos_ = pos;
+            applyLaneRamp(dragStartPos_, dragCurPos_);
             return;
         }
 
@@ -524,20 +728,23 @@ protected:
         if (dragMode_ == DragMode::MoveNotes) {
             const double step = gridStepBeats();
             const double dBeatRaw = beatAtX(pos.x()) - dragAnchorBeat_;
-            const double dBeat = (e->modifiers() & Qt::AltModifier)
-                                     ? dBeatRaw
+            const double dBeat = (e->modifiers() & Qt::AltModifier) && !(e->modifiers() & Qt::ShiftModifier)
+                                     ? std::round(dBeatRaw / step) * step
                                      : std::round(dBeatRaw / step) * step;
             const int curPitch = pitchAtY(pos.y());
-            const int dPitch = (curPitch >= 0 && dragAnchorPitch_ >= 0)
-                                   ? (curPitch - dragAnchorPitch_)
-                                   : 0;
+            // Lock vertical row on Drum Grid unless Ctrl is held so hits don't slip to wrong drum!
+            int dPitch = 0;
+            if (!isDrum || (e->modifiers() & Qt::ControlModifier)) {
+                dPitch = (curPitch >= 0 && dragAnchorPitch_ >= 0) ? (curPitch - dragAnchorPitch_) : 0;
+            }
 
             workingData_.notes = origDragNotes_;
             for (size_t idx : selection_) {
                 if (idx >= workingData_.notes.size()) continue;
                 auto& n = workingData_.notes[idx];
-                n.start = std::clamp(n.start + dBeat, 0.0,
-                                     std::max(0.0, static_cast<double>(workingData_.length_beats) - step * 0.25));
+                n.start = std::clamp(
+                    n.start + dBeat, 0.0,
+                    std::max(0.0, static_cast<double>(workingData_.length_beats) - step * 0.25));
                 int targetPitch = std::clamp(n.pitch + dPitch, 0, 127);
                 if (!isDrum && workingData_.scale_enabled && workingData_.fold_scale) {
                     targetPitch = core::snapPitchToMidiClipScale(
@@ -569,9 +776,11 @@ protected:
             double newEnd = (e->modifiers() & Qt::AltModifier)
                                 ? curBeat
                                 : std::ceil(curBeat / step) * step;
-            newEnd = std::clamp(newEnd, n.start + ((e->modifiers() & Qt::AltModifier) ? 0.0625 : step),
+            newEnd = std::clamp(newEnd,
+                                n.start + ((e->modifiers() & Qt::AltModifier) ? 0.0625 : step),
                                 static_cast<double>(workingData_.length_beats));
             n.length = std::max(0.03125, newEnd - n.start);
+            lastNoteLengthBeats_ = n.length;
             shownData_ = workingData_;
             if (onNotesEdited) onNotesEdited(workingData_, false);
             update();
@@ -584,34 +793,85 @@ protected:
             auditionPitch_ = -1;
         }
         if (dragMode_ == DragMode::MoveNotes || dragMode_ == DragMode::ResizeNote ||
-            dragMode_ == DragMode::VelocitySweep) {
-            workingData_.notes =
-                core::deoverlapMidiClipNotes(workingData_.notes, workingData_.length_beats);
+            dragMode_ == DragMode::VelocitySweep || dragMode_ == DragMode::LaneRamp ||
+            dragMode_ == DragMode::DrumPaint) {
+            deoverlapAndPreserveSelection(workingData_);
+            shownData_ = workingData_;
             if (onNotesEdited) onNotesEdited(workingData_, true);
         }
+        if (dragMode_ == DragMode::PanView) setCursor(Qt::ArrowCursor);
         dragMode_ = DragMode::None;
         dragNoteIdx_ = -1;
+        lastPaintedDrumPitch_ = -1;
+        lastPaintedDrumStep_ = -1;
         update();
     }
 
     void wheelEvent(QWheelEvent* e) override {
         if (!hasClip_) return;
-        const int delta = e->angleDelta().y();
-        if (e->modifiers() & Qt::ControlModifier) {
-            rowH_ = std::clamp(rowH_ + (delta > 0 ? 2 : -2), 9, 26);
-        } else {
-            const int step = (delta > 0) ? -3 : 3;
-            const int visRows =
-                std::max(1, (height() - kRulerH - kVelLaneH) / std::max(8, rowH_));
-            topRowIdx_ = std::clamp(topRowIdx_ + step, 0,
-                                    std::max(0, static_cast<int>(rows_.size()) - visRows));
+        const int delta = e->angleDelta().y() != 0 ? e->angleDelta().y() : e->angleDelta().x();
+        const int keyW = keyColumnWidth();
+        const int gridW = std::max(40, width() - keyW);
+        const QPoint pos = e->position().toPoint();
+        const double anchorNorm =
+            std::clamp((pos.x() - keyW) / static_cast<double>(gridW), 0.0, 1.0);
+
+        // Horizontal Zoom: Wheel over Beat Ruler, or Alt+Wheel, or Ctrl+Shift+Wheel
+        if (pos.y() < kRulerH || (e->modifiers() & Qt::AltModifier) ||
+            ((e->modifiers() & Qt::ControlModifier) && (e->modifiers() & Qt::ShiftModifier))) {
+            zoomHorizontalBy(delta > 0 ? 1.25 : 0.80, anchorNorm);
+            e->accept();
+            return;
         }
+
+        // Horizontal Pan/Scroll: Shift+Wheel
+        if (e->modifiers() & Qt::ShiftModifier) {
+            scrollBeat_ += (delta > 0 ? -0.20 : 0.20) * visibleBeats();
+            clampScroll();
+            update();
+            e->accept();
+            return;
+        }
+
+        // Vertical Row Zoom: Ctrl+Wheel
+        if (e->modifiers() & Qt::ControlModifier) {
+            rowH_ = std::clamp(rowH_ + (delta > 0 ? 2 : -2), 9, 28);
+            update();
+            e->accept();
+            return;
+        }
+
+        // Default: Vertical Pitch Scroll
+        const int step = (delta > 0) ? -3 : 3;
+        const int visRows =
+            std::max(1, (height() - kRulerH - kVelLaneH) / std::max(8, rowH_));
+        topRowIdx_ = std::clamp(topRowIdx_ + step, 0,
+                                std::max(0, static_cast<int>(rows_.size()) - visRows));
         update();
         e->accept();
     }
 
     void keyPressEvent(QKeyEvent* e) override {
         if (!hasClip_) return;
+        const auto mods = e->modifiers();
+
+        // Space: Play / Stop MIDI Clip
+        if (e->key() == Qt::Key_Space && !(mods & Qt::ControlModifier)) {
+            if (onTogglePlayRequested) onTogglePlayRequested();
+            e->accept();
+            return;
+        }
+
+        // B: Toggle Draw (Pencil) vs Select (Pointer) tool
+        if (e->key() == Qt::Key_B && mods == Qt::NoModifier) {
+            drawToolMode_ = !drawToolMode_;
+            if (onDrawModeChanged) onDrawModeChanged(drawToolMode_);
+            update();
+            e->accept();
+            return;
+        }
+
+        // Delete / Backspace
         if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) && !selection_.empty()) {
             core::MidiClipData next = shownData_;
             std::vector<core::MidiClipNote> kept;
@@ -626,7 +886,9 @@ protected:
             e->accept();
             return;
         }
-        if (e->key() == Qt::Key_A && (e->modifiers() & Qt::ControlModifier)) {
+
+        // Ctrl+A: Select All
+        if (e->key() == Qt::Key_A && (mods & Qt::ControlModifier)) {
             selection_.clear();
             for (size_t i = 0; i < shownData_.notes.size(); ++i) selection_.insert(i);
             if (onSelectionChanged) onSelectionChanged();
@@ -634,24 +896,342 @@ protected:
             e->accept();
             return;
         }
+
+        // Ctrl+C / Ctrl+X: Copy / Cut Selected Notes
+        if ((e->key() == Qt::Key_C || e->key() == Qt::Key_X) && (mods & Qt::ControlModifier) &&
+            !selection_.empty()) {
+            clipboardNotes_.clear();
+            double minBeat = std::numeric_limits<double>::max();
+            for (size_t idx : selection_) {
+                if (idx < shownData_.notes.size())
+                    minBeat = std::min(minBeat, shownData_.notes[idx].start);
+            }
+            for (size_t idx : selection_) {
+                if (idx < shownData_.notes.size()) {
+                    core::MidiClipNote rel = shownData_.notes[idx];
+                    rel.start -= minBeat;
+                    clipboardNotes_.push_back(rel);
+                }
+            }
+            clipboardSpanBeats_ = computePhraseSpan(clipboardNotes_);
+            if (e->key() == Qt::Key_X) {
+                core::MidiClipData next = shownData_;
+                std::vector<core::MidiClipNote> kept;
+                for (size_t i = 0; i < next.notes.size(); ++i)
+                    if (!selection_.count(i)) kept.push_back(next.notes[i]);
+                next.notes = std::move(kept);
+                selection_.clear();
+                if (onSelectionChanged) onSelectionChanged();
+                if (onNotesEdited) onNotesEdited(next, true);
+            }
+            e->accept();
+            return;
+        }
+
+        // Ctrl+V: Paste Clipboard Notes
+        if (e->key() == Qt::Key_V && (mods & Qt::ControlModifier) && !clipboardNotes_.empty()) {
+            const double loopLen = std::max(1.0, static_cast<double>(shownData_.length_beats));
+            double insertBeat = 0.0;
+            if (!selection_.empty()) {
+                for (size_t idx : selection_) {
+                    if (idx < shownData_.notes.size()) {
+                        insertBeat = std::max(
+                            insertBeat, shownData_.notes[idx].start + shownData_.notes[idx].length);
+                    }
+                }
+                const double step = gridStepBeats();
+                insertBeat = std::ceil((insertBeat - 1e-6) / step) * step;
+            } else if (playheadActive_) {
+                const double step = gridStepBeats();
+                insertBeat = std::floor(std::fmod(playheadBeat_, loopLen) / step) * step;
+            } else {
+                insertBeat = scrollBeat_;
+            }
+            if (insertBeat >= loopLen - 1e-4) insertBeat = 0.0;
+
+            core::MidiClipData next = shownData_;
+            selection_.clear();
+            for (const auto& cn : clipboardNotes_) {
+                core::MidiClipNote placed = cn;
+                placed.start += insertBeat;
+                if (placed.start >= loopLen - 1e-4) continue;
+                placed.length = std::min(placed.length, loopLen - placed.start);
+                selection_.insert(next.notes.size());
+                next.notes.push_back(placed);
+            }
+            deoverlapAndPreserveSelection(next);
+            if (onSelectionChanged) onSelectionChanged();
+            if (onNotesEdited) onNotesEdited(next, true);
+            e->accept();
+            return;
+        }
+
+        // Ctrl+D: Ableton/FL/Bitwig Duplicate Selected Notes (or all notes if none selected)
+        if (e->key() == Qt::Key_D && (mods & Qt::ControlModifier) && !shownData_.notes.empty()) {
+            std::vector<size_t> srcIdx = selectedIndices();
+            if (srcIdx.empty()) {
+                for (size_t i = 0; i < shownData_.notes.size(); ++i) srcIdx.push_back(i);
+            }
+            double minStart = std::numeric_limits<double>::max();
+            double maxEnd = 0.0;
+            std::vector<core::MidiClipNote> subset;
+            for (size_t i : srcIdx) {
+                if (i >= shownData_.notes.size()) continue;
+                const auto& n = shownData_.notes[i];
+                minStart = std::min(minStart, n.start);
+                maxEnd = std::max(maxEnd, n.start + n.length);
+                subset.push_back(n);
+            }
+            if (!subset.empty()) {
+                // Snap phrase span up to musical grid/beat boundary (1/4, 1/2, 1, 2, 4 beats)
+                const double rawSpan = std::max(gridStepBeats(), maxEnd - minStart);
+                double phraseSpan = gridStepBeats();
+                for (double cand : {0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0}) {
+                    if (cand >= rawSpan - 1e-5) {
+                        phraseSpan = cand;
+                        break;
+                    }
+                }
+                core::MidiClipData next = shownData_;
+                const double loopLen = std::max(1.0, static_cast<double>(next.length_beats));
+                // If duplicating past clip end and clip <= 32 beats, auto-extend clip length!
+                if (minStart + phraseSpan >= loopLen - 1e-4 && loopLen * 2.0 <= 64.0) {
+                    next.length_beats = static_cast<float>(loopLen * 2.0);
+                }
+                const double targetLoop = std::max(1.0, static_cast<double>(next.length_beats));
+                selection_.clear();
+                for (const auto& n : subset) {
+                    core::MidiClipNote dup = n;
+                    dup.start += phraseSpan;
+                    if (dup.start >= targetLoop - 1e-4) continue;
+                    dup.length = std::min(dup.length, targetLoop - dup.start);
+                    selection_.insert(next.notes.size());
+                    next.notes.push_back(dup);
+                }
+                deoverlapAndPreserveSelection(next);
+                if (onSelectionChanged) onSelectionChanged();
+                if (onNotesEdited) onNotesEdited(next, true);
+            }
+            e->accept();
+            return;
+        }
+
+        // Arrow Keys: Nudge Left/Right & Transpose Up/Down (Shift+Up/Down = ±1 Octave!)
+        if (!selection_.empty() &&
+            (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right ||
+             e->key() == Qt::Key_Up || e->key() == Qt::Key_Down)) {
+            core::MidiClipData next = shownData_;
+            const double step = gridStepBeats() * ((mods & Qt::AltModifier) ? 0.25 : 1.0);
+            const double loopLen = std::max(1.0, static_cast<double>(next.length_beats));
+            const int dSemi = (e->key() == Qt::Key_Up)     ? ((mods & Qt::ShiftModifier) ? 12 : 1)
+                              : (e->key() == Qt::Key_Down) ? ((mods & Qt::ShiftModifier) ? -12 : -1)
+                                                           : 0;
+            const double dBeat = (e->key() == Qt::Key_Right)  ? step
+                                 : (e->key() == Qt::Key_Left) ? -step
+                                                              : 0.0;
+
+            for (size_t idx : selection_) {
+                if (idx >= next.notes.size()) continue;
+                auto& n = next.notes[idx];
+                if (dBeat != 0.0) {
+                    n.start = std::clamp(n.start + dBeat, 0.0, std::max(0.0, loopLen - 0.03125));
+                    n.length = std::min(n.length, loopLen - n.start);
+                }
+                if (dSemi != 0) {
+                    n.pitch = std::clamp(n.pitch + dSemi, 0, 127);
+                }
+            }
+            deoverlapAndPreserveSelection(next);
+            if (onSelectionChanged) onSelectionChanged();
+            if (onNotesEdited) onNotesEdited(next, true);
+            e->accept();
+            return;
+        }
+
         QWidget::keyPressEvent(e);
     }
 
 private:
-    static constexpr int kRulerH = 20;
-    static constexpr int kVelLaneH = 38;
+    static constexpr int kRulerH = 22;
+    static constexpr int kVelLaneH = 40;
 
-    enum class DragMode { None, KeyAudition, MoveNotes, ResizeNote, VelocitySweep, Marquee };
+    enum class DragMode {
+        None,
+        KeyAudition,
+        MoveNotes,
+        ResizeNote,
+        VelocitySweep,
+        LaneRamp,
+        Marquee,
+        DrumPaint,
+        RulerScrub,
+        OverviewScroll,
+        PanView
+    };
+
+    int keyColumnWidth() const { return (shownData_.view_mode == 1) ? 104 : 46; }
+
+    double visibleBeats() const {
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        return loopBeats / std::clamp(zoomX_, 1.0, 16.0);
+    }
+
+    void clampScroll() {
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double maxScroll = std::max(0.0, loopBeats - visibleBeats());
+        scrollBeat_ = std::clamp(scrollBeat_, 0.0, maxScroll);
+    }
+
+    int beatToX(double beat) const {
+        const int keyW = keyColumnWidth();
+        const int gridW = std::max(40, width() - keyW);
+        const double vis = std::max(0.125, visibleBeats());
+        return keyW + static_cast<int>(std::lround(((beat - scrollBeat_) / vis) * gridW));
+    }
+
+    double beatAtX(int x) const {
+        const int keyW = keyColumnWidth();
+        const int gridW = std::max(40, width() - keyW);
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double raw =
+            scrollBeat_ + ((x - keyW) / static_cast<double>(gridW)) * visibleBeats();
+        return std::clamp(raw, 0.0, loopBeats);
+    }
+
+    void applyOverviewScrollAtX(int x) {
+        const int keyW = keyColumnWidth();
+        const int gridW = std::max(40, width() - keyW);
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double vis = visibleBeats();
+        const double centerBeat =
+            std::clamp((x - keyW) / static_cast<double>(gridW), 0.0, 1.0) * loopBeats;
+        scrollBeat_ = std::clamp(centerBeat - vis * 0.5, 0.0, std::max(0.0, loopBeats - vis));
+        update();
+    }
 
     double gridStepBeats() const {
         const int div = std::max(1, shownData_.grid_division);
         return 1.0 / static_cast<double>(div);
     }
 
+    static double computePhraseSpan(const std::vector<core::MidiClipNote>& notes) {
+        double maxEnd = 0.25;
+        for (const auto& n : notes) maxEnd = std::max(maxEnd, n.start + n.length);
+        return maxEnd;
+    }
+
+    /// Runs `deoverlapMidiClipNotes` while preserving `selection_` across `std::sort` reordering!
+    void deoverlapAndPreserveSelection(core::MidiClipData& data) {
+        struct NoteIdentity {
+            int pitch = 0;
+            double start = 0.0;
+        };
+        std::vector<NoteIdentity> selectedIds;
+        selectedIds.reserve(selection_.size());
+        for (size_t idx : selection_) {
+            if (idx < data.notes.size()) {
+                selectedIds.push_back({data.notes[idx].pitch, data.notes[idx].start});
+            }
+        }
+        data.notes = core::deoverlapMidiClipNotes(data.notes, data.length_beats);
+        selection_.clear();
+        for (const auto& id : selectedIds) {
+            for (size_t i = 0; i < data.notes.size(); ++i) {
+                if (data.notes[i].pitch == id.pitch &&
+                    std::fabs(data.notes[i].start - id.start) < 1.5e-3) {
+                    selection_.insert(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    void placeNewNoteAtPoint(const QPoint& pos, Qt::KeyboardModifiers mods, bool commitImmediately) {
+        const bool isDrum = (shownData_.view_mode == 1);
+        const int pitch = pitchAtY(pos.y());
+        if (pitch < 0) return;
+        const double step = gridStepBeats();
+        const double rawBeat = beatAtX(pos.x());
+        const double snappedStart =
+            (mods & Qt::AltModifier) ? std::max(0.0, rawBeat)
+                                     : std::max(0.0, std::floor(rawBeat / step) * step);
+        if (snappedStart >= shownData_.length_beats - 1e-5) return;
+
+        workingData_ = shownData_;
+        core::MidiClipNote created;
+        created.pitch = pitch;
+        created.start = snappedStart;
+        const double defaultLen =
+            isDrum ? step : std::clamp(lastNoteLengthBeats_, step * 0.5,
+                                       std::max(step, static_cast<double>(shownData_.length_beats) - snappedStart));
+        created.length = defaultLen;
+        created.velocity = (mods & Qt::ControlModifier) ? 1.0f : 0.82f;
+        workingData_.notes.push_back(created);
+        workingData_.notes =
+            core::deoverlapMidiClipNotes(workingData_.notes, workingData_.length_beats);
+
+        selection_.clear();
+        int newIdx = -1;
+        for (size_t i = 0; i < workingData_.notes.size(); ++i) {
+            if (workingData_.notes[i].pitch == pitch &&
+                std::fabs(workingData_.notes[i].start - snappedStart) < 1e-4) {
+                newIdx = static_cast<int>(i);
+                selection_.insert(i);
+                break;
+            }
+        }
+        if (onSelectionChanged) onSelectionChanged();
+        origDragNotes_ = workingData_.notes;
+        dragNoteIdx_ = newIdx;
+        if (commitImmediately) {
+            dragMode_ = DragMode::None;
+        } else if (isDrum) {
+            dragMode_ = DragMode::DrumPaint;
+            lastPaintedDrumPitch_ = pitch;
+            lastPaintedDrumStep_ = static_cast<int>(std::lround(snappedStart / step));
+        } else {
+            dragMode_ = (newIdx >= 0) ? DragMode::ResizeNote : DragMode::None;
+        }
+        if (onAudition) {
+            auditionPitch_ = pitch;
+            onAudition(pitch, created.velocity, true);
+        }
+        shownData_ = workingData_;
+        if (onNotesEdited) onNotesEdited(workingData_, dragMode_ == DragMode::None);
+        update();
+    }
+
+    void paintDrumStepAtPoint(const QPoint& pos) {
+        const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
+        if (pos.x() < keyColumnWidth() || pos.y() < kRulerH || pos.y() >= velTop) return;
+        const int pitch = pitchAtY(pos.y());
+        if (pitch < 0) return;
+        const double step = gridStepBeats();
+        const double snappedStart = std::max(0.0, std::floor(beatAtX(pos.x()) / step) * step);
+        if (snappedStart >= workingData_.length_beats - 1e-5) return;
+        const int stepIdx = static_cast<int>(std::lround(snappedStart / step));
+        if (pitch == lastPaintedDrumPitch_ && stepIdx == lastPaintedDrumStep_) return;
+
+        lastPaintedDrumPitch_ = pitch;
+        lastPaintedDrumStep_ = stepIdx;
+        for (const auto& n : workingData_.notes) {
+            if (n.pitch == pitch && std::fabs(n.start - snappedStart) < 1e-3) return;
+        }
+        core::MidiClipNote created;
+        created.pitch = pitch;
+        created.start = snappedStart;
+        created.length = step;
+        created.velocity = 0.82f;
+        workingData_.notes.push_back(created);
+        shownData_ = workingData_;
+        if (onAudition) onAudition(pitch, 0.82f, true);
+        if (onNotesEdited) onNotesEdited(workingData_, false);
+        update();
+    }
+
     void rebuildPitchRows() {
         rows_.clear();
         if (shownData_.view_mode == 1) {
-            // Drum Grid: top-to-bottom rows from drumVoices_ (plus any extra pitches present in clip)
             std::unordered_set<int> seen;
             for (auto it = drumVoices_.rbegin(); it != drumVoices_.rend(); ++it) {
                 if (seen.insert(it->note).second) rows_.push_back(it->note);
@@ -662,7 +1242,6 @@ private:
             rowH_ = std::clamp(rowH_, 15, 24);
             return;
         }
-        // Piano Roll: high pitch at top -> low pitch at bottom
         for (int pt = 108; pt >= 21; --pt) {
             if (shownData_.fold_scale && shownData_.scale_enabled) {
                 if (!core::isPitchInMidiClipScale(pt, shownData_.scale_root,
@@ -722,13 +1301,6 @@ private:
         return -1;
     }
 
-    double beatAtX(int x) const {
-        const int keyW = (shownData_.view_mode == 1) ? 104 : 46;
-        const int gridW = std::max(40, width() - keyW);
-        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
-        return std::clamp(((x - keyW) / static_cast<double>(gridW)) * loopBeats, 0.0, loopBeats);
-    }
-
     int pitchAtY(int y) const {
         const int rIdx = topRowIdx_ + (y - kRulerH) / std::max(1, rowH_);
         if (rIdx < 0 || rIdx >= static_cast<int>(rows_.size())) return -1;
@@ -738,19 +1310,14 @@ private:
     int noteAtPoint(const QPoint& pos, bool& outRightEdge) const {
         outRightEdge = false;
         const bool isDrum = (shownData_.view_mode == 1);
-        const int keyW = isDrum ? 104 : 46;
-        const int gridW = std::max(40, width() - keyW);
-        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
-
         for (int i = static_cast<int>(shownData_.notes.size()) - 1; i >= 0; --i) {
             const auto& n = shownData_.notes[static_cast<size_t>(i)];
             const int rIdx = rowIndexOfPitch(n.pitch);
             if (rIdx < 0) continue;
             const int ny = kRulerH + (rIdx - topRowIdx_) * rowH_;
             if (pos.y() < ny || pos.y() >= ny + rowH_) continue;
-            const int x0 = keyW + static_cast<int>(std::lround((n.start / loopBeats) * gridW));
-            const int x1 =
-                keyW + static_cast<int>(std::lround(((n.start + n.length) / loopBeats) * gridW));
+            const int x0 = beatToX(n.start);
+            const int x1 = beatToX(n.start + n.length);
             const int nw = std::max(isDrum ? 8 : 6, x1 - x0);
             if (pos.x() >= x0 && pos.x() <= x0 + nw) {
                 outRightEdge = (nw >= 10 && pos.x() >= x0 + nw - 6);
@@ -760,23 +1327,58 @@ private:
         return -1;
     }
 
-    void applyVelocityAtPoint(const QPoint& pos) {
+    float laneValueAtY(int y) const {
         const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
         const int velAreaH = std::max(10, height() - velTop - 6);
-        const float targetVel = std::clamp(
-            1.0f - static_cast<float>(pos.y() - (velTop + 3)) / static_cast<float>(velAreaH),
-            0.05f, 1.0f);
+        const float minVal = laneChanceMode_ ? 0.0f : 0.05f;
+        return std::clamp(
+            1.0f - static_cast<float>(y - (velTop + 3)) / static_cast<float>(velAreaH),
+            minVal, 1.0f);
+    }
 
-        const double clickBeat = beatAtX(pos.x());
-        const double tol = std::max(0.14, shownData_.length_beats / 48.0);
+    void applyLaneValueAtPoint(const QPoint& pos) {
+        const float targetVal = laneValueAtY(pos.y());
         bool touched = false;
-        for (size_t i = 0; i < workingData_.notes.size(); ++i) {
-            if (!selection_.empty() && !selection_.count(i)) continue;
-            if (std::fabs(workingData_.notes[i].start - clickBeat) <= tol) {
-                workingData_.notes[i].velocity = targetVel;
+
+        if (!selection_.empty()) {
+            // When notes are selected, only sculpt selected notes near cursor X!
+            int bestIdx = -1;
+            int bestDistPx = 14;
+            for (size_t i : selection_) {
+                if (i >= workingData_.notes.size()) continue;
+                const int sx = beatToX(workingData_.notes[i].start) + 2;
+                const int d = std::abs(pos.x() - sx);
+                if (d <= bestDistPx) {
+                    bestDistPx = d;
+                    bestIdx = static_cast<int>(i);
+                }
+            }
+            if (bestIdx >= 0) {
+                auto& n = workingData_.notes[static_cast<size_t>(bestIdx)];
+                if (laneChanceMode_) n.chance = targetVal;
+                else n.velocity = targetVal;
+                touched = true;
+            }
+        } else {
+            // No selection: pick the SINGLE closest note stalk in pixel space so chord notes don't all get flattened unless intended!
+            int bestIdx = -1;
+            int bestDistPx = 12;
+            for (size_t i = 0; i < workingData_.notes.size(); ++i) {
+                const int sx = beatToX(workingData_.notes[i].start) + 2;
+                const int d = std::abs(pos.x() - sx);
+                if (d <= bestDistPx) {
+                    bestDistPx = d;
+                    bestIdx = static_cast<int>(i);
+                }
+            }
+            if (bestIdx >= 0) {
+                auto& n = workingData_.notes[static_cast<size_t>(bestIdx)];
+                if (laneChanceMode_) n.chance = targetVal;
+                else n.velocity = targetVal;
                 touched = true;
             }
         }
+
         if (touched) {
             shownData_ = workingData_;
             if (onNotesEdited) onNotesEdited(workingData_, false);
@@ -784,22 +1386,45 @@ private:
         }
     }
 
+    void applyLaneRamp(const QPoint& p0, const QPoint& p1) {
+        const double bA = beatAtX(p0.x());
+        const double bB = beatAtX(p1.x());
+        const float vA = laneValueAtY(p0.y());
+        const float vB = laneValueAtY(p1.y());
+        const double lo = std::min(bA, bB) - 0.02;
+        const double hi = std::max(bA, bB) + 0.02;
+        const double span = bB - bA;
+
+        bool touched = false;
+        for (size_t i = 0; i < workingData_.notes.size(); ++i) {
+            if (!selection_.empty() && !selection_.count(i)) continue;
+            auto& n = workingData_.notes[i];
+            if (n.start < lo || n.start > hi) continue;
+            const float t = (std::fabs(span) < 1e-4)
+                                ? 1.0f
+                                : std::clamp(static_cast<float>((n.start - bA) / span), 0.0f, 1.0f);
+            const float val = vA + (vB - vA) * t;
+            if (laneChanceMode_) n.chance = val;
+            else n.velocity = val;
+            touched = true;
+        }
+        if (touched) {
+            shownData_ = workingData_;
+            if (onNotesEdited) onNotesEdited(workingData_, false);
+        }
+        update();
+    }
+
     void updateMarqueeSelection() {
         selection_.clear();
         const QRect box = QRect(dragStartPos_, dragCurPos_).normalized();
-        const bool isDrum = (shownData_.view_mode == 1);
-        const int keyW = isDrum ? 104 : 46;
-        const int gridW = std::max(40, width() - keyW);
-        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
-
         for (size_t i = 0; i < shownData_.notes.size(); ++i) {
             const auto& n = shownData_.notes[i];
             const int rIdx = rowIndexOfPitch(n.pitch);
             if (rIdx < 0) continue;
             const int ny = kRulerH + (rIdx - topRowIdx_) * rowH_;
-            const int x0 = keyW + static_cast<int>(std::lround((n.start / loopBeats) * gridW));
-            const int x1 =
-                keyW + static_cast<int>(std::lround(((n.start + n.length) / loopBeats) * gridW));
+            const int x0 = beatToX(n.start);
+            const int x1 = beatToX(n.start + n.length);
             const QRect nRect(x0, ny, std::max(5, x1 - x0), rowH_);
             if (box.intersects(nRect)) selection_.insert(i);
         }
@@ -807,10 +1432,18 @@ private:
     }
 
     bool hasClip_ = false;
+    bool drawToolMode_ = true;
+    bool laneChanceMode_ = false;
+    double zoomX_ = 1.0;
+    double scrollBeat_ = 0.0;
+    double lastNoteLengthBeats_ = 0.25;
+
     core::MidiClipData baseData_;
     core::MidiClipData shownData_;
     core::MidiClipData workingData_;
     std::vector<core::MidiClipNote> origDragNotes_;
+    std::vector<core::MidiClipNote> clipboardNotes_;
+    double clipboardSpanBeats_ = 1.0;
     std::vector<core::DrumPadVoice> drumVoices_;
     std::vector<int> rows_;
     std::vector<bool> ghostMask_;
@@ -826,6 +1459,10 @@ private:
     int dragNoteIdx_ = -1;
     double dragAnchorBeat_ = 0.0;
     int dragAnchorPitch_ = 60;
+    double panAnchorScrollBeat_ = 0.0;
+    int panAnchorTopRow_ = 0;
+    int lastPaintedDrumPitch_ = -1;
+    int lastPaintedDrumStep_ = -1;
     QPoint dragStartPos_;
     QPoint dragCurPos_;
     int auditionPitch_ = -1;
@@ -839,32 +1476,61 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     setStyleSheet(QStringLiteral(
         "QWidget{font-size:11px;color:#D8DEE6;}"
         "QComboBox{background:#1A1D22;border:1px solid #2F353F;border-radius:3px;padding:2px 6px;}"
-        "QPushButton{background:#1E2228;border:1px solid #323843;border-radius:3px;padding:3px 8px;}"
+        "QPushButton{background:#1E2228;border:1px solid #323843;border-radius:3px;padding:3px 7px;}"
         "QPushButton:hover{background:#272C34;}"
         "QPushButton:checked{background:#1E3C35;border:1px solid #80FFD2;color:#80FFD2;font-weight:600;}"
+        "QPushButton#recBtn:checked{background:#47161A;border:1px solid #FF453A;color:#FF6961;font-weight:700;}"
         "QPushButton#primaryApply{background:#80FFD2;color:#0A0D10;border:none;font-weight:700;}"
         "QPushButton#primaryApply:disabled{background:#232830;color:#626A75;}"));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(6, 4, 6, 6);
-    root->setSpacing(5);
+    root->setSpacing(4);
 
-    // --- 1. Top Track & Clip Header Bar ---
+    // --- 1. Top Track, DAW Transport & Clip Header Bar ---
     auto* topBar = new QHBoxLayout();
-    topBar->setSpacing(5);
+    topBar->setSpacing(4);
 
     trackBadge_ = new QLabel(QStringLiteral("Layer 1"), this);
     trackBadge_->setStyleSheet(QStringLiteral(
         "background:#182422;color:#80FFD2;border:1px solid #2A4740;border-radius:3px;"
-        "padding:2px 7px;font-weight:700;"));
+        "padding:2px 6px;font-weight:700;"));
     topBar->addWidget(trackBadge_);
 
+    playStopBtn_ = new QPushButton(QStringLiteral("▶"), this);
+    playStopBtn_->setCheckable(true);
+    playStopBtn_->setFixedWidth(28);
+    playStopBtn_->setToolTip(QStringLiteral("Play / Stop this MIDI Clip (Space)"));
+    topBar->addWidget(playStopBtn_);
+
+    recordBtn_ = new QPushButton(QStringLiteral("● Rec"), this);
+    recordBtn_->setObjectName(QStringLiteral("recBtn"));
+    recordBtn_->setCheckable(true);
+    recordBtn_->setToolTip(QStringLiteral(
+        "Live MIDI Overdub Record: records Hardware MIDI & Computer Keyboard notes into this clip"));
+    topBar->addWidget(recordBtn_);
+
+    compKeysBtn_ = new QPushButton(QStringLiteral("⌨ Keys"), this);
+    compKeysBtn_->setCheckable(true);
+    compKeysBtn_->setToolTip(QStringLiteral(
+        "Computer MIDI Keyboard: play notes with A W S E D F T G Y H U J K (Z/X = Octave, C/V = Velocity)"));
+    topBar->addWidget(compKeysBtn_);
+
     instCombo_ = new QComboBox(this);
-    instCombo_->setMinimumWidth(148);
+    instCombo_->setMinimumWidth(142);
     instCombo_->setToolTip(QStringLiteral(
-        "Layer / Track Instrument (shared across all MIDI Clips on this Layer)"));
+        "Layer / Track Instrument (Built-in Synth, VST3/VST2, or External MIDI Out)"));
     rebuildInstrumentCombo();
     topBar->addWidget(instCombo_);
+
+    midiChanCombo_ = new QComboBox(this);
+    midiChanCombo_->addItem(QStringLiteral("Omni"), 0);
+    for (int ch = 1; ch <= 16; ++ch) {
+        midiChanCombo_->addItem(QStringLiteral("Ch %1").arg(ch), ch);
+    }
+    midiChanCombo_->setToolTip(QStringLiteral("MIDI Input / External MIDI Output Channel"));
+    midiChanCombo_->setVisible(false);
+    topBar->addWidget(midiChanCombo_);
 
     vstBrowseBtn_ = new QPushButton(QStringLiteral("VST…"), this);
     vstBrowseBtn_->setToolTip(QStringLiteral("Load a .vst3 or .dll VST Instrument onto this Layer"));
@@ -889,7 +1555,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     visualMenuBtn_->setVisible(false);
     topBar->addWidget(visualMenuBtn_);
 
-    routeNodeBtn_ = new QPushButton(QStringLiteral("+ Connect MIDI In"), this);
+    routeNodeBtn_ = new QPushButton(QStringLiteral("+ MIDI In"), this);
     routeNodeBtn_->setStyleSheet(
         QStringLiteral("background:#2C2240;color:#D2B8FF;border:1px solid #6E54A3;font-weight:600;"));
     routeNodeBtn_->setToolTip(
@@ -897,7 +1563,12 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     routeNodeBtn_->setVisible(false);
     topBar->addWidget(routeNodeBtn_);
 
-    topBar->addSpacing(4);
+    drawModeBtn_ = new QPushButton(QStringLiteral("Draw"), this);
+    drawModeBtn_->setCheckable(true);
+    drawModeBtn_->setChecked(true);
+    drawModeBtn_->setToolTip(QStringLiteral(
+        "Toggle Draw/Pencil (click places notes) vs Select/Pointer (click/drag selects, double-click places) [Shortcut: B]"));
+    topBar->addWidget(drawModeBtn_);
 
     pianoModeBtn_ = new QPushButton(QStringLiteral("Piano"), this);
     pianoModeBtn_->setCheckable(true);
@@ -908,12 +1579,23 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(drumModeBtn_);
 
     lengthCombo_ = new QComboBox(this);
+    lengthCombo_->addItem(QStringLiteral("1/2 Bar"), 2.0);
     lengthCombo_->addItem(QStringLiteral("1 Bar"), 4.0);
     lengthCombo_->addItem(QStringLiteral("2 Bars"), 8.0);
+    lengthCombo_->addItem(QStringLiteral("3 Bars"), 12.0);
     lengthCombo_->addItem(QStringLiteral("4 Bars"), 16.0);
+    lengthCombo_->addItem(QStringLiteral("6 Bars"), 24.0);
     lengthCombo_->addItem(QStringLiteral("8 Bars"), 32.0);
+    lengthCombo_->addItem(QStringLiteral("16 Bars"), 64.0);
+    lengthCombo_->setCurrentIndex(1);
     lengthCombo_->setToolTip(QStringLiteral("MIDI Clip loop length"));
     topBar->addWidget(lengthCombo_);
+
+    dupLoopBtn_ = new QPushButton(QStringLiteral("×2"), this);
+    dupLoopBtn_->setFixedWidth(28);
+    dupLoopBtn_->setToolTip(
+        QStringLiteral("Duplicate Loop (×2): doubles clip length and copies all notes into the second half"));
+    topBar->addWidget(dupLoopBtn_);
 
     gridCombo_ = new QComboBox(this);
     gridCombo_->addItem(QStringLiteral("1/4"), 1);
@@ -941,7 +1623,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     foldCheck_ = new QCheckBox(QStringLiteral("Fold"), this);
     topBar->addWidget(foldCheck_);
 
-    muteMediaCheck_ = new QCheckBox(QStringLiteral("Mute Video Audio"), this);
+    muteMediaCheck_ = new QCheckBox(QStringLiteral("Mute Media"), this);
     muteMediaCheck_->setToolTip(QStringLiteral(
         "Mute original video/audio track so only the Layer Instrument plays"));
     muteMediaCheck_->setVisible(false);
@@ -949,15 +1631,86 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
     topBar->addStretch(1);
 
+    zoomOutBtn_ = new QPushButton(QStringLiteral("−"), this);
+    zoomOutBtn_->setFixedWidth(22);
+    zoomOutBtn_->setToolTip(QStringLiteral("Zoom Out Horizontally (Alt+Wheel)"));
+    zoomFitBtn_ = new QPushButton(QStringLiteral("Fit"), this);
+    zoomFitBtn_->setFixedWidth(30);
+    zoomFitBtn_->setToolTip(QStringLiteral("Fit Full Clip Loop Horizontally"));
+    zoomInBtn_ = new QPushButton(QStringLiteral("+"), this);
+    zoomInBtn_->setFixedWidth(22);
+    zoomInBtn_->setToolTip(QStringLiteral("Zoom In Horizontally (Alt+Wheel)"));
+    topBar->addWidget(zoomOutBtn_);
+    topBar->addWidget(zoomFitBtn_);
+    topBar->addWidget(zoomInBtn_);
+
     clearBtn_ = new QPushButton(QStringLiteral("Clear"), this);
     topBar->addWidget(clearBtn_);
 
-    toolsToggleBtn_ = new QPushButton(QStringLiteral("Random / Tools ▾"), this);
+    toolsToggleBtn_ = new QPushButton(QStringLiteral("Tools ▾"), this);
     toolsToggleBtn_->setCheckable(true);
     toolsToggleBtn_->setChecked(true);
     topBar->addWidget(toolsToggleBtn_);
 
     root->addLayout(topBar);
+
+    // --- 1B. Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls) ---
+    macroBar_ = new QFrame(this);
+    macroBar_->setStyleSheet(
+        QStringLiteral("QFrame{background:#14181E;border:1px solid #242A33;border-radius:3px;}"));
+    auto* macroLay = new QHBoxLayout(macroBar_);
+    macroLay->setContentsMargins(7, 2, 7, 2);
+    macroLay->setSpacing(10);
+    auto* macroTitle = new QLabel(QStringLiteral("SYNTH MACROS"), macroBar_);
+    macroTitle->setStyleSheet(
+        QStringLiteral("color:#80FFD2;font-size:9px;font-weight:700;border:none;"));
+    macroLay->addWidget(macroTitle);
+
+    for (size_t m = 0; m < macroSlots_.size(); ++m) {
+        auto& slot = macroSlots_[m];
+        slot.wrap = new QWidget(macroBar_);
+        slot.wrap->setStyleSheet(QStringLiteral("border:none;"));
+        auto* sl = new QHBoxLayout(slot.wrap);
+        sl->setContentsMargins(0, 0, 0, 0);
+        sl->setSpacing(4);
+        slot.nameLbl = new QLabel(QStringLiteral("Param"), slot.wrap);
+        slot.nameLbl->setStyleSheet(QStringLiteral("color:#9AA3B0;font-size:10px;border:none;"));
+        slot.slider = new QSlider(Qt::Horizontal, slot.wrap);
+        slot.slider->setRange(0, 1000);
+        slot.slider->setMinimumWidth(68);
+        slot.valLbl = new QLabel(QStringLiteral("0"), slot.wrap);
+        slot.valLbl->setFixedWidth(40);
+        slot.valLbl->setStyleSheet(QStringLiteral("color:#D4DCE8;font-size:10px;border:none;"));
+        sl->addWidget(slot.nameLbl);
+        sl->addWidget(slot.slider, 1);
+        sl->addWidget(slot.valLbl);
+        macroLay->addWidget(slot.wrap, 1);
+
+        connect(slot.slider, &QSlider::valueChanged, this, [this, m](int v) {
+            if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+            const auto& b = macroSlots_[m].binding;
+            if (!b.key || !*b.key) return;
+            const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
+            float realVal = 0.0f;
+            if (b.logarithmic && b.minVal > 0.0f) {
+                realVal = b.minVal * std::pow(b.maxVal / b.minVal, norm);
+            } else {
+                realVal = b.minVal + (b.maxVal - b.minVal) * norm;
+            }
+            if (b.integer) realVal = std::round(realVal);
+            macroSlots_[m].valLbl->setText(
+                b.integer ? QString::number(static_cast<int>(realVal))
+                          : (realVal >= 100.0f ? QString::number(static_cast<int>(std::lround(realVal)))
+                                               : QString::number(realVal, 'f', 2)));
+
+            if (!ctx_.layerInstrument.params.is_object())
+                ctx_.layerInstrument.params = core::json::object();
+            ctx_.layerInstrument.params[b.key] = realVal;
+            onLayerInstrumentChanged(ctx_.layerIndex, ctx_.layerInstrument);
+        });
+    }
+    macroBar_->setVisible(false);
+    root->addWidget(macroBar_);
 
     // --- 2. Split Body: Piano/Drum Roll Canvas (Left) + Nota Tools Rail (Right) ---
     auto* body = new QHBoxLayout();
@@ -966,7 +1719,6 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     canvas_ = new MidiRollCanvas(this);
     body->addWidget(canvas_, 1);
 
-    // Right Tools Rail (Nota Clip Editor Tools + Random Part/Drum Generator)
     toolsRail_ = new QFrame(this);
     toolsRail_->setFixedWidth(266);
     toolsRail_->setStyleSheet(
@@ -1008,7 +1760,6 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     QWidget* partRowDummy = nullptr;
     makeLabeledCombo(QStringLiteral("Part"), partOrModeLabel_, partOrModeCombo_, partRowDummy);
     makeLabeledCombo(QStringLiteral("Genre A"), partOrModeLabel_, genreACombo_, genreARow_);
-    // Fix partOrModeLabel_ pointer separated from genreA label
     partOrModeLabel_ = partRowDummy->findChild<QLabel*>();
 
     QLabel* genreBLbl = nullptr;
@@ -1069,7 +1820,6 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
     railLay->addStretch(1);
 
-    // Seed + Reroll + Surprise + Replace/Add + Apply/Revert footer
     auto* seedRow = new QHBoxLayout();
     seedRow->setSpacing(4);
     seedLabel_ = new QLabel(QStringLiteral("SEED #1"), toolsRail_);
@@ -1109,8 +1859,54 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     body->addWidget(toolsRail_);
     root->addLayout(body, 1);
 
+    if (qApp) qApp->installEventFilter(this);
+
     // --- Signal Connections ---
     connect(toolsToggleBtn_, &QPushButton::toggled, toolsRail_, &QWidget::setVisible);
+
+    connect(playStopBtn_, &QPushButton::clicked, this, [this] {
+        if (ctx_.layerIndex < 0 || ctx_.columnIndex < 0) return;
+        if (!ctx_.hasClip && onCreateMidiClip) {
+            createClipBtn_->click();
+        }
+        if (onToggleClipPlay) onToggleClipPlay(ctx_.layerIndex, ctx_.columnIndex);
+    });
+
+    connect(recordBtn_, &QPushButton::toggled, this, [this](bool armed) {
+        recordArmed_ = armed;
+        for (auto& rn : recHeldNotes_) rn.active = false;
+        statusLabel_->setText(armed
+                                  ? QStringLiteral("● OVERDUB ARMED — play MIDI controller or ⌨ Keys!")
+                                  : QStringLiteral("Overdub stopped (%1 notes)").arg(ctx_.midi.notes.size()));
+    });
+
+    connect(compKeysBtn_, &QPushButton::toggled, this, [this](bool on) {
+        computerKeysEnabled_ = on;
+        if (!on) releaseAllComputerKeys();
+        statusLabel_->setText(
+            on ? QStringLiteral("⌨ Computer MIDI Keys ON (Oct C%1 · Z/X Oct · C/V Vel)").arg(computerOctave_)
+               : QStringLiteral("⌨ Computer MIDI Keys OFF"));
+    });
+
+    connect(drawModeBtn_, &QPushButton::toggled, this, [this](bool draw) {
+        drawModeBtn_->setText(draw ? QStringLiteral("Draw") : QStringLiteral("Select"));
+        canvas_->setDrawMode(draw);
+    });
+    canvas_->onDrawModeChanged = [this](bool draw) {
+        const QSignalBlocker b(drawModeBtn_);
+        drawModeBtn_->setChecked(draw);
+        drawModeBtn_->setText(draw ? QStringLiteral("Draw") : QStringLiteral("Select"));
+    };
+    canvas_->onTogglePlayRequested = [this] { playStopBtn_->click(); };
+    canvas_->onSeekBeatRequested = [this](double beat) {
+        if (ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0 && onSeekClipBeat) {
+            onSeekClipBeat(ctx_.layerIndex, ctx_.columnIndex, beat);
+        }
+    };
+
+    connect(zoomInBtn_, &QPushButton::clicked, this, [this] { canvas_->zoomHorizontalBy(1.4); });
+    connect(zoomOutBtn_, &QPushButton::clicked, this, [this] { canvas_->zoomHorizontalBy(1.0 / 1.4); });
+    connect(zoomFitBtn_, &QPushButton::clicked, this, [this] { canvas_->resetZoomFit(); });
 
     connect(createClipBtn_, &QPushButton::clicked, this, [this] {
         if (ctx_.layerIndex < 0 || ctx_.columnIndex < 0 || !onCreateMidiClip) return;
@@ -1146,6 +1942,12 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
             spec.plugin_path = token.mid(4).toStdString();
             spec.plugin_name = instCombo_->itemText(index).toStdString();
             spec.state_b64.clear();
+        } else if (token.startsWith(QStringLiteral("midi_out:"))) {
+            spec.kind = "midi_out";
+            spec.plugin_path = token.mid(9).toStdString();
+            spec.plugin_name = instCombo_->itemText(index).toStdString();
+            spec.state_b64.clear();
+            if (spec.midi_channel <= 0) spec.midi_channel = (ctx_.midi.view_mode == 1) ? 10 : 1;
         } else {
             spec.kind = token.toStdString();
             spec.plugin_path.clear();
@@ -1155,6 +1957,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         spec.bypass = false;
         onLayerInstrumentChanged(ctx_.layerIndex, spec);
     });
+    connect(midiChanCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+        core::LayerInstrumentSpec spec = ctx_.layerInstrument;
+        spec.midi_channel = midiChanCombo_->itemData(index).toInt();
+        onLayerInstrumentChanged(ctx_.layerIndex, spec);
+    });
+
     connect(vstBrowseBtn_, &QPushButton::clicked, this, [this] {
         if (ctx_.layerIndex >= 0 && onBrowseLayerVst) onBrowseLayerVst(ctx_.layerIndex);
     });
@@ -1190,6 +1999,22 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         next.notes = core::tidyMidiClipNotes(next.notes, next.length_beats);
         commitDirectEdit(next, true);
     });
+
+    connect(dupLoopBtn_, &QPushButton::clicked, this, [this] {
+        if (!ctx_.hasClip) return;
+        cancelPreview();
+        core::MidiClipData doubled = core::duplicateMidiClipLoop(ctx_.midi, 64.0f);
+        if (std::fabs(doubled.length_beats - ctx_.midi.length_beats) < 0.01f) {
+            statusLabel_->setText(QStringLiteral("Maximum 16-bar (64 beat) clip length reached"));
+            return;
+        }
+        commitDirectEdit(doubled, true);
+        statusLabel_->setText(
+            QStringLiteral("Duplicated loop → %1 Bars (%2 notes)")
+                .arg(doubled.length_beats / 4.0f, 0, 'g', 3)
+                .arg(doubled.notes.size()));
+    });
+
     connect(gridCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         if (syncingUi_ || !ctx_.hasClip) return;
         core::MidiClipData next = ctx_.midi;
@@ -1330,6 +2155,179 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     rebuildToolParamsUi();
 }
 
+bool MidiClipPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (!computerKeysEnabled_ || !isVisible()) {
+        return QWidget::eventFilter(watched, event);
+    }
+    if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) {
+        return QWidget::eventFilter(watched, event);
+    }
+
+    // Never hijack typing inside text edits or spin boxes!
+    QWidget* fw = QApplication::focusWidget();
+    if (fw && (qobject_cast<QLineEdit*>(fw) || qobject_cast<QAbstractSpinBox*>(fw) ||
+               qobject_cast<QPlainTextEdit*>(fw) || qobject_cast<QTextEdit*>(fw))) {
+        return QWidget::eventFilter(watched, event);
+    }
+
+    auto* ke = static_cast<QKeyEvent*>(event);
+    if (ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+        return QWidget::eventFilter(watched, event);
+    }
+    if (ke->isAutoRepeat()) return true;
+
+    const int key = ke->key();
+    if (event->type() == QEvent::KeyPress) {
+        if (key == Qt::Key_Z) {
+            computerOctave_ = std::max(0, computerOctave_ - 1);
+            statusLabel_->setText(
+                QStringLiteral("⌨ Computer MIDI Keys: Octave C%1").arg(computerOctave_));
+            return true;
+        }
+        if (key == Qt::Key_X) {
+            computerOctave_ = std::min(7, computerOctave_ + 1);
+            statusLabel_->setText(
+                QStringLiteral("⌨ Computer MIDI Keys: Octave C%1").arg(computerOctave_));
+            return true;
+        }
+        if (key == Qt::Key_C) {
+            computerVelocity_ = std::max(0.15f, computerVelocity_ - 0.15f);
+            statusLabel_->setText(QStringLiteral("⌨ Computer MIDI Keys: Velocity %1%")
+                                      .arg(static_cast<int>(std::lround(computerVelocity_ * 100.0f))));
+            return true;
+        }
+        if (key == Qt::Key_V) {
+            computerVelocity_ = std::min(1.0f, computerVelocity_ + 0.15f);
+            statusLabel_->setText(QStringLiteral("⌨ Computer MIDI Keys: Velocity %1%")
+                                      .arg(static_cast<int>(std::lround(computerVelocity_ * 100.0f))));
+            return true;
+        }
+    }
+
+    auto semitoneForKey = [](int k) -> int {
+        switch (k) {
+        case Qt::Key_A: return 0;  // C
+        case Qt::Key_W: return 1;  // C#
+        case Qt::Key_S: return 2;  // D
+        case Qt::Key_E: return 3;  // D#
+        case Qt::Key_D: return 4;  // E
+        case Qt::Key_F: return 5;  // F
+        case Qt::Key_T: return 6;  // F#
+        case Qt::Key_G: return 7;  // G
+        case Qt::Key_Y: return 8;  // G#
+        case Qt::Key_H: return 9;  // A
+        case Qt::Key_U: return 10; // A#
+        case Qt::Key_J: return 11; // B
+        case Qt::Key_K: return 12; // C+1
+        case Qt::Key_O: return 13; // C#+1
+        case Qt::Key_L: return 14; // D+1
+        case Qt::Key_P: return 15; // D#+1
+        case Qt::Key_Semicolon: return 16; // E+1
+        default: return -1;
+        }
+    };
+
+    const int semi = semitoneForKey(key);
+    if (semi < 0) return QWidget::eventFilter(watched, event);
+
+    if (event->type() == QEvent::KeyPress) {
+        if (heldComputerKeyPitch_.count(key)) return true;
+        const int pitch = (ctx_.midi.view_mode == 1)
+                              ? std::clamp(semi, 0, 15)
+                              : std::clamp((computerOctave_ + 1) * 12 + semi, 0, 127);
+        heldComputerKeyPitch_[key] = pitch;
+        if (ctx_.layerIndex >= 0) {
+            if (onComputerMidiNote) onComputerMidiNote(ctx_.layerIndex, pitch, computerVelocity_, true);
+            else if (onAuditionNote) onAuditionNote(ctx_.layerIndex, pitch, computerVelocity_, true);
+        }
+        return true;
+    } else {
+        const auto it = heldComputerKeyPitch_.find(key);
+        if (it != heldComputerKeyPitch_.end()) {
+            const int pitch = it->second;
+            heldComputerKeyPitch_.erase(it);
+            if (ctx_.layerIndex >= 0) {
+                if (onComputerMidiNote) onComputerMidiNote(ctx_.layerIndex, pitch, 0.0f, false);
+                else if (onAuditionNote) onAuditionNote(ctx_.layerIndex, pitch, 0.0f, false);
+            }
+        }
+        return true;
+    }
+}
+
+void MidiClipPanel::releaseAllComputerKeys() {
+    for (const auto& [k, pitch] : heldComputerKeyPitch_) {
+        (void)k;
+        if (ctx_.layerIndex >= 0) {
+            if (onComputerMidiNote) onComputerMidiNote(ctx_.layerIndex, pitch, 0.0f, false);
+            else if (onAuditionNote) onAuditionNote(ctx_.layerIndex, pitch, 0.0f, false);
+        }
+    }
+    heldComputerKeyPitch_.clear();
+}
+
+void MidiClipPanel::ingestRecordedMidi(int layerIndex, int pitch, float velocity, bool noteOn,
+                                       double continuousBeatPos) {
+    if (!recordArmed_ || layerIndex != ctx_.layerIndex || layerIndex < 0) return;
+    pitch = std::clamp(pitch, 0, 127);
+
+    // Auto-create and auto-start the clip on first recorded NoteOn if the slot is empty or stopped!
+    if (noteOn && !ctx_.hasClip && ctx_.columnIndex >= 0 && onCreateMidiClip) {
+        core::MidiClipData init;
+        init.view_mode = (ctx_.layerInstrument.kind == "drum_player" ||
+                          ctx_.layerInstrument.kind == "drum_synth")
+                             ? 1
+                             : 0;
+        const std::string suggested =
+            (init.view_mode == 1) ? std::string("drum_player") : std::string("poly_synth");
+        onCreateMidiClip(ctx_.layerIndex, ctx_.columnIndex, init, suggested);
+    }
+    if (!ctx_.hasClip) return;
+
+    if (noteOn && !ctx_.isPlaying && ctx_.columnIndex >= 0 && onToggleClipPlay) {
+        onToggleClipPlay(ctx_.layerIndex, ctx_.columnIndex);
+        continuousBeatPos = 0.0;
+    }
+
+    if (ctx_.midi.view_mode == 1 && pitch >= 35) {
+        pitch = core::gmDrumToPad16(pitch);
+    }
+
+    const double loopLen = std::max(1.0, static_cast<double>(ctx_.midi.length_beats));
+    ActiveRecNote& slot = recHeldNotes_[static_cast<size_t>(pitch)];
+
+    if (noteOn) {
+        slot.startContinuousBeat = std::max(0.0, continuousBeatPos);
+        slot.velocity = std::clamp(velocity, 0.05f, 1.0f);
+        slot.active = true;
+    } else if (slot.active) {
+        slot.active = false;
+        const double step = 1.0 / std::max(1, ctx_.midi.grid_division);
+        double dur = std::max(0.0625, continuousBeatPos - slot.startContinuousBeat);
+        dur = std::min(dur, loopLen);
+        double wrappedStart = std::fmod(slot.startContinuousBeat, loopLen);
+        if (wrappedStart < 0.0) wrappedStart += loopLen;
+        // Light input grid quantization (50% magnetic snap if within 35% of grid line)
+        const double nearestGrid = std::round(wrappedStart / step) * step;
+        if (std::fabs(nearestGrid - wrappedStart) < step * 0.35) {
+            wrappedStart = std::fmod(nearestGrid, loopLen);
+        }
+        core::MidiClipNote recorded;
+        recorded.pitch = pitch;
+        recorded.start = std::clamp(wrappedStart, 0.0, std::max(0.0, loopLen - 0.03125));
+        recorded.length = std::clamp(dur, 0.0625, loopLen - recorded.start);
+        recorded.velocity = slot.velocity;
+        recorded.chance = 1.0f;
+
+        core::MidiClipData next = ctx_.midi;
+        next.notes.push_back(recorded);
+        next.notes = core::deoverlapMidiClipNotes(next.notes, next.length_beats);
+        commitDirectEdit(next, true);
+        statusLabel_->setText(
+            QStringLiteral("● Recorded note %1 (%2 notes total)").arg(pitch).arg(next.notes.size()));
+    }
+}
+
 void MidiClipPanel::rebuildInstrumentCombo() {
     const QSignalBlocker block(instCombo_);
     instCombo_->clear();
@@ -1341,6 +2339,17 @@ void MidiClipPanel::rebuildInstrumentCombo() {
     instCombo_->addItem(QStringLiteral("Poly / Acid Synth"), QStringLiteral("poly_synth"));
     instCombo_->addItem(QStringLiteral("Karplus-Strong Pluck"), QStringLiteral("karplus_strong"));
     instCombo_->addItem(QStringLiteral("Metallic Gamelan"), QStringLiteral("metallic"));
+
+    const auto midiDevs = MidiOutput::instance().devices();
+    if (midiDevs.empty()) {
+        instCombo_->addItem(QStringLiteral("External MIDI Out (Default)"),
+                            QStringLiteral("midi_out:default"));
+    } else {
+        for (const std::string& md : midiDevs) {
+            instCombo_->addItem(QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(md)),
+                                QStringLiteral("midi_out:") + QString::fromStdString(md));
+        }
+    }
 
     const auto vstList = VstHostManager::instance().availablePlugins(false);
     for (const auto& vp : vstList) {
@@ -1359,6 +2368,7 @@ void MidiClipPanel::setContext(const Context& nextCtx) {
     }
     ctx_ = nextCtx;
     syncControlsFromData();
+    syncMacroStrip();
     canvas_->setClipState(ctx_.hasClip, ctx_.midi, previewActive_ ? &previewData_ : nullptr,
                           ctx_.drumVoices);
     if (clipChanged && ctx_.hasClip) {
@@ -1367,6 +2377,12 @@ void MidiClipPanel::setContext(const Context& nextCtx) {
 }
 
 void MidiClipPanel::setPlayheadBeat(double beat, bool playing) {
+    if (ctx_.isPlaying != playing) {
+        ctx_.isPlaying = playing;
+        const QSignalBlocker b(playStopBtn_);
+        playStopBtn_->setChecked(playing);
+        playStopBtn_->setText(playing ? QStringLiteral("■") : QStringLiteral("▶"));
+    }
     canvas_->setPlayhead(beat, playing);
 }
 
@@ -1390,6 +2406,102 @@ void MidiClipPanel::cancelPreview(bool notify) {
     }
 }
 
+void MidiClipPanel::syncMacroStrip() {
+    const std::string& kind = ctx_.layerInstrument.kind;
+    std::array<MacroBinding, 5> defs{};
+    bool show = true;
+
+    if (kind == "poly_synth") {
+        defs = {{
+            {"cutoff", "Cutoff", 80.0f, 12000.0f, 2200.0f, true, false},
+            {"resonance", "Reso", 0.0f, 0.92f, 0.35f, false, false},
+            {"env_mod", "Env Mod", 0.0f, 1.0f, 0.55f, false, false},
+            {"release", "Release", 0.01f, 2.0f, 0.18f, false, false},
+            {"drive", "Drive", 0.0f, 1.0f, 0.20f, false, false},
+        }};
+    } else if (kind == "model_d") {
+        defs = {{
+            {"cutoff", "Cutoff", 60.0f, 12000.0f, 1600.0f, true, false},
+            {"resonance", "Reso", 0.0f, 0.94f, 0.35f, false, false},
+            {"filter_env", "Filt Env", 0.0f, 1.0f, 0.60f, false, false},
+            {"release", "Release", 0.01f, 2.0f, 0.20f, false, false},
+            {"filter_drive", "Drive", 0.0f, 1.0f, 0.25f, false, false},
+        }};
+    } else if (kind == "wavetable") {
+        defs = {{
+            {"wave_pos", "Wave Pos", 0.0f, 1.0f, 0.35f, false, false},
+            {"cutoff", "Cutoff", 80.0f, 12000.0f, 2800.0f, true, false},
+            {"resonance", "Reso", 0.0f, 0.92f, 0.30f, false, false},
+            {"warp", "Warp", -1.0f, 1.0f, 0.0f, false, false},
+            {"release", "Release", 0.01f, 2.0f, 0.22f, false, false},
+        }};
+    } else if (kind == "drum_player") {
+        defs = {{
+            {"speed", "Pitch/Spd", 0.4f, 2.0f, 1.0f, false, false},
+            {"widen", "Widen", -150.0f, 150.0f, 0.0f, false, true},
+            {"start", "Trim", 0.0f, 0.6f, 0.0f, false, false},
+            {"kit_seed", "Kit Seed", 0.0f, 64.0f, 0.0f, false, true},
+            {"vol", "Level", 0.0f, 1.8f, 1.0f, false, false},
+        }};
+    } else if (kind == "drum_synth") {
+        defs = {{
+            {"tune", "Tune (st)", -12.0f, 12.0f, 0.0f, false, false},
+            {"kick_punch", "Punch", 0.0f, 1.0f, 0.70f, false, false},
+            {"snare_snap", "Snap", 0.0f, 1.0f, 0.65f, false, false},
+            {"decay", "Decay", 0.2f, 2.4f, 1.0f, false, false},
+            {"drive", "Drive", 0.0f, 1.0f, 0.25f, false, false},
+        }};
+    } else if (kind == "karplus_strong") {
+        defs = {{
+            {"feedback", "Sustain", 0.82f, 0.999f, 0.985f, false, false},
+            {"filter", "Tone", 0.08f, 3.0f, 1.0f, false, false},
+            {"exciter_freq", "Body Hz", 40.0f, 800.0f, 140.0f, true, false},
+            {"excitation", "Bow/Drone", 0.0f, 0.25f, 0.0f, false, false},
+            {"pitch_tone", "Key Track", -2.0f, 2.0f, 0.0f, false, false},
+        }};
+    } else if (kind == "metallic") {
+        defs = {{
+            {"decay", "Decay (s)", 0.15f, 5.0f, 1.6f, false, false},
+            {"inharmonicity", "Inharm", 0.0f, 1.0f, 0.45f, false, false},
+            {"strike_hardness", "Hardness", 0.0f, 1.0f, 0.65f, false, false},
+            {"damping", "Damping", 0.0f, 1.0f, 0.35f, false, false},
+            {"detune", "Shimmer", 0.0f, 1.0f, 0.18f, false, false},
+        }};
+    } else {
+        show = false;
+    }
+
+    macroBar_->setVisible(show);
+    if (!show) return;
+
+    syncingUi_ = true;
+    const core::json& pj = ctx_.layerInstrument.params;
+    for (size_t m = 0; m < macroSlots_.size(); ++m) {
+        auto& slot = macroSlots_[m];
+        const MacroBinding& b = defs[m];
+        slot.binding = b;
+        slot.nameLbl->setText(QLatin1String(b.label));
+        float cur = b.defVal;
+        if (pj.is_object() && pj.contains(b.key) && pj[b.key].is_number()) {
+            cur = pj[b.key].get<float>();
+        }
+        cur = std::clamp(cur, b.minVal, b.maxVal);
+        float norm = 0.0f;
+        if (b.logarithmic && b.minVal > 0.0f) {
+            norm = std::log(cur / b.minVal) / std::log(b.maxVal / b.minVal);
+        } else {
+            norm = (cur - b.minVal) / std::max(1e-6f, b.maxVal - b.minVal);
+        }
+        const QSignalBlocker sb(slot.slider);
+        slot.slider->setValue(std::clamp(static_cast<int>(std::lround(norm * 1000.0f)), 0, 1000));
+        slot.valLbl->setText(
+            b.integer ? QString::number(static_cast<int>(std::lround(cur)))
+                      : (cur >= 100.0f ? QString::number(static_cast<int>(std::lround(cur)))
+                                       : QString::number(cur, 'f', 2)));
+    }
+    syncingUi_ = false;
+}
+
 void MidiClipPanel::syncControlsFromData() {
     syncingUi_ = true;
 
@@ -1401,7 +2513,13 @@ void MidiClipPanel::syncControlsFromData() {
             : QStringLiteral("No Layer");
     trackBadge_->setText(layerTitle);
 
-    // Sync Layer Instrument Combo
+    {
+        const QSignalBlocker pb(playStopBtn_);
+        playStopBtn_->setChecked(ctx_.isPlaying);
+        playStopBtn_->setText(ctx_.isPlaying ? QStringLiteral("■") : QStringLiteral("▶"));
+    }
+
+    // Sync Layer Instrument Combo + MIDI Channel Combo
     {
         const QSignalBlocker b(instCombo_);
         if (ctx_.layerInstrument.kind == "vst" && !ctx_.layerInstrument.plugin_path.empty()) {
@@ -1417,6 +2535,18 @@ void MidiClipPanel::syncControlsFromData() {
                 idx = instCombo_->count() - 2;
             }
             instCombo_->setCurrentIndex(std::max(0, idx));
+        } else if (ctx_.layerInstrument.kind == "midi_out") {
+            const std::string dev =
+                ctx_.layerInstrument.plugin_path.empty() ? "default" : ctx_.layerInstrument.plugin_path;
+            const QString token = QStringLiteral("midi_out:") + QString::fromStdString(dev);
+            int idx = instCombo_->findData(token);
+            if (idx < 0) {
+                instCombo_->insertItem(instCombo_->count() - 1,
+                                       QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(dev)),
+                                       token);
+                idx = instCombo_->count() - 2;
+            }
+            instCombo_->setCurrentIndex(std::max(0, idx));
         } else {
             const QString kindStr =
                 ctx_.layerInstrument.kind.empty()
@@ -1426,6 +2556,15 @@ void MidiClipPanel::syncControlsFromData() {
             instCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
         }
     }
+    const bool showChan =
+        (ctx_.layerInstrument.kind == "midi_out" || ctx_.layerInstrument.kind == "vst");
+    midiChanCombo_->setVisible(showChan);
+    if (showChan) {
+        const QSignalBlocker cb(midiChanCombo_);
+        const int cIdx = midiChanCombo_->findData(ctx_.layerInstrument.midi_channel);
+        midiChanCombo_->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
+    }
+
     vstGuiBtn_->setVisible(ctx_.layerInstrument.kind == "vst" &&
                            !ctx_.layerInstrument.plugin_path.empty());
     createClipBtn_->setVisible(!ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0);
@@ -1443,24 +2582,42 @@ void MidiClipPanel::syncControlsFromData() {
     muteMediaCheck_->setVisible(ctx_.hasClip && !ctx_.isPureMidiClip && !ctx_.isNodeGraphClip);
 
     const bool en = ctx_.hasClip;
+    drawModeBtn_->setEnabled(en);
     pianoModeBtn_->setEnabled(en);
     drumModeBtn_->setEnabled(en);
     lengthCombo_->setEnabled(en);
+    dupLoopBtn_->setEnabled(en);
     gridCombo_->setEnabled(en);
     keyCombo_->setEnabled(en);
     scaleCombo_->setEnabled(en);
     foldCheck_->setEnabled(en);
+    zoomInBtn_->setEnabled(en);
+    zoomOutBtn_->setEnabled(en);
+    zoomFitBtn_->setEnabled(en);
     clearBtn_->setEnabled(en);
 
     if (en) {
         pianoModeBtn_->setChecked(ctx_.midi.view_mode == 0);
         drumModeBtn_->setChecked(ctx_.midi.view_mode == 1);
 
-        int lenIdx = 0;
-        if (ctx_.midi.length_beats >= 24.0f) lenIdx = 3;
-        else if (ctx_.midi.length_beats >= 12.0f) lenIdx = 2;
-        else if (ctx_.midi.length_beats >= 6.0f) lenIdx = 1;
-        lengthCombo_->setCurrentIndex(lenIdx);
+        // Preserve any custom imported `.mid` bar/beat length without truncating!
+        {
+            const QSignalBlocker lb(lengthCombo_);
+            const double beats = std::max(1.0, static_cast<double>(ctx_.midi.length_beats));
+            int foundIdx = -1;
+            for (int i = 0; i < lengthCombo_->count(); ++i) {
+                if (std::fabs(lengthCombo_->itemData(i).toDouble() - beats) < 0.05) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx < 0) {
+                lengthCombo_->addItem(
+                    QStringLiteral("%1 Bars").arg(beats / 4.0, 0, 'g', 3), beats);
+                foundIdx = lengthCombo_->count() - 1;
+            }
+            lengthCombo_->setCurrentIndex(foundIdx);
+        }
 
         const int gIdx = gridCombo_->findData(ctx_.midi.grid_division);
         if (gIdx >= 0) gridCombo_->setCurrentIndex(gIdx);
@@ -1474,7 +2631,7 @@ void MidiClipPanel::syncControlsFromData() {
         }
         foldCheck_->setChecked(ctx_.midi.fold_scale);
         muteMediaCheck_->setChecked(ctx_.midi.mute_media_audio);
-        if (!previewActive_) {
+        if (!previewActive_ && !recordArmed_) {
             statusLabel_->setText(QStringLiteral("Clip: %1 notes").arg(ctx_.midi.notes.size()));
         }
     } else {
@@ -1486,8 +2643,8 @@ void MidiClipPanel::syncControlsFromData() {
 
 void MidiClipPanel::commitDirectEdit(const core::MidiClipData& edited, bool pushUndo) {
     ctx_.midi = edited;
-    canvas_->setClipState(ctx_.hasClip, ctx_.midi, nullptr, ctx_.drumVoices);
     syncControlsFromData();
+    canvas_->setClipState(ctx_.hasClip, ctx_.midi, nullptr, ctx_.drumVoices);
     if (ctx_.clipId != 0 && onCommitMidiClip) {
         onCommitMidiClip(ctx_.clipId, ctx_.midi, pushUndo);
     }
@@ -1535,7 +2692,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             variationTitleLabel_->setText(QStringLiteral("Variation"));
             rateOrOctCombo_->parentWidget()->setVisible(false);
             stepsRow_->setVisible(false);
-        } else if (selectedGenTool_ == 2) { // Seed
+        } else if (selectedGenTool_ == 2) {
             partOrModeCombo_->parentWidget()->setVisible(false);
             densityTitleLabel_->setText(QStringLiteral("Pitch Var"));
             variationTitleLabel_->setText(QStringLiteral("Rhythm Var"));
@@ -1544,7 +2701,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(4, 24);
             stepsSlider_->setValue(12);
             stepsRow_->setVisible(true);
-        } else if (selectedGenTool_ == 3) { // Euclidean
+        } else if (selectedGenTool_ == 3) {
             partOrModeCombo_->parentWidget()->setVisible(false);
             densityTitleLabel_->setText(QStringLiteral("Pulses %"));
             variationTitleLabel_->setText(QStringLiteral("Accents %"));
@@ -1556,7 +2713,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(3, 32);
             stepsSlider_->setValue(16);
             stepsRow_->setVisible(true);
-        } else { // Stacks
+        } else {
             partOrModeLabel_->setText(QStringLiteral("Voicing"));
             partOrModeCombo_->addItems({QStringLiteral("Close"), QStringLiteral("Open"),
                                         QStringLiteral("Drop 2"), QStringLiteral("Spread"),
@@ -1591,7 +2748,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
         rateOrOctCombo_->setCurrentIndex(1);
         rateOrOctCombo_->parentWidget()->setVisible(true);
 
-        if (selectedTxTool_ == 0) { // Recombine
+        if (selectedTxTool_ == 0) {
             partOrModeLabel_->setText(QStringLiteral("Mode"));
             partOrModeCombo_->addItems(
                 {QStringLiteral("Shuffle Pitch"), QStringLiteral("Shuffle Rhythm"),
@@ -1606,7 +2763,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(1, 8);
             stepsSlider_->setValue(1);
             stepsRow_->setVisible(true);
-        } else if (selectedTxTool_ == 1) { // Ornament
+        } else if (selectedTxTool_ == 1) {
             partOrModeLabel_->setText(QStringLiteral("Type"));
             partOrModeCombo_->addItems({QStringLiteral("Grace Note"), QStringLiteral("Trill"),
                                         QStringLiteral("Mordent"), QStringLiteral("Turn"),
@@ -1615,7 +2772,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             densityTitleLabel_->setText(QStringLiteral("Chance"));
             variationTitleLabel_->setText(QStringLiteral("Gate"));
             stepsRow_->setVisible(false);
-        } else if (selectedTxTool_ == 2) { // Arpeggiate
+        } else if (selectedTxTool_ == 2) {
             partOrModeLabel_->setText(QStringLiteral("Style"));
             partOrModeCombo_->addItems({QStringLiteral("Up"), QStringLiteral("Down"),
                                         QStringLiteral("Up-Down"), QStringLiteral("Converge"),
@@ -1628,7 +2785,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(1, 4);
             stepsSlider_->setValue(2);
             stepsRow_->setVisible(true);
-        } else if (selectedTxTool_ == 3) { // Connect
+        } else if (selectedTxTool_ == 3) {
             partOrModeCombo_->parentWidget()->setVisible(false);
             densityTitleLabel_->setText(QStringLiteral("Fill %"));
             variationTitleLabel_->setText(QStringLiteral("Gate"));
@@ -1636,7 +2793,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(1, 12);
             stepsSlider_->setValue(4);
             stepsRow_->setVisible(true);
-        } else if (selectedTxTool_ == 4) { // Strum
+        } else if (selectedTxTool_ == 4) {
             partOrModeLabel_->setText(QStringLiteral("Direction"));
             partOrModeCombo_->addItems({QStringLiteral("Up"), QStringLiteral("Down"),
                                         QStringLiteral("Alternate"), QStringLiteral("Center-Out"),
@@ -1646,7 +2803,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             variationTitleLabel_->setText(QStringLiteral("Tension"));
             rateOrOctCombo_->parentWidget()->setVisible(false);
             stepsRow_->setVisible(false);
-        } else if (selectedTxTool_ == 5) { // Quantize
+        } else if (selectedTxTool_ == 5) {
             partOrModeCombo_->parentWidget()->setVisible(false);
             densityTitleLabel_->setText(QStringLiteral("Strength"));
             variationTitleLabel_->setText(QStringLiteral("Swing"));
@@ -1654,7 +2811,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
             stepsSlider_->setRange(0, 100);
             stepsSlider_->setValue(10);
             stepsRow_->setVisible(true);
-        } else { // Velocity Shaper
+        } else {
             partOrModeLabel_->setText(QStringLiteral("Curve"));
             partOrModeCombo_->addItems({QStringLiteral("Ramp Up"), QStringLiteral("Ramp Down"),
                                         QStringLiteral("Sine Wave"), QStringLiteral("Triangle"),
@@ -1675,7 +2832,6 @@ void MidiClipPanel::rebuildToolParamsUi() {
 }
 
 void MidiClipPanel::runToolPreview() {
-    // Auto-create a MIDI Clip if user rolls a generator on an empty selected slot!
     if (!ctx_.hasClip) {
         if (!toolKindTransform_ && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0 &&
             onCreateMidiClip) {
@@ -1847,7 +3003,6 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
     const int areaW = std::max(10, width - padX * 2);
     const int areaH = std::max(10, height - padY - 10);
 
-    // Subtle bar lines
     const int bars = std::clamp(static_cast<int>(std::round(loop / 4.0)), 1, 16);
     p.setPen(QColor("#1E242E"));
     for (int b = 0; b <= bars; ++b) {
@@ -1860,12 +3015,15 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
     f.setBold(true);
     p.setFont(f);
     p.setPen(data.view_mode == 1 ? QColor("#FF9F0A") : QColor("#80FFD2"));
-    p.drawText(QRect(padX, 2, areaW, 13), Qt::AlignLeft | Qt::AlignVCenter,
-               data.view_mode == 1
-                   ? QStringLiteral("MIDI DRUM · %1B").arg(bars)
+    const QString headerTitle =
+        data.view_mode == 1
+            ? QStringLiteral("MIDI DRUM · %1B").arg(bars)
+            : (!data.scale_enabled
+                   ? QStringLiteral("MIDI · Chromatic · %1B").arg(bars)
                    : QStringLiteral("MIDI · %1 %2")
                          .arg(QLatin1String(core::midiClipKeyName(data.scale_root)))
                          .arg(QLatin1String(core::midiClipScaleName(data.scale_mode))));
+    p.drawText(QRect(padX, 2, areaW, 13), Qt::AlignLeft | Qt::AlignVCenter, headerTitle);
 
     if (data.notes.empty()) {
         p.setPen(QColor("#596270"));
@@ -1888,7 +3046,7 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
         const double normY = 1.0 - static_cast<double>(n.pitch - minP) / std::max(1, spanP - 1);
         const double y0 = padY + normY * (areaH - noteH);
         QColor c = (data.view_mode == 1) ? QColor("#FF9F0A") : QColor("#80FFD2");
-        c.setAlphaF(0.45f + 0.55f * n.velocity);
+        c.setAlphaF((0.45f + 0.55f * n.velocity) * std::clamp(n.chance, 0.35f, 1.0f));
         p.setBrush(c);
         p.drawRoundedRect(QRectF(x0, y0, nw, noteH), 1.2, 1.2);
     }
