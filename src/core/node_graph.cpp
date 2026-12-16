@@ -321,6 +321,23 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("speed", "Rotation Speed", 0.0f, 3.0f, 0.4f),
          floatParam("zoom", "Tile Zoom (%)", 50.0f, 250.0f, 110.0f)}));
     out.push_back(visualNode(
+        "cloner", "Cloner (Radial / Linear / Brick)",
+        {{"in", NodePortType::Texture},
+         {"clones", NodePortType::Float},
+         {"spread", NodePortType::Float},
+         {"angle", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Cloner Layout",
+                     {"radial_ring", "linear_stack", "brick_grid", "mirror_tiles"},
+                     "radial_ring"),
+         floatParam("clones", "Clones / Columns", 1.0f, 16.0f, 6.0f),
+         floatParam("rows", "Rows (Grid)", 1.0f, 12.0f, 3.0f),
+         floatParam("scale", "Clone Scale (%)", 15.0f, 200.0f, 70.0f),
+         floatParam("spread", "Spread / Radius (%)", 0.0f, 100.0f, 60.0f),
+         floatParam("angle", "Angle (deg)", -180.0f, 180.0f, 0.0f),
+         floatParam("speed", "Orbit / Scroll Speed", -2.0f, 2.0f, 0.35f),
+         boolParam("orient", "Align To Ring", true)}));
+    out.push_back(visualNode(
         "audio_displace", "Audio Displace & Spectrum",
         {{"in", NodePortType::Texture},
          {"audio", NodePortType::Audio},

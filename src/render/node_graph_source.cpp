@@ -1576,6 +1576,81 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         }
                     }
                 }
+            } else if (node.type == "cloner") {
+                const QImage& src = inputImage("in");
+                if (!src.isNull()) {
+                    const QString mode = paramString(params, "mode", "radial_ring");
+                    const int clones = std::clamp(
+                        static_cast<int>(std::lround(evalParam("clones", 6.0f))), 1, 16);
+                    const int rows = std::clamp(
+                        static_cast<int>(std::lround(evalParam("rows", 3.0f))), 1, 12);
+                    const double scale =
+                        std::clamp(static_cast<double>(evalParam("scale", 70.0f)) / 100.0, 0.15, 2.0);
+                    const double spread =
+                        std::clamp(static_cast<double>(evalParam("spread", 60.0f)) / 100.0, 0.0, 1.0);
+                    const double angleDeg = static_cast<double>(evalParam("angle", 0.0f));
+                    const double speed = static_cast<double>(evalParam("speed", 0.35f));
+                    const bool orient = paramBool(params, "orient", true);
+
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    if (mode == QStringLiteral("brick_grid") ||
+                        mode == QStringLiteral("mirror_tiles")) {
+                        const bool mirrorTiles = (mode == QStringLiteral("mirror_tiles"));
+                        const double cellW = static_cast<double>(width) / clones;
+                        const double cellH = static_cast<double>(height) / rows;
+                        const double scroll = std::fmod(time * speed * 0.4, 1.0);
+                        for (int ry = 0; ry < rows; ++ry) {
+                            const double stagger = ((ry & 1) ? spread * 0.5 : 0.0) + scroll;
+                            for (int cx = -1; cx <= clones; ++cx) {
+                                const double px = (cx + std::fmod(stagger, 1.0)) * cellW + cellW * 0.5;
+                                const double py = ry * cellH + cellH * 0.5;
+                                painter.save();
+                                painter.translate(px, py);
+                                painter.rotate(angleDeg);
+                                const double sx =
+                                    (cellW / std::max(1, src.width())) * scale *
+                                    ((mirrorTiles && (std::abs(cx) & 1)) ? -1.0 : 1.0);
+                                const double sy =
+                                    (cellH / std::max(1, src.height())) * scale *
+                                    ((mirrorTiles && (ry & 1)) ? -1.0 : 1.0);
+                                painter.scale(sx, sy);
+                                painter.drawImage(QPointF(-src.width() * 0.5, -src.height() * 0.5),
+                                                  src);
+                                painter.restore();
+                            }
+                        }
+                    } else if (mode == QStringLiteral("linear_stack")) {
+                        const double rad = (angleDeg + time * speed * 45.0) * 3.14159265 / 180.0;
+                        const double dx = std::cos(rad) * width * spread * 0.72;
+                        const double dy = std::sin(rad) * height * spread * 0.72;
+                        for (int i = 0; i < clones; ++i) {
+                            const double rel =
+                                (clones > 1) ? (static_cast<double>(i) / (clones - 1) - 0.5) : 0.0;
+                            const double s = scale * std::max(0.2, 1.0 - i * 0.04);
+                            painter.save();
+                            painter.translate(width * 0.5 + dx * rel, height * 0.5 + dy * rel);
+                            if (orient) painter.rotate(angleDeg * rel);
+                            painter.scale(s, s);
+                            painter.drawImage(QPointF(-src.width() * 0.5, -src.height() * 0.5), src);
+                            painter.restore();
+                        }
+                    } else {
+                        // radial_ring
+                        const double radius = std::min(width, height) * 0.36 * spread;
+                        const double baseRad = (angleDeg + time * speed * 60.0) * 3.14159265 / 180.0;
+                        const double s = scale * 0.48;
+                        for (int i = 0; i < clones; ++i) {
+                            const double theta = baseRad + 6.283185307 * i / clones;
+                            painter.save();
+                            painter.translate(width * 0.5 + std::cos(theta) * radius,
+                                              height * 0.5 + std::sin(theta) * radius);
+                            if (orient) painter.rotate(theta * 180.0 / 3.14159265 + 90.0);
+                            painter.scale(s, s);
+                            painter.drawImage(QPointF(-src.width() * 0.5, -src.height() * 0.5), src);
+                            painter.restore();
+                        }
+                    }
+                }
             } else if (node.type == "audio_displace") {
                 const QImage& src = inputImage("in");
                 const QString mode = paramString(params, "mode", "scanline_displace");

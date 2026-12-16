@@ -2920,17 +2920,28 @@ private:
                     p.drawEllipse(pt, 2.0, 2.0);
                 }
             } else if (node.type == "fx_glitch" || node.type == "trails" ||
-                       node.type == "kaleidoscope" || node.type == "color_map") {
+                       node.type == "kaleidoscope" || node.type == "cloner" ||
+                       node.type == "color_map") {
                 const QImage in = inputImg("in");
                 if (!in.isNull()) {
-                    p.drawImage(0, 0, in);
-                    if (node.type == "trails") {
-                        p.setOpacity(0.5);
-                        p.drawImage(QRect(6, 4, kThumbW - 12, kThumbH - 8), in);
-                        p.setOpacity(1.0);
-                    } else if (node.type == "kaleidoscope") {
-                        p.drawImage(kThumbW / 2, 0,
-                                    in.scaled(kThumbW / 2, kThumbH).mirrored(true, false));
+                    if (node.type == "cloner") {
+                        const int hw = kThumbW / 2;
+                        const int hh = kThumbH / 2;
+                        const QImage tile = in.scaled(hw, hh);
+                        p.drawImage(0, 0, tile);
+                        p.drawImage(hw, 0, tile);
+                        p.drawImage(0, hh, tile);
+                        p.drawImage(hw, hh, tile);
+                    } else {
+                        p.drawImage(0, 0, in);
+                        if (node.type == "trails") {
+                            p.setOpacity(0.5);
+                            p.drawImage(QRect(6, 4, kThumbW - 12, kThumbH - 8), in);
+                            p.setOpacity(1.0);
+                        } else if (node.type == "kaleidoscope") {
+                            p.drawImage(kThumbW / 2, 0,
+                                        in.scaled(kThumbW / 2, kThumbH).mirrored(true, false));
+                        }
                     }
                 }
             } else if (node.type == "switcher") {

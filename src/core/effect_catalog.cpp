@@ -124,6 +124,90 @@ const std::vector<EffectSpec>& effectSpecs() {
         };
         out.push_back(colorize);
 
+        EffectSpec mirror;
+        mirror.kind = "mirror";
+        mirror.label = "Mirror";
+        mirror.category = "Geometry";
+        mirror.params = {
+            param("x", "X", 0.0f, 1.0f, 0.5f),
+            param("y", "Y", 0.0f, 1.0f, 0.5f),
+            param("horizontal", "Horizontal", 0.0f, 1.0f, 1.0f),
+            param("vertical", "Vertical", 0.0f, 1.0f, 0.0f),
+            param("in_out", "In / Out", 0.0f, 1.0f, 0.0f),
+            param("angle", "Angle", -180.0f, 180.0f, 0.0f),
+            param("shift", "Slide", -1.0f, 1.0f, 0.0f),
+        };
+        mirror.presets = {
+            preset("horizontal", "Horizontal",
+                   {{"horizontal", 1.0f}, {"vertical", 0.0f}, {"angle", 0.0f}}),
+            preset("vertical", "Vertical",
+                   {{"horizontal", 0.0f}, {"vertical", 1.0f}, {"angle", 0.0f}}),
+            preset("quad", "Quad Mirror",
+                   {{"horizontal", 1.0f}, {"vertical", 1.0f}, {"angle", 0.0f}}),
+            preset("diagonal", "Diagonal 45°",
+                   {{"horizontal", 1.0f}, {"vertical", 0.0f}, {"angle", 45.0f}}),
+            preset("diamond", "Diamond Quad",
+                   {{"horizontal", 1.0f}, {"vertical", 1.0f}, {"angle", 45.0f}}),
+        };
+        out.push_back(mirror);
+
+        EffectSpec cloner;
+        cloner.kind = "cloner";
+        cloner.label = "Cloner";
+        cloner.category = "Geometry";
+        cloner.params = {
+            param("mode", "Mode (0=Grid 1=Linear 2=Radial)", 0.0f, 2.0f, 0.0f),
+            param("clones", "Clones / Columns", 1.0f, 16.0f, 3.0f),
+            param("rows", "Rows / Depth", 1.0f, 16.0f, 3.0f),
+            param("scale", "Clone Scale", 0.15f, 2.5f, 1.0f),
+            param("spread", "Spread / Radius", 0.0f, 1.0f, 0.0f),
+            param("angle", "Angle", -180.0f, 180.0f, 0.0f),
+            param("speed", "Speed", -2.0f, 2.0f, 0.0f),
+            param("mirror_edges", "Mirror Tiles", 0.0f, 1.0f, 0.0f),
+        };
+        cloner.presets = {
+            preset("grid_3x3", "Grid 3x3",
+                   {{"mode", 0.0f}, {"clones", 3.0f}, {"rows", 3.0f}, {"scale", 1.0f}, {"spread", 0.0f}}),
+            preset("mirror_grid", "Mirror Tile 4x4",
+                   {{"mode", 0.0f}, {"clones", 4.0f}, {"rows", 4.0f}, {"scale", 1.0f}, {"mirror_edges", 1.0f}}),
+            preset("brick_wall", "Brick Wall Scroll",
+                   {{"mode", 0.0f}, {"clones", 4.0f}, {"rows", 4.0f}, {"scale", 1.0f}, {"spread", 0.5f}, {"speed", 0.35f}}),
+            preset("linear_stack", "Linear Echo Stack",
+                   {{"mode", 1.0f}, {"clones", 6.0f}, {"rows", 4.0f}, {"scale", 0.72f}, {"spread", 0.55f}, {"angle", 18.0f}}),
+            preset("radial_ring", "Radial Ring 8",
+                   {{"mode", 2.0f}, {"clones", 8.0f}, {"rows", 2.0f}, {"scale", 0.85f}, {"spread", 0.65f}, {"speed", 0.30f}}),
+            preset("radial_12", "Radial Mandala 12",
+                   {{"mode", 2.0f}, {"clones", 12.0f}, {"rows", 2.0f}, {"scale", 0.75f}, {"spread", 0.75f}, {"speed", -0.25f}}),
+        };
+        out.push_back(cloner);
+
+        EffectSpec kaleidoscope;
+        kaleidoscope.kind = "kaleidoscope";
+        kaleidoscope.label = "Kaleidoscope";
+        kaleidoscope.category = "Geometry";
+        kaleidoscope.params = {
+            param("angles", "Angles", 1.0f, 32.0f, 6.0f),
+            param("rotation", "Rotation", -180.0f, 180.0f, 0.0f),
+            param("zoom", "Zoom", 0.25f, 3.0f, 1.0f),
+            param("source_angle", "Source Angle", -180.0f, 180.0f, 0.0f),
+            param("speed", "Spin Speed", -2.0f, 2.0f, 0.20f),
+            param("center_x", "Center X", 0.0f, 1.0f, 0.5f),
+            param("center_y", "Center Y", 0.0f, 1.0f, 0.5f),
+        };
+        kaleidoscope.presets = {
+            preset("hex_prism", "Hex Prism (6)",
+                   {{"angles", 6.0f}, {"zoom", 1.0f}, {"speed", 0.20f}}),
+            preset("octa_mandala", "Octa Mandala (8)",
+                   {{"angles", 8.0f}, {"zoom", 1.15f}, {"source_angle", 30.0f}, {"speed", 0.18f}}),
+            preset("crystal_12", "Crystal Star (12)",
+                   {{"angles", 12.0f}, {"zoom", 0.85f}, {"speed", 0.32f}}),
+            preset("tri_tunnel", "Triangle Tunnel (3)",
+                   {{"angles", 3.0f}, {"zoom", 0.68f}, {"speed", 0.40f}}),
+            preset("static_diamond", "Static Diamond (4)",
+                   {{"angles", 4.0f}, {"rotation", 45.0f}, {"zoom", 1.0f}, {"speed", 0.0f}}),
+        };
+        out.push_back(kaleidoscope);
+
         return out;
     }();
     return specs;

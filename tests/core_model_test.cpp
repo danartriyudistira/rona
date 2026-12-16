@@ -2996,3 +2996,86 @@ TEST_CASE("SMF MIDI clip import deoverlap and AVX2 DSP finite-output & retrigger
         REQUIRE(tailPeak < 0.01f);
     }
 }
+
+TEST_CASE("Resolume-style Mirror, Cloner, and Kaleidoscope effects and Cloner node") {
+    SECTION("Mirror, Cloner, and Kaleidoscope specs fit the 8-uniform D3D11 FX ABI and presets instantiate cleanly") {
+        const EffectSpec* mirrorSpec = findEffectSpec("mirror");
+        const EffectSpec* clonerSpec = findEffectSpec("cloner");
+        const EffectSpec* kaleidoSpec = findEffectSpec("kaleidoscope");
+        REQUIRE(mirrorSpec != nullptr);
+        REQUIRE(clonerSpec != nullptr);
+        REQUIRE(kaleidoSpec != nullptr);
+
+        REQUIRE(mirrorSpec->category == "Geometry");
+        REQUIRE(clonerSpec->category == "Geometry");
+        REQUIRE(kaleidoSpec->category == "Geometry");
+        REQUIRE(mirrorSpec->params.size() <= 8);
+        REQUIRE(clonerSpec->params.size() <= 8);
+        REQUIRE(kaleidoSpec->params.size() <= 8);
+
+        Effect quadMirror = makeEffect(*mirrorSpec, "quad");
+        REQUIRE(quadMirror.params.at("horizontal").value == Catch::Approx(1.0f));
+        REQUIRE(quadMirror.params.at("vertical").value == Catch::Approx(1.0f));
+
+        Effect radialCloner = makeEffect(*clonerSpec, "radial_ring");
+        REQUIRE(radialCloner.params.at("mode").value == Catch::Approx(2.0f));
+        REQUIRE(radialCloner.params.at("clones").value == Catch::Approx(8.0f));
+
+        Effect crystalKal = makeEffect(*kaleidoSpec, "crystal_12");
+        REQUIRE(crystalKal.params.at("angles").value == Catch::Approx(12.0f));
+        REQUIRE(crystalKal.params.at("zoom").value == Catch::Approx(0.85f));
+
+        // Round-trip through Clip JSON and evaluate modulation chain
+        Clip clip;
+        clip.effects = {quadMirror, radialCloner, crystalKal};
+        clip.effects[2].params["zoom"].mod_config.mode = ModMode::CompositionFft;
+        clip.effects[2].params["zoom"].mod_config.band = 0;
+        clip.effects[2].params["zoom"].mod_config.gain = 1.0f;
+        clip.effects[2].params["zoom"].mod_config.polarity = ModPolarity::Unipolar;
+        clip.effects[2].params["zoom"].mod_config.depth = 0.8f;
+
+        const json encoded = clip;
+        const Clip restored = encoded.get<Clip>();
+        REQUIRE(restored.effects.size() == 3);
+        REQUIRE(restored.effects[0].kind == "mirror");
+        REQUIRE(restored.effects[1].kind == "cloner");
+        REQUIRE(restored.effects[2].kind == "kaleidoscope");
+
+        ModContext ctx;
+        ctx.compositionFft = {0.8f, 0.2f, 0.1f};
+        const auto evaluated = evaluateEffectChain(restored.effects, ctx);
+        REQUIRE(evaluated.size() == 3);
+        REQUIRE(evaluated[2].params.at("zoom").value > 1.0f);
+    }
+
+    SECTION("Node Editor Cloner module compiles with audio/LFO modulation into Kaleidoscope -> Output") {
+        auto makeNode = [](uint32_t id, const char* type, float x, float y) {
+            NodeGraphNode n;
+            n.id = id;
+            n.type = type;
+            n.x = x;
+            n.y = y;
+            if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
+            return n;
+        };
+        REQUIRE(findNodeType("cloner") != nullptr);
+        NodeGraph g;
+        g.nodes = {
+            makeNode(1, "shape", 40.0f, 80.0f),
+            makeNode(2, "lfo", 40.0f, 260.0f),
+            makeNode(3, "cloner", 300.0f, 80.0f),
+            makeNode(4, "kaleidoscope", 560.0f, 80.0f),
+            makeNode(5, "output", 820.0f, 80.0f),
+        };
+        g.cables = {
+            NodeGraphCable{1, "out", 3, "in"},
+            NodeGraphCable{2, "out", 3, "spread"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+        };
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(g, compiled, &err));
+        REQUIRE(err.empty());
+    }
+}

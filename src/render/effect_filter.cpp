@@ -78,6 +78,13 @@ float3 hsv2rgb(float3 c)
     return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
 }
 
+float2 mirrorRepeatUv(float2 q)
+{
+    float2 t = q * 0.5;
+    t = t - floor(t);
+    return 1.0 - abs(t * 2.0 - 1.0);
+}
+
 float4 PSFx(VertData v_in) : TARGET
 {
     float2 uv = v_in.uv;
@@ -134,6 +141,137 @@ float4 PSFx(VertData v_in) : TARGET
         float luma = dot(src.rgb, float3(0.299, 0.587, 0.114));
         float3 tint = hsv2rgb(float3(frac(p0 / 360.0), saturate(p1), 1.0));
         dst.rgb = lerp(src.rgb, tint * luma, saturate(p2));
+    } else if (fx_kind == 6) {
+        // Mirror (Resolume-style Horizontal / Vertical / Quad / Rotated Axis Mirror):
+        // p0=x, p1=y, p2=horizontal, p3=vertical, p4=in_out, p5=angle, p6=shift
+        float aspect = texel.y / max(texel.x, 1.0e-6);
+        float2 center = float2(p0, p1);
+        float2 d = uv - center;
+        d.x *= aspect;
+        float ang = radians(p5);
+        float ca = cos(ang);
+        float sa = sin(ang);
+        float2 local = float2(d.x * ca + d.y * sa, -d.x * sa + d.y * ca);
+        float side = (p4 >= 0.5) ? -1.0 : 1.0;
+        float mx = (local.x * side > 0.0) ? -local.x : local.x;
+        float my = (local.y * side > 0.0) ? -local.y : local.y;
+        local.x = lerp(local.x, mx, saturate(p2));
+        local.y = lerp(local.y, my, saturate(p3));
+        local.x += p6 * 0.5;
+        float2 world = float2(local.x * ca - local.y * sa, local.x * sa + local.y * ca);
+        world.x /= aspect;
+        dst = image.Sample(textureSampler, mirrorRepeatUv(center + world));
+    } else if (fx_kind == 7) {
+        // Cloner (Resolume-style Grid / Linear Echo Stack / Radial Ring Cloner):
+        // p0=mode (0=Grid, 1=Linear, 2=Radial), p1=clones, p2=rows/depth, p3=scale,
+        // p4=spread/radius, p5=angle, p6=speed, p7=mirror_edges
+        float aspect = texel.y / max(texel.x, 1.0e-6);
+        float ang = radians(p5);
+        if (p0 < 0.66) {
+            float cols = max(1.0, floor(p1 + 0.5));
+            float rows = max(1.0, floor(p2 + 0.5));
+            float2 d = uv - float2(0.5, 0.5);
+            d.x *= aspect;
+            float ca = cos(ang);
+            float sa = sin(ang);
+            float2 rot = float2(d.x * ca + d.y * sa, -d.x * sa + d.y * ca);
+            rot.x /= aspect;
+            float2 g = (rot + float2(0.5, 0.5)) * float2(cols, rows);
+            g.x += time * p6 * 0.35;
+            float rowIdx = floor(g.y);
+            float oddRow = abs(rowIdx - floor(rowIdx * 0.5) * 2.0);
+            g.x += oddRow * p4;
+            float2 cellIdx = floor(g);
+            float2 cellUv = g - cellIdx;
+            float invScale = 1.0 / max(0.15, p3);
+            cellUv = (cellUv - float2(0.5, 0.5)) * invScale + float2(0.5, 0.5);
+            if (p7 >= 0.5) {
+                float2 oddCell = abs(cellIdx - floor(cellIdx * 0.5) * 2.0);
+                float2 mUv = mirrorRepeatUv(cellUv);
+                if (oddCell.x > 0.5) mUv.x = 1.0 - mUv.x;
+                if (oddCell.y > 0.5) mUv.y = 1.0 - mUv.y;
+                dst = image.Sample(textureSampler, mUv);
+            } else {
+                float2 inside = step(float2(0.0, 0.0), cellUv) * step(cellUv, float2(1.0, 1.0));
+                float mask = inside.x * inside.y;
+                float4 tileSample = image.Sample(textureSampler, saturate(cellUv));
+                dst = float4(tileSample.rgb * mask, tileSample.a * mask);
+            }
+        } else if (p0 < 1.34) {
+            float count = clamp(floor(p1 + 0.5), 1.0, 12.0);
+            float dynAng = ang + time * p6 * 0.8;
+            float2 dir = float2(cos(dynAng), sin(dynAng));
+            float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+            for (int i = 0; i < 12; ++i) {
+                float fi = float(i);
+                float active = step(fi, count - 0.5);
+                float rel = (count > 1.0) ? (fi / max(1.0, count - 1.0) - 0.5) : 0.0;
+                float2 cPos = float2(0.5, 0.5) + dir * (rel * p4 * 0.78);
+                float depthStep = 1.0 - fi * ((p2 - 1.0) * 0.035);
+                float cScale = max(0.12, p3 * max(0.18, depthStep));
+                float2 q = (uv - cPos) / cScale + float2(0.5, 0.5);
+                float2 sampleUv = (p7 >= 0.5) ? mirrorRepeatUv(q) : saturate(q);
+                float4 sCol = image.Sample(textureSampler, sampleUv);
+                float2 edge = smoothstep(float2(0.0, 0.0), float2(0.015, 0.015), q) *
+                              (1.0 - smoothstep(float2(0.985, 0.985), float2(1.0, 1.0), q));
+                float boxMask = (p7 >= 0.5) ? 1.0 : (edge.x * edge.y);
+                float luma = dot(sCol.rgb, float3(0.299, 0.587, 0.114));
+                float overW = active * boxMask * sCol.a * saturate(luma * 2.5 + (1.0 - acc.a));
+                acc.rgb = lerp(acc.rgb, sCol.rgb, overW);
+                acc.a = max(acc.a, active * boxMask * sCol.a);
+            }
+            dst = acc;
+        } else {
+            float count = clamp(floor(p1 + 0.5), 1.0, 12.0);
+            float ringRadius = p4 * 0.36;
+            float baseTheta = ang + time * p6 * 1.2;
+            float orientTangential = step(1.5, p2);
+            float cScale = max(0.10, p3 * 0.42);
+            float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+            for (int i = 0; i < 12; ++i) {
+                float fi = float(i);
+                float active = step(fi, count - 0.5);
+                float theta = baseTheta + 6.2831853 * (fi / max(1.0, count));
+                float2 ringOffset = float2(cos(theta) / aspect, sin(theta)) * ringRadius;
+                float2 rel = uv - (float2(0.5, 0.5) + ringOffset);
+                rel.x *= aspect;
+                float rotA = orientTangential * (theta + 1.5707963);
+                float cr = cos(rotA);
+                float sr = sin(rotA);
+                float2 rLocal = float2(rel.x * cr + rel.y * sr, -rel.x * sr + rel.y * cr);
+                rLocal.x /= aspect;
+                float2 q = rLocal / cScale + float2(0.5, 0.5);
+                float2 sampleUv = (p7 >= 0.5) ? mirrorRepeatUv(q) : saturate(q);
+                float4 sCol = image.Sample(textureSampler, sampleUv);
+                float2 edge = smoothstep(float2(0.0, 0.0), float2(0.02, 0.02), q) *
+                              (1.0 - smoothstep(float2(0.98, 0.98), float2(1.0, 1.0), q));
+                float boxMask = edge.x * edge.y;
+                float luma = dot(sCol.rgb, float3(0.299, 0.587, 0.114));
+                float overW = active * boxMask * sCol.a * saturate(luma * 2.5 + (1.0 - acc.a));
+                acc.rgb = lerp(acc.rgb, sCol.rgb, overW);
+                acc.a = max(acc.a, active * boxMask * sCol.a);
+            }
+            dst = acc;
+        }
+    } else if (fx_kind == 8) {
+        // Kaleidoscope (Resolume-style aspect-corrected dihedral wedge kaleidoscope):
+        // p0=angles, p1=rotation, p2=zoom, p3=source_angle, p4=speed, p5=center_x, p6=center_y
+        float aspect = texel.y / max(texel.x, 1.0e-6);
+        float2 center = float2(p5, p6);
+        float2 d = uv - center;
+        d.x *= aspect;
+        float r = length(d);
+        float theta = atan2(d.y, d.x) - radians(p1) - time * p4 * 0.75;
+        float segs = max(1.0, floor(p0 + 0.5));
+        float sector = 6.2831853 / segs;
+        float wrapped = theta / sector;
+        wrapped = wrapped - floor(wrapped);
+        float folded = (1.0 - abs(wrapped * 2.0 - 1.0)) * (sector * 0.5);
+        float srcAngle = folded + radians(p3) + time * p4 * 0.35;
+        float zoom = max(0.15, p2);
+        float2 samplePos = float2(cos(srcAngle), sin(srcAngle)) * (r / zoom);
+        samplePos.x /= aspect;
+        dst = image.Sample(textureSampler, mirrorRepeatUv(center + samplePos));
     }
 
     return lerp(src, dst, saturate(mix_amount));
@@ -204,6 +342,9 @@ int kindIndex(const std::string& kind) {
     if (kind == "rgb_delay") return 3;
     if (kind == "displace") return 4;
     if (kind == "colorize") return 5;
+    if (kind == "mirror") return 6;
+    if (kind == "cloner") return 7;
+    if (kind == "kaleidoscope") return 8;
     return 0;
 }
 
@@ -380,6 +521,12 @@ void registerEffectFilter() {
     info.get_defaults = fxDefaults;
     info.video_render = fxRender;
     obs_register_source(&info);
+
+    // Pre-compile the shared D3D11 HLSL FX shader at startup so dropping the first effect
+    // during a live set has 0 ms shader-compile stutter.
+    obs_enter_graphics();
+    sharedEffectHandles();
+    obs_leave_graphics();
 }
 
 void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effects) {

@@ -233,10 +233,17 @@ float evaluateParam(const Param& param, float minimum, float maximum,
         return clampRange(param.value, minimum, maximum);
     ModConfig cfg = param.mod_config;
     cfg.base = param.value;
-    if (cfg.min == cfg.max || (cfg.min == 0.0f && cfg.max == 1.0f &&
-                               (minimum != 0.0f || maximum != 1.0f))) {
+    const bool hadDefaultBounds =
+        (cfg.min == cfg.max) ||
+        (cfg.min == 0.0f && cfg.max == 1.0f && (minimum != 0.0f || maximum != 1.0f));
+    if (hadDefaultBounds) {
+        const bool modWasDefault = (cfg.modMin == 0.0f && cfg.modMax == 1.0f);
         cfg.min = minimum;
         cfg.max = maximum;
+        if (modWasDefault) {
+            cfg.modMin = minimum;
+            cfg.modMax = maximum;
+        }
     }
     if (cfg.modMin == cfg.modMax) {
         cfg.modMin = cfg.min;
