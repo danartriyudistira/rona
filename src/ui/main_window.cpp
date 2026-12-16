@@ -1423,6 +1423,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(false, true); });
     undoTimer->start(500);
     qApp->installEventFilter(this);
+    if (ui::currentThemeId() != QStringLiteral("rona_monochrome")) {
+        applyAppTheme(ui::currentThemeId());
+    }
 }
 
 MainWindow::~MainWindow() {
@@ -1796,6 +1799,7 @@ void MainWindow::buildUi() {
     previewLayout->addWidget(previewFrame_, 1);
 
     auto* previewFooter = new QWidget(previewPage);
+    previewFooter->setObjectName(QStringLiteral("ronaMonitorFooter"));
     previewFooter->setFixedHeight(metrics::kMonitorFooterHeight);
     previewFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* previewFooterLayout = new QHBoxLayout(previewFooter);
@@ -1852,6 +1856,7 @@ void MainWindow::buildUi() {
     programLayout->addWidget(programFrame_, 1);
 
     auto* outputFooter = new QWidget(programPage);
+    outputFooter->setObjectName(QStringLiteral("ronaOutputFooter"));
     outputFooter->setFixedHeight(metrics::kMonitorFooterHeight);
     outputFooter->setStyleSheet(QStringLiteral("background:#2A2A2A;"));
     auto* outputFooterLayout = new QHBoxLayout(outputFooter);
@@ -2749,6 +2754,7 @@ void MainWindow::buildUi() {
                        "Live: edits go to output  ·  Studio: Take (Ctrl+Enter) sends preview to "
                        "program  ·  right-click empty cell to add a source"),
         this);
+    hints->setObjectName(QStringLiteral("ronaStatusHints"));
     hints->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
     fpsLabel_ = new QLabel(QStringLiteral("- fps"), this);
@@ -2974,7 +2980,7 @@ void MainWindow::refreshSourceList() {
         QFont font = item->font(0);
         font.setBold(true);
         item->setFont(0, font);
-        item->setForeground(0, QColor("#7E8A86"));
+        item->setForeground(0, ui::token("text.dim"));
         return item;
     };
     auto makeSubGroup = [](QTreeWidgetItem* parent, const QString& title) {
@@ -2986,7 +2992,7 @@ void MainWindow::refreshSourceList() {
         QFont font = item->font(0);
         font.setBold(true);
         item->setFont(0, font);
-        item->setForeground(0, QColor("#80FFD2"));
+        item->setForeground(0, ui::token("accent"));
         return item;
     };
     auto makeRow = [](QTreeWidgetItem* parent, const QString& text, const QString& kind,
@@ -3090,7 +3096,7 @@ void MainWindow::refreshSourceList() {
         auto* hint = new QTreeWidgetItem(mine);
         hint->setText(0, QStringLiteral("Save a Website or Nodes clip as a preset"));
         hint->setFlags(Qt::NoItemFlags);
-        hint->setForeground(0, QColor("#5E6A66"));
+        hint->setForeground(0, ui::token("text.muted"));
     } else {
         for (const core::UserSourcePreset& preset : presets) {
             const QString engine = QString::fromStdString(preset.engine);
@@ -4347,7 +4353,17 @@ void MainWindow::rebuildGrid() {
     if (selectedColumn_ >= cols) selectedColumn_ = -1;
 
     gridHost_ = new QWidget();
-    gridHost_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    const bool yellowBlackGrid =
+        (ui::currentThemeId() == QStringLiteral("bright_yellow_black"));
+    const QString gridGapHex =
+        yellowBlackGrid ? QStringLiteral("#0A0A0A") : ui::token("bg.grid").name();
+    const QString cornerBgHex = ui::token("bg.grid").name();
+    const QString textPriHex = ui::token("text.primary").name();
+    const QString textDimHex = ui::token("text.dim").name();
+    const QString gridGapCss = QStringLiteral("background:%1;").arg(gridGapHex);
+    const QString gridScrollCss = QStringLiteral("background:%1;border:none;").arg(gridGapHex);
+
+    gridHost_->setStyleSheet(gridGapCss);
     auto* outer = new QVBoxLayout(gridHost_);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(metrics::kGapY);
@@ -4363,10 +4379,10 @@ void MainWindow::rebuildGrid() {
     headerScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     headerScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     headerScroll_->setFixedHeight(metrics::kHeaderHeight);
-    headerScroll_->setStyleSheet(QStringLiteral("background:#3A3A39;border:none;"));
-    headerScroll_->viewport()->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    headerScroll_->setStyleSheet(gridScrollCss);
+    headerScroll_->viewport()->setStyleSheet(gridGapCss);
     headerContent_ = new QWidget();
-    headerContent_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    headerContent_->setStyleSheet(gridGapCss);
     headerContent_->setMinimumWidth(contentWidth);
     auto* headerLayout = new QHBoxLayout(headerContent_);
     headerLayout->setSizeConstraint(QLayout::SetMinimumSize);
@@ -4378,7 +4394,7 @@ void MainWindow::rebuildGrid() {
     // their alignment with the cells below.
     auto* corner = new QWidget(headerContent_);
     corner->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
-    corner->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    corner->setStyleSheet(QStringLiteral("background:%1;").arg(cornerBgHex));
     auto* cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
     cornerLayout->setContentsMargins(6, 4, 6, 4);
@@ -4387,16 +4403,22 @@ void MainWindow::rebuildGrid() {
     auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL"), corner);
     clearAll->setFixedSize(74, 24);
     clearAll->setToolTip(QStringLiteral("Clear all layers (Esc x2)"));
-    clearAll->setStyleSheet(QStringLiteral(
-        "QPushButton{background:#2E2E2E;border:1px solid #4A4A4A;border-radius:3px;"
-        "color:#C8C8C8;font-size:9px;}"
-        "QPushButton:hover{background:#454545;color:#FFFFFF;}"));
+    clearAll->setStyleSheet(
+        yellowBlackGrid
+            ? QStringLiteral(
+                  "QPushButton{background:#FFF24D;border:1px solid #0A0A0A;border-radius:3px;"
+                  "color:#0A0A0A;font-size:9px;font-weight:700;}"
+                  "QPushButton:hover{background:#0A0A0A;color:#FFE600;}")
+            : QStringLiteral(
+                  "QPushButton{background:#2E2E2E;border:1px solid #4A4A4A;border-radius:3px;"
+                  "color:#C8C8C8;font-size:9px;}"
+                  "QPushButton:hover{background:#454545;color:#FFFFFF;}"));
     connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
     cornerLayout->addWidget(clearAll);
 
     auto* masterLabel = new QLabel(QStringLiteral("MASTER"), corner);
     masterLabel->setStyleSheet(
-        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+        QStringLiteral("color:%1;font-size:9px;background:transparent;").arg(textDimHex));
     cornerLayout->addWidget(masterLabel);
 
     masterSlider_ = new FlatSlider(Qt::Horizontal, corner);
@@ -4416,11 +4438,12 @@ void MainWindow::rebuildGrid() {
     masterPct_->setFixedWidth(30);
     masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     masterPct_->setStyleSheet(
-        QStringLiteral("color:#FFFFFF;font-size:9px;background:transparent;"));
+        QStringLiteral("color:%1;font-size:9px;background:transparent;").arg(textPriHex));
     cornerLayout->addWidget(masterPct_);
 
     auto* crossA = new QLabel(QStringLiteral("A"), corner);
-    crossA->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    crossA->setStyleSheet(
+        QStringLiteral("color:%1;font-size:9px;background:transparent;").arg(textDimHex));
     cornerLayout->addWidget(crossA);
 
     crossfader_ = new FlatSlider(Qt::Horizontal, corner);
@@ -4436,7 +4459,8 @@ void MainWindow::rebuildGrid() {
     cornerLayout->addWidget(crossfader_, 1);
 
     auto* crossB = new QLabel(QStringLiteral("B"), corner);
-    crossB->setStyleSheet(QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    crossB->setStyleSheet(
+        QStringLiteral("color:%1;font-size:9px;background:transparent;").arg(textDimHex));
     cornerLayout->addWidget(crossB);
 
     headerLayout->addWidget(corner);
@@ -4466,10 +4490,10 @@ void MainWindow::rebuildGrid() {
     bodyScroll_ = new QScrollArea(gridHost_);
     bodyScroll_->setWidgetResizable(true);
     bodyScroll_->setFrameShape(QFrame::NoFrame);
-    bodyScroll_->setStyleSheet(QStringLiteral("background:#3A3A39;border:none;"));
-    bodyScroll_->viewport()->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    bodyScroll_->setStyleSheet(gridScrollCss);
+    bodyScroll_->viewport()->setStyleSheet(gridGapCss);
     rowContent_ = new QWidget();
-    rowContent_->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+    rowContent_->setStyleSheet(gridGapCss);
     rowContent_->setMinimumWidth(contentWidth);
     rowsLayout_ = new QVBoxLayout(rowContent_);
     rowsLayout_->setContentsMargins(0, 0, 0, 0);
@@ -4479,7 +4503,7 @@ void MainWindow::rebuildGrid() {
         const int layer = layers - 1 - r; // top layer first
         auto* row = new QWidget(rowContent_);
         row->setFixedHeight(metrics::kCellHeight);
-        row->setStyleSheet(QStringLiteral("background:#3A3A39;"));
+        row->setStyleSheet(gridGapCss);
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setSizeConstraint(QLayout::SetMinimumSize);
         rowLayout->setContentsMargins(0, 0, 0, 0);
@@ -4494,7 +4518,8 @@ void MainWindow::rebuildGrid() {
         divider->setStyleSheet(QStringLiteral("background:#000000;"));
         auto* accent = new QWidget(divider);
         accent->setGeometry(4, 0, 2, metrics::kCellHeight);
-        accent->setStyleSheet(QStringLiteral("background:#925372;"));
+        accent->setStyleSheet(
+            QStringLiteral("background:%1;").arg(ui::token("divider").name()));
         rowLayout->addWidget(divider);
 
         for (int c = 0; c < cols; ++c) {
@@ -4939,13 +4964,15 @@ void MainWindow::tick() {
     if (beatDots_[0]) {
         const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
         if (lit != lastBeatDot_) {
+            const bool bright = qGray(ui::token("bg.panel").rgb()) > 140;
             const QString litCss =
                 QStringLiteral("background:%1;border-radius:4px;")
                     .arg(ui::token("accent").name());
+            const QString offCss =
+                bright ? QStringLiteral("background:#D9BF00;border:1px solid #0A0A0A;border-radius:4px;")
+                       : QStringLiteral("background:#353538;border-radius:4px;");
             for (int i = 0; i < 4; ++i)
-                beatDots_[i]->setStyleSheet(
-                    i == lit ? litCss
-                             : QStringLiteral("background:#353538;border-radius:4px;"));
+                beatDots_[i]->setStyleSheet(i == lit ? litCss : offCss);
             lastBeatDot_ = lit;
         }
     }
@@ -9049,31 +9076,111 @@ void MainWindow::applyAppTheme(const QString& themeId) {
         }
     }
 
+    const bool brightTheme = qGray(ui::token("bg.panel").rgb()) > 140;
     const QString accentHex = ui::token("accent").name();
+    const QString onAccentHex = ui::token("text.onAccent").name();
+    const QString textPriHex = ui::token("text.primary").name();
+    const QString textDimHex = ui::token("text.dim").name();
+    const QString hoverTabBg = brightTheme ? QStringLiteral("#FFD000") : QStringLiteral("#202020");
+    const QString selectedTabFg = brightTheme ? onAccentHex : QStringLiteral("#E8E8E8");
     setStyleSheet(QStringLiteral(
         "QTabBar{background:%1;}"
-        "QTabBar::tab{background:%1;color:#A8A8A8;padding:5px 10px;border:none;"
+        "QTabBar::tab{background:%1;color:%5;padding:5px 10px;border:none;"
         "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;"
         "min-width:96px;}"
-        "QTabBar::tab:selected{background:%4;color:#E8E8E8;}"
-        "QTabBar::tab:hover{background:#202020;color:#D8D8D8;}")
+        "QTabBar::tab:selected{background:%4;color:%6;}"
+        "QTabBar::tab:hover{background:%7;color:%8;}")
                       .arg(QLatin1String(resolume::kPanelHeader))
                       .arg(QLatin1String(resolume::kBorder))
                       .arg(resolume::kFontHeader)
-                      .arg(QLatin1String(resolume::kPanelHeaderSelected)));
+                      .arg(QLatin1String(resolume::kPanelHeaderSelected))
+                      .arg(textDimHex, selectedTabFg, hoverTabBg, textPriHex));
 
     if (auto* brand = findChild<QLabel*>(QStringLiteral("ronaBrandLabel"))) {
         brand->setStyleSheet(QStringLiteral("color:%1;padding:0 4px;").arg(accentHex));
     }
     if (auto* deck1 = findChild<QPushButton*>(QStringLiteral("ronaDeck1Button"))) {
         deck1->setStyleSheet(
-            QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
-                           "border-radius:4px;padding:3px 12px;}")
-                .arg(accentHex));
+            QStringLiteral("QPushButton{background:%1;border:1px solid %2;color:%3;"
+                           "border-radius:4px;padding:3px 12px;font-weight:700;}")
+                .arg(brightTheme ? accentHex : QStringLiteral("#1A1A1C"),
+                     accentHex,
+                     brightTheme ? onAccentHex : accentHex));
     }
+    const QString treeCss =
+        QStringLiteral("QTreeWidget{background:%1;color:%2;border:1px solid %3;}"
+                       "QTreeWidget::item{padding:3px 2px;}"
+                       "QTreeWidget::item:selected{background:%4;color:%5;}"
+                       "QTreeWidget::item:hover{background:%6;color:%2;}")
+            .arg(QLatin1String(resolume::kPanel),
+                 textPriHex,
+                 QLatin1String(resolume::kBorder),
+                 accentHex,
+                 onAccentHex,
+                 hoverTabBg);
+    if (sourceList_) sourceList_->setStyleSheet(treeCss);
+    if (effectList_) effectList_->setStyleSheet(treeCss);
+    const QString searchCss =
+        QStringLiteral("QLineEdit{background:%1;color:%2;border:1px solid %3;"
+                       "border-radius:3px;padding:4px 6px;font-size:10px;}")
+            .arg(brightTheme ? QStringLiteral("#FFF24D") : QLatin1String(resolume::kPanel),
+                 textPriHex,
+                 QLatin1String(resolume::kBorder));
+    if (sourceSearch_) sourceSearch_->setStyleSheet(searchCss);
+    if (effectSearch_) effectSearch_->setStyleSheet(searchCss);
+    if (effectScopeLabel_) {
+        effectScopeLabel_->setStyleSheet(
+            QStringLiteral("color:%1;font-size:10px;font-weight:700;").arg(accentHex));
+    }
+    if (filesDock_ && filesDock_->widget()) {
+        static_cast<FileBrowser*>(filesDock_->widget())->refreshTheme();
+    }
+    const QString panelFillCss =
+        QStringLiteral("background-color:%1;").arg(QLatin1String(resolume::kPanel));
+    if (clipBody_) clipBody_->setStyleSheet(panelFillCss);
+    if (clipScroll_ && clipScroll_->viewport())
+        clipScroll_->viewport()->setStyleSheet(panelFillCss);
+    if (clipSelection_)
+        clipSelection_->setStyleSheet(QStringLiteral("color:%1;").arg(textDimHex));
+    if (fpsLabel_)
+        fpsLabel_->setStyleSheet(QStringLiteral("color:%1;font-size:10px;").arg(textDimHex));
+    if (auto* stHints = findChild<QLabel*>(QStringLiteral("ronaStatusHints"))) {
+        stHints->setStyleSheet(QStringLiteral("color:%1;font-size:10px;").arg(textDimHex));
+    }
+
+    const QString footerBg = ui::token("bg.monitorFooter").name();
+    const QString footerCss =
+        QStringLiteral("background:%1;border-top:1px solid %2;")
+            .arg(footerBg, QLatin1String(resolume::kBorder));
+    for (const QString& fn :
+         {QStringLiteral("ronaMonitorFooter"), QStringLiteral("ronaOutputFooter")}) {
+        if (auto* fw = findChild<QWidget*>(fn)) fw->setStyleSheet(footerCss);
+    }
+    for (QLabel* lbl : {previewInfo_, outputRes_, monitorFps_}) {
+        if (lbl) {
+            lbl->setStyleSheet(
+                QStringLiteral("color:%1;font-size:11px;font-weight:600;background:transparent;")
+                    .arg(textPriHex));
+        }
+    }
+    const QString monBtnCss =
+        QStringLiteral("QPushButton{background:%1;border:1px solid %2;border-radius:2px;"
+                       "color:%3;font-size:10px;padding:0 6px;}"
+                       "QPushButton:hover{border-color:%4;background:%5;}"
+                       "QPushButton:checked{background:%4;border-color:%4;color:%6;font-weight:700;}")
+            .arg(brightTheme ? QStringLiteral("#FFF24D") : QStringLiteral("transparent"),
+                 QLatin1String(resolume::kBorder),
+                 textPriHex,
+                 accentHex,
+                 hoverTabBg,
+                 onAccentHex);
+    for (QPushButton* btn : {liveButton_, studioButton_, previewFitButton_, applyTransformButton_}) {
+        if (btn) btn->setStyleSheet(monBtnCss);
+    }
+
     for (QDockWidget* dock :
          {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
-          sourcesDock_, effectsDock_, filesDock_, groupDock_}) {
+          sourcesDock_, effectsDock_, filesDock_, groupDock_, midiClipDock_}) {
         if (dock) {
             styleDockTitle(dock);
             dock->setProperty("ronaTitleStyled", true);
@@ -9089,14 +9196,18 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     const QString secBtnCss =
         QStringLiteral("QToolButton{border:none;background:transparent;"
                        "color:%1;font-size:%2px;font-weight:600;padding:0 4px;text-align:left;}"
-                       "QToolButton:hover{color:#FFFFFF;}")
+                       "QToolButton:hover{color:%3;}")
             .arg(QLatin1String(resolume::kSectionText))
-            .arg(resolume::kFontSmall);
+            .arg(resolume::kFontSmall)
+            .arg(brightTheme ? QStringLiteral("#FFFFFF") : QStringLiteral("#FFFFFF"));
     for (QToolButton* btn : findChildren<QToolButton*>(QStringLiteral("ronaSectionButton"))) {
         if (btn) btn->setStyleSheet(secBtnCss);
     }
 
     lastBeatDot_ = -1;
+    refreshSourceList();
+    refreshEffectList();
+    rebuildGrid();
     rebuildInspector();
     refreshLayerPanel();
     refreshBusPanel();
@@ -10800,13 +10911,20 @@ void MainWindow::buildMediaClipPanel(
     // --- audio card ----------------------------------------------------------
     {
         const bool isMono = (ui::currentThemeId() == QStringLiteral("rona_monochrome"));
-        const QColor waveColor = isMono ? QColor("#D8D8DE") : ui::token("fader.audio").lighter(145);
+        const bool isYellowBlack = (ui::currentThemeId() == QStringLiteral("bright_yellow_black"));
+        const QColor waveColor = isYellowBlack ? QColor("#FFE600")
+                                 : isMono      ? QColor("#D8D8DE")
+                                               : ui::token("fader.audio").lighter(145);
         const QPixmap wave = waveformPixmap(fileName, 58, 36, waveColor);
-        const QString audioCardBg = isMono ? QStringLiteral("#26262A")
-                                           : ui::token("fader.audio").darker(230).name();
-        const QString audioCardBorder = isMono ? QStringLiteral("#36363C")
-                                               : ui::token("fader.audio").darker(310).name();
-        const QString audioCardText = isMono ? QStringLiteral("#EAEAEF") : QStringLiteral("#FFD9E8");
+        const QString audioCardBg = isYellowBlack ? QStringLiteral("#0A0A0A")
+                                    : isMono      ? QStringLiteral("#26262A")
+                                                  : ui::token("fader.audio").darker(230).name();
+        const QString audioCardBorder = isYellowBlack ? QStringLiteral("#000000")
+                                        : isMono      ? QStringLiteral("#36363C")
+                                                      : ui::token("fader.audio").darker(310).name();
+        const QString audioCardText = isYellowBlack ? QStringLiteral("#FFE600")
+                                      : isMono      ? QStringLiteral("#EAEAEF")
+                                                    : QStringLiteral("#FFD9E8");
         auto* card = new SourceCard(
             audioCardBg, audioCardBorder,
             audioCardText, fileName,
@@ -13903,7 +14021,7 @@ void MainWindow::refreshEffectList() {
     QFont sectionFont = section->font(0);
     sectionFont.setBold(true);
     section->setFont(0, sectionFont);
-    section->setForeground(0, QColor("#7E8A86"));
+    section->setForeground(0, ui::token("text.dim"));
 
     auto makeRow = [](QTreeWidgetItem* parent, const QString& text, const QString& kind,
                       const QString& token, const QString& tip) {

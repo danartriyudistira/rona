@@ -32,6 +32,7 @@
 #include <algorithm>
 
 #include "ui/resolume_theme.h"
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -96,13 +97,13 @@ QIcon magnifierIcon() {
 }
 
 QIcon folderGlyph() {
-    static const QIcon icon = [] {
+    auto make = [](const QColor& stroke, const QColor& fill) {
         QPixmap pixmap(16, 16);
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor("#C8C8C8"), 1.0));
-        painter.setBrush(QColor("#8E8E8E"));
+        painter.setPen(QPen(stroke, 1.1));
+        painter.setBrush(fill);
         QPainterPath path;
         path.moveTo(2.0, 4.5);
         path.lineTo(6.2, 4.5);
@@ -114,17 +115,19 @@ QIcon folderGlyph() {
         painter.drawPath(path);
         painter.end();
         return QIcon(pixmap);
-    }();
-    return icon;
+    };
+    static const QIcon darkIcon = make(QColor("#C8C8C8"), QColor("#8E8E8E"));
+    static const QIcon brightIcon = make(QColor("#0A0A0A"), QColor("#0A0A0A"));
+    return qGray(token("bg.panel").rgb()) > 140 ? brightIcon : darkIcon;
 }
 
 QIcon fileGlyph() {
-    static const QIcon icon = [] {
+    auto make = [](const QColor& stroke) {
         QPixmap pixmap(16, 16);
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor("#B8B8B8"), 1.0));
+        painter.setPen(QPen(stroke, 1.15));
         painter.setBrush(Qt::NoBrush);
         QPainterPath page;
         page.moveTo(3.5, 2.0);
@@ -138,8 +141,10 @@ QIcon fileGlyph() {
         painter.drawLine(QPointF(10.0, 4.5), QPointF(12.5, 4.5));
         painter.end();
         return QIcon(pixmap);
-    }();
-    return icon;
+    };
+    static const QIcon darkIcon = make(QColor("#B8B8B8"));
+    static const QIcon brightIcon = make(QColor("#0A0A0A"));
+    return qGray(token("bg.panel").rgb()) > 140 ? brightIcon : darkIcon;
 }
 
 QIcon heartIcon(bool filled) {
@@ -422,6 +427,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
             gridView_ ? QStyle::SP_FileDialogListView : QStyle::SP_FileDialogDetailedView));
     };
     applyViewMode();
+    refreshTheme();
     connect(viewButton, &QToolButton::clicked, this, [this, applyViewMode] {
         gridView_ = !gridView_;
         applyViewMode();
@@ -500,6 +506,67 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
 
 void FileBrowser::setOnFileActivated(std::function<void(const QString&)> callback) {
     onFileActivated_ = std::move(callback);
+}
+
+void FileBrowser::refreshTheme() {
+    const bool bright = qGray(token("bg.panel").rgb()) > 140;
+    const QString panelBg = QLatin1String(resolume::kPanel);
+    const QString listBg = bright ? QStringLiteral("#FFF24D") : QStringLiteral("#0B0B0B");
+    const QString borderHex = QLatin1String(resolume::kBorder);
+    const QString textHex = token("text.primary").name();
+    const QString dimHex = token("text.dim").name();
+    const QString hoverBg = bright ? QStringLiteral("#FFD000") : QStringLiteral("#1E1E1E");
+    const QString selBg = token("accent").name();
+    const QString selFg = token("text.onAccent").name();
+
+    if (pathEdit_) {
+        pathEdit_->setStyleSheet(
+            QStringLiteral("QLineEdit{border:1px solid %1;background:%2;color:%3;font-size:11px;padding:0 6px;}")
+                .arg(borderHex, panelBg, textHex));
+    }
+    if (searchEdit_) {
+        searchEdit_->setStyleSheet(
+            QStringLiteral("QLineEdit{border:1px solid %1;background:%2;color:%3;font-size:11px;padding:0 6px;}")
+                .arg(borderHex, panelBg, textHex));
+    }
+    if (view_) {
+        view_->setStyleSheet(
+            QStringLiteral("QListView{background-color:%1;border:1px solid %2;color:%3;font-size:11px;outline:none;}"
+                           "QListView::item{height:26px;padding:0 4px;border:none;color:%3;}"
+                           "QListView::item:hover{background-color:%4;color:%3;}"
+                           "QListView::item:selected{background-color:%5;color:%6;}")
+                .arg(listBg, borderHex, textHex, hoverBg, selBg, selFg));
+        if (view_->viewport()) {
+            view_->viewport()->setAutoFillBackground(true);
+            QPalette vp = view_->viewport()->palette();
+            vp.setColor(QPalette::Base, QColor(listBg));
+            vp.setColor(QPalette::Window, QColor(listBg));
+            vp.setColor(QPalette::Text, QColor(textHex));
+            view_->viewport()->setPalette(vp);
+            view_->viewport()->setStyleSheet(
+                QStringLiteral("background-color:%1;color:%2;").arg(listBg, textHex));
+            view_->viewport()->update();
+        }
+    }
+    for (QToolButton* btn : findChildren<QToolButton*>()) {
+        if (!btn) continue;
+        if (btn == favoriteButton_) {
+            btn->setStyleSheet(
+                QStringLiteral("QToolButton{border:none;background:transparent;color:%1;padding:0;}"
+                               "QToolButton:hover{background:%2;}")
+                    .arg(dimHex, hoverBg));
+        } else if (btn->text().isEmpty()) {
+            btn->setStyleSheet(
+                QStringLiteral("QToolButton{border:none;background:transparent;color:%1;padding:0;}"
+                               "QToolButton:hover{background:%2;}")
+                    .arg(textHex, hoverBg));
+        } else {
+            btn->setStyleSheet(
+                QStringLiteral("QToolButton{border:1px solid %1;background:%2;color:%3;font-size:12px;padding:0;}"
+                               "QToolButton:hover{background:%4;color:%3;}")
+                    .arg(borderHex, panelBg, textHex, hoverBg));
+        }
+    }
 }
 
 bool FileBrowser::navigateTo(const QString& path, bool pushHistory) {

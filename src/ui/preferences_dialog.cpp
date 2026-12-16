@@ -187,8 +187,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         {
             QPainter p(&swatch);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor("#2E2E34"), 1.0));
-            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
+            const bool yellowBlack =
+                (QString::fromLatin1(themes[i].id) == QStringLiteral("bright_yellow_black"));
+            p.setPen(QPen(yellowBlack ? QColor("#0A0A0A") : QColor("#2E2E34"),
+                          yellowBlack ? 2.0 : 1.0));
+            p.setBrush(yellowBlack ? QColor("#FFE600")
+                                   : QColor(QLatin1String(themes[i].accentHex)));
             p.drawRoundedRect(QRectF(1.0, 1.0, 12.0, 12.0), 3.0, 3.0);
         }
         const QString id = QString::fromLatin1(themes[i].id);

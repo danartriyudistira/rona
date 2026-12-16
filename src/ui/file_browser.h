@@ -25,6 +25,7 @@ public:
     explicit FileBrowser(QWidget* parent = nullptr);
 
     void setOnFileActivated(std::function<void(const QString&)> callback);
+    void refreshTheme();
 
 private:
     bool navigateTo(const QString& path, bool pushHistory = true);

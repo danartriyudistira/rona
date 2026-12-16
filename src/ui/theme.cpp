@@ -236,6 +236,23 @@ constexpr ThemePalette kThemes[] = {
         "#FFFFFF", "#D8DEE6", "#8A929E",
         "#30343C", "#484E5A", "#D95B3D", "#A25C82", "#478F78",
     },
+    // 8. Bright Yellow & Black (High-visibility electric yellow surfaces + bold jet-black lines & highlights)
+    {
+        "bright_yellow_black",
+        "Bright Yellow & Black",
+        "#0A0A0A", "#F2D700", "#FFE600", "#0A0A0A", "#241F00",
+        "#FFF24D", "#0A0A0A", "#FFD000", "#FFEA1A", "#0A0A0A", "#FFE600",
+        "#0A0A0A", "#000000", "#0A0A0A22", "#6B5E00", "#FFE600",
+        "#E8CE00", "#FFEA1A", "#FFE600", "#0A0A0A", "#0A0A0A", "#0A0A0A",
+        "#0A0A0A", "#1F1F1F", "#FFE600", "#000000",
+        "#0A0A0A", "#222222", "#D9C000", "#FFE600", "#FFE600", "#0A0A0A",
+        "#FFEA1A", "#FFE000", "#1F1A00", "#0A0A0A", "#4D4200",
+        "#FFF033", "#FFE600", "#FFE600", "#FFF466", "#0D0D0D", "#FFE600", "#FFF24D",
+        "#0A0A0A", "#0A0A0A", "#0A0A0A",
+        "#0A0A0A", "#1F1F1F", "#C91C1C",
+        "#0A0A0A", "#241F00", "#594D00",
+        "#DEC400", "#0A0A0A", "#2B2B2B", "#141414", "#1F1F1F",
+    },
 };
 
 const ThemePalette* g_activeTheme = &kThemes[0];
@@ -276,6 +293,33 @@ void syncResolumeTokens(const ThemePalette& p) {
     resolume::kHint = p.resHint;
 }
 
+QPalette buildPalette(const ThemePalette& p) {
+    QPalette pal;
+    const QColor win(QLatin1String(p.windowBg));
+    const QColor pane(QLatin1String(p.tabPaneBg));
+    const QColor rowAlt(QLatin1String(p.resRowAlt));
+    const QColor text(QLatin1String(p.textMain));
+    const QColor muted(QLatin1String(p.labelMuted));
+    const QColor ctrl(QLatin1String(p.controlBg));
+    const QColor accent(QLatin1String(p.accent));
+    const QColor onAccent(QLatin1String(p.textOnAccent));
+
+    pal.setColor(QPalette::Window, win);
+    pal.setColor(QPalette::WindowText, text);
+    pal.setColor(QPalette::Base, pane);
+    pal.setColor(QPalette::AlternateBase, rowAlt);
+    pal.setColor(QPalette::ToolTipBase, QColor(QLatin1String(p.toolbarBg)));
+    pal.setColor(QPalette::ToolTipText, text);
+    pal.setColor(QPalette::Text, text);
+    pal.setColor(QPalette::PlaceholderText, muted);
+    pal.setColor(QPalette::Button, ctrl);
+    pal.setColor(QPalette::ButtonText, text);
+    pal.setColor(QPalette::BrightText, onAccent);
+    pal.setColor(QPalette::Highlight, accent);
+    pal.setColor(QPalette::HighlightedText, onAccent);
+    return pal;
+}
+
 QString buildStyleSheet(const ThemePalette& p) {
     QString css = QStringLiteral(R"(
 QWidget { color: %1; }
@@ -296,7 +340,7 @@ QStatusBar QLabel { color: %5; }
 QPushButton { background: %6; border: 1px solid %7; border-radius: 3px; padding: 3px 8px; }
 QPushButton:hover { background: %8; border-color: %12; }
 QPushButton:pressed { background: %4; }
-QPushButton:checked { border-color: %12; color: %12; background: %14; }
+QPushButton:checked { border-color: %12; color: %15; background: %12; }
 QPushButton:disabled { color: %5; border-color: %4; }
 QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
     background: %6; border: 1px solid %7; border-radius: 3px; padding: 2px 6px;
@@ -329,6 +373,14 @@ QToolTip { background: %3; color: %1; border: 1px solid %7; padding: 3px; }
 QScrollBar:vertical { background: %2; width: 10px; }
 QScrollBar::handle:vertical { background: %7; border-radius: 5px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: %2; height: 10px; }
+QScrollBar::handle:horizontal { background: %7; border-radius: 5px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QTreeWidget, QListView { background-color: %9; color: %1; border: 1px solid %7; outline: none; }
+QTreeWidget::item:hover, QListView::item:hover { background: %8; color: %1; }
+QTreeWidget::item:selected, QListView::item:selected { background: %12; color: %15; }
+QScrollArea { background: %9; border: none; }
+QScrollArea > QWidget > QWidget { background: %9; }
 )");
     css = css.arg(QLatin1String(p.textMain),
                   QLatin1String(p.windowBg),
@@ -414,6 +466,7 @@ void applyTheme(QApplication& app, const QString& themeId) {
     const ThemePalette& p = findPalette(themeId);
     g_activeTheme = &p;
     syncResolumeTokens(p);
+    app.setPalette(buildPalette(p));
     app.setStyleSheet(buildStyleSheet(p));
 }
 
@@ -422,6 +475,7 @@ void setTheme(const QString& themeId) {
     g_activeTheme = &p;
     syncResolumeTokens(p);
     if (qApp) {
+        qApp->setPalette(buildPalette(p));
         qApp->setStyleSheet(buildStyleSheet(p));
     }
 }
