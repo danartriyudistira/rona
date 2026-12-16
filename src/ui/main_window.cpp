@@ -1420,7 +1420,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     undoBaseline_ = captureUndoState();
     undoBaselineValid_ = true;
     auto* undoTimer = new QTimer(this);
-    connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(); });
+    connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(false, true); });
     undoTimer->start(500);
     qApp->installEventFilter(this);
 }
@@ -2398,7 +2398,23 @@ void MainWindow::buildUi() {
                 return;
             }
             if (!VstHostManager::instance().openEditorWindow(
-                    plugin, "Layer " + std::to_string(lay + 1) + " FX", this)) {
+                    plugin, "Layer " + std::to_string(lay + 1) + " FX", this,
+                    [this, lay, plugin] {
+                        if (!plugin || !plugin->valid()) return;
+                        const std::string saved = plugin->saveStateBase64();
+                        if (saved.empty()) return;
+                        {
+                            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                            if (lay >= 0 && lay < static_cast<int>(comp_.layers.size())) {
+                                auto& fxList = comp_.layers[static_cast<size_t>(lay)].audio_effects;
+                                if (!fxList.empty() && fxList.front().kind == "vst" &&
+                                    fxList.front().plugin_path == plugin->path()) {
+                                    fxList.front().state_b64 = saved;
+                                }
+                            }
+                        }
+                        commitUndo(true);
+                    })) {
                 setStatusNotice(QStringLiteral("VST Audio FX has no native GUI editor"), 4.0);
             }
         });
@@ -3428,7 +3444,12 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         masterSlider_->setValue(100);
         return true;
     }
+    if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease ||
+        event->type() == QEvent::Wheel || event->type() == QEvent::Drop) {
+        ++uiActivityEpoch_;
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
+        ++uiActivityEpoch_;
         // A drag is one undo step: commit once the gesture is over instead of per value.
         QTimer::singleShot(0, this, [this] { commitUndo(); });
     }
@@ -4892,66 +4913,66 @@ void MainWindow::tick() {
             }
         }
 
-        // setText re-lays out the status bar and requests a window layout, which in turn
-        // wakes the dock-header pass. 10 Hz is plenty for a beat readout.
-        if (time_ >= nextStatusUpdate_ || statusNoticeUntil_ > time_) {
-            nextStatusUpdate_ = time_ + 0.1;
-            const QString statusText =
-                (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
-                    ? statusNotice_
-                    : (QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
-                           .arg(clock_.bpm(), 0, 'f', 1)
-                           .arg(clock_.beat(), 0, 'f', 1)
-                           .arg(activeCount)
-                           .arg(queuedCount) +
-                       audioStatusText());
-            if (statusText != lastStatusText_) {
-                lastStatusText_ = statusText;
-                status_->setText(statusText);
-                ++g_statusSetCount;
-            }
-        }
-
-        if (beatDots_[0]) {
-            const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
-            if (lit != lastBeatDot_) {
-                const QString litCss =
-                    QStringLiteral("background:%1;border-radius:4px;")
-                        .arg(ui::token("accent").name());
-                for (int i = 0; i < 4; ++i)
-                    beatDots_[i]->setStyleSheet(
-                        i == lit ? litCss
-                                 : QStringLiteral("background:#353538;border-radius:4px;"));
-                lastBeatDot_ = lit;
-            }
-        }
-        if (masterPct_ && masterSlider_) {
-            const int percent = masterSlider_->value();
-            if (percent != lastMasterPct_) {
-                masterPct_->setText(QStringLiteral("%1%").arg(percent));
-                lastMasterPct_ = percent;
-            }
-        }
-
-        const auto thumbs = render::takeThumbs(mix_);
-        if (!thumbs.empty()) {
-            for (const auto& thumb : thumbs) {
-                if (thumb.width == 0 || thumb.height == 0) continue;
-                QImage image(thumb.rgba.data(), static_cast<int>(thumb.width),
-                             static_cast<int>(thumb.height), QImage::Format_RGBA8888);
-                const QImage still = image.copy();
-                thumbs_[thumb.clip_id] = QPixmap::fromImage(still);
-                QByteArray png;
-                QBuffer buffer(&png);
-                buffer.open(QIODevice::WriteOnly);
-                if (still.save(&buffer, "PNG") && !png.isEmpty())
-                    thumbPng_[thumb.clip_id] = png;
-                render::markThumbnailKnown(mix_, thumb.clip_id);
-            }
-            gotThumbs = true;
-        }
-
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+
+    // UI widget updates, stylesheet parsing, and zlib PNG thumbnail compression run OUTSIDE
+    // `mix_.mutex` so the 60 fps D3D11 OBS video render thread is never stalled on UI work.
+    if (time_ >= nextStatusUpdate_ || statusNoticeUntil_ > time_) {
+        nextStatusUpdate_ = time_ + 0.1;
+        const QString statusText =
+            (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
+                ? statusNotice_
+                : (QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
+                       .arg(clock_.bpm(), 0, 'f', 1)
+                       .arg(clock_.beat(), 0, 'f', 1)
+                       .arg(activeCount)
+                       .arg(queuedCount) +
+                   audioStatusText());
+        if (statusText != lastStatusText_) {
+            lastStatusText_ = statusText;
+            status_->setText(statusText);
+            ++g_statusSetCount;
+        }
+    }
+
+    if (beatDots_[0]) {
+        const int lit = static_cast<int>(std::floor(clock_.beat())) & 3;
+        if (lit != lastBeatDot_) {
+            const QString litCss =
+                QStringLiteral("background:%1;border-radius:4px;")
+                    .arg(ui::token("accent").name());
+            for (int i = 0; i < 4; ++i)
+                beatDots_[i]->setStyleSheet(
+                    i == lit ? litCss
+                             : QStringLiteral("background:#353538;border-radius:4px;"));
+            lastBeatDot_ = lit;
+        }
+    }
+    if (masterPct_ && masterSlider_) {
+        const int percent = masterSlider_->value();
+        if (percent != lastMasterPct_) {
+            masterPct_->setText(QStringLiteral("%1%").arg(percent));
+            lastMasterPct_ = percent;
+        }
+    }
+
+    const auto thumbs = render::takeThumbs(mix_);
+    if (!thumbs.empty()) {
+        for (const auto& thumb : thumbs) {
+            if (thumb.width == 0 || thumb.height == 0) continue;
+            QImage image(thumb.rgba.data(), static_cast<int>(thumb.width),
+                         static_cast<int>(thumb.height), QImage::Format_RGBA8888);
+            const QImage still = image.copy();
+            thumbs_[thumb.clip_id] = QPixmap::fromImage(still);
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            if (still.save(&buffer, "PNG") && !png.isEmpty())
+                thumbPng_[thumb.clip_id] = png;
+            render::markThumbnailKnown(mix_, thumb.clip_id);
+        }
+        gotThumbs = true;
     }
 
     if (time_ >= nextFps_) {
@@ -7200,9 +7221,46 @@ void MainWindow::syncAudioEngine() {
     }
 
     // Sync DAW Layer Instrument Tracks (Built-in Synths/Drums & VST Instruments + Layer Audio FX)
+    // Fingerprinted per tick so idle 30 Hz ticks do 0 heap allocations, 0 `MidiClipData` copies,
+    // and 0 mutex acquisitions on `LayerSynthEngine` / `NodeGraphSource`.
     {
+        auto hashMix = [](uint64_t& h, uint64_t v) {
+            h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        };
+        auto hashStr = [&](uint64_t& h, const std::string& s) {
+            uint64_t sh = 14695981039346656037ULL;
+            for (unsigned char c : s) {
+                sh ^= c;
+                sh *= 1099511628211ULL;
+            }
+            hashMix(h, sh);
+        };
+        auto hashFloat = [&](uint64_t& h, float f) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            hashMix(h, bits);
+        };
+        auto hashMidiData = [&](const core::MidiClipData& mc) -> uint64_t {
+            uint64_t mh = 14695981039346656037ULL;
+            hashFloat(mh, mc.length_beats);
+            hashMix(mh, static_cast<uint64_t>(mc.scale_root));
+            hashMix(mh, static_cast<uint64_t>(mc.scale_mode));
+            hashMix(mh, mc.mute_media_audio ? 1ULL : 0ULL);
+            hashMix(mh, mc.notes.size());
+            for (const auto& n : mc.notes) {
+                hashMix(mh, static_cast<uint64_t>(n.pitch & 0xFF));
+                hashFloat(mh, static_cast<float>(n.start));
+                hashFloat(mh, static_cast<float>(n.length));
+                hashFloat(mh, n.velocity);
+                hashFloat(mh, n.chance);
+            }
+            return mh == 0 ? 1ULL : mh;
+        };
+
         std::vector<render::LayerTrackSpec> layerTracks;
         double trackBpm = 120.0;
+        bool needTrackPublish = false;
+        uint64_t previewPushHash = 0;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             const core::Composition* audioComp =
@@ -7214,27 +7272,35 @@ void MainWindow::syncAudioEngine() {
             bool anySolo = false;
             for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
 
-            layerTracks.reserve(audioComp->layers.size());
+            uint64_t syncHash = 14695981039346656037ULL;
+            hashFloat(syncHash, static_cast<float>(trackBpm));
+            hashMix(syncHash, audioComp->layers.size());
+            if (cachedLayerMidi_.size() < audioComp->layers.size()) {
+                cachedLayerMidi_.resize(audioComp->layers.size());
+            }
+
+            std::vector<uint64_t> perLayerMidiHashes(audioComp->layers.size(), 0);
             for (size_t l = 0; l < audioComp->layers.size(); ++l) {
                 const core::Layer& lay = audioComp->layers[l];
                 if (!lay.instrument.active() && lay.audio_effects.empty()) continue;
 
-                render::LayerTrackSpec tr;
-                tr.layerIndex = l;
-                tr.instrument = lay.instrument;
-                if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
-                    tr.vstInstrument = engine.acquireUiVstPlugin(
-                        "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
-                        tr.instrument.state_b64);
-                }
-                tr.audioFx = lay.audio_effects;
-                tr.vstAudioFx.resize(tr.audioFx.size());
-                for (size_t f = 0; f < tr.audioFx.size(); ++f) {
-                    if (tr.audioFx[f].kind == "vst" && !tr.audioFx[f].plugin_path.empty()) {
-                        tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
-                            "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
-                            tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
-                    }
+                hashMix(syncHash, l);
+                hashStr(syncHash, lay.instrument.kind);
+                hashStr(syncHash, lay.instrument.plugin_path);
+                hashMix(syncHash, lay.instrument.bypass ? 1 : 0);
+                hashFloat(syncHash, lay.instrument.gain);
+                hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_channel));
+                if (!lay.instrument.params.is_null() && !lay.instrument.params.empty())
+                    hashStr(syncHash, lay.instrument.params.dump());
+
+                hashMix(syncHash, lay.audio_effects.size());
+                for (const auto& fx : lay.audio_effects) {
+                    hashStr(syncHash, fx.kind);
+                    hashStr(syncHash, fx.plugin_path);
+                    hashMix(syncHash, fx.enabled ? 1ULL : 0ULL);
+                    hashFloat(syncHash, fx.mix);
+                    if (!fx.params.is_null() && !fx.params.empty())
+                        hashStr(syncHash, fx.params.dump());
                 }
 
                 const core::Clip* activeClip = nullptr;
@@ -7242,34 +7308,110 @@ void MainWindow::syncAudioEngine() {
                     const auto& rt = (*audioLayers)[l];
                     if (rt.active && *rt.active < lay.clips.size() && lay.clips[*rt.active]) {
                         activeClip = &*lay.clips[*rt.active];
-                        tr.activeClipId = activeClip->id;
-                        tr.clipGeneration = rt.generation;
-                        tr.playing = (activeClip->direction != 2);
+                        hashMix(syncHash, activeClip->id);
+                        hashMix(syncHash, rt.generation);
+                        hashMix(syncHash, activeClip->direction != 2 ? 1 : 0);
                         const core::MidiClipData* midiSrc = &activeClip->midi_clip;
                         if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
                             midiSrc = &*liveMidiPreviewData_;
                         }
-                        tr.midiClip = std::make_shared<core::MidiClipData>(*midiSrc);
+                        const uint64_t mHash = hashMidiData(*midiSrc);
+                        perLayerMidiHashes[l] = mHash;
+                        hashMix(syncHash, mHash);
                     }
                 }
                 const core::LayerGain baseGain =
                     core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
                 const core::LayerGain routedGain =
                     core::routeThroughAudioBus(baseGain, comp_.audio_buses, lay.audio_output);
-                tr.volume = routedGain.audio;
-                tr.pan = routedGain.pan;
-                tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
-                layerTracks.push_back(std::move(tr));
+                hashFloat(syncHash, routedGain.audio);
+                hashFloat(syncHash, routedGain.pan);
+                hashMix(syncHash, (static_cast<int>(l) == selectedLayer_) ? 1 : 0);
+            }
+
+            if (syncHash == 0) syncHash = 1ULL;
+            if (syncHash != lastLayerTracksSyncHash_) {
+                lastLayerTracksSyncHash_ = syncHash;
+                needTrackPublish = true;
+                layerTracks.reserve(audioComp->layers.size());
+                for (size_t l = 0; l < audioComp->layers.size(); ++l) {
+                    const core::Layer& lay = audioComp->layers[l];
+                    if (!lay.instrument.active() && lay.audio_effects.empty()) continue;
+
+                    render::LayerTrackSpec tr;
+                    tr.layerIndex = l;
+                    tr.instrument = lay.instrument;
+                    if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
+                        tr.vstInstrument = engine.acquireUiVstPlugin(
+                            "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
+                            tr.instrument.state_b64);
+                    }
+                    tr.audioFx = lay.audio_effects;
+                    tr.vstAudioFx.resize(tr.audioFx.size());
+                    for (size_t f = 0; f < tr.audioFx.size(); ++f) {
+                        if (tr.audioFx[f].kind == "vst" && !tr.audioFx[f].plugin_path.empty()) {
+                            tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
+                                "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
+                                tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
+                        }
+                    }
+
+                    const core::Clip* activeClip = nullptr;
+                    if (l < audioLayers->size()) {
+                        const auto& rt = (*audioLayers)[l];
+                        if (rt.active && *rt.active < lay.clips.size() && lay.clips[*rt.active]) {
+                            activeClip = &*lay.clips[*rt.active];
+                            tr.activeClipId = activeClip->id;
+                            tr.clipGeneration = rt.generation;
+                            tr.playing = (activeClip->direction != 2);
+                            const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                            if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
+                                midiSrc = &*liveMidiPreviewData_;
+                            }
+                            const uint64_t mHash = perLayerMidiHashes[l];
+                            auto& cacheSlot = cachedLayerMidi_[l];
+                            if (!cacheSlot.ptr || cacheSlot.clipId != activeClip->id ||
+                                cacheSlot.contentHash != mHash) {
+                                cacheSlot.clipId = activeClip->id;
+                                cacheSlot.contentHash = mHash;
+                                cacheSlot.ptr = std::make_shared<core::MidiClipData>(*midiSrc);
+                            }
+                            tr.midiClipRevision = mHash;
+                            tr.midiClip = cacheSlot.ptr;
+                        }
+                    }
+                    const core::LayerGain baseGain =
+                        core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
+                    const core::LayerGain routedGain =
+                        core::routeThroughAudioBus(baseGain, comp_.audio_buses, lay.audio_output);
+                    tr.volume = routedGain.audio;
+                    tr.pan = routedGain.pan;
+                    tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
+                    layerTracks.push_back(std::move(tr));
+                }
+            }
+
+            if (liveMidiPreviewData_ && liveMidiPreviewClipId_ != 0) {
+                previewPushHash = hashMidiData(*liveMidiPreviewData_);
+                hashMix(previewPushHash, liveMidiPreviewClipId_);
+                if (previewPushHash == 0) previewPushHash = 1ULL;
             }
         }
-        engine.setLayerTracks(std::move(layerTracks), trackBpm);
+        if (needTrackPublish) {
+            engine.setLayerTracks(std::move(layerTracks), trackBpm);
+        }
 
-        // If a live preview is running on a `rona_nodes` clip with `MIDI In`, push it live too!
+        // If a live preview is running on a `rona_nodes` clip with `MIDI In`, push only when modified!
         if (liveMidiPreviewData_ && liveMidiPreviewClipId_ != 0) {
-            if (void* raw = render::acquireSource(liveMidiPreviewClipId_, false)) {
-                render::setNodeGraphClipMidi(raw, *liveMidiPreviewData_);
-                obs_source_release(static_cast<obs_source_t*>(raw));
+            if (previewPushHash != lastLivePreviewNodeMidiHash_) {
+                lastLivePreviewNodeMidiHash_ = previewPushHash;
+                if (void* raw = render::acquireSource(liveMidiPreviewClipId_, false)) {
+                    render::setNodeGraphClipMidi(raw, *liveMidiPreviewData_);
+                    obs_source_release(static_cast<obs_source_t*>(raw));
+                }
             }
+        } else {
+            lastLivePreviewNodeMidiHash_ = 0;
         }
     }
 
@@ -9503,7 +9645,7 @@ void MainWindow::resetUndoHistory() {
     updateUndoActions();
 }
 
-void MainWindow::commitUndo(bool force) {
+void MainWindow::commitUndo(bool force, bool pollOnly) {
     if (applyingUndo_) return;
     // The Node Editor keeps its own local history. App-level undo must not snapshot
     // every click inside it: the entire editing session becomes one snapshot when the
@@ -9513,6 +9655,13 @@ void MainWindow::commitUndo(bool force) {
     if (QGuiApplication::mouseButtons() &
         (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))
         return;
+    // Fast idle gate on the 500 ms background poll timer: if no keyboard/mouse/wheel/drop
+    // event occurred since the last check, skip locking `mix_.mutex` and deep-comparing
+    // megabytes of `comp_` JSON / MIDI / VST chunk data completely.
+    if (pollOnly && !force && undoBaselineValid_ && lastUndoPollEpoch_ == uiActivityEpoch_) {
+        return;
+    }
+    lastUndoPollEpoch_ = uiActivityEpoch_;
     // Cheap idle check first: a full snapshot copies every clip (and its JSON). Most timer
     // ticks happen while nothing is being edited, so do not allocate in that case.
     {
@@ -15050,8 +15199,7 @@ void MainWindow::browseLayerVstInstrument(int layer) {
     refreshLayerPanel();
     refreshMidiClipPanel();
     if (loaded->hasEditor()) {
-        VstHostManager::instance().openEditorWindow(
-            loaded, "Layer " + std::to_string(layer + 1), this);
+        openLayerVstGui(layer);
     }
     setStatusNotice(QStringLiteral("Loaded VST on Layer %1: %2")
                         .arg(layer + 1)
@@ -15077,7 +15225,22 @@ void MainWindow::openLayerVstGui(int layer) {
         return;
     }
     if (!VstHostManager::instance().openEditorWindow(
-            plugin, "Layer " + std::to_string(layer + 1), this)) {
+            plugin, "Layer " + std::to_string(layer + 1), this,
+            [this, layer, plugin] {
+                if (!plugin || !plugin->valid()) return;
+                const std::string saved = plugin->saveStateBase64();
+                if (saved.empty()) return;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                        auto& inst = comp_.layers[static_cast<size_t>(layer)].instrument;
+                        if (inst.kind == "vst" && inst.plugin_path == plugin->path()) {
+                            inst.state_b64 = saved;
+                        }
+                    }
+                }
+                commitUndo(true);
+            })) {
         setStatusNotice(QStringLiteral("This VST plugin does not expose a native GUI window"), 4.0);
     }
 }

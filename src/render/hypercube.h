@@ -31,6 +31,6 @@ struct HyperCubeSettings {
 };
 
 QImage renderHyperCube(const HyperCubeSettings& settings, double time, double beat,
-                       int width, int height);
+                       int width, int height, QImage* reuseTarget = nullptr);
 
 } // namespace rona::render

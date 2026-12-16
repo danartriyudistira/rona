@@ -25,6 +25,7 @@
 #include "core/transform.h"
 #include "core/tempo.h"
 #include "media/audio_cache.h"
+#include "media/audio_fft.h"
 
 using namespace rona::core;
 
@@ -2897,5 +2898,101 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
         REQUIRE(compileNodeGraph(g, compiled, &err));
         REQUIRE(err.empty());
         REQUIRE_FALSE(nodeGraphIsStatic(g));
+    }
+}
+
+TEST_CASE("SMF MIDI clip import deoverlap and AVX2 DSP finite-output & retrigger stability") {
+    SECTION("Standard MIDI File byte stream converts cleanly to bar-aligned deoverlapped MidiClipData") {
+        // Minimal Format 0 SMF, 96 PPQ, two overlapping C4 notes + E4 note
+        const uint8_t smf[] = {
+            'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+            'M', 'T', 'r', 'k', 0, 0, 0, 24,
+            0x00, 0x90, 60, 100, // beat 0.0: C4 on
+            0x30, 0x90, 60, 110, // beat 0.5: second C4 on before first ended
+            0x30, 0x80, 60, 0,   // beat 1.0: first C4 off
+            0x30, 0x90, 64, 96,  // beat 1.5: E4 on
+            0x30, 0x80, 60, 0,   // beat 2.0: second C4 off
+            0x00, 0xFF, 0x2F, 0x00
+        };
+        MidiSong song;
+        std::string err;
+        REQUIRE(parseMidiBytes(smf, sizeof(smf), song, &err));
+        REQUIRE(err.empty());
+        REQUIRE(song.notes.size() == 3);
+
+        std::vector<MidiClipNote> rawNotes;
+        for (const auto& n : song.notes) {
+            rawNotes.push_back({n.pitch, n.start, n.length, n.velocity / 127.0f, 1.0f});
+        }
+        const auto clean = deoverlapMidiClipNotes(rawNotes, 4.0);
+        REQUIRE(clean.size() == 3);
+        // First C4 must be trimmed at beat 0.5 so same-pitch notes never overlap
+        int c4Count = 0;
+        double prevEnd = -1.0;
+        for (const auto& n : clean) {
+            if (n.pitch == 60) {
+                if (c4Count > 0) REQUIRE(n.start >= prevEnd - 1e-6);
+                prevEnd = n.start + n.length;
+                ++c4Count;
+            }
+        }
+        REQUIRE(c4Count == 2);
+    }
+
+    SECTION("Built-in Synth DSP + Freeverb + PFFFT FftAnalyzer produce finite audio under rapid retrigger & NoteOff") {
+        PolySynthEngine poly;
+        poly.configure(polySynthConfigFromJson(json::object()));
+        FreeverbEngine rev;
+        rev.configure(freeverbConfigFromJson(json::object()));
+        rona::media::FftAnalyzer fft(48000);
+
+        auto makeEv = [](ScheduledMidiEvent::Type t, uint8_t d1, uint8_t d2) {
+            ScheduledMidiEvent ev{};
+            ev.type = t;
+            ev.data1 = d1;
+            ev.data2 = d2;
+            return ev;
+        };
+
+        // Same-sample NoteOff -> NoteOn retrigger + chord burst, then full NoteOff pause flush
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOn, 60, 110));
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOn, 64, 104));
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOff, 60, 0));
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOn, 60, 120)); // immediate retrigger!
+
+        std::vector<float> bufL(1024, 0.0f);
+        std::vector<float> bufR(1024, 0.0f);
+        float peakActive = 0.0f;
+        bool allActiveFinite = true;
+        for (size_t i = 0; i < 1024; ++i) {
+            const float dry = poly.renderSample(48000.0f);
+            rev.processStereoSample(dry, dry, bufL[i], bufR[i]);
+            if (!std::isfinite(dry) || !std::isfinite(bufL[i]) || !std::isfinite(bufR[i])) {
+                allActiveFinite = false;
+            }
+            peakActive = std::max(peakActive, std::fabs(bufL[i]));
+        }
+        REQUIRE(allActiveFinite);
+        REQUIRE(peakActive > 0.01f);
+
+        fft.pushStereoPlanar(bufL.data(), bufR.data(), 1024, 1.0f);
+        const auto bands = fft.bands();
+        for (float b : bands) {
+            REQUIRE(std::isfinite(b));
+            REQUIRE(b >= 0.0f);
+        }
+
+        // Release all held notes (simulating pause/clip handover flush) and verify clean decay
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOff, 60, 0));
+        poly.triggerEvent(makeEv(ScheduledMidiEvent::Type::NoteOff, 64, 0));
+        float tailPeak = 0.0f;
+        bool allTailFinite = true;
+        for (int i = 0; i < 48000; ++i) {
+            const float s = poly.renderSample(48000.0f);
+            if (!std::isfinite(s)) allTailFinite = false;
+            if (i >= 47000) tailPeak = std::max(tailPeak, std::fabs(s));
+        }
+        REQUIRE(allTailFinite);
+        REQUIRE(tailPeak < 0.01f);
     }
 }

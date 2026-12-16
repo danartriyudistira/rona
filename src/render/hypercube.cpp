@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace rona::render {
@@ -75,17 +76,22 @@ struct ScreenVertex {
 } // namespace
 
 QImage renderHyperCube(const HyperCubeSettings& settings, double time, double beat,
-                       int width, int height) {
+                       int width, int height, QImage* reuseTarget) {
     width = std::clamp(width, 16, 4096);
     height = std::clamp(height, 16, 4096);
-    QImage frame(width, height, QImage::Format_ARGB32_Premultiplied);
+    QImage localFrame;
+    QImage& frame = reuseTarget ? *reuseTarget : localFrame;
+    if (frame.isNull() || frame.width() != width || frame.height() != height ||
+        frame.format() != QImage::Format_ARGB32_Premultiplied || !frame.isDetached()) {
+        frame = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+    }
     const float backdropAlpha = std::clamp(settings.backdropOpacity, 0.0f, 1.0f);
     if (backdropAlpha > 0.002f) {
         QColor fill = settings.backdrop;
         fill.setAlphaF(backdropAlpha);
         frame.fill(fill);
     } else {
-        frame.fill(Qt::transparent);
+        std::memset(frame.bits(), 0, static_cast<size_t>(frame.sizeInBytes()));
     }
 
     const double t = settings.bpmSync ? beat * 0.25 * settings.speed
@@ -177,16 +183,20 @@ QImage renderHyperCube(const HyperCubeSettings& settings, double time, double be
             }
             return list;
         }();
-        std::vector<std::pair<int, int>> edges = kBaseEdges;
-        std::sort(edges.begin(), edges.end(), [&](const auto& lhs, const auto& rhs) {
-            const float la = projected[static_cast<size_t>(lhs.first)].depth +
-                             projected[static_cast<size_t>(lhs.second)].depth;
-            const float lb = projected[static_cast<size_t>(rhs.first)].depth +
-                             projected[static_cast<size_t>(rhs.second)].depth;
-            return la < lb;
-        });
+        std::array<std::pair<int, int>, 32> edges{};
+        const size_t edgeCount = std::min<size_t>(kBaseEdges.size(), edges.size());
+        std::copy_n(kBaseEdges.begin(), edgeCount, edges.begin());
+        std::sort(edges.begin(), edges.begin() + static_cast<std::ptrdiff_t>(edgeCount),
+                  [&](const auto& lhs, const auto& rhs) {
+                      const float la = projected[static_cast<size_t>(lhs.first)].depth +
+                                       projected[static_cast<size_t>(lhs.second)].depth;
+                      const float lb = projected[static_cast<size_t>(rhs.first)].depth +
+                                       projected[static_cast<size_t>(rhs.second)].depth;
+                      return la < lb;
+                  });
         const float glow = std::clamp(settings.glow, 0.0f, 1.0f);
-        for (const auto& [a, b] : edges) {
+        for (size_t ei = 0; ei < edgeCount; ++ei) {
+            const auto& [a, b] = edges[ei];
             const ScreenVertex& va = projected[static_cast<size_t>(a)];
             const ScreenVertex& vb = projected[static_cast<size_t>(b)];
             const float alpha = (va.alpha + vb.alpha) * 0.5f;

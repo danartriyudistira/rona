@@ -88,7 +88,9 @@ bool ObsHost::start() {
     ovi.gpu_conversion = true;
     ovi.colorspace = VIDEO_CS_709;
     ovi.range = VIDEO_RANGE_PARTIAL;
-    ovi.scale_type = OBS_SCALE_BICUBIC;
+    // OBS_SCALE_BILINEAR halves pixel-shader texture taps vs BICUBIC on integrated GPUs
+    // (Intel UHD Graphics shared DDR4 bandwidth) while keeping crisp 1080p60 layer scaling.
+    ovi.scale_type = OBS_SCALE_BILINEAR;
 
     if (obs_reset_video(&ovi) != OBS_VIDEO_SUCCESS) {
         std::fprintf(stderr, "rona: obs_reset_video failed\n");
@@ -116,8 +118,18 @@ bool ObsHost::start() {
         "rtmp-services",   "win-capture",   "obs-browser",
     };
 
+#if defined(_WIN32)
+    wchar_t cudaPath[MAX_PATH]{};
+    const bool hasNvidiaCuda = SearchPathW(nullptr, L"nvcuda.dll", nullptr, MAX_PATH, cudaPath, nullptr) != 0;
+#else
+    const bool hasNvidiaCuda = true;
+#endif
+
     const std::string core = coreRoot(exe) + "/";
     for (const char* name : kCoreModules) {
+        if (!hasNvidiaCuda && std::string(name) == "obs-nvenc") {
+            continue; // Skip CUDA/NVENC probe on Intel/AMD integrated graphics laptops
+        }
         const std::string dir = core + name;
         const std::string data = dir + "/data";
         obs_runtime_module_info info{};

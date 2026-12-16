@@ -5,6 +5,26 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(RONA_NATIVE_OPT "Enable x64 AVX2 / Comet Lake SIMD & Release codegen optimizations" ON)
+if(MSVC AND RONA_NATIVE_OPT)
+    # Tuned for Intel Core i5-10310U (Comet Lake 4C/8T AVX2 + FMA3, 6 MB L3) + Intel UHD Graphics:
+    # Upgrade CMake's default Release `/Ob2` to `/Ob3` without triggering MSVC D9025 warnings,
+    # and add `/Oi /Ot /arch:AVX2 /Gy /Gw` + `/OPT:REF /OPT:ICF`.
+    string(REPLACE "/Ob2" "/Ob3" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+    string(REPLACE "/Ob2" "/Ob3" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    add_compile_options(
+        "$<$<CONFIG:Release>:/Oi>"
+        "$<$<CONFIG:Release>:/Ot>"
+        "$<$<CONFIG:Release>:/arch:AVX2>"
+        "$<$<CONFIG:Release>:/Gy>"
+        "$<$<CONFIG:Release>:/Gw>"
+    )
+    add_link_options(
+        "$<$<CONFIG:Release>:/OPT:REF>"
+        "$<$<CONFIG:Release>:/OPT:ICF>"
+    )
+endif()
+
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
 
@@ -48,6 +68,12 @@ add_library(rona-audio STATIC
 )
 target_include_directories(rona-audio PUBLIC src)
 target_link_libraries(rona-audio PUBLIC rona-bungee rona-pffft)
+if(MSVC AND RONA_NATIVE_OPT)
+    # Fast-math SIMD on pure DSP / FFT / granular stretcher targets (keeps strict IEEE NaN checks in rona-core)
+    target_compile_options(rona-pffft PRIVATE "$<$<CONFIG:Release>:/fp:fast>")
+    target_compile_options(rona-bungee PRIVATE "$<$<CONFIG:Release>:/fp:fast>")
+    target_compile_options(rona-audio PRIVATE "$<$<CONFIG:Release>:/fp:fast>")
+endif()
 
 # --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
 set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")

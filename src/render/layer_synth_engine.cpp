@@ -18,6 +18,17 @@
 namespace rona::render {
 namespace {
 
+uint64_t fnv1aJson(const core::json& j) {
+    uint64_t h = 14695981039346656037ULL;
+    if (j.is_null() || (j.is_object() && j.empty())) return h;
+    const std::string dumped = j.dump();
+    for (unsigned char c : dumped) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h == 0 ? 1ULL : h;
+}
+
 struct AuditionEvent {
     size_t layerIndex = 0;
     uint8_t pitch = 60;
@@ -27,7 +38,7 @@ struct AuditionEvent {
 
 struct LayerFxRuntime {
     std::string boundKind;
-    core::json lastParams;
+    uint64_t lastParamsHash = 0;
     std::unique_ptr<core::FreeverbEngine> reverb;
     std::unique_ptr<core::MultitapDelayEngine> delay;
     std::unique_ptr<core::PumperEngine> pumper;
@@ -38,7 +49,7 @@ struct LayerFxRuntime {
 
 struct LayerVoiceRuntime {
     std::string boundKind;
-    core::json lastParams;
+    uint64_t lastParamsHash = 0;
 
     // Built-in instruments (lazily allocated: only the 1 active kind exists)
     std::unique_ptr<core::DrumPlayerEngine> drumPlayer;
@@ -55,6 +66,7 @@ struct LayerVoiceRuntime {
     uint64_t currentClipId = 0;
     uint64_t currentGeneration = 0;
     double clipBeatPos = 0.0;
+    bool wasPlaying = false;
     std::array<uint8_t, 128> clipHeldNotes{};
     int silentBlocks = 100;
 
@@ -125,7 +137,8 @@ struct LayerSynthEngine::Impl {
     }
 
     static void ensureBuiltInInstrument(LayerVoiceRuntime& v,
-                                        const core::LayerInstrumentSpec& spec) {
+                                        const core::LayerInstrumentSpec& spec,
+                                        uint64_t paramsHash) {
         if (v.boundKind != spec.kind) {
             v.drumPlayer.reset();
             v.drumSynth.reset();
@@ -135,100 +148,101 @@ struct LayerSynthEngine::Impl {
             v.karplus.reset();
             v.metallic.reset();
             v.boundKind = spec.kind;
-            v.lastParams = core::json{};
+            v.lastParamsHash = 0;
         }
         if (spec.kind == "none" || spec.kind == "vst") return;
-        const bool needConfigure = (v.lastParams != spec.params);
+        const bool needConfigure = (v.lastParamsHash != paramsHash);
 
         if (spec.kind == "drum_player") {
             if (!v.drumPlayer) {
                 v.drumPlayer = std::make_unique<core::DrumPlayerEngine>();
                 v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             } else if (needConfigure) {
                 v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "drum_synth") {
             if (!v.drumSynth || needConfigure) {
                 if (!v.drumSynth) v.drumSynth = std::make_unique<core::DrumSynthEngine>();
                 v.drumSynth->configure(core::drumSynthConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "model_d") {
             if (!v.modelD || needConfigure) {
                 if (!v.modelD) v.modelD = std::make_unique<core::ModelDSynthEngine>();
                 v.modelD->configure(core::modelDSynthConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "wavetable") {
             if (!v.wavetable || needConfigure) {
                 if (!v.wavetable) v.wavetable = std::make_unique<core::WavetableSynthEngine>();
                 v.wavetable->configure(core::wavetableSynthConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "poly_synth") {
             if (!v.polySynth || needConfigure) {
                 if (!v.polySynth) v.polySynth = std::make_unique<core::PolySynthEngine>();
                 v.polySynth->configure(core::polySynthConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "karplus_strong") {
             if (!v.karplus || needConfigure) {
                 if (!v.karplus) v.karplus = std::make_unique<core::KarplusStrongEngine>();
                 v.karplus->configure(core::karplusStrongConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "metallic") {
             if (!v.metallic || needConfigure) {
                 if (!v.metallic) v.metallic = std::make_unique<core::MetallicResonatorEngine>();
                 v.metallic->configure(core::metallicResonatorConfigFromJson(spec.params));
-                v.lastParams = spec.params;
+                v.lastParamsHash = paramsHash;
             }
         }
     }
 
-    static void ensureBuiltInFx(LayerFxRuntime& fx, const core::LayerAudioFxSpec& spec) {
+    static void ensureBuiltInFx(LayerFxRuntime& fx, const core::LayerAudioFxSpec& spec,
+                                uint64_t paramsHash) {
         if (fx.boundKind != spec.kind) {
             fx = LayerFxRuntime{};
             fx.boundKind = spec.kind;
         }
-        const bool changed = (fx.lastParams != spec.params);
+        const bool changed = (fx.lastParamsHash != paramsHash);
         if (spec.kind == "reverb") {
             if (!fx.reverb || changed) {
                 if (!fx.reverb) fx.reverb = std::make_unique<core::FreeverbEngine>();
                 fx.reverb->configure(core::freeverbConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "multitap_delay") {
             if (!fx.delay || changed) {
                 if (!fx.delay) fx.delay = std::make_unique<core::MultitapDelayEngine>();
                 fx.delay->configure(core::multitapDelayConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "pumper") {
             if (!fx.pumper || changed) {
                 if (!fx.pumper) fx.pumper = std::make_unique<core::PumperEngine>();
                 fx.pumper->configure(core::pumperConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "stutter") {
             if (!fx.stutter || changed) {
                 if (!fx.stutter) fx.stutter = std::make_unique<core::StutterEngine>();
                 fx.stutter->configure(core::stutterConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "granulator") {
             if (!fx.granulator || changed) {
                 if (!fx.granulator) fx.granulator = std::make_unique<core::LiveGranulatorEngine>();
                 fx.granulator->configure(core::liveGranulatorConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "transient_shaper") {
             if (!fx.transient || changed) {
                 if (!fx.transient) fx.transient = std::make_unique<core::TransientShaperEngine>();
                 fx.transient->configure(core::transientShaperConfigFromJson(spec.params));
-                fx.lastParams = spec.params;
+                fx.lastParamsHash = paramsHash;
             }
         }
     }
@@ -240,6 +254,15 @@ LayerSynthEngine::LayerSynthEngine(int sampleRate, int maxBlockFrames)
 LayerSynthEngine::~LayerSynthEngine() = default;
 
 void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm) {
+    for (LayerTrackSpec& tr : tracks) {
+        if (tr.instrumentParamsHash == 0) tr.instrumentParamsHash = fnv1aJson(tr.instrument.params);
+        if (tr.fxParamsHashes.size() != tr.audioFx.size()) {
+            tr.fxParamsHashes.resize(tr.audioFx.size());
+            for (size_t f = 0; f < tr.audioFx.size(); ++f) {
+                tr.fxParamsHashes[f] = fnv1aJson(tr.audioFx[f].params);
+            }
+        }
+    }
     auto next = std::make_shared<PublishedTracks>();
     next->tracks = std::move(tracks);
     next->bpm = bpm > 1.0 ? bpm : 120.0;
@@ -281,7 +304,10 @@ std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
 
     auto loaded = VstPluginInstance::load(pluginPath, static_cast<double>(impl_->sampleRate),
                                           impl_->maxBlock);
-    if (loaded && loaded->valid() && !initialStateB64.empty()) {
+    if (!loaded || !loaded->valid()) {
+        return nullptr; // Do not cache failed loads so retries or replaced binaries work cleanly
+    }
+    if (!initialStateB64.empty()) {
         loaded->loadStateBase64(initialStateB64);
     }
     impl_->uiVstCache[cacheKey] = loaded;
@@ -334,11 +360,13 @@ int LayerSynthEngine::renderBlock(
 
     for (const LayerTrackSpec& tr : snap->tracks) {
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
-        Impl::ensureBuiltInInstrument(voice, tr.instrument);
+        Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash);
 
         const bool hasInst = tr.instrument.active() &&
                              (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
         if (!hasInst) {
+            voice.clipHeldNotes.fill(0);
+            voice.wasPlaying = false;
             voice.currentClipId = tr.activeClipId;
             voice.currentGeneration = tr.clipGeneration;
             continue;
@@ -346,6 +374,24 @@ int LayerSynthEngine::renderBlock(
 
         d.sampleMidiScratch.clear();
         d.vstMidiScratch.clear();
+
+        auto sortScratchEvents = [&]() {
+            if (d.sampleMidiScratch.empty()) return;
+            std::stable_sort(d.sampleMidiScratch.begin(), d.sampleMidiScratch.end(),
+                             [](const core::SampleMidiEvent& a, const core::SampleMidiEvent& b) {
+                                 if (a.sample_offset != b.sample_offset)
+                                     return a.sample_offset < b.sample_offset;
+                                 // Process NoteOff before NoteOn at identical sample offset
+                                 return a.event.type == core::ScheduledMidiEvent::Type::NoteOff &&
+                                        b.event.type == core::ScheduledMidiEvent::Type::NoteOn;
+                             });
+            std::stable_sort(d.vstMidiScratch.begin(), d.vstMidiScratch.end(),
+                             [](const VstMidiNoteEvent& a, const VstMidiNoteEvent& b) {
+                                 if (a.sampleOffset != b.sampleOffset)
+                                     return a.sampleOffset < b.sampleOffset;
+                                 return (a.status & 0xF0u) == 0x80u && (b.status & 0xF0u) == 0x90u;
+                             });
+        };
 
         auto pushMidiEvent = [&](uint32_t sampleOff, bool noteOn, int pitch, int vel7) {
             pitch = std::clamp(pitch, 0, 127);
@@ -367,19 +413,26 @@ int LayerSynthEngine::renderBlock(
             d.vstMidiScratch.push_back(vev);
         };
 
-        // 1. Seamless Multi-Clip Handover on the same Layer:
-        // Release any held notes from the outgoing clip without resetting the instrument!
-        if (tr.activeClipId != voice.currentClipId || tr.clipGeneration != voice.currentGeneration) {
+        // 1. Seamless Multi-Clip Handover + Pause/Stop Flush on the same Layer:
+        // Release any held notes from the outgoing or paused clip without resetting the instrument!
+        const bool clipChanged =
+            (tr.activeClipId != voice.currentClipId || tr.clipGeneration != voice.currentGeneration);
+        const bool pausedOrEjected =
+            (voice.wasPlaying && !tr.playing) || (tr.activeClipId == 0 && voice.currentClipId != 0);
+        if (clipChanged || pausedOrEjected) {
             for (int p = 0; p < 128; ++p) {
                 if (voice.clipHeldNotes[static_cast<size_t>(p)]) {
                     pushMidiEvent(0, false, p, 0);
                     voice.clipHeldNotes[static_cast<size_t>(p)] = 0;
                 }
             }
-            voice.currentClipId = tr.activeClipId;
-            voice.currentGeneration = tr.clipGeneration;
-            voice.clipBeatPos = 0.0;
+            if (clipChanged) {
+                voice.currentClipId = tr.activeClipId;
+                voice.currentGeneration = tr.clipGeneration;
+                voice.clipBeatPos = 0.0;
+            }
         }
+        voice.wasPlaying = tr.playing && (tr.activeClipId != 0);
 
         // 2. Schedule sample-accurate notes from the active Clip's `MidiClipData`
         const double blockStartBeat = voice.clipBeatPos;
@@ -426,14 +479,12 @@ int LayerSynthEngine::renderBlock(
                                             0, nFrames - 1));
                         const int v7 = std::clamp(static_cast<int>(std::lround(n.velocity * 127.0f)), 1, 127);
                         pushMidiEvent(off, true, mappedPitch, v7);
-                        voice.clipHeldNotes[static_cast<size_t>(mappedPitch)] = 1;
                     }
                     if (offBeat >= b0 && offBeat < b1) {
                         const uint32_t off = static_cast<uint32_t>(
                             std::clamp<int>(static_cast<int>(std::lround((offBeat - b0) / beatsPerFrame)),
                                             0, nFrames - 1));
                         pushMidiEvent(off, false, mappedPitch, 0);
-                        voice.clipHeldNotes[static_cast<size_t>(mappedPitch)] = 0;
                     }
                 }
             }
@@ -444,6 +495,19 @@ int LayerSynthEngine::renderBlock(
         } else if (tr.playing) {
             voice.clipBeatPos += blockBeats;
         }
+
+        // Update `clipHeldNotes` in exact chronological + NoteOff-before-NoteOn order so
+        // same-tick retriggers and loop wrap-arounds never leave stale 0s in `clipHeldNotes`!
+        if (!d.sampleMidiScratch.empty()) {
+            sortScratchEvents();
+            for (const core::SampleMidiEvent& ev : d.sampleMidiScratch) {
+                const size_t p = static_cast<size_t>(ev.event.data1 & 0x7Fu);
+                voice.clipHeldNotes[p] =
+                    (ev.event.type == core::ScheduledMidiEvent::Type::NoteOn) ? 1 : 0;
+            }
+        }
+
+        const size_t clipEventCount = d.sampleMidiScratch.size();
 
         // 3. Drain UI Audition Events targeting this layer
         for (size_t a = 0; a < audCount; ++a) {
@@ -466,20 +530,9 @@ int LayerSynthEngine::renderBlock(
         }
 
         if (!d.sampleMidiScratch.empty()) {
-            std::stable_sort(d.sampleMidiScratch.begin(), d.sampleMidiScratch.end(),
-                             [](const core::SampleMidiEvent& a, const core::SampleMidiEvent& b) {
-                                 if (a.sample_offset != b.sample_offset)
-                                     return a.sample_offset < b.sample_offset;
-                                 // Process NoteOff before NoteOn at identical sample offset
-                                 return a.event.type == core::ScheduledMidiEvent::Type::NoteOff &&
-                                        b.event.type == core::ScheduledMidiEvent::Type::NoteOn;
-                             });
-            std::stable_sort(d.vstMidiScratch.begin(), d.vstMidiScratch.end(),
-                             [](const VstMidiNoteEvent& a, const VstMidiNoteEvent& b) {
-                                 if (a.sampleOffset != b.sampleOffset)
-                                     return a.sampleOffset < b.sampleOffset;
-                                 return (a.status & 0xF0u) == 0x80u && (b.status & 0xF0u) == 0x90u;
-                             });
+            if (d.sampleMidiScratch.size() != clipEventCount) {
+                sortScratchEvents();
+            }
             voice.silentBlocks = 0;
         }
 
@@ -543,7 +596,8 @@ int LayerSynthEngine::renderBlock(
                 }
             } else {
                 LayerFxRuntime& fxRt = voice.fxChain[f];
-                Impl::ensureBuiltInFx(fxRt, fxSpec);
+                const uint64_t fxHash = f < tr.fxParamsHashes.size() ? tr.fxParamsHashes[f] : 0;
+                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash);
                 for (int i = 0; i < nFrames; ++i) {
                     const size_t idx = static_cast<size_t>(i);
                     const float curBeat = static_cast<float>(blockStartBeat + i * beatsPerFrame);

@@ -793,7 +793,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             cube.color = paramColor(params, "color", "#5DFF00");
             cube.backdrop = paramColor(params, "backdrop", "#000000");
             cube.backdropOpacity = evalParam("backdrop_opacity", 0.0f);
-            pool.externalImages[index] = renderHyperCube(cube, time, beat, width, height);
+            renderHyperCube(cube, time, beat, width, height, &pool.externalImages[index]);
             producedPtr = &pool.externalImages[index];
         } else if (node.type == "text") {
             TypographySettings type;
@@ -821,7 +821,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             type.stagger = evalParam("stagger", 0.35f);
             type.amount = evalParam("amount", 40.0f);
             type.bpmSync = paramBool(params, "bpm_sync", false);
-            pool.externalImages[index] = renderTypography(type, time, beat, width, height);
+            renderTypography(type, time, beat, width, height, &pool.externalImages[index]);
             producedPtr = &pool.externalImages[index];
         } else if (node.type == "particle_morph") {
             ParticleMorphSettings settings;
@@ -860,8 +860,8 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             };
             const auto morphStart = logTiming ? std::chrono::steady_clock::now()
                                               : std::chrono::steady_clock::time_point{};
-            pool.externalImages[index] = renderParticleMorph(
-                settings, wiredImage("a"), wiredImage("b"), time, width, height);
+            renderParticleMorph(settings, wiredImage("a"), wiredImage("b"), time, width, height,
+                                &pool.externalImages[index]);
             producedPtr = &pool.externalImages[index];
             if (logTiming) {
                 const auto morphEnd = std::chrono::steady_clock::now();

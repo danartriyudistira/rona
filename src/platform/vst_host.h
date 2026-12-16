@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -72,6 +73,7 @@ public:
     void editorIdle();
 
 private:
+    friend class VstHostManager;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -87,7 +89,8 @@ public:
 
     /// Opens (or brings to front) a floating Qt dialog hosting the native GUI of `plugin`.
     QDialog* openEditorWindow(const std::shared_ptr<VstPluginInstance>& plugin,
-                              const std::string& titlePrefix, QWidget* parent = nullptr);
+                              const std::string& titlePrefix, QWidget* parent = nullptr,
+                              std::function<void()> onClosed = {});
 };
 
 } // namespace rona

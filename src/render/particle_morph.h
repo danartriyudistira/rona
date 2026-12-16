@@ -37,6 +37,7 @@ struct ParticleMorphSettings {
 /// travels between; when either is null the built-in targets are used so the module can
 /// run on its own.
 QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& from,
-                           const QImage& to, double time, int width, int height);
+                           const QImage& to, double time, int width, int height,
+                           QImage* reuseTarget = nullptr);
 
 } // namespace rona::render

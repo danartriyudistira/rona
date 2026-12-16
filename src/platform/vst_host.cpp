@@ -12,6 +12,8 @@
 #include <QByteArray>
 #include <QCloseEvent>
 #include <QDialog>
+#include <QMetaObject>
+#include <QPointer>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -727,7 +729,8 @@ struct VstPluginInstance::Impl
     std::atomic<uint32_t> paramWriteIdx{0};
 
     std::atomic<bool> pendingAllNotesOff{false};
-    QWidget* hostDialogWidget = nullptr;
+    QPointer<QWidget> hostDialogWidget;
+    QPointer<QDialog> activeEditorDialog;
 
 #ifdef _WIN32
     HMODULE module = nullptr;
@@ -792,14 +795,29 @@ struct VstPluginInstance::Impl
     }
 
     static intptr_t RONA_VST2_CALLBACK vst2HostCallback(Vst2AEffect* effect, int32_t opcode,
-                                                        int32_t, intptr_t value, void* ptr, float) {
+                                                        int32_t index, intptr_t value, void* ptr,
+                                                        float) {
         Impl* self = (effect && effect->user) ? static_cast<Impl*>(effect->user) : nullptr;
         switch (opcode) {
         case 1: return 2400; // audioMasterVersion (VST 2.4)
         case 7:              // audioMasterGetTime
             return self ? reinterpret_cast<intptr_t>(&self->vst2Time) : 0;
-        case 15: // audioMasterSizeWindow (index = width, value = height)
+        case 15: { // audioMasterSizeWindow (index = width, value = height)
+            if (self && self->hostDialogWidget) {
+                const int w = std::clamp(static_cast<int>(index), 160, 2560);
+                const int h = std::clamp(static_cast<int>(value), 100, 1600);
+                QPointer<QWidget> target = self->hostDialogWidget;
+                QMetaObject::invokeMethod(
+                    target,
+                    [target, w, h] {
+                        if (!target) return;
+                        target->setFixedSize(w, h);
+                        if (QWidget* tl = target->window()) tl->adjustSize();
+                    },
+                    Qt::QueuedConnection);
+            }
             return 1;
+        }
         case 16: return self ? static_cast<intptr_t>(self->sr) : 48000; // GetSampleRate
         case 17: return self ? self->maxBlock : 1024;                   // GetBlockSize
         case 32: // audioMasterGetVendorString
@@ -1465,7 +1483,8 @@ bool VstPluginInstance::attachEditorToHwnd(void* hwnd, int& outWidth, int& outHe
 void VstPluginInstance::detachEditor() {
 #ifdef _WIN32
     Impl& d = *impl_;
-    d.hostDialogWidget = nullptr;
+    d.hostDialogWidget.clear();
+    d.activeEditorDialog.clear();
     if (d.vst3View) {
         d.vst3View->setFrame(nullptr);
         d.vst3View->removed();
@@ -1495,8 +1514,11 @@ namespace {
 class VstEditorDialog final : public QDialog {
 public:
     VstEditorDialog(std::shared_ptr<VstPluginInstance> plugin, const QString& title,
-                    QWidget* hostContainer, QWidget* parent)
-        : QDialog(parent), plugin_(std::move(plugin)), container_(hostContainer) {
+                    QWidget* hostContainer, QWidget* parent, std::function<void()> onClosed)
+        : QDialog(parent),
+          plugin_(std::move(plugin)),
+          container_(hostContainer),
+          onClosed_(std::move(onClosed)) {
         setWindowTitle(title);
         setAttribute(Qt::WA_DeleteOnClose, true);
         auto* layout = new QVBoxLayout(this);
@@ -1511,12 +1533,20 @@ public:
     }
 
     ~VstEditorDialog() override {
+        if (onClosed_) {
+            auto cb = std::move(onClosed_);
+            cb();
+        }
         if (plugin_) plugin_->detachEditor();
     }
 
 protected:
     void closeEvent(QCloseEvent* e) override {
         if (idleTimer_) idleTimer_->stop();
+        if (onClosed_) {
+            auto cb = std::move(onClosed_);
+            cb();
+        }
         if (plugin_) {
             plugin_->detachEditor();
             plugin_.reset();
@@ -1528,6 +1558,7 @@ private:
     std::shared_ptr<VstPluginInstance> plugin_;
     QWidget* container_ = nullptr;
     QTimer* idleTimer_ = nullptr;
+    std::function<void()> onClosed_;
 };
 
 } // namespace
@@ -1591,9 +1622,17 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
 }
 
 QDialog* VstHostManager::openEditorWindow(const std::shared_ptr<VstPluginInstance>& plugin,
-                                          const std::string& titlePrefix, QWidget* parent) {
+                                          const std::string& titlePrefix, QWidget* parent,
+                                          std::function<void()> onClosed) {
 #ifdef _WIN32
     if (!plugin || !plugin->valid() || !plugin->hasEditor()) return nullptr;
+    if (plugin->impl_->activeEditorDialog) {
+        QDialog* existing = plugin->impl_->activeEditorDialog.data();
+        existing->show();
+        existing->raise();
+        existing->activateWindow();
+        return existing;
+    }
 
     auto* hostSurface = new QWidget();
     hostSurface->setAttribute(Qt::WA_NativeWindow, true);
@@ -1601,11 +1640,15 @@ QDialog* VstHostManager::openEditorWindow(const std::shared_ptr<VstPluginInstanc
 
     const QString winTitle = QString::fromStdString(
         titlePrefix.empty() ? plugin->name() : (titlePrefix + " — " + plugin->name()));
-    auto* dlg = new VstEditorDialog(plugin, winTitle, hostSurface, parent);
+    auto* dlg = new VstEditorDialog(plugin, winTitle, hostSurface, parent, std::move(onClosed));
+    plugin->impl_->hostDialogWidget = hostSurface;
+    plugin->impl_->activeEditorDialog = dlg;
     void* hwnd = reinterpret_cast<void*>(hostSurface->winId());
 
     int w = 800, h = 520;
     if (!plugin->attachEditorToHwnd(hwnd, w, h)) {
+        plugin->impl_->hostDialogWidget.clear();
+        plugin->impl_->activeEditorDialog.clear();
         delete dlg;
         return nullptr;
     }
@@ -1619,6 +1662,7 @@ QDialog* VstHostManager::openEditorWindow(const std::shared_ptr<VstPluginInstanc
     (void)plugin;
     (void)titlePrefix;
     (void)parent;
+    (void)onClosed;
     return nullptr;
 #endif
 }

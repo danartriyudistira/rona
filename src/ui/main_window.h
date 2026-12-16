@@ -303,7 +303,7 @@ private:
         int selectedColumn = -1;
     };
     UndoState captureUndoState();
-    void commitUndo(bool force = false);
+    void commitUndo(bool force = false, bool pollOnly = false);
     void resetUndoHistory();
     void undo();
     void redo();
@@ -567,8 +567,21 @@ private:
     UndoState undoBaseline_;
     bool undoBaselineValid_ = false;
     bool applyingUndo_ = false;
+    uint64_t uiActivityEpoch_ = 1;
+    uint64_t lastUndoPollEpoch_ = 0;
     QAction* undoAction_ = nullptr;
     QAction* redoAction_ = nullptr;
+
+    // Cached DAW Layer Track sync fingerprint so 30 Hz `syncAudioEngine()` performs 0 heap
+    // allocations and 0 `MidiClipData` copies when layer instruments / MIDI clips haven't changed.
+    struct CachedLayerMidi {
+        uint64_t clipId = 0;
+        uint64_t contentHash = 0;
+        std::shared_ptr<const core::MidiClipData> ptr;
+    };
+    uint64_t lastLayerTracksSyncHash_ = 0;
+    uint64_t lastLivePreviewNodeMidiHash_ = 0;
+    std::vector<CachedLayerMidi> cachedLayerMidi_;
 };
 
 } // namespace rona::ui

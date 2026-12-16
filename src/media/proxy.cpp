@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -20,10 +21,18 @@ namespace fs = std::filesystem;
 
 using ProxyCallback = std::function<void(uint64_t, std::string)>;
 
+struct ProxyJob {
+    std::string source;
+    std::string output;
+    std::string key;
+};
+
 std::mutex g_mutex;
 /// Every clip waiting on a file's proxy build. Two clips can share the same media file,
 /// so one build must notify all of them when it finishes.
 std::unordered_map<std::string, std::vector<std::pair<uint64_t, ProxyCallback>>> g_waiters;
+std::deque<ProxyJob> g_jobQueue;
+int g_activeWorkers = 0;
 
 uint64_t fnv1a(const std::string& text) {
     uint64_t hash = 1469598103934665603ull;
@@ -74,9 +83,11 @@ std::string makeKey(const std::string& source) {
 
 bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
                const std::string& output) {
-    std::wstring command = L"\"" + widen(ffmpeg) + L"\" -y -hide_banner -loglevel error " +
-                           L"-i \"" + widen(source) + L"\" " +
-                           L"-c:v libx264 -preset ultrafast -crf 20 " +
+    // Cap x264 to 2 threads and run at BELOW_NORMAL_PRIORITY_CLASS so background proxy
+    // transcoding never starves the 48 kHz audio mixer or 60 fps D3D11 compositor on 4-core laptops.
+    std::wstring command = L"\"" + widen(ffmpeg) + L"\" -y -nostdin -hide_banner -loglevel error " +
+                           L"-threads 2 -i \"" + widen(source) + L"\" " +
+                           L"-c:v libx264 -preset ultrafast -threads 2 -crf 20 " +
                            L"-force_key_frames \"expr:gte(t,n_forced*0.25)\" " +
                            L"-sc_threshold 0 " +
                            L"-c:a aac -b:a 192k -ac 2 " +
@@ -88,7 +99,8 @@ bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
     PROCESS_INFORMATION process{};
     std::wstring mutableCommand = command;
     if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr,
+                        &startup, &process)) {
         return false;
     }
     WaitForSingleObject(process.hProcess, INFINITE);
@@ -130,40 +142,64 @@ void ensureProxy(uint64_t clipId, const std::string& source, const std::string& 
     }
 
     const std::string key = makeKey(source);
+    bool spawnWorker = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         auto& waiters = g_waiters[key];
         const bool building = !waiters.empty();
         waiters.emplace_back(clipId, callback);
         if (building) return; // an existing build will notify this waiter too
+        g_jobQueue.push_back(ProxyJob{source, output, key});
+        // Limit concurrent ffmpeg processes (1 on <=8-thread laptops, max 2 on desktop workstations)
+        const unsigned hw = std::thread::hardware_concurrency();
+        const int maxWorkers = (hw >= 16) ? 2 : 1;
+        if (g_activeWorkers < maxWorkers) {
+            ++g_activeWorkers;
+            spawnWorker = true;
+        }
     }
 
-    std::thread([source, output, key] {
+    if (!spawnWorker) return;
+
+    std::thread([] {
         const std::string ffmpeg = ffmpegPath();
-        bool ok = false;
-        if (!ffmpeg.empty()) {
-            const std::string temporary = output + ".part.mp4";
-            ok = runFfmpeg(ffmpeg, source, temporary);
-            std::error_code ec;
-            if (ok) {
-                fs::remove(output, ec);
-                fs::rename(temporary, output, ec);
-                ok = !ec;
+        for (;;) {
+            ProxyJob job;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (g_jobQueue.empty()) {
+                    --g_activeWorkers;
+                    return;
+                }
+                job = std::move(g_jobQueue.front());
+                g_jobQueue.pop_front();
             }
-            if (!ok) fs::remove(temporary, ec);
-        }
-        std::vector<std::pair<uint64_t, ProxyCallback>> waiters;
-        {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            const auto found = g_waiters.find(key);
-            if (found != g_waiters.end()) {
-                waiters = std::move(found->second);
-                g_waiters.erase(found);
+
+            bool ok = false;
+            if (!ffmpeg.empty()) {
+                const std::string temporary = job.output + ".part.mp4";
+                ok = runFfmpeg(ffmpeg, job.source, temporary);
+                std::error_code ec;
+                if (ok) {
+                    fs::remove(job.output, ec);
+                    fs::rename(temporary, job.output, ec);
+                    ok = !ec;
+                }
+                if (!ok) fs::remove(temporary, ec);
             }
-        }
-        for (auto& waiter : waiters) {
-            if (waiter.second)
-                waiter.second(waiter.first, ok ? output : std::string());
+            std::vector<std::pair<uint64_t, ProxyCallback>> waiters;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                const auto found = g_waiters.find(job.key);
+                if (found != g_waiters.end()) {
+                    waiters = std::move(found->second);
+                    g_waiters.erase(found);
+                }
+            }
+            for (auto& waiter : waiters) {
+                if (waiter.second)
+                    waiter.second(waiter.first, ok ? job.output : std::string());
+            }
         }
     }).detach();
 }

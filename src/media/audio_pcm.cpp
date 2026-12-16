@@ -69,13 +69,14 @@ std::string ffmpegPath() {
 bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
                const std::string& output) {
     std::wstring command = L"\"" + widen(ffmpeg) + L"\" -y -nostdin -hide_banner " +
-                           L"-loglevel error -i \"" + widen(source) + L"\" " +
+                           L"-threads 2 -loglevel error -i \"" + widen(source) + L"\" " +
                            L"-vn -ac 2 -ar 48000 -f f32le \"" + widen(output) + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process))
+                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr,
+                        &startup, &process))
         return false;
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD exitCode = 1;

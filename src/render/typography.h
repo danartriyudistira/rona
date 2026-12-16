@@ -29,6 +29,6 @@ struct TypographySettings {
 /// Draws one frame of animated text. `beat` is used when `bpmSync` is on so reveals can
 /// land on the project tempo.
 QImage renderTypography(const TypographySettings& settings, double time, double beat,
-                        int width, int height);
+                        int width, int height, QImage* reuseTarget = nullptr);
 
 } // namespace rona::render

@@ -15,9 +15,11 @@ namespace rona::render {
 struct LayerTrackSpec {
     size_t layerIndex = 0;
     core::LayerInstrumentSpec instrument;
+    uint64_t instrumentParamsHash = 0; ///< precomputed on UI thread so 48 kHz audio thread avoids JSON tree diff
     std::shared_ptr<VstPluginInstance> vstInstrument; ///< pre-loaded on UI thread when kind == "vst"
 
     std::vector<core::LayerAudioFxSpec> audioFx;
+    std::vector<uint64_t> fxParamsHashes; ///< aligned with `audioFx`
     std::vector<std::shared_ptr<VstPluginInstance>> vstAudioFx; ///< aligned with `audioFx`
 
     uint64_t activeClipId = 0;

@@ -9,9 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <numeric>
+#include <unordered_map>
 #include <vector>
 
 namespace rona::render {
@@ -210,11 +213,15 @@ QImage prepare(const QImage& source, int width, int height) {
 /// Built-in targets, so the node reads as a demo before anything is wired to it. Cached
 /// because the same demo is redrawn every frame otherwise.
 QImage builtinTarget(int width, int height, bool star) {
+    static std::mutex sMutex;
     static std::unordered_map<qint64, QImage> cache;
     const qint64 key = (static_cast<qint64>(width) << 24) ^ (static_cast<qint64>(height) << 1) ^
                        (star ? 1 : 0);
-    const auto cached = cache.find(key);
-    if (cached != cache.end()) return cached->second;
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        const auto cached = cache.find(key);
+        if (cached != cache.end()) return cached->second;
+    }
     QImage image(width, height, QImage::Format_ARGB32);
     image.fill(Qt::transparent);
     QPainter painter(&image);
@@ -240,8 +247,11 @@ QImage builtinTarget(int width, int height, bool star) {
         painter.drawPolygon(polygon);
     }
     painter.end();
-    if (cache.size() > 4) cache.clear();
-    cache.emplace(key, image);
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        if (cache.size() > 8) cache.clear();
+        cache.emplace(key, image);
+    }
     return image;
 }
 
@@ -467,24 +477,25 @@ std::vector<Grain> buildGrains(const QImage& first, const QImage& second,
 } // namespace
 
 QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& from,
-                           const QImage& to, double time, int width, int height) {
+                           const QImage& to, double time, int width, int height,
+                           QImage* reuseTarget) {
     width = std::clamp(width, 16, 4096);
     height = std::clamp(height, 16, 4096);
 
-    QImage first = prepare(from, width, height);
-    QImage second = prepare(to, width, height);
-    bool builtin = false;
-    if (first.isNull() && second.isNull()) {
-        first = builtinTarget(width, height, false);
-        second = builtinTarget(width, height, true);
-        builtin = true;
-    } else if (first.isNull()) {
-        first = second;
-    } else if (second.isNull()) {
-        second = first;
+    const bool builtin = from.isNull() && to.isNull();
+    QImage first = builtin ? QImage() : prepare(from, width, height);
+    QImage second = builtin ? QImage() : prepare(to, width, height);
+    if (!builtin) {
+        if (first.isNull()) first = second;
+        else if (second.isNull()) second = first;
     }
 
-    QImage frame(width, height, QImage::Format_ARGB32_Premultiplied);
+    QImage localFrame;
+    QImage& frame = reuseTarget ? *reuseTarget : localFrame;
+    if (frame.isNull() || frame.width() != width || frame.height() != height ||
+        frame.format() != QImage::Format_ARGB32_Premultiplied || !frame.isDetached()) {
+        frame = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+    }
     const float backdrop = clamp01(settings.backdropOpacity);
     if (backdrop > 0.002f) {
         const int alpha = static_cast<int>(backdrop * 255.0f + 0.5f);
@@ -492,7 +503,7 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
                          settings.backdrop.green() * alpha / 255,
                          settings.backdrop.blue() * alpha / 255, alpha));
     } else {
-        frame.fill(Qt::transparent);
+        std::memset(frame.bits(), 0, static_cast<size_t>(frame.sizeInBytes()));
     }
 
     const float blow = clamp01(settings.blow / 100.0f);
@@ -523,8 +534,10 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
     const int count = std::clamp(settings.count, 200, 60000);
     // --- pick the sand ----------------------------------------------------
     // Pairing both pictures into one table is the expensive half of the module, so the
-    // result is cached: a picture that has not changed keeps its sand between frames.
-    static std::unordered_map<qint64, std::vector<Grain>> tables;
+    // result is cached via `std::shared_ptr<const std::vector<Grain>>` protected by a mutex:
+    // thread-safe across OBS video render + UI preview threads, with zero dangling references.
+    static std::mutex sTablesMutex;
+    static std::unordered_map<qint64, std::shared_ptr<const std::vector<Grain>>> tables;
     const qint64 firstKey = builtin ? 0x51ED27 : imageFingerprint(first);
     const qint64 secondKey = builtin ? 0x51ED27 : imageFingerprint(second);
     const qint64 tableKey =
@@ -534,17 +547,29 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
         (static_cast<qint64>(width) << 40) ^ (static_cast<qint64>(height) << 20) ^
         (settings.nearest ? 0x11 : 0x22);
 
-    auto cachedTable = tables.find(tableKey);
-    if (cachedTable == tables.end()) {
-        if (tables.size() > 4) tables.clear();
-        cachedTable =
-            tables.emplace(tableKey, buildGrains(first, second, settings, count, width, height))
-                .first;
+    std::shared_ptr<const std::vector<Grain>> grainsPtr;
+    {
+        std::lock_guard<std::mutex> lock(sTablesMutex);
+        const auto cachedTable = tables.find(tableKey);
+        if (cachedTable != tables.end()) grainsPtr = cachedTable->second;
     }
-    const std::vector<Grain>& grains = cachedTable->second;
+    if (!grainsPtr) {
+        if (builtin) {
+            first = builtinTarget(width, height, false);
+            second = builtinTarget(width, height, true);
+        }
+        auto built = std::make_shared<std::vector<Grain>>(
+            buildGrains(first, second, settings, count, width, height));
+        std::lock_guard<std::mutex> lock(sTablesMutex);
+        if (tables.size() > 8) tables.clear();
+        tables[tableKey] = built;
+        grainsPtr = std::move(built);
+    }
+    const std::vector<Grain>& grains = *grainsPtr;
 
     Canvas canvas{frame.bits(), static_cast<int>(frame.bytesPerLine()), width, height};
     std::vector<Tracker> trackers;
+    if (settings.trackers) trackers.reserve(20);
     const int trackerStep =
         std::max(1, static_cast<int>(grains.size()) / (settings.dense ? 18 : 7));
 

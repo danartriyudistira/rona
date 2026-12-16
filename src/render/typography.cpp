@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -137,18 +140,27 @@ Layout buildLayout(const TypographySettings& settings, const QFont& font) {
     return out;
 }
 
-const Layout& cachedLayout(const TypographySettings& settings, const QFont& font,
-                           int pixelSize) {
-    static std::unordered_map<std::string, Layout> cache;
+std::shared_ptr<const Layout> cachedLayout(const TypographySettings& settings, const QFont& font,
+                                           int pixelSize) {
+    static std::mutex sCacheMutex;
+    static std::unordered_map<std::string, std::shared_ptr<const Layout>> cache;
     const std::string key =
         settings.text.toStdString() + "|" + settings.font.toStdString() + "|" +
         std::to_string(pixelSize) + "|" + std::to_string(int(settings.weight)) + "|" +
         std::to_string(int(settings.tracking * 10)) + "|" +
         std::to_string(int(settings.leading * 100)) + "|" + std::to_string(settings.align);
-    const auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    if (cache.size() > 8) cache.clear();
-    return cache.emplace(key, buildLayout(settings, font)).first->second;
+    {
+        std::lock_guard<std::mutex> lock(sCacheMutex);
+        const auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    auto built = std::make_shared<Layout>(buildLayout(settings, font));
+    {
+        std::lock_guard<std::mutex> lock(sCacheMutex);
+        if (cache.size() > 16) cache.clear();
+        cache[key] = built;
+    }
+    return built;
 }
 
 struct MotionState {
@@ -224,17 +236,23 @@ MotionState motionFor(int index, int count, const TypographySettings& settings, 
 } // namespace
 
 QImage renderTypography(const TypographySettings& settings, double time, double beat,
-                        int width, int height) {
+                        int width, int height, QImage* reuseTarget) {
     width = std::clamp(width, 16, 4096);
     height = std::clamp(height, 16, 4096);
-    QImage frame(width, height, QImage::Format_ARGB32_Premultiplied);
-    frame.fill(Qt::transparent);
+    QImage localFrame;
+    QImage& frame = reuseTarget ? *reuseTarget : localFrame;
+    if (frame.isNull() || frame.width() != width || frame.height() != height ||
+        frame.format() != QImage::Format_ARGB32_Premultiplied || !frame.isDetached()) {
+        frame = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+    }
+    std::memset(frame.bits(), 0, static_cast<size_t>(frame.sizeInBytes()));
     if (settings.text.isEmpty()) return frame;
 
     const float scale = static_cast<float>(height) / 720.0f;
     const float em = std::clamp(settings.size * scale, 4.0f, static_cast<float>(height) * 2.0f);
     const QFont font = makeFont(settings, em);
-    const Layout& layout = cachedLayout(settings, font, font.pixelSize());
+    const std::shared_ptr<const Layout> layoutPtr = cachedLayout(settings, font, font.pixelSize());
+    const Layout& layout = *layoutPtr;
     if (layout.glyphs.empty()) return frame;
 
     QPainter painter(&frame);
