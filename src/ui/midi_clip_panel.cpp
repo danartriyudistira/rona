@@ -881,6 +881,14 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     createClipBtn_->setToolTip(QStringLiteral("Create a new DAW MIDI Clip in the selected slot"));
     topBar->addWidget(createClipBtn_);
 
+    visualMenuBtn_ = new QPushButton(QStringLiteral("+ Visual ▾"), this);
+    visualMenuBtn_->setStyleSheet(
+        QStringLiteral("background:#222834;color:#FFB454;border:1px solid #5E4B2E;font-weight:600;"));
+    visualMenuBtn_->setToolTip(QStringLiteral(
+        "Attach, change, or remove a MIDI-reactive Visual Generator or Video/Image on this MIDI Clip"));
+    visualMenuBtn_->setVisible(false);
+    topBar->addWidget(visualMenuBtn_);
+
     routeNodeBtn_ = new QPushButton(QStringLiteral("+ Connect MIDI In"), this);
     routeNodeBtn_->setStyleSheet(
         QStringLiteral("background:#2C2240;color:#D2B8FF;border:1px solid #6E54A3;font-weight:600;"));
@@ -1117,6 +1125,12 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     connect(routeNodeBtn_, &QPushButton::clicked, this, [this] {
         if (ctx_.hasClip && ctx_.clipId != 0 && onConnectNodeMidiIn)
             onConnectNodeMidiIn(ctx_.clipId);
+    });
+    connect(visualMenuBtn_, &QPushButton::clicked, this, [this] {
+        if (ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0 && onOpenVisualMenu) {
+            onOpenVisualMenu(ctx_.layerIndex, ctx_.columnIndex,
+                             visualMenuBtn_->mapToGlobal(QPoint(0, visualMenuBtn_->height())));
+        }
     });
 
     connect(instCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
@@ -1415,6 +1429,16 @@ void MidiClipPanel::syncControlsFromData() {
     vstGuiBtn_->setVisible(ctx_.layerInstrument.kind == "vst" &&
                            !ctx_.layerInstrument.plugin_path.empty());
     createClipBtn_->setVisible(!ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0);
+    visualMenuBtn_->setVisible(ctx_.hasClip);
+    if (ctx_.hasClip) {
+        visualMenuBtn_->setText(
+            ctx_.isPureMidiClip
+                ? QStringLiteral("+ Visual ▾")
+                : QStringLiteral("Visual: %1 ▾")
+                      .arg(ctx_.visualLabel.empty()
+                               ? QStringLiteral("Active")
+                               : QString::fromStdString(ctx_.visualLabel).left(14)));
+    }
     routeNodeBtn_->setVisible(ctx_.hasClip && ctx_.isNodeGraphClip && !ctx_.nodeGraphHasMidiIn);
     muteMediaCheck_->setVisible(ctx_.hasClip && !ctx_.isPureMidiClip && !ctx_.isNodeGraphClip);
 

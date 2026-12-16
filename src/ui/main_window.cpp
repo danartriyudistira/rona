@@ -2551,6 +2551,9 @@ void MainWindow::buildUi() {
     midiClipPanel_->onBrowseLayerVst = [this](int layer) { browseLayerVstInstrument(layer); };
     midiClipPanel_->onOpenLayerVstGui = [this](int layer) { openLayerVstGui(layer); };
     midiClipPanel_->onConnectNodeMidiIn = [this](uint64_t clipId) { connectNodeMidiIn(clipId); };
+    midiClipPanel_->onOpenVisualMenu = [this](int layer, int col, const QPoint& globalPos) {
+        showAttachVisualMenu(layer, col, globalPos);
+    };
     midiClipPanel_->onAuditionNote = [](int layer, int pitch, float vel, bool on) {
         if (layer >= 0)
             render::AudioEngine::instance().triggerAuditionNote(
@@ -5040,6 +5043,10 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     connect(editMidiAct, &QAction::triggered, this, [this, layer, column] {
         selectCell(layer, column);
         showPanelDock(midiClipDock_);
+    });
+    QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visual…"));
+    connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
+        showAttachVisualMenu(layer, column, globalPos);
     });
 
     menu.addSeparator();
@@ -13452,6 +13459,76 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
 
     clip.id = comp_.next_id++;
+    const bool hadExistingMidi =
+        clips[column] && (core::isPureMidiClipSource(clips[column]->source) ||
+                          !clips[column]->midi_clip.notes.empty());
+    const bool wasActiveHere =
+        mix_.layers.size() > static_cast<size_t>(layer) &&
+        mix_.layers[layer].active == static_cast<size_t>(column);
+    if (hadExistingMidi && clip.midi_clip.notes.empty() &&
+        !core::isPureMidiClipSource(clip.source)) {
+        // Dropping a Visual / Video Source / Media File onto an existing MIDI Clip attaches
+        // the visual while preserving all existing MIDI notes!
+        clip.midi_clip = clips[column]->midi_clip;
+        if (core::isPureMidiClipSource(clips[column]->source) && !clips[column]->name.empty()) {
+            clip.name = clips[column]->name + " + " + clip.name;
+        }
+        // If a pure visual node-graph generator was dropped onto a MIDI Clip, auto-wire a
+        // `MIDI In (env)` modulator so the visual pulses to the MIDI Clip notes immediately!
+        if (clip.source.value("id", std::string()) == "rona_nodes" &&
+            clip.source.contains("settings") && clip.source["settings"].is_object() &&
+            clip.source["settings"].contains("graph")) {
+            core::NodeGraph g;
+            const auto& gj = clip.source["settings"]["graph"];
+            if (gj.is_object()) g = core::NodeGraph::fromJson(gj);
+            else if (gj.is_string()) {
+                const auto p = core::json::parse(gj.get<std::string>(), nullptr, false);
+                if (!p.is_discarded()) g = core::NodeGraph::fromJson(p);
+            }
+            bool hasAudioOrMidiIn = false;
+            for (const auto& n : g.nodes) {
+                if (n.type == "midi_in" || n.type == "audio_output") hasAudioOrMidiIn = true;
+            }
+            if (!hasAudioOrMidiIn && !g.nodes.empty()) {
+                uint32_t maxId = 0;
+                uint32_t visId = 0;
+                std::string modPort;
+                static constexpr const char* kReactivePorts[] = {
+                    "pulse", "morph", "size", "scale", "growth", "amp", "amount", "count", "glow"};
+                for (const auto& n : g.nodes) {
+                    maxId = std::max(maxId, n.id);
+                    if (visId == 0 && n.type != "output" && n.type != "frame") {
+                        if (const auto* spec = core::findNodeType(n.type)) {
+                            for (const char* cand : kReactivePorts) {
+                                for (const auto& inp : spec->inputs) {
+                                    if (inp.name == cand &&
+                                        inp.type == core::NodePortType::Float) {
+                                        visId = n.id;
+                                        modPort = cand;
+                                        break;
+                                    }
+                                }
+                                if (!modPort.empty()) break;
+                            }
+                        }
+                    }
+                }
+                core::NodeGraphNode mIn;
+                mIn.id = maxId + 1;
+                mIn.type = "midi_in";
+                mIn.x = 40.0f;
+                mIn.y = 260.0f;
+                if (const auto* mSpec = core::findNodeType("midi_in"))
+                    mIn.params = core::defaultParams(*mSpec);
+                g.nodes.push_back(mIn);
+                if (visId != 0 && !modPort.empty()) {
+                    g.cables.push_back(core::NodeGraphCable{mIn.id, "env", visId, modPort});
+                }
+                clip.source["settings"]["graph"] = g.toJson();
+            }
+        }
+        if (wasActiveHere) fire = true;
+    }
     const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
     clips[column] = std::move(clip);
     forgetClipState(replacedId);
@@ -14639,6 +14716,11 @@ void MainWindow::refreshMidiClipPanel() {
                 pctx.isPureMidiClip = core::isPureMidiClipSource(clip.source);
                 pctx.isNodeGraphClip =
                     (clip.source.value("id", std::string()) == "rona_nodes");
+                if (!pctx.isPureMidiClip) {
+                    pctx.visualLabel = clip.source.value("label", std::string());
+                    if (pctx.visualLabel.empty())
+                        pctx.visualLabel = kindOf(clip.source).toStdString();
+                }
 
                 if (pctx.isNodeGraphClip && clip.source.contains("settings") &&
                     clip.source["settings"].is_object() &&
@@ -14881,6 +14963,165 @@ void MainWindow::connectNodeMidiIn(uint64_t clipId) {
     commitUndo(true);
     refreshMidiClipPanel();
     setStatusNotice(QStringLiteral("Connected MIDI In module inside Node Graph"), 3.0);
+}
+
+void MainWindow::attachVisualFamilyToClip(int layer, int column, const QString& familyId,
+                                          const QString& presetId) {
+    const core::SourceFamily* family = core::findSourceFamily(familyId.toStdString());
+    if (!family || layer < 0 || column < 0) return;
+
+    core::MidiClipData preservedMidi;
+    std::string baseName;
+    bool wasActive = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+        if (column >= static_cast<int>(clips.size()) || !clips[static_cast<size_t>(column)]) return;
+        preservedMidi = clips[static_cast<size_t>(column)]->midi_clip;
+        baseName = clips[static_cast<size_t>(column)]->name;
+        if (static_cast<size_t>(layer) < mix_.layers.size())
+            wasActive =
+                (mix_.layers[static_cast<size_t>(layer)].active == static_cast<size_t>(column));
+    }
+
+    core::json settings = core::familySettings(*family, presetId.toStdString(), comp_.bpm,
+                                               static_cast<int>(comp_.width),
+                                               static_cast<int>(comp_.height));
+    core::Clip nextClip;
+    nextClip.name = baseName.empty()
+                        ? core::familyClipName(*family, presetId.toStdString())
+                        : baseName;
+    nextClip.source = core::json{{"id", "rona_nodes"},
+                                 {"type", "obs"},
+                                 {"label", family->name},
+                                 {"settings", std::move(settings)}};
+    // Leave nextClip.midi_clip empty before placeClipAt so placeClipAt's auto-preserve &
+    // auto-wire `MIDI In (env) -> visual pulse` runs cleanly, then ensure preservedMidi is set!
+    placeClipAt(layer, column, std::move(nextClip), wasActive);
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < static_cast<int>(comp_.layers.size()) &&
+            column < static_cast<int>(comp_.layers[static_cast<size_t>(layer)].clips.size()) &&
+            comp_.layers[static_cast<size_t>(layer)].clips[static_cast<size_t>(column)]) {
+            comp_.layers[static_cast<size_t>(layer)].clips[static_cast<size_t>(column)]->midi_clip =
+                preservedMidi;
+        }
+    }
+    commitUndo(true);
+    rebuildInspector();
+    setStatusNotice(
+        QStringLiteral("Attached MIDI-reactive visual: %1").arg(QString::fromStdString(family->name)),
+        3.0);
+}
+
+void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globalPos) {
+    bool hasClip = false;
+    bool isPureMidi = true;
+    bool isNodes = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) ||
+            !clips[static_cast<size_t>(column)])
+            return;
+        hasClip = true;
+        const auto& src = clips[static_cast<size_t>(column)]->source;
+        isPureMidi = core::isPureMidiClipSource(src);
+        isNodes = (src.value("id", std::string()) == "rona_nodes");
+    }
+    if (!hasClip) return;
+
+    QMenu menu(this);
+    QMenu* genMenu = menu.addMenu(QStringLiteral("MIDI-Reactive Visual Generators"));
+    for (const core::SourceFamily& family : core::sourceFamilies()) {
+        if (family.section != "video") continue;
+        const QString fid = QString::fromStdString(family.id);
+        if (family.presets.empty()) {
+            QAction* act = genMenu->addAction(QString::fromStdString(family.name));
+            connect(act, &QAction::triggered, this, [this, layer, column, fid] {
+                attachVisualFamilyToClip(layer, column, fid, QString());
+            });
+        } else {
+            QMenu* sub = genMenu->addMenu(QString::fromStdString(family.name));
+            QAction* defAct = sub->addAction(QStringLiteral("Default"));
+            connect(defAct, &QAction::triggered, this, [this, layer, column, fid] {
+                attachVisualFamilyToClip(layer, column, fid, QString());
+            });
+            for (const auto& pr : family.presets) {
+                const QString pid = QString::fromStdString(pr.id);
+                QAction* pAct = sub->addAction(QString::fromStdString(pr.name));
+                connect(pAct, &QAction::triggered, this, [this, layer, column, fid, pid] {
+                    attachVisualFamilyToClip(layer, column, fid, pid);
+                });
+            }
+        }
+    }
+
+    QAction* fileAct = menu.addAction(QStringLiteral("Attach Video / Image / HTML File…"));
+    connect(fileAct, &QAction::triggered, this, [this, layer, column] {
+        const QString file = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Attach Visual Media to MIDI Clip"), QString(),
+            QStringLiteral("Visual Media (*.mp4 *.mov *.mkv *.webm *.avi *.png *.jpg *.jpeg "
+                           "*.webp *.gif *.html *.htm);;All files (*)"));
+        if (file.isEmpty()) return;
+        addFilesAt({file}, layer, column);
+        commitUndo(true);
+        rebuildInspector();
+    });
+
+    if (isNodes) {
+        menu.addSeparator();
+        QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editor…"));
+        connect(editNodesAct, &QAction::triggered, this, [this, layer, column] {
+            openNodeEditor(layer, column);
+        });
+    }
+
+    if (!isPureMidi) {
+        menu.addSeparator();
+        QAction* removeVisAct =
+            menu.addAction(QStringLiteral("Remove Visual (Keep MIDI Notes Only)"));
+        connect(removeVisAct, &QAction::triggered, this, [this, layer, column] {
+            core::MidiClipData keptMidi;
+            std::string keptName;
+            bool wasActive = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) ||
+                    !clips[static_cast<size_t>(column)])
+                    return;
+                keptMidi = clips[static_cast<size_t>(column)]->midi_clip;
+                keptName = clips[static_cast<size_t>(column)]->name;
+                if (static_cast<size_t>(layer) < mix_.layers.size())
+                    wasActive = (mix_.layers[static_cast<size_t>(layer)].active ==
+                                 static_cast<size_t>(column));
+            }
+            core::Clip pure;
+            pure.name = keptName.empty() ? "MIDI Clip" : keptName;
+            pure.source = core::makePureMidiClipSource();
+            pure.midi_clip = keptMidi;
+            if (placeClipAt(layer, column, pure, wasActive)) {
+                uint64_t newId = 0;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    if (comp_.layers[static_cast<size_t>(layer)].clips[static_cast<size_t>(column)])
+                        newId = comp_.layers[static_cast<size_t>(layer)]
+                                    .clips[static_cast<size_t>(column)]
+                                    ->id;
+                }
+                if (newId != 0)
+                    setClipThumbnailImage(newId, MidiClipPanel::renderPoster(keptMidi).toImage());
+                commitUndo(true);
+                rebuildInspector();
+            }
+        });
+    }
+
+    menu.exec(globalPos);
 }
 
 } // namespace rona::ui

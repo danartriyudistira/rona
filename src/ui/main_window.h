@@ -287,6 +287,9 @@ private:
     void browseLayerVstInstrument(int layer);
     void openLayerVstGui(int layer);
     void connectNodeMidiIn(uint64_t clipId);
+    void showAttachVisualMenu(int layer, int column, const QPoint& globalPos);
+    void attachVisualFamilyToClip(int layer, int column, const QString& familyId,
+                                  const QString& presetId);
 
     /// Undo/redo: snapshots of the document plus the playback mapping. The editor commits a
     /// snapshot when a gesture ends (mouse release) and on a timer, so a drag is one step.

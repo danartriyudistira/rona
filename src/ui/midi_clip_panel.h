@@ -39,6 +39,7 @@ public:
         bool hasClip = false;
         uint64_t clipId = 0;
         std::string clipName;
+        std::string visualLabel; ///< empty when pure MIDI clip, else attached visual name
         bool isPureMidiClip = false;
         bool isNodeGraphClip = false;
         bool nodeGraphHasMidiIn = false;
@@ -76,6 +77,7 @@ public:
     std::function<void(int layer)> onBrowseLayerVst;
     std::function<void(int layer)> onOpenLayerVstGui;
     std::function<void(uint64_t clipId)> onConnectNodeMidiIn;
+    std::function<void(int layer, int col, const QPoint& globalPos)> onOpenVisualMenu;
     std::function<void(int layer, int pitch, float velocity, bool noteOn)> onAuditionNote;
 
 private:
@@ -105,6 +107,7 @@ private:
     QPushButton* vstBrowseBtn_ = nullptr;
     QPushButton* vstGuiBtn_ = nullptr;
     QPushButton* createClipBtn_ = nullptr;
+    QPushButton* visualMenuBtn_ = nullptr;
     QPushButton* routeNodeBtn_ = nullptr;
     QPushButton* pianoModeBtn_ = nullptr;
     QPushButton* drumModeBtn_ = nullptr;
