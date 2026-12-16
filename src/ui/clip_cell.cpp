@@ -191,14 +191,8 @@ void ClipCell::paintEvent(QPaintEvent*) {
                          QColor(kTagColors[std::clamp(colorTag_ - 1, 0, 7)]));
     }
 
-    if (dropActive_) {
-        QColor dropFill = accent;
-        dropFill.setAlpha(38);
-        painter.fillRect(thumb, dropFill);
-    } else if (hover_) {
-        const bool brightCell = qGray(token("bg.cell").rgb()) > 140;
-        painter.fillRect(thumb, brightCell ? QColor(0, 0, 0, 22) : QColor(255, 255, 255, 10));
-    }
+    if (dropActive_) painter.fillRect(thumb, QColor("#10201E"));
+    else if (hover_) painter.fillRect(thumb, QColor(255, 255, 255, 10));
 
     // Borders: error > queued > playing; selected adds a white outline when it is not
     // already the preview (the preview uses the green title bar).

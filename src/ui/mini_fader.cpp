@@ -66,18 +66,13 @@ void MiniFader::paintEvent(QPaintEvent*) {
     painter.fillRect(rect(), token("fader.track"));
 
     const QRect handle(0, handleTop(), width(), 22);
-    const QColor hc = handleColor();
-    painter.fillRect(handle, hc);
+    painter.fillRect(handle, handleColor());
 
     QFont font = painter.font();
     font.setPixelSize(metrics::kFontSm);
     font.setWeight(QFont::Normal);
     painter.setFont(font);
-    const QColor textCol =
-        (qGray(hc.rgb()) < 110 && qGray(token("text.primary").rgb()) < 110)
-            ? token("text.onAccent")
-            : token("text.primary");
-    painter.setPen(textCol);
+    painter.setPen(token("text.primary"));
     const QChar letter = role_ == Role::Master ? QChar('M')
                          : role_ == Role::Audio ? QChar('A')
                                                 : QChar('V');

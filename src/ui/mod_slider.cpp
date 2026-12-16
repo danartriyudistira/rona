@@ -58,8 +58,7 @@ const char* kExternalLabels[] = {"MIDI CC", "OSC", "DMX"};
 
 QLabel* smallLabel(const QString& text, QWidget* parent) {
     auto* label = new QLabel(text, parent);
-    label->setStyleSheet(
-        QStringLiteral("color:%1;font-size:10px;").arg(token("text.dim").name()));
+    label->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
     return label;
 }
 
@@ -186,26 +185,20 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const QRectF track(1.0, 1.0, width() - 2.0, height() - 2.0);
-        const bool brightTheme = qGray(token("bg.panel").rgb()) > 140;
-        const QColor trackBg = brightTheme ? QColor("#FFF466") : QColor("#141414");
-        const QColor trackFill = brightTheme ? QColor("#DFC400") : QColor("#2C2C2C");
-        const QColor labelCol = brightTheme ? QColor("#1F1A00") : QColor("#8E8E93");
-        const QColor needleCol = brightTheme ? QColor("#0A0A0A") : QColor("#FFFFFF");
-
-        painter.setPen(brightTheme ? QPen(QColor("#0A0A0A"), 1.0) : Qt::NoPen);
-        painter.setBrush(trackBg);
+        // Resolume parameter bar: near-black rounded track, a dark grey filled segment and a
+        // mint marker at the value. The accent is the marker, not the fill.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#141414"));
         painter.drawRoundedRect(track, 3.0, 3.0);
 
         if (trigger_) {
             // A held trigger reads as pressed: the whole body lights up.
             if (base_ > minimum_ + 0.001f) {
-                QColor activeFill = token("accent");
-                activeFill.setAlpha(190);
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(activeFill);
+                painter.setBrush(QColor(128, 255, 210, 180));
                 painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
             }
-            painter.setPen(base_ > minimum_ + 0.001f ? token("text.onAccent") : labelCol);
+            painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#8E8E93"));
             QFont font = painter.font();
             font.setPixelSize(11);
             font.setBold(true);
@@ -220,7 +213,7 @@ protected:
         QRectF fill = track.adjusted(1.0, 1.0, -1.0, -1.0);
         fill.setWidth((track.width() - 2.0) * baseRatio);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(trackFill);
+        painter.setBrush(QColor("#2C2C2C"));
         painter.drawRoundedRect(fill, 2.5, 2.5);
         const double baseX = track.left() + track.width() * baseRatio;
         painter.setPen(QPen(token("accent"), 3.0));
@@ -232,7 +225,7 @@ protected:
             font.setPixelSize(10);
             font.setBold(false);
             painter.setFont(font);
-            painter.setPen(labelCol);
+            painter.setPen(QColor("#8E8E93"));
             painter.drawText(track.adjusted(8.0, 0.0, -8.0, 0.0),
                              Qt::AlignLeft | Qt::AlignVCenter, label_);
         }
@@ -241,12 +234,12 @@ protected:
             const double lowX = track.left() + track.width() * (handleLow_ - minimum_) / span;
             const double highX =
                 track.left() + track.width() * (handleHigh_ - minimum_) / span;
-            painter.setPen(QPen(labelCol, 1.0));
+            painter.setPen(QPen(QColor("#8E8E93"), 1.0));
             painter.drawLine(QPointF(lowX, track.top() + 2.0),
                              QPointF(lowX, track.bottom() - 2.0));
             painter.drawLine(QPointF(highX, track.top() + 2.0),
                              QPointF(highX, track.bottom() - 2.0));
-            painter.setBrush(labelCol);
+            painter.setBrush(QColor("#8E8E93"));
             painter.setPen(Qt::NoPen);
             QPolygonF lowHandle;
             lowHandle << QPointF(lowX - 3.0, track.top() + 1.0)
@@ -270,7 +263,7 @@ protected:
             painter.setPen(Qt::NoPen);
             painter.setBrush(token("accent"));
             painter.drawRect(live);
-            painter.setPen(QPen(needleCol, 1.0));
+            painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
             painter.drawLine(QPointF(x, track.top() + 2.0),
                              QPointF(x, track.bottom() - 2.0));
         }
@@ -573,20 +566,10 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     gearButton_->setToolTip(QStringLiteral("Slider type (modulation mode)"));
     row->addWidget(gearButton_);
 
-    const QString textHex = token("text.primary").name();
-    const QString dimHex = token("text.dim").name();
-    const QString mutedHex = token("text.muted").name();
-    const QString accentHex = token("accent").name();
-    const QString hoverBgHex =
-        (qGray(token("bg.panel").rgb()) > 140) ? QStringLiteral("#FFD000") : QStringLiteral("#1A1A1A");
-    const QString focusBgHex =
-        (qGray(token("bg.panel").rgb()) > 140) ? QStringLiteral("#FFF780") : QStringLiteral("#101012");
-
     titleLabel_ = new QLabel(this);
     titleLabel_->setFixedWidth(56);
     titleLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    titleLabel_->setStyleSheet(
-        QStringLiteral("color:%1;font-size:10px;padding-right:2px;").arg(dimHex));
+    titleLabel_->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;padding-right:2px;"));
     titleLabel_->setVisible(false);
     row->addWidget(titleLabel_);
 
@@ -594,13 +577,12 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     valueEdit_->setReadOnly(true);
     valueEdit_->setFixedWidth(48);
     valueEdit_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    valueEdit_->setStyleSheet(
-        QStringLiteral("QLineEdit{border:none;background:transparent;color:%1;font-size:10px;"
-                       "padding:0 2px;}"
-                       "QLineEdit:hover{background:%2;color:%1;border-radius:2px;}"
-                       "QLineEdit:focus{background:%3;color:%1;border:1px solid %4;"
-                       "border-radius:2px;}")
-            .arg(textHex, hoverBgHex, focusBgHex, accentHex));
+    valueEdit_->setStyleSheet(QStringLiteral(
+        "QLineEdit{border:none;background:transparent;color:#E8E8EC;font-size:10px;"
+        "padding:0 2px;}"
+        "QLineEdit:hover{background:#1A1A1A;color:#FFFFFF;border-radius:2px;}"
+        "QLineEdit:focus{background:#101012;color:#F2F2F7;border:1px solid #80FFD2;"
+        "border-radius:2px;}"));
     valueEdit_->setToolTip(QStringLiteral("Double-click to type a value"));
     valueEdit_->installEventFilter(this);
     connect(valueEdit_, &QLineEdit::editingFinished, this, [this] {
@@ -617,18 +599,15 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     });
     row->addWidget(valueEdit_);
 
-    auto makeNudge = [this, row, dimHex, hoverBgHex, accentHex](const QString& text,
-                                                                float direction,
-                                                                const QString& tip) {
+    auto makeNudge = [this, row](const QString& text, float direction, const QString& tip) {
         auto* button = new QToolButton(this);
         button->setFixedSize(15, 20);
         button->setText(text);
         button->setToolTip(tip);
-        button->setStyleSheet(
-            QStringLiteral("QToolButton{border:none;background:transparent;color:%1;"
-                           "font-size:11px;font-weight:600;padding:0;}"
-                           "QToolButton:hover{background:%2;color:%3;border-radius:2px;}")
-                .arg(dimHex, hoverBgHex, accentHex));
+        button->setStyleSheet(QStringLiteral(
+            "QToolButton{border:none;background:transparent;color:#C8C8CC;"
+            "font-size:11px;font-weight:600;padding:0;}"
+            "QToolButton:hover{background:#1E1E1E;color:#80FFD2;border-radius:2px;}"));
         connect(button, &QToolButton::clicked, this, [this, direction] {
             const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
             const float factor = (mods & Qt::ShiftModifier)     ? 0.1f
@@ -649,10 +628,9 @@ ModSlider::ModSlider(QWidget* parent) : QWidget(parent) {
     resetButton_->setFixedSize(16, 20);
     resetButton_->setText(QStringLiteral("R"));
     resetButton_->setToolTip(QStringLiteral("Reset to default"));
-    resetButton_->setStyleSheet(
-        QStringLiteral("QToolButton{border:none;background:transparent;color:%1;font-size:10px;}"
-                       "QToolButton:hover{color:%2;}")
-            .arg(mutedHex, accentHex));
+    resetButton_->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;background:transparent;color:#6E6E73;font-size:10px;}"
+        "QToolButton:hover{color:#80FFD2;}"));
     row->addWidget(resetButton_);
 
     outer->addLayout(row);
