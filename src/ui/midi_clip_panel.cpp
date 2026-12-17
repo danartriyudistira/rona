@@ -1487,9 +1487,12 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     root->setContentsMargins(6, 4, 6, 6);
     root->setSpacing(4);
 
-    // --- 1. Top Track, DAW Transport & Clip Header Bar ---
+    // --- 1. Top Track, DAW Transport & Clip Header Bar. Split into two rows: a single row of
+    // ~25 controls forced a huge minimum panel width that locked the main window's width. ---
     auto* topBar = new QHBoxLayout();
     topBar->setSpacing(4);
+    auto* editBar = new QHBoxLayout();
+    editBar->setSpacing(4);
 
     trackBadge_ = new QLabel(QStringLiteral("Layer 1"), this);
     trackBadge_->setStyleSheet(QStringLiteral(
@@ -1568,15 +1571,15 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     drawModeBtn_->setChecked(true);
     drawModeBtn_->setToolTip(QStringLiteral(
         "Toggle Draw/Pencil (click places notes) vs Select/Pointer (click/drag selects, double-click places) [Shortcut: B]"));
-    topBar->addWidget(drawModeBtn_);
+    editBar->addWidget(drawModeBtn_);
 
     pianoModeBtn_ = new QPushButton(QStringLiteral("Piano"), this);
     pianoModeBtn_->setCheckable(true);
     pianoModeBtn_->setChecked(true);
     drumModeBtn_ = new QPushButton(QStringLiteral("Drum"), this);
     drumModeBtn_->setCheckable(true);
-    topBar->addWidget(pianoModeBtn_);
-    topBar->addWidget(drumModeBtn_);
+    editBar->addWidget(pianoModeBtn_);
+    editBar->addWidget(drumModeBtn_);
 
     lengthCombo_ = new QComboBox(this);
     lengthCombo_->addItem(QStringLiteral("1/2 Bar"), 2.0);
@@ -1589,13 +1592,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     lengthCombo_->addItem(QStringLiteral("16 Bars"), 64.0);
     lengthCombo_->setCurrentIndex(1);
     lengthCombo_->setToolTip(QStringLiteral("MIDI Clip loop length"));
-    topBar->addWidget(lengthCombo_);
+    editBar->addWidget(lengthCombo_);
 
     dupLoopBtn_ = new QPushButton(QStringLiteral("×2"), this);
     dupLoopBtn_->setFixedWidth(28);
     dupLoopBtn_->setToolTip(
         QStringLiteral("Duplicate Loop (×2): doubles clip length and copies all notes into the second half"));
-    topBar->addWidget(dupLoopBtn_);
+    editBar->addWidget(dupLoopBtn_);
 
     gridCombo_ = new QComboBox(this);
     gridCombo_->addItem(QStringLiteral("1/4"), 1);
@@ -1606,30 +1609,32 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     gridCombo_->addItem(QStringLiteral("1/32"), 8);
     gridCombo_->setCurrentIndex(3);
     gridCombo_->setToolTip(QStringLiteral("Snap grid subdivision"));
-    topBar->addWidget(gridCombo_);
+    editBar->addWidget(gridCombo_);
 
     keyCombo_ = new QComboBox(this);
     for (int k = 0; k < 12; ++k)
         keyCombo_->addItem(QLatin1String(core::midiClipKeyName(k)), k);
-    topBar->addWidget(keyCombo_);
+    editBar->addWidget(keyCombo_);
 
     scaleCombo_ = new QComboBox(this);
     scaleCombo_->addItem(QStringLiteral("Chromatic"), -1);
     for (int s = 0; s < core::midiClipScaleCount(); ++s)
         scaleCombo_->addItem(QLatin1String(core::midiClipScaleName(s)), s);
     scaleCombo_->setCurrentIndex(2); // Natural Minor
-    topBar->addWidget(scaleCombo_);
+    editBar->addWidget(scaleCombo_);
 
     foldCheck_ = new QCheckBox(QStringLiteral("Fold"), this);
-    topBar->addWidget(foldCheck_);
+    editBar->addWidget(foldCheck_);
 
     muteMediaCheck_ = new QCheckBox(QStringLiteral("Mute Media"), this);
     muteMediaCheck_->setToolTip(QStringLiteral(
         "Mute original video/audio track so only the Layer Instrument plays"));
     muteMediaCheck_->setVisible(false);
-    topBar->addWidget(muteMediaCheck_);
+    editBar->addWidget(muteMediaCheck_);
 
     topBar->addStretch(1);
+
+    editBar->addStretch(1);
 
     zoomOutBtn_ = new QPushButton(QStringLiteral("−"), this);
     zoomOutBtn_->setFixedWidth(22);
@@ -1640,9 +1645,9 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     zoomInBtn_ = new QPushButton(QStringLiteral("+"), this);
     zoomInBtn_->setFixedWidth(22);
     zoomInBtn_->setToolTip(QStringLiteral("Zoom In Horizontally (Alt+Wheel)"));
-    topBar->addWidget(zoomOutBtn_);
-    topBar->addWidget(zoomFitBtn_);
-    topBar->addWidget(zoomInBtn_);
+    editBar->addWidget(zoomOutBtn_);
+    editBar->addWidget(zoomFitBtn_);
+    editBar->addWidget(zoomInBtn_);
 
     clearBtn_ = new QPushButton(QStringLiteral("Clear"), this);
     topBar->addWidget(clearBtn_);
@@ -1653,6 +1658,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(toolsToggleBtn_);
 
     root->addLayout(topBar);
+    root->addLayout(editBar);
 
     // --- 1B. Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls) ---
     macroBar_ = new QFrame(this);
