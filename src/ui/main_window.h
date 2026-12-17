@@ -56,6 +56,9 @@ class QWidget;
 namespace rona {
 class PreviewDisplay;
 class OutputWindow;
+namespace ui {
+class RotaryKnob;
+}
 }
 
 namespace rona::ui {
@@ -450,7 +453,7 @@ private:
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
     QHBoxLayout* deckTabsLayout_ = nullptr;
     QWidget* deckTabsHost_ = nullptr;
-    std::array<QSlider*, 8> dashboardSliders_{};
+    std::array<RotaryKnob*, 8> dashboardSliders_{};
     std::array<QLabel*, 8> dashboardLabels_{};
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;

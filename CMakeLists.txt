@@ -144,6 +144,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/preferences_dialog.cpp
     src/ui/preferences_dialog.h
     src/ui/preview_display.cpp
+    src/ui/rotary_knob.cpp
+    src/ui/rotary_knob.h
     src/ui/theme.cpp
     src/ui/trim_bar.cpp
 )

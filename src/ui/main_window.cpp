@@ -112,6 +112,7 @@
 #include "ui/clip_cell.h"
 #include "ui/midi_clip_panel.h"
 #include "ui/resolume_theme.h"
+#include "ui/rotary_knob.h"
 #include "ui/code_editor.h"
 #include "ui/file_browser.h"
 #include "ui/flat_slider.h"
@@ -1896,6 +1897,33 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
+    // --- Dashboard (8 Global Macro Links 1..8) — rotary knobs, top of the Composition panel ---
+    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1–8)"), compPage);
+    compLayout->addWidget(dashSection);
+    QVBoxLayout* dashBody = dashSection->body();
+    auto* dashRow = new QHBoxLayout();
+    dashRow->setSpacing(4);
+    for (int d = 0; d < 8; ++d) {
+        auto* knob = new RotaryKnob(compPage);
+        knob->setRange(0, 1000);
+        knob->setTitle(QStringLiteral("Link %1").arg(d + 1));
+        knob->setToolTip(QStringLiteral(
+            "Global Dashboard Link %1 (0..100%%) — bind any slider via Gear → Dashboard "
+            "· drag up/down, Shift = fine, double-click = reset")
+                             .arg(d + 1));
+        knob->setValue(std::clamp(
+            static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0,
+            1000));
+        dashboardSliders_[static_cast<size_t>(d)] = knob;
+        connect(knob, &RotaryKnob::valueChanged, this, [this, d](int v) {
+            const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.dashboard[static_cast<size_t>(d)] = norm;
+        });
+        dashRow->addWidget(knob, 1);
+    }
+    dashBody->addLayout(dashRow);
+
     // Collapsible green sections, like Resolume's inspector groups.
     auto* canvasSection = new InspectorSection(QStringLiteral("Composition"), compPage);
     compLayout->addWidget(canvasSection);
@@ -2004,44 +2032,6 @@ void MainWindow::buildUi() {
     busMuteCheck_->setStyleSheet(smallStyle);
     busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
     busBody->addLayout(busGrid);
-
-    // --- Dashboard (8 Global Macro Links 1..8) ---
-    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1–8)"), compPage);
-    compLayout->addWidget(dashSection);
-    QVBoxLayout* dashBody = dashSection->body();
-    auto* dashGrid = new QGridLayout();
-    dashGrid->setHorizontalSpacing(6);
-    dashGrid->setVerticalSpacing(3);
-    for (int d = 0; d < 8; ++d) {
-        auto* lbl = new QLabel(QStringLiteral("Link %1").arg(d + 1), compPage);
-        lbl->setFixedWidth(42);
-        lbl->setStyleSheet(smallStyle);
-        auto* sl = new FlatSlider(Qt::Horizontal, compPage);
-        sl->setRange(0, 1000);
-        sl->setValue(std::clamp(static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0, 1000));
-        sl->setToolTip(QStringLiteral("Global Dashboard Link %1 (0..100%%) — bind any slider via Gear → Dashboard").arg(d + 1));
-        auto* valLbl = new QLabel(QStringLiteral("%1%").arg(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 100.0f)), compPage);
-        valLbl->setFixedWidth(34);
-        valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valLbl->setStyleSheet(smallStyle);
-        dashboardSliders_[static_cast<size_t>(d)] = sl;
-        dashboardLabels_[static_cast<size_t>(d)] = valLbl;
-        dashGrid->addWidget(lbl, d, 0);
-        dashGrid->addWidget(sl, d, 1);
-        dashGrid->addWidget(valLbl, d, 2);
-        connect(sl, &QSlider::valueChanged, this, [this, d](int v) {
-            const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
-            {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                comp_.dashboard[static_cast<size_t>(d)] = norm;
-            }
-            if (dashboardLabels_[static_cast<size_t>(d)]) {
-                dashboardLabels_[static_cast<size_t>(d)]->setText(
-                    QStringLiteral("%1%").arg(static_cast<int>(std::lround(norm * 100.0f))));
-            }
-        });
-    }
-    dashBody->addLayout(dashGrid);
 
     compLayout->addStretch();
     // (the Composition panel becomes a dock after all pages are built)
