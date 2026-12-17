@@ -7,8 +7,10 @@
 #include <QFileIconProvider>
 #include <QFileInfo>
 #include <QFileSystemModel>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -142,6 +144,58 @@ QIcon fileGlyph() {
     return icon;
 }
 
+bool isImageFile(const QString& path) {
+    static const QSet<QString> suffixes = {
+        QStringLiteral("png"),  QStringLiteral("jpg"),  QStringLiteral("jpeg"),
+        QStringLiteral("gif"),  QStringLiteral("webp"), QStringLiteral("bmp"),
+        QStringLiteral("svg")};
+    const int dot = path.lastIndexOf(QLatin1Char('.'));
+    if (dot < 0 || dot + 1 >= path.size()) return false;
+    return suffixes.contains(path.mid(dot + 1).toLower());
+}
+
+/// Returns a downscaled image preview for the thumbnail (grid) view. The image is decoded at
+/// a reduced size (2x of the 48 px cell) so a folder full of large photos stays smooth, and
+/// the result is cached by path. Falls back to the generic file glyph when decoding fails.
+QIcon imageThumbnailIcon(const QString& path, const QSize& target) {
+    static QHash<QString, QIcon> cache;
+    const auto found = cache.find(path);
+    if (found != cache.end()) return found.value();
+
+    QIcon result = fileGlyph();
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize original = reader.size();
+    QSize scaled = target;
+    if (original.isValid() && original.width() > 0 && original.height() > 0)
+        scaled = original.scaled(target, Qt::KeepAspectRatio);
+    if (scaled.width() <= 0 || scaled.height() <= 0) scaled = target;
+    reader.setScaledSize(scaled);
+    const QImage image = reader.read();
+    if (!image.isNull()) {
+        QPixmap pixmap = QPixmap::fromImage(image);
+        // Composite a subtle rounded frame so thumbnails read as previews, not raw tiles.
+        QPixmap framed(pixmap.width() + 4, pixmap.height() + 4);
+        framed.fill(Qt::transparent);
+        QPainter painter(&framed);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor("#3A3A40"), 1.0));
+        painter.setBrush(Qt::black);
+        painter.drawRoundedRect(0.0, 0.0, framed.width() - 1.0, framed.height() - 1.0, 4.0, 4.0);
+        const QRectF inner(2.0, 2.0, framed.width() - 4.0, framed.height() - 4.0);
+        QPainterPath clip;
+        clip.addRoundedRect(inner, 3.0, 3.0);
+        painter.setClipPath(clip);
+        painter.drawPixmap(inner.topLeft(), pixmap);
+        painter.end();
+        result = QIcon(framed);
+    }
+
+    if (cache.size() > 1024) cache.clear();
+    cache.insert(path, result);
+    return result;
+}
+
 QIcon heartIcon(bool filled) {
     QPixmap pixmap(16, 16);
     pixmap.fill(Qt::transparent);
@@ -201,6 +255,13 @@ public:
         invalidateFilter();
     }
 
+    void setThumbnailsEnabled(bool enabled) {
+        if (thumbnails_ == enabled) return;
+        thumbnails_ = enabled;
+        invalidateFilter(); // re-query DecorationRole so previews appear immediately
+    }
+    void setThumbnailSize(const QSize& size) { thumbSize_ = size; }
+
     QVariant data(const QModelIndex& index, int role) const override {
         if ((role == Qt::DisplayRole || role == Qt::DecorationRole) && index.isValid()) {
             auto* fs = qobject_cast<QFileSystemModel*>(sourceModel());
@@ -211,7 +272,11 @@ public:
                         return QStringLiteral("\u25b8  ") + fs->fileName(source);
                     return folderGlyph();
                 }
-                if (role == Qt::DecorationRole) return fileGlyph();
+                if (role == Qt::DecorationRole) {
+                    if (thumbnails_ && isImageFile(fs->fileName(source)))
+                        return imageThumbnailIcon(fs->filePath(source), thumbSize_);
+                    return fileGlyph();
+                }
             }
         }
         return QSortFilterProxyModel::data(index, role);
@@ -254,6 +319,8 @@ protected:
 
 private:
     bool mediaOnly_ = true;
+    bool thumbnails_ = false;
+    QSize thumbSize_ = QSize(96, 96);
     QString search_;
 };
 
@@ -412,6 +479,12 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
         view_->setIconSize(gridView_ ? QSize(48, 48) : QSize(16, 16));
         view_->setGridSize(gridView_ ? QSize(104, 82) : QSize(0, 26));
         view_->setWordWrap(gridView_);
+        // Thumbnail mode: image files show a live preview instead of the generic glyph.
+        if (proxy_) {
+            proxy_->setThumbnailsEnabled(gridView_);
+            const int scale = std::max(1, static_cast<int>(devicePixelRatioF()));
+            proxy_->setThumbnailSize(QSize(48 * scale, 48 * scale));
+        }
         // Note: QListView::setViewMode() resets movement/dragEnabled in Qt6! Re-assert DragOnly
         // here so click-and-drag from Files onto ClipCell or Clip Panel always works.
         view_->setDragEnabled(true);
