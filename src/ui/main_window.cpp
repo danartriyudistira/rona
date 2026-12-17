@@ -1599,6 +1599,27 @@ void MainWindow::buildUi() {
     connect(bpmUp, &QPushButton::clicked, this, [this] { bpmBox_->setValue(bpmBox_->value() + 1.0); });
     bar->addWidget(bpmUp);
 
+    // Fine transport nudges, matching the DAW/VJ transport convention: the adjacent
+    // BPM +/- buttons make whole-BPM changes, while Nudge +/- makes 0.1 BPM corrections.
+    auto* bpmNudgeDown = new QToolButton(this);
+    bpmNudgeDown->setText(QStringLiteral("−"));
+    bpmNudgeDown->setFixedWidth(22);
+    bpmNudgeDown->setToolTip(QStringLiteral("Nudge BPM down 0.1"));
+    auto* bpmNudgeUp = new QToolButton(this);
+    bpmNudgeUp->setText(QStringLiteral("+"));
+    bpmNudgeUp->setFixedWidth(22);
+    bpmNudgeUp->setToolTip(QStringLiteral("Nudge BPM up 0.1"));
+    auto nudgeToolbarBpm = [this](double delta) {
+        if (!bpmBox_) return;
+        bpmBox_->setValue(bpmBox_->value() + delta);
+    };
+    connect(bpmNudgeDown, &QToolButton::clicked, this,
+            [nudgeToolbarBpm] { nudgeToolbarBpm(-0.1); });
+    connect(bpmNudgeUp, &QToolButton::clicked, this,
+            [nudgeToolbarBpm] { nudgeToolbarBpm(0.1); });
+    bar->addWidget(bpmNudgeDown);
+    bar->addWidget(bpmNudgeUp);
+
     auto* tap = new QPushButton(QStringLiteral("TAP"), this);
     connect(tap, &QPushButton::clicked, this, [this] {
         const float bpm = clock_.tap(time_);
