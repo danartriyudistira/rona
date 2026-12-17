@@ -4504,7 +4504,11 @@ void MainWindow::rebuildGrid() {
 
     // Sticky column header: outside the vertical scroll, horizontally synced.
     headerScroll_ = new QScrollArea(gridHost_);
-    headerScroll_->setWidgetResizable(true);
+    // widgetResizable=false keeps the content at its full grid width so the horizontal
+    // scrollbar (synced with the body) can appear when the Layer Control is narrowed.
+    // widgetResizable=true would propagate the grid's minimum width up to the dock and the
+    // main window, locking the window's width and blocking horizontal resize.
+    headerScroll_->setWidgetResizable(false);
     headerScroll_->setFrameShape(QFrame::NoFrame);
     headerScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     headerScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -4610,7 +4614,10 @@ void MainWindow::rebuildGrid() {
 
     // Scrollable layer rows with a fixed height.
     bodyScroll_ = new QScrollArea(gridHost_);
-    bodyScroll_->setWidgetResizable(true);
+    // widgetResizable=false: the row content keeps its full grid width and the horizontal
+    // scrollbar appears when the Layer Control / window is narrowed, so the main window can
+    // actually be resized horizontally.
+    bodyScroll_->setWidgetResizable(false);
     bodyScroll_->setFrameShape(QFrame::NoFrame);
     bodyScroll_->setStyleSheet(QStringLiteral("background:#3A3A39;border:none;"));
     bodyScroll_->viewport()->setStyleSheet(QStringLiteral("background:#3A3A39;"));
