@@ -54,6 +54,7 @@
 #include <QFileSystemWatcher>
 #include <QProcess>
 #include <QRubberBand>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -1701,6 +1702,10 @@ void MainWindow::buildUi() {
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
+    // Bottom stretch: when the Layer Control dock is resized taller than its content, the
+    // extra space lands below the deck bar instead of forcing a hard cap that fights the
+    // user's resize. The deck bar keeps hugging the last row of clips.
+    centralLayout->addStretch(1);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -3459,6 +3464,37 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 
+void MainWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    // The monitors keep their 16:9 aspect and the edge indicators track the scroll viewport;
+    // both used to wait for the 30 Hz UI tick, which made resize feel laggy and left the
+    // Layer Control with a gap below the deck bar. Refresh them on the resize event itself.
+    updateMonitorAspect();
+    updateEdgeIndicators();
+    if (dockHeaderTimer_) dockHeaderTimer_->start();
+
+    // When the window grows, the vertical split hands the Layer Control extra height. Snap
+    // it back to its content height (only when it is clearly too tall) so the deck bar keeps
+    // hugging the last clip row and the inspector keeps the freed space.
+    if (mixerContentHeight_ > 0 && mixerDock_ && !mixerDock_->isFloating() &&
+        mixerDock_->height() > mixerContentHeight_ + 30) {
+        if (!mixerSnapTimer_) {
+            mixerSnapTimer_ = new QTimer(this);
+            mixerSnapTimer_->setSingleShot(true);
+            mixerSnapTimer_->setInterval(80);
+            connect(mixerSnapTimer_, &QTimer::timeout, this, [this] {
+                if (!mixerDock_ || mixerDock_->isFloating() || mixerContentHeight_ <= 0) return;
+                if (mixerDock_->height() <= mixerContentHeight_ + 30) return;
+                int chrome = mixerDock_->height();
+                if (mixerDock_->widget()) chrome -= mixerDock_->widget()->height();
+                if (chrome <= 0 || chrome > 60) chrome = 26;
+                resizeDocks({mixerDock_}, {mixerContentHeight_ + chrome}, Qt::Vertical);
+            });
+        }
+        mixerSnapTimer_->start();
+    }
+}
+
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
     // A docked panel shows only its tab, so the tab itself is the drag handle. Dragging a
     // tab moves that panel to another dock area (tabifying with the dock under the cursor)
@@ -4740,8 +4776,9 @@ void MainWindow::rebuildGrid() {
             const int gaps = std::max(0, centralLayout_->count() - 1);
             contentTotal = margins.top() + margins.bottom() + gridContentHeight + deckHeight +
                            spacing * gaps;
-            content->setMaximumHeight(contentTotal);
-            content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+            mixerContentHeight_ = contentTotal;
+            // No hard maximum: the dock stays resizable and the bottom stretch absorbs any
+            // extra height. The grid itself still hugs its rows via `gridHost_` above.
         }
     }
     // QMainWindow keeps the splitter allocation after a rebuild, which would leave the

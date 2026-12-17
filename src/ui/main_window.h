@@ -28,6 +28,7 @@ class QFileSystemWatcher;
 class QFrame;
 class QPushButton;
 class QScreen;
+class QResizeEvent;
 class QDockWidget;
 class QTabBar;
 class QRubberBand;
@@ -118,6 +119,7 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
@@ -375,6 +377,8 @@ private:
     QDockWidget* previewDock_ = nullptr;
     QDockWidget* programDock_ = nullptr;
     QDockWidget* mixerDock_ = nullptr;
+    int mixerContentHeight_ = 0;
+    QTimer* mixerSnapTimer_ = nullptr;
     QDockWidget* compositionDock_ = nullptr;    QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
     QDockWidget* midiClipDock_ = nullptr;
