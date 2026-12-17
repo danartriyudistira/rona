@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "platform/external_control.h"
 #include "ui/theme.h"
 
 namespace rona::ui {
@@ -1433,16 +1434,100 @@ void ModSlider::rebuildBody() {
                 emitChange();
             });
             addRow(QStringLiteral("CC"), cc);
+
+            auto* learnBtn = new QToolButton(this);
+            learnBtn->setText(QStringLiteral("MIDI Learn (Move Knob)"));
+            learnBtn->setCheckable(true);
+            learnBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            learnBtn->setStyleSheet(QStringLiteral(
+                "QToolButton{background:#181B20;border:1px solid #2F3540;border-radius:3px;"
+                "color:#C8D0DC;padding:3px 6px;font-size:10px;}"
+                "QToolButton:checked{background:#1D3831;border-color:#80FFD2;color:#80FFD2;font-weight:700;}"));
+            auto* learnTimer = new QTimer(learnBtn);
+            learnTimer->setInterval(40);
+            auto startEp = std::make_shared<uint64_t>(0);
+            connect(learnBtn, &QToolButton::toggled, this, [learnBtn, learnTimer, startEp](bool on) {
+                if (on) {
+                    *startEp = ExternalControlHub::instance().lastMidiCcEpoch();
+                    learnBtn->setText(QStringLiteral("Listening for MIDI CC…"));
+                    learnTimer->start();
+                } else {
+                    learnTimer->stop();
+                    learnBtn->setText(QStringLiteral("MIDI Learn (Move Knob)"));
+                }
+            });
+            connect(learnTimer, &QTimer::timeout, this,
+                    [this, channel, cc, learnBtn, learnTimer, startEp] {
+                        if (ExternalControlHub::instance().lastMidiCcEpoch() == *startEp) return;
+                        int learnedCh = 0, learnedCc = 0, learnedVal = 0;
+                        if (ExternalControlHub::instance().lastMidiCc(learnedCh, learnedCc, learnedVal)) {
+                            learnTimer->stop();
+                            const QSignalBlocker b1(channel);
+                            const QSignalBlocker b2(cc);
+                            const QSignalBlocker b3(learnBtn);
+                            channel->setValue(learnedCh + 1);
+                            cc->setValue(learnedCc);
+                            learnBtn->setChecked(false);
+                            learnBtn->setText(QStringLiteral("Learned Ch %1 · CC %2")
+                                                  .arg(learnedCh + 1)
+                                                  .arg(learnedCc));
+                            config_.midiChannel = learnedCh;
+                            config_.midiCc = learnedCc;
+                            emitChange();
+                        }
+                    });
+            addRow(QStringLiteral("Learn"), learnBtn);
         } else if (config_.external == core::ExternalKind::Osc) {
             auto* address = new QLineEdit(QString::fromStdString(config_.oscAddress), this);
+            address->setToolTip(QStringLiteral("UDP OSC Port 7000 (e.g. /rona/slider)"));
             connect(address, &QLineEdit::editingFinished, this, [this, address] {
                 config_.oscAddress = address->text().toStdString();
                 emitChange();
             });
             addRow(QStringLiteral("Address"), address);
+
+            auto* oscLearnBtn = new QToolButton(this);
+            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+            oscLearnBtn->setCheckable(true);
+            oscLearnBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            oscLearnBtn->setStyleSheet(QStringLiteral(
+                "QToolButton{background:#181B20;border:1px solid #2F3540;border-radius:3px;"
+                "color:#C8D0DC;padding:3px 6px;font-size:10px;}"
+                "QToolButton:checked{background:#1D3831;border-color:#80FFD2;color:#80FFD2;font-weight:700;}"));
+            auto* oscTimer = new QTimer(oscLearnBtn);
+            oscTimer->setInterval(50);
+            auto oscEp = std::make_shared<uint64_t>(0);
+            connect(oscLearnBtn, &QToolButton::toggled, this,
+                    [oscLearnBtn, oscTimer, oscEp](bool on) {
+                        if (on) {
+                            *oscEp = ExternalControlHub::instance().lastOscEpoch();
+                            oscLearnBtn->setText(QStringLiteral("Listening UDP 7000…"));
+                            oscTimer->start();
+                        } else {
+                            oscTimer->stop();
+                            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+                        }
+                    });
+            connect(oscTimer, &QTimer::timeout, this,
+                    [this, address, oscLearnBtn, oscTimer, oscEp] {
+                        if (ExternalControlHub::instance().lastOscEpoch() == *oscEp) return;
+                        const std::string addr = ExternalControlHub::instance().lastOscAddress();
+                        if (!addr.empty()) {
+                            oscTimer->stop();
+                            const QSignalBlocker bl(oscLearnBtn);
+                            oscLearnBtn->setChecked(false);
+                            oscLearnBtn->setText(QStringLiteral("Learned %1")
+                                                     .arg(QString::fromStdString(addr)));
+                            address->setText(QString::fromStdString(addr));
+                            config_.oscAddress = addr;
+                            emitChange();
+                        }
+                    });
+            addRow(QStringLiteral("Learn"), oscLearnBtn);
         } else {
             auto* dmx = new QSpinBox(this);
             dmx->setRange(1, 512);
+            dmx->setToolTip(QStringLiteral("Art-Net UDP Port 6454 · Universe 0 · Channel 1..512"));
             dmx->setValue(std::clamp(config_.dmxChannel, 1, 512));
             connect(dmx, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
                 config_.dmxChannel = v;

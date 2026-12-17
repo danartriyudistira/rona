@@ -277,8 +277,13 @@ void LayerStrip::paintEvent(QPaintEvent*) {
 
     // Right block: sync / autopilot / transport.
     if (hovered_ == Region::Sync) painter.fillRect(kSyncRect, bg.lighter(112));
-    painter.setPen(token("text.dim"));
-    painter.drawText(kSyncRect, Qt::AlignCenter, QStringLiteral("S"));
+    QFont syncFont = font;
+    syncFont.setPixelSize(metrics::kFontSm);
+    syncFont.setBold(true);
+    painter.setFont(syncFont);
+    painter.setPen(hovered_ == Region::Sync ? accent : token("text.dim"));
+    painter.drawText(kSyncRect, Qt::AlignCenter, QStringLiteral("SYNC"));
+    painter.setFont(font);
 
     painter.fillRect(kGearRect, hovered_ == Region::Gear ? bg.lighter(112) : bg);
     painter.fillRect(kAutopilotRect, hovered_ == Region::Autopilot ? bg.lighter(112) : bg);

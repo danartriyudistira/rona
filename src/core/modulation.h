@@ -100,6 +100,20 @@ struct ModContext {
     float externalControl = 0.0f; ///< 0..1 from MIDI/OSC/DMX
 };
 
+/// Global lock-free resolver registered by the platform runtime (`ExternalControlHub`) so every
+/// `ModContext` on both the UI thread and 60 fps D3D11 render thread resolves per-slider
+/// MIDI CC, UDP OSC, and Art-Net DMX512 values automatically.
+using ExternalControlResolver = float (*)(const ModConfig& config);
+void setExternalControlResolver(ExternalControlResolver resolver);
+
+/// Parses a binary Open Sound Control (OSC 1.0) message or `#bundle` packet into `(address, floatValue)` pairs.
+bool parseOscPacket(const uint8_t* data, size_t size,
+                    std::vector<std::pair<std::string, float>>& outMessages);
+
+/// Parses a binary Art-Net `OpDmx` (`0x5000`) UDP packet and points `outChannels` at its DMX512 payload (`1..512` bytes).
+bool parseArtNetDmxPacket(const uint8_t* data, size_t size, uint16_t& outUniverse,
+                          const uint8_t*& outChannels, size_t& outChannelCount);
+
 /// Deterministic effective value, clamped to [min, max].
 float evaluateModulation(const ModConfig& config, const ModContext& context);
 

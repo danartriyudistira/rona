@@ -93,6 +93,7 @@
 #include "core/project.h"
 #include "core/transform.h"
 #include "media/proxy.h"
+#include "platform/external_control.h"
 #include "platform/midi_input.h"
 #include "platform/midi_output.h"
 #include "platform/paths.h"
@@ -1425,10 +1426,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(false, true); });
     undoTimer->start(500);
     qApp->installEventFilter(this);
+    ExternalControlHub::instance().start();
 }
 
 MainWindow::~MainWindow() {
     if (timer_) timer_->stop();
+    ExternalControlHub::instance().stop();
     MidiInput::instance().shutdown();
     destroyOutputs();
 #if defined(RONA_HAVE_OBS)
@@ -1673,20 +1676,17 @@ void MainWindow::buildUi() {
     centralLayout->setSpacing(6);
 
     auto* deckBar = new QHBoxLayout();
-    auto* deck1 = new QPushButton(QStringLiteral("Deck 1"), central);
-    deck1->setObjectName(QStringLiteral("ronaDeck1Button"));
-    deck1->setCheckable(true);
-    deck1->setChecked(true);
-    deck1->setStyleSheet(
-        QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
-                       "border-radius:4px;padding:3px 12px;}")
-            .arg(ui::token("accent").name()));
-    deckBar->addWidget(deck1);
+    deckTabsHost_ = new QWidget(central);
+    deckTabsLayout_ = new QHBoxLayout(deckTabsHost_);
+    deckTabsLayout_->setContentsMargins(0, 0, 0, 0);
+    deckTabsLayout_->setSpacing(4);
+    deckBar->addWidget(deckTabsHost_);
     auto* addDeck = new QPushButton(QStringLiteral("+"), central);
-    addDeck->setEnabled(false);
-    addDeck->setToolTip(QStringLiteral("Deck tambahan menyusul"));
+    addDeck->setToolTip(QStringLiteral("Add a new Deck (right-click a Deck tab to Rename / Duplicate / Delete)"));
     addDeck->setFixedWidth(28);
+    connect(addDeck, &QPushButton::clicked, this, [this] { addNewDeck(false); });
     deckBar->addWidget(addDeck);
+    rebuildDeckBar();
     deckBar->addStretch();
     auto* addLayerBottomBtn = new QPushButton(QStringLiteral("+ Layer"), central);
     addLayerBottomBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
@@ -2004,6 +2004,44 @@ void MainWindow::buildUi() {
     busMuteCheck_->setStyleSheet(smallStyle);
     busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
     busBody->addLayout(busGrid);
+
+    // --- Dashboard (8 Global Macro Links 1..8) ---
+    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1–8)"), compPage);
+    compLayout->addWidget(dashSection);
+    QVBoxLayout* dashBody = dashSection->body();
+    auto* dashGrid = new QGridLayout();
+    dashGrid->setHorizontalSpacing(6);
+    dashGrid->setVerticalSpacing(3);
+    for (int d = 0; d < 8; ++d) {
+        auto* lbl = new QLabel(QStringLiteral("Link %1").arg(d + 1), compPage);
+        lbl->setFixedWidth(42);
+        lbl->setStyleSheet(smallStyle);
+        auto* sl = new FlatSlider(Qt::Horizontal, compPage);
+        sl->setRange(0, 1000);
+        sl->setValue(std::clamp(static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0, 1000));
+        sl->setToolTip(QStringLiteral("Global Dashboard Link %1 (0..100%%) — bind any slider via Gear → Dashboard").arg(d + 1));
+        auto* valLbl = new QLabel(QStringLiteral("%1%").arg(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 100.0f)), compPage);
+        valLbl->setFixedWidth(34);
+        valLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        valLbl->setStyleSheet(smallStyle);
+        dashboardSliders_[static_cast<size_t>(d)] = sl;
+        dashboardLabels_[static_cast<size_t>(d)] = valLbl;
+        dashGrid->addWidget(lbl, d, 0);
+        dashGrid->addWidget(sl, d, 1);
+        dashGrid->addWidget(valLbl, d, 2);
+        connect(sl, &QSlider::valueChanged, this, [this, d](int v) {
+            const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                comp_.dashboard[static_cast<size_t>(d)] = norm;
+            }
+            if (dashboardLabels_[static_cast<size_t>(d)]) {
+                dashboardLabels_[static_cast<size_t>(d)]->setText(
+                    QStringLiteral("%1%").arg(static_cast<int>(std::lround(norm * 100.0f))));
+            }
+        });
+    }
+    dashBody->addLayout(dashGrid);
 
     compLayout->addStretch();
     // (the Composition panel becomes a dock after all pages are built)
@@ -3620,14 +3658,14 @@ LayerStrip* MainWindow::makeLayerStrip(int layer) {
     });
     connect(strip, &LayerStrip::layerMenuRequested, this,
             [this, layer](const QPoint& pos) { showLayerMenu(layer, pos); });
-    connect(strip, &LayerStrip::syncToggled, this, [this](bool) {
-        setStatusNotice(QStringLiteral("Layer sync is not wired yet"), 2.0);
+    connect(strip, &LayerStrip::syncToggled, this, [this, layer](bool) {
+        syncLayerToTransport(layer);
     });
     connect(strip, &LayerStrip::gearClicked, this, [this, strip, layer] {
         showLayerMenu(layer, strip->mapToGlobal(QPoint(300, 22)));
     });
-    connect(strip, &LayerStrip::autopilotClicked, this, [this] {
-        setStatusNotice(QStringLiteral("Layer autopilot follows the clip autopilot"), 2.5);
+    connect(strip, &LayerStrip::autopilotClicked, this, [this, strip, layer] {
+        showLayerAutopilotMenu(layer, strip->mapToGlobal(QPoint(346, 44)));
     });
     connect(strip, &LayerStrip::transportPrevious, this,
             [this, layer] { layerTransportStep(layer, -1); });
@@ -7282,6 +7320,8 @@ void MainWindow::syncAudioEngine() {
         uint64_t generation = 0;
         float volume = 1.0f;
         float pan = 0.0f;
+        int layerIndex = -1;
+        bool routeToLayerFx = false;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -7340,10 +7380,20 @@ void MainWindow::syncAudioEngine() {
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
             const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
-                if (!core::isPureMidiClipSource(slot->source) &&
-                    !slot->midi_clip.mute_media_audio &&
-                    (nativeMedia || forceStretch || core::clipNeedsStretch(*slot)))
-                    pending.push_back({&*slot, generation, gain.audio, gain.pan});
+            bool layerHasActiveFx = false;
+            for (const auto& afx : audioComp->layers[l].audio_effects) {
+                if (afx.active()) {
+                    layerHasActiveFx = true;
+                    break;
+                }
+            }
+            if (!core::isPureMidiClipSource(slot->source) &&
+                !slot->midi_clip.mute_media_audio &&
+                (nativeMedia || forceStretch || layerHasActiveFx ||
+                 core::clipNeedsStretch(*slot))) {
+                pending.push_back({&*slot, generation, gain.audio, gain.pan,
+                                   static_cast<int>(l), layerHasActiveFx});
+            }
         }
     }
 
@@ -7595,6 +7645,8 @@ void MainWindow::syncAudioEngine() {
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
         spec.clockMode = static_cast<int>(item.clip->play_mode);
+        spec.layerIndex = item.layerIndex;
+        spec.routeToLayerFx = item.routeToLayerFx;
         specs.push_back(std::move(spec));
     }
 
@@ -7629,6 +7681,8 @@ void MainWindow::syncAudioEngine() {
         hashAdd(quantize(spec.out, 1000.0));
         hashAdd(static_cast<uint64_t>(spec.avOffsetMs + 100000));
         hashAdd(static_cast<uint64_t>(spec.clockMode));
+        hashAdd(static_cast<uint64_t>(spec.layerIndex + 16));
+        hashAdd(spec.routeToLayerFx ? 1ULL : 0ULL);
     }
     hashAdd(quantize(master, 10000.0));
 
@@ -8458,6 +8512,8 @@ void MainWindow::resetProject() {
         mix_.clipFft.clear();
         render::clearExternalPlayheads();
     }
+    rebuildDeckBar();
+    refreshDashboardPanel();
     rebuildGrid();
     refreshGrid();
     rebuildInspector();
@@ -8595,6 +8651,8 @@ void MainWindow::openProjectPath(const QString& path) {
         const QSignalBlocker block(quantiseBox_);
         quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
     }
+    rebuildDeckBar();
+    refreshDashboardPanel();
     rebuildGrid();
     refreshGrid();
     lastCell_.reset();
@@ -9153,6 +9211,7 @@ void MainWindow::saveProject(bool saveAs) {
     core::Composition snapshot;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncCurrentDeckSnapshotLocked();
         for (size_t l = 0; l < comp_.layers.size(); ++l) {
             core::Layer& lay = comp_.layers[l];
             if (lay.instrument.kind == "vst" && !lay.instrument.plugin_path.empty()) {
@@ -9271,6 +9330,8 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     }
 
     lastBeatDot_ = -1;
+    rebuildDeckBar();
+    refreshDashboardPanel();
     rebuildInspector();
     refreshLayerPanel();
     refreshBusPanel();
@@ -9955,6 +10016,8 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     const bool sameShape = gridHost_ && strips_.size() == layers &&
                            headers_.size() == columns &&
                            cells_.size() == layers * columns;
+    rebuildDeckBar();
+    refreshDashboardPanel();
     if (!sameShape) rebuildGrid();
     refreshGrid();
     rebuildInspector();
@@ -15698,6 +15761,361 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
         });
     }
 
+    menu.exec(globalPos);
+}
+
+// ============================================================================
+// Multi-Deck System, Dashboard Macro Links 1–8, Layer Sync & Layer Autopilot
+// ============================================================================
+
+void MainWindow::syncCurrentDeckSnapshotLocked() {
+    if (comp_.decks.empty()) {
+        comp_.decks.push_back(core::Deck{"Deck 1", {}, {}});
+    }
+    if (comp_.current_deck >= comp_.decks.size()) {
+        comp_.current_deck = 0;
+    }
+    core::Deck& cur = comp_.decks[comp_.current_deck];
+    cur.columns = comp_.columns;
+    cur.clips.resize(comp_.layers.size());
+    for (size_t l = 0; l < comp_.layers.size(); ++l) {
+        cur.clips[l] = comp_.layers[l].clips;
+    }
+}
+
+void MainWindow::rebuildDeckBar() {
+    if (!deckTabsLayout_ || !deckTabsHost_) return;
+    while (QLayoutItem* item = deckTabsLayout_->takeAt(0)) {
+        if (QWidget* w = item->widget()) delete w;
+        delete item;
+    }
+
+    std::vector<std::string> deckNames;
+    size_t activeDeck = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (comp_.decks.empty()) {
+            comp_.decks.push_back(core::Deck{"Deck 1", {}, {}});
+        }
+        if (comp_.current_deck >= comp_.decks.size()) comp_.current_deck = 0;
+        activeDeck = comp_.current_deck;
+        deckNames.reserve(comp_.decks.size());
+        for (size_t i = 0; i < comp_.decks.size(); ++i) {
+            deckNames.push_back(comp_.decks[i].name.empty()
+                                    ? ("Deck " + std::to_string(i + 1))
+                                    : comp_.decks[i].name);
+        }
+    }
+
+    const QString accentHex = ui::token("accent").name();
+    const QString activeCss =
+        QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
+                       "border-radius:4px;padding:3px 12px;font-weight:700;}")
+            .arg(accentHex);
+    const QString idleCss =
+        QStringLiteral("QPushButton{background:#151518;border:1px solid #2C2C32;color:#9EA4AE;"
+                       "border-radius:4px;padding:3px 12px;}"
+                       "QPushButton:hover{border-color:%1;color:#E6EAF0;}")
+            .arg(accentHex);
+
+    for (size_t i = 0; i < deckNames.size(); ++i) {
+        auto* btn = new QPushButton(QString::fromStdString(deckNames[i]), deckTabsHost_);
+        if (i == 0) btn->setObjectName(QStringLiteral("ronaDeck1Button"));
+        btn->setCheckable(true);
+        btn->setChecked(i == activeDeck);
+        btn->setStyleSheet(i == activeDeck ? activeCss : idleCss);
+        btn->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(btn, &QPushButton::clicked, this, [this, i] { switchToDeck(i); });
+        connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, i](const QPoint& pos) {
+            QMenu m(this);
+            QAction* ren = m.addAction(QStringLiteral("Rename Deck…"));
+            connect(ren, &QAction::triggered, this, [this, i] { renameDeck(i); });
+            QAction* dup = m.addAction(QStringLiteral("Duplicate Deck"));
+            connect(dup, &QAction::triggered, this, [this, i] {
+                switchToDeck(i);
+                addNewDeck(true);
+            });
+            if (comp_.decks.size() > 1) {
+                m.addSeparator();
+                QAction* del = m.addAction(QStringLiteral("Delete Deck"));
+                connect(del, &QAction::triggered, this, [this, i] { removeDeck(i); });
+            }
+            m.exec(btn->mapToGlobal(pos));
+        });
+        deckTabsLayout_->addWidget(btn);
+    }
+}
+
+void MainWindow::switchToDeck(size_t deckIndex) {
+    QString switchedName;
+    bool didSwitch = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncCurrentDeckSnapshotLocked();
+        if (deckIndex >= comp_.decks.size()) return;
+        if (deckIndex == comp_.current_deck) {
+            rebuildDeckBar();
+            return;
+        }
+        comp_.current_deck = deckIndex;
+        const core::Deck& target = comp_.decks[deckIndex];
+        switchedName = QString::fromStdString(
+            target.name.empty() ? ("Deck " + std::to_string(deckIndex + 1)) : target.name);
+
+        if (!target.columns.empty()) {
+            comp_.columns = target.columns;
+        }
+        const size_t numCols = std::max<size_t>(1, comp_.columns.size());
+        if (comp_.columns.empty()) {
+            for (size_t c = 0; c < numCols; ++c)
+                comp_.columns.push_back(core::Column{"Column " + std::to_string(c + 1)});
+        }
+
+        for (size_t l = 0; l < comp_.layers.size(); ++l) {
+            if (l < target.clips.size()) {
+                comp_.layers[l].clips = target.clips[l];
+            } else {
+                comp_.layers[l].clips.clear();
+            }
+            comp_.layers[l].clips.resize(comp_.columns.size());
+        }
+
+        for (auto& rt : mix_.layers) {
+            rt.active.reset();
+            rt.queued.reset();
+            rt.queuedClear = false;
+            rt.clip_id = 0;
+            rt.generation++;
+        }
+        mix_.activeColumn = -1;
+        mix_.queuedColumn = -1;
+        lastCell_.reset();
+        previewCell_.reset();
+        mix_.preview.clip.reset();
+        mix_.preview.generation++;
+        selectedColumn_ = 0;
+        didSwitch = true;
+    }
+    if (!didSwitch) return;
+    rebuildDeckBar();
+    rebuildGrid();
+    refreshGrid();
+    rebuildInspector();
+    refreshMidiClipPanel();
+    applyPreviewSource();
+    commitUndo(true);
+    setStatusNotice(QStringLiteral("Switched to %1").arg(switchedName), 2.5);
+}
+
+void MainWindow::addNewDeck(bool duplicateCurrent) {
+    size_t newIndex = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncCurrentDeckSnapshotLocked();
+        core::Deck next;
+        next.name = "Deck " + std::to_string(comp_.decks.size() + 1);
+        if (duplicateCurrent && comp_.current_deck < comp_.decks.size()) {
+            const core::Deck& src = comp_.decks[comp_.current_deck];
+            next.name = src.name + " Copy";
+            next.columns = src.columns;
+            next.clips = src.clips;
+            for (auto& layerClips : next.clips) {
+                for (auto& slot : layerClips) {
+                    if (slot) slot->id = comp_.next_id++;
+                }
+            }
+        } else {
+            next.columns.resize(comp_.columns.size());
+            for (size_t c = 0; c < next.columns.size(); ++c) {
+                next.columns[c].name = "Column " + std::to_string(c + 1);
+            }
+            next.clips.resize(comp_.layers.size());
+            for (auto& layerClips : next.clips) {
+                layerClips.resize(next.columns.size());
+            }
+        }
+        comp_.decks.push_back(std::move(next));
+        newIndex = comp_.decks.size() - 1;
+    }
+    switchToDeck(newIndex);
+}
+
+void MainWindow::renameDeck(size_t deckIndex) {
+    QString current;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (deckIndex >= comp_.decks.size()) return;
+        current = QString::fromStdString(comp_.decks[deckIndex].name);
+        if (current.isEmpty()) current = QStringLiteral("Deck %1").arg(deckIndex + 1);
+    }
+    bool ok = false;
+    const QString next = QInputDialog::getText(
+        this, QStringLiteral("Rename Deck"), QStringLiteral("Deck name:"), QLineEdit::Normal,
+        current, &ok);
+    if (!ok || next.trimmed().isEmpty()) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (deckIndex >= comp_.decks.size()) return;
+        comp_.decks[deckIndex].name = next.trimmed().toStdString();
+    }
+    rebuildDeckBar();
+    commitUndo(true);
+}
+
+void MainWindow::removeDeck(size_t deckIndex) {
+    size_t loadIndex = 0;
+    bool needReload = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncCurrentDeckSnapshotLocked();
+        if (comp_.decks.size() <= 1 || deckIndex >= comp_.decks.size()) return;
+        comp_.decks.erase(comp_.decks.begin() + static_cast<std::ptrdiff_t>(deckIndex));
+        if (comp_.current_deck == deckIndex) {
+            comp_.current_deck = std::min(deckIndex, comp_.decks.size() - 1);
+            loadIndex = comp_.current_deck;
+            needReload = true;
+        } else if (comp_.current_deck > deckIndex) {
+            --comp_.current_deck;
+        }
+    }
+    if (needReload) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            const core::Deck& target = comp_.decks[loadIndex];
+            if (!target.columns.empty()) comp_.columns = target.columns;
+            for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                comp_.layers[l].clips = (l < target.clips.size()) ? target.clips[l]
+                                                                  : std::vector<std::optional<core::Clip>>{};
+                comp_.layers[l].clips.resize(comp_.columns.size());
+            }
+            for (auto& rt : mix_.layers) {
+                rt.active.reset();
+                rt.queued.reset();
+                rt.clip_id = 0;
+                rt.generation++;
+            }
+        }
+        rebuildGrid();
+        refreshGrid();
+        rebuildInspector();
+        refreshMidiClipPanel();
+    }
+    rebuildDeckBar();
+    commitUndo(true);
+}
+
+void MainWindow::refreshDashboardPanel() {
+    std::array<float, 8> vals{};
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        vals = comp_.dashboard;
+    }
+    for (size_t d = 0; d < 8; ++d) {
+        if (dashboardSliders_[d]) {
+            const QSignalBlocker b(dashboardSliders_[d]);
+            dashboardSliders_[d]->setValue(
+                std::clamp(static_cast<int>(std::lround(vals[d] * 1000.0f)), 0, 1000));
+        }
+        if (dashboardLabels_[d]) {
+            dashboardLabels_[d]->setText(
+                QStringLiteral("%1%").arg(static_cast<int>(std::lround(vals[d] * 100.0f))));
+        }
+    }
+}
+
+void MainWindow::syncLayerToTransport(int layer) {
+    uint64_t clipId = 0;
+    double inSec = 0.0;
+    double midiLoopLen = 4.0;
+    bool hasMidi = false;
+    bool isNodes = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size()) ||
+            layer >= static_cast<int>(mix_.layers.size())) {
+            return;
+        }
+        auto& rt = mix_.layers[static_cast<size_t>(layer)];
+        if (!rt.active || *rt.active >= comp_.layers[static_cast<size_t>(layer)].clips.size()) {
+            setStatusNotice(QStringLiteral("Layer %1 has no active clip to sync").arg(layer + 1), 2.0);
+            return;
+        }
+        const auto& slot = comp_.layers[static_cast<size_t>(layer)].clips[*rt.active];
+        if (!slot) return;
+        clipId = slot->id;
+        inSec = slot->in_point > 0.0f ? static_cast<double>(slot->in_point) : 0.0;
+        midiLoopLen = std::max(0.25, static_cast<double>(slot->midi_clip.length_beats));
+        hasMidi = !slot->midi_clip.notes.empty() || core::isPureMidiClipSource(slot->source);
+        isNodes = (slot->source.value("id", std::string()) == "rona_nodes");
+        rt.active_since = time_;
+    }
+
+    const double alignedBeat = std::fmod(std::max(0.0, clock_.beat()), midiLoopLen);
+    render::AudioEngine::instance().seekLayerClipBeat(static_cast<size_t>(layer), alignedBeat);
+    if (clipId != 0 && !hasMidi) {
+        seekClipMedia(clipId, inSec);
+    }
+#if defined(RONA_HAVE_OBS)
+    if (clipId != 0 && isNodes) {
+        if (void* raw = render::acquireSource(clipId, false)) {
+            obs_source_media_restart(static_cast<obs_source_t*>(raw));
+            obs_source_release(static_cast<obs_source_t*>(raw));
+        }
+    }
+#else
+    (void)isNodes;
+#endif
+    setStatusNotice(QStringLiteral("Synced Layer %1 to master transport").arg(layer + 1), 2.0);
+}
+
+void MainWindow::showLayerAutopilotMenu(int layer, const QPoint& globalPos) {
+    core::Autopilot dominant = core::Autopilot::Off;
+    int clipCount = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        for (const auto& slot : comp_.layers[static_cast<size_t>(layer)].clips) {
+            if (!slot) continue;
+            if (clipCount == 0) dominant = slot->autopilot;
+            ++clipCount;
+        }
+    }
+
+    QMenu menu(this);
+    struct Choice {
+        const char* label;
+        core::Autopilot mode;
+    };
+    static constexpr Choice kChoices[] = {
+        {"Layer Autopilot: Off", core::Autopilot::Off},
+        {"Play Next Clip", core::Autopilot::Next},
+        {"Play Previous Clip", core::Autopilot::Previous},
+        {"Play Random Clip", core::Autopilot::Random},
+    };
+    for (const Choice& ch : kChoices) {
+        QAction* act = menu.addAction(QLatin1String(ch.label));
+        act->setCheckable(true);
+        act->setChecked(clipCount > 0 && dominant == ch.mode);
+        connect(act, &QAction::triggered, this, [this, layer, mode = ch.mode, label = ch.label] {
+            int updated = 0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                for (auto& slot : comp_.layers[static_cast<size_t>(layer)].clips) {
+                    if (!slot) continue;
+                    slot->autopilot = mode;
+                    ++updated;
+                }
+            }
+            commitUndo(true);
+            rebuildInspector();
+            setStatusNotice(QStringLiteral("Layer %1: %2 (%3 clips)")
+                                .arg(layer + 1)
+                                .arg(QLatin1String(label))
+                                .arg(updated),
+                            2.5);
+        });
+    }
     menu.exec(globalPos);
 }
 

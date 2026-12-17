@@ -93,6 +93,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/midi_output.h
     src/platform/midi_input.cpp
     src/platform/midi_input.h
+    src/platform/external_control.cpp
+    src/platform/external_control.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
     src/render/mix_state.h

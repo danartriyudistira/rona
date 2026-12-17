@@ -4,11 +4,128 @@
 #include "core/model.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <nlohmann/json.hpp>
 
 namespace rona::core {
 namespace {
+
+std::atomic<ExternalControlResolver> g_externalResolver{nullptr};
+
+uint32_t readBe32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+float readBeFloat32(const uint8_t* p) {
+    const uint32_t bits = readBe32(p);
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return std::isfinite(out) ? out : 0.0f;
+}
+
+size_t oscPad4(size_t pos) {
+    return (pos + 3u) & ~static_cast<size_t>(3u);
+}
+
+bool readOscString(const uint8_t* data, size_t size, size_t& pos, std::string& out) {
+    if (pos >= size) return false;
+    size_t nul = pos;
+    while (nul < size && data[nul] != 0) ++nul;
+    if (nul >= size) return false;
+    out.assign(reinterpret_cast<const char*>(data + pos), nul - pos);
+    pos = oscPad4(nul + 1);
+    return pos <= size;
+}
+
+bool parseOscSingle(const uint8_t* data, size_t size,
+                    std::vector<std::pair<std::string, float>>& outMessages, int depth) {
+    if (!data || size < 4 || depth > 4) return false;
+    if (size >= 16 && std::memcmp(data, "#bundle\0", 8) == 0) {
+        size_t pos = 16;
+        bool any = false;
+        while (pos + 4 <= size) {
+            const uint32_t elemSize = readBe32(data + pos);
+            pos += 4;
+            if (elemSize == 0 || pos + elemSize > size) break;
+            if (parseOscSingle(data + pos, elemSize, outMessages, depth + 1)) any = true;
+            pos += elemSize;
+        }
+        return any;
+    }
+
+    size_t pos = 0;
+    std::string address;
+    if (!readOscString(data, size, pos, address) || address.empty() || address[0] != '/')
+        return false;
+
+    std::string tags;
+    if (pos >= size) {
+        outMessages.emplace_back(std::move(address), 1.0f);
+        return true;
+    }
+    if (!readOscString(data, size, pos, tags) || tags.empty() || tags[0] != ',')
+        return false;
+
+    bool extracted = false;
+    for (size_t ti = 1; ti < tags.size(); ++ti) {
+        const char t = tags[ti];
+        if (t == 'f') {
+            if (pos + 4 > size) return false;
+            const float v = readBeFloat32(data + pos);
+            pos += 4;
+            if (!extracted) {
+                outMessages.emplace_back(address, v);
+                extracted = true;
+            }
+        } else if (t == 'i') {
+            if (pos + 4 > size) return false;
+            const int32_t iv = static_cast<int32_t>(readBe32(data + pos));
+            pos += 4;
+            if (!extracted) {
+                const float fv = (iv > 1 && iv <= 127) ? (static_cast<float>(iv) / 127.0f)
+                                                       : static_cast<float>(iv);
+                outMessages.emplace_back(address, fv);
+                extracted = true;
+            }
+        } else if (t == 'd') {
+            if (pos + 8 > size) return false;
+            const uint64_t hi = readBe32(data + pos);
+            const uint64_t lo = readBe32(data + pos + 4);
+            const uint64_t bits = (hi << 32) | lo;
+            double dv = 0.0;
+            std::memcpy(&dv, &bits, sizeof(dv));
+            pos += 8;
+            if (!extracted) {
+                outMessages.emplace_back(address, std::isfinite(dv) ? static_cast<float>(dv) : 0.0f);
+                extracted = true;
+            }
+        } else if (t == 'T') {
+            if (!extracted) {
+                outMessages.emplace_back(address, 1.0f);
+                extracted = true;
+            }
+        } else if (t == 'F' || t == 'N') {
+            if (!extracted) {
+                outMessages.emplace_back(address, 0.0f);
+                extracted = true;
+            }
+        } else if (t == 's') {
+            std::string dummy;
+            if (!readOscString(data, size, pos, dummy)) return false;
+        } else if (t == 'b') {
+            if (pos + 4 > size) return false;
+            const uint32_t bLen = readBe32(data + pos);
+            pos = oscPad4(pos + 4 + static_cast<size_t>(bLen));
+            if (pos > size) return false;
+        }
+    }
+    return extracted;
+}
 
 float clampRange(float value, float low, float high) {
     if (high < low) std::swap(low, high);
@@ -199,9 +316,12 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
         signal = std::clamp(context.dashboard[index], 0.0f, 1.0f);
         break;
     }
-    case ModMode::ExternalControl:
-        signal = std::clamp(context.externalControl, 0.0f, 1.0f);
+    case ModMode::ExternalControl: {
+        ExternalControlResolver fn = g_externalResolver.load(std::memory_order_relaxed);
+        const float raw = fn ? fn(config) : context.externalControl;
+        signal = std::clamp(raw, 0.0f, 1.0f);
         break;
+    }
     }
 
     if (config.mode == ModMode::Dashboard || config.mode == ModMode::ExternalControl) {
@@ -225,6 +345,37 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     }
     value = clampRange(value, config.min, config.max);
     return clampRange(value, config.modMin, config.modMax);
+}
+
+void setExternalControlResolver(ExternalControlResolver resolver) {
+    g_externalResolver.store(resolver, std::memory_order_relaxed);
+}
+
+bool parseOscPacket(const uint8_t* data, size_t size,
+                    std::vector<std::pair<std::string, float>>& outMessages) {
+    return parseOscSingle(data, size, outMessages, 0);
+}
+
+bool parseArtNetDmxPacket(const uint8_t* data, size_t size, uint16_t& outUniverse,
+                          const uint8_t*& outChannels, size_t& outChannelCount) {
+    // Art-Net header: "Art-Net\0" (8 bytes), OpCode LE 0x5000 (2 bytes), ProtVer BE >= 14 (2 bytes),
+    // Sequence (1), Physical (1), SubUni/Net LE (2 bytes), Length BE (2 bytes) = 18-byte header
+    if (!data || size < 18) return false;
+    if (std::memcmp(data, "Art-Net\0", 8) != 0) return false;
+    const uint16_t opCode =
+        static_cast<uint16_t>(data[8]) | (static_cast<uint16_t>(data[9]) << 8);
+    if (opCode != 0x5000u) return false; // OpDmx
+    const uint16_t protVer =
+        (static_cast<uint16_t>(data[10]) << 8) | static_cast<uint16_t>(data[11]);
+    if (protVer < 14u) return false;
+    outUniverse = static_cast<uint16_t>(data[14]) | (static_cast<uint16_t>(data[15] & 0x7Fu) << 8);
+    const uint16_t dmxLen =
+        (static_cast<uint16_t>(data[16]) << 8) | static_cast<uint16_t>(data[17]);
+    const size_t avail = size - 18;
+    outChannelCount = std::min<size_t>({static_cast<size_t>(dmxLen), avail, 512u});
+    if (outChannelCount == 0) return false;
+    outChannels = data + 18;
+    return true;
 }
 
 float evaluateParam(const Param& param, float minimum, float maximum,

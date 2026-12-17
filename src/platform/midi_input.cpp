@@ -1,4 +1,5 @@
 #include "platform/midi_input.h"
+#include "platform/external_control.h"
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,9 @@ public:
         }
         HardwareMidiMessage m{status, static_cast<uint8_t>(data1 & 0x7Fu),
                               static_cast<uint8_t>(data2 & 0x7Fu), devIdx};
+        if (high == 0xB0u) {
+            ExternalControlHub::instance().pushMidiCc(m.status & 0x0Fu, m.data1, m.data2);
+        }
         // Normalize NoteOn with velocity 0 -> NoteOff
         if ((m.status & 0xF0u) == 0x90u && m.data2 == 0) {
             m.status = static_cast<uint8_t>(0x80u | (m.status & 0x0Fu));

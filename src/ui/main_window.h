@@ -260,6 +260,15 @@ private:
     void gateNativeAudio();
     void scheduleTrimSnap();
     void setStatusNotice(const QString& text, double seconds = 3.0);
+    void syncCurrentDeckSnapshotLocked();
+    void rebuildDeckBar();
+    void switchToDeck(size_t deckIndex);
+    void addNewDeck(bool duplicateCurrent = false);
+    void renameDeck(size_t deckIndex);
+    void removeDeck(size_t deckIndex);
+    void refreshDashboardPanel();
+    void syncLayerToTransport(int layer);
+    void showLayerAutopilotMenu(int layer, const QPoint& globalPos);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);
     void openInteractWindow(int layer, int column, bool record = false);
@@ -439,6 +448,10 @@ private:
     QSlider* clipPositionSlider_ = nullptr;
     QComboBox* clipCueCombo_ = nullptr;
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
+    QHBoxLayout* deckTabsLayout_ = nullptr;
+    QWidget* deckTabsHost_ = nullptr;
+    std::array<QSlider*, 8> dashboardSliders_{};
+    std::array<QLabel*, 8> dashboardLabels_{};
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;

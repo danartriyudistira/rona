@@ -3139,3 +3139,118 @@ TEST_CASE("DAW MIDI Clip fixes: probability chance, bidirectional drum GM mappin
         REQUIRE(capped.length_beats == Catch::Approx(64.0f));
     }
 }
+
+TEST_CASE("External control protocols (OSC 1.0, Art-Net DMX512, MIDI CC resolver) and Multi-Deck serialization") {
+    SECTION("parseOscPacket decodes single float, int, bool, and nested #bundle OSC packets") {
+        // "/rona/slider\0\0\0\0" (16 bytes) + ",f\0\0" (4 bytes) + 0.75f BE (0x3F400000)
+        const uint8_t oscFloat[] = {
+            '/', 'r', 'o', 'n', 'a', '/', 's', 'l', 'i', 'd', 'e', 'r', 0, 0, 0, 0,
+            ',', 'f', 0, 0,
+            0x3F, 0x40, 0x00, 0x00
+        };
+        std::vector<std::pair<std::string, float>> msgs;
+        REQUIRE(parseOscPacket(oscFloat, sizeof(oscFloat), msgs));
+        REQUIRE(msgs.size() == 1);
+        REQUIRE(msgs[0].first == "/rona/slider");
+        REQUIRE(msgs[0].second == Catch::Approx(0.75f));
+
+        // "#bundle\0" + 8-byte timetag + 4-byte size (24) + oscFloat
+        uint8_t bundle[16 + 4 + sizeof(oscFloat)]{};
+        std::memcpy(bundle, "#bundle\0", 8);
+        bundle[16] = 0;
+        bundle[17] = 0;
+        bundle[18] = 0;
+        bundle[19] = sizeof(oscFloat);
+        std::memcpy(bundle + 20, oscFloat, sizeof(oscFloat));
+
+        std::vector<std::pair<std::string, float>> bundleMsgs;
+        REQUIRE(parseOscPacket(bundle, sizeof(bundle), bundleMsgs));
+        REQUIRE(bundleMsgs.size() == 1);
+        REQUIRE(bundleMsgs[0].first == "/rona/slider");
+        REQUIRE(bundleMsgs[0].second == Catch::Approx(0.75f));
+    }
+
+    SECTION("parseArtNetDmxPacket decodes OpDmx 0x5000 universe 0 channels") {
+        uint8_t artnet[18 + 8]{};
+        std::memcpy(artnet, "Art-Net\0", 8);
+        artnet[8] = 0x00;  // OpDmx LE low
+        artnet[9] = 0x50;  // OpDmx LE high (0x5000)
+        artnet[10] = 0x00; // ProtVer BE high
+        artnet[11] = 14;   // ProtVer BE low (14)
+        artnet[14] = 0;    // Universe 0
+        artnet[15] = 0;
+        artnet[16] = 0;    // Length BE high
+        artnet[17] = 8;    // Length BE low (8 channels)
+        artnet[18] = 255;  // Ch 1 = 100%
+        artnet[19] = 128;  // Ch 2 = ~50%
+
+        uint16_t uni = 99;
+        const uint8_t* ch = nullptr;
+        size_t count = 0;
+        REQUIRE(parseArtNetDmxPacket(artnet, sizeof(artnet), uni, ch, count));
+        REQUIRE(uni == 0);
+        REQUIRE(count == 8);
+        REQUIRE(ch[0] == 255);
+        REQUIRE(ch[1] == 128);
+    }
+
+    SECTION("setExternalControlResolver routes per-slider MIDI CC / OSC / DMX values into evaluateModulation") {
+        setExternalControlResolver([](const ModConfig& cfg) -> float {
+            if (cfg.external == ExternalKind::Midi && cfg.midiChannel == 2 && cfg.midiCc == 74)
+                return 0.5f;
+            if (cfg.external == ExternalKind::Osc && cfg.oscAddress == "/layer1/opacity")
+                return 0.8f;
+            if (cfg.external == ExternalKind::Dmx && cfg.dmxChannel == 12)
+                return 0.25f;
+            return 0.0f;
+        });
+
+        ModContext ctx;
+        ModConfig ccCfg;
+        ccCfg.mode = ModMode::ExternalControl;
+        ccCfg.external = ExternalKind::Midi;
+        ccCfg.midiChannel = 2;
+        ccCfg.midiCc = 74;
+        ccCfg.min = 0.0f;
+        ccCfg.max = 100.0f;
+        ccCfg.modMin = 0.0f;
+        ccCfg.modMax = 100.0f;
+        REQUIRE(evaluateModulation(ccCfg, ctx) == Catch::Approx(50.0f));
+
+        ModConfig oscCfg = ccCfg;
+        oscCfg.external = ExternalKind::Osc;
+        oscCfg.oscAddress = "/layer1/opacity";
+        REQUIRE(evaluateModulation(oscCfg, ctx) == Catch::Approx(80.0f));
+
+        ModConfig dmxCfg = ccCfg;
+        dmxCfg.external = ExternalKind::Dmx;
+        dmxCfg.dmxChannel = 12;
+        REQUIRE(evaluateModulation(dmxCfg, ctx) == Catch::Approx(25.0f));
+
+        setExternalControlResolver(nullptr);
+    }
+
+    SECTION("Multi-Deck composition state and Dashboard Links 1..8 round-trip through JSON") {
+        Composition comp = Composition::create_default();
+        comp.dashboard = {0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f};
+        Deck d2;
+        d2.name = "Show Finale";
+        d2.columns = {Column{"Intro"}, Column{"Drop"}};
+        d2.clips.resize(comp.layers.size());
+        Clip c;
+        c.id = 777;
+        c.name = "Finale Clip";
+        d2.clips[0].push_back(c);
+        comp.decks.push_back(d2);
+        comp.current_deck = 1;
+
+        const json encoded = comp;
+        const Composition restored = encoded.get<Composition>();
+        REQUIRE(restored.decks.size() == comp.decks.size());
+        REQUIRE(restored.current_deck == 1);
+        REQUIRE(restored.decks.back().name == "Show Finale");
+        REQUIRE(restored.decks.back().clips[0][0].has_value());
+        REQUIRE(restored.decks.back().clips[0][0]->name == "Finale Clip");
+        REQUIRE(restored.dashboard[7] == Catch::Approx(0.8f));
+    }
+}

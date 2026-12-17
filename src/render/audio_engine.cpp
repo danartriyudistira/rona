@@ -426,11 +426,14 @@ private:
         const double now = nowSecondsImpl();
         std::unordered_set<uint64_t> seen;
         int active = 0;
+        size_t usedStems = 0;
+        std::array<LayerMediaStem, kMaxFxStemLayers> mediaStems{};
+        std::array<int, 64> layerToStemSlot;
+        layerToStemSlot.fill(-1);
 
         for (const AudioClipSpec& spec : scene.clips) {
             if (spec.path.empty() && spec.nativeClipId == 0) continue;
             seen.insert(spec.clipId);
-
             Voice* voice = ensureVoice(spec);
             if (!voice) continue;
 
@@ -451,9 +454,39 @@ private:
             const float pan = std::clamp(voice->pan, -1.0f, 1.0f);
             const float gl = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
             const float gr = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
-            for (int i = 0; i < frames; ++i) {
-                mixL[i] += voiceL[i] * gl;
-                mixR[i] += voiceR[i] * gr;
+
+            if (spec.routeToLayerFx && spec.layerIndex >= 0 && spec.layerIndex < 64) {
+                int slot = layerToStemSlot[static_cast<size_t>(spec.layerIndex)];
+                if (slot < 0 && usedStems < kMaxFxStemLayers) {
+                    slot = static_cast<int>(usedStems++);
+                    layerToStemSlot[static_cast<size_t>(spec.layerIndex)] = slot;
+                    std::fill_n(fxStemL_[static_cast<size_t>(slot)].data(), frames, 0.0f);
+                    std::fill_n(fxStemR_[static_cast<size_t>(slot)].data(), frames, 0.0f);
+                    mediaStems[static_cast<size_t>(slot)].layerIndex =
+                        static_cast<size_t>(spec.layerIndex);
+                    mediaStems[static_cast<size_t>(slot)].left =
+                        fxStemL_[static_cast<size_t>(slot)].data();
+                    mediaStems[static_cast<size_t>(slot)].right =
+                        fxStemR_[static_cast<size_t>(slot)].data();
+                }
+                if (slot >= 0) {
+                    float* dstL = fxStemL_[static_cast<size_t>(slot)].data();
+                    float* dstR = fxStemR_[static_cast<size_t>(slot)].data();
+                    for (int i = 0; i < frames; ++i) {
+                        dstL[i] += voiceL[i];
+                        dstR[i] += voiceR[i];
+                    }
+                } else {
+                    for (int i = 0; i < frames; ++i) {
+                        mixL[i] += voiceL[i] * gl;
+                        mixR[i] += voiceR[i] * gr;
+                    }
+                }
+            } else {
+                for (int i = 0; i < frames; ++i) {
+                    mixL[i] += voiceL[i] * gl;
+                    mixR[i] += voiceR[i] * gr;
+                }
             }
             voice->lastProduced = now;
             voice->fft.pushStereoPlanar(voiceL, voiceR, produced, gain);
@@ -476,7 +509,8 @@ private:
 
         // Mix DAW Layer Instruments (Built-in Synths/Drums & VST Instruments + Layer Audio FX).
         layerClipFftScratch_.clear();
-        active += layerSynth_.renderBlock(mixL, mixR, frames, scene.master, layerClipFftScratch_);
+        active += layerSynth_.renderBlock(mixL, mixR, frames, scene.master, layerClipFftScratch_,
+                                          usedStems > 0 ? mediaStems.data() : nullptr, usedStems);
 
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
@@ -765,6 +799,9 @@ private:
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
 
+    static constexpr size_t kMaxFxStemLayers = 16;
+    std::array<std::array<float, kBlockFrames>, kMaxFxStemLayers> fxStemL_{};
+    std::array<std::array<float, kBlockFrames>, kMaxFxStemLayers> fxStemR_{};
     LayerSynthEngine layerSynth_{kSampleRate, kBlockFrames};
     std::vector<std::pair<uint64_t, std::array<float, 3>>> layerClipFftScratch_;
 

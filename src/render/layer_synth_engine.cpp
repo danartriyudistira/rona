@@ -372,7 +372,8 @@ std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
 
 int LayerSynthEngine::renderBlock(
     float* ioMixL, float* ioMixR, int frames, float masterGain,
-    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft) {
+    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
+    const LayerMediaStem* mediaStems, size_t mediaStemCount) {
     Impl& d = *impl_;
     if (!ioMixL || !ioMixR || frames <= 0) return 0;
     const int nFrames = std::min(frames, d.maxBlock);
@@ -460,11 +461,27 @@ int LayerSynthEngine::renderBlock(
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash);
 
+        const LayerMediaStem* mediaStem = nullptr;
+        for (size_t ms = 0; ms < mediaStemCount; ++ms) {
+            if (mediaStems[ms].layerIndex == tr.layerIndex && mediaStems[ms].left &&
+                mediaStems[ms].right) {
+                mediaStem = &mediaStems[ms];
+                break;
+            }
+        }
+        bool hasActiveFx = false;
+        for (const auto& fx : tr.audioFx) {
+            if (fx.active()) {
+                hasActiveFx = true;
+                break;
+            }
+        }
+
         const bool isExternalMidiOut = (tr.instrument.kind == "midi_out");
         const bool hasInst =
             tr.instrument.active() &&
             (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
-        if (!hasInst) {
+        if (!hasInst && !(hasActiveFx && (mediaStem != nullptr || voice.silentBlocks <= 32))) {
             voice.clipHeldNotes.fill(0);
             voice.wasPlaying = false;
             voice.currentClipId = tr.activeClipId;
@@ -696,17 +713,33 @@ int LayerSynthEngine::renderBlock(
             continue;
         }
 
-        // Auto-sleep CPU check for built-in instruments when completely idle
-        if (tr.instrument.kind != "vst" && d.sampleMidiScratch.empty() && voice.silentBlocks > 32) {
+        // Auto-sleep CPU check for built-in instruments when completely idle (and no media stem)
+        if (mediaStem == nullptr && tr.instrument.kind != "vst" && d.sampleMidiScratch.empty() &&
+            voice.silentBlocks > 32) {
             continue;
         }
 
-        // 5. Synthesize Instrument Block
-        if (tr.instrument.kind == "vst" && tr.vstInstrument) {
+        const float instTrim = std::max(0.0f, tr.instrument.gain);
+
+        // 5. Synthesize Instrument Block (+ mix in any Video/Audio file stem routed to this Layer's Audio FX!)
+        if (!hasInst) {
+            if (mediaStem) {
+                std::memcpy(d.trackL.data(), mediaStem->left, static_cast<size_t>(nFrames) * sizeof(float));
+                std::memcpy(d.trackR.data(), mediaStem->right, static_cast<size_t>(nFrames) * sizeof(float));
+            } else {
+                std::fill_n(d.trackL.data(), nFrames, 0.0f);
+                std::fill_n(d.trackR.data(), nFrames, 0.0f);
+            }
+        } else if (tr.instrument.kind == "vst" && tr.vstInstrument) {
             tr.vstInstrument->processAudio(nullptr, nullptr, d.trackL.data(), d.trackR.data(),
                                            nFrames, d.vstMidiScratch.data(),
                                            d.vstMidiScratch.size(), bpm, blockStartBeat,
                                            tr.playing);
+            for (int i = 0; i < nFrames; ++i) {
+                const size_t idx = static_cast<size_t>(i);
+                d.trackL[idx] = d.trackL[idx] * instTrim + (mediaStem ? mediaStem->left[idx] : 0.0f);
+                d.trackR[idx] = d.trackR[idx] * instTrim + (mediaStem ? mediaStem->right[idx] : 0.0f);
+            }
         } else {
             size_t evCursor = 0;
             for (int i = 0; i < nFrames; ++i) {
@@ -732,10 +765,12 @@ int LayerSynthEngine::renderBlock(
                 } else if (tr.instrument.kind == "metallic" && voice.metallic) {
                     sL = sR = voice.metallic->renderSample(srFloat);
                 }
-                d.trackL[static_cast<size_t>(i)] = sL;
-                d.trackR[static_cast<size_t>(i)] = sR;
+                const size_t idx = static_cast<size_t>(i);
+                d.trackL[idx] = sL * instTrim + (mediaStem ? mediaStem->left[idx] : 0.0f);
+                d.trackR[idx] = sR * instTrim + (mediaStem ? mediaStem->right[idx] : 0.0f);
             }
         }
+        if (mediaStem) voice.silentBlocks = 0;
 
         // 6. Optional Layer Audio FX Chain (Built-in DSP or VST FX)
         if (voice.fxChain.size() != tr.audioFx.size()) voice.fxChain.resize(tr.audioFx.size());
@@ -780,8 +815,8 @@ int LayerSynthEngine::renderBlock(
             }
         }
 
-        // 7. Apply Layer Gain, Instrument Trim, Pan, Master, and Accumulate + FFT
-        const float totalGain = std::max(0.0f, tr.instrument.gain * tr.volume * masterGain);
+        // 7. Apply Layer Gain, Pan, Master, and Accumulate + FFT (`instTrim` was applied pre-FX)
+        const float totalGain = std::max(0.0f, tr.volume * masterGain);
         const float pan = std::clamp(tr.pan, -1.0f, 1.0f);
         const float gL = totalGain * (pan > 0.0f ? 1.0f - pan : 1.0f);
         const float gR = totalGain * (pan < 0.0f ? 1.0f + pan : 1.0f);

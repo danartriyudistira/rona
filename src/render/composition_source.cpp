@@ -220,6 +220,8 @@ struct CompositionStub {
     /// composition. `canvasFrame` caches it for one video frame: the preview and the program
     /// monitor share a single scene render.
     gs_texrender_t* canvasTr = nullptr;
+    gs_texrender_t* customBlendLayerTr = nullptr;
+    gs_texrender_t* customBlendPingTr = nullptr;
     /// Composition effect ping-pong targets and the texture monitors should present (the
     /// input itself when no composition effect is active).
     gs_texrender_t* canvasFxTr[2] = {nullptr, nullptr};
@@ -581,6 +583,91 @@ obs_blending_type obsBlend(core::BlendMode mode) {
     default:
         return OBS_BLEND_NORMAL;
     }
+}
+
+bool isShaderCustomBlend(core::BlendMode mode) {
+    return mode == core::BlendMode::Overlay || mode == core::BlendMode::Difference;
+}
+
+constexpr const char* kCustomLayerBlendSource = R"(
+uniform float4x4 ViewProj;
+uniform texture2d base_image;
+uniform texture2d top_image;
+uniform int blend_mode;
+
+sampler_state blendSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSBlend(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv  = v_in.uv;
+    return v_out;
+}
+
+float overlayChan(float b, float t)
+{
+    return (b < 0.5) ? (2.0 * b * t) : (1.0 - 2.0 * (1.0 - b) * (1.0 - t));
+}
+
+float4 PSBlend(VertData v_in) : TARGET
+{
+    float4 base = base_image.Sample(blendSampler, v_in.uv);
+    float4 top  = top_image.Sample(blendSampler, v_in.uv);
+    float a = saturate(top.a);
+    if (a <= 0.0001) return base;
+    float3 tRgb = saturate(top.rgb / max(a, 0.0001));
+    float3 blended = tRgb;
+    if (blend_mode == 0) {
+        blended = float3(overlayChan(base.r, tRgb.r),
+                         overlayChan(base.g, tRgb.g),
+                         overlayChan(base.b, tRgb.b));
+    } else {
+        blended = abs(base.rgb - tRgb);
+    }
+    return float4(lerp(base.rgb, saturate(blended), a), 1.0);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSBlend(v_in);
+        pixel_shader  = PSBlend(v_in);
+    }
+}
+)";
+
+struct CustomBlendHandles {
+    gs_effect_t* fx = nullptr;
+    gs_eparam_t* baseImg = nullptr;
+    gs_eparam_t* topImg = nullptr;
+    gs_eparam_t* mode = nullptr;
+};
+
+const CustomBlendHandles& customBlendShader() {
+    static CustomBlendHandles s;
+    static bool sTried = false;
+    if (sTried) return s;
+    sTried = true;
+    char* errs = nullptr;
+    s.fx = gs_effect_create(kCustomLayerBlendSource, "rona_layer_blend.effect", &errs);
+    if (errs) bfree(errs);
+    if (s.fx) {
+        s.baseImg = gs_effect_get_param_by_name(s.fx, "base_image");
+        s.topImg = gs_effect_get_param_by_name(s.fx, "top_image");
+        s.mode = gs_effect_get_param_by_name(s.fx, "blend_mode");
+    }
+    return s;
 }
 
 vec4 clipColor(uint64_t id, double t) {
@@ -2024,34 +2111,147 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     if (!ctx->canvasTr) ctx->canvasTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!ctx->canvasTr) return nullptr;
 
+    // Check whether any active layer requires GPU shader compositing (`Overlay` or `Difference`).
+    bool hasCustomBlend = false;
+    for (const auto& sl : ctx->slots) {
+        if (sl.item && sl.hasLastBlend && isShaderCustomBlend(sl.lastBlend)) {
+            hasCustomBlend = true;
+            break;
+        }
+    }
+
     gs_texture_t* texture = nullptr;
-    gs_texrender_reset(ctx->canvasTr);
-    if (gs_texrender_begin(ctx->canvasTr, canvasW, canvasH)) {
-        const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
-        vec4 black;
-        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
-        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
-        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+    if (!hasCustomBlend) {
+        gs_texrender_reset(ctx->canvasTr);
+        if (gs_texrender_begin(ctx->canvasTr, canvasW, canvasH)) {
+            const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
+            vec4 black;
+            vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+            gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+            gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
 
-        obs_source_video_render(ctx->sceneSrc);
+            obs_source_video_render(ctx->sceneSrc);
 
-        // Solid clips draw on top for now (video-only mixing is the focus).
-        gs_blend_state_push();
-        gs_enable_blending(true);
-        for (const LayerView& layer : view.layers) {
-            if (layer.clip && !isObsClip(layer.clip->source) &&
-                !core::isPureMidiClipSource(layer.clip->source)) {
-                const float opacity =
-                    layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
-                vec4 color = clipColor(layer.clip->id, view.time);
-                color.w = opacity;
-                drawSolidClip(ctx, *layer.clip, ortho, color);
+            gs_blend_state_push();
+            gs_enable_blending(true);
+            for (const LayerView& layer : view.layers) {
+                if (layer.clip && !isObsClip(layer.clip->source) &&
+                    !core::isPureMidiClipSource(layer.clip->source)) {
+                    const float opacity =
+                        layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
+                    vec4 color = clipColor(layer.clip->id, view.time);
+                    color.w = opacity;
+                    drawSolidClip(ctx, *layer.clip, ortho, color);
+                }
+            }
+            gs_blend_state_pop();
+
+            gs_texrender_end(ctx->canvasTr);
+            texture = gs_texrender_get_texture(ctx->canvasTr);
+        }
+    } else {
+        if (!ctx->customBlendLayerTr)
+            ctx->customBlendLayerTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (!ctx->customBlendPingTr)
+            ctx->customBlendPingTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+
+        const CustomBlendHandles& cb = customBlendShader();
+        gs_texrender_t* accumTr = ctx->canvasTr;
+        gs_texrender_t* scratchTr = ctx->customBlendPingTr;
+
+        gs_texrender_reset(accumTr);
+        if (gs_texrender_begin(accumTr, canvasW, canvasH)) {
+            vec4 black;
+            vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+            gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+            gs_texrender_end(accumTr);
+        }
+
+        // Hide all items initially, then render bottom-to-top per slot
+        for (const auto& sl : ctx->slots) {
+            if (sl.item) obs_sceneitem_set_visible(sl.item, false);
+            if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, false);
+        }
+
+        for (size_t i = 0; i < ctx->slots.size(); ++i) {
+            auto& sl = ctx->slots[i];
+            if (!sl.item && !sl.oldItem) continue;
+            const bool custom = sl.item && sl.hasLastBlend && isShaderCustomBlend(sl.lastBlend);
+
+            if (!custom || !cb.fx || !ctx->customBlendLayerTr || !scratchTr) {
+                // Draw previous accumulator + this normal-blend layer into `scratchTr`, then swap!
+                gs_texture_t* prevTex = gs_texrender_get_texture(accumTr);
+                if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, true);
+                if (sl.item) obs_sceneitem_set_visible(sl.item, true);
+                gs_texrender_reset(scratchTr);
+                if (gs_texrender_begin(scratchTr, canvasW, canvasH)) {
+                    vec4 black;
+                    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+                    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+                    gs_ortho(0.0f, static_cast<float>(canvasW), 0.0f, static_cast<float>(canvasH),
+                             -100.0f, 100.0f);
+                    if (prevTex) {
+                        gs_effect_t* defFx = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                        gs_eparam_t* imgP = gs_effect_get_param_by_name(defFx, "image");
+                        gs_effect_set_texture(imgP, prevTex);
+                        gs_blend_state_push();
+                        gs_enable_blending(false);
+                        while (gs_effect_loop(defFx, "Draw"))
+                            gs_draw_sprite(prevTex, 0, canvasW, canvasH);
+                        gs_blend_state_pop();
+                    }
+                    gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                    obs_source_video_render(ctx->sceneSrc);
+                    gs_texrender_end(scratchTr);
+                    std::swap(accumTr, scratchTr);
+                }
+                if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, false);
+                if (sl.item) obs_sceneitem_set_visible(sl.item, false);
+            } else {
+                // Render isolated layer into transparent `customBlendLayerTr`
+                if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, true);
+                obs_sceneitem_set_visible(sl.item, true);
+                gs_texrender_reset(ctx->customBlendLayerTr);
+                if (gs_texrender_begin(ctx->customBlendLayerTr, canvasW, canvasH)) {
+                    vec4 zero;
+                    vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+                    gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+                    gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                    obs_source_video_render(ctx->sceneSrc);
+                    gs_texrender_end(ctx->customBlendLayerTr);
+                }
+                if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, false);
+                obs_sceneitem_set_visible(sl.item, false);
+
+                gs_texture_t* baseTex = gs_texrender_get_texture(accumTr);
+                gs_texture_t* topTex = gs_texrender_get_texture(ctx->customBlendLayerTr);
+                if (baseTex && topTex) {
+                    gs_texrender_reset(scratchTr);
+                    if (gs_texrender_begin(scratchTr, canvasW, canvasH)) {
+                        gs_ortho(0.0f, static_cast<float>(canvasW), 0.0f,
+                                 static_cast<float>(canvasH), -100.0f, 100.0f);
+                        gs_effect_set_texture(cb.baseImg, baseTex);
+                        gs_effect_set_texture(cb.topImg, topTex);
+                        gs_effect_set_int(cb.mode,
+                                          sl.lastBlend == core::BlendMode::Overlay ? 0 : 1);
+                        gs_blend_state_push();
+                        gs_enable_blending(false);
+                        while (gs_effect_loop(cb.fx, "Draw"))
+                            gs_draw_sprite(baseTex, 0, canvasW, canvasH);
+                        gs_blend_state_pop();
+                        gs_texrender_end(scratchTr);
+                        std::swap(accumTr, scratchTr);
+                    }
+                }
             }
         }
-        gs_blend_state_pop();
 
-        gs_texrender_end(ctx->canvasTr);
-        texture = gs_texrender_get_texture(ctx->canvasTr);
+        // Restore scene item visibility
+        for (const auto& sl : ctx->slots) {
+            if (sl.item) obs_sceneitem_set_visible(sl.item, true);
+            if (sl.oldItem) obs_sceneitem_set_visible(sl.oldItem, true);
+        }
+        texture = gs_texrender_get_texture(accumTr);
     }
 
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect the
@@ -2616,6 +2816,8 @@ void compositionDestroy(void* data) {
     for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
     if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
+    if (ctx->customBlendLayerTr) gs_texrender_destroy(ctx->customBlendLayerTr);
+    if (ctx->customBlendPingTr) gs_texrender_destroy(ctx->customBlendPingTr);
     if (ctx->programTr) gs_texrender_destroy(ctx->programTr);
     if (ctx->selectionTr) gs_texrender_destroy(ctx->selectionTr);
     for (gs_texrender_t*& target : ctx->canvasFxTr)

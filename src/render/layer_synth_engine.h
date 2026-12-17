@@ -42,6 +42,14 @@ struct RecordedLayerMidiEvent {
     double clipBeatPos = 0.0; ///< continuous beat position on `layerIndex` when the event arrived
 };
 
+/// Optional per-layer external stereo audio stem (from Video / Audio file clips on that layer)
+/// fed into `LayerSynthEngine` so `Layer Audio FX` processes BOTH Layer Instruments AND Video/Audio media!
+struct LayerMediaStem {
+    size_t layerIndex = 0;
+    const float* left = nullptr;
+    const float* right = nullptr;
+};
+
 /// Real-time 48 kHz DAW Layer/Track synthesizer & VST host mixer.
 /// Owned and driven inside `AudioEngine` (`rona_audio_bus`), so 1 Layer = 1 persistent Instrument
 /// shared across any number of MIDI Clips and Hybrid Audio/Video clips on that layer.
@@ -78,7 +86,8 @@ public:
     /// and accumulates into `ioMixL` / `ioMixR` (applying `masterGain`).
     /// Also publishes per-clip FFT energy for active MIDI clips into `outClipPeaks`.
     int renderBlock(float* ioMixL, float* ioMixR, int frames, float masterGain,
-                    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft);
+                    std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
+                    const LayerMediaStem* mediaStems = nullptr, size_t mediaStemCount = 0);
 
 private:
     struct Impl;

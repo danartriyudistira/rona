@@ -33,6 +33,8 @@ struct AudioClipSpec {
     float pan = 0.0f;        ///< -1 left .. +1 right
     int avOffsetMs = 0;      ///< positive delays audio relative to the video
     int clockMode = 0;       ///< core::ClockMode numeric value
+    int layerIndex = -1;     ///< owning layer index when routed through Layer Audio FX
+    bool routeToLayerFx = false; ///< true when this clip's audio should pass through Layer Audio FX
 };
 
 struct AudioClipStatus {
