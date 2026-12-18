@@ -1143,7 +1143,13 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     level = phase < duty ? std::min(rise, fall) : 0.0;
                 }
                 if (paramBool(params, "invert", false)) level = 1.0 - level;
-                painter.fillRect(output.rect(), paramColor(params, "background", "#000000"));
+                const double backgroundOpacity =
+                    clamp(evalParam("background_opacity", 1.0f), 0.0, 1.0);
+                if (backgroundOpacity > 0.001) {
+                    QColor background = paramColor(params, "background", "#000000");
+                    background.setAlphaF(background.alphaF() * backgroundOpacity);
+                    painter.fillRect(output.rect(), background);
+                }
                 QColor flash = paramColor(params, "color", "#FFFFFF");
                 flash.setAlphaF(flash.alphaF() * level);
                 painter.fillRect(output.rect(), flash);
