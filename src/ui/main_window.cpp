@@ -2464,7 +2464,8 @@ void MainWindow::buildUi() {
         layerAudioFxVstBtn_->setFixedWidth(44);
         layerAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerAudioFxGuiBtn_->setFixedWidth(38);
-        layerAudioFxGuiBtn_->setVisible(false);
+        layerAudioFxGuiBtn_->setToolTip(QStringLiteral("Open the selected VST Audio FX editor"));
+        layerAudioFxGuiBtn_->setEnabled(false);
         afxRow->addWidget(layerAudioFxAddBtn_, 1);
         afxRow->addWidget(layerAudioFxVstBtn_);
         afxRow->addWidget(layerAudioFxGuiBtn_);
@@ -2706,7 +2707,8 @@ void MainWindow::buildUi() {
             if (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size()) &&
                 row >= 0 && row < static_cast<int>(comp_.layers[static_cast<size_t>(selectedLayer_)].audio_effects.size()))
                 vst = comp_.layers[static_cast<size_t>(selectedLayer_)].audio_effects[static_cast<size_t>(row)].kind == "vst";
-            layerAudioFxGuiBtn_->setVisible(vst);
+            layerAudioFxGuiBtn_->setVisible(true);
+            layerAudioFxGuiBtn_->setEnabled(vst);
         });
         connect(layerAudioFxVstBtn_, &QPushButton::clicked, this, browseLayerVstFx);
         connect(layerAudioFxGuiBtn_, &QPushButton::clicked, this, [this] {
@@ -10701,8 +10703,9 @@ void MainWindow::refreshLayerPanel() {
     }
     if (layerAudioFxGuiBtn_) {
         const int row = layerAudioFxList_ ? layerAudioFxList_->currentRow() : 0;
-        layerAudioFxGuiBtn_->setVisible(row >= 0 && row < static_cast<int>(layer.audio_effects.size()) &&
-                                        layer.audio_effects[static_cast<size_t>(row)].kind == "vst");
+        layerAudioFxGuiBtn_->setVisible(true);
+        layerAudioFxGuiBtn_->setEnabled(row >= 0 && row < static_cast<int>(layer.audio_effects.size()) &&
+                                       layer.audio_effects[static_cast<size_t>(row)].kind == "vst");
     }
 }
 
