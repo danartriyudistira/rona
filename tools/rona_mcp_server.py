@@ -118,6 +118,18 @@ def set_live_master(args: dict[str, Any]) -> dict[str, Any]:
     return live_request("audio.set_master_output", {"pair": int(args.get("pair", 0))})
 
 
+def open_live_project(args: dict[str, Any]) -> dict[str, Any]:
+    return live_request("project.open", {"path": str(args.get("path", ""))})
+
+
+def launch_live_column(args: dict[str, Any]) -> dict[str, Any]:
+    return live_request("composition.launch_column", {"column": int(args.get("column", 0))})
+
+
+def trigger_live_clip(args: dict[str, Any]) -> dict[str, Any]:
+    return live_request("composition.trigger", {"layer": int(args.get("layer", 0)), "column": int(args.get("column", 0))})
+
+
 TOOLS = {
     "rona_get_audio_preferences": (audio_preferences, "Read RONA audio backend and ASIO preferences."),
     "rona_set_audio_preferences": (set_audio_preferences, "Update RONA ASIO preferences; restart is required."),
@@ -126,6 +138,9 @@ TOOLS = {
     "rona_diagnose_audio": (diagnose, "Inspect RONA preferences and present Windows media devices."),
     "rona_live_audio_status": (live_status, "Read live ASIO/RONA audio status from the running app."),
     "rona_set_live_master_output": (set_live_master, "Change the running Composition Master ASIO pair."),
+    "rona_open_live_project": (open_live_project, "Open a .rona project in the visible RONA window."),
+    "rona_launch_live_column": (launch_live_column, "Launch a column in the visible RONA composition."),
+    "rona_trigger_live_clip": (trigger_live_clip, "Trigger one layer/column clip in the visible RONA composition."),
 }
 
 

@@ -11,12 +11,14 @@
 #include <QTcpSocket>
 
 #include "render/audio_engine.h"
+#include "ui/main_window.h"
 
 namespace rona::platform {
 
 struct McpServer::Impl {
     QTcpServer server;
     uint16_t port = 0;
+    ui::MainWindow* window = nullptr;
 
     QJsonObject status() const {
         const auto& audio = render::AudioEngine::instance();
@@ -47,6 +49,23 @@ struct McpServer::Impl {
             QJsonObject result = status();
             result["changed"] = true;
             return result;
+        }
+        if (method == QStringLiteral("project.open")) {
+            if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
+            window->openProjectPath(input.value("path").toString());
+            return QJsonObject{{"opened", true}, {"path", input.value("path").toString()}};
+        }
+        if (method == QStringLiteral("composition.launch_column")) {
+            if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
+            window->launchColumn(input.value("column").toInt(0));
+            return QJsonObject{{"launched", true}, {"column", input.value("column").toInt(0)}};
+        }
+        if (method == QStringLiteral("composition.trigger")) {
+            if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
+            const int layer = input.value("layer").toInt(0);
+            const int column = input.value("column").toInt(0);
+            window->trigger(layer, column);
+            return QJsonObject{{"triggered", true}, {"layer", layer}, {"column", column}};
         }
         QJsonObject error;
         error["error"] = QStringLiteral("unknown method");
@@ -104,6 +123,10 @@ void McpServer::stop() {
     impl_->server.close();
     delete impl_;
     impl_ = nullptr;
+}
+
+void McpServer::setMainWindow(ui::MainWindow* window) {
+    if (impl_) impl_->window = window;
 }
 
 bool McpServer::running() const { return impl_ && impl_->server.isListening(); }

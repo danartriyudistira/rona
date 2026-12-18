@@ -89,6 +89,7 @@ int main(int argc, char** argv) {
     int rc = 0;
     {
         rona::ui::MainWindow window;
+        rona::platform::McpServer::instance().setMainWindow(&window);
         rona::render::setMixState(window.mixState());
         std::fprintf(stderr, "rona-audio engine running=%d\n",
                      rona::render::AudioEngine::instance().running() ? 1 : 0);
@@ -101,6 +102,7 @@ int main(int argc, char** argv) {
                 window.addVideo(argument);
         }
         rc = app.exec();
+        rona::platform::McpServer::instance().setMainWindow(nullptr);
         rona::render::setMixState(nullptr);
     } // The window and its display are destroyed here, before libobs shuts down.
 
