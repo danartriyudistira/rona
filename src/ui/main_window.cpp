@@ -2699,6 +2699,15 @@ void MainWindow::buildUi() {
             });
             refreshLayerPanel();
         });
+        connect(layerAudioFxList_, &QListWidget::currentRowChanged, this, [this](int row) {
+            if (!layerAudioFxGuiBtn_) return;
+            bool vst = false;
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ >= 0 && selectedLayer_ < static_cast<int>(comp_.layers.size()) &&
+                row >= 0 && row < static_cast<int>(comp_.layers[static_cast<size_t>(selectedLayer_)].audio_effects.size()))
+                vst = comp_.layers[static_cast<size_t>(selectedLayer_)].audio_effects[static_cast<size_t>(row)].kind == "vst";
+            layerAudioFxGuiBtn_->setVisible(vst);
+        });
         connect(layerAudioFxVstBtn_, &QPushButton::clicked, this, browseLayerVstFx);
         connect(layerAudioFxGuiBtn_, &QPushButton::clicked, this, [this] {
             std::string pluginPath;
@@ -2708,11 +2717,15 @@ void MainWindow::buildUi() {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                 if (lay < 0 || lay >= static_cast<int>(comp_.layers.size())) return;
                 const auto& fxList = comp_.layers[lay].audio_effects;
-                if (fxList.empty() || fxList.front().kind != "vst") return;
-                pluginPath = fxList.front().plugin_path;
-                stateB64 = fxList.front().state_b64;
+                const int fxIndex = layerAudioFxList_ ? layerAudioFxList_->currentRow() : 0;
+                if (fxIndex < 0 || fxIndex >= static_cast<int>(fxList.size()) ||
+                    fxList[static_cast<size_t>(fxIndex)].kind != "vst") return;
+                pluginPath = fxList[static_cast<size_t>(fxIndex)].plugin_path;
+                stateB64 = fxList[static_cast<size_t>(fxIndex)].state_b64;
+                layerAudioFxList_->setProperty("editingFxIndex", fxIndex);
             }
-            const std::string slotKey = "layer_fx_" + std::to_string(lay) + "_0";
+            const int fxIndex = layerAudioFxList_ ? layerAudioFxList_->property("editingFxIndex").toInt() : 0;
+            const std::string slotKey = "layer_fx_" + std::to_string(lay) + "_" + std::to_string(fxIndex);
             auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
                 slotKey, pluginPath, stateB64);
             if (!plugin || !plugin->valid()) {
@@ -2721,7 +2734,7 @@ void MainWindow::buildUi() {
             }
             if (!VstHostManager::instance().openEditorWindow(
                     plugin, "Layer " + std::to_string(lay + 1) + " FX", this,
-                    [this, lay, plugin] {
+                     [this, lay, plugin, fxIndex] {
                         if (!plugin || !plugin->valid()) return;
                         const std::string saved = plugin->saveStateBase64();
                         if (saved.empty()) return;
@@ -2729,9 +2742,10 @@ void MainWindow::buildUi() {
                             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                             if (lay >= 0 && lay < static_cast<int>(comp_.layers.size())) {
                                 auto& fxList = comp_.layers[static_cast<size_t>(lay)].audio_effects;
-                                if (!fxList.empty() && fxList.front().kind == "vst" &&
-                                    fxList.front().plugin_path == plugin->path()) {
-                                    fxList.front().state_b64 = saved;
+                                 if (fxIndex >= 0 && fxIndex < static_cast<int>(fxList.size()) &&
+                                     fxList[static_cast<size_t>(fxIndex)].kind == "vst" &&
+                                     fxList[static_cast<size_t>(fxIndex)].plugin_path == plugin->path()) {
+                                     fxList[static_cast<size_t>(fxIndex)].state_b64 = saved;
                                 }
                             }
                         }
@@ -10682,9 +10696,13 @@ void MainWindow::refreshLayerPanel() {
             layerAudioFxMoveDownBtn_->setEnabled(hasFx && layerAudioFxList_->currentRow() + 1 < layerAudioFxList_->count());
         if (layerAudioFxBypassBtn_) layerAudioFxBypassBtn_->setEnabled(hasFx);
     }
+    if (layerAudioFxList_ && !layer.audio_effects.empty()) {
+        if (layerAudioFxList_->currentRow() < 0) layerAudioFxList_->setCurrentRow(0);
+    }
     if (layerAudioFxGuiBtn_) {
-        layerAudioFxGuiBtn_->setVisible(!layer.audio_effects.empty() &&
-                                        layer.audio_effects.front().kind == "vst");
+        const int row = layerAudioFxList_ ? layerAudioFxList_->currentRow() : 0;
+        layerAudioFxGuiBtn_->setVisible(row >= 0 && row < static_cast<int>(layer.audio_effects.size()) &&
+                                        layer.audio_effects[static_cast<size_t>(row)].kind == "vst");
     }
 }
 
