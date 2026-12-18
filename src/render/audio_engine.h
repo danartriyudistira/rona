@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "render/layer_synth_engine.h"
+#include "platform/asio_backend.h"
 
 namespace rona::render {
 
@@ -81,6 +82,9 @@ public:
     bool start();
     void shutdown();
     bool running() const;
+    bool asioActive() const;
+    std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
+    std::vector<platform::AsioChannelInfo> asioInputChannels() const;
 
     /// Routes OBS monitoring to a specific output device. Empty/invalid ids are ignored.
     /// OBS resets every active monitor when the device changes, so this may click briefly.

@@ -159,7 +159,21 @@ public:
             }
             const double rate = audio.asioSampleRate > 0 ? audio.asioSampleRate : kSampleRate;
             const int frames = audio.asioBufferFrames > 0 ? audio.asioBufferFrames : kBlockFrames;
-            if (!device.empty() && asio_.open(device, rate, frames, &Engine::asioRenderThunk, this) &&
+            std::vector<int> selectedOutputs = audio.asioOutputChannels;
+            const int masterFirst = std::max(0, audio.asioMasterOutputPair) * 2;
+            if (masterFirst >= 0 && masterFirst + 1 < 64) {
+                auto moveToFront = [&](int channel) {
+                    const auto it = std::find(selectedOutputs.begin(), selectedOutputs.end(), channel);
+                    if (it != selectedOutputs.end()) {
+                        selectedOutputs.erase(it);
+                        selectedOutputs.insert(selectedOutputs.begin(), channel);
+                    }
+                };
+                moveToFront(masterFirst + 1);
+                moveToFront(masterFirst);
+            }
+            if (!device.empty() && asio_.open(device, rate, frames, &Engine::asioRenderThunk, this,
+                                              selectedOutputs, audio.asioInputChannels) &&
                 asio_.start()) {
                 asioActive_.store(true, std::memory_order_release);
                 std::fprintf(stderr, "rona-audio: ASIO active device=%s rate=%.0f buffer=%d outputs=%d\n",
@@ -329,6 +343,13 @@ public:
     }
 
     LayerSynthEngine& layerSynth() { return layerSynth_; }
+    bool asioActive() const { return asioActive_.load(std::memory_order_acquire); }
+    std::vector<platform::AsioChannelInfo> asioOutputChannels() const {
+        return asio_.outputChannelInfo();
+    }
+    std::vector<platform::AsioChannelInfo> asioInputChannels() const {
+        return asio_.inputChannelInfo();
+    }
 
 private:
     struct Scene {
@@ -1030,6 +1051,30 @@ bool AudioEngine::running() const {
     return engine().running();
 #else
     return false;
+#endif
+}
+
+bool AudioEngine::asioActive() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioActive();
+#else
+    return false;
+#endif
+}
+
+std::vector<platform::AsioChannelInfo> AudioEngine::asioOutputChannels() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioOutputChannels();
+#else
+    return {};
+#endif
+}
+
+std::vector<platform::AsioChannelInfo> AudioEngine::asioInputChannels() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioInputChannels();
+#else
+    return {};
 #endif
 }
 

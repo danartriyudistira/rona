@@ -2,6 +2,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 namespace rona {
 
@@ -16,6 +17,9 @@ struct AudioPreferences {
     std::string asioDeviceName;
     int asioSampleRate = 48000;
     int asioBufferFrames = 512;
+    std::vector<int> asioInputChannels;
+    std::vector<int> asioOutputChannels;
+    int asioMasterOutputPair = 0;
     std::string inputDeviceId;
     std::string inputDeviceName;
     /// Audio-input sources are not monitored by default (feedback protection).

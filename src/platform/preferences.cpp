@@ -61,6 +61,15 @@ void Preferences::load() {
             if (const auto frames = it->find("asioBufferFrames");
                 frames != it->end() && frames->is_number_integer())
                 audio.asioBufferFrames = frames->get<int>();
+            if (const auto channels = it->find("asioInputChannels");
+                channels != it->end() && channels->is_array())
+                audio.asioInputChannels = channels->get<std::vector<int>>();
+            if (const auto channels = it->find("asioOutputChannels");
+                channels != it->end() && channels->is_array())
+                audio.asioOutputChannels = channels->get<std::vector<int>>();
+            if (const auto pair = it->find("asioMasterOutputPair");
+                pair != it->end() && pair->is_number_integer())
+                audio.asioMasterOutputPair = pair->get<int>();
             audio.inputDeviceId = jsonString(*it, "inputDeviceId");
             audio.inputDeviceName = jsonString(*it, "inputDeviceName");
             if (const auto monitor = it->find("monitorInputs");
@@ -97,6 +106,9 @@ bool Preferences::save() const {
     audioJson["asioDeviceName"] = audio.asioDeviceName;
     audioJson["asioSampleRate"] = audio.asioSampleRate;
     audioJson["asioBufferFrames"] = audio.asioBufferFrames;
+    audioJson["asioInputChannels"] = audio.asioInputChannels;
+    audioJson["asioOutputChannels"] = audio.asioOutputChannels;
+    audioJson["asioMasterOutputPair"] = audio.asioMasterOutputPair;
     audioJson["inputDeviceId"] = audio.inputDeviceId;
     audioJson["inputDeviceName"] = audio.inputDeviceName;
     audioJson["monitorInputs"] = audio.monitorInputs;

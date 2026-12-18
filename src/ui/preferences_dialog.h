@@ -9,6 +9,7 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class QTabWidget;
+class QListWidget;
 class QWidget;
 
 class QNetworkReply;
@@ -37,6 +38,9 @@ private:
     QComboBox* backendBox_ = nullptr;
     QComboBox* monitorDevice_ = nullptr;
     QComboBox* asioDevice_ = nullptr;
+    QListWidget* asioInputList_ = nullptr;
+    QListWidget* asioOutputList_ = nullptr;
+    QComboBox* asioMasterOutput_ = nullptr;
     QComboBox* inputDevice_ = nullptr;
     QCheckBox* monitorInputs_ = nullptr;
     QLabel* status_ = nullptr;

@@ -36,7 +36,9 @@ struct AsioBackend::Impl {
     AsioBackend::RenderCallback render = nullptr;
     void* user = nullptr;
     int activeOutputChannels = 0;
+    int activeInputChannels = 0;
     int activeBufferFrames = 0;
+    std::array<int, 64> physicalOutputChannels{};
     std::array<std::array<float, kMaxRenderFrames>, 64> renderScratch{};
 
     static Impl* current;
@@ -81,8 +83,9 @@ struct AsioBackend::Impl {
         // mixer stays float32; convert here in the backend without allocating or locking.
         for (int channel = 0; channel < activeOutputChannels; ++channel) {
             const float* source = renderScratch[static_cast<size_t>(channel)].data();
-            void* destination = buffers[channel].buffers[index];
-            switch (channelInfo[channel].type) {
+            const int bufferSlot = activeInputChannels + channel;
+            void* destination = buffers[bufferSlot].buffers[index];
+            switch (channelInfo[bufferSlot].type) {
             case ASIOSTFloat32LSB:
                 std::memcpy(destination, source,
                             static_cast<size_t>(activeBufferFrames) * sizeof(float));
@@ -168,7 +171,9 @@ std::vector<AsioDeviceInfo> AsioBackend::devices() {
 }
 
 bool AsioBackend::open(const std::string& deviceName, double requestedRate,
-                       int requestedBufferFrames, RenderCallback callback, void* user) {
+                       int requestedBufferFrames, RenderCallback callback, void* user,
+                       const std::vector<int>& requestedOutputs,
+                       const std::vector<int>& requestedInputs) {
     close();
     std::lock_guard<std::mutex> lock(AsioRuntime::instance().mutex);
     if (!asioDrivers) asioDrivers = new AsioDrivers();
@@ -227,15 +232,67 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
     }
     impl_->activeBufferFrames = bufferFrames_;
 
-    impl_->activeOutputChannels = std::min<int>(impl_->outputChannels, 64);
-    for (int i = 0; i < impl_->activeOutputChannels; ++i) {
+    std::vector<int> selectedInputs;
+    for (int channel : requestedInputs) {
+        if (channel >= 0 && channel < impl_->inputChannels &&
+            std::find(selectedInputs.begin(), selectedInputs.end(), channel) ==
+            selectedInputs.end())
+            selectedInputs.push_back(channel);
+    }
+    if (selectedInputs.empty()) {
+        const int count = std::min<int>(impl_->inputChannels, 64);
+        for (int channel = 0; channel < count; ++channel) selectedInputs.push_back(channel);
+    }
+    impl_->activeInputChannels = static_cast<int>(selectedInputs.size());
+    inputInfo_.clear();
+    for (int i = 0; i < impl_->activeInputChannels; ++i) {
+        const int physical = selectedInputs[static_cast<size_t>(i)];
         impl_->buffers[i] = {};
-        impl_->buffers[i].isInput = ASIOFalse;
-        impl_->buffers[i].channelNum = i;
+        impl_->buffers[i].isInput = ASIOTrue;
+        impl_->buffers[i].channelNum = physical;
         impl_->channelInfo[i] = {};
-        impl_->channelInfo[i].channel = i;
-        impl_->channelInfo[i].isInput = ASIOFalse;
+        impl_->channelInfo[i].channel = physical;
+        impl_->channelInfo[i].isInput = ASIOTrue;
         if (ASIOGetChannelInfo(&impl_->channelInfo[i]) != ASE_OK) return fail();
+        inputInfo_.push_back({physical, true, true, impl_->channelInfo[i].name,
+                              impl_->channelInfo[i].type});
+    }
+
+    std::vector<int> selectedOutputs;
+    for (int channel : requestedOutputs) {
+        if (channel >= 0 && channel < impl_->outputChannels &&
+            std::find(selectedOutputs.begin(), selectedOutputs.end(), channel) ==
+                selectedOutputs.end())
+            selectedOutputs.push_back(channel);
+    }
+    if (selectedOutputs.empty()) {
+        const int count = std::min<int>(impl_->outputChannels, 64);
+        for (int channel = 0; channel < count; ++channel) selectedOutputs.push_back(channel);
+    }
+    impl_->activeOutputChannels = static_cast<int>(selectedOutputs.size());
+    outputInfo_.clear();
+    outputInfo_.reserve(selectedOutputs.size());
+    inputInfo_.clear();
+    for (int channel = 0; channel < std::min<int>(impl_->inputChannels, 64); ++channel) {
+        ASIOChannelInfo info{};
+        info.channel = channel;
+        info.isInput = ASIOTrue;
+        if (ASIOGetChannelInfo(&info) == ASE_OK)
+            inputInfo_.push_back({channel, true, true, info.name, info.type});
+    }
+    for (int i = 0; i < impl_->activeOutputChannels; ++i) {
+        const int physical = selectedOutputs[static_cast<size_t>(i)];
+        impl_->physicalOutputChannels[i] = physical;
+        const int slot = impl_->activeInputChannels + i;
+        impl_->buffers[slot] = {};
+        impl_->buffers[slot].isInput = ASIOFalse;
+        impl_->buffers[slot].channelNum = physical;
+        impl_->channelInfo[slot] = {};
+        impl_->channelInfo[slot].channel = physical;
+        impl_->channelInfo[slot].isInput = ASIOFalse;
+        if (ASIOGetChannelInfo(&impl_->channelInfo[slot]) != ASE_OK) return fail();
+        outputInfo_.push_back({physical, false, true, impl_->channelInfo[slot].name,
+                               impl_->channelInfo[slot].type});
     }
 
     impl_->callbacks.bufferSwitch = &Impl::bufferSwitch;
@@ -246,7 +303,8 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
     impl_->user = user;
     Impl::current = impl_;
 
-    if (ASIOCreateBuffers(impl_->buffers, impl_->activeOutputChannels, bufferFrames_,
+    if (ASIOCreateBuffers(impl_->buffers,
+                          impl_->activeInputChannels + impl_->activeOutputChannels, bufferFrames_,
                           &impl_->callbacks) != ASE_OK) {
         Impl::current = nullptr;
         return fail();
@@ -284,6 +342,8 @@ void AsioBackend::close() {
     deviceName_.clear();
     outputChannels_ = 0;
     bufferFrames_ = 0;
+    outputInfo_.clear();
+    inputInfo_.clear();
 }
 
 } // namespace rona::platform
@@ -295,7 +355,8 @@ AsioBackend::AsioBackend() = default;
 AsioBackend::~AsioBackend() = default;
 bool AsioBackend::available() { return false; }
 std::vector<AsioDeviceInfo> AsioBackend::devices() { return {}; }
-bool AsioBackend::open(const std::string&, double, int, RenderCallback, void*) { return false; }
+bool AsioBackend::open(const std::string&, double, int, RenderCallback, void*,
+                       const std::vector<int>&, const std::vector<int>&) { return false; }
 void AsioBackend::close() {}
 bool AsioBackend::start() { return false; }
 void AsioBackend::stop() {}

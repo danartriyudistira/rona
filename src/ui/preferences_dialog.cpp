@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
@@ -133,6 +134,23 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     asioDevice_ = new QComboBox(audioPage);
     asioDevice_->setMinimumWidth(340);
     form->addRow(QStringLiteral("ASIO device"), asioDevice_);
+
+    asioMasterOutput_ = new QComboBox(audioPage);
+    form->addRow(QStringLiteral("Master output"), asioMasterOutput_);
+
+    auto* asioInputLabel = new QLabel(QStringLiteral("Input Configuration"), audioPage);
+    asioInputLabel->setStyleSheet(QStringLiteral("font-weight:600;color:#E8FFF8;"));
+    audioLayout->addWidget(asioInputLabel);
+    asioInputList_ = new QListWidget(audioPage);
+    asioInputList_->setMaximumHeight(90);
+    audioLayout->addWidget(asioInputList_);
+
+    auto* asioOutputLabel = new QLabel(QStringLiteral("Output Configuration"), audioPage);
+    asioOutputLabel->setStyleSheet(QStringLiteral("font-weight:600;color:#E8FFF8;"));
+    audioLayout->addWidget(asioOutputLabel);
+    asioOutputList_ = new QListWidget(audioPage);
+    asioOutputList_->setMaximumHeight(120);
+    audioLayout->addWidget(asioOutputList_);
 
     inputDevice_ = new QComboBox(audioPage);
     inputDevice_->setMinimumWidth(340);
@@ -391,6 +409,45 @@ void PreferencesDialog::refreshDevices() {
         asioDevice_->setCurrentIndex(asioSelected >= 0 ? asioSelected : 0);
         asioDevice_->setEnabled(savedBackend == "asio");
     }
+
+    asioInputList_->clear();
+    asioOutputList_->clear();
+    asioMasterOutput_->clear();
+    const auto asioInputs = render::AudioEngine::instance().asioInputChannels();
+    const auto asioOutputs = render::AudioEngine::instance().asioOutputChannels();
+    const auto& savedInputs = Preferences::instance().audio.asioInputChannels;
+    const auto& savedOutputs = Preferences::instance().audio.asioOutputChannels;
+    auto channelSelected = [](const std::vector<int>& values, int index) {
+        return values.empty() || std::find(values.begin(), values.end(), index) != values.end();
+    };
+    for (const auto& channel : asioInputs) {
+        auto* item = new QListWidgetItem(
+            QStringLiteral("Input %1 — %2").arg(channel.index + 1)
+                .arg(QString::fromStdString(channel.name)), asioInputList_);
+        item->setData(Qt::UserRole, channel.index);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(channelSelected(savedInputs, channel.index) ? Qt::Checked : Qt::Unchecked);
+    }
+    for (const auto& channel : asioOutputs) {
+        auto* item = new QListWidgetItem(
+            QStringLiteral("Output %1 — %2").arg(channel.index + 1)
+                .arg(QString::fromStdString(channel.name)), asioOutputList_);
+        item->setData(Qt::UserRole, channel.index);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(channelSelected(savedOutputs, channel.index) ? Qt::Checked : Qt::Unchecked);
+    }
+    if (asioOutputs.empty()) {
+        asioOutputList_->addItem(QStringLiteral("Open ASIO backend and restart to inspect channels"));
+    } else {
+        for (size_t i = 0; i + 1 < asioOutputs.size(); i += 2)
+            asioMasterOutput_->addItem(
+                QStringLiteral("Output %1/%2").arg(asioOutputs[i].index + 1)
+                    .arg(asioOutputs[i + 1].index + 1),
+                asioOutputs[i].index / 2);
+        const int pair = Preferences::instance().audio.asioMasterOutputPair;
+        const int masterIndex = asioMasterOutput_->findData(pair);
+        asioMasterOutput_->setCurrentIndex(masterIndex >= 0 ? masterIndex : 0);
+    }
     std::vector<AudioDevice> devices;
 #if defined(RONA_HAVE_OBS)
     obs_enum_audio_monitoring_devices(
@@ -440,6 +497,9 @@ void PreferencesDialog::refreshDevices() {
     monitorInputs_->setChecked(Preferences::instance().audio.monitorInputs);
     const bool asio = backendBox_->currentData().toString() == "asio";
     monitorDevice_->setEnabled(!asio && !devices.empty());
+    asioMasterOutput_->setEnabled(asio && asioMasterOutput_->count() > 0);
+    asioInputList_->setEnabled(asio && !asioInputs.empty());
+    asioOutputList_->setEnabled(asio && !asioOutputs.empty());
 }
 
 bool PreferencesDialog::apply() {
@@ -466,6 +526,17 @@ bool PreferencesDialog::apply() {
         preferences.audio.asioDeviceName = asioName.toStdString();
         preferences.audio.asioSampleRate = 48000;
         preferences.audio.asioBufferFrames = 512;
+        preferences.audio.asioInputChannels.clear();
+        for (int i = 0; i < asioInputList_->count(); ++i)
+            if (asioInputList_->item(i)->checkState() == Qt::Checked)
+                preferences.audio.asioInputChannels.push_back(
+                    asioInputList_->item(i)->data(Qt::UserRole).toInt());
+        preferences.audio.asioOutputChannels.clear();
+        for (int i = 0; i < asioOutputList_->count(); ++i)
+            if (asioOutputList_->item(i)->checkState() == Qt::Checked)
+                preferences.audio.asioOutputChannels.push_back(
+                    asioOutputList_->item(i)->data(Qt::UserRole).toInt());
+        preferences.audio.asioMasterOutputPair = asioMasterOutput_->currentData().toInt();
         preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
         preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
         preferences.audio.monitorInputs = monitorInputs_->isChecked();
