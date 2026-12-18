@@ -778,7 +778,7 @@ int LayerSynthEngine::renderBlock(
         for (size_t f = 0; f < tr.audioFx.size(); ++f) {
             const core::LayerAudioFxSpec& fxSpec = tr.audioFx[f];
             if (!fxSpec.active()) continue;
-            if (fxSpec.kind == "vst") {
+            if (fxSpec.kind == "vst" || !fxSpec.plugin_path.empty()) {
                 if (f < tr.vstAudioFx.size() && tr.vstAudioFx[f] && tr.vstAudioFx[f]->valid()) {
                     tr.vstAudioFx[f]->processAudio(d.trackL.data(), d.trackR.data(),
                                                    d.fxOutL.data(), d.fxOutR.data(), nFrames,
@@ -810,8 +810,9 @@ int LayerSynthEngine::renderBlock(
                         fxRt.granulator->processStereoSample(srFloat, d.trackL[idx], d.trackR[idx], oL, oR);
                     else if (fxSpec.kind == "transient_shaper" && fxRt.transient)
                         fxRt.transient->processStereoSample(srFloat, d.trackL[idx], d.trackR[idx], oL, oR);
-                    d.trackL[idx] = oL;
-                    d.trackR[idx] = oR;
+                    const float m = std::clamp(fxSpec.mix, 0.0f, 1.0f);
+                    d.trackL[idx] = d.trackL[idx] * (1.0f - m) + oL * m;
+                    d.trackR[idx] = d.trackR[idx] * (1.0f - m) + oR * m;
                 }
             }
         }

@@ -7874,7 +7874,8 @@ void MainWindow::syncAudioEngine() {
                     tr.audioFx = lay.audio_effects;
                     tr.vstAudioFx.resize(tr.audioFx.size());
                     for (size_t f = 0; f < tr.audioFx.size(); ++f) {
-                        if (tr.audioFx[f].kind == "vst" && !tr.audioFx[f].plugin_path.empty()) {
+                        if ((tr.audioFx[f].kind == "vst" || !tr.audioFx[f].plugin_path.empty()) &&
+                            !tr.audioFx[f].plugin_path.empty()) {
                             tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
                                 "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
                                 tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
