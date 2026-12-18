@@ -1720,9 +1720,110 @@ void MainWindow::buildUi() {
     connect(addColumnBottomBtn, &QPushButton::clicked, this, [this] { addColumn(-1); });
     deckBar->addWidget(addColumnBottomBtn);
 
+    // Transport strip stays inside Layer Control, directly below the Deck tabs.
+    auto* layerTransport = new QHBoxLayout();
+    layerTransport->setContentsMargins(2, 0, 2, 0);
+    layerTransport->setSpacing(2);
+    auto makeTransportButton = [this](const QString& text, const QString& tip) {
+        auto* button = new QToolButton(this);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setFixedSize(30, 24);
+        return button;
+    };
+    auto* transportPlay = makeTransportButton(QStringLiteral("▶"), QStringLiteral("Launch selected column"));
+    auto* transportPause = makeTransportButton(QStringLiteral("Ⅱ"), QStringLiteral("Pause active layers"));
+    auto* transportStop = makeTransportButton(QStringLiteral("■"), QStringLiteral("Stop active layers"));
+    layerTransport->addWidget(transportPlay);
+    layerTransport->addWidget(transportPause);
+    layerTransport->addWidget(transportStop);
+    connect(transportPlay, &QToolButton::clicked, this, [this] {
+        launchColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+    });
+    connect(transportPause, &QToolButton::clicked, this, [this] {
+        if (selectedLayer_ >= 0) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ < static_cast<int>(comp_.layers.size())) {
+                auto& clips = comp_.layers[static_cast<size_t>(selectedLayer_)].clips;
+                if (selectedColumn_ >= 0 && selectedColumn_ < static_cast<int>(clips.size()) &&
+                    clips[static_cast<size_t>(selectedColumn_)]) {
+                    clips[static_cast<size_t>(selectedColumn_)]->direction = 2;
+                }
+            }
+        }
+        setStatusNotice(QStringLiteral("Selected layer paused"), 1.5);
+    });
+    connect(transportStop, &QToolButton::clicked, this, [this] {
+        if (selectedLayer_ >= 0) ejectLayer(selectedLayer_);
+        else setStatusNotice(QStringLiteral("Select a layer to stop"), 1.5);
+    });
+    auto* transportBpm = new QDoubleSpinBox(this);
+    transportBpm->setRange(20.0, 300.0);
+    transportBpm->setDecimals(1);
+    transportBpm->setValue(clock_.bpm());
+    transportBpm->setFixedWidth(74);
+    transportBpm->setToolTip(QStringLiteral("Global BPM"));
+    layerTransport->addWidget(transportBpm);
+    connect(transportBpm, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (bpmBox_) bpmBox_->setValue(value);
+    });
+    auto* nudgeDown = makeTransportButton(QStringLiteral("−"), QStringLiteral("Nudge BPM down 0.1"));
+    auto* nudgeUp = makeTransportButton(QStringLiteral("+"), QStringLiteral("Nudge BPM up 0.1"));
+    layerTransport->addWidget(nudgeDown);
+    layerTransport->addWidget(nudgeUp);
+    connect(nudgeDown, &QToolButton::clicked, this, [transportBpm] { transportBpm->setValue(transportBpm->value() - 0.1); });
+    connect(nudgeUp, &QToolButton::clicked, this, [transportBpm] { transportBpm->setValue(transportBpm->value() + 0.1); });
+    auto* halfBpm = makeTransportButton(QStringLiteral("/2"), QStringLiteral("Half BPM"));
+    auto* doubleBpm = makeTransportButton(QStringLiteral("×2"), QStringLiteral("Double BPM"));
+    layerTransport->addWidget(halfBpm);
+    layerTransport->addWidget(doubleBpm);
+    connect(halfBpm, &QToolButton::clicked, this, [transportBpm] { transportBpm->setValue(transportBpm->value() * 0.5); });
+    connect(doubleBpm, &QToolButton::clicked, this, [transportBpm] { transportBpm->setValue(transportBpm->value() * 2.0); });
+    auto* tapBpm = makeTransportButton(QStringLiteral("TAP"), QStringLiteral("Tap tempo"));
+    auto* resync = makeTransportButton(QStringLiteral("RESYNC"), QStringLiteral("Resync transport and layer phases"));
+    layerTransport->addWidget(tapBpm);
+    layerTransport->addWidget(resync);
+    connect(tapBpm, &QToolButton::clicked, this, [this, transportBpm] {
+        transportBpm->setValue(clock_.tap(time_));
+        render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
+    });
+    connect(resync, &QToolButton::clicked, this, [this] {
+        render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
+        if (selectedLayer_ >= 0) syncLayerToTransport(selectedLayer_);
+        else setStatusNotice(QStringLiteral("Transport resynced"), 1.5);
+    });
+    auto* metronome = makeTransportButton(QStringLiteral("♩"), QStringLiteral("Metronome"));
+    metronome->setCheckable(true);
+    layerTransport->addWidget(metronome);
+    connect(metronome, &QToolButton::toggled, this, [this](bool on) {
+        setStatusNotice(on ? QStringLiteral("Metronome enabled") : QStringLiteral("Metronome disabled"), 1.5);
+    });
+    layerTransport->addStretch(1);
+    auto* undoButton = makeTransportButton(QStringLiteral("↶"), QStringLiteral("Undo"));
+    auto* redoButton = makeTransportButton(QStringLiteral("↷"), QStringLiteral("Redo"));
+    layerTransport->addWidget(undoButton);
+    layerTransport->addWidget(redoButton);
+    connect(undoButton, &QToolButton::clicked, this, &MainWindow::undo);
+    connect(redoButton, &QToolButton::clicked, this, &MainWindow::redo);
+    auto* fftLabel = new QLabel(QStringLiteral("FFT\nGAIN"), this);
+    fftLabel->setAlignment(Qt::AlignCenter);
+    fftLabel->setStyleSheet(QStringLiteral("color:#C8C8CE;font-size:9px;font-weight:600;"));
+    layerTransport->addWidget(fftLabel);
+    auto* fftGain = new QSlider(Qt::Vertical, this);
+    fftGain->setRange(0, 200);
+    fftGain->setValue(100);
+    fftGain->setFixedSize(20, 28);
+    fftGain->setToolTip(QStringLiteral("FFT modulation gain"));
+    layerTransport->addWidget(fftGain);
+    connect(fftGain, &QSlider::valueChanged, this, [this](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.reactivity = std::clamp(value / 100.0f, 0.0f, 2.0f);
+    });
+
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 0);
     centralLayout->addLayout(deckBar);
+    centralLayout->addLayout(layerTransport);
     // Bottom stretch: when the Layer Control dock is resized taller than its content, the
     // extra space lands below the deck bar instead of forcing a hard cap that fights the
     // user's resize. The deck bar keeps hugging the last row of clips.
