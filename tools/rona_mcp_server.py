@@ -20,7 +20,8 @@ def preferences_path() -> pathlib.Path:
     value = os.environ.get("RONA_PREFERENCES")
     if value:
         return pathlib.Path(value)
-    return pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "Rona" / "preferences.json"
+    # RONA uses QStandardPaths::GenericConfigLocation, which is %APPDATA% on Windows.
+    return pathlib.Path(os.environ.get("APPDATA", pathlib.Path.home())) / "Rona" / "preferences.json"
 
 
 def read_json(path: pathlib.Path) -> dict[str, Any]:
