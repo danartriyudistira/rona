@@ -2454,12 +2454,18 @@ void MainWindow::buildUi() {
         layerAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
         layerAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
         layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX…"), QStringLiteral("browse_vst_fx"));
+        layerAudioFxCombo_->setVisible(false);
+        layerAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effect…"), layerPanel_);
+        layerAudioFxAddBtn_->setFixedHeight(20);
+        layerAudioFxAddBtn_->setStyleSheet(QStringLiteral(
+            "QPushButton{background:#1E1E1E;border:1px solid #3A3B3F;color:#C8C8C8;"
+            "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
         layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST…"), layerPanel_);
         layerAudioFxVstBtn_->setFixedWidth(44);
         layerAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerAudioFxGuiBtn_->setFixedWidth(38);
         layerAudioFxGuiBtn_->setVisible(false);
-        afxRow->addWidget(layerAudioFxCombo_, 1);
+        afxRow->addWidget(layerAudioFxAddBtn_, 1);
         afxRow->addWidget(layerAudioFxVstBtn_);
         afxRow->addWidget(layerAudioFxGuiBtn_);
         grid->addWidget(afxText, 8, 0);
@@ -2481,6 +2487,17 @@ void MainWindow::buildUi() {
         afxButtons->addWidget(layerAudioFxMoveDownBtn_);
         afxButtons->addWidget(layerAudioFxBypassBtn_);
         grid->addLayout(afxButtons, 10, 1, 1, 2);
+
+        auto* addMenu = new QMenu(layerAudioFxAddBtn_);
+        for (int i = 1; i < layerAudioFxCombo_->count(); ++i) {
+            QAction* action = addMenu->addAction(layerAudioFxCombo_->itemText(i));
+            const int itemIndex = i;
+            connect(action, &QAction::triggered, this, [this, itemIndex] {
+                layerAudioFxCombo_->setCurrentIndex(itemIndex);
+                layerAudioFxCombo_->activated(itemIndex);
+            });
+        }
+        layerAudioFxAddBtn_->setMenu(addMenu);
 
         layerBody->addLayout(grid);
 

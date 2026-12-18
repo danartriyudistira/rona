@@ -425,6 +425,7 @@ private:
     QPushButton* layerVstBrowseBtn_ = nullptr;
     QPushButton* layerVstGuiBtn_ = nullptr;
     QComboBox* layerAudioFxCombo_ = nullptr;
+    QPushButton* layerAudioFxAddBtn_ = nullptr;
     QListWidget* layerAudioFxList_ = nullptr;
     QPushButton* layerAudioFxRemoveBtn_ = nullptr;
     QPushButton* layerAudioFxMoveUpBtn_ = nullptr;
