@@ -914,12 +914,9 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
                      {"onset", "sub_bass", "mid", "high", "rms"}, "onset"),
          floatParam("sensitivity", "Sensitivity", 0.2f, 4.0f, 1.6f),
          floatParam("smoothing", "Release Smoothing", 0.0f, 0.98f, 0.65f)}));
-    out.push_back(audioNode(
-        "audio_loop", "Audio Loop", {}, {{"out", NodePortType::Audio}},
-        {choiceParam("mode", "Warp mode", {"repitch", "stretch"}, "stretch"),
-         floatParam("original_bpm", "Original BPM", 20.0f, 300.0f, 120.0f),
-         floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
-         floatParam("pitch", "Pitch", -24.0f, 24.0f, 0.0f)}));
+    // Audio Loop is intentionally not exposed yet: it has no source/path input and no
+    // runtime AudioOp implementation. Keeping it out of the palette avoids a node that
+    // appears valid but silently produces no audio.
     out.push_back(audioNode(
         "midi_out", "MIDI Out", {{"notes", NodePortType::Midi}}, {},
         {floatParam("channel", "Channel", 1.0f, 16.0f, 1.0f),
