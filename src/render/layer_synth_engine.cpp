@@ -833,6 +833,7 @@ int LayerSynthEngine::renderBlock(
                 directStems[tr.directOutputPair].left && directStems[tr.directOutputPair].right) {
                 directStems[tr.directOutputPair].left[idx] += sL * gL;
                 directStems[tr.directOutputPair].right[idx] += sR * gR;
+                directStems[tr.directOutputPair].active = true;
             } else {
                 ioMixL[idx] += sL * gL;
                 ioMixR[idx] += sR * gR;

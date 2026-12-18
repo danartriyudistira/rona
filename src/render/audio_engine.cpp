@@ -159,6 +159,7 @@ public:
             }
             const double rate = audio.asioSampleRate > 0 ? audio.asioSampleRate : kSampleRate;
             const int frames = audio.asioBufferFrames > 0 ? audio.asioBufferFrames : kBlockFrames;
+            asioMasterOutputPair_ = std::clamp(audio.asioMasterOutputPair, 0, 31);
             std::vector<int> selectedOutputs = audio.asioOutputChannels;
             const int masterFirst = std::max(0, audio.asioMasterOutputPair) * 2;
             if (masterFirst >= 0 && masterFirst + 1 < 64) {
@@ -448,6 +449,11 @@ private:
             } else {
                 std::fill(mixL.begin(), mixL.end(), 0.0f);
                 std::fill(mixR.begin(), mixR.end(), 0.0f);
+                directActive_.fill(false);
+                for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
+                    std::fill(directL_[pair].begin(), directL_[pair].end(), 0.0f);
+                    std::fill(directR_[pair].begin(), directR_[pair].end(), 0.0f);
+                }
             }
 
             // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
@@ -496,11 +502,12 @@ private:
         for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
             std::fill_n(directL_[pair].data(), frames, 0.0f);
             std::fill_n(directR_[pair].data(), frames, 0.0f);
+            directActive_[pair] = false;
         }
         std::array<LayerAudioOutputStem, kMaxDirectOutputPairs> directStems{};
         for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
             directStems[pair] = {static_cast<int>(pair), directL_[pair].data(),
-                                 directR_[pair].data()};
+                                 directR_[pair].data(), false};
         }
 
         // Audible transport metronome. It is generated on the audio thread, not the UI
@@ -598,6 +605,7 @@ private:
                        static_cast<size_t>(spec.directOutputPair) < kMaxDirectOutputPairs) {
                 float* dstL = directL_[static_cast<size_t>(spec.directOutputPair)].data();
                 float* dstR = directR_[static_cast<size_t>(spec.directOutputPair)].data();
+                directStems[static_cast<size_t>(spec.directOutputPair)].active = true;
                 for (int i = 0; i < frames; ++i) {
                     dstL[i] += voiceL[i] * gl;
                     dstR[i] += voiceR[i] * gr;
@@ -633,6 +641,8 @@ private:
             mixL, mixR, frames, scene.master, layerClipFftScratch_,
             usedStems > 0 ? mediaStems.data() : nullptr, usedStems, directStems.data(),
             directStems.size());
+        for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair)
+            directActive_[pair] = directStems[pair].active;
 
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
@@ -873,10 +883,11 @@ private:
         for (int i = 0; i < frames; ++i) {
             const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) %
                                                      kAsioQueueFrames);
-            asioQueue_[0][slot] = left[i];
-            asioQueue_[1][slot] = right[i];
+            const size_t master = static_cast<size_t>(std::clamp(asioMasterOutputPair_, 0, 31) * 2);
+            asioQueue_[master][slot] = left[i];
+            asioQueue_[master + 1][slot] = right[i];
             for (size_t pair = 0; pair < std::min(directCount, kMaxDirectOutputPairs); ++pair) {
-                if (!directL || !directR) break;
+                if (!directL || !directR || !directActive_[pair]) continue;
                 asioQueue_[pair * 2][slot] = (*directL)[pair][static_cast<size_t>(i)];
                 asioQueue_[pair * 2 + 1][slot] = (*directR)[pair][static_cast<size_t>(i)];
             }
@@ -981,6 +992,8 @@ private:
     std::array<std::array<float, kAsioQueueFrames>, kMaxDirectOutputPairs * 2> asioQueue_{};
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directL_{};
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directR_{};
+    std::array<bool, kMaxDirectOutputPairs> directActive_{};
+    int asioMasterOutputPair_ = 0;
     std::atomic<uint64_t> asioRead_{0};
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};

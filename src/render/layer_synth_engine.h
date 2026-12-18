@@ -38,6 +38,7 @@ struct LayerAudioOutputStem {
     int pair = -1;
     float* left = nullptr;
     float* right = nullptr;
+    bool active = false;
 };
 
 /// Sample-timestamped live MIDI event captured on the 48 kHz audio thread for DAW Clip Overdub.
