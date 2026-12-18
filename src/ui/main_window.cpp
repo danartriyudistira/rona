@@ -10685,7 +10685,7 @@ void MainWindow::refreshLayerPanel() {
         layerAudioFxList_->clear();
         for (size_t fxIndex = 0; fxIndex < layer.audio_effects.size(); ++fxIndex) {
             const auto& fx = layer.audio_effects[fxIndex];
-            QString label = fx.kind == "vst" && !fx.plugin_name.empty()
+            QString label = !fx.plugin_path.empty() && !fx.plugin_name.empty()
                                 ? QString::fromStdString(fx.plugin_name)
                                 : QString::fromStdString(fx.kind);
             if (!fx.enabled) label += QStringLiteral(" (Bypassed)");
@@ -10700,7 +10700,7 @@ void MainWindow::refreshLayerPanel() {
             rowLayout->addWidget(title, 1);
             auto* gui = new QPushButton(QStringLiteral("GUI"), row);
             gui->setFixedSize(38, 18);
-            const bool isVst = fx.kind == "vst" ||
+            const bool isVst = !fx.plugin_path.empty() || fx.kind == "vst" ||
                                QString::fromStdString(fx.plugin_path).endsWith(
                                    QStringLiteral(".vst3"), Qt::CaseInsensitive) ||
                                QString::fromStdString(fx.plugin_path).endsWith(
@@ -10747,7 +10747,7 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
         if (fxIndex < 0 || fxIndex >= static_cast<int>(list.size()))
             return;
         const auto& selectedFx = list[static_cast<size_t>(fxIndex)];
-        const bool isVst = selectedFx.kind == "vst" ||
+        const bool isVst = !selectedFx.plugin_path.empty() || selectedFx.kind == "vst" ||
                            QString::fromStdString(selectedFx.plugin_path).endsWith(
                                QStringLiteral(".vst3"), Qt::CaseInsensitive) ||
                            QString::fromStdString(selectedFx.plugin_path).endsWith(
