@@ -34,7 +34,9 @@ private:
 
     std::function<void(const QString&)> onThemeChanged_;
     QComboBox* themeBox_ = nullptr;
+    QComboBox* backendBox_ = nullptr;
     QComboBox* monitorDevice_ = nullptr;
+    QComboBox* asioDevice_ = nullptr;
     QComboBox* inputDevice_ = nullptr;
     QCheckBox* monitorInputs_ = nullptr;
     QLabel* status_ = nullptr;

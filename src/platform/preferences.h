@@ -8,8 +8,14 @@ namespace rona {
 /// Global, machine-local settings. Project data stays in the project file; this file only
 /// holds things that belong to the installation (audio device, future MIDI/plugin paths).
 struct AudioPreferences {
+    /// "obs" keeps the existing OBS/WASAPI monitoring path; "asio" selects the optional
+    /// native Steinberg backend when a matching driver is available.
+    std::string backend = "obs";
     std::string monitorDeviceId;
     std::string monitorDeviceName;
+    std::string asioDeviceName;
+    int asioSampleRate = 48000;
+    int asioBufferFrames = 512;
     std::string inputDeviceId;
     std::string inputDeviceName;
     /// Audio-input sources are not monitored by default (feedback protection).

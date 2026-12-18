@@ -22,6 +22,7 @@
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
 #include "platform/preferences.h"
+#include "platform/asio_backend.h"
 #include "render/native_audio.h"
 #include "render/media_source.h"
 
@@ -142,6 +143,34 @@ public:
         std::fprintf(stderr, "rona-audio bus ready monitoring=%d\n",
                      obs_audio_monitoring_available() ? 1 : 0);
 
+        // The native backend is opt-in. If the driver/device cannot be opened, retain the
+        // existing OBS monitoring path instead of making startup or playback fail.
+        bool asioRequested = Preferences::instance().audio.backend == "asio";
+        if (const char* backend = std::getenv("RONA_AUDIO_BACKEND"))
+            asioRequested = std::strcmp(backend, "asio") == 0;
+        if (asioRequested) {
+            const AudioPreferences& audio = Preferences::instance().audio;
+            std::string device = audio.asioDeviceName;
+            if (const char* requested = std::getenv("RONA_ASIO_DEVICE"); requested && *requested)
+                device = requested;
+            if (device.empty()) {
+                const auto available = platform::AsioBackend::devices();
+                if (!available.empty()) device = available.front().name;
+            }
+            const double rate = audio.asioSampleRate > 0 ? audio.asioSampleRate : kSampleRate;
+            const int frames = audio.asioBufferFrames > 0 ? audio.asioBufferFrames : kBlockFrames;
+            if (!device.empty() && asio_.open(device, rate, frames, &Engine::asioRenderThunk, this) &&
+                asio_.start()) {
+                asioActive_.store(true, std::memory_order_release);
+                std::fprintf(stderr, "rona-audio: ASIO active device=%s rate=%.0f buffer=%d outputs=%d\n",
+                             device.c_str(), asio_.sampleRate(), asio_.bufferFrames(),
+                             asio_.outputChannels());
+            } else {
+                asio_.close();
+                std::fprintf(stderr, "rona-audio: ASIO unavailable; using OBS/WASAPI fallback\n");
+            }
+        }
+
         running_.store(true);
         if (const char* dump = std::getenv("RONA_AUDIO_DUMP"))
             if (*dump) dump_ = std::fopen(dump, "wb");
@@ -151,6 +180,9 @@ public:
     }
 
     void shutdown() {
+        asioActive_.store(false, std::memory_order_release);
+        asio_.stop();
+        asio_.close();
         running_.store(false);
         if (thread_.joinable()) thread_.join();
         if (dump_) {
@@ -737,6 +769,10 @@ private:
             std::fwrite(dumpScratch_.data(), sizeof(float),
                         dumpScratch_.size(), dump_);
         }
+        if (asioActive_.load(std::memory_order_acquire)) {
+            enqueueAsio(left, right, frames);
+            return;
+        }
         if (!bus_) return;
         obs_source_audio audio{};
         audio.data[0] = reinterpret_cast<const uint8_t*>(left);
@@ -751,6 +787,50 @@ private:
         // A consumed block has audio_pending cleared; that is the only signal libobs gives
         // that our audio actually entered the mixer.
         if (!obs_source_audio_pending(bus_)) lastConsumed_.store(nowSecondsImpl());
+    }
+
+    static void asioRenderThunk(void* user, float* const* outputs, int channels,
+                                int frames) noexcept {
+        if (user) static_cast<Engine*>(user)->renderAsio(outputs, channels, frames);
+    }
+
+    void renderAsio(float* const* outputs, int channels, int frames) noexcept {
+        if (channels <= 0 || frames <= 0) return;
+        const uint64_t read = asioRead_.load(std::memory_order_relaxed);
+        const uint64_t write = asioWrite_.load(std::memory_order_acquire);
+        const uint64_t available = write - read;
+        const int copied = static_cast<int>(std::min<uint64_t>(available, frames));
+        for (int i = 0; i < copied; ++i) {
+            const size_t slot = static_cast<size_t>((read + static_cast<uint64_t>(i)) %
+                                                     kAsioQueueFrames);
+            if (outputs[0]) outputs[0][i] = asioQueueL_[slot];
+            if (channels > 1 && outputs[1]) outputs[1][i] = asioQueueR_[slot];
+        }
+        for (int i = copied; i < frames; ++i) {
+            if (outputs[0]) outputs[0][i] = 0.0f;
+            if (channels > 1 && outputs[1]) outputs[1][i] = 0.0f;
+        }
+        for (int channel = 2; channel < channels; ++channel)
+            if (outputs[channel]) std::fill_n(outputs[channel], frames, 0.0f);
+        asioRead_.store(read + static_cast<uint64_t>(copied), std::memory_order_release);
+    }
+
+    void enqueueAsio(const float* left, const float* right, int frames) noexcept {
+        if (!left || !right || frames <= 0) return;
+        const uint64_t read = asioRead_.load(std::memory_order_acquire);
+        const uint64_t write = asioWrite_.load(std::memory_order_relaxed);
+        if (static_cast<uint64_t>(frames) > kAsioQueueFrames ||
+            write + static_cast<uint64_t>(frames) - read > kAsioQueueFrames) {
+            asioDropped_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        for (int i = 0; i < frames; ++i) {
+            const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) %
+                                                     kAsioQueueFrames);
+            asioQueueL_[slot] = left[i];
+            asioQueueR_[slot] = right[i];
+        }
+        asioWrite_.store(write + static_cast<uint64_t>(frames), std::memory_order_release);
     }
 
     void publishStatus(const Scene& scene, double now) {
@@ -843,6 +923,14 @@ private:
     std::atomic<uint64_t> pushedTs_{0};
     mutable std::atomic<double> lastConsumed_{0.0};
     std::string monitorDevice_;
+    platform::AsioBackend asio_;
+    std::atomic<bool> asioActive_{false};
+    static constexpr uint64_t kAsioQueueFrames = 8192;
+    std::array<float, kAsioQueueFrames> asioQueueL_{};
+    std::array<float, kAsioQueueFrames> asioQueueR_{};
+    std::atomic<uint64_t> asioRead_{0};
+    std::atomic<uint64_t> asioWrite_{0};
+    std::atomic<uint64_t> asioDropped_{0};
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};
     std::atomic<bool> metronomeEnabled_{false};

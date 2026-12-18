@@ -26,6 +26,7 @@
 #include <QVBoxLayout>
 
 #include "platform/paths.h"
+#include "platform/asio_backend.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "ui/feature_flags.h"
@@ -121,7 +122,17 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     monitorDevice_ = new QComboBox(audioPage);
     monitorDevice_->setMinimumWidth(340);
+    backendBox_ = new QComboBox(audioPage);
+    backendBox_->addItem(QStringLiteral("OBS / WASAPI (compatible)"), QStringLiteral("obs"));
+    backendBox_->addItem(QStringLiteral("ASIO (low latency / external soundcard)"),
+                         QStringLiteral("asio"));
+    form->insertRow(0, QStringLiteral("Audio backend"), backendBox_);
+
     form->addRow(QStringLiteral("Monitor / output device"), monitorDevice_);
+
+    asioDevice_ = new QComboBox(audioPage);
+    asioDevice_->setMinimumWidth(340);
+    form->addRow(QStringLiteral("ASIO device"), asioDevice_);
 
     inputDevice_ = new QComboBox(audioPage);
     inputDevice_->setMinimumWidth(340);
@@ -340,6 +351,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     connect(monitorDevice_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this, test](int) {
                 test->setEnabled(monitoringAvailable() && monitorDevice_->currentData().isValid());
+             });
+    connect(backendBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                const bool asio = backendBox_ && backendBox_->currentData().toString() == "asio";
+                if (monitorDevice_) monitorDevice_->setEnabled(!asio);
+                if (asioDevice_) asioDevice_->setEnabled(asio && asioDevice_->count() > 0);
             });
 
     // Test hook: apply the first device without clicking, then inspect preferences.json.
@@ -354,6 +371,26 @@ void PreferencesDialog::refreshDevices() {
     QString preferred = current.isEmpty() ? saved : current;
 
     monitorDevice_->clear();
+    asioDevice_->clear();
+    const std::string savedBackend = Preferences::instance().audio.backend;
+    const int backendIndex = backendBox_->findData(QString::fromStdString(savedBackend));
+    backendBox_->setCurrentIndex(backendIndex >= 0 ? backendIndex : 0);
+
+    const std::string savedAsio = Preferences::instance().audio.asioDeviceName;
+    const auto asioDevices = platform::AsioBackend::devices();
+    int asioSelected = -1;
+    for (const auto& device : asioDevices) {
+        asioDevice_->addItem(QString::fromStdString(device.name),
+                             QString::fromStdString(device.name));
+        if (device.name == savedAsio) asioSelected = asioDevice_->count() - 1;
+    }
+    if (asioDevices.empty()) {
+        asioDevice_->addItem(QStringLiteral("No ASIO driver found"), QString());
+        asioDevice_->setEnabled(false);
+    } else {
+        asioDevice_->setCurrentIndex(asioSelected >= 0 ? asioSelected : 0);
+        asioDevice_->setEnabled(savedBackend == "asio");
+    }
     std::vector<AudioDevice> devices;
 #if defined(RONA_HAVE_OBS)
     obs_enum_audio_monitoring_devices(
@@ -401,6 +438,8 @@ void PreferencesDialog::refreshDevices() {
     inputDevice_->setCurrentIndex(inputSelected);
     inputDevice_->setEnabled(true);
     monitorInputs_->setChecked(Preferences::instance().audio.monitorInputs);
+    const bool asio = backendBox_->currentData().toString() == "asio";
+    monitorDevice_->setEnabled(!asio && !devices.empty());
 }
 
 bool PreferencesDialog::apply() {
@@ -416,6 +455,29 @@ bool PreferencesDialog::apply() {
         }
     }
 
+    const QString backend = backendBox_->currentData().toString();
+    if (backend == QStringLiteral("asio")) {
+        const QString asioName = asioDevice_->currentData().toString();
+        if (asioName.isEmpty()) {
+            status_->setText(QStringLiteral("No ASIO device selected; using OBS/WASAPI."));
+            return false;
+        }
+        preferences.audio.backend = "asio";
+        preferences.audio.asioDeviceName = asioName.toStdString();
+        preferences.audio.asioSampleRate = 48000;
+        preferences.audio.asioBufferFrames = 512;
+        preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
+        preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
+        preferences.audio.monitorInputs = monitorInputs_->isChecked();
+        if (!preferences.save()) {
+            status_->setText(QStringLiteral("ASIO selected, but preferences could not be saved."));
+            return false;
+        }
+        status_->setText(QStringLiteral("ASIO saved. Restart Rona to activate the backend."));
+        return true;
+    }
+
+    preferences.audio.backend = "obs";
     const QString id = monitorDevice_->currentData().toString();
     const QString name = monitorDevice_->currentText();
     if (id.isEmpty()) {

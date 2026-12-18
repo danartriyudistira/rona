@@ -50,8 +50,17 @@ void Preferences::load() {
         if (const std::string savedTheme = jsonString(root, "theme"); !savedTheme.empty())
             theme = savedTheme;
         if (const auto it = root.find("audio"); it != root.end() && it->is_object()) {
+            const std::string savedBackend = jsonString(*it, "backend");
+            if (savedBackend == "asio" || savedBackend == "obs") audio.backend = savedBackend;
             audio.monitorDeviceId = jsonString(*it, "monitorDeviceId");
             audio.monitorDeviceName = jsonString(*it, "monitorDeviceName");
+            audio.asioDeviceName = jsonString(*it, "asioDeviceName");
+            if (const auto rate = it->find("asioSampleRate");
+                rate != it->end() && rate->is_number_integer())
+                audio.asioSampleRate = rate->get<int>();
+            if (const auto frames = it->find("asioBufferFrames");
+                frames != it->end() && frames->is_number_integer())
+                audio.asioBufferFrames = frames->get<int>();
             audio.inputDeviceId = jsonString(*it, "inputDeviceId");
             audio.inputDeviceName = jsonString(*it, "inputDeviceName");
             if (const auto monitor = it->find("monitorInputs");
@@ -82,8 +91,12 @@ bool Preferences::save() const {
     fs::create_directories(path.parent_path(), ec);
 
     nlohmann::json audioJson = nlohmann::json::object();
+    audioJson["backend"] = audio.backend;
     audioJson["monitorDeviceId"] = audio.monitorDeviceId;
     audioJson["monitorDeviceName"] = audio.monitorDeviceName;
+    audioJson["asioDeviceName"] = audio.asioDeviceName;
+    audioJson["asioSampleRate"] = audio.asioSampleRate;
+    audioJson["asioBufferFrames"] = audio.asioBufferFrames;
     audioJson["inputDeviceId"] = audio.inputDeviceId;
     audioJson["inputDeviceName"] = audio.inputDeviceName;
     audioJson["monitorInputs"] = audio.monitorInputs;
