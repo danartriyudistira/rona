@@ -10801,13 +10801,14 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
             {
                 std::lock_guard<std::recursive_mutex> editLock(mix_.mutex);
                 if (layerIndex >= 0 && layerIndex < static_cast<int>(comp_.layers.size()) &&
-                    fxIndex < static_cast<int>(comp_.layers[static_cast<size_t>(layerIndex)].audio_effects.size()))
+                    fxIndex < static_cast<int>(comp_.layers[static_cast<size_t>(layerIndex)].audio_effects.size())) {
                     auto& target = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects[static_cast<size_t>(fxIndex)];
                     target.mix = mixSlider->value() / 100.0f;
                     if (builtInKind == "stutter") {
                         target.params["wet"] = stutterWet->value() / 100.0f;
                         target.params["chance"] = stutterChance->value() / 100.0f;
                     }
+                }
             }
             commitUndo(true);
             refreshLayerPanel();
