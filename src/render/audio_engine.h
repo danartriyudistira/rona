@@ -82,6 +82,7 @@ public:
     bool start();
     void shutdown();
     bool running() const;
+    void setMasterOutputPair(int pair);
     bool asioActive() const;
     std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
     std::vector<platform::AsioChannelInfo> asioInputChannels() const;

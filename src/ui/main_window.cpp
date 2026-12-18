@@ -2142,7 +2142,7 @@ void MainWindow::buildUi() {
             QStringLiteral("Choose ASIO output channels in Preferences → Audio → Output Configuration"));
         masterOutputCombo_->setEnabled(false);
     } else {
-        const int savedPair = Preferences::instance().audio.asioMasterOutputPair;
+        const int savedPair = comp_.master_output_pair;
         const int savedIndex = masterOutputCombo_->findData(savedPair);
         masterOutputCombo_->setCurrentIndex(savedIndex >= 0 ? savedIndex : 0);
     }
@@ -2154,9 +2154,14 @@ void MainWindow::buildUi() {
                 if (!masterOutputCombo_ || index < 0) return;
                 const int pair = masterOutputCombo_->itemData(index).toInt();
                 if (pair < 0) return;
-                Preferences::instance().audio.asioMasterOutputPair = pair;
-                Preferences::instance().save();
-                setStatusNotice(QStringLiteral("Master output saved. Restart Rona to activate."),
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    comp_.master_output_pair = pair;
+                }
+                render::AudioEngine::instance().setMasterOutputPair(pair);
+                setStatusNotice(QStringLiteral("Composition Master output: ASIO %1/%2")
+                                    .arg(pair * 2 + 1)
+                                    .arg(pair * 2 + 2),
                                 3.0);
             });
 
@@ -7551,6 +7556,7 @@ void MainWindow::syncAudioEngine() {
         render::clearExternalPlayheads();
         return;
     }
+    engine.setMasterOutputPair(comp_.master_output_pair);
 
     struct Pending {
         // The clip lives in comp_ or the program snapshot and stays put while this function
@@ -8891,6 +8897,11 @@ void MainWindow::openProjectPath(const QString& path) {
     if (masterSlider_)
         masterSlider_->setValue(
             std::clamp(static_cast<int>(std::lround(comp_.master * 100.0f)), 0, 100));
+    if (masterOutputCombo_) {
+        const QSignalBlocker block(masterOutputCombo_);
+        const int index = masterOutputCombo_->findData(comp_.master_output_pair);
+        if (index >= 0) masterOutputCombo_->setCurrentIndex(index);
+    }
     if (crossfader_) {
         const QSignalBlocker block(crossfader_);
         crossfader_->setValue(std::clamp(

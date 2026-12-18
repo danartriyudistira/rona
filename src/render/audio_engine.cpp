@@ -159,20 +159,7 @@ public:
             }
             const double rate = audio.asioSampleRate > 0 ? audio.asioSampleRate : kSampleRate;
             const int frames = audio.asioBufferFrames > 0 ? audio.asioBufferFrames : kBlockFrames;
-            asioMasterOutputPair_ = std::clamp(audio.asioMasterOutputPair, 0, 31);
             std::vector<int> selectedOutputs = audio.asioOutputChannels;
-            const int masterFirst = std::max(0, audio.asioMasterOutputPair) * 2;
-            if (masterFirst >= 0 && masterFirst + 1 < 64) {
-                auto moveToFront = [&](int channel) {
-                    const auto it = std::find(selectedOutputs.begin(), selectedOutputs.end(), channel);
-                    if (it != selectedOutputs.end()) {
-                        selectedOutputs.erase(it);
-                        selectedOutputs.insert(selectedOutputs.begin(), channel);
-                    }
-                };
-                moveToFront(masterFirst + 1);
-                moveToFront(masterFirst);
-            }
             if (!device.empty() && asio_.open(device, rate, frames, &Engine::asioRenderThunk, this,
                                               selectedOutputs, audio.asioInputChannels) &&
                 asio_.start()) {
@@ -219,6 +206,9 @@ public:
     }
 
     bool running() const { return running_.load(); }
+    void setMasterOutputPair(int pair) {
+        masterOutputPair_.store(std::clamp(pair, 0, 31), std::memory_order_release);
+    }
 
     bool setMonitoringDevice(const std::string& name, const std::string& id) {
         if (name.empty() || id.empty()) return false;
@@ -883,8 +873,12 @@ private:
         for (int i = 0; i < frames; ++i) {
             const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) %
                                                      kAsioQueueFrames);
-            asioQueue_[0][slot] = left[i];
-            asioQueue_[1][slot] = right[i];
+            const size_t master = static_cast<size_t>(
+                masterOutputPair_.load(std::memory_order_acquire) * 2);
+            if (master + 1 < asioQueue_.size()) {
+                asioQueue_[master][slot] = left[i];
+                asioQueue_[master + 1][slot] = right[i];
+            }
             for (size_t pair = 0; pair < std::min(directCount, kMaxDirectOutputPairs); ++pair) {
                 // Queue slots 0/1 are the master slot. A direct pair that is not active must
                 // be explicitly cleared, otherwise old stem samples remain audible after a
@@ -1004,7 +998,7 @@ private:
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directL_{};
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directR_{};
     std::array<bool, kMaxDirectOutputPairs> directActive_{};
-    int asioMasterOutputPair_ = 0;
+    std::atomic<int> masterOutputPair_{0};
     std::atomic<uint64_t> asioRead_{0};
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};
@@ -1075,6 +1069,14 @@ bool AudioEngine::running() const {
     return engine().running();
 #else
     return false;
+#endif
+}
+
+void AudioEngine::setMasterOutputPair(int pair) {
+#if defined(RONA_HAVE_OBS)
+    engine().setMasterOutputPair(pair);
+#else
+    (void)pair;
 #endif
 }
 

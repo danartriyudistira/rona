@@ -271,6 +271,8 @@ struct Composition {
     uint32_t width = 1280;
     uint32_t height = 720;
     float master = 1.0f;
+    /// Physical ASIO stereo pair used by the Composition Master output (0 = channels 1/2).
+    int master_output_pair = 0;
     Modulation master_mod{};
     float bpm = 120.0f;
     std::vector<Column> columns;

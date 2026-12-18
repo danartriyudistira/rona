@@ -40,7 +40,6 @@ private:
     QComboBox* asioDevice_ = nullptr;
     QListWidget* asioInputList_ = nullptr;
     QListWidget* asioOutputList_ = nullptr;
-    QComboBox* asioMasterOutput_ = nullptr;
     QComboBox* asioSampleRate_ = nullptr;
     QComboBox* asioBufferFrames_ = nullptr;
     QComboBox* inputDevice_ = nullptr;

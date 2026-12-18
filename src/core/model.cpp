@@ -440,6 +440,7 @@ void to_json(json& j, const Composition& v) {
              {"width", v.width},
              {"height", v.height},
              {"master", v.master},
+             {"master_output_pair", v.master_output_pair},
              {"master_mod", v.master_mod},
              {"bpm", v.bpm},
              {"columns", v.columns},
@@ -464,6 +465,7 @@ void from_json(const json& j, Composition& v) {
     v.width = value_or<uint32_t>(j, "width", 1280);
     v.height = value_or<uint32_t>(j, "height", 720);
     v.master = value_or<float>(j, "master", 1.0f);
+    v.master_output_pair = std::clamp(value_or<int>(j, "master_output_pair", 0), 0, 31);
     if (const auto it = j.find("master_mod"); it != j.end() && it->is_object())
         v.master_mod = it->get<Modulation>();
     v.bpm = value_or<float>(j, "bpm", 120.0f);
