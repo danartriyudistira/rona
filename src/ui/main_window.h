@@ -112,6 +112,7 @@ public:
     void rebuildCompositionEffects();
     void trigger(int layer, int column);
     void launchColumn(int column);
+    void openLayerAudioFxEditor(int fxIndex);
     void resetLayout();
 
 signals:

@@ -10683,12 +10683,32 @@ void MainWindow::refreshLayerPanel() {
     if (layerAudioFxList_) {
         const QSignalBlocker blockFxList(layerAudioFxList_);
         layerAudioFxList_->clear();
-        for (const auto& fx : layer.audio_effects) {
+        for (size_t fxIndex = 0; fxIndex < layer.audio_effects.size(); ++fxIndex) {
+            const auto& fx = layer.audio_effects[fxIndex];
             QString label = fx.kind == "vst" && !fx.plugin_name.empty()
                                 ? QString::fromStdString(fx.plugin_name)
                                 : QString::fromStdString(fx.kind);
             if (!fx.enabled) label += QStringLiteral(" (Bypassed)");
-            layerAudioFxList_->addItem(label);
+            auto* item = new QListWidgetItem(layerAudioFxList_);
+            item->setSizeHint(QSize(0, 24));
+            auto* row = new QWidget(layerAudioFxList_);
+            auto* rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(6, 1, 2, 1);
+            rowLayout->setSpacing(4);
+            auto* title = new QLabel(label, row);
+            title->setStyleSheet(QStringLiteral("color:#D8D8DC;font-size:10px;"));
+            rowLayout->addWidget(title, 1);
+            auto* gui = new QPushButton(QStringLiteral("GUI"), row);
+            gui->setFixedSize(38, 18);
+            gui->setEnabled(fx.kind == "vst");
+            gui->setToolTip(fx.kind == "vst"
+                                ? QStringLiteral("Open this VST effect editor")
+                                : QStringLiteral("Built-in effects have no VST editor"));
+            connect(gui, &QPushButton::clicked, this, [this, fxIndex] {
+                openLayerAudioFxEditor(static_cast<int>(fxIndex));
+            });
+            rowLayout->addWidget(gui);
+            layerAudioFxList_->setItemWidget(item, row);
         }
         const bool hasFx = !layer.audio_effects.empty();
         if (layerAudioFxRemoveBtn_) layerAudioFxRemoveBtn_->setEnabled(hasFx);
@@ -10707,6 +10727,46 @@ void MainWindow::refreshLayerPanel() {
         layerAudioFxGuiBtn_->setEnabled(row >= 0 && row < static_cast<int>(layer.audio_effects.size()) &&
                                        layer.audio_effects[static_cast<size_t>(row)].kind == "vst");
     }
+}
+
+void MainWindow::openLayerAudioFxEditor(int fxIndex) {
+    std::string pluginPath;
+    std::string stateB64;
+    const int layerIndex = selectedLayer_;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layerIndex < 0 || layerIndex >= static_cast<int>(comp_.layers.size())) return;
+        const auto& list = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects;
+        if (fxIndex < 0 || fxIndex >= static_cast<int>(list.size()) ||
+            list[static_cast<size_t>(fxIndex)].kind != "vst")
+            return;
+        pluginPath = list[static_cast<size_t>(fxIndex)].plugin_path;
+        stateB64 = list[static_cast<size_t>(fxIndex)].state_b64;
+    }
+    auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
+        "layer_fx_" + std::to_string(layerIndex) + "_" + std::to_string(fxIndex),
+        pluginPath, stateB64);
+    if (!plugin || !plugin->valid()) {
+        setStatusNotice(QStringLiteral("Could not load VST Audio FX"), 4.0);
+        return;
+    }
+    VstHostManager::instance().openEditorWindow(
+        plugin, "Layer " + std::to_string(layerIndex + 1) + " FX", this,
+        [this, layerIndex, fxIndex, plugin] {
+            if (!plugin || !plugin->valid()) return;
+            const std::string saved = plugin->saveStateBase64();
+            if (saved.empty()) return;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layerIndex >= 0 && layerIndex < static_cast<int>(comp_.layers.size())) {
+                    auto& list = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects;
+                    if (fxIndex >= 0 && fxIndex < static_cast<int>(list.size()) &&
+                        list[static_cast<size_t>(fxIndex)].plugin_path == plugin->path())
+                        list[static_cast<size_t>(fxIndex)].state_b64 = saved;
+                }
+            }
+            commitUndo(true);
+        });
 }
 
 void MainWindow::buildMediaClipPanel(
