@@ -138,6 +138,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     asioMasterOutput_ = new QComboBox(audioPage);
     form->addRow(QStringLiteral("Master output"), asioMasterOutput_);
 
+    asioSampleRate_ = new QComboBox(audioPage);
+    asioSampleRate_->addItem(QStringLiteral("44.1 kHz"), 44100);
+    asioSampleRate_->addItem(QStringLiteral("48 kHz"), 48000);
+    asioSampleRate_->addItem(QStringLiteral("96 kHz"), 96000);
+    form->addRow(QStringLiteral("Sample rate"), asioSampleRate_);
+    asioBufferFrames_ = new QComboBox(audioPage);
+    for (const int frames : {64, 128, 256, 512, 1024})
+        asioBufferFrames_->addItem(QString::number(frames) + QStringLiteral(" samples"), frames);
+    form->addRow(QStringLiteral("Buffer size"), asioBufferFrames_);
+
     auto* asioInputLabel = new QLabel(QStringLiteral("Input Configuration"), audioPage);
     asioInputLabel->setStyleSheet(QStringLiteral("font-weight:600;color:#E8FFF8;"));
     audioLayout->addWidget(asioInputLabel);
@@ -413,6 +423,12 @@ void PreferencesDialog::refreshDevices() {
     asioInputList_->clear();
     asioOutputList_->clear();
     asioMasterOutput_->clear();
+    const int savedRate = Preferences::instance().audio.asioSampleRate;
+    const int savedFrames = Preferences::instance().audio.asioBufferFrames;
+    const int rateIndex = asioSampleRate_->findData(savedRate);
+    asioSampleRate_->setCurrentIndex(rateIndex >= 0 ? rateIndex : 1);
+    const int framesIndex = asioBufferFrames_->findData(savedFrames);
+    asioBufferFrames_->setCurrentIndex(framesIndex >= 0 ? framesIndex : 3);
     const auto asioInputs = render::AudioEngine::instance().asioInputChannels();
     const auto asioOutputs = render::AudioEngine::instance().asioOutputChannels();
     const auto& savedInputs = Preferences::instance().audio.asioInputChannels;
@@ -498,6 +514,8 @@ void PreferencesDialog::refreshDevices() {
     const bool asio = backendBox_->currentData().toString() == "asio";
     monitorDevice_->setEnabled(!asio && !devices.empty());
     asioMasterOutput_->setEnabled(asio && asioMasterOutput_->count() > 0);
+    asioSampleRate_->setEnabled(asio);
+    asioBufferFrames_->setEnabled(asio);
     asioInputList_->setEnabled(asio && !asioInputs.empty());
     asioOutputList_->setEnabled(asio && !asioOutputs.empty());
 }
@@ -524,8 +542,10 @@ bool PreferencesDialog::apply() {
         }
         preferences.audio.backend = "asio";
         preferences.audio.asioDeviceName = asioName.toStdString();
-        preferences.audio.asioSampleRate = 48000;
-        preferences.audio.asioBufferFrames = 512;
+        // Keep the negotiated/user-selected device settings. Do not silently force 48 kHz
+        // when ASIO4ALL or the hardware is configured for 44.1 kHz.
+        preferences.audio.asioSampleRate = asioSampleRate_->currentData().toInt();
+        preferences.audio.asioBufferFrames = asioBufferFrames_->currentData().toInt();
         preferences.audio.asioInputChannels.clear();
         for (int i = 0; i < asioInputList_->count(); ++i)
             if (asioInputList_->item(i)->checkState() == Qt::Checked)

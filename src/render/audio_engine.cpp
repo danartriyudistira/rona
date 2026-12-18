@@ -886,9 +886,21 @@ private:
             asioQueue_[0][slot] = left[i];
             asioQueue_[1][slot] = right[i];
             for (size_t pair = 0; pair < std::min(directCount, kMaxDirectOutputPairs); ++pair) {
-                if (!directL || !directR || !directActive_[pair]) continue;
-                asioQueue_[pair * 2][slot] = (*directL)[pair][static_cast<size_t>(i)];
-                asioQueue_[pair * 2 + 1][slot] = (*directR)[pair][static_cast<size_t>(i)];
+                // Queue slots 0/1 are the master slot. A direct pair that is not active must
+                // be explicitly cleared, otherwise old stem samples remain audible after a
+                // layer is routed back to Master.
+                if (pair == 0) {
+                    if (directL && directR && directActive_[pair]) {
+                        asioQueue_[0][slot] = (*directL)[pair][static_cast<size_t>(i)];
+                        asioQueue_[1][slot] = (*directR)[pair][static_cast<size_t>(i)];
+                    }
+                } else if (directL && directR && directActive_[pair]) {
+                    asioQueue_[pair * 2][slot] = (*directL)[pair][static_cast<size_t>(i)];
+                    asioQueue_[pair * 2 + 1][slot] = (*directR)[pair][static_cast<size_t>(i)];
+                } else {
+                    asioQueue_[pair * 2][slot] = 0.0f;
+                    asioQueue_[pair * 2 + 1][slot] = 0.0f;
+                }
             }
         }
         asioWrite_.store(write + static_cast<uint64_t>(frames), std::memory_order_release);
