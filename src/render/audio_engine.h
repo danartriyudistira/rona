@@ -87,6 +87,14 @@ public:
     /// Short sine through the engine bus, for the Preferences "Test" button.
     void playTestTone();
 
+    /// Enables the audible transport metronome click on the 48 kHz audio bus.
+    void setMetronomeEnabled(bool enabled);
+    bool metronomeEnabled() const;
+    void setMetronomeBpm(double bpm);
+    /// Sets the metronome / visual FFT response gain in normalized UI units (0..2).
+    void setFftGain(float gain);
+    float fftGain() const;
+
     /// Replaces the set of stretches clips. Called from the UI thread every tick.
     void setScene(std::vector<AudioClipSpec> clips, float master);
 

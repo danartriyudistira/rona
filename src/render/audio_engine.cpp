@@ -11,6 +11,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -183,6 +184,24 @@ public:
         testTonePhase_.store(0.0);
         testToneSamples_.store(kSampleRate);
     }
+
+    void setMetronomeEnabled(bool enabled) {
+        metronomeEnabled_.store(enabled, std::memory_order_relaxed);
+    }
+
+    bool metronomeEnabled() const {
+        return metronomeEnabled_.load(std::memory_order_relaxed);
+    }
+
+    void setMetronomeBpm(double bpm) {
+        metronomeBpm_.store(std::clamp(bpm, 20.0, 300.0), std::memory_order_relaxed);
+    }
+
+    void setFftGain(float gain) {
+        fftGain_.store(std::clamp(gain, 0.0f, 2.0f), std::memory_order_relaxed);
+    }
+
+    float fftGain() const { return fftGain_.load(std::memory_order_relaxed); }
 
     void setScene(std::vector<AudioClipSpec> clips, float master) {
         std::vector<std::string> paths;
@@ -421,6 +440,36 @@ private:
         std::fill(mixL, mixL + frames, 0.0f);
         std::fill(mixR, mixR + frames, 0.0f);
 
+        // Audible transport metronome. It is generated on the audio thread, not the UI
+        // timer, so it remains sample-stable while the window is resized or busy.
+        if (metronomeEnabled_.load(std::memory_order_relaxed)) {
+            const double beatsPerSample =
+                (metronomeBpm_.load(std::memory_order_relaxed) / 60.0) / kSampleRate;
+            const float gain = std::clamp(metronomeGain_.load(std::memory_order_relaxed),
+                                          0.0f, 2.0f) * 0.12f;
+            for (int i = 0; i < frames; ++i) {
+                const double previousBeat = metronomeBeat_;
+                metronomeBeat_ += beatsPerSample;
+                const int previousStep = static_cast<int>(std::floor(previousBeat));
+                const int currentStep = static_cast<int>(std::floor(metronomeBeat_));
+                if (currentStep != previousStep) {
+                    metronomeSamplesLeft_ = static_cast<int>(kSampleRate * 0.045);
+                    metronomePhase_ = 0.0;
+                    metronomeAccent_ = (currentStep % 4) == 0;
+                }
+                if (metronomeSamplesLeft_ > 0) {
+                    const float env = static_cast<float>(metronomeSamplesLeft_) /
+                                      static_cast<float>(kSampleRate * 0.045);
+                    const double hz = metronomeAccent_ ? 1850.0 : 1250.0;
+                    const float sample = static_cast<float>(std::sin(metronomePhase_) * env * gain);
+                    metronomePhase_ += 2.0 * std::numbers::pi * hz / kSampleRate;
+                    --metronomeSamplesLeft_;
+                    mixL[i] += sample;
+                    mixR[i] += sample;
+                }
+            }
+        }
+
         const double blockSeconds =
             static_cast<double>(frames) / static_cast<double>(kSampleRate);
         const double now = nowSecondsImpl();
@@ -518,7 +567,8 @@ private:
             mixR[i] = std::clamp(mixR[i], -1.0f, 1.0f);
             peak = std::max(peak, std::max(std::fabs(mixL[i]), std::fabs(mixR[i])));
         }
-        compFftAnalyzer_.pushStereoPlanar(mixL, mixR, frames, 1.0f);
+        const float fftGain = std::clamp(fftGain_.load(std::memory_order_relaxed), 0.0f, 2.0f);
+        compFftAnalyzer_.pushStereoPlanar(mixL, mixR, frames, fftGain);
         const auto compBands = compFftAnalyzer_.bands();
         for (int b = 0; b < 3; ++b)
             compFft_[b].store(compBands[b], std::memory_order_relaxed);
@@ -795,6 +845,14 @@ private:
     std::string monitorDevice_;
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};
+    std::atomic<bool> metronomeEnabled_{false};
+    std::atomic<double> metronomeBpm_{120.0};
+    std::atomic<float> metronomeGain_{1.0f};
+    std::atomic<float> fftGain_{1.0f};
+    double metronomeBeat_ = 0.0;
+    double metronomePhase_ = 0.0;
+    int metronomeSamplesLeft_ = 0;
+    bool metronomeAccent_ = false;
 
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
@@ -868,6 +926,46 @@ bool AudioEngine::setMonitoringDevice(const std::string& name, const std::string
 void AudioEngine::playTestTone() {
 #if defined(RONA_HAVE_OBS)
     engine().playTestTone();
+#endif
+}
+
+void AudioEngine::setMetronomeEnabled(bool enabled) {
+#if defined(RONA_HAVE_OBS)
+    engine().setMetronomeEnabled(enabled);
+#else
+    (void)enabled;
+#endif
+}
+
+void AudioEngine::setMetronomeBpm(double bpm) {
+#if defined(RONA_HAVE_OBS)
+    engine().setMetronomeBpm(bpm);
+#else
+    (void)bpm;
+#endif
+}
+
+bool AudioEngine::metronomeEnabled() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().metronomeEnabled();
+#else
+    return false;
+#endif
+}
+
+void AudioEngine::setFftGain(float gain) {
+#if defined(RONA_HAVE_OBS)
+    engine().setFftGain(gain);
+#else
+    (void)gain;
+#endif
+}
+
+float AudioEngine::fftGain() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().fftGain();
+#else
+    return 1.0f;
 #endif
 }
 

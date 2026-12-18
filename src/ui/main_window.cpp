@@ -1589,6 +1589,7 @@ void MainWindow::buildUi() {
     bpmBox_->setFixedWidth(72);
     connect(bpmBox_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
         clock_.set_bpm(static_cast<float>(v));
+        render::AudioEngine::instance().setMetronomeBpm(v);
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.bpm = static_cast<float>(v);
     });
@@ -1785,6 +1786,7 @@ void MainWindow::buildUi() {
     layerTransport->addWidget(resync);
     connect(tapBpm, &QToolButton::clicked, this, [this, transportBpm] {
         transportBpm->setValue(clock_.tap(time_));
+        render::AudioEngine::instance().setMetronomeBpm(transportBpm->value());
         render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
     });
     connect(resync, &QToolButton::clicked, this, [this] {
@@ -1796,6 +1798,7 @@ void MainWindow::buildUi() {
     metronome->setCheckable(true);
     layerTransport->addWidget(metronome);
     connect(metronome, &QToolButton::toggled, this, [this](bool on) {
+        render::AudioEngine::instance().setMetronomeEnabled(on);
         setStatusNotice(on ? QStringLiteral("Metronome enabled") : QStringLiteral("Metronome disabled"), 1.5);
     });
     layerTransport->addStretch(1);
@@ -1816,6 +1819,7 @@ void MainWindow::buildUi() {
     fftGain->setToolTip(QStringLiteral("FFT modulation gain"));
     layerTransport->addWidget(fftGain);
     connect(fftGain, &QSlider::valueChanged, this, [this](int value) {
+        render::AudioEngine::instance().setFftGain(value / 100.0f);
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.reactivity = std::clamp(value / 100.0f, 0.0f, 2.0f);
     });
