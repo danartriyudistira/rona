@@ -500,6 +500,7 @@ void PreferencesDialog::refreshDevices() {
     inputDevice_->setEnabled(true);
     monitorInputs_->setChecked(Preferences::instance().audio.monitorInputs);
     const bool asio = backendBox_->currentData().toString() == "asio";
+    backendBox_->setEnabled(true);
     monitorDevice_->setEnabled(!asio && !devices.empty());
     asioSampleRate_->setEnabled(asio);
     asioBufferFrames_->setEnabled(asio);
@@ -558,16 +559,32 @@ bool PreferencesDialog::apply() {
     const QString id = monitorDevice_->currentData().toString();
     const QString name = monitorDevice_->currentText();
     if (id.isEmpty()) {
-        preferences.save();
-        status_->setText(QStringLiteral("No output device selected."));
+        preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
+        preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
+        preferences.audio.monitorInputs = monitorInputs_->isChecked();
+        if (!preferences.save()) {
+            status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
+            return false;
+        }
+        status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
         return true;
     }
 
     if (!render::AudioEngine::instance().setMonitoringDevice(name.toStdString(),
-                                                              id.toStdString())) {
-        preferences.save();
-        status_->setText(QStringLiteral("OBS could not switch to that device."));
-        return false;
+                                                               id.toStdString())) {
+        // Switching away from ASIO is a restart-time operation. Do not reject the backend
+        // selection just because OBS cannot take the device while ASIO owns it.
+        preferences.audio.monitorDeviceId = id.toStdString();
+        preferences.audio.monitorDeviceName = name.toStdString();
+        preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
+        preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
+        preferences.audio.monitorInputs = monitorInputs_->isChecked();
+        if (!preferences.save()) {
+            status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
+            return false;
+        }
+        status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
+        return true;
     }
 
     preferences.audio.monitorDeviceId = id.toStdString();
