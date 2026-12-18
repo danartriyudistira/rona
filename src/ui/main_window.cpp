@@ -1072,7 +1072,8 @@ public:
             applyOpen(!open_);
             if (onToggle_) onToggle_(open_);
         });
-        applyOpen(true);
+         // Start compact: users expand only the inspector section they need.
+         applyOpen(false);
     }
 
     /// Programmatic state change; does not notify the toggle callback.
@@ -10767,7 +10768,7 @@ void MainWindow::buildMediaClipPanel(
     };
 
     // --- transport -----------------------------------------------------------
-    auto* transportSection = addSection(QStringLiteral("Transport"), true);
+        auto* transportSection = addSection(QStringLiteral("Transport"), false);
     auto* modeBox = new QComboBox(transportSection);
     modeBox->addItems({QStringLiteral("Timeline"), QStringLiteral("BPM"),
                        QStringLiteral("Manual")});
@@ -11060,7 +11061,7 @@ void MainWindow::buildMediaClipPanel(
 
     // --- cue points ----------------------------------------------------------
     {
-        auto* cueSection = addSection(QStringLiteral("Cue Points"), true);
+        auto* cueSection = addSection(QStringLiteral("Cue Points"), false);
         auto* strip = new CueStrip(cueSection->bodyWidget());
         strip->setCues(clip.cue_points);
         auto mutateCues = [this, updateClipProps, strip, layer, column](
@@ -11140,7 +11141,7 @@ void MainWindow::buildMediaClipPanel(
 
     // --- transition ----------------------------------------------------------
     {
-        auto* section = addSection(QStringLiteral("Transition"), true);
+        auto* section = addSection(QStringLiteral("Transition"), false);
         QVBoxLayout* body = section->body();
         auto* blend = new QComboBox(clipBody_);
         blend->addItem(QStringLiteral("Layer Determined"));
@@ -11454,7 +11455,7 @@ void MainWindow::buildMediaClipPanel(
 
     // --- transform -----------------------------------------------------------
     if (!audioOnly) {
-        auto* section = addSection(QStringLiteral("Transform"), true);
+        auto* section = addSection(QStringLiteral("Transform"), false);
         auto* reset = compactButton(section, QStringLiteral("P"),
                                     QStringLiteral("Reset transform"), smallButtonStyle);
         reset->setFixedSize(18, 16);
@@ -12033,7 +12034,7 @@ void MainWindow::rebuildInspector() {
     QVBoxLayout* src = sourceSection->body();
     // Node parameters pinned in the editor show up here, so they can be edited and
     // modulated from the clip panel without opening the Node Editor.
-    InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), true);
+    InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), false);
     paramSection->setVisible(false);
     QVBoxLayout* paramBody = paramSection->body();
 
@@ -12054,7 +12055,7 @@ void MainWindow::rebuildInspector() {
 
     QVBoxLayout* transport = addSection(QStringLiteral("Transport"))->body();
     InspectorSection* transformSection =
-        audioOnly ? nullptr : addSection(QStringLiteral("Transform"), true);
+        audioOnly ? nullptr : addSection(QStringLiteral("Transform"), false);
     QVBoxLayout* xform = transformSection ? transformSection->body() : nullptr;
     // Timeline controls only make sense for media. They live in a container that is
     // hidden for images, text, browser and solid sources.

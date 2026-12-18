@@ -1654,7 +1654,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
     toolsToggleBtn_ = new QPushButton(QStringLiteral("Tools ▾"), this);
     toolsToggleBtn_->setCheckable(true);
-    toolsToggleBtn_->setChecked(true);
+    toolsToggleBtn_->setChecked(false);
     topBar->addWidget(toolsToggleBtn_);
 
     root->addLayout(topBar);
@@ -1729,6 +1729,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     toolsRail_->setFixedWidth(266);
     toolsRail_->setStyleSheet(
         QStringLiteral("QFrame{background:#14171C;border:1px solid #262B33;border-radius:4px;}"));
+    toolsRail_->setVisible(false);
     auto* railLay = new QVBoxLayout(toolsRail_);
     railLay->setContentsMargins(8, 7, 8, 7);
     railLay->setSpacing(5);
