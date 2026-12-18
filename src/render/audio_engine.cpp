@@ -883,9 +883,8 @@ private:
         for (int i = 0; i < frames; ++i) {
             const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) %
                                                      kAsioQueueFrames);
-            const size_t master = static_cast<size_t>(std::clamp(asioMasterOutputPair_, 0, 31) * 2);
-            asioQueue_[master][slot] = left[i];
-            asioQueue_[master + 1][slot] = right[i];
+            asioQueue_[0][slot] = left[i];
+            asioQueue_[1][slot] = right[i];
             for (size_t pair = 0; pair < std::min(directCount, kMaxDirectOutputPairs); ++pair) {
                 if (!directL || !directR || !directActive_[pair]) continue;
                 asioQueue_[pair * 2][slot] = (*directL)[pair][static_cast<size_t>(i)];

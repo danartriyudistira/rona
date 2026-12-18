@@ -75,19 +75,15 @@ struct AsioBackend::Impl {
         if (!render || activeOutputChannels <= 0) return;
         std::array<float*, 64> outputs{};
         for (int i = 0; i < activeOutputChannels; ++i) {
-            const int slot = activeInputChannels + i;
-            const int physical = buffers[slot].channelNum;
-            outputs[static_cast<size_t>(physical)] =
-                renderScratch[static_cast<size_t>(physical)].data();
+            outputs[static_cast<size_t>(i)] = renderScratch[static_cast<size_t>(i)].data();
         }
-        render(user, outputs.data(), 64, activeBufferFrames);
+        render(user, outputs.data(), activeOutputChannels, activeBufferFrames);
 
         // ASIO drivers are allowed to expose integer PCM or float64 buffers. RONA's internal
         // mixer stays float32; convert here in the backend without allocating or locking.
         for (int channel = 0; channel < activeOutputChannels; ++channel) {
             const int bufferSlot = activeInputChannels + channel;
-            const int physical = buffers[bufferSlot].channelNum;
-            const float* source = renderScratch[static_cast<size_t>(physical)].data();
+            const float* source = renderScratch[static_cast<size_t>(channel)].data();
             void* destination = buffers[bufferSlot].buffers[index];
             switch (channelInfo[bufferSlot].type) {
             case ASIOSTFloat32LSB:
