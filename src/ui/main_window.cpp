@@ -10786,11 +10786,11 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
         if (builtInKind == "stutter") {
             layout->addWidget(new QLabel(QStringLiteral("Stutter Wet"), &dialog));
             stutterWet->setRange(0, 100);
-            stutterWet->setValue(static_cast<int>(builtInParams.value("wet", 1.0).get<double>() * 100.0));
+            stutterWet->setValue(static_cast<int>(builtInParams.value("wet", 1.0) * 100.0));
             layout->addWidget(stutterWet);
             layout->addWidget(new QLabel(QStringLiteral("Auto Chance"), &dialog));
             stutterChance->setRange(0, 100);
-            stutterChance->setValue(static_cast<int>(builtInParams.value("chance", 0.35).get<double>() * 100.0));
+            stutterChance->setValue(static_cast<int>(builtInParams.value("chance", 0.35) * 100.0));
             layout->addWidget(stutterChance);
         }
         auto* close = new QPushButton(QStringLiteral("Apply"), &dialog);
