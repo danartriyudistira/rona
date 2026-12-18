@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cstdio>
 #include <mutex>
 
 #include "host/ginclude.h"
@@ -21,6 +22,7 @@ extern AsioDrivers* asioDrivers;
 namespace rona::platform {
 
 struct AsioBackend::Impl {
+    static constexpr int kMaxRenderFrames = 4096;
     ASIOCallbacks callbacks{};
     ASIOBufferInfo buffers[64]{};
     ASIOChannelInfo channelInfo[64]{};
@@ -35,6 +37,7 @@ struct AsioBackend::Impl {
     void* user = nullptr;
     int activeOutputChannels = 0;
     int activeBufferFrames = 0;
+    std::array<std::array<float, kMaxRenderFrames>, 64> renderScratch{};
 
     static Impl* current;
 
@@ -69,14 +72,55 @@ struct AsioBackend::Impl {
     void process(ASIOInt32 index) noexcept {
         if (!render || activeOutputChannels <= 0) return;
         std::array<float*, 64> outputs{};
-        int floatChannels = 0;
         for (int i = 0; i < activeOutputChannels; ++i) {
-            ASIOChannelInfo& info = channelInfo[i];
-            if (info.type != ASIOSTFloat32LSB) return;
-            outputs[static_cast<size_t>(floatChannels++)] =
-                static_cast<float*>(buffers[i].buffers[index]);
+            outputs[static_cast<size_t>(i)] = renderScratch[static_cast<size_t>(i)].data();
         }
-        render(user, outputs.data(), floatChannels, activeBufferFrames);
+        render(user, outputs.data(), activeOutputChannels, activeBufferFrames);
+
+        // ASIO drivers are allowed to expose integer PCM or float64 buffers. RONA's internal
+        // mixer stays float32; convert here in the backend without allocating or locking.
+        for (int channel = 0; channel < activeOutputChannels; ++channel) {
+            const float* source = renderScratch[static_cast<size_t>(channel)].data();
+            void* destination = buffers[channel].buffers[index];
+            switch (channelInfo[channel].type) {
+            case ASIOSTFloat32LSB:
+                std::memcpy(destination, source,
+                            static_cast<size_t>(activeBufferFrames) * sizeof(float));
+                break;
+            case ASIOSTFloat64LSB: {
+                auto* out = static_cast<double*>(destination);
+                for (int i = 0; i < activeBufferFrames; ++i) out[i] = source[i];
+                break;
+            }
+            case ASIOSTInt16LSB: {
+                auto* out = static_cast<int16_t*>(destination);
+                for (int i = 0; i < activeBufferFrames; ++i)
+                    out[i] = static_cast<int16_t>(std::clamp(source[i], -1.0f, 1.0f) * 32767.0f);
+                break;
+            }
+            case ASIOSTInt24LSB: {
+                auto* out = static_cast<uint8_t*>(destination);
+                for (int i = 0; i < activeBufferFrames; ++i) {
+                    const int32_t sample = static_cast<int32_t>(
+                        std::clamp(source[i], -1.0f, 1.0f) * 8388607.0f);
+                    out[i * 3] = static_cast<uint8_t>(sample & 0xff);
+                    out[i * 3 + 1] = static_cast<uint8_t>((sample >> 8) & 0xff);
+                    out[i * 3 + 2] = static_cast<uint8_t>((sample >> 16) & 0xff);
+                }
+                break;
+            }
+            case ASIOSTInt32LSB: {
+                auto* out = static_cast<int32_t*>(destination);
+                for (int i = 0; i < activeBufferFrames; ++i)
+                    out[i] = static_cast<int32_t>(std::clamp(source[i], -1.0f, 1.0f) *
+                                                  2147483647.0f);
+                break;
+            }
+            default:
+                std::memset(destination, 0, static_cast<size_t>(activeBufferFrames) * 4);
+                break;
+            }
+        }
     }
 };
 
@@ -132,12 +176,16 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
 
     char name[256]{};
     std::strncpy(name, deviceName.c_str(), sizeof(name) - 1);
-    if (!asioDrivers->loadDriver(name)) return false;
+    if (!asioDrivers->loadDriver(name)) {
+        std::fprintf(stderr, "rona-asio: failed to load driver '%s'\n", name);
+        return false;
+    }
 
     ASIODriverInfo driverInfo{};
     driverInfo.asioVersion = 2;
     driverInfo.sysRef = nullptr;
     if (ASIOInit(&driverInfo) != ASE_OK) {
+        std::fprintf(stderr, "rona-asio: ASIOInit failed for '%s'\n", name);
         asioDrivers->removeCurrentDriver();
         return false;
     }
@@ -152,6 +200,7 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
         impl_->outputChannels <= 0 ||
         ASIOGetBufferSize(&impl_->minBuffer, &impl_->maxBuffer, &impl_->preferredBuffer,
                           &impl_->granularity) != ASE_OK) {
+        std::fprintf(stderr, "rona-asio: driver inquiry failed for '%s'\n", name);
         return fail();
     }
 
@@ -167,6 +216,11 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
                                                          : impl_->preferredBuffer,
                                static_cast<int>(impl_->minBuffer),
                                static_cast<int>(impl_->maxBuffer));
+    if (bufferFrames_ > Impl::kMaxRenderFrames) {
+        std::fprintf(stderr, "rona-asio: buffer %d exceeds backend limit %d\n", bufferFrames_,
+                     Impl::kMaxRenderFrames);
+        return fail();
+    }
     if (impl_->granularity > 0) {
         bufferFrames_ = std::max(static_cast<int>(impl_->minBuffer),
                                  bufferFrames_ - (bufferFrames_ % impl_->granularity));
@@ -205,7 +259,10 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
 
 bool AsioBackend::start() {
     if (!impl_ || deviceName_.empty()) return false;
-    if (ASIOStart() != ASE_OK) return false;
+    if (ASIOStart() != ASE_OK) {
+        std::fprintf(stderr, "rona-asio: ASIOStart failed\n");
+        return false;
+    }
     running_ = true;
     return true;
 }
