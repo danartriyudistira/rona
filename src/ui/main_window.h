@@ -408,6 +408,7 @@ private:
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;
     QComboBox* canvasPreset_ = nullptr;
+    QComboBox* masterOutputCombo_ = nullptr;
     /// Layer tab: controls for the selected layer (pan and column-trigger mode are only here).
     QWidget* layerPanel_ = nullptr;
     QWidget* groupPanel_ = nullptr;

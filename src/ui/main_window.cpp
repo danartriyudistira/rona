@@ -2114,6 +2114,43 @@ void MainWindow::buildUi() {
     sizeRow->addWidget(canvasHeight_, 1);
     canvasBody->addLayout(sizeRow);
 
+    auto* masterOutputRow = new QHBoxLayout();
+    auto* masterOutputLabel = new QLabel(QStringLiteral("Master Output"), compPage);
+    masterOutputLabel->setFixedWidth(76);
+    masterOutputLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    masterOutputCombo_ = new QComboBox(compPage);
+    const auto asioMasterChannels = render::AudioEngine::instance().asioOutputChannels();
+    for (size_t i = 0; i + 1 < asioMasterChannels.size(); i += 2) {
+        const int first = asioMasterChannels[i].index;
+        const int second = asioMasterChannels[i + 1].index;
+        masterOutputCombo_->addItem(QStringLiteral("ASIO Output %1/%2")
+                                         .arg(first + 1)
+                                         .arg(second + 1),
+                                     first / 2);
+    }
+    if (masterOutputCombo_->count() == 0) {
+        masterOutputCombo_->addItem(QStringLiteral("ASIO not active — configure in Preferences"),
+                                    -1);
+        masterOutputCombo_->setEnabled(false);
+    } else {
+        const int savedPair = Preferences::instance().audio.asioMasterOutputPair;
+        const int savedIndex = masterOutputCombo_->findData(savedPair);
+        masterOutputCombo_->setCurrentIndex(savedIndex >= 0 ? savedIndex : 0);
+    }
+    masterOutputRow->addWidget(masterOutputLabel);
+    masterOutputRow->addWidget(masterOutputCombo_, 1);
+    canvasBody->addLayout(masterOutputRow);
+    connect(masterOutputCombo_, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int index) {
+                if (!masterOutputCombo_ || index < 0) return;
+                const int pair = masterOutputCombo_->itemData(index).toInt();
+                if (pair < 0) return;
+                Preferences::instance().audio.asioMasterOutputPair = pair;
+                Preferences::instance().save();
+                setStatusNotice(QStringLiteral("Master output saved. Restart Rona to activate."),
+                                3.0);
+            });
+
     auto* compFxSection = new InspectorSection(QStringLiteral("Effects"), compPage);
     compLayout->addWidget(compFxSection);
     compEffectsBody_ = compFxSection->body();

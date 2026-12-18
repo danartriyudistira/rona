@@ -174,6 +174,9 @@ qt_add_executable(rona WIN32    src/main.cpp
 )
 
 target_include_directories(rona PRIVATE src)
+if(MSVC)
+    target_compile_options(rona PRIVATE /bigobj)
+endif()
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network rona-core rona-audio)
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
