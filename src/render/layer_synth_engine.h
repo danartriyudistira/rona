@@ -31,6 +31,13 @@ struct LayerTrackSpec {
     float volume = 1.0f; ///< includes Layer M, Layer A, Crossfader, Solo/Bypass, Audio Bus gain
     float pan = 0.0f;    ///< includes Layer Pan + Clip Pan + Audio Bus Pan
     bool receiveHardwareMidi = false;
+    int directOutputPair = -1; ///< optional ASIO stereo pair; -1 accumulates into master
+};
+
+struct LayerAudioOutputStem {
+    int pair = -1;
+    float* left = nullptr;
+    float* right = nullptr;
 };
 
 /// Sample-timestamped live MIDI event captured on the 48 kHz audio thread for DAW Clip Overdub.
@@ -87,7 +94,8 @@ public:
     /// Also publishes per-clip FFT energy for active MIDI clips into `outClipPeaks`.
     int renderBlock(float* ioMixL, float* ioMixR, int frames, float masterGain,
                     std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
-                    const LayerMediaStem* mediaStems = nullptr, size_t mediaStemCount = 0);
+                    const LayerMediaStem* mediaStems = nullptr, size_t mediaStemCount = 0,
+                    LayerAudioOutputStem* directStems = nullptr, size_t directStemCount = 0);
 
 private:
     struct Impl;

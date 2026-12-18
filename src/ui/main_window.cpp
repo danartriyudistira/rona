@@ -7516,6 +7516,7 @@ void MainWindow::syncAudioEngine() {
         float pan = 0.0f;
         int layerIndex = -1;
         bool routeToLayerFx = false;
+        int directOutputPair = -1;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -7566,8 +7567,12 @@ void MainWindow::syncAudioEngine() {
                 audioComp->layers[l], performanceCrossfader, 1.0f, &*slot, anySolo);
             // Route into the layer's audio bus. Bus settings are performance controls, so they
             // come from the live composition even when the program is a Studio snapshot.
-            const core::LayerGain gain = core::routeThroughAudioBus(
-                baseGain, comp_.audio_buses, audioComp->layers[l].audio_output);
+            const int directPair = core::directAudioOutputPair(audioComp->layers[l].audio_output);
+            const core::LayerGain gain = directPair >= 0
+                                             ? baseGain
+                                             : core::routeThroughAudioBus(
+                                                   baseGain, comp_.audio_buses,
+                                                   audioComp->layers[l].audio_output);
             active.back().volume = gain.audio;
             active.back().pan = gain.pan;
             // Native clips always get an engine voice: the engine owns the playhead, so
@@ -7582,11 +7587,11 @@ void MainWindow::syncAudioEngine() {
                 }
             }
             if (!core::isPureMidiClipSource(slot->source) &&
-                !slot->midi_clip.mute_media_audio &&
-                (nativeMedia || forceStretch || layerHasActiveFx ||
-                 core::clipNeedsStretch(*slot))) {
-                pending.push_back({&*slot, generation, gain.audio, gain.pan,
-                                   static_cast<int>(l), layerHasActiveFx});
+                 !slot->midi_clip.mute_media_audio &&
+                 (nativeMedia || directPair >= 0 || forceStretch || layerHasActiveFx ||
+                  core::clipNeedsStretch(*slot))) {
+                 pending.push_back({&*slot, generation, gain.audio, gain.pan,
+                                    static_cast<int>(l), layerHasActiveFx, directPair});
             }
         }
     }
@@ -7693,10 +7698,15 @@ void MainWindow::syncAudioEngine() {
                 }
                 const core::LayerGain baseGain =
                     core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
-                const core::LayerGain routedGain =
-                    core::routeThroughAudioBus(baseGain, comp_.audio_buses, lay.audio_output);
+                 const int directPair = core::directAudioOutputPair(lay.audio_output);
+                 const core::LayerGain routedGain = directPair >= 0
+                                                        ? baseGain
+                                                        : core::routeThroughAudioBus(
+                                                              baseGain, comp_.audio_buses,
+                                                              lay.audio_output);
                 hashFloat(syncHash, routedGain.audio);
                 hashFloat(syncHash, routedGain.pan);
+                hashMix(syncHash, static_cast<uint64_t>(directPair + 1));
                 hashMix(syncHash, (static_cast<int>(l) == selectedLayer_) ? 1 : 0);
             }
 
@@ -7753,10 +7763,15 @@ void MainWindow::syncAudioEngine() {
                     }
                     const core::LayerGain baseGain =
                         core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
-                    const core::LayerGain routedGain =
-                        core::routeThroughAudioBus(baseGain, comp_.audio_buses, lay.audio_output);
-                    tr.volume = routedGain.audio;
-                    tr.pan = routedGain.pan;
+                     const int directPair = core::directAudioOutputPair(lay.audio_output);
+                     const core::LayerGain routedGain = directPair >= 0
+                                                            ? baseGain
+                                                            : core::routeThroughAudioBus(
+                                                                  baseGain, comp_.audio_buses,
+                                                                  lay.audio_output);
+                     tr.volume = routedGain.audio;
+                     tr.pan = routedGain.pan;
+                     tr.directOutputPair = directPair;
                     tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
                     layerTracks.push_back(std::move(tr));
                 }
@@ -7841,6 +7856,7 @@ void MainWindow::syncAudioEngine() {
         spec.clockMode = static_cast<int>(item.clip->play_mode);
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
+        spec.directOutputPair = item.directOutputPair;
         specs.push_back(std::move(spec));
     }
 
@@ -10450,8 +10466,13 @@ void MainWindow::refreshLayerPanel() {
         for (size_t i = 0; i < buses.size(); ++i)
             layerAudioOutCombo_->addItem(QString::fromStdString(buses[i].name),
                                          static_cast<int>(i + 1));
-        const int index = layerAudioOutCombo_->findData(
-            static_cast<int>(std::min<size_t>(layer.audio_output, buses.size() + 1)));
+        for (int pair = 0; pair < 8; ++pair) {
+            const int first = pair * 2 + 1;
+            layerAudioOutCombo_->addItem(
+                QStringLiteral("Direct Ch %1/%2").arg(first).arg(first + 1),
+                static_cast<int>(core::kDirectAudioOutputBase + pair));
+        }
+        const int index = layerAudioOutCombo_->findData(static_cast<int>(layer.audio_output));
         layerAudioOutCombo_->setCurrentIndex(index >= 0 ? index : 0);
     }
     if (layerInstrumentCombo_) {

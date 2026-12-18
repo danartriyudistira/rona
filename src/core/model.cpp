@@ -484,7 +484,9 @@ void from_json(const json& j, Composition& v) {
     if (const auto it = j.find("audio_buses"); it != j.end() && it->is_array())
         v.audio_buses = it->get<std::vector<AudioBus>>();
     for (Layer& layer : v.layers)
-        if (layer.audio_output > v.audio_buses.size()) layer.audio_output = 0;
+        if (layer.audio_output > v.audio_buses.size() &&
+            !isDirectAudioOutput(layer.audio_output))
+            layer.audio_output = 0;
     v.reactivity = value_or<float>(j, "reactivity", 1.0f);
     v.launch_quantise =
         launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));

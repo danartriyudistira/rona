@@ -373,7 +373,8 @@ std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
 int LayerSynthEngine::renderBlock(
     float* ioMixL, float* ioMixR, int frames, float masterGain,
     std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
-    const LayerMediaStem* mediaStems, size_t mediaStemCount) {
+    const LayerMediaStem* mediaStems, size_t mediaStemCount,
+    LayerAudioOutputStem* directStems, size_t directStemCount) {
     Impl& d = *impl_;
     if (!ioMixL || !ioMixR || frames <= 0) return 0;
     const int nFrames = std::min(frames, d.maxBlock);
@@ -827,8 +828,15 @@ int LayerSynthEngine::renderBlock(
             const float sL = d.trackL[idx];
             const float sR = d.trackR[idx];
             trackPeak = std::max(trackPeak, std::max(std::fabs(sL), std::fabs(sR)));
-            ioMixL[idx] += sL * gL;
-            ioMixR[idx] += sR * gR;
+            if (tr.directOutputPair >= 0 &&
+                static_cast<size_t>(tr.directOutputPair) < directStemCount && directStems &&
+                directStems[tr.directOutputPair].left && directStems[tr.directOutputPair].right) {
+                directStems[tr.directOutputPair].left[idx] += sL * gL;
+                directStems[tr.directOutputPair].right[idx] += sR * gR;
+            } else {
+                ioMixL[idx] += sL * gL;
+                ioMixR[idx] += sR * gR;
+            }
         }
 
         if (trackPeak < 1e-5f) {

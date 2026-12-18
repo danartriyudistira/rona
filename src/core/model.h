@@ -221,6 +221,18 @@ struct AudioBus {
     bool operator==(const AudioBus&) const = default;
 };
 
+/// Extended values for Layer::audio_output. Values below this range remain the legacy
+/// Master(0)/Bus(1..N) routing and therefore remain compatible with older projects.
+constexpr size_t kDirectAudioOutputBase = 1000;
+inline bool isDirectAudioOutput(size_t output) {
+    return output >= kDirectAudioOutputBase && output < kDirectAudioOutputBase + 32;
+}
+inline int directAudioOutputPair(size_t output) {
+    return isDirectAudioOutput(output)
+               ? static_cast<int>(output - kDirectAudioOutputBase)
+               : -1;
+}
+
 struct Layer {
     std::string name;
     float opacity = 1.0f; ///< V: video opacity

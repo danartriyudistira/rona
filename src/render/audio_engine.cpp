@@ -448,7 +448,8 @@ private:
                 testToneSamples_.fetch_sub(frames, std::memory_order_relaxed);
             }
 
-            pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp);
+                pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp,
+                          &directL_, &directR_, kMaxDirectOutputPairs);
 
             timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
             next += std::chrono::microseconds(static_cast<long long>(kBlockFrames) *
@@ -471,6 +472,15 @@ private:
                      float* voiceR) {
         std::fill(mixL, mixL + frames, 0.0f);
         std::fill(mixR, mixR + frames, 0.0f);
+        for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
+            std::fill_n(directL_[pair].data(), frames, 0.0f);
+            std::fill_n(directR_[pair].data(), frames, 0.0f);
+        }
+        std::array<LayerAudioOutputStem, kMaxDirectOutputPairs> directStems{};
+        for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
+            directStems[pair] = {static_cast<int>(pair), directL_[pair].data(),
+                                 directR_[pair].data()};
+        }
 
         // Audible transport metronome. It is generated on the audio thread, not the UI
         // timer, so it remains sample-stable while the window is resized or busy.
@@ -563,6 +573,14 @@ private:
                         mixR[i] += voiceR[i] * gr;
                     }
                 }
+            } else if (spec.directOutputPair >= 0 &&
+                       static_cast<size_t>(spec.directOutputPair) < kMaxDirectOutputPairs) {
+                float* dstL = directL_[static_cast<size_t>(spec.directOutputPair)].data();
+                float* dstR = directR_[static_cast<size_t>(spec.directOutputPair)].data();
+                for (int i = 0; i < frames; ++i) {
+                    dstL[i] += voiceL[i] * gl;
+                    dstR[i] += voiceR[i] * gr;
+                }
             } else {
                 for (int i = 0; i < frames; ++i) {
                     mixL[i] += voiceL[i] * gl;
@@ -590,8 +608,10 @@ private:
 
         // Mix DAW Layer Instruments (Built-in Synths/Drums & VST Instruments + Layer Audio FX).
         layerClipFftScratch_.clear();
-        active += layerSynth_.renderBlock(mixL, mixR, frames, scene.master, layerClipFftScratch_,
-                                          usedStems > 0 ? mediaStems.data() : nullptr, usedStems);
+        active += layerSynth_.renderBlock(
+            mixL, mixR, frames, scene.master, layerClipFftScratch_,
+            usedStems > 0 ? mediaStems.data() : nullptr, usedStems, directStems.data(),
+            directStems.size());
 
         float peak = 0.0f;
         for (int i = 0; i < frames; ++i) {
@@ -758,7 +778,10 @@ private:
         replaceExternalPlayheads(seconds);
     }
 
-    void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp) {
+    void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp,
+                   const std::array<std::array<float, kBlockFrames>, 32>* directL = nullptr,
+                   const std::array<std::array<float, kBlockFrames>, 32>* directR = nullptr,
+                   size_t directCount = 0) {
         if (dump_) {
             // Diagnostic capture of exactly what the engine hands to OBS.
             dumpScratch_.resize(static_cast<size_t>(frames) * 2);
@@ -770,7 +793,7 @@ private:
                         dumpScratch_.size(), dump_);
         }
         if (asioActive_.load(std::memory_order_acquire)) {
-            enqueueAsio(left, right, frames);
+            enqueueAsio(left, right, frames, directL, directR, directCount);
             return;
         }
         if (!bus_) return;
@@ -803,19 +826,21 @@ private:
         for (int i = 0; i < copied; ++i) {
             const size_t slot = static_cast<size_t>((read + static_cast<uint64_t>(i)) %
                                                      kAsioQueueFrames);
-            if (outputs[0]) outputs[0][i] = asioQueueL_[slot];
-            if (channels > 1 && outputs[1]) outputs[1][i] = asioQueueR_[slot];
+            for (int channel = 0; channel < channels; ++channel)
+                if (outputs[channel]) outputs[channel][i] =
+                    channel < static_cast<int>(asioQueue_.size()) ? asioQueue_[channel][slot] : 0.0f;
         }
         for (int i = copied; i < frames; ++i) {
-            if (outputs[0]) outputs[0][i] = 0.0f;
-            if (channels > 1 && outputs[1]) outputs[1][i] = 0.0f;
+            for (int channel = 0; channel < channels; ++channel)
+                if (outputs[channel]) outputs[channel][i] = 0.0f;
         }
-        for (int channel = 2; channel < channels; ++channel)
-            if (outputs[channel]) std::fill_n(outputs[channel], frames, 0.0f);
         asioRead_.store(read + static_cast<uint64_t>(copied), std::memory_order_release);
     }
 
-    void enqueueAsio(const float* left, const float* right, int frames) noexcept {
+    void enqueueAsio(const float* left, const float* right, int frames,
+                     const std::array<std::array<float, kBlockFrames>, 32>* directL,
+                     const std::array<std::array<float, kBlockFrames>, 32>* directR,
+                     size_t directCount) noexcept {
         if (!left || !right || frames <= 0) return;
         const uint64_t read = asioRead_.load(std::memory_order_acquire);
         const uint64_t write = asioWrite_.load(std::memory_order_relaxed);
@@ -827,8 +852,13 @@ private:
         for (int i = 0; i < frames; ++i) {
             const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) %
                                                      kAsioQueueFrames);
-            asioQueueL_[slot] = left[i];
-            asioQueueR_[slot] = right[i];
+            asioQueue_[0][slot] = left[i];
+            asioQueue_[1][slot] = right[i];
+            for (size_t pair = 0; pair < std::min(directCount, kMaxDirectOutputPairs); ++pair) {
+                if (!directL || !directR) break;
+                asioQueue_[pair * 2][slot] = (*directL)[pair][static_cast<size_t>(i)];
+                asioQueue_[pair * 2 + 1][slot] = (*directR)[pair][static_cast<size_t>(i)];
+            }
         }
         asioWrite_.store(write + static_cast<uint64_t>(frames), std::memory_order_release);
     }
@@ -925,9 +955,11 @@ private:
     std::string monitorDevice_;
     platform::AsioBackend asio_;
     std::atomic<bool> asioActive_{false};
+    static constexpr size_t kMaxDirectOutputPairs = 32;
     static constexpr uint64_t kAsioQueueFrames = 8192;
-    std::array<float, kAsioQueueFrames> asioQueueL_{};
-    std::array<float, kAsioQueueFrames> asioQueueR_{};
+    std::array<std::array<float, kAsioQueueFrames>, kMaxDirectOutputPairs * 2> asioQueue_{};
+    std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directL_{};
+    std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directR_{};
     std::atomic<uint64_t> asioRead_{0};
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};

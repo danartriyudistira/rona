@@ -35,6 +35,7 @@ struct AudioClipSpec {
     int clockMode = 0;       ///< core::ClockMode numeric value
     int layerIndex = -1;     ///< owning layer index when routed through Layer Audio FX
     bool routeToLayerFx = false; ///< true when this clip's audio should pass through Layer Audio FX
+    int directOutputPair = -1; ///< optional ASIO stereo pair; -1 keeps the master/bus path
 };
 
 struct AudioClipStatus {
