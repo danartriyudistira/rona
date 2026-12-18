@@ -1812,10 +1812,10 @@ void MainWindow::buildUi() {
     fftLabel->setAlignment(Qt::AlignCenter);
     fftLabel->setStyleSheet(QStringLiteral("color:#C8C8CE;font-size:9px;font-weight:600;"));
     layerTransport->addWidget(fftLabel);
-    auto* fftGain = new QSlider(Qt::Vertical, this);
+    auto* fftGain = new QSlider(Qt::Horizontal, this);
     fftGain->setRange(0, 200);
     fftGain->setValue(100);
-    fftGain->setFixedSize(20, 28);
+    fftGain->setFixedSize(78, 20);
     fftGain->setToolTip(QStringLiteral("FFT modulation gain"));
     layerTransport->addWidget(fftGain);
     connect(fftGain, &QSlider::valueChanged, this, [this](int value) {
