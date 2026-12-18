@@ -15,9 +15,10 @@
 #include "common/asio.h"
 #include "host/asiodrivers.h"
 
-namespace rona::platform {
-
+// Defined by the Steinberg host helper in the global namespace.
 extern AsioDrivers* asioDrivers;
+
+namespace rona::platform {
 
 struct AsioBackend::Impl {
     ASIOCallbacks callbacks{};
