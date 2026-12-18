@@ -206,6 +206,28 @@ public:
     }
 
     bool running() const { return running_.load(); }
+    bool submitNodeGraphAudio(const float* left, const float* right, int frames) {
+        if (!asioActive_.load(std::memory_order_acquire) || !left || !right || frames <= 0)
+            return false;
+        constexpr uint64_t kQueue = kNodeGraphQueueFrames;
+        std::lock_guard<std::mutex> lock(nodeGraphMutex_);
+        if (static_cast<uint64_t>(frames) > kQueue) return false;
+        uint64_t read = nodeGraphRead_;
+        const uint64_t write = nodeGraphWrite_;
+        const uint64_t used = write - read;
+        if (used + static_cast<uint64_t>(frames) > kQueue) {
+            read = write + static_cast<uint64_t>(frames) - kQueue;
+            nodeGraphRead_ = read;
+            nodeGraphDropped_.fetch_add(1, std::memory_order_relaxed);
+        }
+        for (int i = 0; i < frames; ++i) {
+            const size_t slot = static_cast<size_t>((write + static_cast<uint64_t>(i)) % kQueue);
+            nodeGraphQueueL_[slot] = left[i];
+            nodeGraphQueueR_[slot] = right[i];
+        }
+        nodeGraphWrite_ = write + static_cast<uint64_t>(frames);
+        return true;
+    }
     bool switchBackend(const std::string& backend) {
         if (!running_.load()) return false;
         if (backend == "obs") {
@@ -487,6 +509,8 @@ private:
                     std::fill(directR_[pair].begin(), directR_[pair].end(), 0.0f);
                 }
             }
+
+            consumeNodeGraphAudio(mixL.data(), mixR.data(), kBlockFrames);
 
             // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
             // is audible even when no clip is playing.
@@ -875,6 +899,20 @@ private:
         if (!obs_source_audio_pending(bus_)) lastConsumed_.store(nowSecondsImpl());
     }
 
+    void consumeNodeGraphAudio(float* left, float* right, int frames) {
+        if (!left || !right || frames <= 0) return;
+        std::lock_guard<std::mutex> lock(nodeGraphMutex_);
+        const uint64_t available = nodeGraphWrite_ - nodeGraphRead_;
+        const int copied = static_cast<int>(std::min<uint64_t>(available, frames));
+        for (int i = 0; i < copied; ++i) {
+            const size_t slot = static_cast<size_t>((nodeGraphRead_ + static_cast<uint64_t>(i)) %
+                                                     kNodeGraphQueueFrames);
+            left[i] += nodeGraphQueueL_[slot];
+            right[i] += nodeGraphQueueR_[slot];
+        }
+        nodeGraphRead_ += static_cast<uint64_t>(copied);
+    }
+
     static void asioRenderThunk(void* user, float* const* outputs, int channels,
                                 int frames) noexcept {
         if (user) static_cast<Engine*>(user)->renderAsio(outputs, channels, frames);
@@ -1059,6 +1097,13 @@ private:
     std::atomic<uint64_t> asioDropped_{0};
     std::atomic<uint64_t> asioUnderruns_{0};
     double asioReadPhase_ = 0.0; ///< ASIO callback thread only; fractional 48k→device-rate position
+    static constexpr uint64_t kNodeGraphQueueFrames = 65536;
+    std::array<float, kNodeGraphQueueFrames> nodeGraphQueueL_{};
+    std::array<float, kNodeGraphQueueFrames> nodeGraphQueueR_{};
+    mutable std::mutex nodeGraphMutex_;
+    uint64_t nodeGraphRead_ = 0;
+    uint64_t nodeGraphWrite_ = 0;
+    std::atomic<uint64_t> nodeGraphDropped_{0};
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};
     std::atomic<bool> metronomeEnabled_{false};
@@ -1134,6 +1179,17 @@ bool AudioEngine::switchBackend(const std::string& backend) {
     return engine().switchBackend(backend);
 #else
     (void)backend;
+    return false;
+#endif
+}
+
+bool AudioEngine::submitNodeGraphAudio(const float* left, const float* right, int frames) {
+#if defined(RONA_HAVE_OBS)
+    return engine().submitNodeGraphAudio(left, right, frames);
+#else
+    (void)left;
+    (void)right;
+    (void)frames;
     return false;
 #endif
 }

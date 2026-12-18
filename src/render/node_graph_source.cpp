@@ -1,4 +1,5 @@
 #include "render/node_graph_source.h"
+#include "render/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <algorithm>
@@ -3975,6 +3976,8 @@ void nodeRender(void* p, gs_effect_t*) {
 
 void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right,
                     uint64_t timestamp) {
+    if (render::AudioEngine::instance().submitNodeGraphAudio(left, right, AUDIO_OUTPUT_FRAMES))
+        return;
     struct obs_source_audio audio{};
     audio.data[0] = reinterpret_cast<const uint8_t*>(left);
     audio.data[1] = reinterpret_cast<const uint8_t*>(right);

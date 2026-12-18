@@ -83,6 +83,9 @@ public:
     void shutdown();
     bool running() const;
     bool switchBackend(const std::string& backend);
+    /// Mixes an audio Node Graph block into the same ASIO/Composition Master path.
+    /// OBS remains the fallback sink when ASIO is not active.
+    bool submitNodeGraphAudio(const float* left, const float* right, int frames);
     void setMasterOutputPair(int pair);
     bool asioActive() const;
     std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
