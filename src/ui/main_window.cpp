@@ -8804,7 +8804,7 @@ void MainWindow::resetProject() {
 void MainWindow::openProject() {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Open project"), QString(),
-        QStringLiteral("Rona project (*.rona *.syntetika);;All files (*)"));
+        QStringLiteral("Rona project (*.rona);;All files (*)"));
     if (path.isEmpty()) return;
     openProjectPath(path);
 }
@@ -9468,10 +9468,9 @@ void MainWindow::saveProject(bool saveAs) {
     if (saveAs || path.isEmpty()) {
         path = QFileDialog::getSaveFileName(
             this, QStringLiteral("Save project"), QStringLiteral("Untitled.rona"),
-            QStringLiteral("Rona project (*.rona *.syntetika)"));
+             QStringLiteral("Rona project (*.rona)"));
         if (path.isEmpty()) return;
-        if (!path.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive) &&
-            !path.endsWith(QStringLiteral(".syntetika"), Qt::CaseInsensitive))
+        if (!path.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive))
             path += QStringLiteral(".rona");
     }
 

@@ -81,7 +81,7 @@ TEST_CASE("project save/load round-trips composition and media") {
         std::ofstream file(media, std::ios::binary);
         file << "fake video bytes";
     }
-    const fs::path project = dir / "test.syntetika";
+    const fs::path project = dir / "test.rona";
 
     auto comp = Composition::create_default();
     Clip clip;
@@ -590,7 +590,7 @@ TEST_CASE("project packages a local html page for browser clips") {
     layer.clips.push_back(clip);
     comp.layers.push_back(layer);
 
-    const fs::path project = dir / "html.syntetika";
+    const fs::path project = dir / "html.rona";
     const auto saved = saveProject(project.string(), comp);
     REQUIRE(saved.ok);
 
@@ -658,7 +658,7 @@ TEST_CASE("project packages a cables export and its patch file") {
     layer.clips.push_back(clip);
     comp.layers.push_back(layer);
 
-    const fs::path project = dir / "cables.syntetika";
+    const fs::path project = dir / "cables.rona";
     const auto saved = saveProject(project.string(), comp);
     REQUIRE(saved.ok);
 
@@ -765,7 +765,7 @@ TEST_CASE("project packaging carries an HTML page with its assets") {
                              {"height", 720}}}};
     comp.layers[0].clips[0] = clip;
 
-    const fs::path project = dir / "page.syntetika";
+    const fs::path project = dir / "page.rona";
     const auto saved = saveProject(project.string(), comp);
     REQUIRE(saved.ok);
 
@@ -1839,7 +1839,7 @@ TEST_CASE("node graph source settings survive project save/load") {
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
-    const fs::path project = dir / "nodes.syntetika";
+    const fs::path project = dir / "nodes.rona";
 
     Composition comp = Composition::create_default();
     Clip clip;

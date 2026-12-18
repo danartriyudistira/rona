@@ -341,6 +341,10 @@ bool zipAdd(mz_zip_archive& zip, const std::string& name, const void* data, size
 ProjectResult saveProject(const std::string& path, const Composition& comp,
                           const ThumbnailMap* thumbnails) {
     ProjectResult result;
+    if (fs::path(path).extension() != ".rona") {
+        result.error = "RONA projects must use the .rona extension";
+        return result;
+    }
 
     json composition = comp;
     std::map<std::string, std::string> rewrite;
@@ -455,10 +459,14 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
 ProjectResult loadProject(const std::string& path, Composition& comp,
                           ThumbnailMap* thumbnails) {
     ProjectResult result;
+    if (fs::path(path).extension() != ".rona") {
+        result.error = "RONA projects must use the .rona extension";
+        return result;
+    }
 
     mz_zip_archive zip{};
     if (!mz_zip_reader_init_file(&zip, path.c_str(), 0)) {
-        result.error = "not a .syntetika archive: " + path;
+        result.error = "not a .rona archive: " + path;
         return result;
     }
 
