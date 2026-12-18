@@ -2465,6 +2465,23 @@ void MainWindow::buildUi() {
         grid->addWidget(afxText, 8, 0);
         grid->addLayout(afxRow, 8, 1, 1, 2);
 
+        layerAudioFxList_ = new QListWidget(layerPanel_);
+        layerAudioFxList_->setMaximumHeight(74);
+        grid->addWidget(layerAudioFxList_, 9, 1, 1, 2);
+        auto* afxButtons = new QHBoxLayout();
+        layerAudioFxRemoveBtn_ = new QPushButton(QStringLiteral("Remove"), layerPanel_);
+        layerAudioFxMoveUpBtn_ = new QPushButton(QStringLiteral("Up"), layerPanel_);
+        layerAudioFxMoveDownBtn_ = new QPushButton(QStringLiteral("Down"), layerPanel_);
+        layerAudioFxBypassBtn_ = new QPushButton(QStringLiteral("Bypass"), layerPanel_);
+        for (auto* button : {layerAudioFxRemoveBtn_, layerAudioFxMoveUpBtn_,
+                             layerAudioFxMoveDownBtn_, layerAudioFxBypassBtn_})
+            button->setFixedHeight(18);
+        afxButtons->addWidget(layerAudioFxRemoveBtn_);
+        afxButtons->addWidget(layerAudioFxMoveUpBtn_);
+        afxButtons->addWidget(layerAudioFxMoveDownBtn_);
+        afxButtons->addWidget(layerAudioFxBypassBtn_);
+        grid->addLayout(afxButtons, 10, 1, 1, 2);
+
         layerBody->addLayout(grid);
 
         auto* layerActions = new QHBoxLayout();
@@ -2600,7 +2617,7 @@ void MainWindow::buildUi() {
                 fx.plugin_path = file.toStdString();
                 fx.plugin_name = QFileInfo(file).completeBaseName().toStdString();
                 fx.enabled = true;
-                l.audio_effects = {fx};
+                l.audio_effects.push_back(fx);
             });
             commitUndo(true);
             refreshLayerPanel();
@@ -2614,22 +2631,57 @@ void MainWindow::buildUi() {
                     }
                     editLayer([&](core::Layer& l) {
                         if (token == QStringLiteral("none")) {
-                            l.audio_effects.clear();
+                            return;
                         } else if (token.startsWith(QStringLiteral("vst:"))) {
                             core::LayerAudioFxSpec fx;
                             fx.kind = "vst";
                             fx.plugin_path = token.mid(4).toStdString();
                             fx.plugin_name = layerAudioFxCombo_->itemText(index).toStdString();
-                            l.audio_effects = {fx};
+                            l.audio_effects.push_back(fx);
                         } else {
                             core::LayerAudioFxSpec fx;
                             fx.kind = token.toStdString();
-                            l.audio_effects = {fx};
+                            l.audio_effects.push_back(fx);
                         }
                     });
                     commitUndo(true);
                     refreshLayerPanel();
                 });
+        auto editAudioFx = [this](const std::function<void(std::vector<core::LayerAudioFxSpec>&,
+                                                            int)>& fn) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (selectedLayer_ < 0 || selectedLayer_ >= static_cast<int>(comp_.layers.size()) ||
+                !layerAudioFxList_)
+                return;
+            fn(comp_.layers[static_cast<size_t>(selectedLayer_)].audio_effects,
+               layerAudioFxList_->currentRow());
+        };
+        connect(layerAudioFxRemoveBtn_, &QPushButton::clicked, this, [this, editAudioFx] {
+            editAudioFx([](auto& list, int row) {
+                if (row >= 0 && row < static_cast<int>(list.size()))
+                    list.erase(list.begin() + row);
+            });
+            refreshLayerPanel();
+        });
+        connect(layerAudioFxMoveUpBtn_, &QPushButton::clicked, this, [this, editAudioFx] {
+            editAudioFx([](auto& list, int row) {
+                if (row > 0) std::swap(list[static_cast<size_t>(row)], list[static_cast<size_t>(row - 1)]);
+            });
+            refreshLayerPanel();
+        });
+        connect(layerAudioFxMoveDownBtn_, &QPushButton::clicked, this, [this, editAudioFx] {
+            editAudioFx([](auto& list, int row) {
+                if (row >= 0 && row + 1 < static_cast<int>(list.size()))
+                    std::swap(list[static_cast<size_t>(row)], list[static_cast<size_t>(row + 1)]);
+            });
+            refreshLayerPanel();
+        });
+        connect(layerAudioFxBypassBtn_, &QPushButton::clicked, this, [this, editAudioFx] {
+            editAudioFx([](auto& list, int row) {
+                if (row >= 0 && row < static_cast<int>(list.size())) list[static_cast<size_t>(row)].enabled = !list[static_cast<size_t>(row)].enabled;
+            });
+            refreshLayerPanel();
+        });
         connect(layerAudioFxVstBtn_, &QPushButton::clicked, this, browseLayerVstFx);
         connect(layerAudioFxGuiBtn_, &QPushButton::clicked, this, [this] {
             std::string pluginPath;
@@ -10594,6 +10646,24 @@ void MainWindow::refreshLayerPanel() {
                 layerAudioFxCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
             }
         }
+    }
+    if (layerAudioFxList_) {
+        const QSignalBlocker blockFxList(layerAudioFxList_);
+        layerAudioFxList_->clear();
+        for (const auto& fx : layer.audio_effects) {
+            QString label = fx.kind == "vst" && !fx.plugin_name.empty()
+                                ? QString::fromStdString(fx.plugin_name)
+                                : QString::fromStdString(fx.kind);
+            if (!fx.enabled) label += QStringLiteral(" (Bypassed)");
+            layerAudioFxList_->addItem(label);
+        }
+        const bool hasFx = !layer.audio_effects.empty();
+        if (layerAudioFxRemoveBtn_) layerAudioFxRemoveBtn_->setEnabled(hasFx);
+        if (layerAudioFxMoveUpBtn_)
+            layerAudioFxMoveUpBtn_->setEnabled(hasFx && layerAudioFxList_->currentRow() > 0);
+        if (layerAudioFxMoveDownBtn_)
+            layerAudioFxMoveDownBtn_->setEnabled(hasFx && layerAudioFxList_->currentRow() + 1 < layerAudioFxList_->count());
+        if (layerAudioFxBypassBtn_) layerAudioFxBypassBtn_->setEnabled(hasFx);
     }
     if (layerAudioFxGuiBtn_) {
         layerAudioFxGuiBtn_->setVisible(!layer.audio_effects.empty() &&

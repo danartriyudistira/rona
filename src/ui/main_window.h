@@ -425,6 +425,11 @@ private:
     QPushButton* layerVstBrowseBtn_ = nullptr;
     QPushButton* layerVstGuiBtn_ = nullptr;
     QComboBox* layerAudioFxCombo_ = nullptr;
+    QListWidget* layerAudioFxList_ = nullptr;
+    QPushButton* layerAudioFxRemoveBtn_ = nullptr;
+    QPushButton* layerAudioFxMoveUpBtn_ = nullptr;
+    QPushButton* layerAudioFxMoveDownBtn_ = nullptr;
+    QPushButton* layerAudioFxBypassBtn_ = nullptr;
     QPushButton* layerAudioFxVstBtn_ = nullptr;
     QPushButton* layerAudioFxGuiBtn_ = nullptr;
     double nextMidiPollAt_ = 0.0;
