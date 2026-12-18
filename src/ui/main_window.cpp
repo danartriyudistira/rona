@@ -2468,7 +2468,6 @@ void MainWindow::buildUi() {
         layerAudioFxGuiBtn_->setEnabled(false);
         afxRow->addWidget(layerAudioFxAddBtn_, 1);
         afxRow->addWidget(layerAudioFxVstBtn_);
-        afxRow->addWidget(layerAudioFxGuiBtn_);
         grid->addWidget(afxText, 8, 0);
         grid->addLayout(afxRow, 8, 1, 1, 2);
 
@@ -2487,6 +2486,7 @@ void MainWindow::buildUi() {
         afxButtons->addWidget(layerAudioFxMoveUpBtn_);
         afxButtons->addWidget(layerAudioFxMoveDownBtn_);
         afxButtons->addWidget(layerAudioFxBypassBtn_);
+        afxButtons->addWidget(layerAudioFxGuiBtn_);
         grid->addLayout(afxButtons, 10, 1, 1, 2);
 
         auto* addMenu = new QMenu(layerAudioFxAddBtn_);
