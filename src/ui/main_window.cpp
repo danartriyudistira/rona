@@ -2624,12 +2624,17 @@ void MainWindow::buildUi() {
 
         auto browseLayerVstFx = [this, editLayer]() {
             if (selectedLayer_ < 0) return;
-            QFileDialog dialog(this, QStringLiteral("Load Layer VST Audio Effect"),
-                               QStringLiteral("C:/Program Files/Common Files/VST3"));
-            dialog.setFileMode(QFileDialog::ExistingFileOrDirectory);
-            dialog.setNameFilter(QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
-            if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
-            const QString file = dialog.selectedFiles().front();
+            QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Load Layer VST Audio Effect"),
+                QStringLiteral("C:/Program Files/Common Files/VST3"),
+                QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+            // Windows VST3 bundles are directories. If no file was selected, offer the
+            // directory picker as a second step so both .dll and .vst3 formats work.
+            if (file.isEmpty())
+                file = QFileDialog::getExistingDirectory(
+                    this, QStringLiteral("Select VST3 bundle"),
+                    QStringLiteral("C:/Program Files/Common Files/VST3"));
+            if (file.isEmpty()) return;
             if (file.isEmpty()) return;
             editLayer([&](core::Layer& l) {
                 core::LayerAudioFxSpec fx;
