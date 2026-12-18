@@ -2624,10 +2624,12 @@ void MainWindow::buildUi() {
 
         auto browseLayerVstFx = [this, editLayer]() {
             if (selectedLayer_ < 0) return;
-            const QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Load Layer VST Audio Effect"),
-                QStringLiteral("C:/Program Files/Common Files/VST3"),
-                QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+            QFileDialog dialog(this, QStringLiteral("Load Layer VST Audio Effect"),
+                               QStringLiteral("C:/Program Files/Common Files/VST3"));
+            dialog.setFileMode(QFileDialog::ExistingFileOrDirectory);
+            dialog.setNameFilter(QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+            if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
+            const QString file = dialog.selectedFiles().front();
             if (file.isEmpty()) return;
             editLayer([&](core::Layer& l) {
                 core::LayerAudioFxSpec fx;
