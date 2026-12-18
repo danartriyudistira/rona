@@ -38,6 +38,7 @@ class QScrollArea;
 class QVBoxLayout;
 class QComboBox;
 class QSlider;
+class QToolButton;
 class QSpinBox;
 class QDoubleSpinBox;
 class QGridLayout;
@@ -457,6 +458,9 @@ private:
     QLabel* beatDots_[4] = {nullptr, nullptr, nullptr, nullptr};
     QHBoxLayout* deckTabsLayout_ = nullptr;
     QWidget* deckTabsHost_ = nullptr;
+    QToolButton* layerTransportPlay_ = nullptr;
+    QToolButton* layerTransportPause_ = nullptr;
+    QToolButton* layerTransportStop_ = nullptr;
     std::array<RotaryKnob*, 8> dashboardSliders_{};
     std::array<QLabel*, 8> dashboardLabels_{};
     QLabel* fpsLabel_ = nullptr;

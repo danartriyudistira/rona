@@ -1735,11 +1735,22 @@ void MainWindow::buildUi() {
     auto* transportPlay = makeTransportButton(QStringLiteral("▶"), QStringLiteral("Launch selected column"));
     auto* transportPause = makeTransportButton(QStringLiteral("Ⅱ"), QStringLiteral("Pause active layers"));
     auto* transportStop = makeTransportButton(QStringLiteral("■"), QStringLiteral("Stop active layers"));
+    layerTransportPlay_ = transportPlay;
+    layerTransportPause_ = transportPause;
+    layerTransportStop_ = transportStop;
+    transportPlay->setCheckable(true);
+    transportPlay->setStyleSheet(QStringLiteral(
+        "QToolButton{background:#202124;border:1px solid #383A40;border-radius:3px;}"
+        "QToolButton:hover{border-color:#80FFD2;}"
+        "QToolButton:checked{background:#80FFD2;color:#0A0D10;border-color:#80FFD2;font-weight:700;}"));
+    transportPause->setCheckable(false);
+    transportStop->setCheckable(false);
     layerTransport->addWidget(transportPlay);
     layerTransport->addWidget(transportPause);
     layerTransport->addWidget(transportStop);
     connect(transportPlay, &QToolButton::clicked, this, [this] {
         launchColumn(selectedColumn_ >= 0 ? selectedColumn_ : 0);
+        if (layerTransportPlay_) layerTransportPlay_->setChecked(true);
     });
     connect(transportPause, &QToolButton::clicked, this, [this] {
         if (selectedLayer_ >= 0) {
@@ -1752,11 +1763,19 @@ void MainWindow::buildUi() {
                 }
             }
         }
+        if (layerTransportPlay_) layerTransportPlay_->setChecked(false);
+        if (layerTransportPause_) layerTransportPause_->setChecked(true);
         setStatusNotice(QStringLiteral("Selected layer paused"), 1.5);
     });
     connect(transportStop, &QToolButton::clicked, this, [this] {
         if (selectedLayer_ >= 0) ejectLayer(selectedLayer_);
         else setStatusNotice(QStringLiteral("Select a layer to stop"), 1.5);
+        if (layerTransportPlay_) layerTransportPlay_->setChecked(false);
+        if (layerTransportPause_) layerTransportPause_->setChecked(false);
+        if (layerTransportStop_) layerTransportStop_->setChecked(true);
+        QTimer::singleShot(180, this, [this] {
+            if (layerTransportStop_) layerTransportStop_->setChecked(false);
+        });
     });
     auto* transportBpm = new QDoubleSpinBox(this);
     transportBpm->setRange(20.0, 300.0);
@@ -5268,6 +5287,20 @@ void MainWindow::tick() {
     }
 
     if (changed || gotThumbs) refreshGrid();
+    // Keep the Layer Control transport indicator truthful when playback is launched from
+    // a cell, column header, shortcut, autopilot, or another panel (not only by clicking
+    // the transport button itself).
+    if (layerTransportPlay_ || layerTransportPause_) {
+        const bool anyPlaying = activeCount > 0;
+        if (layerTransportPlay_) {
+            const QSignalBlocker block(layerTransportPlay_);
+            layerTransportPlay_->setChecked(anyPlaying);
+        }
+        if (layerTransportPause_ && anyPlaying) {
+            const QSignalBlocker block(layerTransportPause_);
+            layerTransportPause_->setChecked(false);
+        }
+    }
     if (gotThumbs && clipPanelVisible() && lastCell_) {
         // The cards and the top strip show a still; pick up the capture once it exists.
         QTimer::singleShot(60, this, [this] {
