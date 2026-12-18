@@ -7,6 +7,7 @@
 
 #include "platform/obs_host.h"
 #include "platform/paths.h"
+#include "platform/mcp_server.h"
 #include "platform/preferences.h"
 #include "render/audio_engine.h"
 #include "render/composition_source.h"
@@ -41,6 +42,7 @@ int main(int argc, char** argv) {
     rona::ObsHost host;
     const bool obs = host.start();
     if (obs) rona::render::registerSources();
+    rona::platform::McpServer::instance().start();
 
     // Headless check for CI and for verifying the libobs bootstrap without a window.
     if (qEnvironmentVariableIsSet("RONA_SMOKE")) {
@@ -52,6 +54,7 @@ int main(int argc, char** argv) {
             rona::ObsHost::hasSource("ffmpeg_source"),
             rona::ObsHost::hasSource("rona_composition"));
         host.stop();
+        rona::platform::McpServer::instance().stop();
         return obs ? 0 : 1;
     }
 
@@ -103,5 +106,6 @@ int main(int argc, char** argv) {
     } // The window and its display are destroyed here, before libobs shuts down.
 
     host.stop();
+    rona::platform::McpServer::instance().stop();
     return rc;
 }

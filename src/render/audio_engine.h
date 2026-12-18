@@ -86,6 +86,9 @@ public:
     bool asioActive() const;
     std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
     std::vector<platform::AsioChannelInfo> asioInputChannels() const;
+    double asioSampleRate() const;
+    int asioBufferFrames() const;
+    int masterOutputPair() const;
 
     /// Routes OBS monitoring to a specific output device. Empty/invalid ids are ignored.
     /// OBS resets every active monitor when the device changes, so this may click briefly.

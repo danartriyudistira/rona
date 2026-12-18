@@ -118,6 +118,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/external_control.h
     src/platform/asio_backend.cpp
     src/platform/asio_backend.h
+    src/platform/mcp_server.cpp
+    src/platform/mcp_server.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
     src/render/mix_state.h

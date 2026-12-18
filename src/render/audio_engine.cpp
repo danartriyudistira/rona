@@ -341,6 +341,9 @@ public:
     std::vector<platform::AsioChannelInfo> asioInputChannels() const {
         return asio_.inputChannelInfo();
     }
+    double asioSampleRate() const { return asio_.sampleRate(); }
+    int asioBufferFrames() const { return asio_.bufferFrames(); }
+    int masterOutputPair() const { return masterOutputPair_.load(std::memory_order_acquire); }
 
 private:
     struct Scene {
@@ -1101,6 +1104,30 @@ std::vector<platform::AsioChannelInfo> AudioEngine::asioInputChannels() const {
     return engine().asioInputChannels();
 #else
     return {};
+#endif
+}
+
+double AudioEngine::asioSampleRate() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioSampleRate();
+#else
+    return 0.0;
+#endif
+}
+
+int AudioEngine::asioBufferFrames() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioBufferFrames();
+#else
+    return 0;
+#endif
+}
+
+int AudioEngine::masterOutputPair() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().masterOutputPair();
+#else
+    return 0;
 #endif
 }
 

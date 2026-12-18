@@ -12,6 +12,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import socket
 from typing import Any
 
 
@@ -98,12 +99,33 @@ def diagnose(_: dict[str, Any]) -> dict[str, Any]:
     return {"preferences": audio_preferences({}), "presentMediaDevices": devices}
 
 
+def live_request(method: str, args: dict[str, Any]) -> dict[str, Any]:
+    payload = (json.dumps({"method": method, **args}) + "\n").encode("utf-8")
+    try:
+        with socket.create_connection(("127.0.0.1", 17890), timeout=2) as connection:
+            connection.sendall(payload)
+            response = connection.recv(1024 * 1024)
+            return json.loads(response.decode("utf-8"))
+    except Exception as exc:
+        return {"error": f"RONA live MCP endpoint unavailable: {exc}"}
+
+
+def live_status(_: dict[str, Any]) -> dict[str, Any]:
+    return live_request("audio.status", {})
+
+
+def set_live_master(args: dict[str, Any]) -> dict[str, Any]:
+    return live_request("audio.set_master_output", {"pair": int(args.get("pair", 0))})
+
+
 TOOLS = {
     "rona_get_audio_preferences": (audio_preferences, "Read RONA audio backend and ASIO preferences."),
     "rona_set_audio_preferences": (set_audio_preferences, "Update RONA ASIO preferences; restart is required."),
     "rona_get_project_routing": (project_routing, "Read Composition Master and Layer audio routing from a project."),
     "rona_set_project_master_output": (set_project_master, "Set Composition Master ASIO stereo pair in a project."),
     "rona_diagnose_audio": (diagnose, "Inspect RONA preferences and present Windows media devices."),
+    "rona_live_audio_status": (live_status, "Read live ASIO/RONA audio status from the running app."),
+    "rona_set_live_master_output": (set_live_master, "Change the running Composition Master ASIO pair."),
 }
 
 

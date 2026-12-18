@@ -1,0 +1,112 @@
+#include "platform/mcp_server.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+#include "render/audio_engine.h"
+
+namespace rona::platform {
+
+struct McpServer::Impl {
+    QTcpServer server;
+    uint16_t port = 0;
+
+    QJsonObject status() const {
+        const auto& audio = render::AudioEngine::instance();
+        QJsonArray outputs;
+        for (const auto& channel : audio.asioOutputChannels()) {
+            QJsonObject item;
+            item["index"] = channel.index;
+            item["name"] = QString::fromStdString(channel.name);
+            item["sampleType"] = channel.sampleType;
+            outputs.append(item);
+        }
+        QJsonObject result;
+        result["audioRunning"] = audio.running();
+        result["asioActive"] = audio.asioActive();
+        result["sampleRate"] = audio.asioSampleRate();
+        result["bufferFrames"] = audio.asioBufferFrames();
+        result["masterOutputPair"] = audio.masterOutputPair();
+        result["outputs"] = outputs;
+        return result;
+    }
+
+    QJsonObject request(const QJsonObject& input) {
+        const QString method = input.value("method").toString();
+        if (method == QStringLiteral("audio.status")) return status();
+        if (method == QStringLiteral("audio.set_master_output")) {
+            const int pair = std::clamp(input.value("pair").toInt(0), 0, 31);
+            render::AudioEngine::instance().setMasterOutputPair(pair);
+            QJsonObject result = status();
+            result["changed"] = true;
+            return result;
+        }
+        QJsonObject error;
+        error["error"] = QStringLiteral("unknown method");
+        return error;
+    }
+
+    void attach(QTcpSocket* socket) {
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+            while (socket->canReadLine()) {
+                const QByteArray line = socket->readLine().trimmed();
+                QJsonParseError parseError{};
+                const QJsonDocument document = QJsonDocument::fromJson(line, &parseError);
+                QJsonObject response;
+                if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+                    response["error"] = QStringLiteral("invalid JSON request");
+                } else {
+                    response = request(document.object());
+                }
+                socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact));
+                socket->write("\n");
+                socket->flush();
+            }
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    }
+};
+
+McpServer& McpServer::instance() {
+    static McpServer server;
+    return server;
+}
+
+McpServer::~McpServer() {
+    stop();
+    delete impl_;
+}
+
+void McpServer::start(uint16_t requestedPort) {
+    if (impl_) return;
+    impl_ = new Impl();
+    QObject::connect(&impl_->server, &QTcpServer::newConnection, &impl_->server, [this] {
+        while (impl_->server.hasPendingConnections())
+            impl_->attach(impl_->server.nextPendingConnection());
+    });
+    if (impl_->server.listen(QHostAddress::LocalHost, requestedPort))
+        impl_->port = static_cast<uint16_t>(impl_->server.serverPort());
+    else {
+        delete impl_;
+        impl_ = nullptr;
+    }
+}
+
+void McpServer::stop() {
+    if (!impl_) return;
+    impl_->server.close();
+    delete impl_;
+    impl_ = nullptr;
+}
+
+bool McpServer::running() const { return impl_ && impl_->server.isListening(); }
+uint16_t McpServer::port() const { return impl_ ? impl_->port : 0; }
+
+} // namespace rona::platform
