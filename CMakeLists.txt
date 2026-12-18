@@ -30,6 +30,18 @@ qt_standard_project_setup()
 
 option(RONA_WITH_OBS "Link libobs from the vendored OBS runtime" ON)
 
+# Steinberg ASIO SDK is proprietary/external and is intentionally never committed to this
+# repository. Point this cache variable at the extracted SDK root to enable the optional ASIO
+# backend in a later build stage, e.g.:
+#   -DRONA_ASIO_SDK=C:/Users/<user>/AppData/Local/Rona/asio-sdk/2.3.5/ASIOSDK
+set(RONA_ASIO_SDK "" CACHE PATH "External Steinberg ASIO SDK root (not vendored or committed)")
+if(RONA_ASIO_SDK AND NOT EXISTS "${RONA_ASIO_SDK}/common/asio.h")
+    message(FATAL_ERROR "RONA_ASIO_SDK must point to the extracted ASIOSDK directory containing common/asio.h")
+endif()
+if(RONA_ASIO_SDK)
+    message(STATUS "Rona: external ASIO SDK detected at ${RONA_ASIO_SDK}")
+endif()
+
 # vendor/obs layout (see docs/phase-0.md and scripts/bootstrap-obs.ps1):
 #   include/   libobs headers for the pinned OBS tag
 #   lib/obs.lib
