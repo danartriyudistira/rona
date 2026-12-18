@@ -40,6 +40,15 @@ if(RONA_ASIO_SDK AND NOT EXISTS "${RONA_ASIO_SDK}/common/asio.h")
 endif()
 if(RONA_ASIO_SDK)
     message(STATUS "Rona: external ASIO SDK detected at ${RONA_ASIO_SDK}")
+    add_library(rona-asio-sdk STATIC
+        "${RONA_ASIO_SDK}/common/asio.cpp"
+        "${RONA_ASIO_SDK}/common/combase.cpp"
+        "${RONA_ASIO_SDK}/host/asiodrivers.cpp"
+        "${RONA_ASIO_SDK}/host/pc/asiolist.cpp")
+    target_include_directories(rona-asio-sdk PUBLIC "${RONA_ASIO_SDK}")
+    target_compile_definitions(rona-asio-sdk PRIVATE WIN32 _CRT_SECURE_NO_DEPRECATE)
+    target_link_libraries(rona-asio-sdk PUBLIC winmm ole32 advapi32)
+    set(RONA_HAVE_ASIO ON)
 endif()
 
 # vendor/obs layout (see docs/phase-0.md and scripts/bootstrap-obs.ps1):
@@ -107,6 +116,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/midi_input.h
     src/platform/external_control.cpp
     src/platform/external_control.h
+    src/platform/asio_backend.cpp
+    src/platform/asio_backend.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
     src/render/mix_state.h
@@ -164,6 +175,10 @@ qt_add_executable(rona WIN32    src/main.cpp
 
 target_include_directories(rona PRIVATE src)
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network rona-core rona-audio)
+if(RONA_HAVE_ASIO)
+    target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
+    target_link_libraries(rona PRIVATE rona-asio-sdk)
+endif()
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.
     target_compile_definitions(rona PRIVATE RONA_HAVE_FFMPEG=1)
