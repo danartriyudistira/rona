@@ -206,6 +206,37 @@ public:
     }
 
     bool running() const { return running_.load(); }
+    bool switchBackend(const std::string& backend) {
+        if (!running_.load()) return false;
+        if (backend == "obs") {
+            asioActive_.store(false, std::memory_order_release);
+            asio_.stop();
+            asio_.close();
+            asioRead_.store(0, std::memory_order_release);
+            asioWrite_.store(0, std::memory_order_release);
+            return true;
+        }
+        if (backend != "asio" || asioActive_.load(std::memory_order_acquire)) return false;
+        const AudioPreferences& audio = Preferences::instance().audio;
+        std::string device = audio.asioDeviceName;
+        if (device.empty()) {
+            const auto available = platform::AsioBackend::devices();
+            if (!available.empty()) device = available.front().name;
+        }
+        std::vector<int> selectedOutputs = audio.asioOutputChannels;
+        if (device.empty() ||
+            !asio_.open(device, audio.asioSampleRate > 0 ? audio.asioSampleRate : kSampleRate,
+                        audio.asioBufferFrames > 0 ? audio.asioBufferFrames : kBlockFrames,
+                        &Engine::asioRenderThunk, this, selectedOutputs,
+                        audio.asioInputChannels) || !asio_.start()) {
+            asio_.close();
+            return false;
+        }
+        asioRead_.store(0, std::memory_order_release);
+        asioWrite_.store(0, std::memory_order_release);
+        asioActive_.store(true, std::memory_order_release);
+        return true;
+    }
     void setMasterOutputPair(int pair) {
         masterOutputPair_.store(std::clamp(pair, 0, 31), std::memory_order_release);
     }
@@ -1080,6 +1111,15 @@ bool AudioEngine::running() const {
 #if defined(RONA_HAVE_OBS)
     return engine().running();
 #else
+    return false;
+#endif
+}
+
+bool AudioEngine::switchBackend(const std::string& backend) {
+#if defined(RONA_HAVE_OBS)
+    return engine().switchBackend(backend);
+#else
+    (void)backend;
     return false;
 #endif
 }

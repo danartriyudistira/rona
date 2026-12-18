@@ -551,7 +551,10 @@ bool PreferencesDialog::apply() {
             status_->setText(QStringLiteral("ASIO selected, but preferences could not be saved."));
             return false;
         }
-        status_->setText(QStringLiteral("ASIO saved. Restart Rona to activate the backend."));
+        if (render::AudioEngine::instance().switchBackend("asio"))
+            status_->setText(QStringLiteral("ASIO active — switched live."));
+        else
+            status_->setText(QStringLiteral("ASIO saved. Restart Rona to activate the backend."));
         return true;
     }
 
@@ -566,7 +569,10 @@ bool PreferencesDialog::apply() {
             status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
             return false;
         }
-        status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
+        if (render::AudioEngine::instance().switchBackend("obs"))
+            status_->setText(QStringLiteral("WASAPI/OBS active — switched live."));
+        else
+            status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
         return true;
     }
 
@@ -583,7 +589,10 @@ bool PreferencesDialog::apply() {
             status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
             return false;
         }
-        status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
+        if (render::AudioEngine::instance().switchBackend("obs"))
+            status_->setText(QStringLiteral("WASAPI/OBS active — switched live."));
+        else
+            status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
         return true;
     }
 
@@ -597,7 +606,10 @@ bool PreferencesDialog::apply() {
         return false;
     }
 
-    status_->setText(QStringLiteral("Output device: %1").arg(name));
+    if (render::AudioEngine::instance().switchBackend("obs"))
+        status_->setText(QStringLiteral("WASAPI/OBS active — switched live: %1").arg(name));
+    else
+        status_->setText(QStringLiteral("Output device saved: %1").arg(name));
     return true;
 }
 
