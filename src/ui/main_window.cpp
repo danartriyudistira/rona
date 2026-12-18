@@ -10700,10 +10700,10 @@ void MainWindow::refreshLayerPanel() {
             rowLayout->addWidget(title, 1);
             auto* gui = new QPushButton(QStringLiteral("GUI"), row);
             gui->setFixedSize(38, 18);
-            gui->setEnabled(fx.kind == "vst");
+            gui->setEnabled(true);
             gui->setToolTip(fx.kind == "vst"
                                 ? QStringLiteral("Open this VST effect editor")
-                                : QStringLiteral("Built-in effects have no VST editor"));
+                                : QStringLiteral("Open effect controls"));
             connect(gui, &QPushButton::clicked, this, [this, fxIndex] {
                 openLayerAudioFxEditor(static_cast<int>(fxIndex));
             });
@@ -10733,15 +10733,48 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
     std::string pluginPath;
     std::string stateB64;
     const int layerIndex = selectedLayer_;
+    bool builtIn = false;
+    float currentMix = 1.0f;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layerIndex < 0 || layerIndex >= static_cast<int>(comp_.layers.size())) return;
         const auto& list = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects;
-        if (fxIndex < 0 || fxIndex >= static_cast<int>(list.size()) ||
-            list[static_cast<size_t>(fxIndex)].kind != "vst")
+        if (fxIndex < 0 || fxIndex >= static_cast<int>(list.size()))
             return;
-        pluginPath = list[static_cast<size_t>(fxIndex)].plugin_path;
-        stateB64 = list[static_cast<size_t>(fxIndex)].state_b64;
+        if (list[static_cast<size_t>(fxIndex)].kind != "vst") {
+            builtIn = true;
+            currentMix = list[static_cast<size_t>(fxIndex)].mix;
+        } else {
+            pluginPath = list[static_cast<size_t>(fxIndex)].plugin_path;
+            stateB64 = list[static_cast<size_t>(fxIndex)].state_b64;
+        }
+    }
+    if (builtIn) {
+        const QString title = QStringLiteral("Audio FX Controls");
+        QDialog dialog(this);
+        dialog.setWindowTitle(title);
+        dialog.setMinimumWidth(280);
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(QStringLiteral("Effect Mix"), &dialog));
+        auto* mixSlider = new QSlider(Qt::Horizontal, &dialog);
+        mixSlider->setRange(0, 100);
+        mixSlider->setValue(static_cast<int>(std::lround(std::clamp(currentMix, 0.0f, 1.0f) * 100.0f)));
+        auto* close = new QPushButton(QStringLiteral("Apply"), &dialog);
+        layout->addWidget(mixSlider);
+        layout->addWidget(close);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        if (dialog.exec() == QDialog::Accepted) {
+            {
+                std::lock_guard<std::recursive_mutex> editLock(mix_.mutex);
+                if (layerIndex >= 0 && layerIndex < static_cast<int>(comp_.layers.size()) &&
+                    fxIndex < static_cast<int>(comp_.layers[static_cast<size_t>(layerIndex)].audio_effects.size()))
+                    comp_.layers[static_cast<size_t>(layerIndex)].audio_effects[static_cast<size_t>(fxIndex)].mix =
+                        mixSlider->value() / 100.0f;
+            }
+            commitUndo(true);
+            refreshLayerPanel();
+        }
+        return;
     }
     auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
         "layer_fx_" + std::to_string(layerIndex) + "_" + std::to_string(fxIndex),
