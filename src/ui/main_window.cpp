@@ -10700,8 +10700,13 @@ void MainWindow::refreshLayerPanel() {
             rowLayout->addWidget(title, 1);
             auto* gui = new QPushButton(QStringLiteral("GUI"), row);
             gui->setFixedSize(38, 18);
+            const bool isVst = fx.kind == "vst" ||
+                               QString::fromStdString(fx.plugin_path).endsWith(
+                                   QStringLiteral(".vst3"), Qt::CaseInsensitive) ||
+                               QString::fromStdString(fx.plugin_path).endsWith(
+                                   QStringLiteral(".dll"), Qt::CaseInsensitive);
             gui->setEnabled(true);
-            gui->setToolTip(fx.kind == "vst"
+            gui->setToolTip(isVst
                                 ? QStringLiteral("Open this VST effect editor")
                                 : QStringLiteral("Open effect controls"));
             connect(gui, &QPushButton::clicked, this, [this, fxIndex] {
@@ -10741,12 +10746,18 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
         const auto& list = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects;
         if (fxIndex < 0 || fxIndex >= static_cast<int>(list.size()))
             return;
-        if (list[static_cast<size_t>(fxIndex)].kind != "vst") {
+        const auto& selectedFx = list[static_cast<size_t>(fxIndex)];
+        const bool isVst = selectedFx.kind == "vst" ||
+                           QString::fromStdString(selectedFx.plugin_path).endsWith(
+                               QStringLiteral(".vst3"), Qt::CaseInsensitive) ||
+                           QString::fromStdString(selectedFx.plugin_path).endsWith(
+                               QStringLiteral(".dll"), Qt::CaseInsensitive);
+        if (!isVst) {
             builtIn = true;
             currentMix = list[static_cast<size_t>(fxIndex)].mix;
         } else {
-            pluginPath = list[static_cast<size_t>(fxIndex)].plugin_path;
-            stateB64 = list[static_cast<size_t>(fxIndex)].state_b64;
+        pluginPath = selectedFx.plugin_path;
+        stateB64 = selectedFx.state_b64;
         }
     }
     if (builtIn) {
