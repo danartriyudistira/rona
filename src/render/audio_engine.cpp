@@ -214,6 +214,7 @@ public:
             asio_.close();
             asioRead_.store(0, std::memory_order_release);
             asioWrite_.store(0, std::memory_order_release);
+            asioReadPhase_ = 0.0;
             return true;
         }
         if (backend != "asio" || asioActive_.load(std::memory_order_acquire)) return false;
@@ -234,6 +235,7 @@ public:
         }
         asioRead_.store(0, std::memory_order_release);
         asioWrite_.store(0, std::memory_order_release);
+        asioReadPhase_ = 0.0;
         asioActive_.store(true, std::memory_order_release);
         return true;
     }
@@ -883,21 +885,32 @@ private:
         const uint64_t read = asioRead_.load(std::memory_order_relaxed);
         const uint64_t write = asioWrite_.load(std::memory_order_acquire);
         const uint64_t available = write - read;
-        if (available < static_cast<uint64_t>(frames))
+        const double deviceRate = asio_.sampleRate() > 0.0 ? asio_.sampleRate() : kSampleRate;
+        const double sourceStep = static_cast<double>(kSampleRate) / deviceRate;
+        const double endPosition = asioReadPhase_ + static_cast<double>(frames) * sourceStep;
+        const uint64_t required = static_cast<uint64_t>(std::ceil(endPosition)) + 1;
+        if (available < required)
             asioUnderruns_.fetch_add(1, std::memory_order_relaxed);
-        const int copied = static_cast<int>(std::min<uint64_t>(available, frames));
-        for (int i = 0; i < copied; ++i) {
-            const size_t slot = static_cast<size_t>((read + static_cast<uint64_t>(i)) %
-                                                     kAsioQueueFrames);
-            for (int channel = 0; channel < channels; ++channel)
-                if (outputs[channel]) outputs[channel][i] =
-                    channel < static_cast<int>(asioQueue_.size()) ? asioQueue_[channel][slot] : 0.0f;
+        for (int i = 0; i < frames; ++i) {
+            const double position = asioReadPhase_ + static_cast<double>(i) * sourceStep;
+            const uint64_t offset = static_cast<uint64_t>(position);
+            const float fraction = static_cast<float>(position - static_cast<double>(offset));
+            const bool valid = offset + 1 < available;
+            const size_t a = static_cast<size_t>((read + offset) % kAsioQueueFrames);
+            const size_t b = static_cast<size_t>((read + offset + 1) % kAsioQueueFrames);
+            for (int channel = 0; channel < channels; ++channel) {
+                if (!outputs[channel]) continue;
+                if (!valid || channel >= static_cast<int>(asioQueue_.size())) {
+                    outputs[channel][i] = 0.0f;
+                } else {
+                    outputs[channel][i] = asioQueue_[channel][a] * (1.0f - fraction) +
+                                           asioQueue_[channel][b] * fraction;
+                }
+            }
         }
-        for (int i = copied; i < frames; ++i) {
-            for (int channel = 0; channel < channels; ++channel)
-                if (outputs[channel]) outputs[channel][i] = 0.0f;
-        }
-        asioRead_.store(read + static_cast<uint64_t>(copied), std::memory_order_release);
+        const uint64_t consumed = static_cast<uint64_t>(std::floor(endPosition));
+        asioReadPhase_ = endPosition - static_cast<double>(consumed);
+        asioRead_.store(read + consumed, std::memory_order_release);
     }
 
     void enqueueAsio(const float* left, const float* right, int frames,
@@ -1045,6 +1058,7 @@ private:
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};
     std::atomic<uint64_t> asioUnderruns_{0};
+    double asioReadPhase_ = 0.0; ///< ASIO callback thread only; fractional 48k→device-rate position
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};
     std::atomic<bool> metronomeEnabled_{false};
