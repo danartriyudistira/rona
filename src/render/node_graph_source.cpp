@@ -56,6 +56,7 @@ constexpr int kDefaultWidth = 1280;
 constexpr int kDefaultHeight = 720;
 constexpr int kMaxDimension = 4096;
 constexpr float kAudioBlockSeconds = 1.0f / 48000.0f;
+constexpr int kNodeGraphAudioBlockFrames = 512;
 
 // --- parameters -----------------------------------------------------------
 
@@ -3976,12 +3977,12 @@ void nodeRender(void* p, gs_effect_t*) {
 
 void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right,
                     uint64_t timestamp) {
-    if (render::AudioEngine::instance().submitNodeGraphAudio(left, right, AUDIO_OUTPUT_FRAMES))
+    if (render::AudioEngine::instance().submitNodeGraphAudio(left, right, kNodeGraphAudioBlockFrames))
         return;
     struct obs_source_audio audio{};
     audio.data[0] = reinterpret_cast<const uint8_t*>(left);
     audio.data[1] = reinterpret_cast<const uint8_t*>(right);
-    audio.frames = AUDIO_OUTPUT_FRAMES;
+    audio.frames = kNodeGraphAudioBlockFrames;
     audio.samples_per_sec = 48000;
     audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
     audio.speakers = SPEAKERS_STEREO;
@@ -3991,12 +3992,12 @@ void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right
 
 /// Node audio is pushed as a normal OBS audio stream rather than through audio_render: this
 /// is the path OBS monitoring (and therefore what the user hears) consumes. The thread
-/// renders one block per 1024 frames and paces itself in real time, sleeping at 0% CPU
+/// renders one block per 512 frames and paces itself in real time, sleeping at 0% CPU
 /// whenever the clip has no audio/MIDI outputs or is disconnected from all active scenes.
 void audioThreadMain(NodeGraphSource* data) {
     constexpr double kSampleRate = 48000.0;
-    std::vector<float> left(AUDIO_OUTPUT_FRAMES, 0.0f);
-    std::vector<float> right(AUDIO_OUTPUT_FRAMES, 0.0f);
+    std::vector<float> left(kNodeGraphAudioBlockFrames, 0.0f);
+    std::vector<float> right(kNodeGraphAudioBlockFrames, 0.0f);
     auto next = std::chrono::steady_clock::now();
     uint64_t timestamp = os_gettime_ns();
     static const bool logAudio = std::getenv("RONA_NODES_AUDIO_LOG") != nullptr;
@@ -4006,9 +4007,9 @@ void audioThreadMain(NodeGraphSource* data) {
                                 obs_source_active(data->source);
         if (!data->hasAudioOrMidi.load(std::memory_order_relaxed) || !sourceLive) {
             data->audioClockValid.store(false, std::memory_order_relaxed);
-            timestamp += static_cast<uint64_t>(AUDIO_OUTPUT_FRAMES) * 1000000000ull /
+            timestamp += static_cast<uint64_t>(kNodeGraphAudioBlockFrames) * 1000000000ull /
                          static_cast<uint64_t>(kSampleRate);
-            next += std::chrono::microseconds(static_cast<long long>(AUDIO_OUTPUT_FRAMES) *
+            next += std::chrono::microseconds(static_cast<long long>(kNodeGraphAudioBlockFrames) *
                                               1000000ll / static_cast<long long>(kSampleRate));
             const auto now = std::chrono::steady_clock::now();
             if (next < now - std::chrono::milliseconds(200)) next = now;
@@ -4052,7 +4053,7 @@ void audioThreadMain(NodeGraphSource* data) {
                                  data->bpm.load(), data->rate.load(),
                                  static_cast<size_t>(kSampleRate), left, right,
                                  &data->audioTelemetry, clipMidiSnap.get());
-                data->audioTime.store(time + static_cast<double>(AUDIO_OUTPUT_FRAMES) *
+                data->audioTime.store(time + static_cast<double>(kNodeGraphAudioBlockFrames) *
                                                  data->rate.load() / kSampleRate);
                 produced = true;
             }
@@ -4094,9 +4095,9 @@ void audioThreadMain(NodeGraphSource* data) {
             data->audioLastNs.store(static_cast<int64_t>(os_gettime_ns()));
         }
 
-        timestamp += static_cast<uint64_t>(AUDIO_OUTPUT_FRAMES) * 1000000000ull /
+        timestamp += static_cast<uint64_t>(kNodeGraphAudioBlockFrames) * 1000000000ull /
                      static_cast<uint64_t>(kSampleRate);
-        next += std::chrono::microseconds(static_cast<long long>(AUDIO_OUTPUT_FRAMES) *
+        next += std::chrono::microseconds(static_cast<long long>(kNodeGraphAudioBlockFrames) *
                                           1000000ll / static_cast<long long>(kSampleRate));
         const auto now = std::chrono::steady_clock::now();
         if (next < now - std::chrono::milliseconds(200)) next = now;
@@ -4253,3 +4254,4 @@ void setNodeGraphClipTransform(void*, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 } // namespace rona::render
 #endif
+

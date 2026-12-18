@@ -405,6 +405,13 @@ public:
         return asioWrite_.load(std::memory_order_acquire) -
                asioRead_.load(std::memory_order_acquire);
     }
+    uint64_t nodeGraphQueueFrames() const {
+        std::lock_guard<std::mutex> lock(nodeGraphMutex_);
+        return nodeGraphWrite_ - nodeGraphRead_;
+    }
+    uint64_t nodeGraphDroppedBlocks() const {
+        return nodeGraphDropped_.load(std::memory_order_relaxed);
+    }
 
 private:
     struct Scene {
@@ -1269,6 +1276,22 @@ uint64_t AudioEngine::asioDroppedBlocks() const {
 uint64_t AudioEngine::asioQueueFrames() const {
 #if defined(RONA_HAVE_OBS)
     return engine().asioQueueFrames();
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::nodeGraphQueueFrames() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().nodeGraphQueueFrames();
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::nodeGraphDroppedBlocks() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().nodeGraphDroppedBlocks();
 #else
     return 0;
 #endif

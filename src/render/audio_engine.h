@@ -96,6 +96,8 @@ public:
     uint64_t asioUnderruns() const;
     uint64_t asioDroppedBlocks() const;
     uint64_t asioQueueFrames() const;
+    uint64_t nodeGraphQueueFrames() const;
+    uint64_t nodeGraphDroppedBlocks() const;
 
     /// Routes OBS monitoring to a specific output device. Empty/invalid ids are ignored.
     /// OBS resets every active monitor when the device changes, so this may click briefly.

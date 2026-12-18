@@ -39,6 +39,8 @@ struct McpServer::Impl {
         result["asioUnderruns"] = static_cast<qint64>(audio.asioUnderruns());
         result["asioDroppedBlocks"] = static_cast<qint64>(audio.asioDroppedBlocks());
         result["asioQueueFrames"] = static_cast<qint64>(audio.asioQueueFrames());
+        result["nodeGraphQueueFrames"] = static_cast<qint64>(audio.nodeGraphQueueFrames());
+        result["nodeGraphDroppedBlocks"] = static_cast<qint64>(audio.nodeGraphDroppedBlocks());
         result["outputs"] = outputs;
         return result;
     }
