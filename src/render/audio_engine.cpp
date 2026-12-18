@@ -163,6 +163,11 @@ public:
             if (!device.empty() && asio_.open(device, rate, frames, &Engine::asioRenderThunk, this,
                                               selectedOutputs, audio.asioInputChannels) &&
                 asio_.start()) {
+                asioRead_.store(0, std::memory_order_release);
+                asioWrite_.store(0, std::memory_order_release);
+                asioDropped_.store(0, std::memory_order_release);
+                asioUnderruns_.store(0, std::memory_order_release);
+                asioReadPhase_ = 0.0;
                 asioActive_.store(true, std::memory_order_release);
                 std::fprintf(stderr, "rona-audio: ASIO active device=%s rate=%.0f buffer=%d outputs=%d\n",
                              device.c_str(), asio_.sampleRate(), asio_.bufferFrames(),
@@ -257,6 +262,8 @@ public:
         }
         asioRead_.store(0, std::memory_order_release);
         asioWrite_.store(0, std::memory_order_release);
+        asioDropped_.store(0, std::memory_order_release);
+        asioUnderruns_.store(0, std::memory_order_release);
         asioReadPhase_ = 0.0;
         asioActive_.store(true, std::memory_order_release);
         return true;
@@ -1093,7 +1100,9 @@ private:
     platform::AsioBackend asio_;
     std::atomic<bool> asioActive_{false};
     static constexpr size_t kMaxDirectOutputPairs = 32;
-    static constexpr uint64_t kAsioQueueFrames = 8192;
+    // Eight 512-frame blocks used excessive latency on the i5 reference machine. Four
+    // blocks leave scheduling headroom while keeping live performance latency bounded.
+    static constexpr uint64_t kAsioQueueFrames = 4096;
     std::array<std::array<float, kAsioQueueFrames>, kMaxDirectOutputPairs * 2> asioQueue_{};
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directL_{};
     std::array<std::array<float, kBlockFrames>, kMaxDirectOutputPairs> directR_{};
