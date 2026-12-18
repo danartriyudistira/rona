@@ -10747,6 +10747,8 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
     const int layerIndex = selectedLayer_;
     bool builtIn = false;
     float currentMix = 1.0f;
+    std::string builtInKind;
+    core::json builtInParams = core::json::object();
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layerIndex < 0 || layerIndex >= static_cast<int>(comp_.layers.size())) return;
@@ -10761,6 +10763,8 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
                                QStringLiteral(".dll"), Qt::CaseInsensitive);
         if (!isVst) {
             builtIn = true;
+            builtInKind = selectedFx.kind;
+            builtInParams = selectedFx.params;
             currentMix = list[static_cast<size_t>(fxIndex)].mix;
         } else {
         pluginPath = selectedFx.plugin_path;
@@ -10768,7 +10772,7 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
         }
     }
     if (builtIn) {
-        const QString title = QStringLiteral("Audio FX Controls");
+        const QString title = QStringLiteral("%1 Controls").arg(QString::fromStdString(builtInKind));
         QDialog dialog(this);
         dialog.setWindowTitle(title);
         dialog.setMinimumWidth(280);
@@ -10777,6 +10781,18 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
         auto* mixSlider = new QSlider(Qt::Horizontal, &dialog);
         mixSlider->setRange(0, 100);
         mixSlider->setValue(static_cast<int>(std::lround(std::clamp(currentMix, 0.0f, 1.0f) * 100.0f)));
+        auto* stutterWet = new QSlider(Qt::Horizontal, &dialog);
+        auto* stutterChance = new QSlider(Qt::Horizontal, &dialog);
+        if (builtInKind == "stutter") {
+            layout->addWidget(new QLabel(QStringLiteral("Stutter Wet"), &dialog));
+            stutterWet->setRange(0, 100);
+            stutterWet->setValue(static_cast<int>(builtInParams.value("wet", 1.0).get<double>() * 100.0));
+            layout->addWidget(stutterWet);
+            layout->addWidget(new QLabel(QStringLiteral("Auto Chance"), &dialog));
+            stutterChance->setRange(0, 100);
+            stutterChance->setValue(static_cast<int>(builtInParams.value("chance", 0.35).get<double>() * 100.0));
+            layout->addWidget(stutterChance);
+        }
         auto* close = new QPushButton(QStringLiteral("Apply"), &dialog);
         layout->addWidget(mixSlider);
         layout->addWidget(close);
@@ -10786,8 +10802,12 @@ void MainWindow::openLayerAudioFxEditor(int fxIndex) {
                 std::lock_guard<std::recursive_mutex> editLock(mix_.mutex);
                 if (layerIndex >= 0 && layerIndex < static_cast<int>(comp_.layers.size()) &&
                     fxIndex < static_cast<int>(comp_.layers[static_cast<size_t>(layerIndex)].audio_effects.size()))
-                    comp_.layers[static_cast<size_t>(layerIndex)].audio_effects[static_cast<size_t>(fxIndex)].mix =
-                        mixSlider->value() / 100.0f;
+                    auto& target = comp_.layers[static_cast<size_t>(layerIndex)].audio_effects[static_cast<size_t>(fxIndex)];
+                    target.mix = mixSlider->value() / 100.0f;
+                    if (builtInKind == "stutter") {
+                        target.params["wet"] = stutterWet->value() / 100.0f;
+                        target.params["chance"] = stutterChance->value() / 100.0f;
+                    }
             }
             commitUndo(true);
             refreshLayerPanel();
