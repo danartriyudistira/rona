@@ -2120,17 +2120,26 @@ void MainWindow::buildUi() {
     masterOutputLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
     masterOutputCombo_ = new QComboBox(compPage);
     const auto asioMasterChannels = render::AudioEngine::instance().asioOutputChannels();
-    for (size_t i = 0; i + 1 < asioMasterChannels.size(); i += 2) {
-        const int first = asioMasterChannels[i].index;
-        const int second = asioMasterChannels[i + 1].index;
+    std::vector<int> masterPhysicalChannels;
+    for (const auto& channel : asioMasterChannels) masterPhysicalChannels.push_back(channel.index);
+    if (masterPhysicalChannels.empty())
+        masterPhysicalChannels = Preferences::instance().audio.asioOutputChannels;
+    std::sort(masterPhysicalChannels.begin(), masterPhysicalChannels.end());
+    masterPhysicalChannels.erase(
+        std::unique(masterPhysicalChannels.begin(), masterPhysicalChannels.end()),
+        masterPhysicalChannels.end());
+    for (size_t i = 0; i + 1 < masterPhysicalChannels.size(); i += 2) {
+        const int first = masterPhysicalChannels[i];
+        const int second = masterPhysicalChannels[i + 1];
         masterOutputCombo_->addItem(QStringLiteral("ASIO Output %1/%2")
                                          .arg(first + 1)
                                          .arg(second + 1),
                                      first / 2);
     }
     if (masterOutputCombo_->count() == 0) {
-        masterOutputCombo_->addItem(QStringLiteral("ASIO not active — configure in Preferences"),
-                                    -1);
+        masterOutputCombo_->addItem(QStringLiteral("Select ASIO outputs in Preferences"), -1);
+        masterOutputCombo_->setToolTip(
+            QStringLiteral("Choose ASIO output channels in Preferences → Audio → Output Configuration"));
         masterOutputCombo_->setEnabled(false);
     } else {
         const int savedPair = Preferences::instance().audio.asioMasterOutputPair;
