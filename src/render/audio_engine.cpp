@@ -344,6 +344,12 @@ public:
     double asioSampleRate() const { return asio_.sampleRate(); }
     int asioBufferFrames() const { return asio_.bufferFrames(); }
     int masterOutputPair() const { return masterOutputPair_.load(std::memory_order_acquire); }
+    uint64_t asioUnderruns() const { return asioUnderruns_.load(std::memory_order_relaxed); }
+    uint64_t asioDroppedBlocks() const { return asioDropped_.load(std::memory_order_relaxed); }
+    uint64_t asioQueueFrames() const {
+        return asioWrite_.load(std::memory_order_acquire) -
+               asioRead_.load(std::memory_order_acquire);
+    }
 
 private:
     struct Scene {
@@ -846,6 +852,8 @@ private:
         const uint64_t read = asioRead_.load(std::memory_order_relaxed);
         const uint64_t write = asioWrite_.load(std::memory_order_acquire);
         const uint64_t available = write - read;
+        if (available < static_cast<uint64_t>(frames))
+            asioUnderruns_.fetch_add(1, std::memory_order_relaxed);
         const int copied = static_cast<int>(std::min<uint64_t>(available, frames));
         for (int i = 0; i < copied; ++i) {
             const size_t slot = static_cast<size_t>((read + static_cast<uint64_t>(i)) %
@@ -1005,6 +1013,7 @@ private:
     std::atomic<uint64_t> asioRead_{0};
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};
+    std::atomic<uint64_t> asioUnderruns_{0};
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};
     std::atomic<bool> metronomeEnabled_{false};
@@ -1126,6 +1135,30 @@ int AudioEngine::asioBufferFrames() const {
 int AudioEngine::masterOutputPair() const {
 #if defined(RONA_HAVE_OBS)
     return engine().masterOutputPair();
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::asioUnderruns() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioUnderruns();
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::asioDroppedBlocks() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioDroppedBlocks();
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::asioQueueFrames() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().asioQueueFrames();
 #else
     return 0;
 #endif

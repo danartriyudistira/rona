@@ -36,6 +36,9 @@ struct McpServer::Impl {
         result["sampleRate"] = audio.asioSampleRate();
         result["bufferFrames"] = audio.asioBufferFrames();
         result["masterOutputPair"] = audio.masterOutputPair();
+        result["asioUnderruns"] = static_cast<qint64>(audio.asioUnderruns());
+        result["asioDroppedBlocks"] = static_cast<qint64>(audio.asioDroppedBlocks());
+        result["asioQueueFrames"] = static_cast<qint64>(audio.asioQueueFrames());
         result["outputs"] = outputs;
         return result;
     }
