@@ -30,6 +30,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QTransform>
+#include <QSvgRenderer>
 
 #include "core/drum_player.h"
 #include "core/drum_sequencer.h"
@@ -115,6 +116,24 @@ QImage cachedPicture(const QString& path) {
     if (it != cache.end()) return it->second;
     QImage image;
     if (!image.load(path)) image = QImage();
+    if (cache.size() > 8) cache.clear();
+    cache.emplace(key, image);
+    return image;
+}
+
+QImage cachedSvg(const QString& document, int width, int height) {
+    static std::unordered_map<std::string, QImage> cache;
+    if (document.isEmpty() || width <= 0 || height <= 0) return QImage();
+    const std::string key = document.toStdString() + "|" + std::to_string(width) + "x" +
+                            std::to_string(height);
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    QSvgRenderer renderer(document.toUtf8());
+    if (!renderer.isValid()) return QImage();
+    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    renderer.render(&painter);
     if (cache.size() > 8) cache.clear();
     cache.emplace(key, image);
     return image;
@@ -1163,6 +1182,17 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.setClipRect(output.rect());
                     painter.drawImage(target, picture);
                     painter.setClipping(false);
+                }
+            } else if (node.type == "svg") {
+                const QString document = node.data.is_object()
+                                             ? QString::fromStdString(
+                                                   node.data.value("svg_document", std::string()))
+                                             : QString();
+                const QImage picture = cachedSvg(document, width, height);
+                if (!picture.isNull()) {
+                    painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
+                    painter.drawImage(output.rect(), picture);
+                    painter.setOpacity(1.0);
                 }
             } else if (node.type == "checker") {
                 const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);

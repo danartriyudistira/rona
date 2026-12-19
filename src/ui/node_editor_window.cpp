@@ -39,6 +39,8 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QSvgRenderer>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -5981,6 +5983,19 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(QString(), name);
     }
 
+    if (node->type == "svg") {
+        auto* edit = new QPushButton(QStringLiteral("Edit SVG..."), this);
+        auto* import = new QPushButton(QStringLiteral("Import SVG..."), this);
+        connect(edit, &QPushButton::clicked, this, [this, id = node->id] { editSvg(id); });
+        connect(import, &QPushButton::clicked, this, [this, id = node->id] { importSvg(id); });
+        paramForm_->addRow(QStringLiteral("Document"), edit);
+        paramForm_->addRow(QString(), import);
+        const QString state = node->data.is_object() && node->data.contains("svg_document")
+                                  ? QStringLiteral("SVG document loaded")
+                                  : QStringLiteral("No SVG document");
+        paramForm_->addRow(QString(), new QLabel(state, this));
+    }
+
     if (node->type == "midi_out" || node->type == "midi_clock_out") {
         auto* device = new QComboBox(this);
         device->addItem(QStringLiteral("(no device)"), QString());
@@ -6019,6 +6034,70 @@ void NodeEditorWindow::refreshNodePanel() {
         });
         paramForm_->addRow(QString(), clear);
     }
+}
+
+void NodeEditorWindow::importSvg(uint32_t nodeId) {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Import SVG"), QString(), QStringLiteral("SVG files (*.svg)"));
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, QStringLiteral("Import SVG"),
+                             QStringLiteral("Could not read the SVG file."));
+        return;
+    }
+    const QString document = QString::fromUtf8(file.readAll());
+    QSvgRenderer validator(document.toUtf8());
+    if (!validator.isValid()) {
+        QMessageBox::warning(this, QStringLiteral("Import SVG"),
+                             QStringLiteral("The SVG document is invalid or unsupported."));
+        return;
+    }
+    if (core::NodeGraphNode* node = canvas_->graph().findNode(nodeId)) {
+        if (!node->data.is_object()) node->data = core::json::object();
+        node->data["svg_document"] = document.toStdString();
+        node->data["svg_path"] = path.toStdString();
+        canvas_->notify();
+        refreshNodePanel();
+    }
+}
+
+void NodeEditorWindow::editSvg(uint32_t nodeId) {
+    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    if (!node) return;
+    QString document = node->data.is_object()
+                           ? QString::fromStdString(node->data.value("svg_document", std::string()))
+                           : QString();
+    if (document.isEmpty()) {
+        document = QStringLiteral(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
+            "<rect width=\"1280\" height=\"720\" fill=\"#101314\"/>"
+            "<circle cx=\"640\" cy=\"360\" r=\"190\" fill=\"#80FFD2\" stroke=\"#FF2E93\" stroke-width=\"18\"/>"
+            "</svg>");
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("SVG Editor — Advanced Document"));
+    dialog.resize(720, 520);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* editor = new QPlainTextEdit(&dialog);
+    editor->setPlainText(document);
+    layout->addWidget(editor, 1);
+    auto* apply = new QPushButton(QStringLiteral("Apply SVG"), &dialog);
+    layout->addWidget(apply);
+    connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString updated = editor->toPlainText();
+    QSvgRenderer validator(updated.toUtf8());
+    if (!validator.isValid()) {
+        QMessageBox::warning(this, QStringLiteral("SVG Editor"),
+                             QStringLiteral("The SVG document is invalid or unsupported."));
+        return;
+    }
+    if (!node->data.is_object()) node->data = core::json::object();
+    node->data["svg_document"] = updated.toStdString();
+    node->data.erase("svg_path");
+    canvas_->notify();
+    refreshNodePanel();
 }
 
 void NodeEditorWindow::chooseImage(uint32_t nodeId) {
