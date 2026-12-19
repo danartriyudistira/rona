@@ -6193,7 +6193,8 @@ private:
         std::vector<QRectF> result;
         static const QRegularExpression tag(QStringLiteral(
             R"(<(rect|ellipse|circle|line|text)\b([^>]*)>)"));
-        static const QRegularExpression attr(QStringLiteral(R"((\w+)\s*=\s*"([^"]*)")"));
+        static const QRegularExpression attr(
+            QStringLiteral("(\\w+)\\s*=\\s*\\\"([^\\\"]*)\\\""));
         auto it = tag.globalMatch(document_);
         while (it.hasNext()) {
             const auto match = it.next();
