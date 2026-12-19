@@ -6196,8 +6196,8 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     auto* fileTools = new QHBoxLayout();
     auto* clearSvg = new QPushButton(QStringLiteral("Clear"), &dialog);
     auto* openSvg = new QPushButton(QStringLiteral("Open SVG…"), &dialog);
-    auto* saveSvg = new QPushButton(QStringLiteral("Save"), &dialog);
-    auto* saveAsSvg = new QPushButton(QStringLiteral("Save As…"), &dialog);
+    auto* saveSvg = new QPushButton(QStringLiteral("Export SVG…"), &dialog);
+    auto* saveAsSvg = new QPushButton(QStringLiteral("Export As…"), &dialog);
     fileTools->addWidget(clearSvg);
     fileTools->addWidget(openSvg);
     fileTools->addWidget(saveSvg);
@@ -6254,12 +6254,12 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         if (path.isEmpty()) return false;
         QFile file(path);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            status->setText(QStringLiteral("Could not save SVG"));
+            status->setText(QStringLiteral("Could not export SVG"));
             status->setStyleSheet(QStringLiteral("color:#FF8B84;font-size:10px;"));
             return false;
         }
         file.write(editor->toPlainText().toUtf8());
-        status->setText(QStringLiteral("Saved SVG: %1").arg(QFileInfo(path).fileName()));
+        status->setText(QStringLiteral("Exported SVG: %1").arg(QFileInfo(path).fileName()));
         status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
         return true;
     };
@@ -6267,7 +6267,7 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         editor->setPlainText(QStringLiteral(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\"></svg>"));
     });
-    connect(openSvg, &QPushButton::clicked, &dialog, [editor, status, &currentSvgPath] {
+    connect(openSvg, &QPushButton::clicked, &dialog, [editor, status, &currentSvgPath, &dialog] {
         const QString path = QFileDialog::getOpenFileName(
             &dialog, QStringLiteral("Open SVG"), currentSvgPath,
             QStringLiteral("SVG files (*.svg);;All files (*)"));
