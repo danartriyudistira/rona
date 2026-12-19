@@ -6068,6 +6068,7 @@ public:
     enum class Tool { Select, Rectangle, Ellipse, Line, Path, Text };
     using ShapeCallback = std::function<void(const QString&)>;
     using SelectionCallback = std::function<void(int)>;
+    using DocumentCallback = std::function<void(const QString&)>;
     explicit SvgPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumSize(420, 260);
         setMouseTracking(true);
@@ -6082,6 +6083,7 @@ public:
     void setTool(Tool tool) { tool_ = tool; }
     void setOnShape(ShapeCallback callback) { onShape_ = std::move(callback); }
     void setOnSelection(SelectionCallback callback) { onSelection_ = std::move(callback); }
+    void setOnDocument(DocumentCallback callback) { onDocument_ = std::move(callback); }
 
 protected:
     void mousePressEvent(QMouseEvent* event) override {
@@ -6089,6 +6091,9 @@ protected:
         if (tool_ == Tool::Select) {
             selectedObject_ = hitObject(event->position());
             if (onSelection_) onSelection_(selectedObject_);
+            drawing_ = selectedObject_ >= 0;
+            start_ = event->position();
+            current_ = start_;
             update();
             return;
         }
@@ -6108,6 +6113,17 @@ protected:
         if (!drawing_ || event->button() != Qt::LeftButton) return;
         drawing_ = false;
         current_ = event->position();
+        if (tool_ == Tool::Select) {
+            if (selectedObject_ >= 0 && onDocument_) {
+                const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
+                const double dx = (current_.x() - start_.x()) / target.width() * 1280.0;
+                const double dy = (current_.y() - start_.y()) / target.height() * 720.0;
+                if (std::abs(dx) > 0.1 || std::abs(dy) > 0.1)
+                    onDocument_(moveObject(selectedObject_, dx, dy));
+            }
+            update();
+            return;
+        }
         const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
         auto mapX = [&](double x) { return std::clamp((x - target.left()) / target.width(), 0.0, 1.0) * 1280.0; };
         auto mapY = [&](double y) { return std::clamp((y - target.top()) / target.height(), 0.0, 1.0) * 720.0; };
@@ -6179,6 +6195,7 @@ private:
     QPointF current_;
     ShapeCallback onShape_;
     SelectionCallback onSelection_;
+    DocumentCallback onDocument_;
     int selectedObject_ = -1;
 
     QRectF toCanvasRect(const QRectF& svgRect) const {
@@ -6232,6 +6249,23 @@ private:
             if (toCanvasRect(objects[static_cast<size_t>(i)]).adjusted(-8, -8, 8, 8).contains(point))
                 return i;
         return -1;
+    }
+
+    QString moveObject(int objectIndex, double dx, double dy) const {
+        static const QRegularExpression tag(QStringLiteral(
+            "<(rect|ellipse|circle|line|text)\\b([^>]*)>"));
+        auto it = tag.globalMatch(document_);
+        int index = 0;
+        while (it.hasNext()) {
+            const auto match = it.next();
+            if (index++ != objectIndex) continue;
+            QString moved = document_;
+            moved.insert(match.capturedStart(2),
+                         QStringLiteral(" transform=\"translate(%1 %2)\"")
+                             .arg(dx, 0, 'f', 2).arg(dy, 0, 'f', 2));
+            return moved;
+        }
+        return document_;
     }
 };
 
@@ -6396,6 +6430,9 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     };
     preview->setOnShape([editor, insertSvg](const QString& fragment) {
         insertSvg(fragment);
+    });
+    preview->setOnDocument([editor](const QString& document) {
+        editor->setPlainText(document);
     });
     connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
     connect(editor, &QPlainTextEdit::textChanged, &dialog, [this, editor, status, nodeId] {
