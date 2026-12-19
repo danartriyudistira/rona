@@ -29,6 +29,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFile>
 #include <QFormLayout>
 #include <QFontComboBox>
 #include <QFrame>
@@ -46,10 +47,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
+#include <QProcess>
 #include <QPushButton>
 #include <QHideEvent>
 #include <QScrollArea>
 #include <QScreen>
+#include <QDir>
+#include <QStandardPaths>
 #include <QSplitter>
 #include <QSignalBlocker>
 #include <QSettings>
@@ -6441,6 +6445,48 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
             "<circle cx=\"640\" cy=\"360\" r=\"190\" fill=\"#80FFD2\" stroke=\"#FF2E93\" stroke-width=\"18\"/>"
             "</svg>");
     }
+
+    // The production SVG editor runs in the external SVG-Edit MIT browser build. Keep a
+    // per-node live file and let the RONA renderer follow its modification time.
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString liveDir = QDir(appData).filePath(QStringLiteral("svg-live"));
+    QDir().mkpath(liveDir);
+    const QString liveFile = QDir(liveDir).filePath(
+        QStringLiteral("node-%1.svg").arg(QString::number(nodeId)));
+    {
+        QFile file(liveFile);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            QMessageBox::warning(this, QStringLiteral("SVG Editor"),
+                                 QStringLiteral("Could not create the live SVG file."));
+            return;
+        }
+        file.write(document.toUtf8());
+    }
+    if (!node->data.is_object()) node->data = core::json::object();
+    node->data["svg_document"] = document.toStdString();
+    node->data["svg_path"] = liveFile.toStdString();
+    ensureSvgOutput(nodeId);
+    canvas_->notify();
+
+    QDir repo(QApplication::applicationDirPath());
+    repo.cdUp();
+    repo.cdUp();
+    repo.cdUp();
+    const QString launcher = repo.filePath(QStringLiteral("scripts/launch-svg-live.ps1"));
+    if (!QFileInfo::exists(launcher)) {
+        QMessageBox::warning(this, QStringLiteral("SVG Editor"),
+                             QStringLiteral("Live SVG launcher is not available."));
+        return;
+    }
+    QStringList args{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcher,
+                     "-File", liveFile, "-Port", "18400"};
+    if (!QProcess::startDetached(QStringLiteral("powershell.exe"), args, repo.absolutePath())) {
+        QMessageBox::warning(this, QStringLiteral("SVG Editor"),
+                             QStringLiteral("Could not start the external SVG editor."));
+    }
+    return;
+
+    // Legacy native editor kept below while the external editor integration is exercised.
     QDialog dialog(this);
     dialog.setWindowTitle(QStringLiteral("SVG Editor — Live Preview"));
     dialog.resize(980, 620);
