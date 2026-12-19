@@ -6216,8 +6216,8 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         editor->setVisible(shown);
         splitter->setSizes(shown ? QList<int>{440, 440} : QList<int>{0, 1});
     });
-    auto* apply = new QPushButton(QStringLiteral("Apply SVG"), &dialog);
-    layout->addWidget(apply);
+    auto* closeEditor = new QPushButton(QStringLiteral("Close"), &dialog);
+    layout->addWidget(closeEditor);
     auto renderPreview = [editor, preview, status] {
         const QString text = editor->toPlainText();
         QSvgRenderer renderer(text.toUtf8());
@@ -6250,6 +6250,20 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         }
     };
     connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
+    connect(editor, &QPlainTextEdit::textChanged, &dialog, [this, editor, status, nodeId] {
+        const QString document = editor->toPlainText();
+        QSvgRenderer validator(document.toUtf8());
+        if (!validator.isValid()) return;
+        if (core::NodeGraphNode* target = canvas_->graph().findNode(nodeId)) {
+            if (!target->data.is_object()) target->data = core::json::object();
+            target->data["svg_document"] = document.toStdString();
+            target->data.erase("svg_path");
+            ensureSvgOutput(nodeId);
+            canvas_->notify();
+            status->setText(QStringLiteral("Live · SVG sent to Node Graph"));
+            status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        }
+    });
     auto writeSvgFile = [editor, status](const QString& path) {
         if (path.isEmpty()) return false;
         QFile file(path);
@@ -6343,8 +6357,8 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         redo->setEnabled(svgHistoryIndex + 1 < svgHistory.size());
     });
     renderPreview();
-    connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
-    if (dialog.exec() != QDialog::Accepted) return;
+    connect(closeEditor, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
     const QString updated = editor->toPlainText();
     QSvgRenderer validator(updated.toUtf8());
     if (!validator.isValid()) {
