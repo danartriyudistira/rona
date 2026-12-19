@@ -20,3 +20,14 @@ Example MCP client configuration:
 Available tools include audio preference diagnostics, Windows media-device diagnostics, project
 routing inspection, and Composition Master output selection. Changes report whether a restart or
 project reload is required.
+
+## External SVG editor
+
+The optional SVG-Edit MIT build is kept outside the RONA repository at:
+
+```text
+%LOCALAPPDATA%\Rona\svg-editor\svgedit
+```
+
+Run `scripts/launch-svg-edit.ps1` to serve the built editor locally and open it in the default
+browser. This avoids adding Qt WebEngine/Chromium to the RONA performance build.
