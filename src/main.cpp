@@ -9,6 +9,7 @@
 #include "platform/paths.h"
 #include "platform/mcp_server.h"
 #include "platform/preferences.h"
+#include "platform/spout_sender.h"
 #include "render/audio_engine.h"
 #include "render/composition_source.h"
 #include "ui/main_window.h"
@@ -38,6 +39,9 @@ int main(int argc, char** argv) {
     rona::Paths::ensure();
     rona::Preferences::instance().load();
     rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
+    rona::platform::SpoutSender::instance().configure(
+        rona::Preferences::instance().video.spoutEnabled,
+        rona::Preferences::instance().video.spoutSenderName);
 
     rona::ObsHost host;
     const bool obs = host.start();

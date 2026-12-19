@@ -34,6 +34,7 @@
 #include "render/media_source.h"
 #include "render/mix_state.h"
 #include "render/node_graph_source.h"
+#include "platform/spout_sender.h"
 #endif
 
 namespace rona::render {
@@ -2288,6 +2289,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     ctx->canvasOutput = texture;
     ctx->canvasFrame = frame;
     ctx->canvasFrameValid = texture != nullptr;
+    if (texture)
+        platform::SpoutSender::instance().send(texture, canvasW, canvasH);
     return texture;
 }
 
@@ -3184,4 +3187,3 @@ void registerSources() {
 }
 
 } // namespace rona::render
-

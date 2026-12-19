@@ -6,6 +6,7 @@
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QProgressBar;
 class QPushButton;
 class QTabWidget;
@@ -28,6 +29,7 @@ public:
 
 private:
     void refreshDevices();
+    void refreshSpoutStatus();
     bool apply();
     void refreshPluginPage();
     void setCablesEnabled(bool enabled);
@@ -49,6 +51,10 @@ private:
 
     QTabWidget* tabs_ = nullptr;
     QWidget* appearancePage_ = nullptr;
+    QWidget* videoPage_ = nullptr;
+    QCheckBox* spoutEnabled_ = nullptr;
+    QLineEdit* spoutName_ = nullptr;
+    QLabel* spoutStatus_ = nullptr;
     QWidget* pluginsPage_ = nullptr;
     QLabel* pluginTitle_ = nullptr;
     QLabel* pluginState_ = nullptr;

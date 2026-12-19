@@ -35,6 +35,7 @@ std::string Preferences::filePath() {
 void Preferences::load() {
     theme = "rona_monochrome";
     audio = {};
+    video = {};
     plugins.clear();
     version = kPreferencesVersion;
 
@@ -75,6 +76,13 @@ void Preferences::load() {
             if (const auto monitor = it->find("monitorInputs");
                 monitor != it->end() && monitor->is_boolean())
                 audio.monitorInputs = monitor->get<bool>();
+        }
+        if (const auto it = root.find("video"); it != root.end() && it->is_object()) {
+            if (const auto spout = it->find("spoutEnabled");
+                spout != it->end() && spout->is_boolean())
+                video.spoutEnabled = spout->get<bool>();
+            if (const std::string name = jsonString(*it, "spoutSenderName"); !name.empty())
+                video.spoutSenderName = name;
         }
         if (const auto it = root.find("plugins"); it != root.end() && it->is_object()) {
             for (const auto& [id, value] : it->items()) {
@@ -117,6 +125,11 @@ bool Preferences::save() const {
     root["version"] = kPreferencesVersion;
     root["theme"] = theme.empty() ? std::string("rona_monochrome") : theme;
     root["audio"] = std::move(audioJson);
+    nlohmann::json videoJson = nlohmann::json::object();
+    videoJson["spoutEnabled"] = video.spoutEnabled;
+    videoJson["spoutSenderName"] =
+        video.spoutSenderName.empty() ? std::string("Rona Output") : video.spoutSenderName;
+    root["video"] = std::move(videoJson);
     nlohmann::json pluginsJson = nlohmann::json::object();
     for (const auto& [id, state] : plugins) {
         nlohmann::json pluginJson = nlohmann::json::object();
