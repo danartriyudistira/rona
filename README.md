@@ -25,6 +25,13 @@ Requires MSVC 2022, CMake, Ninja, Qt 6.
 
 Without a prepared `vendor/obs`, the shell still builds with `-DRONA_WITH_OBS=OFF`.
 
+Optional external SDKs:
+
+```powershell
+# ASIO (audio):            -DRONA_ASIO_SDK=<ASIOSDK 2.3.5 root>
+# Spout2 (video output):   -DRONA_SPOUT_SDK=<Spout2 root>   see docs/spout.md
+```
+
 ### macOS (Apple Silicon)
 
 See `docs/macos-port.md`. Short version:

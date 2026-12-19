@@ -51,6 +51,17 @@ if(RONA_ASIO_SDK)
     set(RONA_HAVE_ASIO ON)
 endif()
 
+# Spout2 is BSD-2-Clause and remains an optional external Windows texture-sharing SDK.
+set(RONA_SPOUT_SDK "" CACHE PATH "External Spout2 SDK root (not vendored or committed)")
+if(RONA_SPOUT_SDK AND EXISTS "${RONA_SPOUT_SDK}/CMakeLists.txt")
+    set(SPOUT_BUILD_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SPOUT_BUILD_SPOUTDX ON CACHE BOOL "" FORCE)
+    set(SPOUT_BUILD_CMT OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${RONA_SPOUT_SDK}" "${CMAKE_BINARY_DIR}/spout-sdk" EXCLUDE_FROM_ALL)
+    set(RONA_HAVE_SPOUT ON)
+    message(STATUS "Rona: external Spout2 SDK detected at ${RONA_SPOUT_SDK}")
+endif()
+
 # vendor/obs layout (see docs/phase-0.md and scripts/bootstrap-obs.ps1):
 #   include/   libobs headers for the pinned OBS tag
 #   lib/obs.lib
@@ -132,6 +143,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/asio_backend.h
     src/platform/mcp_server.cpp
     src/platform/mcp_server.h
+    src/platform/spout_sender.cpp
+    src/platform/spout_sender.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
     src/render/mix_state.h
@@ -195,6 +208,10 @@ target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg rona-core 
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
     target_link_libraries(rona PRIVATE rona-asio-sdk)
+endif()
+if(RONA_HAVE_SPOUT)
+    target_compile_definitions(rona PRIVATE RONA_HAVE_SPOUT=1)
+    target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi d3dcompiler)
 endif()
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.

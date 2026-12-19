@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPainter>
@@ -31,6 +32,7 @@
 #include "platform/asio_backend.h"
 #include "platform/plugin_manager.h"
 #include "platform/preferences.h"
+#include "platform/spout_sender.h"
 #include "ui/feature_flags.h"
 #include "ui/theme.h"
 #include "render/audio_engine.h"
@@ -268,6 +270,53 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     tabs_->addTab(appearancePage_, QStringLiteral("Appearance"));
 
+    // --- Video output / Spout ----------------------------------------------
+    videoPage_ = new QWidget(tabs_);
+    auto* videoLayout = new QVBoxLayout(videoPage_);
+    videoLayout->setContentsMargins(10, 10, 10, 10);
+    videoLayout->setSpacing(8);
+
+    auto* videoForm = new QFormLayout();
+    videoForm->setLabelAlignment(Qt::AlignLeft);
+    videoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    spoutEnabled_ = new QCheckBox(
+        QStringLiteral("Enable Spout output (share the final composition)"), videoPage_);
+    spoutName_ = new QLineEdit(videoPage_);
+    spoutName_->setMinimumWidth(260);
+    spoutName_->setMaxLength(255);
+    spoutName_->setPlaceholderText(QStringLiteral("Rona Output"));
+    videoForm->addRow(QStringLiteral("Spout2"), spoutEnabled_);
+    videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
+    videoLayout->addLayout(videoForm);
+
+    spoutStatus_ = new QLabel(videoPage_);
+    spoutStatus_->setWordWrap(true);
+    spoutStatus_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
+    videoLayout->addWidget(spoutStatus_);
+
+    auto* spoutNote = new QLabel(
+        QStringLiteral("Spout shares the composed program frame with OBS, Resolume, TouchDesigner "
+                       "or any Spout receiver on this PC. It runs beside the normal preview and "
+                       "OutputWindow, so OBS/WASAPI monitoring keeps working. When Rona is built "
+                       "without the external Spout2 SDK this page still saves the preference but "
+                       "the sender stays off."),
+        videoPage_);
+    spoutNote->setWordWrap(true);
+    spoutNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    videoLayout->addWidget(spoutNote);
+    videoLayout->addStretch();
+
+    tabs_->addTab(videoPage_, QStringLiteral("Video"));
+
+    connect(spoutEnabled_, &QCheckBox::toggled, this, [this](bool on) {
+        if (spoutName_) spoutName_->setEnabled(on);
+    });
+
+    auto* spoutTimer = new QTimer(this);
+    connect(spoutTimer, &QTimer::timeout, this, [this] { refreshSpoutStatus(); });
+    spoutTimer->start(500);
+
     // --- Plugins -----------------------------------------------------------
     if (kCablesEnabled) {
         pluginsPage_ = new QWidget(tabs_);
@@ -367,6 +416,17 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     refreshDevices();
     refreshPluginPage();
+    if (spoutEnabled_) {
+        const auto& videoPrefs = Preferences::instance().video;
+        spoutEnabled_->setChecked(videoPrefs.spoutEnabled);
+        spoutName_->setText(QString::fromStdString(videoPrefs.spoutSenderName));
+        spoutName_->setEnabled(videoPrefs.spoutEnabled);
+        if (!platform::SpoutSender::supported()) {
+            spoutEnabled_->setToolTip(
+                QStringLiteral("Rona was built without the external Spout2 SDK."));
+        }
+        refreshSpoutStatus();
+    }
 
     const bool available = monitoringAvailable();
     monitoringState_->setText(
@@ -509,8 +569,45 @@ void PreferencesDialog::refreshDevices() {
     asioOutputList_->setEnabled(asio && !asioOutputs.empty());
 }
 
+void PreferencesDialog::refreshSpoutStatus() {
+    if (!spoutStatus_) return;
+    const platform::SpoutSender::Status s = platform::SpoutSender::instance().status();
+    if (!s.supported) {
+        spoutStatus_->setText(
+            QStringLiteral("Spout: unavailable — this build has no Spout2 SDK configured."));
+        return;
+    }
+    if (!s.enabled) {
+        spoutStatus_->setText(QStringLiteral("Spout: off."));
+        return;
+    }
+    if (!s.active) {
+        spoutStatus_->setText(QStringLiteral("Spout: enabled — sender opens on the next "
+                                             "composition frame."));
+        return;
+    }
+    QString text = QStringLiteral("Spout: active — %1×%2 as \"%3\" (%4 frames).")
+                       .arg(s.width)
+                       .arg(s.height)
+                       .arg(QString::fromStdString(s.name))
+                       .arg(s.frames);
+    if (!s.error.empty())
+        text += QStringLiteral(" Last note: %1").arg(QString::fromStdString(s.error));
+    spoutStatus_->setText(text);
+}
+
 bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
+    if (spoutEnabled_) {
+        preferences.video.spoutEnabled = spoutEnabled_->isChecked();
+        const QString name = spoutName_->text().trimmed();
+        preferences.video.spoutSenderName =
+            name.isEmpty() ? std::string("Rona Output") : name.toStdString();
+        platform::SpoutSender::instance().configure(preferences.video.spoutEnabled,
+                                                    preferences.video.spoutSenderName);
+        preferences.save();
+        refreshSpoutStatus();
+    }
     if (themeBox_ && themeBox_->currentData().isValid()) {
         const QString chosenTheme = themeBox_->currentData().toString();
         if (!chosenTheme.isEmpty()) {

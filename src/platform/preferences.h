@@ -33,6 +33,12 @@ struct PluginPreferences {
     std::string remindedVersion;
 };
 
+/// Video output sharing. Spout2 is optional at build time; the preference persists either way.
+struct VideoPreferences {
+    bool spoutEnabled = false;
+    std::string spoutSenderName = "Rona Output";
+};
+
 class Preferences {
 public:
     static Preferences& instance();
@@ -45,6 +51,7 @@ public:
     int version = 2;
     std::string theme = "rona_monochrome";
     AudioPreferences audio;
+    VideoPreferences video;
     std::map<std::string, PluginPreferences> plugins;
 
     static std::string filePath();
