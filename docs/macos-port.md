@@ -57,6 +57,14 @@ Dependencies are staged under `vendor/` (git-ignored):
   the Windows-only drive-letter `erase(7,1)` on POSIX.
 - Lambdas that captured structured bindings were rewritten (Apple Clang 14 rejects them
   in `main_window.cpp` / `mod_slider.cpp`).
+- **Live SVG-Edit bridge (merged from `origin/main` 2026-12-19)**: `editSvg()` now searches
+  for the launcher across the dev tree and the `.app` bundle; on macOS it runs
+  `scripts/launch-svg-live.sh` (bash) instead of `powershell.exe` + `.ps1`.
+  `launch-svg-live.sh` / `launch-svg-edit.sh` use `/usr/bin/python3` (stdlib only), keep the
+  external SVG-Edit build at `~/Library/Application Support/Rona/svg-editor/svgedit/dist/editor`
+  (`RONA_SVG_EDITOR_DIR` overrides), reuse a running bridge on port 18400, and log to
+  `~/Library/Application Support/Rona/svg-live-launch.log`. `package-macos.sh` stages the
+  scripts and `tools/svg_live_*.{py,html}` under `Contents/Resources/`.
 
 ## Verified on this machine (Apple M1, 8 GB)
 
@@ -68,6 +76,9 @@ Dependencies are staged under `vendor/` (git-ignored):
 - `ffmpeg` decode cache and proxy builder produce valid `.f32` PCM (48 000 frames for a
   1 s tone) and `.mp4` proxies.
 - `dist/Rona.app` launches through LaunchServices and answers MCP.
+- Live SVG bridge: SVG-Edit `master` (v7, npm build) installed under
+  `~/Library/Application Support/Rona/svg-editor/svgedit`, `launch-svg-live.sh` serves
+  `rona-live.html` on `127.0.0.1:18400`, `/api/svg` GET/POST round-trips the live node file.
 
 ## Known gaps / next work on macOS
 

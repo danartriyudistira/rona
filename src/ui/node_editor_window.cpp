@@ -6468,19 +6468,49 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     ensureSvgOutput(nodeId);
     canvas_->notify();
 
-    QDir repo(QApplication::applicationDirPath());
-    repo.cdUp();
-    repo.cdUp();
-    repo.cdUp();
-    const QString launcher = repo.filePath(QStringLiteral("scripts/launch-svg-live.ps1"));
-    if (!QFileInfo::exists(launcher)) {
+    // Locate the launcher: the dev build tree (build/bin/rona -> three levels up is
+    // the repo root), the macOS bundle (Contents/MacOS/rona with scripts staged under
+    // Contents/Resources/scripts), or the working directory and its parents.
+    QDir search(QApplication::applicationDirPath());
+    QList<QDir> roots;
+    roots.append(search);
+    for (int up = 0; up < 4; ++up) {
+        if (!search.cdUp()) break;
+        roots.append(search);
+        if (up == 0) roots.append(QDir(search.filePath(QStringLiteral("Resources"))));
+    }
+    QDir cwd(QDir::currentPath());
+    roots.append(cwd);
+    for (int up = 0; up < 3 && cwd.cdUp(); ++up) roots.append(cwd);
+#if defined(Q_OS_WIN)
+    const QString launcherRel = QStringLiteral("scripts/launch-svg-live.ps1");
+#else
+    const QString launcherRel = QStringLiteral("scripts/launch-svg-live.sh");
+#endif
+    QString launcher;
+    QString launcherRoot;
+    for (const QDir& root : roots) {
+        const QString candidate = root.filePath(launcherRel);
+        if (QFileInfo::exists(candidate)) {
+            launcher = QFileInfo(candidate).absoluteFilePath();
+            launcherRoot = root.absolutePath();
+            break;
+        }
+    }
+    if (launcher.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("SVG Editor"),
                              QStringLiteral("Live SVG launcher is not available."));
         return;
     }
+#if defined(Q_OS_WIN)
     QStringList args{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcher,
                      "-File", liveFile, "-Port", "18400"};
-    if (!QProcess::startDetached(QStringLiteral("powershell.exe"), args, repo.absolutePath())) {
+    const QString program = QStringLiteral("powershell.exe");
+#else
+    QStringList args{launcher, "--file", liveFile, "--port", "18400"};
+    const QString program = QStringLiteral("/bin/bash");
+#endif
+    if (!QProcess::startDetached(program, args, launcherRoot)) {
         QMessageBox::warning(this, QStringLiteral("SVG Editor"),
                              QStringLiteral("Could not start the external SVG editor."));
     }

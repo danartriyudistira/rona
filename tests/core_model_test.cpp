@@ -6,6 +6,7 @@
 
 #include "core/gain.h"
 #include "core/model.h"
+#include "core/platform_sources.h"
 #include "core/code_document.h"
 #include "core/drum_player.h"
 #include "core/drum_sequencer.h"
@@ -204,7 +205,7 @@ TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
     REQUIRE(a.source.at("settings").at("local_file") == "C:/a.mov");
     REQUIRE(b.source.at("id") == "image_source");
     REQUIRE(b.source.at("settings").at("file") == "C:/b.png");
-    REQUIRE(c.source.at("id") == "dshow_input");
+    REQUIRE(c.source.at("id") == rona::platform_sources::kCamera);
 }
 TEST_CASE("modulation modes evaluate deterministically") {
     ModConfig config;

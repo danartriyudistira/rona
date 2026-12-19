@@ -31,3 +31,7 @@ The optional SVG-Edit MIT build is kept outside the RONA repository at:
 
 Run `scripts/launch-svg-edit.ps1` to serve the built editor locally and open it in the default
 browser. This avoids adding Qt WebEngine/Chromium to the RONA performance build.
+
+On macOS the same flow uses `scripts/launch-svg-live.sh` / `scripts/launch-svg-edit.sh` and
+the SVG-Edit build lives at `~/Library/Application Support/Rona/svg-editor/svgedit`
+(override with `RONA_SVG_EDITOR_DIR`).

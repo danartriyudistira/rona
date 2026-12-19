@@ -26,6 +26,12 @@ cp "$BUILD/bin/rona" "$APP/Contents/MacOS/rona"
 cp -R "$BUILD/bin/assets" "$APP/Contents/MacOS/assets"
 cp -R "$BUILD/bin/shaders" "$APP/Contents/MacOS/shaders"
 
+# Node editor helpers: live SVG-Edit bridge launcher (Python stdlib server + host page).
+mkdir -p "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/tools"
+cp "$ROOT/scripts/launch-svg-live.sh" "$ROOT/scripts/launch-svg-edit.sh" "$APP/Contents/Resources/scripts/"
+chmod +x "$APP/Contents/Resources/scripts/"*.sh
+cp "$ROOT/tools/svg_live_server.py" "$ROOT/tools/svg_live_host.html" "$APP/Contents/Resources/tools/"
+
 # OBS runtime staged by the build: frameworks + plugin bundles.
 if [ -d "$BUILD/Frameworks" ]; then
     cp -R "$BUILD/Frameworks/." "$APP/Contents/Frameworks/"
