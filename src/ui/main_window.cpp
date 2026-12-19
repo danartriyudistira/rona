@@ -9597,6 +9597,21 @@ void MainWindow::saveProject(bool saveAs) {
                 }
             }
         }
+        // Browser SVG edits only touch the live SVG file; fold them into the graph before
+        // the project snapshot is written so the saved project is self-contained.
+        auto syncClipGraphSvg = [](core::Clip& clip) {
+            auto settingsIt = clip.source.find("settings");
+            if (settingsIt == clip.source.end() || !settingsIt->is_object()) return;
+            auto graphIt = settingsIt->find("graph");
+            if (graphIt != settingsIt->end()) core::syncSvgDocumentsFromFiles(*graphIt);
+        };
+        for (core::Layer& lay : comp_.layers)
+            for (auto& slot : lay.clips)
+                if (slot) syncClipGraphSvg(*slot);
+        for (core::Deck& deck : comp_.decks)
+            for (auto& column : deck.clips)
+                for (auto& slot : column)
+                    if (slot) syncClipGraphSvg(*slot);
         snapshot = comp_;
     }
 
@@ -9817,7 +9832,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                                        slot->source["settings"].is_object()
                                    ? slot->source["settings"]
                                    : core::json::object();
-                    settings["graph"] = changed.toJson();
+                    core::json graphJson = changed.toJson();
+                    core::syncSvgDocumentsFromFiles(graphJson);
+                    settings["graph"] = std::move(graphJson);
                     settings["bpm"] = comp_.bpm;
                     settings["speed_percent"] = core::clipSpeedPercent(*slot);
                     slot->source["settings"] = settings;

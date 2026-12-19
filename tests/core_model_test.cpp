@@ -3254,3 +3254,53 @@ TEST_CASE("External control protocols (OSC 1.0, Art-Net DMX512, MIDI CC resolver
         REQUIRE(restored.dashboard[7] == Catch::Approx(0.8f));
     }
 }
+
+TEST_CASE("SVG node documents sync from their live files") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-svg-sync-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path liveFile = dir / "node-3.svg";
+    const std::string edited =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
+        "<rect width=\"1280\" height=\"720\" fill=\"#101314\"/>"
+        "<polygon points=\"100,100 900,300 300,600\" fill=\"#FF9F0A\"/></svg>";
+    {
+        std::ofstream out(liveFile, std::ios::binary);
+        out << edited;
+    }
+    const json graph = json{
+        {"version", 1},
+        {"nodes",
+         json::array({json{{"id", 3},
+                           {"type", "svg"},
+                           {"params", json::object()},
+                           {"data", json{{"svg_document", "old document"},
+                                         {"svg_path", liveFile.string()}}}},
+                      json{{"id", 4},
+                           {"type", "svg"},
+                           {"params", json::object()},
+                           {"data", json{{"svg_document", "kept"}}}}})},
+        {"cables", json::array()}};
+
+    SECTION("object graph") {
+        json objectGraph = graph;
+        REQUIRE(syncSvgDocumentsFromFiles(objectGraph));
+        const json& node = objectGraph["nodes"][0];
+        REQUIRE(node["data"]["svg_document"].get<std::string>() == edited);
+        REQUIRE(objectGraph["nodes"][1]["data"]["svg_document"].get<std::string>() == "kept");
+        REQUIRE_FALSE(syncSvgDocumentsFromFiles(objectGraph));
+    }
+
+    SECTION("serialized graph") {
+        json stringGraph = graph.dump();
+        REQUIRE(syncSvgDocumentsFromFiles(stringGraph));
+        REQUIRE(stringGraph.is_string());
+        const NodeGraph decoded = NodeGraph::fromJson(json::parse(stringGraph.get<std::string>()));
+        REQUIRE(decoded.nodes.size() == 2);
+        REQUIRE(decoded.nodes[0].data["svg_document"].get<std::string>() == edited);
+    }
+
+    fs::remove_all(dir, ec);
+}

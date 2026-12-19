@@ -1237,8 +1237,16 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                                              ? QString::fromStdString(
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
-                const QImage picture = path.isEmpty() ? cachedSvg(document, width, height, fit)
-                                                       : cachedSvgFile(path, width, height, fit);
+                const QImage picture = path.isEmpty()
+                                           ? cachedSvg(document, width, height, fit)
+                                           : [&] {
+                                                 const QImage fromFile = cachedSvgFile(
+                                                     path, width, height, fit);
+                                                 return fromFile.isNull()
+                                                            ? cachedSvg(document, width,
+                                                                        height, fit)
+                                                            : fromFile;
+                                             }();
                 if (!picture.isNull()) {
                     const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
                     painter.setOpacity(opacity);

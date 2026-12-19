@@ -1,7 +1,9 @@
 #include "core/node_graph.h"
 
 #include <algorithm>
+#include <fstream>
 #include <queue>
+#include <sstream>
 #include <unordered_set>
 
 namespace rona::core {
@@ -1178,6 +1180,51 @@ NodeGraph NodeGraph::createDefault() {
     graph.nodes = {solid, output};
     graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
     return graph;
+}
+
+bool syncSvgDocumentsFromFiles(json& graphJson) {
+    json parsed;
+    json* graph = &graphJson;
+    const bool serialized = graphJson.is_string();
+    if (serialized) {
+        parsed = json::parse(graphJson.get<std::string>(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) return false;
+        graph = &parsed;
+    }
+    if (!graph->is_object()) return false;
+    auto nodesIt = graph->find("nodes");
+    if (nodesIt == graph->end() || !nodesIt->is_array()) return false;
+
+    bool changed = false;
+    for (json& node : *nodesIt) {
+        if (!node.is_object()) continue;
+        const auto typeIt = node.find("type");
+        if (typeIt == node.end() || !typeIt->is_string() ||
+            typeIt->get<std::string>() != "svg")
+            continue;
+        auto dataIt = node.find("data");
+        if (dataIt == node.end() || !dataIt->is_object()) continue;
+        const auto pathIt = dataIt->find("svg_path");
+        if (pathIt == dataIt->end() || !pathIt->is_string()) continue;
+        const std::string path = pathIt->get<std::string>();
+        if (path.empty()) continue;
+
+        std::ifstream file(path, std::ios::binary);
+        if (!file) continue;
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        const std::string document = buffer.str();
+        if (document.empty() || document.find("<svg") == std::string::npos) continue;
+
+        const auto currentIt = dataIt->find("svg_document");
+        if (currentIt != dataIt->end() && currentIt->is_string() &&
+            currentIt->get<std::string>() == document)
+            continue;
+        (*dataIt)["svg_document"] = document;
+        changed = true;
+    }
+    if (changed && serialized) graphJson = graph->dump();
+    return changed;
 }
 
 namespace {
