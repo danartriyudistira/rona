@@ -121,11 +121,11 @@ QImage cachedPicture(const QString& path) {
     return image;
 }
 
-QImage cachedSvg(const QString& document, int width, int height) {
+QImage cachedSvg(const QString& document, int width, int height, const QString& fit) {
     static std::unordered_map<std::string, QImage> cache;
     if (document.isEmpty() || width <= 0 || height <= 0) return QImage();
     const std::string key = document.toStdString() + "|" + std::to_string(width) + "x" +
-                            std::to_string(height);
+                            std::to_string(height) + "|" + fit.toStdString();
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QSvgRenderer renderer(document.toUtf8());
@@ -133,7 +133,28 @@ QImage cachedSvg(const QString& document, int width, int height) {
     QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     QPainter painter(&image);
-    renderer.render(&painter);
+    const QRectF canvas(0.0, 0.0, width, height);
+    QRectF target = canvas;
+    if (fit != QStringLiteral("stretch")) {
+        const QRectF viewBox = renderer.viewBoxF();
+        const double sourceAspect = viewBox.height() > 0.0
+                                        ? viewBox.width() / viewBox.height()
+                                        : static_cast<double>(width) / height;
+        const double canvasAspect = static_cast<double>(width) / height;
+        const bool cover = fit == QStringLiteral("cover");
+        double targetWidth = width;
+        double targetHeight = height;
+        if ((sourceAspect > canvasAspect) == cover) {
+            targetHeight = height;
+            targetWidth = height * sourceAspect;
+        } else {
+            targetWidth = width;
+            targetHeight = width / sourceAspect;
+        }
+        target = QRectF((width - targetWidth) * 0.5, (height - targetHeight) * 0.5,
+                        targetWidth, targetHeight);
+    }
+    renderer.render(&painter, target);
     if (cache.size() > 8) cache.clear();
     cache.emplace(key, image);
     return image;
@@ -1188,7 +1209,8 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                                              ? QString::fromStdString(
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
-                const QImage picture = cachedSvg(document, width, height);
+                const QString fit = paramString(params, "fit", "contain");
+                const QImage picture = cachedSvg(document, width, height, fit);
                 if (!picture.isNull()) {
                     painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
                     painter.drawImage(output.rect(), picture);
