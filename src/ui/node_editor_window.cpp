@@ -52,6 +52,7 @@
 #include <QHideEvent>
 #include <QScrollArea>
 #include <QScreen>
+#include <QSaveFile>
 #include <QDir>
 #include <QStandardPaths>
 #include <QSplitter>
@@ -6095,9 +6096,28 @@ void NodeEditorWindow::importSvg(uint32_t nodeId) {
 void NodeEditorWindow::editSvg(uint32_t nodeId) {
     core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
     if (!node) return;
-    QString document = node->data.is_object()
-                           ? QString::fromStdString(node->data.value("svg_document", std::string()))
-                           : QString();
+    if (!node->data.is_object()) node->data = core::json::object();
+
+    // The live file is what the renderer and the external browser editor have been
+    // working on, so it wins over the embedded svg_document copy. Overwriting it with
+    // the older embedded copy would reset the user's edits to the default drawing.
+    QString document;
+    const QString currentPath =
+        QString::fromStdString(node->data.value("svg_path", std::string()));
+    if (!currentPath.isEmpty()) {
+        QFile currentFile(currentPath);
+        if (currentFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString candidate = QString::fromUtf8(currentFile.readAll());
+            QSvgRenderer validator(candidate.toUtf8());
+            if (validator.isValid()) document = candidate;
+        }
+    }
+    if (document.isEmpty()) {
+        const QString embedded =
+            QString::fromStdString(node->data.value("svg_document", std::string()));
+        QSvgRenderer validator(embedded.toUtf8());
+        if (!embedded.isEmpty() && validator.isValid()) document = embedded;
+    }
     if (document.isEmpty()) {
         document = QStringLiteral(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
@@ -6113,20 +6133,31 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     QDir().mkpath(liveDir);
     const QString liveFile = QDir(liveDir).filePath(
         QStringLiteral("node-%1.svg").arg(QString::number(nodeId)));
+    bool liveMatches = false;
     {
         QFile file(liveFile);
+        if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+            liveMatches = QString::fromUtf8(file.readAll()) == document;
+    }
+    if (!liveMatches) {
+        QSaveFile file(liveFile);
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
             QMessageBox::warning(this, QStringLiteral("SVG Editor"),
                                  QStringLiteral("Could not create the live SVG file."));
             return;
         }
         file.write(document.toUtf8());
+        if (!file.commit()) {
+            QMessageBox::warning(this, QStringLiteral("SVG Editor"),
+                                 QStringLiteral("Could not write the live SVG file."));
+            return;
+        }
     }
-    if (!node->data.is_object()) node->data = core::json::object();
     node->data["svg_document"] = document.toStdString();
     node->data["svg_path"] = liveFile.toStdString();
     ensureSvgOutput(nodeId);
     canvas_->notify();
+    refreshNodePanel();
 
     // Locate the launcher: the dev build tree (build/bin/rona -> three levels up is
     // the repo root), the macOS bundle (Contents/MacOS/rona with scripts staged under

@@ -1005,25 +1005,29 @@ core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& cl
     geometry.resize_mode = clip.resize_mode;
     if (base) {
         // Transform parameters are modulatable like opacity: evaluate on the render thread
-        // with the current context, then feed the result into the geometry.
-        auto value = [&](const char* key, float fallback) {
+        // with the current context, then feed the result into the geometry. Use the sliders'
+        // real ranges so old projects whose modulation configs lack explicit bounds are
+        // upgraded from the default 0..1 range on the fly.
+        auto value = [&](const char* key, float minimum, float maximum, float fallback) {
             const auto it = clip.modulation.find(key);
             if (it == clip.modulation.end()) return fallback;
-            return core::evaluateModulation(it->second, *base);
+            return core::evaluateModulationInRange(it->second, minimum, maximum, *base);
         };
-        geometry.pos_x = value("transform/pos_x", clip.pos_x);
-        geometry.pos_y = value("transform/pos_y", clip.pos_y);
-        geometry.scale_x = value("transform/scale_x", clip.scale_x);
-        geometry.scale_y = value("transform/scale_y", clip.scale_y);
+        geometry.pos_x = value("transform/pos_x", -200.0f, 200.0f, clip.pos_x);
+        geometry.pos_y = value("transform/pos_y", -200.0f, 200.0f, clip.pos_y);
+        geometry.scale_x = value("transform/scale_x", 0.0f, 400.0f, clip.scale_x);
+        geometry.scale_y = value("transform/scale_y", 0.0f, 400.0f, clip.scale_y);
         if (const auto masterScale = clip.modulation.find("transform/scale");
             masterScale != clip.modulation.end() &&
             masterScale->second.mode != core::ModMode::Basic) {
             const float factor =
-                (std::max)(0.0f, core::evaluateModulation(masterScale->second, *base)) / 100.0f;
+                (std::max)(0.0f, core::evaluateModulationInRange(masterScale->second, 0.0f,
+                                                                 400.0f, *base)) /
+                100.0f;
             geometry.scale_x *= factor;
             geometry.scale_y *= factor;
         }
-        geometry.rotation_z = value("transform/rotation", clip.rotation_z);
+        geometry.rotation_z = value("transform/rotation", -180.0f, 180.0f, clip.rotation_z);
     }
     return core::clipItemRect(geometry, compW, compH, srcW, srcH);
 }
@@ -1076,7 +1080,8 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
         const float posYNorm = (rect.cy - compH * 0.5f) / (std::max)(1.0f, compH);
         const float sx = (rect.w / (std::max)(1.0f, compW)) * (clip.flip_h ? -1.0f : 1.0f);
         const float sy = (rect.h / (std::max)(1.0f, compH)) * (clip.flip_v ? -1.0f : 1.0f);
-        setNodeGraphClipTransform(source, posXNorm, posYNorm, sx, sy, rect.rotation);
+        setNodeGraphClipTransform(source, posXNorm, posYNorm, sx, sy, rect.rotation, anchorX,
+                                  anchorY);
         setNodeGraphClipMidi(source, clip.midi_clip);
 
         vec2 centerPos;

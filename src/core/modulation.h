@@ -117,6 +117,16 @@ bool parseArtNetDmxPacket(const uint8_t* data, size_t size, uint16_t& outUnivers
 /// Deterministic effective value, clamped to [min, max].
 float evaluateModulation(const ModConfig& config, const ModContext& context);
 
+/// Migrates legacy/default modulation ranges (saved as 0..1 because the parameter range was
+/// not persisted yet) to the parameter's real `[minimum, maximum]`, and clamps the
+/// modulation handles inside that range.
+void normalizeModConfigRange(ModConfig& config, float minimum, float maximum);
+
+/// `evaluateModulation` after `normalizeModConfigRange`; for call sites that know the
+/// parameter's real range and may receive older projects with default 0..1 bounds.
+float evaluateModulationInRange(const ModConfig& config, float minimum, float maximum,
+                                const ModContext& context);
+
 /// Evaluates an effect parameter (`Param`), applying its `mod_config` over `[min, max]`
 /// when modulated, or returning `param.value` in Basic mode.
 struct Param;

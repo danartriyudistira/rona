@@ -47,6 +47,8 @@ public:
 
     void setConfig(const core::ModConfig& config);
     core::ModConfig config() const { return config_; }
+    float minimum() const { return minimum_; }
+    float maximum() const { return maximum_; }
 
     void setOnChange(std::function<void(const core::ModConfig&)> callback);
     void setEffective(float value);

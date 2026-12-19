@@ -193,13 +193,16 @@ protected:
         painter.drawRoundedRect(track, 3.0, 3.0);
 
         if (trigger_) {
+            // A held (Basic) trigger reads from base; a modulated trigger shows the
+            // live effective value so Timeline/BPM/Envelope sweeps are visible.
+            const float shown = showNeedle_ ? effective_ : base_;
             // A held trigger reads as pressed: the whole body lights up.
-            if (base_ > minimum_ + 0.001f) {
+            if (shown > minimum_ + 0.001f) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(QColor(128, 255, 210, 180));
                 painter.drawRoundedRect(track.adjusted(1.0, 1.0, -1.0, -1.0), 3.0, 3.0);
             }
-            painter.setPen(base_ > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#8E8E93"));
+            painter.setPen(shown > minimum_ + 0.001f ? QColor("#0B1210") : QColor("#8E8E93"));
             QFont font = painter.font();
             font.setPixelSize(11);
             font.setBold(true);
@@ -770,15 +773,12 @@ void ModSlider::setModulatable(bool enabled) {
 
 void ModSlider::setConfig(const core::ModConfig& config) {
     updating_ = true;
-    config_ = config;
-    if (config_.min == config_.max) {
-        config_.min = minimum_;
-        config_.max = maximum_;
-    }
-    if (config_.modMin == config_.modMax) {
-        config_.modMin = config_.min;
-        config_.modMax = config_.max;
-    }
+    // The widget's range was set with setRange() by the panel builder. Older projects saved
+    // modulation configs without the parameter range (default 0..1); adopting those bounds
+    // here would overwrite the real range and clamp the slider to [0,1].
+    core::ModConfig next = config;
+    core::normalizeModConfigRange(next, minimum_, maximum_);
+    config_ = next;
     minimum_ = config_.min;
     maximum_ = config_.max;
     config_.base = std::clamp(config_.base, minimum_, maximum_);
@@ -1232,9 +1232,8 @@ void ModSlider::rebuildBody() {
         addRow(QStringLiteral("Direction"), pingPong);
 
         if (config_.mode == core::ModMode::Timeline) {
-            // Clips without a media duration (HTML, image, text, generator) run Timeline over a
-            // fixed window; this is where that window is set. Media clips ignore it and follow
-            // their own playhead.
+            // Every slider in Timeline mode runs on the composition clock over this window
+            // (including media clips, selected/untriggered clips and effect sliders).
             auto* seconds = new QDoubleSpinBox(this);
             seconds->setRange(0.1, 120.0);
             seconds->setDecimals(2);

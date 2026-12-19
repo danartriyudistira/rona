@@ -281,6 +281,8 @@ struct ClipVectorTransform {
     float scaleX = 1.0f;
     float scaleY = 1.0f;
     float rotationDeg = 0.0f;
+    float anchorX = 0.0f;
+    float anchorY = 0.0f;
 };
 
 /// Lock-free real-time telemetry published at ~47 Hz by the 48 kHz audio synthesis thread
@@ -330,10 +332,12 @@ struct VisualRenderPool {
     std::vector<QImage> slotImages;
     std::vector<QImage> externalImages;
     std::vector<QImage> subGrids;
+    QImage clipTransformImage;
     std::vector<const QImage*> nodeOutputs;
     std::vector<float> floatOutputs;
     std::vector<uint8_t> hasFloatOutput;
     std::vector<QPointF> pointScratch;
+    uint8_t pureVectorFinal = 0;
 };
 
 void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int width,
@@ -408,7 +412,36 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     }
 
     const int finalIdx = (rootVisualIdx >= 0) ? rootVisualIdx : lastVisualIdx;
+    pool.pureVectorFinal = 0;
     if (finalIdx < 0) return;
+
+    // Detect a graph whose final image is rendered directly from vectors (shape / pattern,
+    // optionally through one transform node) so the clip transform can stay crisp in vector
+    // space instead of resampling a finished bitmap.
+    {
+        size_t producer = static_cast<size_t>(finalIdx);
+        for (int guard = 0; guard < 8; ++guard) {
+            if (graph.nodes[producer].type != "output") break;
+            const auto inIt = compiled.inputs.find(producer);
+            if (inIt == compiled.inputs.end()) break;
+            const auto cableIt = inIt->second.find("in");
+            if (cableIt == inIt->second.end() || cableIt->second >= n) break;
+            producer = cableIt->second;
+        }
+        const std::string& producerType = graph.nodes[producer].type;
+        bool pureVector = producerType == "shape" || producerType == "pattern";
+        if (!pureVector && producerType == "transform") {
+            const auto inIt = compiled.inputs.find(producer);
+            if (inIt != compiled.inputs.end()) {
+                const auto cableIt = inIt->second.find("in");
+                if (cableIt != inIt->second.end() && cableIt->second < n) {
+                    const std::string& srcType = graph.nodes[cableIt->second].type;
+                    if (srcType == "shape" || srcType == "pattern") pureVector = true;
+                }
+            }
+        }
+        pool.pureVectorFinal = pureVector ? 1 : 0;
+    }
 
     // 1. Mark only visual nodes reachable from `finalIdx` so disconnected visual branches cost 0 ms.
     std::vector<uint8_t> reachable(n, 0);
@@ -468,7 +501,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
 
 const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion, double time,
                            double beat, int width, int height, const QImage& noiseTile,
-                           VisualRenderPool& pool, const ClipVectorTransform& clipXform = {},
+                           VisualRenderPool& pool, const ClipVectorTransform& clipTransform = {},
                            const LiveAudioTelemetry* telemetry = nullptr,
                            bool telemetryActive = false) {
     if (width <= 0 || height <= 0) return pool.emptyImage;
@@ -476,6 +509,15 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
     prepareVisualPlan(compiled, graphVersion, width, height, pool);
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
+
+    // A simple shape/pattern graph bakes the clip transform directly in vector space for
+    // crisp edges; every other graph renders untransformed and receives the clip transform
+    // once on the finished frame at the end. Non-centred anchors always use the frame path
+    // so the pivot exactly matches ordinary clip items.
+    const bool vectorFinal =
+        pool.pureVectorFinal != 0 && std::fabs(clipTransform.anchorX) < 1e-4f &&
+        std::fabs(clipTransform.anchorY) < 1e-4f;
+    const ClipVectorTransform clipXform = vectorFinal ? clipTransform : ClipVectorTransform{};
     const bool useLiveAudio =
         telemetryActive && telemetry != nullptr &&
         telemetry->version.load(std::memory_order_relaxed) == graphVersion;
@@ -1237,8 +1279,16 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                                              ? QString::fromStdString(
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
-                const QImage picture = path.isEmpty() ? cachedSvg(document, width, height, fit)
-                                                       : cachedSvgFile(path, width, height, fit);
+                const QImage picture = path.isEmpty()
+                                           ? cachedSvg(document, width, height, fit)
+                                           : [&] {
+                                                 const QImage fromFile = cachedSvgFile(
+                                                     path, width, height, fit);
+                                                 return fromFile.isNull()
+                                                            ? cachedSvg(document, width,
+                                                                        height, fit)
+                                                            : fromFile;
+                                             }();
                 if (!picture.isNull()) {
                     const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
                     painter.setOpacity(opacity);
@@ -2331,7 +2381,51 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
         }
     }
     const QImage* chosen = foundOutput ? resultPtr : lastVisualPtr;
-    return (chosen && !chosen->isNull()) ? *chosen : pool.emptyImage;
+    const QImage* finalImage = (chosen && !chosen->isNull()) ? chosen : &pool.emptyImage;
+    if (finalImage->isNull()) return pool.emptyImage;
+
+    if (!vectorFinal) {
+        const float posX = clipTransform.posXNorm;
+        const float posY = clipTransform.posYNorm;
+        const float sx = clipTransform.scaleX;
+        const float sy = clipTransform.scaleY;
+        const float rot = clipTransform.rotationDeg;
+        const bool identity = std::fabs(posX) < 1e-5f && std::fabs(posY) < 1e-5f &&
+                              std::fabs(sx - 1.0f) < 1e-5f &&
+                              std::fabs(sy - 1.0f) < 1e-5f && std::fabs(rot) < 1e-4f;
+        if (identity) return *finalImage;
+
+        QImage& canvas = pool.clipTransformImage;
+        if (canvas.isNull() || canvas.width() != width || canvas.height() != height) {
+            canvas = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+        }
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+        // Match the ordinary scene-item transform (applyClipBounds): the alignment point
+        // (anchor) sits at the rect's matching corner/edge and is also the rotation/scale
+        // pivot, while position and scale stay derived from the clip's centred rect.
+        const double ax = static_cast<double>(std::clamp(clipTransform.anchorX, -1.0f, 1.0f));
+        const double ay = static_cast<double>(std::clamp(clipTransform.anchorY, -1.0f, 1.0f));
+        const double outW = std::fabs(static_cast<double>(sx)) * width;
+        const double outH = std::fabs(static_cast<double>(sy)) * height;
+        const double pivotX = width * 0.5 + static_cast<double>(posX) * width + ax * outW * 0.5;
+        const double pivotY = height * 0.5 + static_cast<double>(posY) * height + ay * outH * 0.5;
+        const double anchorInX = (ax + 1.0) * 0.5 * width;
+        const double anchorInY = (ay + 1.0) * 0.5 * height;
+
+        painter.translate(pivotX, pivotY);
+        if (std::fabs(rot) > 1e-4f) painter.rotate(static_cast<double>(rot));
+        painter.scale(static_cast<double>(sx), static_cast<double>(sy));
+        painter.translate(-anchorInX, -anchorInY);
+        painter.drawImage(0, 0, *finalImage);
+        painter.end();
+        return canvas;
+    }
+
+    return *finalImage;
 }
 
 // --- audio graph ----------------------------------------------------------
@@ -3861,6 +3955,8 @@ struct NodeGraphSource {
     std::atomic<float> clipScaleX{1.0f};
     std::atomic<float> clipScaleY{1.0f};
     std::atomic<float> clipRotationDeg{0.0f};
+    std::atomic<float> clipAnchorX{0.0f};
+    std::atomic<float> clipAnchorY{0.0f};
 
     std::mutex clipMidiMutex;
     std::shared_ptr<const core::MidiClipData> clipMidi;
@@ -4076,6 +4172,8 @@ void nodeRender(void* p, gs_effect_t*) {
             clipXform.scaleX = data->clipScaleX.load(std::memory_order_relaxed);
             clipXform.scaleY = data->clipScaleY.load(std::memory_order_relaxed);
             clipXform.rotationDeg = data->clipRotationDeg.load(std::memory_order_relaxed);
+            clipXform.anchorX = data->clipAnchorX.load(std::memory_order_relaxed);
+            clipXform.anchorY = data->clipAnchorY.load(std::memory_order_relaxed);
 
             const QImage& frameRef =
                 renderVisual(*compiled, version, time, beat, targetW, targetH, data->noiseTile,
@@ -4336,7 +4434,7 @@ const obs_source_info kNodeGraphInfo = [] {
 void registerNodeGraphSource() { obs_register_source(&kNodeGraphInfo); }
 
 void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, float scaleX,
-                               float scaleY, float rotationDeg) {
+                               float scaleY, float rotationDeg, float anchorX, float anchorY) {
     if (!source) return;
     auto* obsSource = static_cast<obs_source_t*>(source);
     const char* id = obs_source_get_id(obsSource);
@@ -4346,26 +4444,19 @@ void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, flo
 
     constexpr float kEps = 1e-4f;
     bool changed = false;
-    if (std::fabs(data->clipPosXNorm.load() - posXNorm) > kEps) {
-        data->clipPosXNorm.store(posXNorm);
-        changed = true;
-    }
-    if (std::fabs(data->clipPosYNorm.load() - posYNorm) > kEps) {
-        data->clipPosYNorm.store(posYNorm);
-        changed = true;
-    }
-    if (std::fabs(data->clipScaleX.load() - scaleX) > kEps) {
-        data->clipScaleX.store(scaleX);
-        changed = true;
-    }
-    if (std::fabs(data->clipScaleY.load() - scaleY) > kEps) {
-        data->clipScaleY.store(scaleY);
-        changed = true;
-    }
-    if (std::fabs(data->clipRotationDeg.load() - rotationDeg) > kEps) {
-        data->clipRotationDeg.store(rotationDeg);
-        changed = true;
-    }
+    auto update = [&](std::atomic<float>& slot, float value) {
+        if (std::fabs(slot.load(std::memory_order_relaxed) - value) > kEps) {
+            slot.store(value, std::memory_order_relaxed);
+            changed = true;
+        }
+    };
+    update(data->clipPosXNorm, posXNorm);
+    update(data->clipPosYNorm, posYNorm);
+    update(data->clipScaleX, scaleX);
+    update(data->clipScaleY, scaleY);
+    update(data->clipRotationDeg, rotationDeg);
+    update(data->clipAnchorX, anchorX);
+    update(data->clipAnchorY, anchorY);
     if (changed) {
         data->frameDirty.store(true);
     }
@@ -4388,7 +4479,7 @@ void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip) {
 #else
 namespace rona::render {
 void registerNodeGraphSource() {}
-void setNodeGraphClipTransform(void*, float, float, float, float, float) {}
+void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 } // namespace rona::render
 #endif

@@ -115,6 +115,11 @@ struct NodeGraph {
     static NodeGraph createDefault();
 };
 
+/// Refreshes SVG nodes' `svg_document` from their `svg_path` live file, so projects keep
+/// the latest edits made in the external SVG editor. Accepts a graph JSON object or a
+/// serialized graph string. Returns true when at least one document changed.
+bool syncSvgDocumentsFromFiles(json& graphJson);
+
 /// Compiled view of a graph: validated cables and a topological evaluation order.
 struct CompiledGraph {
     NodeGraph graph;

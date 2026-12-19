@@ -233,18 +233,51 @@ TEST_CASE("modulation modes evaluate deterministically") {
     context.beat = 0.25;
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
 
-    // Timeline ping-pong maps 0.25 -> 0.5, unipolar adds half the range.
+    // Timeline runs from the global clock, loops over timeline_seconds, and sweeps the
+    // modulation range full-scale regardless of the base value.
     config.mode = ModMode::Timeline;
-    config.pingPong = true;
     config.polarity = ModPolarity::Unipolar;
-    context.clipProgress = 0.25f;
-    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
-
-    // Modulation range handles clamp the result.
+    config.pingPong = false;
+    config.timelineSeconds = 4.0f;
+    config.start = 0.0f;
+    config.end = 1.0f;
+    config.depth = 1.0f;
     config.modMin = 0.0f;
-    config.modMax = 0.7f;
-    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.7f));
     config.modMax = 1.0f;
+    config.base = 1.0f; // base at max (e.g. opacity 100%) must still animate
+    context.time = 0.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.0f));
+    context.time = 1.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.25f));
+    context.time = 5.0; // one full 4 s cycle + 1 s
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.25f));
+
+    // Timeline ping-pong maps 0.25 -> 0.5 and the range handles bound the sweep.
+    config.pingPong = true;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    config.modMin = 0.2f;
+    config.modMax = 0.7f;
+    context.time = 4.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.2f));
+    context.time = 2.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.7f));
+    config.pingPong = false;
+    config.modMin = 0.0f;
+    config.modMax = 1.0f;
+
+    // BPM sync cycles with beat / beats (4-beat cycle: peak at beat 1, back at beat 4).
+    config.mode = ModMode::BpmSync;
+    config.polarity = ModPolarity::Unipolar;
+    config.shape = ModShape::Sine;
+    config.beats = 4.0f;
+    config.phase = 0.0f;
+    config.base = 0.5f;
+    context.beat = 0.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    context.beat = 1.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+    context.beat = 4.0;
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
 
     // AR envelope: attack 0.1 s, release 0.1 s.
     config.mode = ModMode::Envelope;
@@ -291,6 +324,50 @@ TEST_CASE("modulation modes evaluate deterministically") {
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.4f));
     context.dashboard[2] = 1.0f;
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+}
+
+TEST_CASE("legacy modulation configs inherit the parameter range") {
+    // Old projects stored modulation configs without the parameter bounds; ModConfig's
+    // defaults (0..1) were then applied to non-unit parameters such as clip transforms.
+    ModConfig legacy;
+    legacy.mode = ModMode::Timeline;
+    legacy.base = 0.0f;
+    legacy.timelineSeconds = 4.0f;
+    legacy.depth = 1.0f;
+    legacy.polarity = ModPolarity::Unipolar;
+    REQUIRE(legacy.min == Catch::Approx(0.0f));
+    REQUIRE(legacy.max == Catch::Approx(1.0f));
+
+    ModConfig normalized = legacy;
+    normalizeModConfigRange(normalized, -200.0f, 200.0f);
+    REQUIRE(normalized.min == Catch::Approx(-200.0f));
+    REQUIRE(normalized.max == Catch::Approx(200.0f));
+    REQUIRE(normalized.modMin == Catch::Approx(-200.0f));
+    REQUIRE(normalized.modMax == Catch::Approx(200.0f));
+
+    ModContext context;
+    context.time = 1.0;
+    // 25% of a full 4 s cycle across [-200, 200].
+    REQUIRE(evaluateModulationInRange(legacy, -200.0f, 200.0f, context) ==
+            Catch::Approx(-100.0f));
+
+    // Explicit saved bounds are preserved; only default 0..1 bounds are migrated.
+    ModConfig saved = legacy;
+    saved.min = -50.0f;
+    saved.max = 50.0f;
+    saved.modMin = -50.0f;
+    saved.modMax = 50.0f;
+    normalizeModConfigRange(saved, -200.0f, 200.0f);
+    REQUIRE(saved.min == Catch::Approx(-50.0f));
+    REQUIRE(saved.max == Catch::Approx(50.0f));
+    REQUIRE(saved.modMin == Catch::Approx(-50.0f));
+    REQUIRE(saved.modMax == Catch::Approx(50.0f));
+
+    // The effect-parameter path uses the same migration.
+    Param param;
+    param.value = 2.0f;
+    param.mod_config = legacy;
+    REQUIRE(evaluateParam(param, 0.0f, 100.0f, context) == Catch::Approx(25.0f));
 }
 
 TEST_CASE("modulation config round-trips through JSON") {
@@ -3256,4 +3333,54 @@ TEST_CASE("External control protocols (OSC 1.0, Art-Net DMX512, MIDI CC resolver
         REQUIRE(restored.decks.back().clips[0][0]->name == "Finale Clip");
         REQUIRE(restored.dashboard[7] == Catch::Approx(0.8f));
     }
+}
+
+TEST_CASE("SVG node documents sync from their live files") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-svg-sync-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    const fs::path liveFile = dir / "node-3.svg";
+    const std::string edited =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
+        "<rect width=\"1280\" height=\"720\" fill=\"#101314\"/>"
+        "<polygon points=\"100,100 900,300 300,600\" fill=\"#FF9F0A\"/></svg>";
+    {
+        std::ofstream out(liveFile, std::ios::binary);
+        out << edited;
+    }
+    const json graph = json{
+        {"version", 1},
+        {"nodes",
+         json::array({json{{"id", 3},
+                           {"type", "svg"},
+                           {"params", json::object()},
+                           {"data", json{{"svg_document", "old document"},
+                                         {"svg_path", liveFile.string()}}}},
+                      json{{"id", 4},
+                           {"type", "svg"},
+                           {"params", json::object()},
+                           {"data", json{{"svg_document", "kept"}}}}})},
+        {"cables", json::array()}};
+
+    SECTION("object graph") {
+        json objectGraph = graph;
+        REQUIRE(syncSvgDocumentsFromFiles(objectGraph));
+        const json& node = objectGraph["nodes"][0];
+        REQUIRE(node["data"]["svg_document"].get<std::string>() == edited);
+        REQUIRE(objectGraph["nodes"][1]["data"]["svg_document"].get<std::string>() == "kept");
+        REQUIRE_FALSE(syncSvgDocumentsFromFiles(objectGraph));
+    }
+
+    SECTION("serialized graph") {
+        json stringGraph = graph.dump();
+        REQUIRE(syncSvgDocumentsFromFiles(stringGraph));
+        REQUIRE(stringGraph.is_string());
+        const NodeGraph decoded = NodeGraph::fromJson(json::parse(stringGraph.get<std::string>()));
+        REQUIRE(decoded.nodes.size() == 2);
+        REQUIRE(decoded.nodes[0].data["svg_document"].get<std::string>() == edited);
+    }
+
+    fs::remove_all(dir, ec);
 }

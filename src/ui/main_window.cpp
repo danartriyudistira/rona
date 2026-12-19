@@ -6151,7 +6151,7 @@ void MainWindow::updateClipModulation() {
 
     auto updateEffectSlidersIn = [&](QWidget* container, const std::vector<core::Effect>& fxList,
                                      const core::ModContext& baseCtx, uint64_t ownerClipId) {
-        if (!container || !container->isVisible() || fxList.empty()) return;
+        if (!container || fxList.empty()) return;
         for (ModSlider* slider : container->findChildren<ModSlider*>()) {
             if (!slider || !slider->property("fxParamKey").isValid()) continue;
             const size_t idx = static_cast<size_t>(slider->property("fxIndex").toULongLong());
@@ -6201,9 +6201,10 @@ void MainWindow::updateClipModulation() {
                                                                  : mod->second);
         if (mod != clip.modulation.end())
             clipOpacitySlider_->setBandLevels(bandsForMode(mod->second.mode, local));
-        clipOpacitySlider_->setEffective(mod == clip.modulation.end()
-                                             ? clip.opacity
-                                             : core::evaluateModulation(mod->second, local));
+        clipOpacitySlider_->setEffective(
+            mod == clip.modulation.end()
+                ? clip.opacity
+                : core::evaluateModulationInRange(mod->second, 0.0f, 1.0f, local));
     }
     if (clipSpeedSlider_) {
         clipSpeedSlider_->setEffective(clip.speed);
@@ -6215,7 +6216,8 @@ void MainWindow::updateClipModulation() {
         core::ModContext local = context;
         local.clipProgress = clipProgressFor(clip.id, it->second);
         slider->setBandLevels(bandsForMode(it->second.mode, local));
-        slider->setEffective(core::evaluateModulation(it->second, local));
+        slider->setEffective(core::evaluateModulationInRange(
+            it->second, slider->minimum(), slider->maximum(), local));
     }
 }
 
@@ -6345,7 +6347,25 @@ void MainWindow::updateNodeParamStream() {
             local.envelopeElapsed =
                 target.activeSince >= 0.0 ? time_ - target.activeSince : -1.0;
             local.clipProgress = clipProgressFor(target.id, config);
-            const float value = core::evaluateModulation(config, local);
+            float minimum = 0.0f;
+            float maximum = 1.0f;
+            bool haveRange = false;
+            if (const core::NodeGraphNode* node = mutated.findNode(nodeId)) {
+                if (const core::NodeTypeSpec* spec = core::findNodeType(node->type)) {
+                    for (const core::NodeParamSpec& param : spec->params) {
+                        if (param.key == paramKey &&
+                            param.type == core::NodeParamSpec::Type::Float) {
+                            minimum = param.minimum;
+                            maximum = param.maximum;
+                            haveRange = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            const float value =
+                haveRange ? core::evaluateModulationInRange(config, minimum, maximum, local)
+                          : core::evaluateModulation(config, local);
             if (core::NodeGraphNode* node = mutated.findNode(nodeId))
                 node->params[paramKey] = value;
         }
@@ -9632,6 +9652,21 @@ void MainWindow::saveProject(bool saveAs) {
                 }
             }
         }
+        // Browser SVG edits only touch the live SVG file; fold them into the graph before
+        // the project snapshot is written so the saved project is self-contained.
+        auto syncClipGraphSvg = [](core::Clip& clip) {
+            auto settingsIt = clip.source.find("settings");
+            if (settingsIt == clip.source.end() || !settingsIt->is_object()) return;
+            auto graphIt = settingsIt->find("graph");
+            if (graphIt != settingsIt->end()) core::syncSvgDocumentsFromFiles(*graphIt);
+        };
+        for (core::Layer& lay : comp_.layers)
+            for (auto& slot : lay.clips)
+                if (slot) syncClipGraphSvg(*slot);
+        for (core::Deck& deck : comp_.decks)
+            for (auto& column : deck.clips)
+                for (auto& slot : column)
+                    if (slot) syncClipGraphSvg(*slot);
         snapshot = comp_;
     }
 
@@ -9852,7 +9887,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                                        slot->source["settings"].is_object()
                                    ? slot->source["settings"]
                                    : core::json::object();
-                    settings["graph"] = changed.toJson();
+                    core::json graphJson = changed.toJson();
+                    core::syncSvgDocumentsFromFiles(graphJson);
+                    settings["graph"] = std::move(graphJson);
                     settings["bpm"] = comp_.bpm;
                     settings["speed_percent"] = core::clipSpeedPercent(*slot);
                     slot->source["settings"] = settings;
@@ -11846,6 +11883,14 @@ void MainWindow::buildMediaClipPanel(
                 config.min = minimum;
                 config.max = maximum;
             }
+            // A non-unit slider must default its modulation handles to the full parameter
+            // range; ModConfig's 0..1 default would otherwise clamp the live value into a
+            // tiny slice near zero (older saved projects are migrated here too).
+            if (config.modMin == 0.0f && config.modMax == 1.0f &&
+                (minimum != 0.0f || maximum != 1.0f)) {
+                config.modMin = minimum;
+                config.modMax = maximum;
+            }
             auto* slider = new ModSlider(clipBody_);
             slider->setLabel(label);
             slider->setRange(minimum, maximum);
@@ -12578,6 +12623,14 @@ void MainWindow::rebuildInspector() {
                 config.base = fallback;
                 config.min = minimum;
                 config.max = maximum;
+            }
+            // A non-unit slider must default its modulation handles to the full parameter
+            // range; ModConfig's 0..1 default would otherwise clamp the live value into a
+            // tiny slice near zero (older saved projects are migrated here too).
+            if (config.modMin == 0.0f && config.modMax == 1.0f &&
+                (minimum != 0.0f || maximum != 1.0f)) {
+                config.modMin = minimum;
+                config.modMax = maximum;
             }
             auto* slider = new ModSlider(clipBody_);
             slider->setLabel(label);
