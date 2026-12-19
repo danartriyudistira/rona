@@ -544,6 +544,10 @@ bool PreferencesDialog::apply() {
             if (asioOutputList_->item(i)->checkState() == Qt::Checked)
                 preferences.audio.asioOutputChannels.push_back(
                     asioOutputList_->item(i)->data(Qt::UserRole).toInt());
+        if (asioOutputList_->count() > 0 && preferences.audio.asioOutputChannels.empty())
+            preferences.audio.asioOutputChannels.push_back(-1); // explicit: no outputs enabled
+        if (asioInputList_->count() > 0 && preferences.audio.asioInputChannels.empty())
+            preferences.audio.asioInputChannels.push_back(-1); // explicit: no inputs enabled
         preferences.audio.inputDeviceId = inputDevice_->currentData().toString().toStdString();
         preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
         preferences.audio.monitorInputs = monitorInputs_->isChecked();

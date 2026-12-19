@@ -237,13 +237,15 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
     impl_->activeBufferFrames = bufferFrames_;
 
     std::vector<int> selectedInputs;
+    const bool disableAllInputs =
+        std::find(requestedInputs.begin(), requestedInputs.end(), -1) != requestedInputs.end();
     for (int channel : requestedInputs) {
         if (channel >= 0 && channel < impl_->inputChannels &&
             std::find(selectedInputs.begin(), selectedInputs.end(), channel) ==
             selectedInputs.end())
             selectedInputs.push_back(channel);
     }
-    if (selectedInputs.empty()) {
+    if (selectedInputs.empty() && !disableAllInputs) {
         const int count = std::min<int>(impl_->inputChannels, 64);
         for (int channel = 0; channel < count; ++channel) selectedInputs.push_back(channel);
     }
@@ -263,15 +265,21 @@ bool AsioBackend::open(const std::string& deviceName, double requestedRate,
     }
 
     std::vector<int> selectedOutputs;
+    const bool disableAllOutputs =
+        std::find(requestedOutputs.begin(), requestedOutputs.end(), -1) != requestedOutputs.end();
     for (int channel : requestedOutputs) {
         if (channel >= 0 && channel < impl_->outputChannels &&
             std::find(selectedOutputs.begin(), selectedOutputs.end(), channel) ==
                 selectedOutputs.end())
             selectedOutputs.push_back(channel);
     }
-    if (selectedOutputs.empty()) {
+    if (selectedOutputs.empty() && !disableAllOutputs) {
         const int count = std::min<int>(impl_->outputChannels, 64);
         for (int channel = 0; channel < count; ++channel) selectedOutputs.push_back(channel);
+    }
+    if (selectedOutputs.empty()) {
+        std::fprintf(stderr, "rona-asio: no output channels enabled\n");
+        return fail();
     }
     impl_->activeOutputChannels = static_cast<int>(selectedOutputs.size());
     outputInfo_.clear();
