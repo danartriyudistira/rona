@@ -160,6 +160,29 @@ QImage cachedSvg(const QString& document, int width, int height, const QString& 
     return image;
 }
 
+QImage cachedSvgFile(const QString& path, int width, int height, const QString& fit) {
+    struct FileCache {
+        qint64 size = -1;
+        qint64 modified = -1;
+        QString document;
+    };
+    static std::unordered_map<std::string, FileCache> files;
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) return QImage();
+    const std::string key = path.toStdString();
+    FileCache& cached = files[key];
+    const qint64 size = info.size();
+    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+    if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
+        cached.document = QString::fromUtf8(file.readAll());
+        cached.size = size;
+        cached.modified = modified;
+    }
+    return cachedSvg(cached.document, width, height, fit);
+}
+
 /// A test card never changes until its size or options do, so it is painted once and
 /// reused. Re-drawing it every frame would cost more than the animation it is measuring.
 QImage testCardImage(int width, int height, const QColor& line, const QColor& background,
@@ -1205,44 +1228,22 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.setClipping(false);
                 }
             } else if (node.type == "svg") {
+                const QString fit = paramString(params, "fit", "contain");
+                const QString path = node.data.is_object()
+                                         ? QString::fromStdString(
+                                               node.data.value("svg_path", std::string()))
+                                         : QString();
                 const QString document = node.data.is_object()
                                              ? QString::fromStdString(
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
-                const QString fit = paramString(params, "fit", "contain");
-                const QImage picture = cachedSvg(document, width, height, fit);
+                const QImage picture = path.isEmpty() ? cachedSvg(document, width, height, fit)
+                                                       : cachedSvgFile(path, width, height, fit);
                 if (!picture.isNull()) {
-                    const QImage& input = inputImage("in");
                     const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
-                    const QString maskMode = paramString(params, "mask_mode", "alpha");
-                    if (input.isNull()) {
-                        painter.setOpacity(opacity);
-                        painter.drawImage(output.rect(), picture);
-                        painter.setOpacity(1.0);
-                    } else {
-                        const QImage source = input.convertToFormat(QImage::Format_ARGB32);
-                        const QImage mask = picture.convertToFormat(QImage::Format_ARGB32);
-                        for (int y = 0; y < height; ++y) {
-                            const QRgb* src = reinterpret_cast<const QRgb*>(source.constScanLine(
-                                std::min(y, source.height() - 1)));
-                            const QRgb* maskRow = reinterpret_cast<const QRgb*>(mask.constScanLine(y));
-                            QRgb* dst = reinterpret_cast<QRgb*>(output.scanLine(y));
-                            for (int x = 0; x < width; ++x) {
-                                const QRgb sourcePixel = src[std::min(x, source.width() - 1)];
-                                const QRgb maskPixel = maskRow[x];
-                                const float maskAlpha =
-                                    (maskMode == QStringLiteral("luminance")
-                                         ? ((qRed(maskPixel) * 0.299f + qGreen(maskPixel) * 0.587f +
-                                             qBlue(maskPixel) * 0.114f) /
-                                            255.0f) * (qAlpha(maskPixel) / 255.0f)
-                                         : qAlpha(maskPixel) / 255.0f) * opacity;
-                                const int alpha = static_cast<int>(qAlpha(sourcePixel) *
-                                                                    std::clamp(maskAlpha, 0.0f, 1.0f));
-                                dst[x] = qRgba(qRed(sourcePixel), qGreen(sourcePixel),
-                                               qBlue(sourcePixel), alpha);
-                            }
-                        }
-                    }
+                    painter.setOpacity(opacity);
+                    painter.drawImage(output.rect(), picture);
+                    painter.setOpacity(1.0);
                 }
             } else if (node.type == "checker") {
                 const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
