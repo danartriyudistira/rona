@@ -6118,10 +6118,18 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     auto* quickTools = new QHBoxLayout();
     auto* popArt = new QPushButton(QStringLiteral("Pop Art Template"), &dialog);
     auto* addCircle = new QPushButton(QStringLiteral("Add Circle"), &dialog);
+    auto* addRect = new QPushButton(QStringLiteral("Add Rectangle"), &dialog);
+    auto* addText = new QPushButton(QStringLiteral("Add Text"), &dialog);
+    auto* undo = new QPushButton(QStringLiteral("Undo"), &dialog);
+    auto* redo = new QPushButton(QStringLiteral("Redo"), &dialog);
     auto* status = new QLabel(&dialog);
     status->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
     quickTools->addWidget(popArt);
     quickTools->addWidget(addCircle);
+    quickTools->addWidget(addRect);
+    quickTools->addWidget(addText);
+    quickTools->addWidget(undo);
+    quickTools->addWidget(redo);
     quickTools->addWidget(status, 1);
     layout->addLayout(quickTools);
     auto* apply = new QPushButton(QStringLiteral("Apply SVG"), &dialog);
@@ -6143,6 +6151,24 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         status->setText(QStringLiteral("Valid SVG · live preview"));
         status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
     };
+    QStringList svgHistory{document};
+    int svgHistoryIndex = 0;
+    auto recordSvgEdit = [&] {
+        while (svgHistory.size() > svgHistoryIndex + 1) svgHistory.removeLast();
+        svgHistory.push_back(editor->toPlainText());
+        svgHistoryIndex = svgHistory.size() - 1;
+        undo->setEnabled(svgHistoryIndex > 0);
+        redo->setEnabled(svgHistoryIndex + 1 < svgHistory.size());
+    };
+    auto insertSvg = [editor, &recordSvgEdit](const QString& fragment) {
+        recordSvgEdit();
+        QString text = editor->toPlainText();
+        const int end = text.lastIndexOf(QStringLiteral("</svg>"));
+        if (end >= 0) {
+            text.insert(end, fragment);
+            editor->setPlainText(text);
+        }
+    };
     connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
     connect(popArt, &QPushButton::clicked, &dialog, [editor] {
         editor->setPlainText(QStringLiteral(
@@ -6159,6 +6185,28 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         if (end >= 0)
             text.insert(end, QStringLiteral("<circle cx=\"640\" cy=\"360\" r=\"120\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"12\"/>"));
         editor->setPlainText(text);
+    });
+    connect(addRect, &QPushButton::clicked, &dialog, [insertSvg] {
+        insertSvg(QStringLiteral("<rect x=\"520\" y=\"240\" width=\"240\" height=\"180\" rx=\"18\" fill=\"#FF9F0A\" stroke=\"#101314\" stroke-width=\"12\"/>"));
+    });
+    connect(addText, &QPushButton::clicked, &dialog, [insertSvg] {
+        insertSvg(QStringLiteral("<text x=\"640\" y=\"120\" text-anchor=\"middle\" fill=\"#FFFFFF\" font-size=\"64\" font-family=\"Arial\">RONA</text>"));
+    });
+    undo->setEnabled(false);
+    redo->setEnabled(false);
+    connect(undo, &QPushButton::clicked, &dialog, [editor, &svgHistory, &svgHistoryIndex, undo, redo] {
+        if (svgHistoryIndex <= 0) return;
+        --svgHistoryIndex;
+        editor->setPlainText(svgHistory[svgHistoryIndex]);
+        undo->setEnabled(svgHistoryIndex > 0);
+        redo->setEnabled(svgHistoryIndex + 1 < svgHistory.size());
+    });
+    connect(redo, &QPushButton::clicked, &dialog, [editor, &svgHistory, &svgHistoryIndex, undo, redo] {
+        if (svgHistoryIndex + 1 >= svgHistory.size()) return;
+        ++svgHistoryIndex;
+        editor->setPlainText(svgHistory[svgHistoryIndex]);
+        undo->setEnabled(svgHistoryIndex > 0);
+        redo->setEnabled(svgHistoryIndex + 1 < svgHistory.size());
     });
     renderPreview();
     connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
