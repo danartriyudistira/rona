@@ -5637,6 +5637,10 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     QMenu menu(this);
 
     if (empty) {
+        QAction* newNodeClip = menu.addAction(QStringLiteral("New Node Clip"));
+        newNodeClip->setToolTip(QStringLiteral("Create a visual/audio Node Editor clip"));
+        newNodeClip->setData(QStringLiteral("rona_nodes"));
+        menu.addSeparator();
         QMenu* midiMenu = menu.addMenu(QStringLiteral("New MIDI Clip (DAW)"));
         midiMenu->addAction(QStringLiteral("Empty MIDI Clip"))
             ->setData(QStringLiteral("midi_clip:empty"));
