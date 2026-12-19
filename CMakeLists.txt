@@ -199,7 +199,7 @@ if(RONA_HAVE_ASIO)
 endif()
 if(RONA_HAVE_SPOUT)
     target_compile_definitions(rona PRIVATE RONA_HAVE_SPOUT=1)
-    target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi)
+    target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi d3dcompiler)
 endif()
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.

@@ -110,6 +110,12 @@ McpServer::~McpServer() {
 
 void McpServer::start(uint16_t requestedPort) {
     if (impl_) return;
+    // Optional override so a test/second instance can expose its own control port
+    // without colliding with the main instance's default 17890.
+    if (const char* envPort = std::getenv("RONA_MCP_PORT"); envPort && *envPort) {
+        const long parsed = std::strtol(envPort, nullptr, 10);
+        if (parsed > 0 && parsed < 65536) requestedPort = static_cast<uint16_t>(parsed);
+    }
     impl_ = new Impl();
     QObject::connect(&impl_->server, &QTcpServer::newConnection, &impl_->server, [this] {
         while (impl_->server.hasPendingConnections())
