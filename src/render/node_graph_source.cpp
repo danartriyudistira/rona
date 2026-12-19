@@ -1069,6 +1069,63 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         painter.drawImage(-width * 0.5, -height * 0.5, input);
                     }
                 }
+            } else if (node.type == "bright_contrast") {
+                const QImage& input = inputImage("in");
+                if (!input.isNull()) {
+                    const QImage src = input.convertToFormat(QImage::Format_ARGB32);
+                    const float brightness = evalParam("brightness", 0.0f);
+                    const float contrast = evalParam("contrast", 1.0f);
+                    const float saturation = evalParam("saturation", 1.0f);
+                    const float hueShift = evalParam("hue", 0.0f) / 360.0f;
+                    for (int y = 0; y < height; ++y) {
+                        const QRgb* in = reinterpret_cast<const QRgb*>(src.constScanLine(
+                            std::min(y, src.height() - 1)));
+                        QRgb* out = reinterpret_cast<QRgb*>(output.scanLine(y));
+                        for (int x = 0; x < width; ++x) {
+                            const QColor color = QColor::fromRgb(in[std::min(x, src.width() - 1)]);
+                            qreal h = 0.0, s = 0.0, v = 0.0, a = 0.0;
+                            color.getHsvF(&h, &s, &v, &a);
+                            h = std::fmod(h + hueShift + 1.0, 1.0);
+                            s = std::clamp(s * static_cast<qreal>(saturation), 0.0, 1.0);
+                            v = std::clamp((v - 0.5) * static_cast<qreal>(contrast) + 0.5 +
+                                               static_cast<qreal>(brightness),
+                                           0.0, 1.0);
+                            out[x] = QColor::fromHsvF(h, s, v, a).rgba();
+                        }
+                    }
+                }
+            } else if (node.type == "colorize") {
+                const QImage& input = inputImage("in");
+                if (!input.isNull()) {
+                    const QImage src = input.convertToFormat(QImage::Format_ARGB32);
+                    const QColor tint = paramColor(params, "color", "#80FFD2");
+                    const float amount = clamp(evalParam("amount", 0.65f), 0.0f, 1.0f);
+                    const float brightness = clamp(evalParam("brightness", 1.0f), 0.0f, 2.0f);
+                    const float tr = tint.redF() * brightness;
+                    const float tg = tint.greenF() * brightness;
+                    const float tb = tint.blueF() * brightness;
+                    for (int y = 0; y < height; ++y) {
+                        const QRgb* in = reinterpret_cast<const QRgb*>(src.constScanLine(
+                            std::min(y, src.height() - 1)));
+                        QRgb* out = reinterpret_cast<QRgb*>(output.scanLine(y));
+                        for (int x = 0; x < width; ++x) {
+                            const QRgb px = in[std::min(x, src.width() - 1)];
+                            const float luma = (qRed(px) * 0.299f + qGreen(px) * 0.587f +
+                                                qBlue(px) * 0.114f) / 255.0f;
+                            const float r = std::clamp((1.0f - amount) * qRed(px) / 255.0f +
+                                                           amount * luma * tr,
+                                                       0.0f, 1.0f);
+                            const float g = std::clamp((1.0f - amount) * qGreen(px) / 255.0f +
+                                                           amount * luma * tg,
+                                                       0.0f, 1.0f);
+                            const float b = std::clamp((1.0f - amount) * qBlue(px) / 255.0f +
+                                                           amount * luma * tb,
+                                                       0.0f, 1.0f);
+                            out[x] = qRgba(static_cast<int>(r * 255.0f), static_cast<int>(g * 255.0f),
+                                           static_cast<int>(b * 255.0f), qAlpha(px));
+                        }
+                    }
+                }
             } else if (node.type == "blend") {
                 const QImage& a = inputImage("a");
                 const QImage& b = inputImage("b");

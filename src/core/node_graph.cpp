@@ -133,6 +133,19 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         {choiceParam("mode", "Mode", {"normal", "add", "screen", "multiply"}, "normal"),
          floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode(
+        "bright_contrast", "Bright.Contrast", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("brightness", "Brightness", -1.0f, 1.0f, 0.0f),
+         floatParam("contrast", "Contrast", 0.0f, 2.0f, 1.0f),
+         floatParam("saturation", "Saturation", 0.0f, 2.0f, 1.0f),
+         floatParam("hue", "Hue", -180.0f, 180.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "colorize", "Colorize", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {colorParam("color", "Tint", "#80FFD2"),
+         floatParam("amount", "Amount", 0.0f, 1.0f, 0.65f),
+         floatParam("brightness", "Brightness", 0.0f, 2.0f, 1.0f)}));
+    out.push_back(visualNode(
         "image", "Image", {}, {{"out", NodePortType::Texture}},
         {choiceParam("fit", "Fit", {"cover", "contain", "stretch"}, "cover")}));
     out.push_back(visualNode(
