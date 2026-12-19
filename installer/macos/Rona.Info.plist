@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>rona</string>
+    <key>CFBundleIconFile</key>
+    <string>Rona.icns</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.rona.vj</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Rona</string>
+    <key>CFBundleDisplayName</key>
+    <string>Rona</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.1.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Rona uses the microphone for Audio Input clips.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Rona uses the camera for Camera clips.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Rona opens media and projects stored in your Documents folder.</string>
+</dict>
+</plist>

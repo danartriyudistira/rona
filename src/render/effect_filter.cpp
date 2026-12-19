@@ -130,7 +130,8 @@ float4 PSFx(VertData v_in) : TARGET
         dst.b = image.Sample(textureSampler, uv - offset).b;
     } else if (fx_kind == 4) {
         // Displace: two travelling sine waves along a rotated axis.
-        float angle = radians(p3);
+        // Note: OBS's Metal transpiler does not map HLSL radians(); multiply by pi/180 instead.
+        float angle = p3 * 0.017453292519943295;
         float2 axis = float2(cos(angle), sin(angle));
         float2 q = float2(dot(uv, float2(-axis.y, axis.x)), dot(uv, axis));
         float2 offset = float2(sin(q.y * p1 * 6.2831853 + time * p2 * 6.2831853),
@@ -148,7 +149,7 @@ float4 PSFx(VertData v_in) : TARGET
         float2 center = float2(p0, p1);
         float2 d = uv - center;
         d.x *= aspect;
-        float ang = radians(p5);
+        float ang = p5 * 0.017453292519943295;
         float ca = cos(ang);
         float sa = sin(ang);
         float2 local = float2(d.x * ca + d.y * sa, -d.x * sa + d.y * ca);
@@ -166,7 +167,7 @@ float4 PSFx(VertData v_in) : TARGET
         // p0=mode (0=Grid, 1=Linear, 2=Radial), p1=clones, p2=rows/depth, p3=scale,
         // p4=spread/radius, p5=angle, p6=speed, p7=mirror_edges
         float aspect = texel.y / max(texel.x, 1.0e-6);
-        float ang = radians(p5);
+        float ang = p5 * 0.017453292519943295;
         if (p0 < 0.66) {
             float cols = max(1.0, floor(p1 + 0.5));
             float rows = max(1.0, floor(p2 + 0.5));
@@ -261,13 +262,13 @@ float4 PSFx(VertData v_in) : TARGET
         float2 d = uv - center;
         d.x *= aspect;
         float r = length(d);
-        float theta = atan2(d.y, d.x) - radians(p1) - time * p4 * 0.75;
+        float theta = atan2(d.y, d.x) - (p1 * 0.017453292519943295) - time * p4 * 0.75;
         float segs = max(1.0, floor(p0 + 0.5));
         float sector = 6.2831853 / segs;
         float wrapped = theta / sector;
         wrapped = wrapped - floor(wrapped);
         float folded = (1.0 - abs(wrapped * 2.0 - 1.0)) * (sector * 0.5);
-        float srcAngle = folded + radians(p3) + time * p4 * 0.35;
+        float srcAngle = folded + (p3 * 0.017453292519943295) + time * p4 * 0.35;
         float zoom = max(0.15, p2);
         float2 samplePos = float2(cos(srcAngle), sin(srcAngle)) * (r / zoom);
         samplePos.x /= aspect;

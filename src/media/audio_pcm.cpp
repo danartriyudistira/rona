@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <system_error>
 
+#include "media/ffmpeg_process.h"
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -84,6 +86,16 @@ bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return exitCode == 0;
+}
+#else
+std::string ffmpegPath() { return findFfmpeg(); }
+
+bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
+               const std::string& output) {
+    return runProcess({ffmpeg, "-y", "-nostdin", "-hide_banner", "-threads", "2",
+                       "-loglevel", "error", "-i", source, "-vn", "-ac", "2", "-ar",
+                       "48000", "-f", "f32le", output},
+                      true) == 0;
 }
 #endif
 
@@ -171,7 +183,6 @@ std::string decodeAudioCache(const std::string& mediaPath, const std::string& ca
         if (reason) *reason = why;
         return std::string();
     };
-#if defined(_WIN32)
     if (mediaPath.empty() || cacheDir.empty()) return fail("no path");
     std::error_code ec;
     if (!fs::is_regular_file(mediaPath, ec)) return fail("media file missing");
@@ -185,7 +196,7 @@ std::string decodeAudioCache(const std::string& mediaPath, const std::string& ca
 
     fs::create_directories(fs::path(output).parent_path(), ec);
     const std::string ffmpeg = ffmpegPath();
-    if (ffmpeg.empty()) return fail("ffmpeg.exe missing next to rona.exe");
+    if (ffmpeg.empty()) return fail("ffmpeg not found (install ffmpeg or set RONA_FFMPEG)");
 
     const std::string temporary = output + ".part";
     fs::remove(temporary, ec);
@@ -202,11 +213,6 @@ std::string decodeAudioCache(const std::string& mediaPath, const std::string& ca
     if (ec) return fail("could not move the cache into place");
     if (reason) reason->clear();
     return output;
-#else
-    (void)mediaPath;
-    (void)cacheDir;
-    return fail("audio decode is not implemented on this platform yet");
-#endif
 }
 
 } // namespace rona::media

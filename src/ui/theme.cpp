@@ -9,9 +9,7 @@
 #include <QStandardPaths>
 #include <QWidget>
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
+#include "core/exe_path.h"
 
 #include <filesystem>
 #include <string_view>
@@ -348,17 +346,6 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
     return css;
 }
 
-QString executableDir() {
-#if defined(_WIN32)
-    wchar_t buf[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (n == 0 || n == MAX_PATH) return QStringLiteral(".");
-    return QString::fromStdWString(std::filesystem::path(buf).parent_path().wstring());
-#else
-    return QStringLiteral(".");
-#endif
-}
-
 QString loadedFontFamily; // Inter, when it loaded
 QString loadedBrandFamily;
 
@@ -389,7 +376,7 @@ QString currentThemeName() {
     return QString::fromLatin1(g_activeTheme ? g_activeTheme->name : "Rona Monochrome");
 }
 
-QString fontDir() { return executableDir() + QStringLiteral("/assets/fonts"); }
+QString fontDir() { return QString::fromStdString(rona::resourceDir("assets")) + QStringLiteral("/fonts"); }
 
 void applyTheme(QApplication& app, const QString& themeId) {
     if (!g_fontsLoaded) {

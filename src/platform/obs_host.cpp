@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <string>
 
+#include "core/exe_path.h"
+
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <util/base.h>
@@ -31,17 +33,6 @@ void ronaObsLog(int level, const char* msg, va_list args, void* param) {
 }
 #endif
 
-std::string executableDir() {
-#if defined(_WIN32)
-    wchar_t buf[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (n == 0 || n == MAX_PATH) return ".";
-    return std::filesystem::path(buf).parent_path().string();
-#else
-    return ".";
-#endif
-}
-
 // OBS installs core modules either next to the exe (flat layout) or two levels above
 // it (bin/64bit/rona.exe + core/ at the install root). Probe both.
 std::string coreRoot(const std::string& exe) {
@@ -61,7 +52,7 @@ bool ObsHost::start() {
 #if defined(RONA_HAVE_OBS)
     // OBS resolves its graphics module and core modules relative to the working
     // directory (../../core/<module>). Pin it to the exe before anything loads.
-    const std::string exe = executableDir();
+    const std::string exe = rona::executableDirString();
 #if defined(_WIN32)
     if (!SetCurrentDirectoryW(std::filesystem::path(exe).wstring().c_str())) {
         std::fprintf(stderr, "rona: could not enter the executable directory\n");
@@ -76,7 +67,24 @@ bool ObsHost::start() {
     }
 
     obs_video_info ovi{};
+#if defined(__APPLE__)
+    // macOS links OBS's Metal backend from the staged OBS Frameworks folder, which sits
+    // beside the executable's parent directory (build/Frameworks or Contents/Frameworks).
+    static std::string macGraphicsModule;
+    {
+        const std::filesystem::path frameworks =
+            std::filesystem::path(exe).parent_path() / "Frameworks";
+        std::error_code ec;
+        const auto metal = frameworks / "libobs-metal.dylib";
+        const auto gl = frameworks / "libobs-opengl.dylib";
+        if (std::filesystem::exists(metal, ec)) macGraphicsModule = metal.string();
+        else if (std::filesystem::exists(gl, ec)) macGraphicsModule = gl.string();
+        else macGraphicsModule = "libobs-metal";
+    }
+    ovi.graphics_module = macGraphicsModule.c_str();
+#else
     ovi.graphics_module = "libobs-d3d11";
+#endif
     ovi.fps_num = 60;
     ovi.fps_den = 1;
     ovi.base_width = 1920;
@@ -108,6 +116,37 @@ bool ObsHost::start() {
         return false;
     }
 
+#if defined(__APPLE__)
+    // macOS ships each OBS plugin as a .plugin bundle under PlugIns/ next to the
+    // executable's parent folder (build/PlugIns or Rona.app/Contents/PlugIns).
+    static const char* const kMacCoreModules[] = {
+        "mac-capture",    "mac-avcapture", "mac-syphon", "obs-ffmpeg", "obs-x264",
+        "obs-filters",    "obs-transitions", "image-source", "text-freetype2",
+        "rtmp-services",
+    };
+    const std::filesystem::path plugins =
+        std::filesystem::path(exe).parent_path() / "PlugIns";
+    for (const char* name : kMacCoreModules) {
+        const std::filesystem::path bundle = plugins / (std::string(name) + ".plugin");
+        const std::filesystem::path binary = bundle / "Contents" / "MacOS" / name;
+        const std::filesystem::path data = bundle / "Contents" / "Resources";
+        std::error_code ec;
+        if (!std::filesystem::exists(binary, ec)) {
+            std::fprintf(stderr, "rona: module '%s' not staged (%s)\n", name,
+                         binary.string().c_str());
+            continue;
+        }
+        obs_module_t* module = nullptr;
+        if (obs_open_module(&module, binary.string().c_str(), data.string().c_str()) !=
+            MODULE_SUCCESS) {
+            std::fprintf(stderr, "rona: module '%s' failed to open\n", name);
+            continue;
+        }
+        if (!obs_init_module(module)) {
+            std::fprintf(stderr, "rona: module '%s' failed to initialize\n", name);
+        }
+    }
+#else
     // Load only the modules Rona uses. The full OBS core list also contains UI plugins
     // (browser, frontend-tools, AJA/DeckLink outputs) that need Qt or the frontend API,
     // which a standalone host deliberately does not ship.
@@ -145,6 +184,8 @@ bool ObsHost::start() {
         }
         obs_module_failure_info_free(&failure);
     }
+#endif
+
     obs_post_load_modules();
 
     running_ = true;

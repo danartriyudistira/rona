@@ -7,12 +7,7 @@
 #include <fstream>
 #include <mutex>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include "core/exe_path.h"
 
 namespace rona::core {
 namespace {
@@ -45,17 +40,14 @@ double readF64LE(const uint8_t* p) {
 
 std::string locateDrumsDirectory() {
     std::vector<fs::path> candidates;
-#if defined(_WIN32)
-    wchar_t modulePath[MAX_PATH]{};
-    const DWORD len = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
-    if (len > 0) {
-        const fs::path exeDir = fs::path(modulePath).parent_path();
+    {
+        const fs::path exeDir = executableDir();
         candidates.push_back(exeDir / "assets" / "drums");
+        candidates.push_back(exeDir.parent_path() / "Resources" / "assets" / "drums");
         candidates.push_back(exeDir.parent_path() / "assets" / "drums");
         candidates.push_back(exeDir.parent_path().parent_path() / "assets" / "drums");
         candidates.push_back(exeDir.parent_path().parent_path().parent_path() / "assets" / "drums");
     }
-#endif
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);
     if (!ec) {

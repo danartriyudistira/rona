@@ -1,0 +1,92 @@
+# Rona on macOS — port notes
+
+Branch: `macos`. Target: Apple Silicon (arm64), macOS 12+, Apple Clang 14 (Command Line
+Tools), Qt 6.8.3, libobs 33.0.3 (`libobs-metal`). Intel builds should work with the same
+scripts after pointing `OBS_ARCH=Intel` when bootstrapping OBS, but are untested.
+
+## Setup
+
+```bash
+./scripts/bootstrap-macos.sh     # once: Qt 6 via aqt, OBS dmg + headers, DSP deps, ffmpeg
+./scripts/build-macos.sh Debug   # build/bin/rona + build/bin/rona-tests
+./scripts/test-macos.sh          # Catch2 unit tests
+./run-rona.sh [project.rona]     # dev run with cache/ inside the repo
+./scripts/package-macos.sh       # dist/Rona.app (universal self-contained bundle)
+```
+
+Dependencies are staged under `vendor/` (git-ignored):
+
+| Path | What |
+|---|---|
+| `vendor/qt/6.8.3/macos` | Qt 6 (Widgets, Network, Svg) from aqtinstall |
+| `vendor/obs/Frameworks` | `libobs.framework`, `libobs-metal.dylib`, `libobs-opengl.dylib`, FFmpeg/x264 dylibs, Syphon |
+| `vendor/obs/PlugIns` | OBS core plugin bundles (obs-ffmpeg, obs-filters, obs-transitions, obs-x264, image-source, text-freetype2, mac-capture, mac-avcapture, mac-syphon, rtmp-services, …) |
+| `vendor/obs/include` | libobs headers from the pinned source tag + generated `obsconfig.h` + simde (needed by `util/sse-intrin.h` on arm64) |
+| `vendor/bungee`, `eigen`, `pffft` | pitch-preserving time-stretch DSP |
+| `vendor/miniz`, `catch2`, `nlohmann` | zip, tests, JSON |
+| `vendor/ffmpeg-macos/ffmpeg` | static CLI for proxy builder + PCM decode cache (optional; `RONA_FFMPEG` overrides) |
+
+## What the port changed
+
+- `CMakeLists.txt`: macOS output at `build/bin/rona`, OBS frameworks linked from
+  `vendor/obs/Frameworks/libobs.framework`, rpath `@executable_path/../Frameworks`, OBS
+  `Frameworks/` + `PlugIns/` staged into `build/` (same layout as `Rona.app/Contents`),
+  assets/shaders copied next to the binary, CoreMIDI/CoreFoundation/CoreAudio frameworks
+  linked. `src/rona.rc` is Windows-only now.
+- `src/core/exe_path.h`: portable executable/resource directory lookup
+  (`_NSGetExecutablePath` on macOS; checks the bundle `Resources` folder too). Used by
+  `obs_host`, `composition_source`, `theme`, `drum_player`.
+- `src/platform/obs_host.cpp`: macOS backend — `libobs-metal` resolved from
+  `../Frameworks`, plugin bundles opened with `obs_open_module()` from `../PlugIns`.
+- `src/platform/midi_input.cpp` / `midi_output.cpp`: CoreMIDI backends (device
+  enumeration, input callback with running-status parsing, output worker with All Notes
+  Off on shutdown). Same public API as the WinMM path.
+- `src/media/audio_pcm.cpp`, `src/media/proxy.cpp`, `src/media/ffmpeg_process.h`: POSIX
+  `fork/exec` ffmpeg runner at low priority (replaces `CreateProcessW`); ffmpeg lookup via
+  `RONA_FFMPEG`, next to the executable, bundle `Resources`, then `PATH`.
+- `src/core/platform_sources.h`: platform-specific OBS source ids (camera =
+  `macos-avcapture`, audio input = `coreaudio_input_capture`, screen capture =
+  `screen_capture`). The curated source picker hides Website/Window/Game capture on macOS
+  (no `obs-browser` in the staging yet). Project loaders still accept both id spellings.
+- `src/ui/preview_display.cpp`: passes the widget's `NSView*` (`winId()`) in
+  `gs_window.view` instead of `hwnd`.
+- `src/render/effect_filter.cpp`: OBS's Metal shader transpiler does not map HLSL
+  `radians()`; the FX shader multiplies by `pi/180` instead. Without this the shared
+  `rona_fx.effect` failed to compile and all clip/layer/composition GPU effects were dead.
+- `tests/core_model_test.cpp`: the packaged-HTML test builds the `file:///` URL without
+  the Windows-only drive-letter `erase(7,1)` on POSIX.
+- Lambdas that captured structured bindings were rewritten (Apple Clang 14 rejects them
+  in `main_window.cpp` / `mod_slider.cpp`).
+
+## Verified on this machine (Apple M1, 8 GB)
+
+- `rona-tests`: **2857 assertions / 75 test cases pass**.
+- `RONA_SMOKE=1`: `obs=1 image=1 media=1 composition=1` (libobs-metal initialises).
+- GUI: main window opens, MCP endpoint on `127.0.0.1:17890` answers, audio engine starts,
+  examples (`effects`, `video-sources`, `hypercube`, `particle-morph`, `text`) open and
+  launch columns without shader errors.
+- `ffmpeg` decode cache and proxy builder produce valid `.f32` PCM (48 000 frames for a
+  1 s tone) and `.mp4` proxies.
+- `dist/Rona.app` launches through LaunchServices and answers MCP.
+
+## Known gaps / next work on macOS
+
+1. **Visual QA**: the window has not been eyeballed yet (no screen-recording permission
+   in the build shell). `QWidget::paintEngine: Should no longer be called` is printed
+   ~7×/s to stderr — harmless-looking but should be traced (likely a Qt widget painted
+   outside `paintEvent` on a native-view parent).
+2. **obs-browser / Website source**: CEF + OBS's Qt 6.11 frameworks are not staged;
+   `browser_source` is hidden. HTML pages, Cables, website-code clips won't render until
+   `obs-browser.plugin` + CEF (and a way to run it beside Rona's Qt 6.8) are added.
+3. **VST3 / Audio FX**: `vst_host.cpp` is Win32-only (HWND embedding, LoadLibraryW); on
+   macOS the host compiles to stubs, so VST plugins and Audio FX chain are inert.
+4. **ASIO**: Windows-only; macOS uses OBS/CoreAudio monitoring. Preferences dialog still
+   uses WASAPI wording; input device probe uses `coreaudio_input_capture` now.
+5. **FFmpeg dev libs** (`RONA_HAVE_FFMPEG`): not staged, so Rona's own `rona_media` source
+   is not active; clips use OBS `ffmpeg_source`. OBS's bundled `libav*.dylib` are in
+   `Frameworks/` if we want to link the native media source later.
+6. **Menu/dock polish**: bundle Info.plist and icon are minimal; no `.dmg`/notarisation.
+   Default audio devices/camera permissions need a real hardware check.
+7. **Screen capture / camera / mic**: source ids are wired in the picker and host, but
+   macOS TCC prompts and OBS property lists (`screen_capture` display uuid, camera list)
+   still need UI work similar to the Windows device pickers.

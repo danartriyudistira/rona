@@ -14,6 +14,11 @@
 #include <mmsystem.h>
 #endif
 
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreMIDI/CoreMIDI.h>
+#endif
+
 namespace rona {
 namespace {
 
@@ -40,6 +45,25 @@ HardwareMidiMessage unpackMsg(uint32_t p) {
     m.deviceIndex = static_cast<uint8_t>((p >> 24) & 0xFFu);
     return m;
 }
+
+#if defined(__APPLE__)
+std::string cfStringToUtf8(CFStringRef text) {
+    if (!text) return {};
+    char buffer[512]{};
+    if (!CFStringGetCString(text, buffer, sizeof(buffer), kCFStringEncodingUTF8)) return {};
+    return std::string(buffer);
+}
+
+std::string midiEndpointName(MIDIEndpointRef endpoint) {
+    CFStringRef name = nullptr;
+    if (MIDIObjectGetStringProperty(endpoint, kMIDIPropertyDisplayName, &name) != noErr || !name)
+        MIDIObjectGetStringProperty(endpoint, kMIDIPropertyName, &name);
+    if (!name) return {};
+    std::string out = cfStringToUtf8(name);
+    CFRelease(name);
+    return out;
+}
+#endif
 
 #ifdef _WIN32
 std::string wideToUtf8(const wchar_t* text) {
@@ -112,6 +136,12 @@ public:
             if (midiInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR)
                 names.push_back(wideToUtf8(caps.szPname));
         }
+#elif defined(__APPLE__)
+        const ItemCount count = MIDIGetNumberOfSources();
+        names.reserve(static_cast<size_t>(count));
+        for (ItemCount i = 0; i < count; ++i) {
+            names.push_back(midiEndpointName(MIDIGetSource(i)));
+        }
 #endif
         return names;
     }
@@ -134,14 +164,60 @@ public:
                 handles_[i] = h;
             }
         }
+#elif defined(__APPLE__)
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shuttingDown_) return;
+        if (client_ == 0) {
+            if (MIDIClientCreate(CFSTR("Rona MIDI Input"), nullptr, nullptr, &client_) != noErr) {
+                client_ = 0;
+                return;
+            }
+        }
+        if (port_ == 0) {
+            if (MIDIInputPortCreate(client_, CFSTR("Rona Input"), inputCallback, nullptr,
+                                    &port_) != noErr) {
+                port_ = 0;
+                return;
+            }
+        }
+        // Reconnect whenever the set of source endpoints changes (device plugged/unplugged).
+        const ItemCount count = MIDIGetNumberOfSources();
+        std::vector<MIDIEndpointRef> current;
+        current.reserve(static_cast<size_t>(count));
+        for (ItemCount i = 0; i < count; ++i) current.push_back(MIDIGetSource(i));
+        bool same = current.size() == connected_.size();
+        for (size_t i = 0; same && i < current.size(); ++i) {
+            if (current[i] != connected_[i]) same = false;
+        }
+        if (same) return;
+        for (MIDIEndpointRef endpoint : connected_) MIDIPortDisconnectSource(port_, endpoint);
+        connected_.clear();
+        for (size_t i = 0; i < current.size(); ++i) {
+            const MIDIEndpointRef endpoint = current[i];
+            if (MIDIPortConnectSource(port_, endpoint, reinterpret_cast<void*>(i + 1)) == noErr)
+                connected_.push_back(endpoint);
+        }
 #endif
     }
 
     void shutdown() {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         std::lock_guard<std::mutex> lock(mutex_);
         shuttingDown_ = true;
+#ifdef _WIN32
         closeAllLocked();
+#else
+        for (MIDIEndpointRef endpoint : connected_) MIDIPortDisconnectSource(port_, endpoint);
+        connected_.clear();
+        if (port_) {
+            MIDIPortDispose(port_);
+            port_ = 0;
+        }
+        if (client_) {
+            MIDIClientDispose(client_);
+            client_ = 0;
+        }
+#endif
 #endif
     }
 
@@ -170,6 +246,51 @@ private:
     std::mutex mutex_;
     bool shuttingDown_ = false;
     std::vector<HMIDIIN> handles_;
+#endif
+
+#if defined(__APPLE__)
+    /// Parses a MIDIPacketList byte stream (handles running status) and publishes every
+    /// channel voice message. Called on a CoreMIDI thread; pushFromCallback is lock-free.
+    static void parsePacketList(const MIDIPacketList* list, uint8_t devIdx) {
+        uint8_t status = 0;
+        uint8_t data[2] = {0, 0};
+        int have = 0;
+        int expected = 0;
+        const MIDIPacket* packet = &list->packet[0];
+        for (UInt32 p = 0; p < list->numPackets; ++p) {
+            for (UInt16 i = 0; i < packet->length; ++i) {
+                const uint8_t b = packet->data[i];
+                if (b & 0x80u) {
+                    if (b >= 0xF8u) continue; // realtime bytes may interleave anywhere
+                    status = b;
+                    have = 0;
+                    const uint8_t high = b & 0xF0u;
+                    if (high == 0xC0u || high == 0xD0u) expected = 1;
+                    else if (high >= 0x80u && high <= 0xE0u) expected = 2;
+                    else expected = 0; // system common / sysex: ignored
+                    continue;
+                }
+                if (expected == 0) continue;
+                data[have++] = b;
+                if (have >= expected) {
+                    service().pushFromCallback(status, data[0], expected > 1 ? data[1] : 0, devIdx);
+                    have = 0;
+                }
+            }
+            packet = MIDIPacketNext(packet);
+        }
+    }
+
+    static void inputCallback(const MIDIPacketList* list, void*, void* srcConnRefCon) {
+        const uint8_t devIdx = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(srcConnRefCon) & 0xFFu);
+        parsePacketList(list, devIdx);
+    }
+
+    std::mutex mutex_;
+    bool shuttingDown_ = false;
+    MIDIClientRef client_ = 0;
+    MIDIPortRef port_ = 0;
+    std::vector<MIDIEndpointRef> connected_;
 #endif
 
     std::atomic<uint64_t> writeSeq_{0};

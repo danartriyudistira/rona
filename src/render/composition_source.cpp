@@ -20,10 +20,9 @@
 #include <graphics/matrix4.h>
 #include <graphics/vec2.h>
 #include <graphics/vec4.h>
-#if defined(_WIN32)
-#include <windows.h>
-#endif
 
+#include "core/exe_path.h"
+#include "core/platform_sources.h"
 #include "core/model.h"
 #include "core/node_graph.h"
 #include "core/transform.h"
@@ -263,17 +262,6 @@ struct CompositionStub {
     float compH = 720.0f;
 };
 
-std::string executableDir() {
-#if defined(_WIN32)
-    wchar_t buf[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    if (n == 0 || n == MAX_PATH) return ".";
-    return std::filesystem::path(buf).parent_path().string();
-#else
-    return ".";
-#endif
-}
-
 const char* kSolidEffect = R"(
 uniform float4x4 ViewProj;
 uniform float4 color;
@@ -421,7 +409,7 @@ std::string sourceId(const core::json& source) {
     const std::string type = sourceType(source);
     if (type == "video") return "ffmpeg_source";
     if (type == "image") return "image_source";
-    if (type == "camera") return "dshow_input";
+    if (type == "camera") return platform_sources::kCamera;
     // A Cables clip is a browser page (the standalone export). Keeping the renderer a plain
     // browser source means the whole HTML/serving/packaging pipeline is reused.
     if (type == "cables") return "browser_source";
@@ -2700,7 +2688,7 @@ void drawIsf(CompositionStub* ctx) {
 }
 
 void loadFallbackEffect(CompositionStub* ctx) {
-    const std::string path = executableDir() + "/shaders/isf/DM-UVGrid.effect";
+    const std::string path = rona::resourceDir("shaders") + "/isf/DM-UVGrid.effect";
     std::ifstream file(path, std::ios::binary);
     if (!file) return;
     const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());

@@ -57,9 +57,16 @@ endif()
 #   stage/     install-root layout: bin/64bit, core/, data/
 set(RONA_OBS_ROOT "${CMAKE_SOURCE_DIR}/vendor/obs" CACHE PATH "Vendored OBS runtime")
 
-# OBS resolves core modules relative to the working directory as ../../core/<module>,
+# Windows: OBS resolves core modules relative to the working directory as ../../core/<module>,
 # so the exe lives in <build>/bin/64bit and chdirs there at startup.
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/64bit")
+# macOS: the exe lives in <build>/bin with OBS Frameworks/PlugIns staged in <build>/ so the
+# @executable_path/../Frameworks rpath of libobs and its plugins resolves (same layout as
+# Rona.app/Contents/MacOS next to Contents/Frameworks and Contents/PlugIns).
+if(APPLE)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+else()
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/64bit")
+endif()
 
 # --- audio time-stretching: Bungee (MPL-2.0) + PFFFT -------------------------
 # Pitch-preserving rate changes. Bungee is granular, so it also handles frozen
@@ -102,8 +109,13 @@ if(EXISTS "${RONA_FFMPEG_DEV}/lib/avcodec.lib")
     set(RONA_HAVE_FFMPEG ON)
 endif()
 
+set(RONA_PLATFORM_APP_SOURCES)
+if(WIN32)
+    list(APPEND RONA_PLATFORM_APP_SOURCES src/rona.rc)
+endif()
+
 qt_add_executable(rona WIN32    src/main.cpp
-    src/rona.rc
+    ${RONA_PLATFORM_APP_SOURCES}
     src/platform/obs_host.cpp
     src/platform/paths.cpp
     src/platform/preferences.cpp
@@ -195,6 +207,15 @@ if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
     target_link_libraries(rona PRIVATE winmm)
 endif()
+if(APPLE)
+    # CoreMIDI for hardware MIDI in/out; CoreAudio/AudioToolbox for device enumeration.
+    target_link_libraries(rona PRIVATE
+        "-framework CoreMIDI"
+        "-framework CoreFoundation"
+        "-framework CoreAudio"
+        "-framework AudioToolbox"
+        "-framework CoreVideo")
+endif()
 
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
@@ -237,7 +258,23 @@ target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 enable_testing()
 add_test(NAME core-tests COMMAND rona-tests)
 
-if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
+if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
+    message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}/Frameworks")
+    target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)
+    target_include_directories(rona PRIVATE "${RONA_OBS_ROOT}/include")
+    target_link_libraries(rona PRIVATE "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
+    target_link_options(rona PRIVATE "-Wl,-rpath,@executable_path/../Frameworks")
+
+    set(RONA_OBS_STAGE_DIR "$<TARGET_FILE_DIR:rona>/..")
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${RONA_OBS_ROOT}/Frameworks" "${RONA_OBS_STAGE_DIR}/Frameworks"
+        COMMENT "Staging OBS frameworks into the build tree")
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${RONA_OBS_ROOT}/PlugIns" "${RONA_OBS_STAGE_DIR}/PlugIns"
+        COMMENT "Staging OBS plugins into the build tree")
+elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}")
     target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)
     target_include_directories(rona PRIVATE "${RONA_OBS_ROOT}/include")
@@ -305,4 +342,16 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     endif()
 else()
     message(WARNING "Rona: building UI shell only (run scripts/bootstrap-obs.ps1 first)")
+endif()
+
+if(APPLE)
+    # Shell-only macOS builds still need assets and shaders beside the executable.
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:rona>/shaders"
+        COMMENT "Copying Rona shaders next to the rona binary")
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
+        COMMENT "Copying Rona assets next to the rona binary")
 endif()

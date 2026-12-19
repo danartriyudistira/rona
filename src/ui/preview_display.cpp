@@ -215,7 +215,12 @@ void PreviewDisplay::ensureDisplay() {
     const qreal dpr = devicePixelRatioF();
 
     gs_init_data info{};
+#if defined(__APPLE__)
+    // On macOS Qt's winId() is the widget's NSView*; libobs-metal renders into that view.
+    info.window.view = reinterpret_cast<id>(winId());
+#else
     info.window.hwnd = reinterpret_cast<void*>(winId());
+#endif
     info.cx = static_cast<uint32_t>(width() * dpr);
     info.cy = static_cast<uint32_t>(height() * dpr);
     info.num_backbuffers = 1;

@@ -750,7 +750,9 @@ TEST_CASE("project packaging carries an HTML page with its assets") {
     write(dir / "site" / "img" / "bg.png", "png");
 
     std::string pageUrl = "file:///" + (dir / "site" / "page.html").generic_string();
+#if defined(_WIN32)
     pageUrl.erase(7, 1); // drop the leading slash before the drive letter
+#endif
 
     auto comp = Composition::create_default();
     Clip clip;

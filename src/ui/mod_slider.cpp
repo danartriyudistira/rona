@@ -1152,7 +1152,9 @@ void ModSlider::rebuildBody() {
         auto* text = smallLabel(label, this);
         text->setFixedWidth(56);
         row->addWidget(text);
-        for (const auto& [name, value] : presets) {
+        for (const auto& preset : presets) {
+            const QString& name = preset.first;
+            const float value = preset.second;
             auto* button = new QToolButton(this);
             button->setText(name);
             button->setFixedHeight(18);

@@ -25,3 +25,8 @@ CMakeUserPresets.json
 scratch/
 *.log
 aqtinstall.log
+
+# macOS packaging
+build-*/
+dist/
+rtmp-services/

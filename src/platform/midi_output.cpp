@@ -15,10 +15,27 @@
 #define NOMINMAX
 #include <windows.h>
 #include <mmsystem.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreMIDI/CoreMIDI.h>
 #endif
 
 namespace rona {
 namespace {
+
+#if defined(__APPLE__)
+std::string midiEndpointName(MIDIEndpointRef endpoint) {
+    CFStringRef name = nullptr;
+    if (MIDIObjectGetStringProperty(endpoint, kMIDIPropertyDisplayName, &name) != noErr || !name)
+        MIDIObjectGetStringProperty(endpoint, kMIDIPropertyName, &name);
+    if (!name) return {};
+    char buffer[512]{};
+    std::string out;
+    if (CFStringGetCString(name, buffer, sizeof(buffer), kCFStringEncodingUTF8)) out = buffer;
+    CFRelease(name);
+    return out;
+}
+#endif
 
 #if defined(_WIN32)
 std::string wideToUtf8(const wchar_t* text) {
@@ -58,8 +75,30 @@ struct Sink {
             midiOutReset(handle);
             midiOutClose(handle);
         }
+#elif defined(__APPLE__)
+        if (dest) {
+            // Best-effort All Notes Off on every channel so held notes do not stick.
+            for (uint8_t ch = 0; ch < 16; ++ch) {
+                const uint8_t bytes[3] = {static_cast<uint8_t>(0xB0 | ch), 123, 0};
+                sendNow(bytes, 3);
+            }
+        }
+        if (outPort) MIDIPortDispose(outPort);
+        if (client) MIDIClientDispose(client);
 #endif
     }
+
+#if defined(__APPLE__)
+    void sendNow(const uint8_t* bytes, size_t length) {
+        if (!outPort || !dest || !bytes || length == 0 || length > 3) return;
+        uint8_t storage[64]{};
+        MIDIPacketList* list = reinterpret_cast<MIDIPacketList*>(storage);
+        MIDIPacket* packet = MIDIPacketListInit(list);
+        packet = MIDIPacketListAdd(list, sizeof(storage), packet, 0, length, bytes);
+        if (packet) MIDISend(outPort, dest, list);
+    }
+#endif
+
 
     void push(const Message& message) {
         {
@@ -92,6 +131,30 @@ struct Sink {
         }
         return false;
     }
+#elif defined(__APPLE__)
+    bool openIfNeeded() {
+        if (dest) return true;
+        if (nowSeconds() - lastOpenAttempt < 2.0) return false;
+        lastOpenAttempt = nowSeconds();
+        if (!client && MIDIClientCreate(CFSTR("Rona MIDI Output"), nullptr, nullptr, &client) != noErr) {
+            client = 0;
+            return false;
+        }
+        if (!outPort && MIDIOutputPortCreate(client, CFSTR("Rona Output"), &outPort) != noErr) {
+            outPort = 0;
+            return false;
+        }
+        const ItemCount count = MIDIGetNumberOfDestinations();
+        for (ItemCount i = 0; i < count; ++i) {
+            const MIDIEndpointRef endpoint = MIDIGetDestination(i);
+            if (midiEndpointName(endpoint) != name) continue;
+            dest = endpoint;
+            if (std::getenv("RONA_MIDI_DEBUG"))
+                std::fprintf(stderr, "rona-midi: opened output %s\n", name.c_str());
+            return true;
+        }
+        return false;
+    }
 #endif
 
     void run() {
@@ -120,6 +183,13 @@ struct Sink {
                     handle = nullptr;
                 }
             }
+#elif defined(__APPLE__)
+            if (!openIfNeeded()) continue;
+            const double wait = message.deliverAt - nowSeconds();
+            if (wait > 0.0005)
+                std::this_thread::sleep_for(std::chrono::microseconds(
+                    static_cast<long long>(std::min(wait, 0.020) * 1000000.0)));
+            if (message.length > 0) sendNow(message.bytes, message.length);
 #else
             (void)message;
 #endif
@@ -135,6 +205,10 @@ struct Sink {
     double lastOpenAttempt = -10.0;
 #if defined(_WIN32)
     HMIDIOUT handle = nullptr;
+#elif defined(__APPLE__)
+    MIDIClientRef client = 0;
+    MIDIPortRef outPort = 0;
+    MIDIEndpointRef dest = 0;
 #endif
 };
 
@@ -156,6 +230,11 @@ std::vector<std::string> MidiOutput::devices() const {
         MIDIOUTCAPSW caps{};
         if (midiOutGetDevCapsW(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) continue;
         names.push_back(wideToUtf8(caps.szPname));
+    }
+#elif defined(__APPLE__)
+    const ItemCount count = MIDIGetNumberOfDestinations();
+    for (ItemCount i = 0; i < count; ++i) {
+        names.push_back(midiEndpointName(MIDIGetDestination(i)));
     }
 #endif
     return names;

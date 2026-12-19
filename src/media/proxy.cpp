@@ -1,6 +1,10 @@
 #include "media/proxy.h"
 
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "media/ffmpeg_process.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -50,6 +54,7 @@ std::string hex(uint64_t value) {
     return buffer;
 }
 
+#if defined(_WIN32)
 std::wstring widen(const std::string& text) {
     if (text.empty()) return {};
     const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
@@ -68,17 +73,6 @@ std::string ffmpegPath() {
     std::error_code ec;
     if (fs::exists(candidate, ec)) return candidate.string();
     return {};
-}
-
-std::string makeKey(const std::string& source) {
-    std::error_code ec;
-    const fs::path path(source);
-    const auto size = fs::file_size(path, ec);
-    const auto stamp = fs::last_write_time(path, ec);
-    const auto ticks = stamp.time_since_epoch().count();
-    // Version tag: bump when the proxy recipe changes so stale cache files are rebuilt.
-    return source + "|" + std::to_string(static_cast<long long>(size)) + "|" +
-           std::to_string(static_cast<long long>(ticks)) + "|p2audio";
 }
 
 bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
@@ -109,6 +103,30 @@ bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return exitCode == 0;
+}
+#else
+std::string ffmpegPath() { return findFfmpeg(); }
+
+bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
+               const std::string& output) {
+    return runProcess({ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                       "-threads", "2", "-i", source, "-c:v", "libx264", "-preset",
+                       "ultrafast", "-threads", "2", "-crf", "20", "-force_key_frames",
+                       "expr:gte(t,n_forced*0.25)", "-sc_threshold", "0", "-c:a", "aac",
+                       "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", output},
+                      true) == 0;
+}
+#endif
+
+std::string makeKey(const std::string& source) {
+    std::error_code ec;
+    const fs::path path(source);
+    const auto size = fs::file_size(path, ec);
+    const auto stamp = fs::last_write_time(path, ec);
+    const auto ticks = stamp.time_since_epoch().count();
+    // Version tag: bump when the proxy recipe changes so stale cache files are rebuilt.
+    return source + "|" + std::to_string(static_cast<long long>(size)) + "|" +
+           std::to_string(static_cast<long long>(ticks)) + "|p2audio";
 }
 
 } // namespace

@@ -25,6 +25,18 @@ Requires MSVC 2022, CMake, Ninja, Qt 6.
 
 Without a prepared `vendor/obs`, the shell still builds with `-DRONA_WITH_OBS=OFF`.
 
+### macOS (Apple Silicon)
+
+See `docs/macos-port.md`. Short version:
+
+```bash
+./scripts/bootstrap-macos.sh     # once: Qt 6, OBS frameworks/plugins, DSP deps, ffmpeg
+./scripts/build-macos.sh Debug   # build/bin/rona
+./scripts/test-macos.sh          # Catch2 unit tests
+./run-rona.sh [project.rona]     # dev run
+./scripts/package-macos.sh       # dist/Rona.app
+```
+
 ## Layout
 
 ```
