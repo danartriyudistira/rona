@@ -91,7 +91,10 @@ Dependencies are staged under `vendor/` (git-ignored):
    `obs-browser.plugin` + CEF (and a way to run it beside Rona's Qt 6.8) are added.
 3. **VST3 / Audio FX**: `vst_host.cpp` is Win32-only (HWND embedding, LoadLibraryW); on
    macOS the host compiles to stubs, so VST plugins and Audio FX chain are inert.
-4. **ASIO**: Windows-only; macOS uses OBS/CoreAudio monitoring. Preferences dialog still
+4. **Spout2 output** (merged from `origin/main` 2026-12-19) is Windows/DirectX-only; on
+   macOS `spout_sender.cpp` compiles to its stub and Preferences → Video reports
+   "Spout: unavailable". Syphon/NDI would be the macOS equivalent.
+5. **ASIO**: Windows-only; macOS uses OBS/CoreAudio monitoring. Preferences dialog still
    uses WASAPI wording; input device probe uses `coreaudio_input_capture` now.
 5. **FFmpeg dev libs** (`RONA_HAVE_FFMPEG`): not staged, so Rona's own `rona_media` source
    is not active; clips use OBS `ffmpeg_source`. OBS's bundled `libav*.dylib` are in
