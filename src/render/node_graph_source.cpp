@@ -1,4 +1,5 @@
 #include "render/node_graph_source.h"
+#include "render/node_graph_preview.h"
 #include "render/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -106,12 +107,14 @@ QImage makeNoiseTile(uint32_t seed) {
 /// and re-reading the file would stall the video thread. The key includes size and mtime,
 /// so replacing the file on disk picks it up without a restart.
 QImage cachedPicture(const QString& path) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     if (path.isEmpty()) return QImage();
     const QFileInfo info(path);
     const std::string key = path.toStdString() + "|" +
                             std::to_string(info.size()) + "|" +
                             std::to_string(info.lastModified().toMSecsSinceEpoch());
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QImage image;
@@ -122,10 +125,12 @@ QImage cachedPicture(const QString& path) {
 }
 
 QImage cachedSvg(const QString& document, int width, int height, const QString& fit) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     if (document.isEmpty() || width <= 0 || height <= 0) return QImage();
     const std::string key = document.toStdString() + "|" + std::to_string(width) + "x" +
                             std::to_string(height) + "|" + fit.toStdString();
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QSvgRenderer renderer(document.toUtf8());
@@ -166,21 +171,27 @@ QImage cachedSvgFile(const QString& path, int width, int height, const QString& 
         qint64 modified = -1;
         QString document;
     };
+    static std::mutex fileMutex;
     static std::unordered_map<std::string, FileCache> files;
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile()) return QImage();
     const std::string key = path.toStdString();
-    FileCache& cached = files[key];
-    const qint64 size = info.size();
-    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
-    if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
-        cached.document = QString::fromUtf8(file.readAll());
-        cached.size = size;
-        cached.modified = modified;
+    QString document;
+    {
+        std::lock_guard<std::mutex> lock(fileMutex);
+        FileCache& cached = files[key];
+        const qint64 size = info.size();
+        const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+        if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
+            cached.document = QString::fromUtf8(file.readAll());
+            cached.size = size;
+            cached.modified = modified;
+        }
+        document = cached.document;
     }
-    return cachedSvg(cached.document, width, height, fit);
+    return cachedSvg(document, width, height, fit);
 }
 
 /// A test card never changes until its size or options do, so it is painted once and
@@ -262,11 +273,13 @@ QImage testCardImage(int width, int height, const QColor& line, const QColor& ba
 /// Cached variant: same size and options -> same image.
 QImage cachedTestCard(int width, int height, const QColor& line, const QColor& background,
                       bool bars, bool grid, bool circles) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     const std::string key = std::to_string(width) + "x" + std::to_string(height) + "/" +
                             std::to_string(line.rgba()) + "/" +
                             std::to_string(background.rgba()) + (bars ? "b" : "-") +
                             (grid ? "g" : "-") + (circles ? "c" : "-");
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     if (cache.size() > 8) cache.clear();
@@ -341,7 +354,7 @@ struct VisualRenderPool {
 };
 
 void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int width,
-                       int height, VisualRenderPool& pool) {
+                       int height, VisualRenderPool& pool, bool previewAll = false) {
     const NodeGraph& graph = compiled.graph;
     const size_t n = graph.nodes.size();
 
@@ -418,7 +431,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     // Detect a graph whose final image is rendered directly from vectors (shape / pattern,
     // optionally through one transform node) so the clip transform can stay crisp in vector
     // space instead of resampling a finished bitmap.
-    {
+    if (!previewAll) {
         size_t producer = static_cast<size_t>(finalIdx);
         for (int guard = 0; guard < 8; ++guard) {
             if (graph.nodes[producer].type != "output") break;
@@ -444,20 +457,23 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     }
 
     // 1. Mark only visual nodes reachable from `finalIdx` so disconnected visual branches cost 0 ms.
-    std::vector<uint8_t> reachable(n, 0);
-    std::vector<size_t> stack;
-    stack.push_back(static_cast<size_t>(finalIdx));
-    reachable[static_cast<size_t>(finalIdx)] = 1;
-    while (!stack.empty()) {
-        const size_t cur = stack.back();
-        stack.pop_back();
-        const auto inIt = compiled.inputs.find(cur);
-        if (inIt == compiled.inputs.end()) continue;
-        for (const auto& kv : inIt->second) {
-            const size_t src = kv.second;
-            if (src < n && !reachable[src]) {
-                reachable[src] = 1;
-                stack.push_back(src);
+    //    Preview rendering keeps every visual node so each editor card can show its own output.
+    std::vector<uint8_t> reachable(n, previewAll ? 1 : 0);
+    if (!previewAll) {
+        std::vector<size_t> stack;
+        stack.push_back(static_cast<size_t>(finalIdx));
+        reachable[static_cast<size_t>(finalIdx)] = 1;
+        while (!stack.empty()) {
+            const size_t cur = stack.back();
+            stack.pop_back();
+            const auto inIt = compiled.inputs.find(cur);
+            if (inIt == compiled.inputs.end()) continue;
+            for (const auto& kv : inIt->second) {
+                const size_t src = kv.second;
+                if (src < n && !reachable[src]) {
+                    reachable[src] = 1;
+                    stack.push_back(src);
+                }
             }
         }
     }
@@ -472,29 +488,31 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
 
     // 2. Skip intermediate full-frame bitmap rasterization for vector `shape` / `pattern` nodes
     // whose output ONLY feeds `transform` on port `"in"` (`transform` folds them directly in vector space).
-    for (size_t idx = 0; idx < n; ++idx) {
-        if (pool.skipVisualNode[idx] || static_cast<int>(idx) == finalIdx) continue;
-        const std::string& t = graph.nodes[idx].type;
-        if (t != "shape" && t != "pattern") continue;
+    if (!previewAll) {
+        for (size_t idx = 0; idx < n; ++idx) {
+            if (pool.skipVisualNode[idx] || static_cast<int>(idx) == finalIdx) continue;
+            const std::string& t = graph.nodes[idx].type;
+            if (t != "shape" && t != "pattern") continue;
 
-        int visualConsumers = 0;
-        bool allTransformIn = true;
-        for (size_t dst = 0; dst < n; ++dst) {
-            if (!reachable[dst] || pool.skipVisualNode[dst]) continue;
-            const NodeTypeSpec* dstSpec = pool.nodeSpecs[dst];
-            if (!dstSpec || dstSpec->domain != core::NodeDomain::Visual) continue;
-            const auto inIt = compiled.inputs.find(dst);
-            if (inIt == compiled.inputs.end()) continue;
-            for (const auto& kv : inIt->second) {
-                if (kv.second != idx) continue;
-                ++visualConsumers;
-                if (graph.nodes[dst].type != "transform" || kv.first != "in") {
-                    allTransformIn = false;
+            int visualConsumers = 0;
+            bool allTransformIn = true;
+            for (size_t dst = 0; dst < n; ++dst) {
+                if (!reachable[dst] || pool.skipVisualNode[dst]) continue;
+                const NodeTypeSpec* dstSpec = pool.nodeSpecs[dst];
+                if (!dstSpec || dstSpec->domain != core::NodeDomain::Visual) continue;
+                const auto inIt = compiled.inputs.find(dst);
+                if (inIt == compiled.inputs.end()) continue;
+                for (const auto& kv : inIt->second) {
+                    if (kv.second != idx) continue;
+                    ++visualConsumers;
+                    if (graph.nodes[dst].type != "transform" || kv.first != "in") {
+                        allTransformIn = false;
+                    }
                 }
             }
-        }
-        if (visualConsumers > 0 && allTransformIn) {
-            pool.skipVisualNode[idx] = 1;
+            if (visualConsumers > 0 && allTransformIn) {
+                pool.skipVisualNode[idx] = 1;
+            }
         }
     }
 }
@@ -503,10 +521,10 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                            double beat, int width, int height, const QImage& noiseTile,
                            VisualRenderPool& pool, const ClipVectorTransform& clipTransform = {},
                            const LiveAudioTelemetry* telemetry = nullptr,
-                           bool telemetryActive = false) {
+                           bool telemetryActive = false, bool previewAll = false) {
     if (width <= 0 || height <= 0) return pool.emptyImage;
 
-    prepareVisualPlan(compiled, graphVersion, width, height, pool);
+    prepareVisualPlan(compiled, graphVersion, width, height, pool, previewAll);
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
 
@@ -4433,6 +4451,71 @@ const obs_source_info kNodeGraphInfo = [] {
 
 void registerNodeGraphSource() { obs_register_source(&kNodeGraphInfo); }
 
+bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphVersion,
+                            double time, double beat, int width, int height, QImage& output,
+                            std::unordered_map<uint32_t, QImage>& nodeImages) {
+    if (width <= 0 || height <= 0 || compiled.graph.nodes.empty()) return false;
+
+    // Reuse a single preview pool across frames so engine state (sequencers, noise tile) is
+    // not rebuilt on every thumbnail tick. The plan version folds the compiled graph address
+    // and a cheap topology hash into the caller's revision so two editors cannot collide.
+    uint64_t topology = 1469598103934665603ull;
+    auto mix = [&](uint64_t value) {
+        topology ^= value + 0x9E3779B97F4A7C15ull + (topology << 6) + (topology >> 2);
+    };
+    mix(compiled.graph.nodes.size());
+    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
+        mix(node.id);
+        for (unsigned char ch : node.type) mix(ch);
+    }
+    for (const core::NodeGraphCable& cable : compiled.graph.cables) {
+        mix(cable.from);
+        mix(cable.to);
+    }
+    uint64_t planVersion = graphVersion ^ topology ^
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
+
+    struct PreviewPool {
+        VisualRenderPool pool;
+        QImage noiseTile = makeNoiseTile(0x51ED270Bu);
+    };
+    static PreviewPool preview;
+    static std::mutex previewMutex;
+    std::lock_guard<std::mutex> lock(previewMutex);
+
+    const ClipVectorTransform identity;
+    const QImage& finalRef = renderVisual(compiled, planVersion, time, beat, width, height,
+                                          preview.noiseTile, preview.pool, identity, nullptr,
+                                          false, true);
+
+    auto flatten = [](const QImage& src) {
+        if (src.isNull()) return QImage();
+        QImage out(src.size(), QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::black);
+        QPainter painter(&out);
+        painter.drawImage(0, 0, src);
+        painter.end();
+        return out;
+    };
+
+    nodeImages.clear();
+    bool anyVisual = false;
+    const size_t n = compiled.graph.nodes.size();
+    for (size_t idx = 0; idx < n && idx < preview.pool.nodeOutputs.size(); ++idx) {
+        const core::NodeGraphNode& node = compiled.graph.nodes[idx];
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+        if (node.type == "frame") continue;
+        const QImage* imagePtr = preview.pool.nodeOutputs[idx];
+        if (!imagePtr || imagePtr->isNull()) continue;
+        nodeImages[node.id] = flatten(*imagePtr);
+        anyVisual = true;
+    }
+    if (!anyVisual) return false;
+    output = flatten(finalRef);
+    return true;
+}
+
 void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, float scaleX,
                                float scaleY, float rotationDeg, float anchorX, float anchorY) {
     if (!source) return;
@@ -4479,6 +4562,10 @@ void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip) {
 #else
 namespace rona::render {
 void registerNodeGraphSource() {}
+bool renderNodeGraphPreview(const core::CompiledGraph&, uint64_t, double, double, int, int,
+                            QImage&, std::unordered_map<uint32_t, QImage>&) {
+    return false;
+}
 void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 } // namespace rona::render

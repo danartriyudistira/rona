@@ -114,6 +114,23 @@ QIcon modeDotIcon(bool active) {
     return QIcon(pixmap);
 }
 
+/// Removes every widget under a layout tree. Rows in the modulation drawer are nested
+/// QHBoxLayouts whose widgets are parented to the ModSlider, so deleting only the layout
+/// items (or only top-level widgets) would leave the old controls visible on top of the
+/// new mode's controls after a rebuild.
+void clearLayoutTree(QLayout* layout) {
+    if (!layout) return;
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        } else if (QLayout* child = item->layout()) {
+            clearLayoutTree(child);
+        }
+        delete item;
+    }
+}
+
 } // namespace
 
 /// The compact slider bar: dark track, fill up to base, draggable range handles and a
@@ -1129,10 +1146,7 @@ void ModSlider::emitChange() {
 
 void ModSlider::rebuildBody() {
     bandMeter_ = nullptr;
-    while (QLayoutItem* item = body_->takeAt(0)) {
-        if (QWidget* widget = item->widget()) widget->deleteLater();
-        delete item;
-    }
+    clearLayoutTree(body_);
 
     auto addRow = [this](const QString& label, QWidget* widget) {
         auto* row = new QHBoxLayout();

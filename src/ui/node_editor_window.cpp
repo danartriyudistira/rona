@@ -8,6 +8,7 @@
 #include "core/source_catalog.h"
 #include "core/syntetika_modules.h"
 #include "platform/midi_output.h"
+#include "render/node_graph_preview.h"
 #include "ui/node_editor_window.h"
 
 #include <algorithm>
@@ -2634,6 +2635,25 @@ private:
 
         previewPhase_ += 0.12;
         if (!cachedCompiledOk_) return;
+
+        // Node cards show the real renderer's output, not an approximation: every visual
+        // node (including Output) is rendered through the same pipeline as `rona_nodes`,
+        // so the editor previews always agree with the composition output.
+        {
+            constexpr int kPreviewW = 160;
+            constexpr int kPreviewH = 90;
+            QImage finalOutput;
+            std::unordered_map<uint32_t, QImage> images;
+            if (render::renderNodeGraphPreview(cachedCompiled_, cardCacheRev_, previewPhase_,
+                                               previewPhase_ * 2.0, kPreviewW, kPreviewH,
+                                               finalOutput, images)) {
+                nodeThumbs_.swap(images);
+                previewsDirty_ = false;
+                update();
+                return;
+            }
+        }
+
         const core::CompiledGraph& compiled = cachedCompiled_;
 
         constexpr int kThumbW = 80;
@@ -4091,6 +4111,7 @@ private:
                     painter.setPen(QPen(QColor("#2C3136"), 1.0));
                     painter.setBrush(QColor("#0B0C0E"));
                     painter.drawRoundedRect(thumbRect.adjusted(-1, -1, 1, 1), 2, 2);
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
                     painter.drawImage(thumbRect, thumbIt->second);
                 }
             }

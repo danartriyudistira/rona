@@ -278,31 +278,41 @@ inline ProgramView takeProgramView(MixState& state) {
 
     view.valid = true;
     view.generation = state.program.generation;
-    // Performance controls stay live: the composition master and the crossfader come from the
-    // live composition, not from the snapshot.
+    // Performance controls stay live in Studio: the composition master, crossfader and every
+    // Layer Control fader/gate (V opacity, M master, A volume, bypass/solo, blend, crossfade
+    // bus, transition, pan) come from the live composition. Only clip selection, clip
+    // properties/transform and the program layer runtime come from the taken snapshot.
+    const core::Composition* live = state.comp;
     const core::Crossfader& crossfader =
-        state.comp ? state.comp->crossfader : state.program.comp.crossfader;
-    view.comp_master = state.comp ? state.comp->master : state.program.comp.master;
+        live ? live->crossfader : state.program.comp.crossfader;
+    view.comp_master = live ? live->master : state.program.comp.master;
     view.dashboard = state.program.comp.dashboard;
     view.crossfader_phase = crossfader.position;
     view.comp_effects = state.program.comp.effects;
 
     const auto& layers = state.program.comp.layers;
     bool anySolo = false;
-    for (const core::Layer& layer : layers) anySolo = anySolo || layer.solo;
+    for (size_t i = 0; i < layers.size(); ++i) {
+        if (live && i < live->layers.size()) {
+            anySolo = anySolo || live->layers[i].solo;
+        } else {
+            anySolo = anySolo || layers[i].solo;
+        }
+    }
     view.any_solo = anySolo;
 
     view.layers.reserve(layers.size());
     for (size_t i = 0; i < layers.size(); ++i) {
         const core::Layer& layer = layers[i];
+        const core::Layer& perf = (live && i < live->layers.size()) ? live->layers[i] : layer;
         LayerView lv;
         lv.index = i;
-        lv.opacity = layer.opacity;
-        lv.blend = layer.blend;
-        lv.transition_secs = layer.transition_secs;
-        lv.transition_blend = layer.transition_blend;
-        lv.bypass = layer.bypass;
-        lv.solo = layer.solo;
+        lv.opacity = perf.opacity;
+        lv.blend = perf.blend;
+        lv.transition_secs = perf.transition_secs;
+        lv.transition_blend = perf.transition_blend;
+        lv.bypass = perf.bypass;
+        lv.solo = perf.solo;
         lv.effects = layer.effects;
         lv.generation = state.program.generation;
 
@@ -323,12 +333,12 @@ inline ProgramView takeProgramView(MixState& state) {
                 lv.clip_fft = fit->second;
         }
         const core::LayerGain gain =
-            core::layerGain(layer, crossfader, view.comp_master, clip, anySolo);
+            core::layerGain(perf, crossfader, view.comp_master, clip, anySolo);
         lv.video = gain.video;
         lv.audio = gain.audio;
         lv.pan = gain.pan;
         lv.crossfadeGain = core::crossfadeSideGain(
-            layer.crossfade, crossfader.position, crossfader.curve);
+            perf.crossfade, crossfader.position, crossfader.curve);
         view.layers.push_back(std::move(lv));
     }
     return view;

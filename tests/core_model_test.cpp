@@ -26,6 +26,7 @@
 #include "core/tempo.h"
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
+#include "render/mix_state.h"
 
 using namespace rona::core;
 
@@ -1192,6 +1193,63 @@ TEST_CASE("layer and clip pan are clamped to the stereo field") {
     layer.pan = 0.25f;
     clip.pan = -0.5f;
     REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-0.25f));
+}
+
+TEST_CASE("Studio program view applies live layer performance controls") {
+    Composition live;
+    live.layers.resize(2);
+    live.layers[0].clips.resize(2);
+    live.layers[0].clips[0] = Clip{};
+    live.layers[0].clips[0]->id = 11;
+    live.layers[0].clips[0]->volume_db = 0.0f;
+    live.layers[0].clips[1] = Clip{};
+    live.layers[0].clips[1]->id = 12;
+    live.master = 1.0f;
+
+    rona::render::MixState state;
+    state.comp = &live;
+    state.layers.resize(2);
+    state.layers[0].active = 0;
+    state.layers[0].clip_id = 11;
+    state.studioMode = true;
+    rona::render::takeProgram(state);
+
+    // Layer Control faders/gates stay live performance controls in Studio: V, M, A, blend.
+    live.master = 0.8f;
+    live.layers[0].opacity = 0.5f;
+    live.layers[0].master = 0.5f;
+    live.layers[0].volume = 0.5f;
+    live.layers[0].blend = BlendMode::Add;
+
+    rona::render::ProgramView view = rona::render::takeProgramView(state);
+    REQUIRE(view.valid);
+    REQUIRE(view.layers.size() == 2);
+    REQUIRE(view.layers[0].clip.has_value());
+    REQUIRE(view.layers[0].clip->id == 11);
+    REQUIRE(view.layers[0].opacity == Catch::Approx(0.5f));
+    REQUIRE(view.layers[0].blend == BlendMode::Add);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.2f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.2f));
+
+    // Bypass and solo gate the taken program from the live layer state.
+    live.layers[0].bypass = true;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.0f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.0f));
+    live.layers[0].bypass = false;
+    live.layers[1].solo = true;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.any_solo);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.0f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.0f));
+    live.layers[1].solo = false;
+
+    // Clip selection still comes from the snapshot until the next Take.
+    state.layers[0].active = 1;
+    state.layers[0].clip_id = 12;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.layers[0].clip.has_value());
+    REQUIRE(view.layers[0].clip->id == 11);
 }
 
 TEST_CASE("clip geometry overload matches the clip-based rect") {

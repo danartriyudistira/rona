@@ -378,11 +378,15 @@ Badge status/error dan preview thumbnail per node (backlog P0-5):
 - **Visualisasi badge**: node bermasalah menampilkan badge merah `!` di sebelah kiri tombol
   `B V L`, border merah `#FF453A`, tooltip pesan error saat di-hover, serta banner merah di
   bagian atas panel inspector kanan.
-- **Preview thumbnail per node (`tickPreviews`)**: mengevaluasi rantai visual pada resolusi
-  mikro `80×45` dengan throttle `120 ms` (`~8.3 fps`), melewatkan re-render bila graph
-  statis dan belum berubah (`!previewsDirty_`), serta otomatis berhenti menggambar dan
-  me-render saat `zoom_ < 0.55`. Tombol `V` (View) pada kartu node memperbesar preview di
-  dalam body kartu.
+- **Preview thumbnail per node (`tickPreviews`)**: memakai renderer asli `renderVisual()`
+  melalui `renderNodeGraphPreview()` (`render/node_graph_preview.h`) pada resolusi
+  `160×90` dengan throttle `120 ms` (`~8.3 fps`) dan mode preview yang merender semua node
+  visual (termasuk Output) di luar optimasi skip, lalu diratakan di atas hitam. Jadi
+  thumbnail kartu node — bentuk, warna, efek, dan Output — selalu sama dengan output
+  komposisi `rona_nodes`. Melewatkan re-render bila graph statis dan belum berubah
+  (`!previewsDirty_`), serta otomatis berhenti menggambar dan me-render saat `zoom_ < 0.55`.
+  Tombol `V` (View) pada kartu node memperbesar preview di dalam body kartu. Cache gambar
+  renderer diberi mutex agar aman dipanggil dari UI thread bersamaan dengan video thread.
 - Test hook: `RONA_NODES_STATUS=1` memverifikasi badge pada image node tanpa path, path
   hilang, pembersihan badge saat path valid, dan pembuatan preview thumbnail.
 
@@ -1510,7 +1514,11 @@ Detail:
 Implementasi: `MixState::program` adalah salinan `Composition` + runtime layer. Renderer
 membangun scene kedua (`Rona Program`) dari salinan itu, memakai sumber clip yang sama (tidak
 ada decoder kedua, tidak ada audio ganda) -- hanya transform/pilihan clip yang berbeda.
-Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua). Preview Live
+Kontrol performa tetap live di Studio meski program berupa snapshot: composition master,
+crossfader, dan Layer Control (V opacity, M master, A volume, B bypass, S solo, blend,
+crossfade bus A/B, pan, routing bus, durasi/blend transisi) dibaca dari komposisi live,
+baik di gambar program maupun `syncAudioEngine`; perubahan clip/pilihan clip tetap menunggu
+Take. Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua). Preview Live
 punya scene ketiga (`Rona Selection`) berisi satu item: clip yang dipilih, dirender di ruang
 kanvas yang sama supaya posisi/skala/rotasinya identik dengan komposisi.
 Opacity filter tetap per-source seperti filter OBS, jadi nilainya ditulis oleh canvas yang

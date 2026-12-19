@@ -3936,14 +3936,17 @@ LayerStrip* MainWindow::makeLayerStrip(int layer) {
     connect(strip, &LayerStrip::masterChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.master = static_cast<float>(value) / 100.0f; });
         refreshLayerPanel();
+        refreshGrid();
     });
     connect(strip, &LayerStrip::audioChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.volume = static_cast<float>(value) / 100.0f; });
         refreshLayerPanel();
+        refreshGrid();
     });
     connect(strip, &LayerStrip::opacityChanged, this, [this, edit](int value) {
         edit([value](core::Layer& l) { l.opacity = static_cast<float>(value) / 100.0f; });
         refreshLayerPanel();
+        refreshGrid();
     });
     connect(strip, &LayerStrip::crossfadeChanged, this, [this, edit](int side) {
         edit([side](core::Layer& l) { l.crossfade = static_cast<core::CrossfadeSide>(side); });
@@ -7712,7 +7715,11 @@ void MainWindow::syncAudioEngine() {
         master = comp_.master;
         performanceCrossfader = comp_.crossfader;
         bool anySolo = false;
-        for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
+        for (size_t l = 0; l < audioComp->layers.size(); ++l) {
+            const core::Layer& perf = l < comp_.layers.size() ? comp_.layers[l]
+                                                               : audioComp->layers[l];
+            anySolo = anySolo || perf.solo;
+        }
         const size_t layers = std::min(audioLayers->size(), audioComp->layers.size());
         for (size_t l = 0; l < layers; ++l) {
             const auto& rt = (*audioLayers)[l];
@@ -7729,18 +7736,22 @@ void MainWindow::syncAudioEngine() {
             }
             active.push_back({&*slot, generation});
             // Layer M/A, gate, bus/crossfader, layer+clip pan and clip dB all come from the
-            // shared helper. The engine applies the composition master itself, so pass 1.0f
-            // here to avoid multiplying it twice.
-            const core::LayerGain baseGain = core::layerGain(
-                audioComp->layers[l], performanceCrossfader, 1.0f, &*slot, anySolo);
+            // shared helper. Layer Control faders/gates are live performance controls even in
+            // Studio, so take them from the live composition at the same layer index. The
+            // engine applies the composition master itself, so pass 1.0f here to avoid
+            // multiplying it twice.
+            const core::Layer& perfLayer =
+                l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
+            const core::LayerGain baseGain =
+                core::layerGain(perfLayer, performanceCrossfader, 1.0f, &*slot, anySolo);
             // Route into the layer's audio bus. Bus settings are performance controls, so they
             // come from the live composition even when the program is a Studio snapshot.
-            const int directPair = core::directAudioOutputPair(audioComp->layers[l].audio_output);
+            const int directPair = core::directAudioOutputPair(perfLayer.audio_output);
             const core::LayerGain gain = directPair >= 0
                                              ? baseGain
                                              : core::routeThroughAudioBus(
                                                    baseGain, comp_.audio_buses,
-                                                   audioComp->layers[l].audio_output);
+                                                   perfLayer.audio_output);
             active.back().volume = gain.audio;
             active.back().pan = gain.pan;
             // Native clips always get an engine voice: the engine owns the playhead, so
@@ -7814,7 +7825,11 @@ void MainWindow::syncAudioEngine() {
             trackBpm = std::max(1.0, static_cast<double>(clock_.bpm()));
 
             bool anySolo = false;
-            for (const core::Layer& layer : audioComp->layers) anySolo = anySolo || layer.solo;
+            for (size_t l = 0; l < audioComp->layers.size(); ++l) {
+                const core::Layer& perf = l < comp_.layers.size() ? comp_.layers[l]
+                                                                   : audioComp->layers[l];
+                anySolo = anySolo || perf.solo;
+            }
 
             uint64_t syncHash = 14695981039346656037ULL;
             hashFloat(syncHash, static_cast<float>(trackBpm));
@@ -7864,14 +7879,16 @@ void MainWindow::syncAudioEngine() {
                         hashMix(syncHash, mHash);
                     }
                 }
+                const core::Layer& perf =
+                    l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
                 const core::LayerGain baseGain =
-                    core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
-                 const int directPair = core::directAudioOutputPair(lay.audio_output);
-                 const core::LayerGain routedGain = directPair >= 0
-                                                        ? baseGain
-                                                        : core::routeThroughAudioBus(
-                                                              baseGain, comp_.audio_buses,
-                                                              lay.audio_output);
+                    core::layerGain(perf, performanceCrossfader, 1.0f, activeClip, anySolo);
+                const int directPair = core::directAudioOutputPair(perf.audio_output);
+                const core::LayerGain routedGain = directPair >= 0
+                                                       ? baseGain
+                                                       : core::routeThroughAudioBus(
+                                                             baseGain, comp_.audio_buses,
+                                                             perf.audio_output);
                 hashFloat(syncHash, routedGain.audio);
                 hashFloat(syncHash, routedGain.pan);
                 hashMix(syncHash, static_cast<uint64_t>(directPair + 1));
@@ -7930,17 +7947,19 @@ void MainWindow::syncAudioEngine() {
                             tr.midiClip = cacheSlot.ptr;
                         }
                     }
+                    const core::Layer& perf =
+                        l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
                     const core::LayerGain baseGain =
-                        core::layerGain(lay, performanceCrossfader, 1.0f, activeClip, anySolo);
-                     const int directPair = core::directAudioOutputPair(lay.audio_output);
-                     const core::LayerGain routedGain = directPair >= 0
-                                                            ? baseGain
-                                                            : core::routeThroughAudioBus(
-                                                                  baseGain, comp_.audio_buses,
-                                                                  lay.audio_output);
-                     tr.volume = routedGain.audio;
-                     tr.pan = routedGain.pan;
-                     tr.directOutputPair = directPair;
+                        core::layerGain(perf, performanceCrossfader, 1.0f, activeClip, anySolo);
+                    const int directPair = core::directAudioOutputPair(perf.audio_output);
+                    const core::LayerGain routedGain = directPair >= 0
+                                                           ? baseGain
+                                                           : core::routeThroughAudioBus(
+                                                                 baseGain, comp_.audio_buses,
+                                                                 perf.audio_output);
+                    tr.volume = routedGain.audio;
+                    tr.pan = routedGain.pan;
+                    tr.directOutputPair = directPair;
                     tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
                     layerTracks.push_back(std::move(tr));
                 }
