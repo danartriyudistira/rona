@@ -6092,8 +6092,17 @@ protected:
             selectedObject_ = hitObject(event->position());
             if (onSelection_) onSelection_(selectedObject_);
             drawing_ = selectedObject_ >= 0;
+            interactionMode_ = 1;
             start_ = event->position();
             current_ = start_;
+            if (selectedObject_ >= 0) {
+                const auto objects = objectRects();
+                if (selectedObject_ < static_cast<int>(objects.size())) {
+                    selectionStartRect_ = objects[static_cast<size_t>(selectedObject_)];
+                    if (selectionHandleAt(event->position(), selectionStartRect_) >= 0)
+                        interactionMode_ = 2;
+                }
+            }
             update();
             return;
         }
@@ -6118,9 +6127,18 @@ protected:
                 const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
                 const double dx = (current_.x() - start_.x()) / target.width() * 1280.0;
                 const double dy = (current_.y() - start_.y()) / target.height() * 720.0;
-                if (std::abs(dx) > 0.1 || std::abs(dy) > 0.1)
+                if (interactionMode_ == 2) {
+                    const QPointF center = toCanvasRect(selectionStartRect_).center();
+                    const double startDistance = std::max(2.0, std::hypot(start_.x() - center.x(), start_.y() - center.y()));
+                    const double endDistance = std::max(2.0, std::hypot(current_.x() - center.x(), current_.y() - center.y()));
+                    const double scale = std::clamp(endDistance / startDistance, 0.1, 8.0);
+                    if (std::abs(scale - 1.0) > 0.001)
+                        onDocument_(transformObject(selectedObject_, selectionStartRect_, scale));
+                } else if (std::abs(dx) > 0.1 || std::abs(dy) > 0.1) {
                     onDocument_(moveObject(selectedObject_, dx, dy));
+                }
             }
+            interactionMode_ = 0;
             update();
             return;
         }
@@ -6183,6 +6201,11 @@ protected:
             if (selectedObject_ < static_cast<int>(objects.size())) {
                 painter.setPen(QPen(QColor("#FF2E93"), 2, Qt::DashLine));
                 painter.drawRect(toCanvasRect(objects[static_cast<size_t>(selectedObject_)]));
+                const QRectF box = toCanvasRect(objects[static_cast<size_t>(selectedObject_)]);
+                painter.setBrush(QColor("#FF2E93"));
+                painter.setPen(Qt::NoPen);
+                for (const QPointF& handle : {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()})
+                    painter.drawRect(QRectF(handle - QPointF(4, 4), QSizeF(8, 8)));
             }
         }
     }
@@ -6197,6 +6220,8 @@ private:
     SelectionCallback onSelection_;
     DocumentCallback onDocument_;
     int selectedObject_ = -1;
+    int interactionMode_ = 0; // 1 move, 2 scale
+    QRectF selectionStartRect_;
 
     QRectF toCanvasRect(const QRectF& svgRect) const {
         const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
@@ -6251,6 +6276,15 @@ private:
         return -1;
     }
 
+    int selectionHandleAt(const QPointF& point, const QRectF& rect) const {
+        const QRectF box = toCanvasRect(rect);
+        const std::array<QPointF, 4> handles = {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()};
+        for (int i = 0; i < 4; ++i)
+            if (QRectF(handles[static_cast<size_t>(i)] - QPointF(8, 8), QSizeF(16, 16)).contains(point))
+                return i;
+        return -1;
+    }
+
     QString moveObject(int objectIndex, double dx, double dy) const {
         static const QRegularExpression tag(QStringLiteral(
             "<(rect|ellipse|circle|line|text)\\b([^>]*)>"));
@@ -6263,6 +6297,26 @@ private:
             moved.insert(match.capturedStart(2),
                          QStringLiteral(" transform=\"translate(%1 %2)\"")
                              .arg(dx, 0, 'f', 2).arg(dy, 0, 'f', 2));
+            return moved;
+        }
+        return document_;
+    }
+
+    QString transformObject(int objectIndex, const QRectF& rect, double scale) const {
+        static const QRegularExpression tag(QStringLiteral(
+            "<(rect|ellipse|circle|line|text)\\b([^>]*)>"));
+        auto it = tag.globalMatch(document_);
+        int index = 0;
+        while (it.hasNext()) {
+            const auto match = it.next();
+            if (index++ != objectIndex) continue;
+            const double cx = rect.center().x();
+            const double cy = rect.center().y();
+            QString moved = document_;
+            moved.insert(match.capturedStart(2),
+                         QStringLiteral(" transform=\"translate(%1 %2) scale(%3) translate(%4 %5)\"")
+                             .arg(cx, 0, 'f', 2).arg(cy, 0, 'f', 2).arg(scale, 0, 'f', 4)
+                             .arg(-cx, 0, 'f', 2).arg(-cy, 0, 'f', 2));
             return moved;
         }
         return document_;
