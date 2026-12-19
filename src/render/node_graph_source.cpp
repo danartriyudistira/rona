@@ -1212,9 +1212,37 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const QString fit = paramString(params, "fit", "contain");
                 const QImage picture = cachedSvg(document, width, height, fit);
                 if (!picture.isNull()) {
-                    painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
-                    painter.drawImage(output.rect(), picture);
-                    painter.setOpacity(1.0);
+                    const QImage& input = inputImage("in");
+                    const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
+                    const QString maskMode = paramString(params, "mask_mode", "alpha");
+                    if (input.isNull()) {
+                        painter.setOpacity(opacity);
+                        painter.drawImage(output.rect(), picture);
+                        painter.setOpacity(1.0);
+                    } else {
+                        const QImage source = input.convertToFormat(QImage::Format_ARGB32);
+                        const QImage mask = picture.convertToFormat(QImage::Format_ARGB32);
+                        for (int y = 0; y < height; ++y) {
+                            const QRgb* src = reinterpret_cast<const QRgb*>(source.constScanLine(
+                                std::min(y, source.height() - 1)));
+                            const QRgb* maskRow = reinterpret_cast<const QRgb*>(mask.constScanLine(y));
+                            QRgb* dst = reinterpret_cast<QRgb*>(output.scanLine(y));
+                            for (int x = 0; x < width; ++x) {
+                                const QRgb sourcePixel = src[std::min(x, source.width() - 1)];
+                                const QRgb maskPixel = maskRow[x];
+                                const float maskAlpha =
+                                    (maskMode == QStringLiteral("luminance")
+                                         ? ((qRed(maskPixel) * 0.299f + qGreen(maskPixel) * 0.587f +
+                                             qBlue(maskPixel) * 0.114f) /
+                                            255.0f) * (qAlpha(maskPixel) / 255.0f)
+                                         : qAlpha(maskPixel) / 255.0f) * opacity;
+                                const int alpha = static_cast<int>(qAlpha(sourcePixel) *
+                                                                    std::clamp(maskAlpha, 0.0f, 1.0f));
+                                dst[x] = qRgba(qRed(sourcePixel), qGreen(sourcePixel),
+                                               qBlue(sourcePixel), alpha);
+                            }
+                        }
+                    }
                 }
             } else if (node.type == "checker") {
                 const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);

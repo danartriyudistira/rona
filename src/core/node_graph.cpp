@@ -149,7 +149,7 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
         "image", "Image", {}, {{"out", NodePortType::Texture}},
         {choiceParam("fit", "Fit", {"cover", "contain", "stretch"}, "cover")}));
     out.push_back(visualNode(
-        "svg", "SVG", {}, {{"out", NodePortType::Texture}},
+        "svg", "SVG", {{"in", NodePortType::Texture}}, {{"out", NodePortType::Texture}},
         {choiceParam("fit", "Fit", {"cover", "contain", "stretch"}, "contain"),
          choiceParam("mask_mode", "Mask", {"alpha", "luminance"}, "alpha"),
          floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
