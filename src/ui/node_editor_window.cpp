@@ -6064,7 +6064,7 @@ namespace {
 
 class SvgPreviewCanvas final : public QWidget {
 public:
-    enum class Tool { Select, Rectangle, Ellipse, Path, Text };
+    enum class Tool { Select, Rectangle, Ellipse, Line, Path, Text };
     using ShapeCallback = std::function<void(const QString&)>;
     explicit SvgPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumSize(420, 260);
@@ -6115,6 +6115,10 @@ protected:
             fragment = QStringLiteral("<ellipse cx=\"%1\" cy=\"%2\" rx=\"%3\" ry=\"%4\" fill=\"#80FFD2\" stroke=\"#FF2E93\" stroke-width=\"10\"/>")
                            .arg(left + w * 0.5, 0, 'f', 2).arg(top + h * 0.5, 0, 'f', 2)
                            .arg(w * 0.5, 0, 'f', 2).arg(h * 0.5, 0, 'f', 2);
+        else if (tool_ == Tool::Line)
+            fragment = QStringLiteral("<line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"#FFFFFF\" stroke-width=\"12\" stroke-linecap=\"round\"/>")
+                           .arg(x0, 0, 'f', 2).arg(y0, 0, 'f', 2)
+                           .arg(x1, 0, 'f', 2).arg(y1, 0, 'f', 2);
         else if (tool_ == Tool::Path)
             fragment = QStringLiteral("<path d=\"M %1 %2 C %3 %2 %4 %5 %6 %7\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"12\"/>")
                            .arg(x0, 0, 'f', 2).arg(y0, 0, 'f', 2)
@@ -6217,10 +6221,12 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     auto* tools = new QVBoxLayout();
     tools->setContentsMargins(0, 0, 0, 0);
     tools->setSpacing(3);
-    const std::array<SvgPreviewCanvas::Tool, 4> toolsKind = {
+    const std::array<SvgPreviewCanvas::Tool, 6> toolsKind = {
         SvgPreviewCanvas::Tool::Select, SvgPreviewCanvas::Tool::Rectangle,
+        SvgPreviewCanvas::Tool::Ellipse, SvgPreviewCanvas::Tool::Line,
         SvgPreviewCanvas::Tool::Path, SvgPreviewCanvas::Tool::Text};
-    const QStringList toolsName = {QStringLiteral("Select"), QStringLiteral("Shape"),
+    const QStringList toolsName = {QStringLiteral("Select"), QStringLiteral("Rect"),
+                                   QStringLiteral("Ellipse"), QStringLiteral("Line"),
                                    QStringLiteral("Path"), QStringLiteral("Text")};
     for (int toolIndex = 0; toolIndex < toolsName.size(); ++toolIndex) {
         auto* button = new QToolButton(previewPane);
