@@ -625,8 +625,8 @@ round-trip `.syntetika` dengan media.
 | Mode | Perilaku |
 |---|---|
 | Basic | base manual, tanpa modulasi |
-| Timeline | progress clip 0..1, window start/end, ping-pong |
-| BPM Sync | fase beat / `beats` + phase, shape sine/saw/triangle/square/random |
+| Timeline | fase jam global komposisi berulang tiap `timelineSeconds`, window start/end, ping-pong; menyapu penuh rentang modulasi |
+| BPM Sync | fase beat / `beats` + phase, shape sine/saw/triangle/square/random; menyapu penuh rentang modulasi |
 | Envelope | AR/ADSR (attack, decay, sustain, release), elapsed sejak clip start |
 | External FFT | band low/mid/high dari input eksternal (adapter; 0 sampai capture ada) |
 | Composition FFT | band dari master komposisi (adapter) |
@@ -1009,12 +1009,23 @@ Semua slider memakai sistem modulasi yang sama seperti Opacity/Effects, jadi bis
 dianimasikan lewat Timeline, BPM Sync, Envelope, FFT, Dashboard, maupun MIDI/OSC.
 Contoh: halaman paralax + Scroll mode **Timeline** = halaman disapu dari atas ke bawah.
 
-Clip yang punya durasi media memakai posisi/durasi sebagai progress Timeline. Clip yang
-tidak punya durasi (HTML, image, text, generator) memakai jendela tetap sejak clip aktif,
-berulang; tanpa itu nilai progress selalu 0 dan semua slider Timeline diam. Panjang jendela
-diatur per slider di drawer Timeline: **Length** (default 4 detik, 0,1-120 s, disimpan
-sebagai `timeline_seconds`). Slider di panel juga ikut menampilkan nilai efektif, bukan
-hanya nilai dasar.
+Mode **Timeline** dan **BPM Sync** memetakan sinyal langsung ke rentang
+`[modMin, modMax]` (dengan depth dan polaritas), bukan ditambahkan ke base lalu di-clamp,
+jadi slider tetap bergerak penuh 0-100% meskipun base berada di ujung atas (misalnya
+Opacity 100%). Mode **Clip Position** tetap memakai progress clip.
+
+Semua slider mode Timeline memakai jam global komposisi (`time`) dan berulang tiap
+`timelineSeconds`, termasuk untuk clip yang hanya dipilih/preview, clip tanpa durasi
+(HTML, image, text, generator), serta slider efek di level layer/composition. Panjang
+jendela diatur per slider di drawer Timeline: **Length** (default 4 detik, 0,1-120 s,
+disimpan sebagai `timeline_seconds`). Slider di panel juga ikut menampilkan nilai efektif,
+bukan hanya nilai dasar.
+
+Config modulasi dari project lama yang tersimpan tanpa batas parameter (default 0..1)
+dimigrasikan otomatis ke rentang parameter aslinya (misalnya Position X -200..200, Scale
+0..400), baik di widget slider maupun evaluasi renderer/Node. Slider efek di section
+Composition/Layer tetap di-update walau section/dock sedang terlipat, dan tombol trigger
+Virtual Input menampilkan nilai efektif saat dimodulasi.
 
 **Rekaman gerakan mouse.** Tombol *Rekam gerakan mouse* membuka interact window dalam
 mode rekam. Setiap gerakan, klik, dan scroll dicatat dengan timestamp, lalu disimpan ke

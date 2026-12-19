@@ -260,6 +260,36 @@ float envelopeValue(const ModConfig& config, double elapsed) {
     return 0.0f;
 }
 
+void normalizeModConfigRange(ModConfig& config, float minimum, float maximum) {
+    if (minimum > maximum) std::swap(minimum, maximum);
+    const bool unitRange = (minimum == 0.0f && maximum == 1.0f);
+    const bool defaultBounds =
+        (config.min == config.max) ||
+        (config.min == 0.0f && config.max == 1.0f && !unitRange);
+    if (defaultBounds) {
+        const bool defaultHandles =
+            (config.modMin == config.modMax) ||
+            (config.modMin == 0.0f && config.modMax == 1.0f);
+        config.min = minimum;
+        config.max = maximum;
+        if (defaultHandles) {
+            config.modMin = minimum;
+            config.modMax = maximum;
+        }
+    } else {
+        if (config.min > config.max) std::swap(config.min, config.max);
+        if (config.modMin == config.modMax ||
+            (config.modMin == 0.0f && config.modMax == 1.0f && !unitRange &&
+             (config.min != 0.0f || config.max != 1.0f))) {
+            config.modMin = config.min;
+            config.modMax = config.max;
+        }
+    }
+    if (config.modMin > config.modMax) std::swap(config.modMin, config.modMax);
+    config.modMin = clampRange(config.modMin, config.min, config.max);
+    config.modMax = clampRange(config.modMax, config.min, config.max);
+}
+
 float evaluateModulation(const ModConfig& config, const ModContext& context) {
     if (config.mode == ModMode::Basic) return clampRange(config.base, config.min, config.max);
 
@@ -267,7 +297,25 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     switch (config.mode) {
     case ModMode::Basic:
         break;
-    case ModMode::Timeline:
+    case ModMode::Timeline: {
+        // Timeline is the composition clock: it cycles over the slider's own window
+        // (`timelineSeconds`) from global time, so the slider moves even when the clip is
+        // only selected/previewed or has no media playhead. Clip-synced progress lives in
+        // ClipPosition below.
+        const double window =
+            config.timelineSeconds > 0.05f ? static_cast<double>(config.timelineSeconds) : 4.0;
+        double phase = context.time / window;
+        phase -= std::floor(phase);
+        float low = config.start;
+        float high = config.end;
+        if (low > high) std::swap(low, high);
+        const float span = std::max(0.0001f, high - low);
+        float progress = (static_cast<float>(phase) - low) / span;
+        progress = std::clamp(progress, 0.0f, 1.0f);
+        if (config.pingPong) progress = 1.0f - std::fabs(2.0f * progress - 1.0f);
+        signal = progress;
+        break;
+    }
     case ModMode::ClipPosition: {
         float low = config.start;
         float high = config.end;
@@ -336,6 +384,26 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
         return clampRange(mapped, config.min, config.max);
     }
 
+    if (config.mode == ModMode::Timeline || config.mode == ModMode::BpmSync) {
+        // Timeline and BPM Sync sweep the modulation range itself (handles modMin..modMax)
+        // from 0..100%, independent of the base handle, so they visibly cycle across the
+        // slider even when the base sits at the top or bottom. Bipolar centres the sweep.
+        const float low = std::min(config.modMin, config.modMax);
+        const float high = std::max(config.modMin, config.modMax);
+        const float span = high - low;
+        const float depth = std::clamp(config.depth, -1.0f, 1.0f);
+        float mapped = 0.0f;
+        if (config.polarity == ModPolarity::Bipolar) {
+            const float signedSignal = signal * 2.0f - 1.0f;
+            mapped = low + span * (0.5f + 0.5f * depth * signedSignal);
+        } else if (depth < 0.0f) {
+            mapped = high + span * signal * depth;
+        } else {
+            mapped = low + span * signal * depth;
+        }
+        return clampRange(mapped, config.min, config.max);
+    }
+
     float value = config.base;
     if (config.polarity == ModPolarity::Bipolar) {
         const float signedSignal = signal * 2.0f - 1.0f;
@@ -345,6 +413,13 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
     }
     value = clampRange(value, config.min, config.max);
     return clampRange(value, config.modMin, config.modMax);
+}
+
+float evaluateModulationInRange(const ModConfig& config, float minimum, float maximum,
+                                const ModContext& context) {
+    ModConfig normalized = config;
+    normalizeModConfigRange(normalized, minimum, maximum);
+    return evaluateModulation(normalized, context);
 }
 
 void setExternalControlResolver(ExternalControlResolver resolver) {
@@ -384,22 +459,7 @@ float evaluateParam(const Param& param, float minimum, float maximum,
         return clampRange(param.value, minimum, maximum);
     ModConfig cfg = param.mod_config;
     cfg.base = param.value;
-    const bool hadDefaultBounds =
-        (cfg.min == cfg.max) ||
-        (cfg.min == 0.0f && cfg.max == 1.0f && (minimum != 0.0f || maximum != 1.0f));
-    if (hadDefaultBounds) {
-        const bool modWasDefault = (cfg.modMin == 0.0f && cfg.modMax == 1.0f);
-        cfg.min = minimum;
-        cfg.max = maximum;
-        if (modWasDefault) {
-            cfg.modMin = minimum;
-            cfg.modMax = maximum;
-        }
-    }
-    if (cfg.modMin == cfg.modMax) {
-        cfg.modMin = cfg.min;
-        cfg.modMax = cfg.max;
-    }
+    normalizeModConfigRange(cfg, minimum, maximum);
     return evaluateModulation(cfg, context);
 }
 
