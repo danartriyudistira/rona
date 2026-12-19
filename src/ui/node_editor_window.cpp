@@ -6101,6 +6101,16 @@ protected:
                     selectionStartRect_ = objects[static_cast<size_t>(selectedObject_)];
                     if (selectionHandleAt(event->position(), selectionStartRect_) >= 0)
                         interactionMode_ = 2;
+                    const auto points = pathPoints(selectedObject_);
+                    for (int point = 0; point < static_cast<int>(points.size()); ++point) {
+                        if (toCanvasRect(QRectF(points[static_cast<size_t>(point)], QSizeF(0, 0)))
+                                .adjusted(-10, -10, 10, 10)
+                                .contains(event->position())) {
+                            interactionMode_ = 3;
+                            selectedPathPoint_ = point;
+                            break;
+                        }
+                    }
                 }
             }
             update();
@@ -6134,11 +6144,17 @@ protected:
                     const double scale = std::clamp(endDistance / startDistance, 0.1, 8.0);
                     if (std::abs(scale - 1.0) > 0.001)
                         onDocument_(transformObject(selectedObject_, selectionStartRect_, scale));
+                } else if (interactionMode_ == 3 && selectedPathPoint_ >= 0) {
+                    const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
+                    const QPointF point(std::clamp((current_.x() - target.left()) / target.width(), 0.0, 1.0) * 1280.0,
+                                        std::clamp((current_.y() - target.top()) / target.height(), 0.0, 1.0) * 720.0);
+                    onDocument_(movePathPoint(selectedObject_, selectedPathPoint_, point));
                 } else if (std::abs(dx) > 0.1 || std::abs(dy) > 0.1) {
                     onDocument_(moveObject(selectedObject_, dx, dy));
                 }
             }
             interactionMode_ = 0;
+            selectedPathPoint_ = -1;
             update();
             return;
         }
@@ -6206,6 +6222,12 @@ protected:
                 painter.setPen(Qt::NoPen);
                 for (const QPointF& handle : {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()})
                     painter.drawRect(QRectF(handle - QPointF(4, 4), QSizeF(8, 8)));
+                const auto points = pathPoints(selectedObject_);
+                painter.setBrush(QColor("#80FFD2"));
+                for (const QPointF& point : points) {
+                    const QPointF screen = toCanvasRect(QRectF(point, QSizeF(0, 0))).center();
+                    painter.drawEllipse(screen, 4, 4);
+                }
             }
         }
     }
@@ -6222,6 +6244,7 @@ private:
     int selectedObject_ = -1;
     int interactionMode_ = 0; // 1 move, 2 scale
     QRectF selectionStartRect_;
+    int selectedPathPoint_ = -1;
 
     QRectF toCanvasRect(const QRectF& svgRect) const {
         const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
@@ -6317,6 +6340,59 @@ private:
                          QStringLiteral(" transform=\"translate(%1 %2) scale(%3) translate(%4 %5)\"")
                              .arg(cx, 0, 'f', 2).arg(cy, 0, 'f', 2).arg(scale, 0, 'f', 4)
                              .arg(-cx, 0, 'f', 2).arg(-cy, 0, 'f', 2));
+            return moved;
+        }
+        return document_;
+    }
+
+    std::vector<QPointF> pathPoints(int objectIndex) const {
+        std::vector<QPointF> result;
+        static const QRegularExpression tag(QStringLiteral("<(rect|ellipse|circle|line|path|text)\\b([^>]*)>"));
+        static const QRegularExpression number(QStringLiteral("[-+]?[0-9]*\\.?[0-9]+"));
+        auto it = tag.globalMatch(document_);
+        for (int index = 0; it.hasNext(); ++index) {
+            const auto match = it.next();
+            if (index != objectIndex) continue;
+            if (match.captured(1) != QStringLiteral("path")) return result;
+            const QString attrs = match.captured(2);
+            const QRegularExpression dRe(QStringLiteral("d\\s*=\\s*\"([^\"]*)\""));
+            const auto dMatch = dRe.match(attrs);
+            if (!dMatch.hasMatch()) return result;
+            auto numbers = number.globalMatch(dMatch.captured(1));
+            QVector<double> values;
+            while (numbers.hasNext()) values.push_back(numbers.next().captured(0).toDouble());
+            for (int i = 0; i + 1 < values.size(); i += 2)
+                result.emplace_back(values[i], values[i + 1]);
+            return result;
+        }
+        return result;
+    }
+
+    QString movePathPoint(int objectIndex, int pointIndex, const QPointF& point) const {
+        static const QRegularExpression tag(QStringLiteral("<(rect|ellipse|circle|line|path|text)\\b([^>]*)>"));
+        static const QRegularExpression number(QStringLiteral("[-+]?[0-9]*\\.?[0-9]+"));
+        auto it = tag.globalMatch(document_);
+        for (int index = 0; it.hasNext(); ++index) {
+            const auto match = it.next();
+            if (index != objectIndex) continue;
+            if (match.captured(1) != QStringLiteral("path")) return document_;
+            const QString attrs = match.captured(2);
+            const QRegularExpression dRe(QStringLiteral("d\\s*=\\s*\"([^\"]*)\""));
+            const auto dMatch = dRe.match(attrs);
+            if (!dMatch.hasMatch()) return document_;
+            QString path = dMatch.captured(1);
+            QVector<QRegularExpressionMatch> matches;
+            auto numbers = number.globalMatch(path);
+            while (numbers.hasNext()) matches.push_back(numbers.next());
+            const int first = pointIndex * 2;
+            if (first + 1 >= matches.size()) return document_;
+            path.replace(matches[first + 1].capturedStart(), matches[first + 1].capturedLength(),
+                         QString::number(point.y(), 'f', 2));
+            path.replace(matches[first].capturedStart(), matches[first].capturedLength(),
+                         QString::number(point.x(), 'f', 2));
+            QString moved = document_;
+            const int dStart = match.capturedStart(2) + dMatch.capturedStart(1);
+            moved.replace(dStart, dMatch.capturedLength(1), path);
             return moved;
         }
         return document_;
