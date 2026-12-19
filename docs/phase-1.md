@@ -390,6 +390,54 @@ Badge status/error dan preview thumbnail per node (backlog P0-5):
 - Test hook: `RONA_NODES_STATUS=1` memverifikasi badge pada image node tanpa path, path
   hilang, pembersihan badge saat path valid, dan pembuatan preview thumbnail.
 
+## Node Editor: modul Animation Transform - selesai
+
+Animasi keyframe dimensi dipisahkan dari node SVG menjadi node visual terpisah
+`animation_transform` (**Animation Transform**), sehingga node `svg` kembali statis:
+
+- **Core** (`core/node_graph.{h,cpp}`): node `animation_transform` dengan input `in`
+  (Texture), output `out` (Texture), dan slider base transform `pos_x`, `pos_y`
+  (%), `scale` (%), `rotation` (derajat), serta `opacity` (0..1, default 1). Animasi
+  tersimpan di `node.data["animation"]` tanpa format file eksternal memakai
+  `NodeAnimation`, `NodeAnimationTrack`, `NodeKeyframe`, dan `NodeAnimationValues`.
+  Properti track numerik: `x`, `y` (% frame), `scale` (%), `rotation` (derajat),
+  `opacity` (%). Durasi (detik), loop, easing per segmen: linear, ease, ease-in,
+  ease-out, ease-in-out, hold. Tidak ada lagi track warna `fill`/`stroke` atau target
+  elemen SVG.
+- **Renderer** (`render/node_graph_source.cpp`): node `animation_transform` membaca
+  animasi dan mengevaluasinya pada waktu global komposisi (loop memutar ulang per
+  durasi; non-loop menahan nilai akhir). Slider param menjadi pose dasar; begitu suatu
+  properti punya track keyframe, nilai track menggantikan slider properti itu
+  (semantik absolut, bukan offset), sehingga nilai di slider dan keyframe sama dengan
+  hasil render. Transform dan opacity diterapkan di sekitar tengah frame melalui
+  `QPainter`, lalu texture input digambar. Node `svg` hanya merender dokumen/berkas
+  SVG statis (dengan param opacity) tanpa patch warna atau animasi. Preview Node
+  Editor dan output memakai pipeline `renderVisual` yang sama.
+- **UI** (`ui/node_editor_window.cpp`): panel node `animation_transform` punya tombol
+  **Edit Animation...** yang membuka dialog non-modal berisi:
+  - transport Play/Pause (otomatis mulai memutar saat dialog dibuka), readout waktu,
+    durasi, Loop, Clear;
+  - slider transform (`Position X`, `Position Y`, `Scale`, `Rotation`, `Opacity`)
+    langsung di dalam dialog yang menampilkan nilai efektif pada playhead. Tanpa track,
+    slider mengubah param dasar node. Jika properti sudah punya track, menggeser slider
+    melakukan auto-key: membuat/memperbarui keyframe di playhead (playback dihentikan),
+    sehingga object langsung teranimasi tanpa langkah tambahan. Tombol Add key /
+    double-click lane memakai nilai efektif saat ini sebagai nilai awal key;
+  - timeline 5 lane (`x`, `y`, `scale`, `rotation`, `opacity`) dengan ruler, playhead
+    scrub, diamond keyframe yang bisa di-drag, double-click lane untuk menambah key,
+    klik kanan / Delete untuk menghapus;
+  - editor nilai key numerik, easing untuk segmen keluar, tombol Add/Delete;
+  - preview real-time `240x135` dari `renderNodeGraphPreview` (renderer asli).
+- Panel node `svg` hanya menyediakan **Edit SVG...** (SVG-Edit eksternal) dan
+  **Import SVG...**; tidak ada tombol Animate SVG.
+- Perubahan dialog ditulis ke graph live lewat `NodeCanvas::notify()` sehingga undo/redo,
+  preview monitor, dan output ikut update.
+- Hook uji: `RONA_NODES_ANIM=1` membuka dialog animasi untuk node `animation_transform`
+  pertama saat Node Editor dibuka.
+- Test: **2940 assertion / 79 test case** (termasuk evaluasi keyframe, loop, hold, easing,
+  round-trip JSON, deteksi track, status static/non-static, dan default slider base
+  transform di `tests/core_model_test.cpp`).
+
 ## Node Editor: polish kabel - selesai
 
 Polish kabel dan port (backlog P0-6):

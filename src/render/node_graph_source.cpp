@@ -1287,6 +1287,66 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.drawImage(target, picture);
                     painter.setClipping(false);
                 }
+            } else if (node.type == "animation_transform") {
+                const QImage& input = inputImage("in");
+                if (!input.isNull()) {
+                    core::NodeAnimation animation;
+                    if (node.data.is_object()) {
+                        const auto animIt = node.data.find("animation");
+                        if (animIt != node.data.end() && animIt->is_object())
+                            animation = core::nodeAnimationFromJson(*animIt);
+                    }
+                    const bool animated = core::nodeAnimationActive(animation);
+                    const core::NodeAnimationValues anim =
+                        animated ? core::evaluateNodeAnimation(animation, time)
+                                 : core::NodeAnimationValues{};
+                    // Property sliders are the fallback pose. Once a property has a keyframe
+                    // track, that track overrides the slider for the property (absolute
+                    // values, not offsets) so editing keyframes matches what the sliders show.
+                    const bool keyedX = core::nodeAnimationHasTrack(animation, "x");
+                    const bool keyedY = core::nodeAnimationHasTrack(animation, "y");
+                    const bool keyedScale = core::nodeAnimationHasTrack(animation, "scale");
+                    const bool keyedRotation = core::nodeAnimationHasTrack(animation, "rotation");
+                    const bool keyedOpacity = core::nodeAnimationHasTrack(animation, "opacity");
+                    const double posX =
+                        keyedX ? anim.x : static_cast<double>(evalParam("pos_x", 0.0f));
+                    const double posY =
+                        keyedY ? anim.y : static_cast<double>(evalParam("pos_y", 0.0f));
+                    const double scalePct = std::clamp(
+                        keyedScale ? anim.scale
+                                   : static_cast<double>(evalParam("scale", 100.0f)),
+                        0.0, 800.0);
+                    const double rotation =
+                        keyedRotation
+                            ? anim.rotation
+                            : static_cast<double>(evalParam("rotation", 0.0f));
+                    const float baseOpacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
+                    const float opacity =
+                        keyedOpacity ? clamp(static_cast<float>(anim.opacity / 100.0), 0.0f,
+                                             1.0f)
+                                     : baseOpacity;
+                    const bool hasTransform =
+                        std::fabs(posX) > 1e-4 || std::fabs(posY) > 1e-4 ||
+                        std::fabs(rotation) > 1e-4 || std::fabs(scalePct - 100.0) > 1e-4;
+                    if (hasTransform) {
+                        const double tx = posX / 100.0 * width;
+                        const double ty = posY / 100.0 * height;
+                        const double sc = std::clamp(scalePct / 100.0, 0.0, 8.0);
+                        painter.save();
+                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        painter.setOpacity(opacity);
+                        painter.translate(width * 0.5 + tx, height * 0.5 + ty);
+                        if (std::fabs(rotation) > 1e-4) painter.rotate(rotation);
+                        painter.scale(sc, sc);
+                        painter.translate(-width * 0.5, -height * 0.5);
+                        painter.drawImage(0, 0, input);
+                        painter.restore();
+                    } else {
+                        painter.setOpacity(opacity);
+                        painter.drawImage(0, 0, input);
+                        painter.setOpacity(1.0);
+                    }
+                }
             } else if (node.type == "svg") {
                 const QString fit = paramString(params, "fit", "contain");
                 const QString path = node.data.is_object()

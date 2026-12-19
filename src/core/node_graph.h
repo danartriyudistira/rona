@@ -120,6 +120,46 @@ struct NodeGraph {
 /// serialized graph string. Returns true when at least one document changed.
 bool syncSvgDocumentsFromFiles(json& graphJson);
 
+/// --- Animation Transform node keyframes --------------------------------
+/// Stored in `NodeGraphNode::data["animation"]` on an `animation_transform` node. Time is
+/// in seconds on the global composition clock, matching the rest of the node renderer.
+struct NodeKeyframe {
+    double time = 0.0;
+    double value = 0.0;
+    std::string easing = "easeInOut"; ///< easing for the segment starting here
+    bool operator==(const NodeKeyframe&) const = default;
+};
+
+struct NodeAnimationTrack {
+    std::string property; ///< x, y, scale, rotation, opacity
+    std::vector<NodeKeyframe> keys;
+    bool operator==(const NodeAnimationTrack&) const = default;
+};
+
+struct NodeAnimation {
+    double duration = 2.0; ///< one loop window in seconds
+    bool loop = true;
+    std::vector<NodeAnimationTrack> tracks;
+    bool operator==(const NodeAnimation&) const = default;
+};
+
+/// Evaluated transform values for the Animation Transform node at one instant.
+struct NodeAnimationValues {
+    double x = 0.0;       ///< percent of node frame width
+    double y = 0.0;       ///< percent of node frame height
+    double scale = 100.0; ///< percent
+    double rotation = 0.0; ///< degrees
+    double opacity = 100.0; ///< percent
+};
+
+NodeAnimation nodeAnimationFromJson(const json& value);
+json nodeAnimationToJson(const NodeAnimation& animation);
+bool nodeAnimationActive(const NodeAnimation& animation);
+bool nodeAnimationHasTrack(const NodeAnimation& animation, const std::string& property);
+bool nodeAnimationIsProperty(const std::string& property);
+double nodeAnimationDefaultValue(const std::string& property);
+NodeAnimationValues evaluateNodeAnimation(const NodeAnimation& animation, double time);
+
 /// Compiled view of a graph: validated cables and a topological evaluation order.
 struct CompiledGraph {
     NodeGraph graph;

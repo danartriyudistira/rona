@@ -1,6 +1,9 @@
 #include "core/node_graph.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <queue>
 #include <sstream>
@@ -128,6 +131,14 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("pos_y", "Position Y", -100.0f, 100.0f, 0.0f),
          floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
          floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "animation_transform", "Animation Transform", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("pos_x", "Position X", -100.0f, 100.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -100.0f, 100.0f, 0.0f),
+         floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
+         floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode(
         "blend", "Blend",
         {{"a", NodePortType::Texture}, {"b", NodePortType::Texture}},
@@ -1229,6 +1240,162 @@ bool syncSvgDocumentsFromFiles(json& graphJson) {
 
 namespace {
 
+bool isNodeAnimationProperty(const std::string& key) {
+    return key == "x" || key == "y" || key == "scale" || key == "rotation" ||
+           key == "opacity";
+}
+
+double nodeEasing(double u, const std::string& easing) {
+    u = std::clamp(u, 0.0, 1.0);
+    std::string kind;
+    kind.reserve(easing.size());
+    for (char c : easing) {
+        if (c == '_' || c == '-' || c == ' ') continue;
+        kind.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (kind == "linear") return u;
+    if (kind == "easing" || kind == "easein") return u * u * u;
+    if (kind == "easeout") {
+        const double inv = 1.0 - u;
+        return 1.0 - inv * inv * inv;
+    }
+    if (kind == "hold" || kind == "step" || kind == "stepped") return 0.0;
+    // "ease", "easeinout", and unknown names use a smooth cubic in-out.
+    return u < 0.5 ? 4.0 * u * u * u : 1.0 - std::pow(-2.0 * u + 2.0, 3.0) * 0.5;
+}
+
+std::string nodeEasingName(const json& keyframe, const NodeKeyframe& out) {
+    for (const char* field : {"e", "easing"}) {
+        const auto it = keyframe.find(field);
+        if (it != keyframe.end() && it->is_string()) return it->get<std::string>();
+    }
+    return out.easing;
+}
+
+} // namespace
+
+bool nodeAnimationIsProperty(const std::string& property) {
+    return isNodeAnimationProperty(property);
+}
+
+double nodeAnimationDefaultValue(const std::string& property) {
+    if (property == "scale") return 100.0;
+    if (property == "opacity") return 100.0;
+    return 0.0;
+}
+
+bool nodeAnimationActive(const NodeAnimation& animation) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (!track.keys.empty()) return true;
+    return false;
+}
+
+bool nodeAnimationHasTrack(const NodeAnimation& animation, const std::string& property) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (track.property == property && !track.keys.empty()) return true;
+    return false;
+}
+
+NodeAnimation nodeAnimationFromJson(const json& value) {
+    NodeAnimation animation;
+    if (!value.is_object()) return animation;
+    if (const auto it = value.find("duration"); it != value.end() && it->is_number())
+        animation.duration = std::clamp(it->get<double>(), 0.05, 600.0);
+    if (const auto it = value.find("loop"); it != value.end() && it->is_boolean())
+        animation.loop = it->get<bool>();
+    const auto tracksIt = value.find("tracks");
+    if (tracksIt == value.end() || !tracksIt->is_object()) return animation;
+    for (auto it = tracksIt->begin(); it != tracksIt->end(); ++it) {
+        const std::string property = it.key();
+        if (!isNodeAnimationProperty(property) || !it.value().is_array()) continue;
+        NodeAnimationTrack track;
+        track.property = property;
+        for (const json& item : it.value()) {
+            if (!item.is_object()) continue;
+            NodeKeyframe key;
+            if (const auto t = item.find("t"); t != item.end() && t->is_number())
+                key.time = t->get<double>();
+            else if (const auto t2 = item.find("time"); t2 != item.end() && t2->is_number())
+                key.time = t2->get<double>();
+            key.time = std::max(0.0, key.time);
+            if (const auto v = item.find("v"); v != item.end() && v->is_number())
+                key.value = v->get<double>();
+            else if (const auto v2 = item.find("value"); v2 != item.end() && v2->is_number())
+                key.value = v2->get<double>();
+            key.easing = nodeEasingName(item, key);
+            track.keys.push_back(std::move(key));
+        }
+        if (track.keys.empty()) continue;
+        std::stable_sort(track.keys.begin(), track.keys.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        animation.tracks.push_back(std::move(track));
+    }
+    return animation;
+}
+
+json nodeAnimationToJson(const NodeAnimation& animation) {
+    json tracks = json::object();
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        std::vector<NodeKeyframe> sorted = track.keys;
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        json keys = json::array();
+        for (const NodeKeyframe& key : sorted)
+            keys.push_back(json{{"t", key.time}, {"v", key.value}, {"e", key.easing}});
+        tracks[track.property] = std::move(keys);
+    }
+    if (tracks.empty()) return json::object();
+    return json{{"duration", std::clamp(animation.duration, 0.05, 600.0)},
+                {"loop", animation.loop},
+                {"tracks", std::move(tracks)}};
+}
+
+NodeAnimationValues evaluateNodeAnimation(const NodeAnimation& animation, double time) {
+    NodeAnimationValues values;
+    if (!nodeAnimationActive(animation)) return values;
+    const double duration = animation.duration > 0.001 ? animation.duration : 2.0;
+    double t = time;
+    if (animation.loop) {
+        t = std::fmod(t, duration);
+        if (t < 0.0) t += duration;
+    } else {
+        t = std::clamp(t, 0.0, duration);
+    }
+
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        // Keys are normally sorted, but tolerate unsorted edits while a keyframe is dragged.
+        const NodeKeyframe* prev = nullptr;
+        const NodeKeyframe* next = nullptr;
+        const NodeKeyframe* earliest = &track.keys.front();
+        for (const NodeKeyframe& key : track.keys) {
+            if (key.time < earliest->time) earliest = &key;
+            if (key.time <= t && (!prev || key.time >= prev->time)) prev = &key;
+            if (key.time > t && (!next || key.time < next->time)) next = &key;
+        }
+        const NodeKeyframe* from = prev ? prev : earliest;
+        double numeric = from ? from->value : 0.0;
+        if (from && next && next->time > from->time) {
+            const double eased =
+                nodeEasing((t - from->time) / (next->time - from->time), from->easing);
+            numeric = from->value + (next->value - from->value) * eased;
+        }
+        if (track.property == "x") values.x = numeric;
+        else if (track.property == "y") values.y = numeric;
+        else if (track.property == "scale") values.scale = numeric;
+        else if (track.property == "rotation") values.rotation = numeric;
+        else if (track.property == "opacity") values.opacity = numeric;
+    }
+    return values;
+}
+
+namespace {
+
 bool paramIsStaticSpeed(const json& params, const char* key) {
     const auto it = params.find(key);
     return it == params.end() || !it->is_number() || it->get<float>() <= 0.0001f;
@@ -1257,6 +1424,15 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
             node.type == "transform" || node.type == "color_map" || node.type == "output" ||
             node.type == "frame") {
+            continue;
+        }
+        if (node.type == "animation_transform") {
+            if (node.data.is_object()) {
+                const auto animIt = node.data.find("animation");
+                if (animIt != node.data.end() &&
+                    nodeAnimationActive(nodeAnimationFromJson(*animIt)))
+                    return false;
+            }
             continue;
         }
         if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {

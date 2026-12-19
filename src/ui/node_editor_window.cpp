@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <functional>
 
+#include <QElapsedTimer>
 #include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -735,6 +736,15 @@ public:
     uint32_t selectedId() const { return selected_; }
     QPointF lastMouseGraph() const { return lastMouseGraph_; }
     void setOnChanged(std::function<void()> callback) { onChanged_ = std::move(callback); }
+    void setOnEditGroup(std::function<void(bool)> callback) {
+        onEditGroup_ = std::move(callback);
+    }
+    void beginEditGroup() {
+        if (onEditGroup_) onEditGroup_(true);
+    }
+    void endEditGroup() {
+        if (onEditGroup_) onEditGroup_(false);
+    }
     void setOnSelection(std::function<void()> callback) {
         onSelection_ = std::move(callback);
     }
@@ -4315,10 +4325,973 @@ private:
     uint32_t selectedNoteNode_ = 0;
     int selectedNote_ = -1;
     std::function<void()> onChanged_;
+    std::function<void(bool)> onEditGroup_;
     std::function<void()> onSelection_;
     std::function<void(const QString&, const QPointF&)> onAddNode_;
     std::function<void(const QPointF&)> onOpenPalette_;
 };
+
+namespace {
+struct NodeAnimPropDef {
+    const char* key;
+    const char* label;
+    double minimum;
+    double maximum;
+    double step;
+    const char* suffix;
+};
+
+constexpr int kNodeAnimPropCount = 5;
+constexpr NodeAnimPropDef kNodeAnimProps[kNodeAnimPropCount] = {
+    {"x", "Position X (%)", -300.0, 300.0, 1.0, "%"},
+    {"y", "Position Y (%)", -300.0, 300.0, 1.0, "%"},
+    {"scale", "Scale (%)", 0.0, 400.0, 1.0, "%"},
+    {"rotation", "Rotation", -720.0, 720.0, 1.0, "°"},
+    {"opacity", "Opacity (%)", 0.0, 100.0, 1.0, "%"},
+};
+
+int nodeAnimPropertyIndex(const std::string& key) {
+    for (int i = 0; i < kNodeAnimPropCount; ++i)
+        if (key == kNodeAnimProps[i].key) return i;
+    return -1;
+}
+
+core::NodeAnimationTrack* findNodeAnimationTrack(core::NodeAnimation& animation,
+                                               const std::string& key) {
+    for (core::NodeAnimationTrack& track : animation.tracks)
+        if (track.property == key) return &track;
+    return nullptr;
+}
+
+const core::NodeAnimationTrack* findNodeAnimationTrack(const core::NodeAnimation& animation,
+                                                     const std::string& key) {
+    for (const core::NodeAnimationTrack& track : animation.tracks)
+        if (track.property == key) return &track;
+    return nullptr;
+}
+
+class AnimationPreviewPane : public QWidget {
+public:
+    explicit AnimationPreviewPane(QWidget* parent = nullptr) : QWidget(parent) {}
+    void setImage(const QImage& image) {
+        image_ = image;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor("#080A0C"));
+        if (!image_.isNull()) {
+            const QRect area = rect().adjusted(2, 2, -2, -2);
+            const QSize scaled =
+                image_.size().scaled(area.size(), Qt::KeepAspectRatio);
+            const QRect target(area.center().x() - scaled.width() / 2,
+                               area.center().y() - scaled.height() / 2, scaled.width(),
+                               scaled.height());
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            painter.drawImage(target, image_);
+        }
+        painter.setPen(QColor("#2A2E34"));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+private:
+    QImage image_;
+};
+
+/// Keyframe lane widget: one row per animatable property, a time ruler,
+/// draggable diamonds and a scrub playhead. Double-click a lane to add a keyframe,
+/// drag diamonds to retime, right-click a diamond to delete.
+class AnimationTimelineWidget : public QWidget {
+public:
+    explicit AnimationTimelineWidget(QWidget* parent = nullptr) : QWidget(parent) {
+        setFixedHeight(162);
+        setFocusPolicy(Qt::ClickFocus);
+        setMouseTracking(true);
+        setCursor(Qt::CrossCursor);
+    }
+
+    void setAnimation(core::NodeAnimation* animation) {
+        animation_ = animation;
+        selectedProp_ = 0;
+        selectedKey_ = -1;
+        update();
+    }
+    void setPlayhead(double time) {
+        playhead_ = time;
+        update();
+    }
+    double playhead() const { return playhead_; }
+    int selectedProperty() const { return selectedProp_; }
+    int selectedKey() const { return selectedKey_; }
+    void setSelection(int prop, int key) {
+        selectedProp_ = prop;
+        selectedKey_ = key;
+        update();
+    }
+    void clearSelection() {
+        selectedProp_ = -1;
+        selectedKey_ = -1;
+        update();
+    }
+
+    std::function<void(double)> onScrub;
+    std::function<void(int, int)> onSelect;
+    std::function<void(int, int, double, bool)> onMoveKey;
+    std::function<void(int, double)> onAddKey;
+    std::function<void(int, int)> onDeleteKey;
+
+protected:
+    static constexpr int kLabelW = 108;
+    static constexpr int kRulerH = 22;
+    static constexpr int kRowH = 24;
+    static constexpr int kTopPad = 4;
+
+    int laneLeft() const { return kLabelW + 4; }
+    int laneRight() const { return std::max(laneLeft() + 20, width() - 10); }
+    int rowAt(double y) const {
+        if (y < kRulerH + kTopPad) return -1;
+        const int index = static_cast<int>((y - kRulerH - kTopPad) / kRowH);
+        return index >= 0 && index < kNodeAnimPropCount ? index : -1;
+    }
+    double duration() const {
+        return animation_ ? std::max(0.05, animation_->duration) : 2.0;
+    }
+    double timeForX(double x) const {
+        const double width = std::max(1.0, static_cast<double>(laneRight() - laneLeft()));
+        return std::clamp((x - laneLeft()) / width, 0.0, 1.0) * duration();
+    }
+    double xForTime(double time) const {
+        const double span = static_cast<double>(laneRight() - laneLeft());
+        return laneLeft() + std::clamp(time / duration(), 0.0, 1.0) * span;
+    }
+    int keyAt(int row, double x) const {
+        if (!animation_ || row < 0 || row >= kNodeAnimPropCount) return -1;
+        const NodeAnimPropDef& def = kNodeAnimProps[row];
+        const auto* track = findNodeAnimationTrack(*animation_, def.key);
+        if (!track) return -1;
+        int best = -1;
+        double bestDistance = 8.0;
+        for (int i = 0; i < static_cast<int>(track->keys.size()); ++i) {
+            const double distance = std::fabs(xForTime(track->keys[static_cast<size_t>(i)].time) - x);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.fillRect(rect(), QColor("#101214"));
+        const double total = duration();
+
+        painter.fillRect(QRect(0, 0, width(), kRulerH), QColor("#171A1D"));
+        painter.setPen(QColor("#2A2E34"));
+        painter.drawLine(0, kRulerH, width(), kRulerH);
+        QFont font = painter.font();
+        font.setPixelSize(9);
+        painter.setFont(font);
+        double step = 0.25;
+        if (total > 20.0) step = 5.0;
+        else if (total > 10.0) step = 2.0;
+        else if (total > 5.0) step = 1.0;
+        else if (total > 2.0) step = 0.5;
+        else if (total < 1.0) step = 0.1;
+        for (double t = 0.0; t <= total + 1e-6; t += step) {
+            const double x = xForTime(std::min(t, total));
+            painter.setPen(QColor("#2A2E34"));
+            painter.drawLine(QPointF(x, kRulerH - 5.0), QPointF(x, kRulerH));
+            painter.setPen(QColor("#8E949B"));
+            painter.drawText(QRectF(x - 22.0, 1.0, 44.0, kRulerH - 6.0), Qt::AlignCenter,
+                             QString::number(t, 'f', step < 0.25 ? 2 : (step < 1.0 ? 1 : 0)));
+        }
+
+        for (int row = 0; row < kNodeAnimPropCount; ++row) {
+            const int top = kRulerH + kTopPad + row * kRowH;
+            const QRect rowRect(0, top, width(), kRowH);
+            const bool selectedRow = row == selectedProp_;
+            painter.fillRect(rowRect, selectedRow ? QColor("#182724")
+                                                  : (row % 2 ? QColor("#121417")
+                                                             : QColor("#14171A")));
+            painter.setPen(QColor("#24282C"));
+            painter.drawLine(0, top + kRowH - 1, width(), top + kRowH - 1);
+
+            const NodeAnimPropDef& def = kNodeAnimProps[row];
+            font.setPixelSize(10);
+            font.setBold(selectedRow);
+            painter.setFont(font);
+            painter.setPen(selectedRow ? QColor("#80FFD2") : QColor("#C8C8CC"));
+            painter.drawText(QRect(7, top, kLabelW - 10, kRowH),
+                             Qt::AlignVCenter | Qt::AlignLeft,
+                             QString::fromLatin1(def.label));
+
+            const auto* track =
+                animation_ ? findNodeAnimationTrack(*animation_, def.key) : nullptr;
+            painter.setPen(QPen(QColor("#242C2B"), 1.0));
+            painter.drawLine(QPointF(laneLeft(), top + kRowH * 0.5),
+                             QPointF(laneRight(), top + kRowH * 0.5));
+            if (!track) continue;
+            for (int index = 0; index < static_cast<int>(track->keys.size()); ++index) {
+                const core::NodeKeyframe& key = track->keys[static_cast<size_t>(index)];
+                const double x = xForTime(key.time);
+                const double cy = top + kRowH * 0.5;
+                const double r = 5.5;
+                QPainterPath diamond;
+                diamond.moveTo(x, cy - r);
+                diamond.lineTo(x + r, cy);
+                diamond.lineTo(x, cy + r);
+                diamond.lineTo(x - r, cy);
+                diamond.closeSubpath();
+                const bool selected = selectedRow && index == selectedKey_;
+                painter.setPen(QPen(selected ? QColor("#FFFFFF") : QColor("#0A0C0E"),
+                                    selected ? 1.8 : 1.0));
+                painter.setBrush(selected ? QColor("#80FFD2") : QColor("#4FE6DA"));
+                painter.drawPath(diamond);
+            }
+        }
+
+        const double px = xForTime(playhead_);
+        painter.setPen(QPen(QColor("#FF9F0A"), 1.5));
+        painter.drawLine(QPointF(px, kRulerH), QPointF(px, height()));
+        QPainterPath marker;
+        marker.moveTo(px - 5.0, 1.0);
+        marker.lineTo(px + 5.0, 1.0);
+        marker.lineTo(px, kRulerH - 2.0);
+        marker.closeSubpath();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#FF9F0A"));
+        painter.drawPath(marker);
+
+        painter.setPen(QColor("#2A2E34"));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (!animation_) return;
+        const QPointF pos = event->position();
+        const int row = rowAt(pos.y());
+        const int key = row >= 0 ? keyAt(row, pos.x()) : -1;
+        if (event->button() == Qt::RightButton) {
+            if (row >= 0 && key >= 0 && onDeleteKey) onDeleteKey(row, key);
+            return;
+        }
+        if (event->button() != Qt::LeftButton) return;
+        if (row >= 0 && key >= 0) {
+            selectedProp_ = row;
+            selectedKey_ = key;
+            dragKind_ = 2;
+            dragRow_ = row;
+            dragKey_ = key;
+            if (onSelect) onSelect(row, key);
+            update();
+            return;
+        }
+        if (row >= 0) {
+            selectedProp_ = row;
+            selectedKey_ = -1;
+            if (onSelect) onSelect(row, -1);
+        }
+        if (pos.x() < laneLeft() - 2) {
+            update();
+            return;
+        }
+        dragKind_ = 1;
+        const double t = std::clamp(timeForX(pos.x()), 0.0, duration());
+        playhead_ = t;
+        if (onScrub) onScrub(t);
+        update();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!animation_ || dragKind_ == 0) return;
+        if (!(event->buttons() & Qt::LeftButton)) return;
+        const QPointF pos = event->position();
+        if (dragKind_ == 2) {
+            const double t = std::clamp(timeForX(pos.x()), 0.0, duration());
+            if (onMoveKey) onMoveKey(dragRow_, dragKey_, t, false);
+            update();
+            return;
+        }
+        const double t = std::clamp(timeForX(pos.x()), 0.0, duration());
+        playhead_ = t;
+        if (onScrub) onScrub(t);
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) return;
+        if (dragKind_ == 2 && animation_) {
+            const double t = std::clamp(timeForX(event->position().x()), 0.0, duration());
+            if (onMoveKey) onMoveKey(dragRow_, dragKey_, t, true);
+        }
+        dragKind_ = 0;
+        update();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (!animation_ || event->button() != Qt::LeftButton) return;
+        const QPointF pos = event->position();
+        const int row = rowAt(pos.y());
+        if (row < 0 || row >= kNodeAnimPropCount || pos.x() < laneLeft() - 2) return;
+        if (keyAt(row, pos.x()) >= 0) return;
+        if (onAddKey) onAddKey(row, std::clamp(timeForX(pos.x()), 0.0, duration()));
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) &&
+            selectedProp_ >= 0 && selectedKey_ >= 0 && onDeleteKey) {
+            onDeleteKey(selectedProp_, selectedKey_);
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    }
+
+private:
+    core::NodeAnimation* animation_ = nullptr;
+    double playhead_ = 0.0;
+    int selectedProp_ = 0;
+    int selectedKey_ = -1;
+    int dragKind_ = 0; // 0 none, 1 playhead, 2 keyframe
+    int dragRow_ = -1;
+    int dragKey_ = -1;
+};
+
+/// Non-modal animation editor. It edits `node.data["animation"]` on the live
+/// NodeCanvas graph, updates the real node renderer live, and previews the same
+/// `renderNodeGraphPreview` pipeline the Output node card uses.
+class AnimationDialog : public QDialog {
+public:
+    AnimationDialog(NodeCanvas* canvas, uint32_t nodeId, QWidget* parent = nullptr)
+        : QDialog(parent), canvas_(canvas), nodeId_(nodeId) {
+        setWindowTitle(QStringLiteral("Animation Transform - Node %1").arg(nodeId));
+        setModal(false);
+        setAttribute(Qt::WA_DeleteOnClose);
+        setMinimumSize(860, 540);
+        setStyleSheet(QStringLiteral(
+            "QDialog{background:#141516;}"
+            "QLabel{color:#C8C8CC;font-size:11px;}"
+            "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+            "border-radius:3px;padding:4px 9px;}"
+            "QPushButton:hover{background:#262829;border-color:#4A4E52;}"
+            "QPushButton:checked{background:#17302B;border-color:#80FFD2;color:#80FFD2;}"
+            "QPushButton:disabled{color:#63666A;}"
+            "QDoubleSpinBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
+            "border-radius:3px;padding:2px 4px;}"
+            "QComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
+            "border-radius:3px;padding:2px 4px;}"
+            "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;}"
+            "QCheckBox{color:#C8C8CC;font-size:11px;}"));
+
+        if (canvas_ && canvas_->graph().findNode(nodeId_)) {
+            const core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+            if (node->data.is_object()) {
+                const auto it = node->data.find("animation");
+                if (it != node->data.end()) anim_ = core::nodeAnimationFromJson(*it);
+            }
+        }
+        buildUi();
+        previewDirty_ = true;
+        setPlayhead(0.0);
+        setPlaying(true);
+    }
+
+    ~AnimationDialog() override {
+        if (playTimer_) playTimer_->stop();
+    }
+
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        if (playTimer_) playTimer_->stop();
+        playing_ = false;
+        QDialog::closeEvent(event);
+    }
+
+private:
+    void buildUi() {
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(10, 10, 10, 10);
+        root->setSpacing(7);
+
+        auto* transport = new QHBoxLayout();
+        transport->setSpacing(6);
+        playButton_ = new QPushButton(QStringLiteral("Play"), this);
+        playButton_->setCheckable(true);
+        playButton_->setFixedWidth(68);
+        connect(playButton_, &QPushButton::toggled, this,
+                [this](bool on) { setPlaying(on); });
+        transport->addWidget(playButton_);
+        timeLabel_ = new QLabel(QStringLiteral("0.00 / 2.00 s"), this);
+        timeLabel_->setMinimumWidth(110);
+        transport->addWidget(timeLabel_);
+        transport->addStretch(1);
+        transport->addWidget(new QLabel(QStringLiteral("Duration"), this));
+        durationSpin_ = new QDoubleSpinBox(this);
+        durationSpin_->setRange(0.1, 120.0);
+        durationSpin_->setDecimals(2);
+        durationSpin_->setSingleStep(0.1);
+        durationSpin_->setSuffix(QStringLiteral(" s"));
+        durationSpin_->setValue(std::clamp(anim_.duration, 0.1, 120.0));
+        connect(durationSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double value) {
+                    if (updatingUi_) return;
+                    anim_.duration = std::clamp(value, 0.1, 120.0);
+                    for (core::NodeAnimationTrack& track : anim_.tracks)
+                        for (core::NodeKeyframe& key : track.keys)
+                            key.time = std::clamp(key.time, 0.0, anim_.duration);
+                    if (playhead_ > anim_.duration) playhead_ = anim_.duration;
+                    timeline_->setPlayhead(playhead_);
+                    timeline_->update();
+                    updateTimeLabel();
+                    animationEdited(true);
+                    updateKeyframeEditor();
+                });
+        transport->addWidget(durationSpin_);
+        loopCheck_ = new QCheckBox(QStringLiteral("Loop"), this);
+        loopCheck_->setChecked(anim_.loop);
+        connect(loopCheck_, &QCheckBox::toggled, this, [this](bool on) {
+            if (updatingUi_) return;
+            anim_.loop = on;
+            animationEdited(true);
+        });
+        transport->addWidget(loopCheck_);
+        auto* clear = new QPushButton(QStringLiteral("Clear"), this);
+        clear->setToolTip(QStringLiteral("Remove all keyframes and reset the timeline"));
+        connect(clear, &QPushButton::clicked, this, [this] {
+            if (anim_.tracks.empty()) return;
+            if (QMessageBox::question(this, QStringLiteral("Animation Transform"),
+                                      QStringLiteral("Remove all animation keyframes?")) !=
+                QMessageBox::Yes)
+                return;
+            setPlaying(false);
+            anim_.tracks.clear();
+            anim_.duration = 2.0;
+            anim_.loop = true;
+            playhead_ = 0.0;
+            updatingUi_ = true;
+            {
+                const QSignalBlocker blockDuration(durationSpin_);
+                durationSpin_->setValue(anim_.duration);
+                const QSignalBlocker blockLoop(loopCheck_);
+                loopCheck_->setChecked(true);
+            }
+            updatingUi_ = false;
+            selectedProp_ = 0;
+            selectedKey_ = -1;
+            timeline_->setSelection(0, -1);
+            timeline_->setPlayhead(0.0);
+            updateTimeLabel();
+            updateKeyframeEditor();
+            animationEdited(true);
+        });
+        transport->addWidget(clear);
+        root->addLayout(transport);
+
+        auto* transformGrid = new QGridLayout();
+        transformGrid->setContentsMargins(0, 0, 0, 0);
+        transformGrid->setHorizontalSpacing(10);
+        transformGrid->setVerticalSpacing(4);
+        auto addTransformSlider = [&](int row, int col, const char* key, const QString& label,
+                                      double minimum, double maximum, double fallback,
+                                      double trackScale) {
+            auto* name = new QLabel(label, this);
+            name->setFixedWidth(86);
+            const std::string keyStr(key);
+            const std::string track = trackForKey(key);
+            const double initial = propertyValue(track, 0.0) / trackScale;
+            auto* slider = new ParamSlider(
+                this, minimum, maximum, initial, fallback,
+                [this, keyStr](double value) { setBaseParam(keyStr.c_str(), value); });
+            slider->setMinimumWidth(150);
+            slider->setObjectName(
+                QStringLiteral("anim_base_%1").arg(QString::fromStdString(keyStr)));
+            slider->setOnDragBegin([this] {
+                if (canvas_) canvas_->beginEditGroup();
+            });
+            slider->setOnDragEnd([this] {
+                if (canvas_) canvas_->endEditGroup();
+            });
+            transformGrid->addWidget(name, row, col * 2);
+            transformGrid->addWidget(slider, row, col * 2 + 1);
+            transformSliders_.push_back(TransformSliderBinding{keyStr, track, trackScale, slider});
+        };
+        addTransformSlider(0, 0, "pos_x", QStringLiteral("Position X (%)"), -100.0, 100.0, 0.0,
+                          1.0);
+        addTransformSlider(0, 1, "pos_y", QStringLiteral("Position Y (%)"), -100.0, 100.0, 0.0,
+                          1.0);
+        addTransformSlider(1, 0, "scale", QStringLiteral("Scale (%)"), 0.0, 400.0, 100.0, 1.0);
+        addTransformSlider(1, 1, "rotation", QStringLiteral("Rotation (\u00b0)"), -180.0, 180.0,
+                          0.0, 1.0);
+        addTransformSlider(2, 0, "opacity", QStringLiteral("Opacity"), 0.0, 1.0, 1.0, 100.0);
+        transformGrid->setColumnStretch(1, 1);
+        transformGrid->setColumnStretch(3, 1);
+        root->addLayout(transformGrid);
+        auto* baseHint = new QLabel(
+            QStringLiteral("When a property has keyframes, its slider edits the keyframe at "
+                           "the playhead; otherwise it sets the base pose."),
+            this);
+        baseHint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        root->addWidget(baseHint);
+
+        auto* middle = new QHBoxLayout();
+        middle->setSpacing(8);
+        timeline_ = new AnimationTimelineWidget(this);
+        timeline_->setAnimation(&anim_);
+        timeline_->onScrub = [this](double t) {
+            if (playing_) setPlaying(false);
+            setPlayhead(t);
+        };
+        timeline_->onSelect = [this](int prop, int key) {
+            selectedProp_ = prop;
+            selectedKey_ = key;
+            updateKeyframeEditor();
+        };
+        timeline_->onMoveKey = [this](int prop, int key, double t, bool commit) {
+            moveKey(prop, key, t, commit);
+        };
+        timeline_->onAddKey = [this](int prop, double t) { addKeyAt(prop, t); };
+        timeline_->onDeleteKey = [this](int prop, int key) { deleteKey(prop, key); };
+        middle->addWidget(timeline_, 1);
+
+        auto* previewCol = new QVBoxLayout();
+        previewCol->setSpacing(4);
+        auto* previewLabel = new QLabel(QStringLiteral("Preview (real renderer)"), this);
+        previewCol->addWidget(previewLabel);
+        preview_ = new AnimationPreviewPane(this);
+        preview_->setFixedSize(240, 135);
+        previewCol->addWidget(preview_);
+        previewCol->addStretch(1);
+        middle->addLayout(previewCol);
+        root->addLayout(middle);
+
+        auto* editRow = new QHBoxLayout();
+        editRow->setSpacing(6);
+        keyInfo_ = new QLabel(QStringLiteral("No key selected"), this);
+        keyInfo_->setMinimumWidth(150);
+        editRow->addWidget(keyInfo_, 1);
+        valueSpin_ = new QDoubleSpinBox(this);
+        valueSpin_->setDecimals(2);
+        valueSpin_->setFixedWidth(86);
+        connect(valueSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double value) {
+                    if (updatingUi_) return;
+                    applySelectedValue(value);
+                });
+        editRow->addWidget(valueSpin_);
+        easingCombo_ = new QComboBox(this);
+        easingCombo_->addItem(QStringLiteral("Linear"), QStringLiteral("linear"));
+        easingCombo_->addItem(QStringLiteral("Ease"), QStringLiteral("ease"));
+        easingCombo_->addItem(QStringLiteral("Ease In"), QStringLiteral("easeIn"));
+        easingCombo_->addItem(QStringLiteral("Ease Out"), QStringLiteral("easeOut"));
+        easingCombo_->addItem(QStringLiteral("Ease In-Out"), QStringLiteral("easeInOut"));
+        easingCombo_->addItem(QStringLiteral("Hold"), QStringLiteral("hold"));
+        easingCombo_->setFixedWidth(96);
+        easingCombo_->setToolTip(QStringLiteral("Easing to the next keyframe"));
+        connect(easingCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) {
+                    if (updatingUi_) return;
+                    applySelectedEasing();
+                });
+        editRow->addWidget(easingCombo_);
+        addButton_ = new QPushButton(QStringLiteral("Add key"), this);
+        connect(addButton_, &QPushButton::clicked, this,
+                [this] { addKeyAt(selectedProp_, playhead_); });
+        editRow->addWidget(addButton_);
+        deleteButton_ = new QPushButton(QStringLiteral("Delete"), this);
+        connect(deleteButton_, &QPushButton::clicked, this, [this] {
+            if (selectedProp_ >= 0 && selectedKey_ >= 0)
+                deleteKey(selectedProp_, selectedKey_);
+        });
+        editRow->addWidget(deleteButton_);
+        root->addLayout(editRow);
+
+        auto* hint = new QLabel(
+            QStringLiteral("Double-click a property lane to add a keyframe · drag a diamond "
+                           "to retime it · right-click to delete · with a track, moving a "
+                           "slider keys the value at the playhead."),
+            this);
+        hint->setWordWrap(true);
+        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        root->addWidget(hint);
+
+        playTimer_ = new QTimer(this);
+        playTimer_->setInterval(33);
+        connect(playTimer_, &QTimer::timeout, this, [this] { tickPlayback(); });
+        selectedProp_ = 0;
+        selectedKey_ = -1;
+        timeline_->setSelection(0, -1);
+        updateTimeLabel();
+        updateKeyframeEditor();
+    }
+
+    void writeAnimation() {
+        if (!canvas_) return;
+        core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        if (!node) return;
+        if (!node->data.is_object()) node->data = core::json::object();
+        const core::json animation = core::nodeAnimationToJson(anim_);
+        if (animation.is_object() && !animation.empty())
+            node->data["animation"] = animation;
+        else
+            node->data.erase("animation");
+    }
+
+    static std::string trackForKey(const std::string& key) {
+        if (key == "pos_x") return "x";
+        if (key == "pos_y") return "y";
+        return key;
+    }
+
+    double baseParam(const char* key, double fallback) const {
+        if (!canvas_) return fallback;
+        const core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        if (!node || !node->params.is_object()) return fallback;
+        const auto it = node->params.find(key);
+        if (it == node->params.end() || !it->is_number()) return fallback;
+        return it->get<double>();
+    }
+
+    /// Effective value of a property at `time`, in track units (opacity 0..100).
+    /// A keyframe track overrides the node param slider when it exists.
+    double propertyValue(const std::string& track, double time) const {
+        double value = 0.0;
+        if (track == "x") value = baseParam("pos_x", 0.0);
+        else if (track == "y") value = baseParam("pos_y", 0.0);
+        else if (track == "scale") value = baseParam("scale", 100.0);
+        else if (track == "rotation") value = baseParam("rotation", 0.0);
+        else if (track == "opacity") value = baseParam("opacity", 1.0) * 100.0;
+        if (core::nodeAnimationHasTrack(anim_, track)) {
+            const core::NodeAnimationValues anim = core::evaluateNodeAnimation(anim_, time);
+            if (track == "x") value = anim.x;
+            else if (track == "y") value = anim.y;
+            else if (track == "scale") value = anim.scale;
+            else if (track == "rotation") value = anim.rotation;
+            else if (track == "opacity") value = anim.opacity;
+        }
+        return value;
+    }
+
+    void updateTransformSliders() {
+        for (const TransformSliderBinding& binding : transformSliders_) {
+            if (!binding.slider) continue;
+            const double value = propertyValue(binding.track, playhead_) / binding.trackScale;
+            binding.slider->setValue(value, false);
+        }
+    }
+
+    void setBaseParam(const char* key, double value) {
+        if (!canvas_) return;
+        core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        if (!node) return;
+        const std::string keyStr(key);
+        const std::string track = trackForKey(keyStr);
+        if (core::nodeAnimationHasTrack(anim_, track)) {
+            // Auto-key: editing a slider for an animated property writes the keyframe at the
+            // current playhead (updates the key there, or creates one).
+            if (playing_) setPlaying(false);
+            const double t = std::clamp(playhead_, 0.0, std::max(0.05, anim_.duration));
+            const double trackValue = track == "opacity" ? value * 100.0 : value;
+            core::NodeAnimationTrack* trackPtr = findNodeAnimationTrack(anim_, track);
+            if (!trackPtr) {
+                anim_.tracks.push_back(core::NodeAnimationTrack{track, {}});
+                trackPtr = &anim_.tracks.back();
+            }
+            int index = -1;
+            for (int i = 0; i < static_cast<int>(trackPtr->keys.size()); ++i) {
+                if (std::fabs(trackPtr->keys[static_cast<size_t>(i)].time - t) < 0.02) {
+                    index = i;
+                    break;
+                }
+            }
+            if (index >= 0) {
+                trackPtr->keys[static_cast<size_t>(index)].value = trackValue;
+            } else {
+                core::NodeKeyframe key;
+                key.time = t;
+                key.value = trackValue;
+                key.easing = "easeInOut";
+                trackPtr->keys.push_back(key);
+                index = static_cast<int>(trackPtr->keys.size()) - 1;
+            }
+            selectedProp_ = nodeAnimPropertyIndex(track);
+            selectedKey_ = index;
+            timeline_->setSelection(selectedProp_, index);
+            updateKeyframeEditor();
+            animationEdited(true);
+            return;
+        }
+        if (!node->params.is_object()) node->params = core::json::object();
+        node->params[keyStr] = static_cast<float>(value);
+        previewDirty_ = true;
+        updatePreview();
+        canvas_->notify();
+    }
+
+    void animationEdited(bool notify) {
+        writeAnimation();
+        previewDirty_ = true;
+        timeline_->update();
+        if (notify && canvas_) canvas_->notify();
+        updatePreview();
+        updateTransformSliders();
+    }
+
+    void updateTimeLabel() {
+        if (!timeLabel_) return;
+        timeLabel_->setText(QStringLiteral("%1 / %2 s")
+                                .arg(playhead_, 0, 'f', 2)
+                                .arg(anim_.duration, 0, 'f', 2));
+    }
+
+    void setPlayhead(double time) {
+        const double d = std::max(0.05, anim_.duration);
+        playhead_ = std::clamp(time, 0.0, d);
+        timeline_->setPlayhead(playhead_);
+        updateTimeLabel();
+        updateTransformSliders();
+        updatePreview();
+    }
+
+    void setPlaying(bool play) {
+        if (play) {
+            if (!anim_.loop && playhead_ >= anim_.duration - 0.001) setPlayhead(0.0);
+            lastTick_.restart();
+            playTimer_->start();
+        } else {
+            playTimer_->stop();
+        }
+        playing_ = play;
+        const QSignalBlocker block(playButton_);
+        playButton_->setChecked(play);
+        playButton_->setText(play ? QStringLiteral("Pause") : QStringLiteral("Play"));
+    }
+
+    void tickPlayback() {
+        if (!playing_) return;
+        double dt = lastTick_.isValid() ? static_cast<double>(lastTick_.restart()) / 1000.0
+                                        : 0.033;
+        dt = std::clamp(dt, 0.0, 0.25);
+        const double d = std::max(0.05, anim_.duration);
+        double next = playhead_ + dt;
+        if (next >= d) {
+            if (anim_.loop) {
+                next = std::fmod(next, d);
+            } else {
+                next = d;
+                setPlaying(false);
+            }
+        }
+        setPlayhead(next);
+    }
+
+    void updatePreview() {
+        if (!preview_ || !canvas_) return;
+        if (!canvas_->graph().findNode(nodeId_)) {
+            preview_->setImage(QImage());
+            return;
+        }
+        if (previewDirty_) {
+            previewCompiled_ = core::CompiledGraph{};
+            previewCompiledOk_ = core::compileNodeGraph(canvas_->graph(), previewCompiled_);
+            ++previewVersion_;
+            previewDirty_ = false;
+        }
+        if (!previewCompiledOk_) {
+            preview_->setImage(QImage());
+            return;
+        }
+        QImage output;
+        std::unordered_map<uint32_t, QImage> images;
+        if (render::renderNodeGraphPreview(previewCompiled_, previewVersion_, playhead_,
+                                           playhead_ * 2.0, 240, 135, output, images))
+            preview_->setImage(output);
+        else
+            preview_->setImage(QImage());
+    }
+
+    void updateKeyframeEditor() {
+        if (!valueSpin_ || !easingCombo_ || !keyInfo_) return;
+        updatingUi_ = true;
+        valueSpin_->setVisible(false);
+        const bool validProp = selectedProp_ >= 0 && selectedProp_ < kNodeAnimPropCount;
+        const NodeAnimPropDef* def = validProp ? &kNodeAnimProps[selectedProp_] : nullptr;
+        const core::NodeAnimationTrack* track =
+            def ? findNodeAnimationTrack(anim_, def->key) : nullptr;
+        const bool hasKey = track && selectedKey_ >= 0 &&
+                            selectedKey_ < static_cast<int>(track->keys.size());
+        if (!def) {
+            keyInfo_->setText(QStringLiteral("Select a property lane"));
+            easingCombo_->setEnabled(false);
+            deleteButton_->setEnabled(false);
+            addButton_->setEnabled(false);
+        } else if (!hasKey) {
+            keyInfo_->setText(QStringLiteral("%1  -  no key selected")
+                                  .arg(QString::fromLatin1(def->label)));
+            easingCombo_->setEnabled(false);
+            deleteButton_->setEnabled(false);
+            addButton_->setEnabled(true);
+        } else {
+            const core::NodeKeyframe& key = track->keys[static_cast<size_t>(selectedKey_)];
+            keyInfo_->setText(QStringLiteral("%1  @  %2 s")
+                                  .arg(QString::fromLatin1(def->label))
+                                  .arg(key.time, 0, 'f', 2));
+            valueSpin_->setVisible(true);
+            valueSpin_->setRange(def->minimum, def->maximum);
+            valueSpin_->setSingleStep(def->step);
+            valueSpin_->setSuffix(QString::fromLatin1(def->suffix));
+            valueSpin_->setValue(key.value);
+            const int easingIndex =
+                easingCombo_->findData(QString::fromStdString(key.easing));
+            easingCombo_->setCurrentIndex(easingIndex >= 0 ? easingIndex : 0);
+            easingCombo_->setEnabled(true);
+            deleteButton_->setEnabled(true);
+            addButton_->setEnabled(true);
+        }
+        updatingUi_ = false;
+    }
+
+    core::NodeKeyframe* selectedKeyframe() {
+        if (selectedProp_ < 0 || selectedProp_ >= kNodeAnimPropCount) return nullptr;
+        const NodeAnimPropDef& def = kNodeAnimProps[selectedProp_];
+        core::NodeAnimationTrack* track = findNodeAnimationTrack(anim_, def.key);
+        if (!track || selectedKey_ < 0 ||
+            selectedKey_ >= static_cast<int>(track->keys.size()))
+            return nullptr;
+        return &track->keys[static_cast<size_t>(selectedKey_)];
+    }
+
+    void applySelectedValue(double value) {
+        core::NodeKeyframe* key = selectedKeyframe();
+        if (!key) return;
+        key->value = value;
+        animationEdited(true);
+    }
+
+    void applySelectedEasing() {
+        core::NodeKeyframe* key = selectedKeyframe();
+        if (!key || !easingCombo_) return;
+        key->easing = easingCombo_->currentData().toString().toStdString();
+        animationEdited(true);
+    }
+
+    void addKeyAt(int prop, double time) {
+        if (prop < 0 || prop >= kNodeAnimPropCount) return;
+        const NodeAnimPropDef& def = kNodeAnimProps[prop];
+        const double t = std::clamp(time, 0.0, std::max(0.05, anim_.duration));
+        const std::string trackName(def.key);
+        const double startValue = propertyValue(trackName, t);
+        core::NodeAnimationTrack* track = findNodeAnimationTrack(anim_, def.key);
+        if (track) {
+            for (int i = 0; i < static_cast<int>(track->keys.size()); ++i) {
+                if (std::fabs(track->keys[static_cast<size_t>(i)].time - t) < 0.02) {
+                    selectedProp_ = prop;
+                    selectedKey_ = i;
+                    timeline_->setSelection(prop, i);
+                    updateKeyframeEditor();
+                    return;
+                }
+            }
+        }
+        core::NodeKeyframe key;
+        key.time = t;
+        key.value = startValue;
+        key.easing = "easeInOut";
+        if (!track) {
+            anim_.tracks.push_back(core::NodeAnimationTrack{def.key, {}});
+            track = &anim_.tracks.back();
+        }
+        track->keys.push_back(key);
+        const int index = static_cast<int>(track->keys.size()) - 1;
+        selectedProp_ = prop;
+        selectedKey_ = index;
+        timeline_->setSelection(prop, index);
+        updateKeyframeEditor();
+        animationEdited(true);
+    }
+
+    void deleteKey(int prop, int index) {
+        if (prop < 0 || prop >= kNodeAnimPropCount) return;
+        const NodeAnimPropDef& def = kNodeAnimProps[prop];
+        core::NodeAnimationTrack* track = findNodeAnimationTrack(anim_, def.key);
+        if (!track || index < 0 || index >= static_cast<int>(track->keys.size())) return;
+        track->keys.erase(track->keys.begin() + index);
+        if (track->keys.empty()) {
+            const std::string keyName = def.key;
+            anim_.tracks.erase(
+                std::remove_if(anim_.tracks.begin(), anim_.tracks.end(),
+                               [&](const core::NodeAnimationTrack& t) {
+                                   return t.property == keyName;
+                               }),
+                anim_.tracks.end());
+        }
+        selectedProp_ = prop;
+        selectedKey_ = -1;
+        timeline_->setSelection(prop, -1);
+        updateKeyframeEditor();
+        animationEdited(true);
+    }
+
+    void moveKey(int prop, int index, double time, bool commit) {
+        if (prop < 0 || prop >= kNodeAnimPropCount) return;
+        const NodeAnimPropDef& def = kNodeAnimProps[prop];
+        core::NodeAnimationTrack* track = findNodeAnimationTrack(anim_, def.key);
+        if (!track || index < 0 || index >= static_cast<int>(track->keys.size())) return;
+        if (playing_) setPlaying(false);
+        track->keys[static_cast<size_t>(index)].time =
+            std::clamp(time, 0.0, std::max(0.05, anim_.duration));
+        writeAnimation();
+        previewDirty_ = true;
+        timeline_->update();
+        updateTransformSliders();
+        updatePreview();
+        if (commit) {
+            if (canvas_) canvas_->notify();
+            updateKeyframeEditor();
+        }
+    }
+
+    struct TransformSliderBinding {
+        std::string key;
+        std::string track;
+        double trackScale = 1.0;
+        ParamSlider* slider = nullptr;
+    };
+
+    NodeCanvas* canvas_ = nullptr;
+    uint32_t nodeId_ = 0;
+    core::NodeAnimation anim_;
+    std::vector<TransformSliderBinding> transformSliders_;
+    double playhead_ = 0.0;
+    bool playing_ = false;
+    bool updatingUi_ = false;
+    bool previewDirty_ = true;
+    uint64_t previewVersion_ = 1;
+    core::CompiledGraph previewCompiled_;
+    bool previewCompiledOk_ = false;
+    int selectedProp_ = 0;
+    int selectedKey_ = -1;
+
+    QPushButton* playButton_ = nullptr;
+    QLabel* timeLabel_ = nullptr;
+    QDoubleSpinBox* durationSpin_ = nullptr;
+    QCheckBox* loopCheck_ = nullptr;
+    AnimationTimelineWidget* timeline_ = nullptr;
+    AnimationPreviewPane* preview_ = nullptr;
+    QLabel* keyInfo_ = nullptr;
+    QDoubleSpinBox* valueSpin_ = nullptr;
+    QComboBox* easingCombo_ = nullptr;
+    QPushButton* addButton_ = nullptr;
+    QPushButton* deleteButton_ = nullptr;
+    QTimer* playTimer_ = nullptr;
+    QElapsedTimer lastTick_;
+};
+
+} // namespace
 
 NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent)
     : QDialog(parent) {
@@ -4551,6 +5524,17 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (qEnvironmentVariableIsSet("RONA_NODES_FRAME")) {
         QTimer::singleShot(400, canvas_, [this] { canvas_->frameAllNodes(); });
     }
+    if (qEnvironmentVariableIsSet("RONA_NODES_ANIM")) {
+        QTimer::singleShot(700, this, [this] {
+            if (!canvas_) return;
+            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+                if (node.type == "animation_transform") {
+                    openNodeAnimation(node.id);
+                    break;
+                }
+            }
+        });
+    }
 
     // Test hook: open the search palette with a query already typed in, so filtering
     // can be checked without clicking. RONA_NODES_PALETTE="blu".
@@ -4581,6 +5565,10 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     canvas_->setOnChanged([this] {
         recordHistory();
         if (onChanged_) onChanged_(canvas_->graph());
+    });
+    canvas_->setOnEditGroup([this](bool begin) {
+        if (begin) beginHistoryGroup();
+        else endHistoryGroup();
     });
     canvas_->setOnSelection([this] { refreshNodePanel(); });
     canvas_->setOnAddNode(
@@ -6041,10 +7029,52 @@ void NodeEditorWindow::refreshNodePanel() {
         connect(import, &QPushButton::clicked, this, [this, id = node->id] { importSvg(id); });
         paramForm_->addRow(QStringLiteral("Document"), edit);
         paramForm_->addRow(QString(), import);
-        const QString state = node->data.is_object() && node->data.contains("svg_document")
-                                  ? QStringLiteral("SVG document loaded")
-                                  : QStringLiteral("No SVG document");
-        paramForm_->addRow(QString(), new QLabel(state, this));
+        const bool loaded = node->data.is_object() && node->data.contains("svg_document");
+        auto* stateLabel = new QLabel(
+            loaded ? QStringLiteral("SVG document loaded") : QStringLiteral("No SVG document"),
+            this);
+        stateLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        stateLabel->setWordWrap(true);
+        paramForm_->addRow(QString(), stateLabel);
+        auto* hint = new QLabel(
+            QStringLiteral("SVG content is static. Add an Animation Transform node for "
+                           "keyframed motion or opacity."),
+            this);
+        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        hint->setWordWrap(true);
+        paramForm_->addRow(QString(), hint);
+    }
+
+    if (node->type == "animation_transform") {
+        auto* animate = new QPushButton(QStringLiteral("Edit Animation..."), this);
+        connect(animate, &QPushButton::clicked, this,
+                [this, id = node->id] { openNodeAnimation(id); });
+        paramForm_->addRow(QStringLiteral("Timeline"), animate);
+        const core::NodeAnimation animation =
+            node->data.is_object() && node->data.contains("animation")
+                ? core::nodeAnimationFromJson(node->data["animation"])
+                : core::NodeAnimation{};
+        int keyCount = 0;
+        for (const core::NodeAnimationTrack& track : animation.tracks)
+            keyCount += static_cast<int>(track.keys.size());
+        auto* stateLabel = new QLabel(
+            keyCount > 0
+                ? QStringLiteral("Animation active · %1 keyframes · %2 s%3")
+                      .arg(keyCount)
+                      .arg(animation.duration, 0, 'f', 2)
+                      .arg(animation.loop ? QStringLiteral(" · loop") : QString())
+                : QStringLiteral("No animation keyframes"),
+            this);
+        stateLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        stateLabel->setWordWrap(true);
+        paramForm_->addRow(QString(), stateLabel);
+        auto* hint = new QLabel(
+            QStringLiteral("Transform sliders set the base pose. Once a property has a "
+                           "keyframe track it follows the keys; edit keys in Edit Animation."),
+            this);
+        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        hint->setWordWrap(true);
+        paramForm_->addRow(QString(), hint);
     }
 
     if (node->type == "midi_out" || node->type == "midi_clock_out") {
@@ -6196,6 +7226,22 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         QMessageBox::warning(this, QStringLiteral("SVG Editor"),
                              QStringLiteral("Could not start the external SVG editor."));
     }
+}
+
+void NodeEditorWindow::openNodeAnimation(uint32_t nodeId) {
+    if (!canvas_) return;
+    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    if (!node || node->type != "animation_transform") return;
+    if (animationDialog_) {
+        animationDialog_->close();
+        animationDialog_ = nullptr;
+    }
+    auto* dialog = new AnimationDialog(canvas_, nodeId, this);
+    animationDialog_ = dialog;
+    connect(dialog, &QObject::destroyed, this, [this] { animationDialog_ = nullptr; });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void NodeEditorWindow::ensureSvgOutput(uint32_t nodeId) {

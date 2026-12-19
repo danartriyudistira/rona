@@ -1252,6 +1252,92 @@ TEST_CASE("Studio program view applies live layer performance controls") {
     REQUIRE(view.layers[0].clip->id == 11);
 }
 
+TEST_CASE("Animation Transform keyframes evaluate and round-trip") {
+    NodeAnimation anim;
+    anim.duration = 2.0;
+    anim.loop = true;
+    NodeAnimationTrack xTrack;
+    xTrack.property = "x";
+    xTrack.keys = {{0.0, 0.0, "linear"}, {1.0, 50.0, "linear"}};
+    anim.tracks.push_back(xTrack);
+    NodeAnimationTrack rotTrack;
+    rotTrack.property = "rotation";
+    rotTrack.keys = {{0.0, 0.0, "hold"}, {1.0, 90.0, "linear"}};
+    anim.tracks.push_back(rotTrack);
+    NodeAnimationTrack opacityTrack;
+    opacityTrack.property = "opacity";
+    opacityTrack.keys = {{0.0, 100.0, "easeInOut"}, {1.0, 20.0, "linear"}};
+    anim.tracks.push_back(opacityTrack);
+
+    REQUIRE(nodeAnimationActive(anim));
+    REQUIRE(nodeAnimationHasTrack(anim, "x"));
+    REQUIRE(nodeAnimationHasTrack(anim, "opacity"));
+    REQUIRE_FALSE(nodeAnimationHasTrack(anim, "y"));
+    REQUIRE_FALSE(nodeAnimationHasTrack(NodeAnimation{}, "x"));
+    REQUIRE(nodeAnimationIsProperty("scale"));
+    REQUIRE_FALSE(nodeAnimationIsProperty("fill"));
+    REQUIRE_FALSE(nodeAnimationIsProperty("color"));
+    REQUIRE(nodeAnimationDefaultValue("scale") == Catch::Approx(100.0));
+    REQUIRE(nodeAnimationDefaultValue("x") == Catch::Approx(0.0));
+
+    const NodeTypeSpec* spec = findNodeType("animation_transform");
+    REQUIRE(spec != nullptr);
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["pos_x"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["pos_y"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["scale"].get<float>() == Catch::Approx(100.0f));
+    REQUIRE(defaults["rotation"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["opacity"].get<float>() == Catch::Approx(1.0f));
+    REQUIRE(spec->inputs.size() == 6); // in + five float sliders
+    NodeGraph transformGraph;
+    NodeGraphNode flatNode;
+    flatNode.id = 1;
+    flatNode.type = "animation_transform";
+    flatNode.params = defaults;
+    transformGraph.nodes = {flatNode};
+    REQUIRE(nodeGraphIsStatic(transformGraph));
+    transformGraph.nodes[0].data = json{{"animation", nodeAnimationToJson(anim)}};
+    REQUIRE_FALSE(nodeGraphIsStatic(transformGraph));
+
+    const json encoded = nodeAnimationToJson(anim);
+    const NodeAnimation decoded = nodeAnimationFromJson(encoded);
+    REQUIRE(decoded.duration == Catch::Approx(2.0));
+    REQUIRE(decoded.loop);
+    REQUIRE(decoded.tracks.size() == 3);
+    REQUIRE(nodeAnimationToJson(decoded) == encoded);
+
+    NodeAnimationValues values = evaluateNodeAnimation(anim, 0.0);
+    REQUIRE(values.x == Catch::Approx(0.0));
+    REQUIRE(values.scale == Catch::Approx(100.0));
+    REQUIRE(values.opacity == Catch::Approx(100.0));
+
+    values = evaluateNodeAnimation(anim, 0.5);
+    REQUIRE(values.x == Catch::Approx(25.0));
+    REQUIRE(values.rotation == Catch::Approx(0.0)); // hold segment
+    REQUIRE(values.opacity < 100.0);
+    REQUIRE(values.opacity > 20.0);
+
+    values = evaluateNodeAnimation(anim, 1.5); // after last key: hold final values
+    REQUIRE(values.x == Catch::Approx(50.0));
+    REQUIRE(values.rotation == Catch::Approx(90.0));
+    REQUIRE(values.opacity == Catch::Approx(20.0));
+
+    values = evaluateNodeAnimation(anim, 2.5); // one loop wrap + 0.5
+    REQUIRE(values.x == Catch::Approx(25.0));
+
+    NodeAnimation once = anim;
+    once.loop = false;
+    values = evaluateNodeAnimation(once, 99.0);
+    REQUIRE(values.x == Catch::Approx(50.0));
+
+    NodeAnimation empty;
+    REQUIRE_FALSE(nodeAnimationActive(empty));
+    REQUIRE(nodeAnimationToJson(empty).empty());
+    values = evaluateNodeAnimation(empty, 1.0);
+    REQUIRE(values.x == Catch::Approx(0.0));
+    REQUIRE(values.scale == Catch::Approx(100.0));
+}
+
 TEST_CASE("clip geometry overload matches the clip-based rect") {
     Clip clip;
     clip.pos_x = 12.5f;

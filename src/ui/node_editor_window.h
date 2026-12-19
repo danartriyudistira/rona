@@ -51,6 +51,7 @@ private:
     void chooseImage(uint32_t nodeId);
     void importSvg(uint32_t nodeId);
     void editSvg(uint32_t nodeId);
+    void openNodeAnimation(uint32_t nodeId);
     void ensureSvgOutput(uint32_t nodeId);
     bool applyMidiFile(uint32_t nodeId, const QString& path);
 
@@ -74,6 +75,7 @@ private:
     QFormLayout* paramForm_ = nullptr;
     QPushButton* undoButton_ = nullptr;
     QPushButton* redoButton_ = nullptr;
+    QDialog* animationDialog_ = nullptr;
     ChangeCallback onChanged_;
 
     std::deque<core::NodeGraph> undoStack_;
