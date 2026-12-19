@@ -4,39 +4,154 @@
 <body style="margin:0"><div id="container" style="width:100%;height:100vh"></div>
 <script type="module">
 import Editor from './Editor.js'
+
 const query = new URLSearchParams(location.search)
 const file = query.get('file') || ''
+const apiUrl = '/api/svg?file=' + encodeURIComponent(file)
+
+// RONA persists edits to its own live file; disable SVG-Edit's first-run
+// localStorage prompt so the canvas is usable immediately.
+try {
+  const url = new URL(location.href)
+  if (!url.searchParams.has('storagePrompt')) {
+    url.searchParams.set('storagePrompt', 'false')
+    history.replaceState(null, '', url)
+  }
+} catch (_) {}
+
 let liveReady = false
 let lastSvg = ''
+let pointerDown = false
+let pushing = false
+let pending = false
+let pushTimer = 0
+
 const editor = new Editor(document.getElementById('container'))
-editor.setConfig({allowInitialUserOverride:true, extensions:[], noDefaultExtensions:false, userExtensions:[]})
+editor.setConfig({
+  allowInitialUserOverride: true,
+  extensions: [],
+  noDefaultExtensions: false,
+  userExtensions: [],
+  noStorageOnLoad: true,
+  no_save_warning: true,
+})
 editor.init()
+
 async function loadLive() {
   if (!file) return
-  const response = await fetch('/api/svg?file=' + encodeURIComponent(file))
-  if (response.ok) {
-    lastSvg = await response.text()
-    editor.loadSvgString(lastSvg, {noAlert:true})
-    liveReady = true
+  const response = await fetch(apiUrl)
+  if (!response.ok) return
+  lastSvg = await response.text()
+  editor.loadSvgString(lastSvg, {noAlert: true})
+  liveReady = true
+}
+
+// Serialize a cleaned clone of #svgcontent without touching the live canvas.
+// Used while SVG-Edit is in an active editing mode whose canvas state must not
+// be cleared (getSvgString() calls pathActions.clear()).
+function snapshotContent(canvas) {
+  const content = typeof canvas.getSvgContent === 'function' ? canvas.getSvgContent() : null
+  if (!content) return null
+  const root = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  root.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  root.setAttribute('width', content.getAttribute('width') || '640')
+  root.setAttribute('height', content.getAttribute('height') || '480')
+  const viewBox = content.getAttribute('viewBox')
+  if (viewBox) root.setAttribute('viewBox', viewBox)
+  const clone = content.cloneNode(true)
+  clone.querySelectorAll(
+    '#selectorParentGroup, #path_stretch_line, [id^="pathpointgrip"], [id^="ctrlpointgrip"], [id$="grip_container"]'
+  ).forEach(el => el.remove())
+  for (const el of [clone, ...clone.querySelectorAll('*')]) {
+    if (el.hasAttribute('style')) {
+      const kept = (el.getAttribute('style') || '').split(';')
+        .map(part => part.trim())
+        .filter(part => part && !/^pointer-events\s*:/i.test(part))
+      if (kept.length) el.setAttribute('style', kept.join('; '))
+      else el.removeAttribute('style')
+    }
+    if (el.hasAttribute('pointer-events')) el.removeAttribute('pointer-events')
+    if (el.hasAttribute('xmlns')) el.removeAttribute('xmlns')
   }
+  while (clone.firstChild) root.appendChild(clone.firstChild)
+  return new XMLSerializer().serializeToString(root)
 }
+
+function snapshotCanvas(canvas) {
+  const mode = typeof canvas.getMode === 'function' ? canvas.getMode() : ''
+  // While the pen/path tool is active the path is only a preview; it becomes a
+  // real element once finished, and getSvgString() would discard it.
+  if (mode === 'path') return null
+  // In node-edit or text-edit mode getSvgString() exits the mode via clear().
+  if (mode === 'pathedit' || mode === 'textedit') return snapshotContent(canvas)
+  return canvas.getSvgString()
+}
+
+function requestPush(delay = 90) {
+  if (!liveReady || !file) return
+  pending = true
+  if (pushing || pushTimer) return
+  pushTimer = setTimeout(() => {
+    pushTimer = 0
+    pushLive()
+  }, delay)
+}
+
 function pushLive() {
+  if (!liveReady || !file || pushing) return
   const canvas = editor.svgCanvas || editor.canvas
-  if (!liveReady || !file || !canvas) return
-  const svg = canvas.getSvgString()
-  if (!svg || svg === lastSvg) return
+  if (!canvas || pointerDown) return
+  let svg = null
+  try {
+    svg = snapshotCanvas(canvas)
+  } catch (error) {
+    console.warn('RONA live SVG snapshot failed:', error)
+    return
+  }
+  if (svg == null) return
+  if (svg === lastSvg) {
+    pending = false
+    return
+  }
+  const previous = lastSvg
   lastSvg = svg
-  fetch('/api/svg?file=' + encodeURIComponent(file), {method:'POST', body:svg,
-    headers:{'Content-Type':'image/svg+xml'}}).catch(() => {})
+  pending = false
+  pushing = true
+  fetch(apiUrl, {method: 'POST', body: svg, headers: {'Content-Type': 'image/svg+xml'}})
+    .then(response => {
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+    })
+    .catch(() => {
+      if (lastSvg === svg) lastSvg = previous
+      pending = true
+    })
+    .finally(() => {
+      pushing = false
+      if (pending) requestPush(0)
+    })
 }
+
+window.addEventListener('pointerdown', () => { pointerDown = true }, true)
+window.addEventListener('pointerup', () => {
+  pointerDown = false
+  requestPush(90)
+}, true)
+window.addEventListener('pointercancel', () => {
+  pointerDown = false
+  requestPush(90)
+}, true)
+window.addEventListener('blur', () => { pointerDown = false })
+window.addEventListener('keyup', () => requestPush(120), true)
+
 editor.ready(() => {
-  loadLive().catch(() => {})
   const canvas = editor.svgCanvas || editor.canvas
   if (canvas) {
-    canvas.bind('changed', pushLive)
-    canvas.bind('updateCanvas', pushLive)
+    canvas.bind('changed', () => requestPush(90))
+    canvas.bind('updateCanvas', () => requestPush(90))
   }
-  // Some SVG-Edit transforms update the canvas without emitting `changed` immediately.
-  setInterval(pushLive, 250)
+  document.addEventListener('modeChange', () => requestPush(90))
+  // Fallback for edits that only emit DOM changes (node drag, typing, ...).
+  setInterval(() => { if (pending) pushLive() }, 300)
+  loadLive().catch(() => {})
 })
 </script></body></html>
