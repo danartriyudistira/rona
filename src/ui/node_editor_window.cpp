@@ -49,6 +49,7 @@
 #include <QHideEvent>
 #include <QScrollArea>
 #include <QScreen>
+#include <QSplitter>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QKeySequence>
@@ -6076,14 +6077,67 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
             "</svg>");
     }
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("SVG Editor — Advanced Document"));
-    dialog.resize(720, 520);
+    dialog.setWindowTitle(QStringLiteral("SVG Editor — Live Preview"));
+    dialog.resize(980, 620);
     auto* layout = new QVBoxLayout(&dialog);
+    auto* splitter = new QSplitter(Qt::Horizontal, &dialog);
     auto* editor = new QPlainTextEdit(&dialog);
     editor->setPlainText(document);
-    layout->addWidget(editor, 1);
+    auto* preview = new QLabel(&dialog);
+    preview->setMinimumSize(420, 260);
+    preview->setAlignment(Qt::AlignCenter);
+    preview->setStyleSheet(QStringLiteral("QLabel{background:#0F1113;border:1px solid #34383E;}"));
+    splitter->addWidget(editor);
+    splitter->addWidget(preview);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 1);
+    layout->addWidget(splitter, 1);
+    auto* quickTools = new QHBoxLayout();
+    auto* popArt = new QPushButton(QStringLiteral("Pop Art Template"), &dialog);
+    auto* addCircle = new QPushButton(QStringLiteral("Add Circle"), &dialog);
+    auto* status = new QLabel(&dialog);
+    status->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    quickTools->addWidget(popArt);
+    quickTools->addWidget(addCircle);
+    quickTools->addWidget(status, 1);
+    layout->addLayout(quickTools);
     auto* apply = new QPushButton(QStringLiteral("Apply SVG"), &dialog);
     layout->addWidget(apply);
+    auto renderPreview = [editor, preview, status] {
+        const QString text = editor->toPlainText();
+        QSvgRenderer renderer(text.toUtf8());
+        if (!renderer.isValid()) {
+            preview->clear();
+            status->setText(QStringLiteral("Invalid SVG"));
+            status->setStyleSheet(QStringLiteral("color:#FF8B84;font-size:10px;"));
+            return;
+        }
+        QImage image(480, 300, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        renderer.render(&painter);
+        preview->setPixmap(QPixmap::fromImage(image));
+        status->setText(QStringLiteral("Valid SVG · live preview"));
+        status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+    };
+    connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
+    connect(popArt, &QPushButton::clicked, &dialog, [editor] {
+        editor->setPlainText(QStringLiteral(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
+            "<rect width=\"1280\" height=\"720\" fill=\"#FF2E93\"/>"
+            "<circle cx=\"360\" cy=\"360\" r=\"220\" fill=\"#80FFD2\" stroke=\"#101314\" stroke-width=\"24\"/>"
+            "<path d=\"M620 160 L1120 360 L620 560 Z\" fill=\"#FF9F0A\" stroke=\"#101314\" stroke-width=\"22\"/>"
+            "<text x=\"640\" y=\"680\" text-anchor=\"middle\" fill=\"#FFFFFF\" font-size=\"72\" font-family=\"Arial Black\">RONA</text>"
+            "</svg>"));
+    });
+    connect(addCircle, &QPushButton::clicked, &dialog, [editor] {
+        QString text = editor->toPlainText();
+        const int end = text.lastIndexOf(QStringLiteral("</svg>"));
+        if (end >= 0)
+            text.insert(end, QStringLiteral("<circle cx=\"640\" cy=\"360\" r=\"120\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"12\"/>"));
+        editor->setPlainText(text);
+    });
+    renderPreview();
     connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
     if (dialog.exec() != QDialog::Accepted) return;
     const QString updated = editor->toPlainText();
