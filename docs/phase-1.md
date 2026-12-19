@@ -1521,8 +1521,11 @@ baik di gambar program maupun `syncAudioEngine`; perubahan clip/pilihan clip tet
 Take. Di mode Live monitor program dan output memakai canvas live (tanpa scene kedua). Preview Live
 punya scene ketiga (`Rona Selection`) berisi satu item: clip yang dipilih, dirender di ruang
 kanvas yang sama supaya posisi/skala/rotasinya identik dengan komposisi.
-Opacity filter tetap per-source seperti filter OBS, jadi nilainya ditulis oleh canvas yang
-sedang render (dicatat di `sourceLooks` per source, bukan per slot).
+Opacity filter tetap per-source seperti filter OBS. Karena satu clip source bisa dipakai beberapa
+canvas, hanya canvas pemilik output (komposisi live di mode Live, atau program snapshot di
+Studio) yang menulis look/opacity/efek source tersebut; Preview Selection tidak lagi menimpa
+look/efek source yang sedang aktif di output. Sebelumnya kedua canvas bergantian menulis
+filter opacity tiap frame (nilai layer vs nilai clip) sehingga gambar berkedip saat V < 100%.
 
 Yang diedit tetap clip yang dipilih: klik clip di monitor edit memilih yang paling atas di
 titik itu (layer atas -> bawah), lalu drag/scale seperti biasa. Di studio, perubahan itu hanya

@@ -2503,6 +2503,30 @@ void ensureSelectionScene(CompositionStub* ctx) {
     obs_source_inc_active(ctx->selectionSceneSrc);
 }
 
+/// True when `clipId` is active on whichever canvas owns the shared clip source right now:
+/// the live composition in Live mode, or the taken program snapshot in Studio. The owning
+/// canvas writes the source's look (opacity/channels/effects); the selection preview must not
+/// rewrite them or both canvases alternate filter updates every frame and the picture flickers.
+bool clipActiveOnOutput(uint64_t clipId) {
+    if (!g_mix) return false;
+    std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+    const std::vector<LayerRuntime>* layers = &g_mix->layers;
+    const std::vector<core::Layer>* compLayers = g_mix->comp ? &g_mix->comp->layers : nullptr;
+    if (g_mix->studioMode && g_mix->program.valid) {
+        layers = &g_mix->program.layers;
+        compLayers = &g_mix->program.comp.layers;
+    }
+    if (!compLayers) return false;
+    const size_t count = (std::min)(layers->size(), compLayers->size());
+    for (size_t l = 0; l < count; ++l) {
+        const auto& rt = (*layers)[l];
+        if (!rt.active || *rt.active >= (*compLayers)[l].clips.size()) continue;
+        const auto& slot = (*compLayers)[l].clips[*rt.active];
+        if (slot && slot->id == clipId) return true;
+    }
+    return false;
+}
+
 gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return nullptr;
@@ -2628,24 +2652,20 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
                     modContext.clipProgress = std::clamp(
                         static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
             }
-            bool clipIsLive = false;
-            for (const auto& slot : ctx->slots) {
-                if (slot.source == source) {
-                    clipIsLive = true;
-                    break;
-                }
-            }
-            if (!clipIsLive) {
+            const bool clipOnOutput = clipActiveOnOutput(clip.id);
+            if (!clipOnOutput) {
                 syncClipEffects(source, core::evaluateEffectChain(clip.effects, modContext));
             }
             applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext,
                             &ctx->selectionTransform);
 
-            float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
-            const auto modulated = clip.modulation.find("video/opacity");
-            if (modulated != clip.modulation.end())
-                clipOpacity = core::evaluateModulation(modulated->second, modContext);
-            applyLookIfNeeded(ctx, source, clipOpacity, clip.channels);
+            if (!clipOnOutput) {
+                float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
+                const auto modulated = clip.modulation.find("video/opacity");
+                if (modulated != clip.modulation.end())
+                    clipOpacity = core::evaluateModulation(modulated->second, modContext);
+                applyLookIfNeeded(ctx, source, clipOpacity, clip.channels);
+            }
         }
         obs_source_video_render(ctx->selectionSceneSrc);
         gs_texrender_end(ctx->selectionTr);
