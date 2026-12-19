@@ -1083,7 +1083,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         QRgb* out = reinterpret_cast<QRgb*>(output.scanLine(y));
                         for (int x = 0; x < width; ++x) {
                             const QColor color = QColor::fromRgb(in[std::min(x, src.width() - 1)]);
-                            qreal h = 0.0, s = 0.0, v = 0.0, a = 0.0;
+                            float h = 0.0f, s = 0.0f, v = 0.0f, a = 0.0f;
                             color.getHsvF(&h, &s, &v, &a);
                             h = std::fmod(h + hueShift + 1.0, 1.0);
                             s = std::clamp(s * static_cast<qreal>(saturation), 0.0, 1.0);
