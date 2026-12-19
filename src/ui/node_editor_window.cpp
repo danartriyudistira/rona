@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QSvgRenderer>
 #include <QMouseEvent>
 #include <QPainter>
@@ -6066,6 +6067,7 @@ class SvgPreviewCanvas final : public QWidget {
 public:
     enum class Tool { Select, Rectangle, Ellipse, Line, Path, Text };
     using ShapeCallback = std::function<void(const QString&)>;
+    using SelectionCallback = std::function<void(int)>;
     explicit SvgPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumSize(420, 260);
         setMouseTracking(true);
@@ -6079,10 +6081,17 @@ public:
 
     void setTool(Tool tool) { tool_ = tool; }
     void setOnShape(ShapeCallback callback) { onShape_ = std::move(callback); }
+    void setOnSelection(SelectionCallback callback) { onSelection_ = std::move(callback); }
 
 protected:
     void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() != Qt::LeftButton || tool_ == Tool::Select) return;
+        if (event->button() != Qt::LeftButton) return;
+        if (tool_ == Tool::Select) {
+            selectedObject_ = hitObject(event->position());
+            if (onSelection_) onSelection_(selectedObject_);
+            update();
+            return;
+        }
         drawing_ = true;
         start_ = event->position();
         current_ = start_;
@@ -6153,6 +6162,13 @@ protected:
             painter.setPen(QPen(QColor("#80FFD2"), 1, Qt::DashLine));
             painter.drawRect(QRectF(start_, current_).normalized());
         }
+        if (selectedObject_ >= 0) {
+            const auto objects = objectRects();
+            if (selectedObject_ < static_cast<int>(objects.size())) {
+                painter.setPen(QPen(QColor("#FF2E93"), 2, Qt::DashLine));
+                painter.drawRect(toCanvasRect(objects[static_cast<size_t>(selectedObject_)]));
+            }
+        }
     }
 
 private:
@@ -6162,6 +6178,60 @@ private:
     QPointF start_;
     QPointF current_;
     ShapeCallback onShape_;
+    SelectionCallback onSelection_;
+    int selectedObject_ = -1;
+
+    QRectF toCanvasRect(const QRectF& svgRect) const {
+        const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
+        return QRectF(target.left() + svgRect.left() / 1280.0 * target.width(),
+                      target.top() + svgRect.top() / 720.0 * target.height(),
+                      svgRect.width() / 1280.0 * target.width(),
+                      svgRect.height() / 720.0 * target.height());
+    }
+
+    std::vector<QRectF> objectRects() const {
+        std::vector<QRectF> result;
+        static const QRegularExpression tag(QStringLiteral(
+            R"(<(rect|ellipse|circle|line|text)\b([^>]*)>)"));
+        static const QRegularExpression attr(QStringLiteral(R"((\w+)\s*=\s*"([^"]*)")"));
+        auto it = tag.globalMatch(document_);
+        while (it.hasNext()) {
+            const auto match = it.next();
+            const QString type = match.captured(1);
+            const QString attrs = match.captured(2);
+            QMap<QString, double> values;
+            auto ai = attr.globalMatch(attrs);
+            while (ai.hasNext()) {
+                const auto a = ai.next();
+                bool ok = false;
+                const double value = a.captured(2).toDouble(&ok);
+                if (ok) values[a.captured(1)] = value;
+            }
+            if (type == QStringLiteral("rect"))
+                result.emplace_back(values.value("x"), values.value("y"), values.value("width"), values.value("height"));
+            else if (type == QStringLiteral("ellipse") || type == QStringLiteral("circle")) {
+                const double rx = values.contains("r") ? values.value("r") : values.value("rx");
+                const double ry = values.contains("r") ? values.value("r") : values.value("ry");
+                result.emplace_back(values.value("cx") - rx, values.value("cy") - ry, rx * 2.0, ry * 2.0);
+            } else if (type == QStringLiteral("line")) {
+                const double x = std::min(values.value("x1"), values.value("x2"));
+                const double y = std::min(values.value("y1"), values.value("y2"));
+                result.emplace_back(x, y, std::abs(values.value("x2") - values.value("x1")),
+                                    std::abs(values.value("y2") - values.value("y1")));
+            } else {
+                result.emplace_back(0, 0, 1280, 720);
+            }
+        }
+        return result;
+    }
+
+    int hitObject(const QPointF& point) const {
+        const auto objects = objectRects();
+        for (int i = static_cast<int>(objects.size()) - 1; i >= 0; --i)
+            if (toCanvasRect(objects[static_cast<size_t>(i)]).adjusted(-8, -8, 8, 8).contains(point))
+                return i;
+        return -1;
+    }
 };
 
 } // namespace
