@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, http.server, pathlib, urllib.parse
+import argparse, functools, http.server, pathlib, urllib.parse
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
@@ -37,4 +37,5 @@ root = pathlib.Path(args.root)
 (root / 'rona-live.html').write_text(pathlib.Path(__file__).with_name('svg_live_host.html').read_text(encoding='utf-8'), encoding='utf-8')
 Handler.directory = str(root)
 print(f'RONA live SVG editor: http://127.0.0.1:{args.port}/rona-live.html?file={urllib.parse.quote(args.file)}')
-http.server.ThreadingHTTPServer(('127.0.0.1', args.port), Handler).serve_forever()
+handler = functools.partial(Handler, directory=str(root))
+http.server.ThreadingHTTPServer(('127.0.0.1', args.port), handler).serve_forever()
