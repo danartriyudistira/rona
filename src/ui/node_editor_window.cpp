@@ -46,6 +46,7 @@
 #include <QPushButton>
 #include <QHideEvent>
 #include <QScrollArea>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QKeySequence>
@@ -2171,7 +2172,6 @@ private:
         }();
         const bool showAllFloatPorts =
             (spec->domain == core::NodeDomain::Audio) || isFloatDrag ||
-            (static_cast<int>(index) == hoverNode_ && spec->inputs.size() <= 8) ||
             (node.data.is_object() && node.data.value("show_param_ports", false));
         for (const core::NodePortSpec& p : spec->inputs) {
             if (p.type != core::NodePortType::Float || showAllFloatPorts ||
@@ -4295,7 +4295,15 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     setWindowTitle(QStringLiteral("Rona Nodes"));
     // Application-wide filter: see eventFilter, Ctrl+Shift+Z must work from any child.
     qApp->installEventFilter(this);
-    resize(1320, 820);
+    setMinimumSize(760, 520);
+    setSizeGripEnabled(true);
+    if (QScreen* screen = QGuiApplication::screenAt(QCursor::pos())) {
+        const QRect available = screen->availableGeometry();
+        resize(std::clamp(static_cast<int>(available.width() * 0.78), 900, 1280),
+               std::clamp(static_cast<int>(available.height() * 0.78), 600, 820));
+    } else {
+        resize(1100, 680);
+    }
     setStyleSheet(QStringLiteral(
         "QDialog{background:#141516;}"
         "QWidget#nodeSide{background:#161718;}"
