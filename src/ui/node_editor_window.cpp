@@ -6060,6 +6060,47 @@ void NodeEditorWindow::refreshNodePanel() {
     }
 }
 
+namespace {
+
+class SvgPreviewCanvas final : public QWidget {
+public:
+    explicit SvgPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumSize(420, 260);
+        setMouseTracking(true);
+        setStyleSheet(QStringLiteral("background:#E8E8E8;"));
+    }
+
+    void setDocument(const QString& document) {
+        document_ = document;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        const int cell = 16;
+        for (int y = 0; y < height(); y += cell) {
+            for (int x = 0; x < width(); x += cell) {
+                painter.fillRect(x, y, cell, cell,
+                                 ((x / cell + y / cell) & 1) ? QColor("#E5E5E5")
+                                                             : QColor("#FFFFFF"));
+            }
+        }
+        if (document_.isEmpty()) return;
+        QSvgRenderer renderer(document_.toUtf8());
+        if (!renderer.isValid()) return;
+        const QRectF target = QRectF(16, 16, width() - 32, height() - 32);
+        renderer.render(&painter, target);
+        painter.setPen(QPen(QColor("#B8B8B8"), 1));
+        painter.drawRect(target);
+    }
+
+private:
+    QString document_;
+};
+
+} // namespace
+
 void NodeEditorWindow::importSvg(uint32_t nodeId) {
     const QString path = QFileDialog::getOpenFileName(
         this, QStringLiteral("Import SVG"), QString(), QStringLiteral("SVG files (*.svg)"));
@@ -6107,12 +6148,28 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     auto* splitter = new QSplitter(Qt::Horizontal, &dialog);
     auto* editor = new QPlainTextEdit(&dialog);
     editor->setPlainText(document);
-    auto* preview = new QLabel(&dialog);
-    preview->setMinimumSize(420, 260);
-    preview->setAlignment(Qt::AlignCenter);
-    preview->setStyleSheet(QStringLiteral("QLabel{background:#0F1113;border:1px solid #34383E;}"));
+    auto* preview = new SvgPreviewCanvas(&dialog);
+    auto* previewPane = new QWidget(&dialog);
+    auto* previewLayout = new QHBoxLayout(previewPane);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->setSpacing(4);
+    auto* tools = new QVBoxLayout();
+    tools->setContentsMargins(0, 0, 0, 0);
+    tools->setSpacing(3);
+    for (const QString& name : {QStringLiteral("Select"), QStringLiteral("Shape"),
+                                QStringLiteral("Path"), QStringLiteral("Text")}) {
+        auto* button = new QToolButton(previewPane);
+        button->setText(name);
+        button->setToolTip(QStringLiteral("%1 tool — visual point editing is next").arg(name));
+        button->setCheckable(true);
+        button->setFixedWidth(54);
+        tools->addWidget(button);
+    }
+    tools->addStretch();
+    previewLayout->addLayout(tools);
+    previewLayout->addWidget(preview, 1);
     splitter->addWidget(editor);
-    splitter->addWidget(preview);
+    splitter->addWidget(previewPane);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 1);
     layout->addWidget(splitter, 1);
@@ -6151,16 +6208,12 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         const QString text = editor->toPlainText();
         QSvgRenderer renderer(text.toUtf8());
         if (!renderer.isValid()) {
-            preview->clear();
+            preview->setDocument(QString());
             status->setText(QStringLiteral("Invalid SVG"));
             status->setStyleSheet(QStringLiteral("color:#FF8B84;font-size:10px;"));
             return;
         }
-        QImage image(480, 300, QImage::Format_ARGB32_Premultiplied);
-        image.fill(Qt::transparent);
-        QPainter painter(&image);
-        renderer.render(&painter);
-        preview->setPixmap(QPixmap::fromImage(image));
+        preview->setDocument(text);
         status->setText(QStringLiteral("Valid SVG · live preview"));
         status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
     };
