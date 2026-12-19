@@ -86,3 +86,19 @@ Untuk mengedit patch:
 Catatan: patch asli menunjuk `DamagedHelmet.glb` di folder
 `Visual Asset/GLTF` pada mesin ini. Kalau project dipindah ke mesin lain, buka patch
 di Cables dan arahkan ulang port `glb File` ke `GltfLoaderPatch/assets/DamagedHelmet.glb`.
+
+## `svg-live.rona`
+
+Dua clip sumber **Nodes** dengan node **SVG** di Layer 1 / Column 1-2:
+
+- **SVG Circle** — dokumen SVG bawaan node (latar `#101314`, lingkaran mint bergaris pink).
+- **SVG Bars** — empat bar warna + teks, untuk menguji `fit = contain` dan rendering `QSvgRenderer`.
+
+Cara mencoba:
+
+1. Buka `examples/svg-live.rona`, lalu launch Column 1 atau 2.
+2. Untuk mengedit live: buka Node Editor clip tersebut, pilih node SVG, klik **Edit SVG** —
+   Rona menulis dokumen ke `node-<id>.svg` (macOS: `~/Library/Application Support/Rona/Rona/svg-live/`)
+   dan menjalankan jembatan SVG-Edit (`scripts/launch-svg-live.sh` di Mac, `launch-svg-live.ps1` di
+   Windows). Simpan perubahan di SVG-Edit dan frame Rona ikut berubah.
+3. Kalau SVG-Edit belum terpasang di Mac, jalankan `scripts/setup-svg-editor-macos.sh` sekali.

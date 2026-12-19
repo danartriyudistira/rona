@@ -89,7 +89,24 @@ Dependencies are staged under `vendor/` (git-ignored):
   The script/tools copies inside `Rona.app/Contents/Resources` were also run directly
   (`--no-browser`) and answered 200 on `/rona-live.html`.
 
+## MCP video control and SVG example
+
+- `mcp_server.cpp` exposes `video.status` and `video.set_output` (`enabled`, `name`,
+  persisted to preferences) across platforms; on macOS `backend` is `"syphon"`. Verified:
+  enabling/renaming opens a new Syphon server on the next composition frame, disabling lets
+  it retire from the Syphon directory.
+- `examples/svg-live.rona` — two Nodes clips with SVG nodes (Circle, Bars) to exercise
+  `QSvgRenderer`, `fit: contain`, and the live SVG-Edit bridge on both platforms.
+
 ## Known gaps / next work on macOS
+
+0. **Color pipeline observation**: a pixel probe of Syphon frames for `#101314` / `#80FFD2`
+   returned encoded values `(71,77,79)` / `(188,255,234)` — one extra sRGB encode compared
+   with the authored colours. The same values are already present in the OBS Metal canvas
+   texture before Syphon touches them (Spout's BGRA blit on Windows copies raw canvas
+   values), so this is a Metal-pipeline gamma question for the composition renderer, not a
+   Syphon bug; worth aligning with Windows colours next.
+
 
 1. **Visual QA**: the window has not been eyeballed yet (no screen-recording permission
    in the build shell). `QWidget::paintEngine: Should no longer be called` is printed
