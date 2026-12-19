@@ -51,6 +51,7 @@ private:
     void chooseImage(uint32_t nodeId);
     void importSvg(uint32_t nodeId);
     void editSvg(uint32_t nodeId);
+    void ensureSvgOutput(uint32_t nodeId);
     bool applyMidiFile(uint32_t nodeId, const QString& path);
 
     /// Local history. Every user edit records the state before it; a drag or a slider

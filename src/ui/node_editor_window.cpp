@@ -6081,6 +6081,7 @@ void NodeEditorWindow::importSvg(uint32_t nodeId) {
         if (!node->data.is_object()) node->data = core::json::object();
         node->data["svg_document"] = document.toStdString();
         node->data["svg_path"] = path.toStdString();
+        ensureSvgOutput(nodeId);
         canvas_->notify();
         refreshNodePanel();
     }
@@ -6132,6 +6133,18 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     quickTools->addWidget(redo);
     quickTools->addWidget(status, 1);
     layout->addLayout(quickTools);
+    auto* advanced = new QToolButton(&dialog);
+    advanced->setText(QStringLiteral("Advanced SVG XML"));
+    advanced->setCheckable(true);
+    advanced->setChecked(false);
+    advanced->setToolTip(QStringLiteral("Show or hide raw SVG XML editing"));
+    quickTools->insertWidget(0, advanced);
+    editor->setVisible(false);
+    splitter->setSizes({0, 1});
+    connect(advanced, &QToolButton::toggled, &dialog, [editor, splitter](bool shown) {
+        editor->setVisible(shown);
+        splitter->setSizes(shown ? QList<int>{440, 440} : QList<int>{0, 1});
+    });
     auto* apply = new QPushButton(QStringLiteral("Apply SVG"), &dialog);
     layout->addWidget(apply);
     auto renderPreview = [editor, preview, status] {
@@ -6221,8 +6234,31 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     if (!node->data.is_object()) node->data = core::json::object();
     node->data["svg_document"] = updated.toStdString();
     node->data.erase("svg_path");
+    ensureSvgOutput(nodeId);
     canvas_->notify();
     refreshNodePanel();
+}
+
+void NodeEditorWindow::ensureSvgOutput(uint32_t nodeId) {
+    if (!canvas_) return;
+    uint32_t outputId = 0;
+    for (const auto& candidate : canvas_->graph().nodes)
+        if (candidate.type == "output") outputId = candidate.id;
+    if (outputId == 0) return;
+    const bool alreadyConnected = std::any_of(
+        canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+        [nodeId, outputId](const core::NodeGraphCable& cable) {
+            return cable.from == nodeId && cable.from_port == "out" &&
+                   cable.to == outputId && cable.to_port == "in";
+        });
+    if (alreadyConnected) return;
+    const bool outputOccupied = std::any_of(
+        canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+        [outputId](const core::NodeGraphCable& cable) {
+            return cable.to == outputId && cable.to_port == "in";
+        });
+    if (!outputOccupied)
+        canvas_->graph().cables.push_back(core::NodeGraphCable{nodeId, "out", outputId, "in"});
 }
 
 void NodeEditorWindow::chooseImage(uint32_t nodeId) {
