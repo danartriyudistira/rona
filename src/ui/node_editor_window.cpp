@@ -6064,6 +6064,8 @@ namespace {
 
 class SvgPreviewCanvas final : public QWidget {
 public:
+    enum class Tool { Select, Rectangle, Ellipse, Path, Text };
+    using ShapeCallback = std::function<void(const QString&)>;
     explicit SvgPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMinimumSize(420, 260);
         setMouseTracking(true);
@@ -6075,7 +6077,57 @@ public:
         update();
     }
 
+    void setTool(Tool tool) { tool_ = tool; }
+    void setOnShape(ShapeCallback callback) { onShape_ = std::move(callback); }
+
 protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton || tool_ == Tool::Select) return;
+        drawing_ = true;
+        start_ = event->position();
+        current_ = start_;
+        update();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!drawing_) return;
+        current_ = event->position();
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (!drawing_ || event->button() != Qt::LeftButton) return;
+        drawing_ = false;
+        current_ = event->position();
+        const QRectF target(16.0, 16.0, std::max(1, width() - 32), std::max(1, height() - 32));
+        auto mapX = [&](double x) { return std::clamp((x - target.left()) / target.width(), 0.0, 1.0) * 1280.0; };
+        auto mapY = [&](double y) { return std::clamp((y - target.top()) / target.height(), 0.0, 1.0) * 720.0; };
+        const double x0 = mapX(start_.x()), y0 = mapY(start_.y());
+        const double x1 = mapX(current_.x()), y1 = mapY(current_.y());
+        const double left = std::min(x0, x1), top = std::min(y0, y1);
+        const double w = std::max(2.0, std::abs(x1 - x0));
+        const double h = std::max(2.0, std::abs(y1 - y0));
+        QString fragment;
+        if (tool_ == Tool::Rectangle)
+            fragment = QStringLiteral("<rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" fill=\"#FF9F0A\" stroke=\"#101314\" stroke-width=\"10\"/>")
+                           .arg(left, 0, 'f', 2).arg(top, 0, 'f', 2).arg(w, 0, 'f', 2).arg(h, 0, 'f', 2);
+        else if (tool_ == Tool::Ellipse)
+            fragment = QStringLiteral("<ellipse cx=\"%1\" cy=\"%2\" rx=\"%3\" ry=\"%4\" fill=\"#80FFD2\" stroke=\"#FF2E93\" stroke-width=\"10\"/>")
+                           .arg(left + w * 0.5, 0, 'f', 2).arg(top + h * 0.5, 0, 'f', 2)
+                           .arg(w * 0.5, 0, 'f', 2).arg(h * 0.5, 0, 'f', 2);
+        else if (tool_ == Tool::Path)
+            fragment = QStringLiteral("<path d=\"M %1 %2 C %3 %2 %4 %5 %6 %7\" fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"12\"/>")
+                           .arg(x0, 0, 'f', 2).arg(y0, 0, 'f', 2)
+                           .arg(x0 + (x1 - x0) * 0.33, 0, 'f', 2)
+                           .arg(y0 + (y1 - y0) * 0.7, 0, 'f', 2)
+                           .arg(x1, 0, 'f', 2).arg(y1, 0, 'f', 2);
+        else if (tool_ == Tool::Text)
+            fragment = QStringLiteral("<text x=\"%1\" y=\"%2\" fill=\"#FFFFFF\" font-size=\"64\" font-family=\"Arial\">RONA</text>")
+                           .arg(x0, 0, 'f', 2).arg(y0, 0, 'f', 2);
+        if (!fragment.isEmpty() && onShape_) onShape_(fragment);
+        update();
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         const int cell = 16;
@@ -6093,10 +6145,19 @@ protected:
         renderer.render(&painter, target);
         painter.setPen(QPen(QColor("#B8B8B8"), 1));
         painter.drawRect(target);
+        if (drawing_ && tool_ != Tool::Select) {
+            painter.setPen(QPen(QColor("#80FFD2"), 1, Qt::DashLine));
+            painter.drawRect(QRectF(start_, current_).normalized());
+        }
     }
 
 private:
     QString document_;
+    Tool tool_ = Tool::Select;
+    bool drawing_ = false;
+    QPointF start_;
+    QPointF current_;
+    ShapeCallback onShape_;
 };
 
 } // namespace
@@ -6156,13 +6217,20 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     auto* tools = new QVBoxLayout();
     tools->setContentsMargins(0, 0, 0, 0);
     tools->setSpacing(3);
-    for (const QString& name : {QStringLiteral("Select"), QStringLiteral("Shape"),
-                                QStringLiteral("Path"), QStringLiteral("Text")}) {
+    const std::array<SvgPreviewCanvas::Tool, 4> toolsKind = {
+        SvgPreviewCanvas::Tool::Select, SvgPreviewCanvas::Tool::Rectangle,
+        SvgPreviewCanvas::Tool::Path, SvgPreviewCanvas::Tool::Text};
+    const QStringList toolsName = {QStringLiteral("Select"), QStringLiteral("Shape"),
+                                   QStringLiteral("Path"), QStringLiteral("Text")};
+    for (int toolIndex = 0; toolIndex < toolsName.size(); ++toolIndex) {
         auto* button = new QToolButton(previewPane);
-        button->setText(name);
-        button->setToolTip(QStringLiteral("%1 tool — visual point editing is next").arg(name));
+        button->setText(toolsName[toolIndex]);
+        button->setToolTip(QStringLiteral("%1 tool").arg(toolsName[toolIndex]));
         button->setCheckable(true);
         button->setFixedWidth(54);
+        button->setChecked(toolIndex == 0);
+        connect(button, &QToolButton::clicked, &dialog,
+                [preview, toolsKind, toolIndex] { preview->setTool(toolsKind[toolIndex]); });
         tools->addWidget(button);
     }
     tools->addStretch();
@@ -6249,6 +6317,9 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
             editor->setPlainText(text);
         }
     };
+    preview->setOnShape([editor, insertSvg](const QString& fragment) {
+        insertSvg(fragment);
+    });
     connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
     connect(editor, &QPlainTextEdit::textChanged, &dialog, [this, editor, status, nodeId] {
         const QString document = editor->toPlainText();
