@@ -21,8 +21,9 @@ async function loadLive() {
   }
 }
 function pushLive() {
-  if (!liveReady || !file || !editor.canvas) return
-  const svg = editor.canvas.getSvgString()
+  const canvas = editor.svgCanvas || editor.canvas
+  if (!liveReady || !file || !canvas) return
+  const svg = canvas.getSvgString()
   if (!svg || svg === lastSvg) return
   lastSvg = svg
   fetch('/api/svg?file=' + encodeURIComponent(file), {method:'POST', body:svg,
@@ -30,8 +31,11 @@ function pushLive() {
 }
 editor.ready(() => {
   loadLive().catch(() => {})
-  editor.canvas.bind('changed', pushLive)
-  editor.canvas.bind('updateCanvas', pushLive)
+  const canvas = editor.svgCanvas || editor.canvas
+  if (canvas) {
+    canvas.bind('changed', pushLive)
+    canvas.bind('updateCanvas', pushLive)
+  }
   // Some SVG-Edit transforms update the canvas without emitting `changed` immediately.
   setInterval(pushLive, 250)
 })
