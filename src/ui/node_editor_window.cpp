@@ -5230,13 +5230,36 @@ void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
         node.data = core::json{{"notes", core::json::array()}};
     else if (node.type == "image")
         node.data = core::json{{"path", ""}};
+    else if (node.type == "svg")
+        node.data = core::json{{"svg_document",
+                                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
+                                "<rect width=\"1280\" height=\"720\" fill=\"#101314\"/>"
+                                "<circle cx=\"640\" cy=\"360\" r=\"190\" fill=\"#80FFD2\" stroke=\"#FF2E93\" stroke-width=\"18\"/>"
+                                "</svg>"}};
     else if (node.type == "audio_loop")
         node.data = core::json{{"path", ""},
                                {"loop_start", 0.0},
                                {"loop_end", 1.0}};
     else if (node.type == "midi_out" || node.type == "midi_clock_out")
         node.data = core::json{{"device", ""}};
+    const uint32_t newId = node.id;
     canvas_->graph().nodes.push_back(std::move(node));
+    // A new visual source should be immediately visible in the common default graph. Do not
+    // disturb an existing connection if the graph already has an Output input wired.
+    if (type == QStringLiteral("svg")) {
+        uint32_t outputId = 0;
+        for (const auto& candidate : canvas_->graph().nodes)
+            if (candidate.type == "output") outputId = candidate.id;
+        if (outputId != 0) {
+            const bool outputOccupied = std::any_of(
+                canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+                [outputId](const core::NodeGraphCable& cable) {
+                    return cable.to == outputId && cable.to_port == "in";
+                });
+            if (!outputOccupied)
+                canvas_->graph().cables.push_back(core::NodeGraphCable{newId, "out", outputId, "in"});
+        }
+    }
     canvas_->selectNode(canvas_->graph().nodes.back().id);
     refreshNodePanel();
     canvas_->notify();
