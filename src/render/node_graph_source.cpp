@@ -160,6 +160,14 @@ QImage cachedSvg(const QString& document, int width, int height, const QString& 
     return image;
 }
 
+QImage cachedSvgFile(const QString& path, int width, int height, const QString& fit) {
+    const QFileInfo info(path);
+    if (!info.exists() || !info.isFile()) return QImage();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
+    return cachedSvg(QString::fromUtf8(file.readAll()), width, height, fit);
+}
+
 /// A test card never changes until its size or options do, so it is painted once and
 /// reused. Re-drawing it every frame would cost more than the animation it is measuring.
 QImage testCardImage(int width, int height, const QColor& line, const QColor& background,
@@ -1205,12 +1213,17 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.setClipping(false);
                 }
             } else if (node.type == "svg") {
+                const QString fit = paramString(params, "fit", "contain");
+                const QString path = node.data.is_object()
+                                         ? QString::fromStdString(
+                                               node.data.value("svg_path", std::string()))
+                                         : QString();
                 const QString document = node.data.is_object()
                                              ? QString::fromStdString(
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
-                const QString fit = paramString(params, "fit", "contain");
-                const QImage picture = cachedSvg(document, width, height, fit);
+                const QImage picture = path.isEmpty() ? cachedSvg(document, width, height, fit)
+                                                       : cachedSvgFile(path, width, height, fit);
                 if (!picture.isNull()) {
                     const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
                     painter.setOpacity(opacity);

@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RONA Live SVG Editor</title>
+<link href="./svgedit.css" rel="stylesheet"></head>
+<body style="margin:0"><div id="container" style="width:100%;height:100vh"></div>
+<script type="module">
+import Editor from './Editor.js'
+const query = new URLSearchParams(location.search)
+const file = query.get('file') || ''
+const editor = new Editor(document.getElementById('container'))
+editor.setConfig({allowInitialUserOverride:true, extensions:[], noDefaultExtensions:false, userExtensions:[]})
+editor.init()
+async function loadLive() {
+  if (!file) return
+  const response = await fetch('/api/svg?file=' + encodeURIComponent(file))
+  if (response.ok) editor.loadSvgString(await response.text(), {noAlert:true})
+}
+function pushLive() {
+  if (!file || !editor.canvas) return
+  const svg = editor.canvas.getSvgString()
+  fetch('/api/svg?file=' + encodeURIComponent(file), {method:'POST', body:svg,
+    headers:{'Content-Type':'image/svg+xml'}}).catch(() => {})
+}
+editor.ready(() => {
+  loadLive().catch(() => {})
+  editor.canvas.bind('changed', pushLive)
+})
+</script></body></html>
