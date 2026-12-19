@@ -944,7 +944,7 @@ private:
         // though the ASIO callback itself never underruns.
         const double queueTarget = static_cast<double>(kAsioQueueFrames) * 0.5;
         const double fillError = (static_cast<double>(available) - queueTarget) / queueTarget;
-        const double clockCorrection = std::clamp(fillError * 0.0005, -0.001, 0.001);
+        const double clockCorrection = std::clamp(fillError * 0.002, -0.003, 0.003);
         const double sourceStep = nominalStep * (1.0 + clockCorrection);
         const double endPosition = asioReadPhase_ + static_cast<double>(frames) * sourceStep;
         const uint64_t required = static_cast<uint64_t>(std::ceil(endPosition)) + 1;
