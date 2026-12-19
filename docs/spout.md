@@ -59,3 +59,12 @@ Settings live in `%APPDATA%\Rona\preferences.json`:
 
 The composition texture is an OBS `gs_texture_t`; `gs_texture_get_obj()` and
 `gs_get_device_obj()` provide the D3D11 texture and device for SpoutDX.
+
+## macOS: Syphon
+
+macOS builds replace the Spout2 sender with **Syphon** (`src/platform/spout_sender.mm`,
+`SyphonMetalServer` from the Syphon framework staged with OBS). The same
+**Preferences → Video** page is used and labelled "Syphon"; the preference keys remain
+`video.spoutEnabled` / `video.spoutSenderName`. Frames are published from the Metal
+composition texture, unflipped, at the current composition size. Set `RONA_SYPHON_DEBUG=1`
+for sender diagnostics on stderr.

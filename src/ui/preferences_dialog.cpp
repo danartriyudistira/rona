@@ -270,7 +270,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     tabs_->addTab(appearancePage_, QStringLiteral("Appearance"));
 
-    // --- Video output / Spout ----------------------------------------------
+    // --- Video output / Spout (Windows) or Syphon (macOS) -------------------
     videoPage_ = new QWidget(tabs_);
     auto* videoLayout = new QVBoxLayout(videoPage_);
     videoLayout->setContentsMargins(10, 10, 10, 10);
@@ -280,13 +280,30 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     videoForm->setLabelAlignment(Qt::AlignLeft);
     videoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
-    spoutEnabled_ = new QCheckBox(
-        QStringLiteral("Enable Spout output (share the final composition)"), videoPage_);
+#if defined(__APPLE__)
+    const QString shareLabel = QStringLiteral("Syphon");
+    const QString shareToggle = QStringLiteral("Enable Syphon output (share the final composition)");
+    const QString shareNoteText =
+        QStringLiteral("Syphon shares the composed program frame with OBS, Resolume, TouchDesigner, "
+                       "VDMX, MadMapper or any Syphon client on this Mac. It runs beside the normal "
+                       "preview and OutputWindow, so audio monitoring keeps working. Frames are "
+                       "published from the Metal composition texture at the current composition size.");
+#else
+    const QString shareLabel = QStringLiteral("Spout2");
+    const QString shareToggle = QStringLiteral("Enable Spout output (share the final composition)");
+    const QString shareNoteText =
+        QStringLiteral("Spout shares the composed program frame with OBS, Resolume, TouchDesigner "
+                       "or any Spout receiver on this PC. It runs beside the normal preview and "
+                       "OutputWindow, so OBS/WASAPI monitoring keeps working. When Rona is built "
+                       "without the external Spout2 SDK this page still saves the preference but "
+                       "the sender stays off.");
+#endif
+    spoutEnabled_ = new QCheckBox(shareToggle, videoPage_);
     spoutName_ = new QLineEdit(videoPage_);
     spoutName_->setMinimumWidth(260);
     spoutName_->setMaxLength(255);
     spoutName_->setPlaceholderText(QStringLiteral("Rona Output"));
-    videoForm->addRow(QStringLiteral("Spout2"), spoutEnabled_);
+    videoForm->addRow(shareLabel, spoutEnabled_);
     videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
     videoLayout->addLayout(videoForm);
 
@@ -295,13 +312,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     spoutStatus_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
     videoLayout->addWidget(spoutStatus_);
 
-    auto* spoutNote = new QLabel(
-        QStringLiteral("Spout shares the composed program frame with OBS, Resolume, TouchDesigner "
-                       "or any Spout receiver on this PC. It runs beside the normal preview and "
-                       "OutputWindow, so OBS/WASAPI monitoring keeps working. When Rona is built "
-                       "without the external Spout2 SDK this page still saves the preference but "
-                       "the sender stays off."),
-        videoPage_);
+    auto* spoutNote = new QLabel(shareNoteText, videoPage_);
     spoutNote->setWordWrap(true);
     spoutNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
     videoLayout->addWidget(spoutNote);
@@ -422,8 +433,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         spoutName_->setText(QString::fromStdString(videoPrefs.spoutSenderName));
         spoutName_->setEnabled(videoPrefs.spoutEnabled);
         if (!platform::SpoutSender::supported()) {
+#if defined(__APPLE__)
+            spoutEnabled_->setToolTip(
+                QStringLiteral("Rona was built without the Syphon framework."));
+#else
             spoutEnabled_->setToolTip(
                 QStringLiteral("Rona was built without the external Spout2 SDK."));
+#endif
         }
         refreshSpoutStatus();
     }
@@ -572,25 +588,33 @@ void PreferencesDialog::refreshDevices() {
 void PreferencesDialog::refreshSpoutStatus() {
     if (!spoutStatus_) return;
     const platform::SpoutSender::Status s = platform::SpoutSender::instance().status();
+#if defined(__APPLE__)
+    const QString share = QStringLiteral("Syphon");
+    const QString shareUnavailable =
+        QStringLiteral("Syphon: unavailable — this build has no Syphon framework linked.");
+#else
+    const QString share = QStringLiteral("Spout");
+    const QString shareUnavailable =
+        QStringLiteral("Spout: unavailable — this build has no Spout2 SDK configured.");
+#endif
     if (!s.supported) {
-        spoutStatus_->setText(
-            QStringLiteral("Spout: unavailable — this build has no Spout2 SDK configured."));
+        spoutStatus_->setText(shareUnavailable);
         return;
     }
     if (!s.enabled) {
-        spoutStatus_->setText(QStringLiteral("Spout: off."));
+        spoutStatus_->setText(share + QStringLiteral(": off."));
         return;
     }
     if (!s.active) {
-        spoutStatus_->setText(QStringLiteral("Spout: enabled — sender opens on the next "
-                                             "composition frame."));
+        spoutStatus_->setText(share + QStringLiteral(": enabled — sender opens on the next "
+                                                     "composition frame."));
         return;
     }
-    QString text = QStringLiteral("Spout: active — %1×%2 as \"%3\" (%4 frames).")
-                       .arg(s.width)
-                       .arg(s.height)
-                       .arg(QString::fromStdString(s.name))
-                       .arg(s.frames);
+    QString text = share + QStringLiteral(": active — %1×%2 as \"%3\" (%4 frames).")
+                               .arg(s.width)
+                               .arg(s.height)
+                               .arg(QString::fromStdString(s.name))
+                               .arg(s.frames);
     if (!s.error.empty())
         text += QStringLiteral(" Last note: %1").arg(QString::fromStdString(s.error));
     spoutStatus_->setText(text);

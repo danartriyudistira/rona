@@ -57,6 +57,11 @@ Dependencies are staged under `vendor/` (git-ignored):
   the Windows-only drive-letter `erase(7,1)` on POSIX.
 - Lambdas that captured structured bindings were rewritten (Apple Clang 14 rejects them
   in `main_window.cpp` / `mod_slider.cpp`).
+- **Syphon output** (2026-12-19): `CMakeLists.txt` compiles `spout_sender.mm` (ARC) on Apple
+  when `${RONA_OBS_ROOT}/Frameworks/Syphon.framework` + headers exist, links
+  `-framework Syphon -framework Metal -framework Foundation`, defines `RONA_HAVE_SYPHON`.
+  Preferences → Video labels the feature "Syphon" on macOS, and `spout_sender.mm` honours
+  `RONA_SYPHON_DEBUG=1` for stderr diagnostics.
 - **Live SVG-Edit bridge (merged from `origin/main` 2026-12-19)**: `editSvg()` now searches
   for the launcher across the dev tree and the `.app` bundle; on macOS it runs
   `scripts/launch-svg-live.sh` (bash) instead of `powershell.exe` + `.ps1`.
@@ -91,9 +96,15 @@ Dependencies are staged under `vendor/` (git-ignored):
    `obs-browser.plugin` + CEF (and a way to run it beside Rona's Qt 6.8) are added.
 3. **VST3 / Audio FX**: `vst_host.cpp` is Win32-only (HWND embedding, LoadLibraryW); on
    macOS the host compiles to stubs, so VST plugins and Audio FX chain are inert.
-4. **Spout2 output** (merged from `origin/main` 2026-12-19) is Windows/DirectX-only; on
-   macOS `spout_sender.cpp` compiles to its stub and Preferences → Video reports
-   "Spout: unavailable". Syphon/NDI would be the macOS equivalent.
+4. **Video output sharing**: Spout2 (Windows) has a macOS counterpart now — **Syphon**.
+   `src/platform/spout_sender.mm` implements the same `SpoutSender` facade on top of
+   `SyphonMetalServer` from the `Syphon.framework` already staged with OBS, so the
+   composition texture (`gs_texture_get_obj` → `MTLTexture`) is published every rendered
+   frame as a Syphon server under the name from Preferences → Video. The preference keys
+   stay `video.spoutEnabled` / `video.spoutSenderName` for cross-platform project/preference
+   parity. Headers live in `vendor/syphon/include/Syphon` (Syphon-Framework `main`).
+   Verified with a `SyphonMetalClient` receiver: server visible in SyphonServerDirectory,
+   BGRA8 frames at composition size, upright orientation, non-black pixels.
 5. **ASIO**: Windows-only; macOS uses OBS/CoreAudio monitoring. Preferences dialog still
    uses WASAPI wording; input device probe uses `coreaudio_input_capture` now.
 5. **FFmpeg dev libs** (`RONA_HAVE_FFMPEG`): not staged, so Rona's own `rona_media` source

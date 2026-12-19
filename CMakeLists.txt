@@ -143,7 +143,6 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/asio_backend.h
     src/platform/mcp_server.cpp
     src/platform/mcp_server.h
-    src/platform/spout_sender.cpp
     src/platform/spout_sender.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
@@ -212,6 +211,20 @@ endif()
 if(RONA_HAVE_SPOUT)
     target_compile_definitions(rona PRIVATE RONA_HAVE_SPOUT=1)
     target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi d3dcompiler)
+endif()
+# Video sharing backend: Spout2 on Windows (.cpp), Syphon on macOS (.mm). The Syphon
+# framework is the one OBS ships in vendor/obs/Frameworks; headers live in vendor/syphon.
+if(APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/Syphon.framework" AND
+        EXISTS "${CMAKE_SOURCE_DIR}/vendor/syphon/include/Syphon/SyphonMetalServer.h")
+    message(STATUS "Rona: Syphon video output enabled (${RONA_OBS_ROOT}/Frameworks/Syphon.framework)")
+    target_sources(rona PRIVATE src/platform/spout_sender.mm)
+    set_source_files_properties(src/platform/spout_sender.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_include_directories(rona PRIVATE "${CMAKE_SOURCE_DIR}/vendor/syphon/include")
+    target_compile_definitions(rona PRIVATE RONA_HAVE_SYPHON=1)
+    target_link_options(rona PRIVATE "-F${RONA_OBS_ROOT}/Frameworks")
+    target_link_libraries(rona PRIVATE "-framework Syphon" "-framework Metal" "-framework Foundation")
+else()
+    target_sources(rona PRIVATE src/platform/spout_sender.cpp)
 endif()
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.
