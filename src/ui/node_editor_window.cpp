@@ -6190,6 +6190,20 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     quickTools->addWidget(redo);
     quickTools->addWidget(status, 1);
     layout->addLayout(quickTools);
+    QString currentSvgPath = node->data.is_object()
+                                 ? QString::fromStdString(node->data.value("svg_path", std::string()))
+                                 : QString();
+    auto* fileTools = new QHBoxLayout();
+    auto* clearSvg = new QPushButton(QStringLiteral("Clear"), &dialog);
+    auto* openSvg = new QPushButton(QStringLiteral("Open SVG…"), &dialog);
+    auto* saveSvg = new QPushButton(QStringLiteral("Save"), &dialog);
+    auto* saveAsSvg = new QPushButton(QStringLiteral("Save As…"), &dialog);
+    fileTools->addWidget(clearSvg);
+    fileTools->addWidget(openSvg);
+    fileTools->addWidget(saveSvg);
+    fileTools->addWidget(saveAsSvg);
+    fileTools->addStretch();
+    layout->addLayout(fileTools);
     auto* advanced = new QToolButton(&dialog);
     advanced->setText(QStringLiteral("Advanced SVG XML"));
     advanced->setCheckable(true);
@@ -6236,6 +6250,60 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
         }
     };
     connect(editor, &QPlainTextEdit::textChanged, &dialog, renderPreview);
+    auto writeSvgFile = [editor, status](const QString& path) {
+        if (path.isEmpty()) return false;
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            status->setText(QStringLiteral("Could not save SVG"));
+            status->setStyleSheet(QStringLiteral("color:#FF8B84;font-size:10px;"));
+            return false;
+        }
+        file.write(editor->toPlainText().toUtf8());
+        status->setText(QStringLiteral("Saved SVG: %1").arg(QFileInfo(path).fileName()));
+        status->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        return true;
+    };
+    connect(clearSvg, &QPushButton::clicked, &dialog, [editor] {
+        editor->setPlainText(QStringLiteral(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\"></svg>"));
+    });
+    connect(openSvg, &QPushButton::clicked, &dialog, [editor, status, &currentSvgPath] {
+        const QString path = QFileDialog::getOpenFileName(
+            &dialog, QStringLiteral("Open SVG"), currentSvgPath,
+            QStringLiteral("SVG files (*.svg);;All files (*)"));
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            status->setText(QStringLiteral("Could not open SVG"));
+            return;
+        }
+        const QString document = QString::fromUtf8(file.readAll());
+        QSvgRenderer validator(document.toUtf8());
+        if (!validator.isValid()) {
+            status->setText(QStringLiteral("Invalid SVG document"));
+            status->setStyleSheet(QStringLiteral("color:#FF8B84;font-size:10px;"));
+            return;
+        }
+        currentSvgPath = path;
+        editor->setPlainText(document);
+    });
+    connect(saveSvg, &QPushButton::clicked, &dialog,
+            [writeSvgFile, &currentSvgPath, saveAsSvg, &dialog] {
+                if (!currentSvgPath.isEmpty()) {
+                    writeSvgFile(currentSvgPath);
+                    return;
+                }
+                saveAsSvg->click();
+            });
+    connect(saveAsSvg, &QPushButton::clicked, &dialog,
+            [writeSvgFile, &currentSvgPath, &dialog] {
+                QString path = QFileDialog::getSaveFileName(
+                    &dialog, QStringLiteral("Save SVG"), currentSvgPath,
+                    QStringLiteral("SVG files (*.svg)"));
+                if (path.isEmpty()) return;
+                if (!path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive)) path += ".svg";
+                if (writeSvgFile(path)) currentSvgPath = path;
+            });
     connect(popArt, &QPushButton::clicked, &dialog, [editor] {
         editor->setPlainText(QStringLiteral(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1280 720\">"
@@ -6286,7 +6354,8 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
     }
     if (!node->data.is_object()) node->data = core::json::object();
     node->data["svg_document"] = updated.toStdString();
-    node->data.erase("svg_path");
+    if (currentSvgPath.isEmpty()) node->data.erase("svg_path");
+    else node->data["svg_path"] = currentSvgPath.toStdString();
     ensureSvgOutput(nodeId);
     canvas_->notify();
     refreshNodePanel();
