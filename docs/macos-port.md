@@ -82,8 +82,12 @@ Dependencies are staged under `vendor/` (git-ignored):
   1 s tone) and `.mp4` proxies.
 - `dist/Rona.app` launches through LaunchServices and answers MCP.
 - Live SVG bridge: SVG-Edit `master` (v7, npm build) installed under
-  `~/Library/Application Support/Rona/svg-editor/svgedit`, `launch-svg-live.sh` serves
-  `rona-live.html` on `127.0.0.1:18400`, `/api/svg` GET/POST round-trips the live node file.
+  `~/Library/Application Support/Rona/svg-editor/svgedit` (reproducible via
+  `scripts/setup-svg-editor-macos.sh`), `launch-svg-live.sh` serves `rona-live.html` on
+  `127.0.0.1:18400`, `/api/svg` GET/POST round-trips the live node file. Rona's Qt
+  `AppDataLocation` live files land in `~/Library/Application Support/Rona/Rona/svg-live/`.
+  The script/tools copies inside `Rona.app/Contents/Resources` were also run directly
+  (`--no-browser`) and answered 200 on `/rona-live.html`.
 
 ## Known gaps / next work on macOS
 
