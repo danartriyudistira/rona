@@ -161,11 +161,26 @@ QImage cachedSvg(const QString& document, int width, int height, const QString& 
 }
 
 QImage cachedSvgFile(const QString& path, int width, int height, const QString& fit) {
+    struct FileCache {
+        qint64 size = -1;
+        qint64 modified = -1;
+        QString document;
+    };
+    static std::unordered_map<std::string, FileCache> files;
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile()) return QImage();
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
-    return cachedSvg(QString::fromUtf8(file.readAll()), width, height, fit);
+    const std::string key = path.toStdString();
+    FileCache& cached = files[key];
+    const qint64 size = info.size();
+    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+    if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
+        cached.document = QString::fromUtf8(file.readAll());
+        cached.size = size;
+        cached.modified = modified;
+    }
+    return cachedSvg(cached.document, width, height, fit);
 }
 
 /// A test card never changes until its size or options do, so it is painted once and
