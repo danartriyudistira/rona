@@ -1278,7 +1278,18 @@ void reorderLayers(CompositionStub* ctx) {
 /// rona_media in warp mode; toggling warp changes the key so the decoder is recreated with
 /// the right cadence wiring.
 std::string effectiveSourceKey(const core::Clip& clip) {
-    if (clipVideoFollowsWarp(clip)) return "rona_media|warp";
+    if (clipVideoFollowsWarp(clip)) {
+        // The warped native video source also depends on the media/proxy file so a proxy
+        // becoming ready (or a replaced local_file) recreates the decoder with the new file.
+        std::string proxy;
+        {
+            std::lock_guard<std::mutex> lock(g_proxiesMutex);
+            const auto it = g_proxies.find(clip.id);
+            if (it != g_proxies.end()) proxy = it->second;
+        }
+        const std::string file = clipSourceMediaFile(clip);
+        return std::string("rona_media|warp|") + (proxy.empty() ? file : proxy);
+    }
     const std::string id = sourceId(clip.source);
     if (id == "rona_media") return "rona_media|plain";
     return id;

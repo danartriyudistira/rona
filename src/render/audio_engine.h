@@ -155,6 +155,9 @@ public:
     /// Moves the engine's clock for a clip (scrub, cue jump, restart, trim change).
     /// Thread-safe; applied by the audio thread on its next block.
     void requestSeek(uint64_t clipId, double seconds);
+    /// Seeks using source-media seconds (UI trim/scrub clock). Warped clips convert through
+    /// the marker map to their warp-cache timeline before reaching the audio clock.
+    void requestSeekSource(uint64_t clipId, double sourceSeconds);
     float peak() const;
     int activeVoices() const;
     std::array<float, 3> compositionFft() const;

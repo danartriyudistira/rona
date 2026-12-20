@@ -4383,6 +4383,22 @@ TEST_CASE("Warp maps cache time back to source seconds for video retiming") {
     REQUIRE(audioWarpSourceSecondsAt({}, 0.0, 0.0, 120.0, 0.75) == Catch::Approx(0.75));
     REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 0.0, 0.75) == Catch::Approx(0.75));
 
+    // Inverse mapping (UI scrub source seconds -> engine cache timeline seconds).
+    for (double cacheSeconds : {0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0}) {
+        const double src = audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, cacheSeconds);
+        REQUIRE(audioWarpCacheSecondsAtSource(piecewise, 0.0, 0.0, 120.0, src) ==
+                Catch::Approx(cacheSeconds));
+    }
+    // Played window [0.5,1.5] beats at 120 BPM is 0.5 s of cache.
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 0.5) ==
+            Catch::Approx(0.0));
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 1.5) ==
+            Catch::Approx(0.5));
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 0.0) ==
+            Catch::Approx(0.0)); // clamped before window start
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 9.0) ==
+            Catch::Approx(0.5)); // clamped after window end
+
     // Only media/video clips with a valid warp map switch video to the native decoder.
     Clip clip;
     clip.source = json{{"id", "ffmpeg_source"}, {"type", "obs"}};
@@ -4403,6 +4419,18 @@ TEST_CASE("Warp maps cache time back to source seconds for video retiming") {
     clip.audio_edit.warp_enabled = true;
     clip.audio_edit.warp_markers = {{100.0, 0.0}};
     REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+
+    // Audio-only containers stay on the normal media source (audio still warps).
+    clip.audio_edit = edit;
+    clip.source = json{{"id", "ffmpeg_source"},
+                       {"type", "obs"},
+                       {"settings", {{"local_file", "track.WAV"}}}};
+    REQUIRE(isAudioOnlyMediaFile("track.WAV"));
+    REQUIRE(isAudioOnlyMediaFile("song.mp3"));
+    REQUIRE_FALSE(isAudioOnlyMediaFile("clip.MP4"));
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.source["settings"]["local_file"] = "clip.mp4";
+    REQUIRE(clipVideoFollowsWarp(clip));
 }
 
 namespace audio_edit_test {

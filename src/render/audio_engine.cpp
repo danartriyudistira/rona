@@ -409,6 +409,25 @@ public:
         seeks_[clipId] = seconds;
     }
 
+    void requestSeekSource(uint64_t clipId, double sourceSeconds) {
+        double target = sourceSeconds;
+        {
+            std::lock_guard<std::mutex> lock(sceneMutex_);
+            if (scene_) {
+                for (const AudioClipSpec& spec : scene_->clips) {
+                    if (spec.clipId != clipId) continue;
+                    if (warpActiveFor(spec)) {
+                        target = core::audioWarpCacheSecondsAtSource(
+                            spec.warpMarkers, spec.warpPlayStart, spec.warpPlayEnd,
+                            spec.projectBpm, sourceSeconds, 48000.0);
+                    }
+                    break;
+                }
+            }
+        }
+        requestSeek(clipId, target);
+    }
+
     /// What libobs actually does with the audio we push: `pending` true means the mixer
     /// is not consuming our blocks (silence), and `sourceNs` is the timestamp it holds.
     BusDiagnostics busDiagnostics() {
@@ -1752,6 +1771,15 @@ void AudioEngine::requestSeek(uint64_t clipId, double seconds) {
 #else
     (void)clipId;
     (void)seconds;
+#endif
+}
+
+void AudioEngine::requestSeekSource(uint64_t clipId, double sourceSeconds) {
+#if defined(RONA_HAVE_OBS)
+    engine().requestSeekSource(clipId, sourceSeconds);
+#else
+    (void)clipId;
+    (void)sourceSeconds;
 #endif
 }
 

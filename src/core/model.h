@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -157,6 +158,30 @@ struct Clip {
     bool operator==(const Clip&) const = default;
 };
 
+/// Media file behind a clip's source settings (local_file or legacy path), or empty.
+inline std::string clipSourceMediaFile(const Clip& clip) {
+    if (!clip.source.is_object()) return {};
+    const auto settings = clip.source.find("settings");
+    if (settings != clip.source.end() && settings->is_object()) {
+        const auto file = settings->find("local_file");
+        if (file != settings->end() && file->is_string()) return file->get<std::string>();
+    }
+    const auto path = clip.source.find("path");
+    if (path != clip.source.end() && path->is_string()) return path->get<std::string>();
+    return {};
+}
+
+/// True for containers that only carry audio, so no video decoder is required.
+inline bool isAudioOnlyMediaFile(const std::string& path) {
+    const auto dot = path.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = path.substr(dot + 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == "mp3" || ext == "wav" || ext == "ogg" || ext == "aac" || ext == "flac" ||
+           ext == "m4a" || ext == "opus" || ext == "wma" || ext == "aiff";
+}
+
 /// True when a media/video clip with a warp map should render its picture through the
 /// native `rona_media` decoder: that source follows the engine playhead per frame, so it
 /// can retime to the warped audio (beat -> source frame) instead of its own ffmpeg clock.
@@ -165,7 +190,9 @@ inline bool clipVideoFollowsWarp(const Clip& clip) {
     const std::string type = clip.source.value("type", std::string());
     const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
                        sid == "rona_media" || type == "video";
-    return media && audioWarpValid(clip.audio_edit);
+    if (!media || !audioWarpValid(clip.audio_edit)) return false;
+    // Audio-only media never needs the video decoder (its audio still uses the warp cache).
+    return !isAudioOnlyMediaFile(clipSourceMediaFile(clip));
 }
 
 /// Reference tempo for the BPM Sync clock: at 120 BPM a multiplier of 1 plays at 1x.

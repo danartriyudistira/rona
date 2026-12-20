@@ -2954,3 +2954,18 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
   merah 1 s / hijau 1 s mengikuti audio 440/880 Hz tanpa crash. Batasan: reverse video belum
   didukung decoder native (maju/loop), dan preview-only clip yang tidak aktif di output tidak
   di-drive engine.
+
+- **Polish warp video**:
+  - Scrub/seek/trim UI (`seekClipMedia`) memakai `AudioEngine::requestSeekSource`; engine
+    mengubah detik sumber ke timeline cache warp via `audioWarpCacheSecondsAtSource` (inverse
+    `audioWarpSourceSecondsAt`) sehingga trim bar/cue/scrub clip warp video tepat posisi;
+    `clipMediaPosition` dan `clipMediaPlaying` membaca playhead engine untuk source
+    `rona_media`.
+  - Clip media audio-only (`mp3/wav/ogg/aac/flac/m4a/opus/wma/aiff`) tidak diganti ke
+    `rona_media` (`clipVideoFollowsWarp` memeriksa ekstensi path); audionya tetap memakai
+    warp cache engine lewat jalur media biasa.
+  - `sourceKey` clip warp video menyertakan path file/proxy (`effectiveSourceKey`), sehingga
+    proxy yang siap atau `local_file` yang diganti membuat decoder native dibuat ulang dengan
+    file baru.
+  - Test tambahan untuk inverse mapping cache-seconds dan deteksi media audio-only:
+    **3355 assertions / 92 test cases** lulus.

@@ -251,6 +251,26 @@ inline double audioWarpSourceSecondsAt(const std::vector<AudioWarpMarker>& marke
     return audioWarpBeatToSource(markers, beat) / sourceSampleRate;
 }
 
+/// Inverse of audioWarpSourceSecondsAt: maps a source-media position to the warp cache
+/// timeline position (seconds at `bpm`) used by the audio engine clock.
+inline double audioWarpCacheSecondsAtSource(const std::vector<AudioWarpMarker>& markers,
+                                            double playStart, double playEnd, double bpm,
+                                            double sourceSeconds,
+                                            double sourceSampleRate = 48000.0) {
+    if (markers.size() < 2 || !(bpm > 0.0) || !(sourceSampleRate > 0.0) ||
+        !std::isfinite(sourceSeconds))
+        return sourceSeconds;
+    const double total = markers.back().beat;
+    if (!(total > 0.0)) return sourceSeconds;
+    const double start = std::clamp(playStart, 0.0, total);
+    double end = playEnd;
+    if (!(end > start + 0.05) || end > total) end = total;
+    const double frame = sourceSeconds * sourceSampleRate;
+    const double beat = std::clamp(audioWarpSourceToBeat(markers, frame), start,
+                                   std::max(start, end));
+    return (beat - start) * 60.0 / bpm;
+}
+
 /// True when the clip carries usable warp geometry: at least two markers spanning
 /// source frames and musical beats, with warp switched on.
 inline bool audioWarpValid(const ClipAudioEdit& edit) {

@@ -310,8 +310,9 @@ double clipMediaDuration(uint64_t clipId) {
 void seekClipMedia(uint64_t clipId, double seconds) {
 #if defined(RONA_HAVE_OBS)
     // The engine owns the playhead for stretched clips, so a scrub/cue/restart has to move
-    // its clock too; otherwise the audio would ignore the jump.
-    render::AudioEngine::instance().requestSeek(clipId, seconds);
+    // its clock too; otherwise the audio would ignore the jump. UI callers pass source-media
+    // seconds; warped clips convert that through the marker map to the warp cache timeline.
+    render::AudioEngine::instance().requestSeekSource(clipId, seconds);
     void* live = render::acquireSource(clipId, false);
     if (!live) live = render::acquireSource(clipId, true);
     if (!live) return;
@@ -332,7 +333,13 @@ bool clipMediaPlaying(uint64_t clipId) {
     if (!live) live = render::acquireSource(clipId, true);
     if (live) {
         auto* source = static_cast<obs_source_t*>(live);
-        playing = obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        const char* sourceId = obs_source_get_id(source);
+        if (sourceId && std::strcmp(sourceId, "rona_media") == 0) {
+            const auto head = render::AudioEngine::instance().playhead(clipId);
+            playing = head.valid && head.velocity != 0.0;
+        } else {
+            playing = obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+        }
         obs_source_release(source);
     }
 #else
