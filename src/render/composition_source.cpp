@@ -547,8 +547,10 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     }
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     if (id == "rona_nodes") {
-        if (clip) obs_data_set_int(settings, "speed_percent", core::clipSpeedPercent(*clip));
         const double bpm = g_mix && g_mix->comp ? g_mix->comp->bpm : 120.0;
+        if (clip)
+            obs_data_set_int(settings, "speed_percent",
+                             core::clipSpeedPercent(*clip, static_cast<float>(bpm)));
         obs_data_set_double(settings, "bpm", bpm);
     }
     if (id == "rona_media" && clip) {
@@ -1277,7 +1279,8 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     }
     const bool media = isMediaSource(sourceId(clip.source));
     const bool nativeMedia = sourceId(clip.source) == "rona_media";
-    const int speedPercent = core::clipSpeedPercent(clip);
+    const float projectBpm = g_mix && g_mix->comp ? g_mix->comp->bpm : core::kBpmSyncReference;
+    const int speedPercent = core::clipSpeedPercent(clip, projectBpm);
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
                          (media || nativeMedia) ? speedPercent : -1, &clip);
@@ -1294,13 +1297,14 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
 /// frame does not disappear, and user settings (restart on activate, close when inactive)
 /// are never overridden here.
 void applyPlayMode(obs_source_t* source, const core::Clip& clip) {
+    // Keep the media source looping for every forward Loop clip, including trimmed ones:
+    // the UI transport drives the In/Out boundary seek, and the source must never fall
+    // into ENDED while that seek is in flight (which would stop trimmed audio playback).
     const bool wantLoop =
         clip.play_mode == core::PlayMode::Loop &&
         clip.direction == 0 &&
         (clip.transport_mode == 0 || clip.transport_mode == 1) &&
-        clip.beat_loop == 0 &&
-        clip.in_point <= 0.005f &&
-        clip.out_point <= 0.005f;
+        clip.beat_loop == 0;
     obs_data_t* settings = obs_source_get_settings(source);
     const bool curLoop = obs_data_get_bool(settings, "looping");
     const bool curClear = obs_data_get_bool(settings, "clear_on_media_end");
@@ -1460,8 +1464,7 @@ obs_source_t* acquireOutputSource(const core::Clip& clip, double now) {
         if (g_mix->comp) {
             for (size_t l = 0; l < g_mix->layers.size() && l < g_mix->comp->layers.size(); ++l) {
                 const auto& rt = g_mix->layers[l];
-                if (!rt.active || *rt.active >= g_mix->comp->layers[l].clips.size()) continue;
-                const auto& slot = g_mix->comp->layers[l].clips[*rt.active];
+                const core::Clip* slot = activeClipFor(*g_mix->comp, rt, l);
                 if (slot && slot->id == clip.id) {
                     activeOnOutput = true;
                     break;
@@ -1472,9 +1475,7 @@ obs_source_t* acquireOutputSource(const core::Clip& clip, double now) {
             for (size_t l = 0;
                  l < g_mix->program.layers.size() && l < g_mix->program.comp.layers.size(); ++l) {
                 const auto& rt = g_mix->program.layers[l];
-                if (!rt.active || *rt.active >= g_mix->program.comp.layers[l].clips.size())
-                    continue;
-                const auto& slot = g_mix->program.comp.layers[l].clips[*rt.active];
+                const core::Clip* slot = activeClipFor(g_mix->program.comp, rt, l);
                 if (slot && slot->id == clip.id) {
                     activeOnOutput = true;
                     break;
@@ -2511,17 +2512,16 @@ bool clipActiveOnOutput(uint64_t clipId) {
     if (!g_mix) return false;
     std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
     const std::vector<LayerRuntime>* layers = &g_mix->layers;
-    const std::vector<core::Layer>* compLayers = g_mix->comp ? &g_mix->comp->layers : nullptr;
+    const core::Composition* comp = g_mix->comp;
     if (g_mix->studioMode && g_mix->program.valid) {
         layers = &g_mix->program.layers;
-        compLayers = &g_mix->program.comp.layers;
+        comp = &g_mix->program.comp;
     }
-    if (!compLayers) return false;
-    const size_t count = (std::min)(layers->size(), compLayers->size());
+    if (!comp) return false;
+    const size_t count = (std::min)(layers->size(), comp->layers.size());
     for (size_t l = 0; l < count; ++l) {
         const auto& rt = (*layers)[l];
-        if (!rt.active || *rt.active >= (*compLayers)[l].clips.size()) continue;
-        const auto& slot = (*compLayers)[l].clips[*rt.active];
+        const core::Clip* slot = activeClipFor(*comp, rt, l);
         if (slot && slot->id == clipId) return true;
     }
     return false;

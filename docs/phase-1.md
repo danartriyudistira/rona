@@ -438,6 +438,37 @@ Animasi keyframe dimensi dipisahkan dari node SVG menjadi node visual terpisah
   round-trip JSON, deteksi track, status static/non-static, dan default slider base
   transform di `tests/core_model_test.cpp`).
 
+## Node Editor: mask pada Blend node - selesai
+
+Node `blend` punya input texture ketiga `mask` dan mask prosedural bawaan:
+
+- **Core** (`core/node_graph.cpp`): port `mask` (Texture) dan param `mask_scope`
+  (`output` default / `blend`), `mask_shape` (`none`, `circle`, `rect`, `linear`),
+  `mask_x`/`mask_y` (% offset dari tengah), `mask_size` (0..200%), `mask_feather`
+  (0..100%), `mask_angle` (derajat untuk linear), `mask_invert`, `mask_channel`
+  (`auto` default / `luma` / `alpha`), serta `mask_fit` (`stretch` / `cover` /
+  `contain`) untuk texture mask.
+- **Renderer** (`render/node_graph_source.cpp`):
+  - `mask_scope=output` (default): mask memotong **hasil akhir** gabungan `a + b`;
+    area luar mask transparan. `mask_scope=blend`: mask hanya membatasi kontribusi
+    `b` di atas `a`.
+  - Bentuk `circle`/`rect` dihitung per piksel dengan feather smoothstep. `linear`
+    adalah gradient/wipe satu arah mengikuti `Mask Angle` (0° = sisi kanan terlihat,
+    membesar ke kiri), dengan X/Y sebagai pusat transisi, Size sebagai skala pita,
+    Feather sebagai kelembutan; Invert membalik arah.
+  - Texture mask `mask_channel=auto` memakai alpha jika gambar punya transparansi
+    nyata (shape/PNG alpha), dan luminance murni jika gambar opaque. `luma` dan
+    `alpha` bisa dipilih manual.
+  - Jika bentuk prosedural dan input mask aktif bersamaan, keduanya dikalikan lalu
+    `mask_invert` diterapkan pada hasil akhir. Tanpa bentuk dan tanpa input mask,
+    perilaku blend sama seperti sebelumnya.
+  - `mask_fit` mengatur pemetaan texture mask ke frame (`stretch` default, `cover`,
+    `contain`; area letterbox contain dianggap mask 0).
+- **Panel node**: semua param mask otomatis muncul sebagai kontrol di panel Blend
+  dengan label `Mask Scope`, `Mask Shape`, `Mask Channel`, `Mask Fit`, dll.
+- Test: **2956 assertion / 80 test case** (termasuk cek port `mask`, default param
+  mask, migrasi channel legacy, dan seluruh suite sebelumnya lulus).
+
 ## Node Editor: polish kabel - selesai
 
 Polish kabel dan port (backlog P0-6):
@@ -922,9 +953,14 @@ Semua kontrol yang tampil di tab Clip sekarang benar-benar dipakai oleh renderer
   OBS (maksimum 200%). Sekarang memakai `speed_percent` 10–200%, playhead dikembalikan
   setelah OBS me-restart decoder, dan kontrol modulasi disembunyikan karena OBS tidak
   bisa mengubah kecepatan tanpa restart.
-- **Clock** — Timeline memakai playback native; BPM men-scrub fase beat; Slider/Manual
-  menahan frame dan mengikuti playhead trim bar. Trade-off BPM/manual/reverse/ping-pong:
-  libobs hanya bisa seek ke keyframe, jadi gerak halus bergantung pada proxy rapat.
+- **Clock** — Timeline memakai Speed; **BPM** mengikuti tempo RONA: rate audio + video =
+  `multiplier × BPM / 120` (multiplier 1 = kecepatan native di 120 BPM, clamp 0.01–2x),
+  sehingga perubahan BPM langsung mengubah kecepatan playback audio (pitch-locked via
+  stretcher) dan video (source OBS/native di-update otomatis dengan debounce + restore
+  playhead). Node graph juga menerima `bpm` terbaru untuk sinkronisasi internal; beat loop
+  memakai panjang `beats × divisi` terhadap BPM. Slider/Manual menahan frame dan mengikuti
+  playhead trim bar. Trade-off manual/reverse/ping-pong: libobs hanya bisa seek ke keyframe,
+  jadi gerak halus bergantung pada proxy rapat.
 - **Beat loop** — di Timeline sekarang memotong panjang loop sesuai `beats` × divisi
   beat; nilai Cycle ditampilkan saat beat loop aktif.
 - **Autopilot** — mengubah action tidak lagi menaikkan generation preview / merestart
@@ -1790,6 +1826,79 @@ master.
   Screenshot mixer: `docs/ref/states/audio-buses.png`.
 - Unit test: round-trip bus + layer route, perbaikan indeks di luar jangkauan, volume/pan/mute.
 
+### Audio FX pada Composition (master chain)
+
+- Tab **Composition** sekarang punya bagian **Audio FX** dengan kontrol yang sama seperti
+  **Layer Audio FX**: Add effect (Freeverb Hall, Multitap Ping-Pong Delay, Sidechain Pumper,
+  Beat Stutter, Live Granulator, Transient Shaper, Browse VST), daftar efek, VST…/GUI,
+  Remove, Up/Down, dan Bypass.
+- Efek disimpan di `Composition::audio_effects` (`visuals/composition.json` key
+  `audio_effects`) dan diproses engine di `LayerSynthEngine::renderBlock()` setelah semua
+  layer instrument, Layer Audio FX, dan voice media dijumlahkan ke master. Efek master
+  memakai BPM/beat clock yang sama; VST slot-nya `comp_fx_<index>`.
+- State VST ikut disimpan saat Save project; built-in FX punya dialog Mix (+ Stutter Wet/Chance).
+- Project lama tanpa `audio_effects` tetap kompatibel (default chain kosong).
+- Parameter VST Audio FX composition bisa di-bind ke Dashboard Rotary/Fader:
+  katalog target `dashboardEditorState()` memuat semua parameter VST (`parameters()`,
+  normalized 0..1) dengan target `comp.audiofx.<fxIndex>.param.<paramId>` dan label
+  `Composition Audio FX <n> · <nama parameter>`. Binding di Dashboard Editor
+  (Group Slider Bindings → Target Parameter) lalu diterapkan di
+  `applyDashboardTargetLocked()` lewat `VstPluginInstance::setParameter()` pada instance
+  slot `comp_fx_<fxIndex>` yang sama dengan engine (satu arah Dashboard → VST).
+- Unit test: round-trip `Composition::audio_effects` untuk built-in + VST/bypass; format
+  dan validasi target parameter VST Dashboard.
+
+### MIDI Clip: Node Instrument, node MIDI Layer, dan External MIDI Out paralel
+
+- Dropdown **Instrument** pada panel **MIDI Clip** dan panel **Layer** sekarang berisi
+  built-in synth/drum, VST, **Node Instrument (MIDI Layer -> Node Graph)**, dan None.
+  Pilihan **External MIDI Out** lama sudah dikeluarkan dari dropdown instrument.
+- Memilih **Node Instrument**:
+  - Clip MIDI murni otomatis dikonversi menjadi clip dengan source `rona_nodes` audio-only
+    (visual tetap transparan, `midi_clip` tidak berubah) berisi graph minimal
+    `MIDI Layer -> Poly Synth -> Audio Output`.
+  - Jika clip sudah memiliki node graph, graph dipertahankan dan node **MIDI Layer**
+    (`midi_layer`) ditambahkan/dihubungkan otomatis.
+  - MIDI Clip editor tetap dipakai seperti biasa; datanya dikirim ke node graph clip yang
+    sama (`setNodeGraphClipMidi`), dan node `midi_layer` di runtime membaca note clip
+    tersebut (output `midi`, `env`, `pitch`; parameter Transpose, Velocity Scale).
+  - Tombol **Node Editor** muncul di top bar MIDI Clip untuk clip node graph; clip MIDI
+    baru juga langsung dibuat dengan graph Node Instrument saat layer memakai kind `node`.
+- **MIDI Out** sekarang menjadi kontrol terpisah di panel MIDI Clip dan Layer:
+  - Dropdown device: `MIDI Out: Off`, `Default`, atau device WinMM; dropdown channel
+    `Auto` / `Ch 1..16` (`Auto` = Ch 1, atau Ch 10 saat Drum Grid).
+  - Spinbox **Offset (ms)** (-200..200) untuk kompensasi timing: nilai positif menunda
+    pengiriman MIDI Out relatif terhadap render audio (mengatasi MIDI eksternal yang
+    terdengar lebih cepat karena buffer output ASIO/OBS), nilai negatif mengirim lebih
+    awal dengan look-ahead note clip (window beat mencakup `-offset` detik ke depan,
+    cursor per layer di-reset saat clip/loop/transport/offset berubah dan mengirim All
+    Notes Off pada reset). Worker `MidiOutput` sekarang menunggu deadline penuh (tidak
+    lagi berhenti di sleep 20 ms pertama) sehingga offset dan sample-offset dihormati.
+    Data disimpan di `LayerInstrumentSpec::midi_out_offset_ms`.
+  - Berjalan paralel dengan instrument suara apa pun (VST, built-in, Node Instrument):
+    engine mengirim note yang sama ke synth/VST lokal (jika ada) dan ke external MIDI out
+    (jika enabled).
+  - Data tersimpan di `LayerInstrumentSpec` (`midi_out_enabled`, `midi_out_device`,
+    `midi_out_channel`); project lama dengan `kind == "midi_out"` dimigrasikan otomatis ke
+    instrument `none` + external MIDI out enabled.
+- Unit test: round-trip field MIDI Out paralel, migrasi project lama `midi_out`, spec node
+  `midi_layer`, graph Node Instrument, dan `ensureMidiLayerNode`.
+- Performa integrasi MIDI Clip:
+  - Drag note/velocity (`pushUndo=false`) memakai fast path: tidak memanggil
+    `syncControlsFromData()`, `setClipState()` penuh, render poster/PNG thumbnail,
+    `refreshGrid()`, atau `commitUndo` per mouse move; update node graph MIDI di-coalesce
+    sekali per tick UI, lalu commit penuh + undo + thumbnail terjadi sekali saat release.
+  - Perubahan properti (Grid, Key, Scale, Fold) sekarang langsung commit undo.
+  - Playhead canvas hanya me-repaint strip vertikal di posisi lama/baru (dirty region),
+    note/grid line di luar dirty rect dilewati; lookup baris pitch O(1), rebuild row fold
+    O(n), dan ghost-mask preview O(n) (hash set) bukan O(n²).
+  - `refreshMidiClipPanel()` tidak lagi membangun `DrumPlayerEngine` atau mem-parse
+    `NodeGraph` penuh tiap refresh: nama pad di-cache per konfigurasi dan inspeksi node
+    hanya membaca array `nodes`; `setContext()` melewati sync kontrol/canvas jika konteks
+    tidak berubah.
+  - Look-ahead MIDI Out negatif me-reset cursor saat revisi data MIDI clip aktif berubah
+    agar note edit live tidak terlewat/terkirim ganda.
+
 ### Undo / redo
 
 - Menu **Edit > Undo/Redo** dan Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y di Windows). Label menu
@@ -2010,7 +2119,12 @@ dalam satu wadah:
 - Tidak ada central widget tetap: area dock mengisi seluruh jendela, sehingga panel mana
   pun bisa mengambil posisi utama dan sisanya menyesuaikan.
 - Di dalam **Layer Control**, bar deck (`Deck 1` dan tombol `+`) berada di bawah grid clip,
-  mengikuti susunan deck di bagian bawah seperti Arena. Tinggi panel mengikuti jumlah layer
+  mengikuti susunan deck di bagian bawah seperti Arena. Berpindah deck hanya mengganti grid
+  yang tampil/diedit; clip yang sedang berjalan dari deck sebelumnya tetap diputar (video,
+  audio, MIDI, node graph, dan mirror Resolume) sampai clip di deck terpilih di-trigger pada
+  layer tersebut. Antrean quantise dari deck lama dibatalkan saat pindah deck; menghapus deck
+  yang sedang memutar clip meng-eject layer tersebut, sedangkan clip dari deck lain tetap
+  berjalan. Tinggi panel mengikuti jumlah layer
   (header + baris clip + deck); bila layer bertambah/berkurang panel ikut membesar/mengecil,
   jadi tidak ada ruang kosong antara baris layer dan deck.
 
@@ -2494,3 +2608,309 @@ browser file Resolume:
 - Verifikasi visual: video test-media 720p menampilkan Transport, Cue Points, Transition,
   Audio card, Video card, Transform; state terlipat menampilkan seluruh header + hint.
   Test: 1102 assertions / 58 test cases lulus.
+
+## Dashboard Controller (in-app panel + browser editor) - selesai
+
+Sistem Dashboard Controller terdiri dari core model, panel in-app, engine MIDI/trigger,
+performance mode, dan Dashboard Editor berbasis browser lokal.
+
+- **Core & persistensi** (`core/dashboard.{h,cpp}`, `core/model.{h,cpp}`): `DashboardConfig`
+  berisi beberapa `DashboardLayout` bernama (default `Performance`), kontrol tipe
+  `rotary`, `fader_x`, `fader_y`, `matrix_button`, `piano`, `DashboardMidiMapping`,
+  `DashboardGroupBinding` (target + min/max + curve), `DashboardMatrixTarget`
+  (`layer, column, clip_id`), dan `DashboardPianoSettings`. Semua kontrol (Rotary, Fader X,
+  Fader Y, Matrix Button) punya grid `rows` × `cols` (1x1 default; mis. 2x3 rotary atau
+  2x4 matrix) dengan `cells` row-major. Tiap cell punya label; Matrix cell punya daftar
+  target clip; Rotary/Fader cell punya `value`, `bindings` group slider, dan mapping MIDI
+  sendiri. Data legacy `actions`/field control-level otomatis dimigrasikan ke cell
+  pertama. Setiap kontrol juga punya `hide_label` untuk kompatibilitas data lama.
+  Kontrol kini dirender frameless tanpa label bawaan/frame kartu; label dibuat lewat
+  modul **Text** terpisah (`type: "text"`, field `text`, `font_size`, `text_align`
+  left/center/right, `bold`, warna) yang bisa diletakkan bebas untuk judul/label/catatan.
+  Tersimpan di `visuals/composition.json` pada key `dashboard_panel`; project
+  lama otomatis mendapat layout default. Normalisasi memperbaiki id duplikat/range,
+  ukuran cell (`rows × cols`), dan active layout invalid.
+- **Panel in-app** (`ui/dashboard_panel.{h,cpp}`, dock `Dashboard` di
+  `ui/main_window.cpp`): toolbar layout selector + status MIDI + tombol Edit in Browser
+  dan Performance Mode; canvas interaktif dengan Rotary, Fader X, Fader Y, Matrix Button,
+  dan Piano Monitor. Kontrol bisa di-drag/double-click reset; MIDI Learn/Clear mapping
+  lewat klik kanan.
+- **Engine** (`ui/main_window.cpp`): `pollDashboardMidi()` membaca `MidiInput` dengan
+  cursor sendiri untuk MIDI CC/Note (filter device/channel/nomor/invert) dan piano notes;
+  `handleDashboardControlValue()` menerapkan Group Slider binding ke target
+  Composition/Layer/Clip/effect/transform/macro; `triggerCells()` menjalankan beberapa
+  target clip sekaligus dalam satu transaksi (satu refresh, satu update Program saat
+  Studio, menghormati quantise/beat snap). Untuk Matrix Button, tombol cell punya target
+  sendiri; nomor MIDI yang berurutan dipetakan ke cell row-major mulai dari nomor mapping
+  (mis. Note 60..67 untuk grid 2x4). Rotary/Fader grid memakai nilai runtime per cell
+  (`dashboardCellKey = control.id * 256 + cellIndex`), binding dan MIDI mapping per cell;
+  nilai live dikirim dengan key per-cell ke editor. Klik kanan Matrix Button (cell mana
+  pun) di panel RONA menampilkan menu konteks dengan aksi **Capture Active Clips** untuk
+  mengganti target cell tersebut dengan semua layer di Layer Control (layer, column,
+  clip id). Layer yang tidak memiliki clip aktif/clip kosong tetap tercapture sebagai
+  target kosong (`clip_id = 0`); saat matrix button ditekan, target seperti itu
+  mengeject/mengosongkan layer tersebut sehingga kombinasi scene tetap sama. MIDI
+  Learn/Clear mapping pada menu konteks juga mengikuti cell yang diklik kanan.
+- **Performance Mode**: View → Dashboard Performance Mode (`Ctrl+Shift+F`) atau tombol
+  panel; menyembunyikan menu/toolbar/status/dock non-monitor dan menampilkan hanya
+  Preview Monitor, Composition Monitor, serta Dashboard. Exit mengembalikan layout
+  dock/toolbar sebelumnya.
+- **Dashboard Editor** (`platform/dashboard_server.{h,cpp}`, `assets/dashboard/`):
+  localhost HTTP server on-demand + halaman editor vanilla HTML/CSS/JS. Endpoint:
+  `GET /` asset editor, `GET /api/state` (config + catalog layer/column/clip + target
+  parameter + device MIDI + live values), `POST /api/dashboard` (validasi + apply live),
+  `POST /api/learn` (mulai MIDI Learn, hasil diambil polling state). Editor mendukung
+  redesign layout (drag/resize/snap grid), tambah/hapus/duplikat kontrol, layout
+  baru/duplikat/rename/delete, properti warna/label/ukuran, pemilih target parameter
+  Group Slider per binding, pengaturan grid Rotary/Fader (`Rows`/`Columns`, pemilih
+  kontrol cell, binding/MIDI/nilai per cell), pengaturan grid Matrix Button
+  (`Rows`/`Columns` + pemilih tombol cell + grid target clip per cell), palette **Text**
+  dengan editor konten/ukuran font/align/bold/warna, tampilan kontrol frameless (tanpa
+  kartu/label bawaan), MIDI learn + setting manual device/channel/CC/Note, setting
+  Piano, Export/Import JSON, dan Apply to RONA. Editor memakai proporsi padding/title
+  yang sama dengan panel in-app agar penataan layout WYSIWYG; status protocol (`protocol: 3`)
+  memperingatkan bila backend RONA yang berjalan lebih lama dari editor. Tombol
+  **Edit in Browser** di panel membuka URL editor di browser default.
+- Hook uji: `RONA_DASHBOARD_EDITOR=1` menjalankan server editor dan mencetak
+  `rona-dashboard-editor=http://127.0.0.1:<port>/` ke stderr tanpa membuka browser.
+- Verifikasi: build Release sukses, server GET index/CSS/JS 200, `GET /api/state`
+  mengembalikan 5 kontrol/42 target, `POST /api/dashboard` live apply mengganti nama layout,
+  `POST /api/learn` merespons ok, editor ter-render di Chrome headless (termasuk grid
+  Matrix 2x4 serta Rotary 2x3 + Fader 2x2 dengan nilai/label per cell), panel Dashboard
+  tampil dengan semua modul di RONA; `rona-tests` 3015 assertions / 82 test cases lulus,
+  smoke exit 0.
+
+## Resolume Link (RONA master → Resolume) — selesai
+
+- Panel **Composition → Resolume Link (Master)** dan `platform/resolume_link.{h,cpp}`:
+  - RONA menjadi master satu arah ke Resolume via **OSC UDP** (`core/resolume_osc.{h,cpp}`):
+    trigger clip per layer `/composition/layers/{layer}/clips/{clip}/connect` (1.0),
+    clear/disconnect clip saat eject/clear/geser, dan BPM lewat
+    `/composition/tempocontroller/tempo` sebagai float ternormalisasi 0..1 mengikuti
+    rentang tempo Resolume (20..500 BPM dari REST, fallback 20..500). Alamat lama
+    `/composition/tempo` dengan BPM mentah diabaikan oleh Resolume.
+  - Mendukung Resolume di mesin yang sama (`127.0.0.1`) atau mesin berbeda (host/IP LAN),
+    port OSC dan Web API dapat diatur; semua pengiriman non-blocking di UI thread.
+    Listener OSC input RONA (OSC Learn) dipindah ke port default **7001** agar port **7000**
+    bebas untuk OSC input Resolume di mesin yang sama (override `RONA_OSC_PORT`).
+  - **Fixed-max grid**: RONA membaca jumlah layer/column Resolume via REST Web API
+    (`/api/v1/composition`, fallback endpoint layers/columns) untuk kapasitas aktual; bila
+    Web API tidak tersedia memakai `Fallback grid` L×C yang diatur user. Layer/column RONA
+    dipetakan 1:1; `Clear Unused` membersihkan layer Resolume di luar jumlah layer RONA,
+    dan peringatan muncul bila grid RONA melebihi kapasitas Resolume.
+  - Snapshot diff mengirim hanya perubahan; `generation` per layer mendeteksi retrigger
+    clip yang sama, dan event trigger/clear/launchColumn juga memicu sinkronisasi langsung.
+  - Opsi: `Triggers`, `BPM`, `Clear Unused`, `Take Over` (clear semua layer Resolume saat
+    connect lalu mirror clip aktif RONA). Setting disimpan machine-local di
+    `preferences.json` bagian `resolume`; saat enabled link otomatis tersambung ulang.
+  - Unit test: encoder OSC (padding 4-byte, big-endian, typetag/float/int/string).
+  - Verifikasi runtime dengan mock UDP listener: RONA mengirim clear layer 1..16,
+    `/composition/tempo` 120.0, dan trigger clip sesuai project; `rona-tests` lulus,
+    smoke exit 0.
+
+## Audio Editor — Tahap 1 (core, model frame/beat, peak cache & analisis)
+
+- **Model** (`src/core/audio_edit.h`, `src/core/model.h/.cpp`): `Clip::audio_edit`
+  (`ClipAudioEdit`) opsional dan backward-compatible berisi region sumber berbasis frame
+  (`source_offset_frames`, `source_length_frames`, `source_frames`, `source_sample_rate`),
+  panjang beat, state warp (`warp_enabled`, `warp_mode`, `warp_bpm`, `warp_beats`,
+  `warp_play_start/end`, `warp_markers {source_frame, beat}`), `AudioAdsr` (attack/decay/
+  release beat + sustain), serta envelope volume/pan clip-local (`{beat, value, curve}`).
+  `normalizeClipAudioEdit` merapikan urutan marker/point, nilai non-finite, dan batas
+  monotonik; helper `audioWarpSourceToBeat` / `audioWarpBeatToSource` /
+  `audioWarpTempoBpm` memetakan source frame ↔ beat dan menghitung tempo dari marker.
+  Field lama (`in_point`/`out_point` detik) tetap dipertahankan; project lama tanpa key
+  `audio_edit` mendapat state default netral, dan clip default tidak menulis key tersebut.
+- **Peak/RMS cache** (`src/media/audio_peaks.{h,cpp}`): `buildAudioPeaks` membangun tabel
+  min/max/RMS linear per blok 512 frame dari PCM stereo mid di worker/non-RT; `audioPeakRange`
+  dan `queryAudioPeaks` menjawab range/kolom zoom memakai tabel blok + scan edge eksak.
+  Cache bersifat derived data dan tidak disimpan di project.
+- **Analisis tempo/transien** (`src/media/audio_analysis.{h,cpp}`): `detectTempo` memakai
+  onset-novelty log-energy (hop 10 ms) + autokorelasi dengan prior tempo 60–200 BPM
+  (pusat 120 BPM); `detectTransients` memakai envelope yang sama dengan adaptive peak-pick
+  dan gap minimum 50 ms, mengembalikan frame sumber absolut. Keduanya offline/non-RT.
+- **Verifikasi**: unit test round-trip JSON + kompatibilitas project lama, normalisasi,
+  mapping frame/beat, kurva ADSR, peak/RMS per blok/range/stereo-mid, deteksi tempo 120 BPM
+  dari klik sintetis + posisi transien/cap/silence/DC; `rona-tests` lulus
+  3181 assertions / 88 test cases.
+
+## Audio Editor — Tahap 2 (panel dasar waveform)
+
+- **Panel dock `Audio Clip`** (`src/ui/audio_clip_panel.{h,cpp}`, objectName `audioClipDock`):
+  didaftarkan di View → Panels, default layout (tab bersama Clip/MIDI Clip), dan dibuka
+  otomatis lewat double-click clip media atau menu konteks **Edit Audio Clip**. Mengedit
+  clip media yang sudah ada di cell terpilih (deck/layer/column); tidak ada perekaman.
+- **Waveform canvas**: memakai peak/RMS cache dari `media/audio_peaks` — waveform
+  min/max + RMS dari PCM 48 kHz stereo-mid, ruler beat mengikuti BPM proyek, area di luar
+  trim diredupkan, bracket In/Out yang bisa di-drag langsung, playhead live (dari engine /
+  posisi media saat clip aktif diputar), zoom `− / % / + / Fit` + scrollbar horizontal,
+  zoom dengan wheel (Shift+wheel untuk scroll), dan cache kolom waveform per rentang
+  tampilan.
+- **Decoder async**: worker thread memakai `decodeAudioCache` + `PcmClip::open` +
+  `buildAudioPeaks`; perpindahan clip membatalkan hasil lama lewat generation, sehingga
+  decode/scan tidak berjalan di UI thread.
+- **Kontrol playback**: trim In/Out numerik (detik, tersinkron dengan bracket dan legacy
+  `in_point`/`out_point`), `Reset Trim`, Gain dB (-60..+12), Pitch semitone (-24..+24
+  dipetakan ke `Clip::pitch` 0.25..4.0), Reverse (non-destruktif via `direction`), dan
+  `Reset Playback`. Perubahan bracket menulis `Clip::audio_edit` dalam frame/beat
+  (`source_offset_frames`, `source_length_frames`, `clip_length_beats`) sekaligus
+  menyinkronkan field trim detik agar jalur playback yang ada tetap berjalan.
+- **Undo/live**: drag bracket / slider meng-update model secara live; pelepasan gesture
+  memicu satu `commitUndo`, lalu grid dan inspector di-refresh. Perubahan gain/pitch/reverse
+  langsung dibaca tick engine/OBS berikutnya.
+- **Verifikasi**: build Release + `rona.exe` ter-link, `rona-tests` 3181 assertions / 88
+  test cases lulus, startup smoke (temp APPDATA + project test) berjalan tanpa crash.
+
+## Audio Editor — Tahap 3 (ADSR, envelope volume/pan, routing AudioEngine & mute native)
+
+- **Model/engine** (`src/render/audio_engine.{h,cpp}`): `AudioClipSpec` membawa `adsr`,
+  `volumeEnvelope`, `panEnvelope`, dan `clipLengthBeats`. Saat clip memakai audio editor,
+  audio thread menerapkan shaping per sampel dalam domain beat clip-local atas window trim
+  `[in, out]` (wrap untuk Loop): `gain = baseGain × adsr.gainAt(beat, lenBeats) ×
+  clamp(volumeEnvelope(beat), 0..2)` dan `pan = clamp(basePan + panEnvelope(beat), -1..1)`
+  (pan envelope bersifat aditif ke pan clip/layer). `blockStart` disimpan per blok agar
+  shaping sejajar dengan audio yang di-render stretcher (sebelum/sesudah wrap clock).
+- **Routing & mute native** (`src/ui/main_window.cpp`): clip dengan `clipUsesAudioEditor()`
+  (frame region, warp, ADSR, atau envelope) selalu masuk `pending` AudioEngine walau speed 1x;
+  clip legacy tanpa state editor tetap di jalur native OBS. Selama engine memegang clip
+  (pending/decoded), audio native OBS di-mute (`native muted clip=... (stretcher owns)`;
+  log `out clip=... edit=1 muted=1`). Scene hash engine memasukkan ADSR, `clipLengthBeats`,
+  dan seluruh point volume/pan envelope sehingga edit live dikirim sebagai scene baru tanpa
+  me-restart voice/clock (voice hanya dibangun ulang bila path/sumber media berubah).
+- **Panel `Audio Clip`** (`src/ui/audio_clip_panel.{h,cpp}`): tab mode `Sample | Envelope |
+  ADSR` dengan sidebar `QStackedWidget` per mode.
+  - **Envelope**: pilih target `Volume (0..1)` atau `Pan (-1..+1)`; klik waveform untuk
+    menambah point, drag untuk menggeser beat/value (dibatasi point tetangga), klik kanan
+    point untuk menghapus, tombol `Clear Envelope`. Kurva menggambar interpolasi point
+    (`audioEnvelopeValue`, curve = exponent `exp2(curve)`); preview live saat drag, satu undo
+    saat release.
+  - **ADSR**: Attack/Decay/Release dalam beat clip-local (0..64), Sustain 0..1, `Reset ADSR`
+    (semua nol + sustain 1.0 = identity); nilai di-`fitted(clipLengthBeats)`; kurva ADSR
+    digambar overlay di waveform; live saat spinbox berubah, commit undo saat editing selesai.
+  - Mode `Sample` mempertahankan trim bracket, Gain/Pitch/Reverse, dan semua kontrol Tahap 2.
+- **Unit test**: `audioEnvelopeValue` (hold sebelum/sesudah point, interpolasi linear, curve,
+  beat NaN, point beat sama), `clipUsesAudioEditor` (default false; tiap field mengaktifkan),
+  dan kombinasi ADSR × volume envelope serta pan aditif.
+- **Verifikasi**: `rona-tests` **3209 assertions / 88 test cases** lulus; build Release
+  `rona.exe` ter-link. Runtime dengan fixture 4 s (440 Hz 2 s + 880 Hz 2 s, 48 kHz stereo),
+  proyek trim 4 beat @120 BPM:
+  - Clip ber-audio-editor: engine decode ok, `voices=1`, `muted=1`/`edit=1` di seluruh
+    log; dump engine cocok dengan volume envelope linear (max rel error 4.7%, 123 window),
+    pan envelope menyapu L→R sesuai `pan = beat/2 - 1`, trim loop tetap 440 Hz di loop ke-2
+    (bukan 880 Hz), dan kombinasi ADSR + pan envelope mengikuti beat clip-local (mean rel
+    error 2.6%; offset awal hanya karena voice seat di playhead media saat decode pertama
+    masih pending — perilaku engine yang sama dengan clip stretch lain).
+  - Clip legacy tanpa `audio_edit`: `edit=0 muted=0`, `voices=0`, dump engine senyap (native
+    OBS tetap memegang audio).
+  - Edit live saat clip diputar (UIA ke panel): Sustain 0.5→0.15 langsung mengubah amplitudo
+    sustain 0.25→0.075 tanpa reset clock (loop 2 s tetap, playhead lanjut); Clear pan envelope
+    membuat L/R kembali identik (mulai 1 window transisi, lalu |L−R| < 0.001) sementara ADSR
+    tetap aktif; Out 2.0→1.0 s langsung memendekkan periode loop menjadi 1.0 s (peak/wrap
+    berulang tiap 1 s) dan menghitung ulang `clip_length_beats`; `voices=1` kontinu tanpa
+    restart di log audio. Catatan: voice yang di-seat saat decode pertama masih pending
+    mengikuti playhead media saat itu (bisa melewati head clip); panel memakai cache decode
+    yang sama (`decodeAudioCache`) sehingga membuka editor lebih dulu menghangatkan cache.
+
+
+## Audio Editor ? Tahap 4 (warp markers, tempo/transient detection, warp cache & playback)
+
+- **Helper warp di core** (`src/core/audio_edit.h`): `audioWarpValid` (warp aktif + >=2 marker
+  dengan rentang source/beat valid), `audioWarpPlayEnd`/`audioWarpPlayLen`/
+  `audioWarpPlayedSourceRange` (window beat yang diputar -> rentang frame sumber),
+  `audioWarpTempoMarkers` + `audioWarpInitFromRange` (dua anchor dari region sumber pada
+  BPM tertentu), `audioWarpSetBpm` (mengubah tempo clip dengan menskalakan beat marker +
+  window sehingga anchor audio tetap), dan `audioWarpPinTransients` (memasang marker di
+  setiap transien, beat di-snap ke grid 1/4 beat / 1/16 note, endpoint anchor dipertahankan,
+  cap 64 marker).
+- **Warp cache renderer** (`src/media/audio_warp.{h,cpp}`, target `rona-audio`):
+  `WarpRenderParams` + `warpCacheKey` (FNV-1a atas path, mode, marker, window, BPM, pitch,
+  sample rate) dan `renderWarpCache` -> `WarpedPcm` (PcmReader planar 48 kHz stereo).
+  Panjang output = `windowBeats ? 60/BPM ? 48000`; tiap segmen antar-marker di-render
+  konstan dengan `StretchVoice` (Bungee) paralel per segmen, `speed = sourceSeconds /
+  outputSeconds`; mode `stretch` menjaga pitch (pitch clip di-bake), mode `re-pitch`
+  memakai `pitch = clipPitch ? speed` (varispeed). Segmen bersebelahan di-crossfade
+  192 frame (~4 ms) di sekitar batas marker; segmen tanpa rentang sumber ditulis senyap;
+  window diputar `[warp_play_start, warp_play_end]`; batas aman 15 menit per clip. Cache
+  adalah derived data di memori dan tidak pernah disimpan ke project.
+- **Engine & routing** (`src/render/audio_engine.{h,cpp}`, `src/ui/main_window.cpp`):
+  `AudioClipSpec` membawa field warp (mode, marker, playStart/End, warpBeats, projectBpm,
+  warpPitch). Decoder thread (setelah decode PCM sumber) membangun warp cache di background
+  (`rona-audio warp ... -> ok` saat `RONA_AUDIO_LOG`), lookup berdasarkan cache key;
+  `warpStatusLocked` menahan `pending` (audio native OBS tetap mute) selama sumber/cache
+  belum siap, dan gagal 2x membersihkan pending agar fallback ke native. `setScene`
+  memangkas cache/request lama yang tidak lagi diinginkan sehingga drag marker tidak
+  menumpuk memori. Voice warp memutar cache lewat jalur voice biasa (loop/bounce/once,
+  reverse, ADSR/envelope dengan `clipLengthBeats = playLen`); edit marker/window/mode/BPM
+  live memicu render cache baru sementara cache lama tetap terdengar, lalu swap di tempat
+  tanpa me-reset clock. Log `out clip=...` mendapat field `warp=`. Scene hash memuat seluruh
+  field warp + `projectBpm` sehingga perubahan BPM/edit warp memicu scene baru.
+- **Panel `Audio Clip` ? tab `Warp`** (`src/ui/audio_clip_panel.{h,cpp}`):
+  - Kontrol: `Enable Warp`, mode `Stretch (pitch lock)` / `Re-pitch (varispeed)`, `Tempo`
+    BPM (20..400; mengubah tempo menskalakan marker/window, atau membangun marker dari
+    region trim saat belum ada map), `Detect Tempo`, `To Transients`, `Start`/`End` (beat,
+    trim window warp), `Reset Window`, dan label info/status marker.
+  - **Deteksi background**: worker thread panel yang sama juga menjalankan
+    `detectTempo`/`detectTransients` (`media/audio_analysis`) atas region trim aktif, dengan
+    generation check agar hasil clip lama diabaikan. `Detect Tempo` mengisi `warp_bpm`,
+    mengaktifkan warp, dan membuat dua anchor marker; `To Transients` memakai map yang ada
+    (atau otomatis deteksi tempo dulu) lalu mem-pin transien ke marker grid-snapped.
+  - **Canvas mode Warp**: waveform tetap dalam waktu sumber, ruler beat digambar melalui
+    peta marker (grid mengikuti hasil warp), marker tampil sebagai flag amber dengan label
+    beat, window putar `[start,end]` sebagai bracket cyan yang bisa di-drag; klik strip
+    atas menambah marker pada beat terpetakan, drag marker menggeser `source_frame`
+    (dibatasi tetangga), klik kanan marker interior menghapus; semua gestur live-update
+    dan commit satu undo saat dilepas. Pan/zoom/scroll tetap sama; playhead engine (detik
+    cache) dipetakan balik ke beat lalu frame sumber. Overlay envelope/ADSR pada mode
+    terkait memakai rentang window warp dan domain beat `playLen`.
+- **Unit test**: helper warp (init/valid/trim/scale tempo/pin transients+cap), renderer
+  cache (speed 1 & 0.5, `stretch` vs `re-pitch` frekuensi, window trim, marker piecewise
+  dengan burst pada beat yang benar, cache key sensitif, input invalid, pembacaan planar
+  + out-of-range). Total **3293 assertions / 90 test cases** lulus.
+- **Verifikasi runtime**:
+  - Fixture 4 s (440 Hz 2 s + 880 Hz 2 s), marker `0 -> beat 0`, `192000 -> beat 4` @120 BPM
+    (4 beat = 2 s): mode `stretch` memutar loop 2 s dengan 440 Hz lalu 880 Hz (pitch tetap);
+    mode `re-pitch` memutar 880 Hz lalu 1760 Hz (pitch ikut speed 2x); window `[1,3]` beat
+    memutar loop 1 s 440 Hz -> 880 Hz. Semua kasus: `rona-audio warp ... -> ok`, log
+    `edit=1 warp=1 muted=1`, `voices=1` kontinu, peak ~0.5, loop berulang benar.
+  - UIA ke panel pada fixture klik 120 BPM (4 s = 8 beat): tab Warp menampilkan seluruh
+    kontrol; `Detect Tempo` menghasilkan `Tempo terdeteksi: 120.0 BPM`, Enable Warp on,
+    Start/End 0..8 beat, cache dibangun dan log berubah ke `warp=1 muted=1`; `To Transients`
+    memasang 7 transien sebagai marker dan cache di-render ulang; edit `End` live memicu
+    render cache baru dengan `voices=1` tetap kontinu (tanpa restart).
+
+
+## Audio Editor ? Tahap 5 (polish & verifikasi akhir)
+
+- **Panel Warp**: label info kini menampilkan ringkasan live (jumlah marker, total beat,
+  window loop, BPM clip) dan baris status deteksi di bawahnya, sehingga status
+  `Tempo terdeteksi` / `N transien dipasang` tidak lagi menutupi ringkasan saat marker
+  atau window diubah; seluruh kontrol Warp (Enable, mode, Tempo, tombol deteksi, Start/End,
+  Reset Window) diberi tooltip.
+- **Project archive round-trip**: unit test baru menyimpan/memuat `.rona` berisi clip dengan
+  `audio_edit` lengkap (warp enabled/mode re-pitch/BPM/window 4 marker, ADSR, volume/pan
+  envelope, legacy trim detik, pitch) plus media terpaket, lalu memverifikasi seluruh field,
+  `audioWarpValid`/`audioWarpPlayLen`, ekstraksi media, dan rewrite `settings.local_file`.
+  Total **3316 assertions / 91 test cases** lulus.
+- **Verifikasi runtime**: screenshot dock `Audio Clip` tab Warp menampilkan seluruh kontrol
+  dan legend tanpa terpotong, ruler beat terpetakan marker (0..4 beat), flag marker amber
+  berlabel beat, bracket window cyan, dan playhead engine terpetakan ke frame sumber
+  (berjalan 1.74/4.00 s). Mengubah Tempo 60?120 BPM lewat kontrol spin menskalakan marker
+  dan window 4?8 beat secara live serta memicu render ulang warp cache dengan log engine
+  tetap `voices=1 edit=1 warp=1 muted=1`. Undo/redo memakai jalur snapshot yang sama
+  (`commitUndo` pada akhir gestur/edit + poll timer untuk edit keyboard).
+
+- **Uji interaksi mouse/keyboard nyata** (window aktif, event lewat `user32` + UIA):
+  klik strip atas menambah marker (3?4 marker, cache di-render ulang); klik kanan marker
+  interior menghapus (4?3?2), klik kanan marker endpoint tidak menghapus; drag marker tengah
+  dari sumber ~2 s ke ~1 s memindahkan anchor dan audio engine berubah sesuai peta baru
+  (loop 2 s: 440 Hz ~1.33 s lalu 880 Hz ~0.67 s per loop, terverifikasi dari dump);
+  drag bracket kanan 4?3 beat dan bracket kiri 0?1 beat mengubah Start/End/loop live;
+  pilih `Re-pitch (varispeed)` lewat popup combo mengubah mode + rebuild cache; edit Tempo
+  lewat keyboard (60?90) menskalakan marker/window 4?6 beat; tombol `Reset Window` kembali
+  ke loop 0?4 beat; toggle `Enable Warp` off/on menampilkan `Warp off ? 3 marker tersimpan`
+  dan log beralih `warp=0`?`warp=1`; Ctrl+Z/Ctrl+Y membatalkan/mengulang edit bracket,
+  mode, drag marker, dan edit tempo (saat fokus di canvas/main window; QDoubleSpinBox
+  memegang Ctrl+Z untuk undo teks selama fokus di field). Sepanjang sesi 267/267 baris
+  `out clip` tetap `edit=1 muted=1`, `voices=1` kontinu (1 baris awal `voices=0` sebelum
+  trigger), semua build warp `-> ok`. Canvas diberi objectName/accessibleName
+  `audioClipCanvas` untuk aksesibilitas & pengujian.

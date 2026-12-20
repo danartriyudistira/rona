@@ -1,0 +1,409 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace rona::core {
+
+/// A warp anchor tying a source position (frame-accurate, in the decoded file's
+/// timeline) to a musical beat inside the clip. Consecutive markers bound a segment
+/// stretched independently to its beat span.
+struct AudioWarpMarker {
+    double source_frame = 0.0;
+    double beat = 0.0;
+
+    bool operator==(const AudioWarpMarker&) const = default;
+};
+
+/// One point of a clip-local volume/pan envelope. `beat` is relative to the clip start,
+/// `value` is in the parameter's native domain (volume linear gain, pan -1..1), and
+/// `curve` is the segment shape toward the next point.
+struct AudioEnvelopePoint {
+    double beat = 0.0;
+    float value = 0.0f;
+    float curve = 0.0f;
+
+    bool operator==(const AudioEnvelopePoint&) const = default;
+};
+
+/// Clip-local amplitude shape in played beats. `identity` plays the clip unshaped.
+struct AudioAdsr {
+    double attack_beats = 0.0;
+    double decay_beats = 0.0;
+    double release_beats = 0.0;
+    float sustain = 1.0f;
+
+    bool operator==(const AudioAdsr&) const = default;
+
+    bool isIdentity() const {
+        return attack_beats <= 0.0 && decay_beats <= 0.0 && release_beats <= 0.0 &&
+               sustain >= 1.0f;
+    }
+
+    /// Gain at clip-local beat `localBeat` of a clip `lengthBeats` long. Matches the
+    /// shape later applied by the audio engine: attack ramps 0 -> 1 when a decay
+    /// follows (straight to sustain when decay is 0), decay falls to sustain, release
+    /// fades to 0 over the final `release_beats`.
+    double gainAt(double localBeat, double lengthBeats) const {
+        const auto sane = [](double v) { return std::isfinite(v) ? std::max(0.0, v) : 0.0; };
+        const double attack = sane(attack_beats);
+        const double decay = sane(decay_beats);
+        const double release = sane(release_beats);
+        const double sus = std::clamp(std::isfinite(sustain) ? static_cast<double>(sustain) : 1.0,
+                                      0.0, 1.0);
+        const double length = std::isfinite(lengthBeats) ? std::max(0.0, lengthBeats) : 0.0;
+        const double t = std::isfinite(localBeat) ? std::max(0.0, localBeat) : 0.0;
+
+        double g = sus;
+        if (decay <= 0.0) {
+            if (attack > 0.0 && t < attack) g = sus * (t / attack);
+        } else if (t < attack) {
+            g = attack > 0.0 ? t / attack : 0.0;
+        } else if (t < attack + decay) {
+            g = 1.0 - (1.0 - sus) * ((t - attack) / decay);
+        }
+        if (release > 0.0 && length > 0.0 && t > length - release)
+            g *= std::max(0.0, (length - t) / release);
+        return std::clamp(g, 0.0, 1.0);
+    }
+
+    /// Clamp the stages so attack+decay and release fit inside `lengthBeats`.
+    AudioAdsr fitted(double lengthBeats) const {
+        AudioAdsr a = *this;
+        const double len = std::isfinite(lengthBeats) ? std::max(0.0, lengthBeats) : 0.0;
+        a.sustain = std::clamp(std::isfinite(a.sustain) ? a.sustain : 1.0f, 0.0f, 1.0f);
+        a.attack_beats = std::clamp(std::isfinite(a.attack_beats) ? a.attack_beats : 0.0, 0.0, len);
+        a.decay_beats = std::clamp(std::isfinite(a.decay_beats) ? a.decay_beats : 0.0, 0.0,
+                                   len - a.attack_beats);
+        a.release_beats = std::clamp(std::isfinite(a.release_beats) ? a.release_beats : 0.0, 0.0,
+                                     len - a.attack_beats - a.decay_beats);
+        return a;
+    }
+};
+
+/// Non-destructive audio-editor state for one clip.
+///
+/// Canonical editor geometry is frame/beat:
+/// - unwarped clips play source frames [source_offset_frames, +source_length_frames)
+///   (source_length_frames == 0 means to the end of the file);
+/// - warped clips map warp_markers between source frames and clip-local beats, with
+///   an optional played window [warp_play_start, warp_play_end] in beats.
+/// Existing Clip::in_point / out_point stay in seconds for legacy projects and are
+/// converted at the editor boundary; peak/warp caches are derived data and never stored.
+struct ClipAudioEdit {
+    double source_sample_rate = 0.0;
+    int64_t source_frames = 0;
+    double source_offset_frames = 0.0;
+    int64_t source_length_frames = 0; ///< 0 means to end of file
+    double clip_length_beats = 0.0;
+
+    bool warp_enabled = false;
+    std::string warp_mode = "stretch"; ///< "stretch" (Bungee pitch-locked) or "re-pitch"
+    double warp_bpm = 0.0;             ///< clip's own/detected tempo; 0 = unknown
+    double warp_beats = 0.0;           ///< total warped length in beats; last marker wins
+    double warp_play_start = 0.0;
+    double warp_play_end = 0.0; ///< 0 = whole warp
+    std::vector<AudioWarpMarker> warp_markers;
+
+    AudioAdsr adsr;
+    std::vector<AudioEnvelopePoint> volume_envelope;
+    std::vector<AudioEnvelopePoint> pan_envelope;
+
+    bool operator==(const ClipAudioEdit&) const = default;
+};
+
+/// Clamp/normalize editor state read from a project or edited by a gesture.
+inline void normalizeClipAudioEdit(ClipAudioEdit& edit) {
+    const auto finiteOr = [](double value, double fallback) {
+        return std::isfinite(value) ? value : fallback;
+    };
+    edit.source_sample_rate = std::max(0.0, finiteOr(edit.source_sample_rate, 0.0));
+    edit.source_frames = std::max<int64_t>(0, edit.source_frames);
+    edit.source_offset_frames = std::max(0.0, finiteOr(edit.source_offset_frames, 0.0));
+    edit.source_length_frames = std::max<int64_t>(0, edit.source_length_frames);
+    edit.clip_length_beats = std::max(0.0, finiteOr(edit.clip_length_beats, 0.0));
+    if (edit.warp_mode.empty()) edit.warp_mode = "stretch";
+    edit.warp_bpm = std::max(0.0, finiteOr(edit.warp_bpm, 0.0));
+    edit.warp_beats = std::max(0.0, finiteOr(edit.warp_beats, 0.0));
+    edit.warp_play_start = std::max(0.0, finiteOr(edit.warp_play_start, 0.0));
+    edit.warp_play_end = std::max(0.0, finiteOr(edit.warp_play_end, 0.0));
+
+    auto& markers = edit.warp_markers;
+    markers.erase(std::remove_if(markers.begin(), markers.end(),
+                                 [](const AudioWarpMarker& m) {
+                                     return !std::isfinite(m.source_frame) ||
+                                            !std::isfinite(m.beat);
+                                 }),
+                  markers.end());
+    for (auto& m : markers) {
+        m.source_frame = std::max(0.0, m.source_frame);
+        m.beat = std::max(0.0, m.beat);
+    }
+    std::stable_sort(markers.begin(), markers.end(),
+                     [](const AudioWarpMarker& a, const AudioWarpMarker& b) {
+                         return a.source_frame < b.source_frame;
+                     });
+    double prevBeat = 0.0;
+    for (auto& m : markers) {
+        if (m.beat < prevBeat) m.beat = prevBeat;
+        prevBeat = m.beat;
+    }
+    if (markers.size() >= 2) edit.warp_beats = markers.back().beat;
+    if (edit.warp_beats > 0.0) {
+        edit.warp_play_start = std::clamp(edit.warp_play_start, 0.0,
+                                          std::max(0.0, edit.warp_beats - 0.05));
+        if (edit.warp_play_end > 0.0)
+            edit.warp_play_end = std::clamp(edit.warp_play_end,
+                                            edit.warp_play_start + 0.05, edit.warp_beats);
+    }
+
+    const auto sanitizeEnvelope = [](std::vector<AudioEnvelopePoint>& points) {
+        points.erase(std::remove_if(points.begin(), points.end(),
+                                    [](const AudioEnvelopePoint& p) {
+                                        return !std::isfinite(p.beat) || !std::isfinite(p.value) ||
+                                               !std::isfinite(p.curve);
+                                    }),
+                     points.end());
+        for (auto& p : points) p.beat = std::max(0.0, p.beat);
+        std::stable_sort(points.begin(), points.end(),
+                         [](const AudioEnvelopePoint& a, const AudioEnvelopePoint& b) {
+                             return a.beat < b.beat;
+                         });
+    };
+    sanitizeEnvelope(edit.volume_envelope);
+    sanitizeEnvelope(edit.pan_envelope);
+
+    const auto saneAdsr = [](double v) { return std::isfinite(v) ? std::max(0.0, v) : 0.0; };
+    edit.adsr.attack_beats = saneAdsr(edit.adsr.attack_beats);
+    edit.adsr.decay_beats = saneAdsr(edit.adsr.decay_beats);
+    edit.adsr.release_beats = saneAdsr(edit.adsr.release_beats);
+    edit.adsr.sustain = std::clamp(std::isfinite(edit.adsr.sustain) ? edit.adsr.sustain : 1.0f,
+                                   0.0f, 1.0f);
+}
+
+/// Piecewise-linear source frame -> clip beat mapping. Clamps outside the marker range.
+inline double audioWarpSourceToBeat(const std::vector<AudioWarpMarker>& markers,
+                                     double sourceFrame) {
+    if (markers.empty()) return 0.0;
+    if (sourceFrame <= markers.front().source_frame || markers.size() == 1)
+        return markers.front().beat;
+    for (size_t i = 1; i < markers.size(); ++i) {
+        const AudioWarpMarker& a = markers[i - 1];
+        const AudioWarpMarker& b = markers[i];
+        if (sourceFrame <= b.source_frame) {
+            const double span = b.source_frame - a.source_frame;
+            if (span <= 0.0) return b.beat;
+            const double t = std::clamp((sourceFrame - a.source_frame) / span, 0.0, 1.0);
+            return a.beat + (b.beat - a.beat) * t;
+        }
+    }
+    return markers.back().beat;
+}
+
+/// Piecewise-linear clip beat -> source frame mapping. Clamps outside the marker range.
+inline double audioWarpBeatToSource(const std::vector<AudioWarpMarker>& markers, double beat) {
+    if (markers.empty()) return 0.0;
+    if (beat <= markers.front().beat || markers.size() == 1)
+        return markers.front().source_frame;
+    for (size_t i = 1; i < markers.size(); ++i) {
+        const AudioWarpMarker& a = markers[i - 1];
+        const AudioWarpMarker& b = markers[i];
+        if (beat <= b.beat) {
+            const double span = b.beat - a.beat;
+            if (span <= 0.0) return b.source_frame;
+            const double t = std::clamp((beat - a.beat) / span, 0.0, 1.0);
+            return a.source_frame + (b.source_frame - a.source_frame) * t;
+        }
+    }
+    return markers.back().source_frame;
+}
+
+/// Effective recorded tempo of a warp marker map: how many beats the source spans per
+/// minute at `sampleRate`. Returns 0 when the map cannot yield a tempo.
+inline double audioWarpTempoBpm(const std::vector<AudioWarpMarker>& markers, double sampleRate) {
+    if (markers.size() < 2 || !(sampleRate > 0.0)) return 0.0;
+    const double frames = markers.back().source_frame - markers.front().source_frame;
+    const double beats = markers.back().beat - markers.front().beat;
+    if (!(frames > 0.0) || !(beats > 0.0)) return 0.0;
+    return beats * 60.0 * sampleRate / frames;
+}
+
+/// True when the clip carries usable warp geometry: at least two markers spanning
+/// source frames and musical beats, with warp switched on.
+inline bool audioWarpValid(const ClipAudioEdit& edit) {
+    if (!edit.warp_enabled || edit.warp_markers.size() < 2) return false;
+    const AudioWarpMarker& first = edit.warp_markers.front();
+    const AudioWarpMarker& last = edit.warp_markers.back();
+    return std::isfinite(first.source_frame) && std::isfinite(first.beat) &&
+           std::isfinite(last.source_frame) && std::isfinite(last.beat) &&
+           last.source_frame > first.source_frame && last.beat > first.beat;
+}
+
+/// Effective end beat of the warped played window. `warp_play_end == 0` (or a value
+/// that no longer exceeds the start) means whole warp.
+inline double audioWarpPlayEnd(const ClipAudioEdit& edit) {
+    if (edit.warp_markers.empty()) return std::max(0.0, edit.warp_beats);
+    const double total = edit.warp_markers.back().beat > 0.0
+                             ? edit.warp_markers.back().beat
+                             : std::max(0.0, edit.warp_beats);
+    const double start = std::clamp(edit.warp_play_start, 0.0, total);
+    double end = edit.warp_play_end;
+    if (!(end > start + 0.05) || end > total) end = total;
+    return std::max(start, end);
+}
+
+/// Length of the warped played window in beats.
+inline double audioWarpPlayLen(const ClipAudioEdit& edit) {
+    const double start = std::clamp(edit.warp_play_start, 0.0,
+                                    edit.warp_markers.empty()
+                                        ? std::max(0.0, edit.warp_beats)
+                                        : edit.warp_markers.back().beat);
+    return std::max(0.0, audioWarpPlayEnd(edit) - start);
+}
+
+/// Played source frame range [start, end) for a warped clip.
+inline bool audioWarpPlayedSourceRange(const ClipAudioEdit& edit, double& startFrame,
+                                       double& endFrame) {
+    if (edit.warp_markers.size() < 2) return false;
+    const double total = edit.warp_markers.back().beat;
+    const double start = std::clamp(edit.warp_play_start, 0.0, total);
+    const double end = audioWarpPlayEnd(edit);
+    if (!(end > start)) return false;
+    startFrame = audioWarpBeatToSource(edit.warp_markers, start);
+    endFrame = audioWarpBeatToSource(edit.warp_markers, end);
+    if (endFrame < startFrame) std::swap(startFrame, endFrame);
+    return endFrame > startFrame;
+}
+
+/// Two anchors spanning [startFrame, endFrame) at `bpm`, so the region's own tempo
+/// maps linearly onto clip beats.
+inline std::vector<AudioWarpMarker> audioWarpTempoMarkers(double startFrame, double endFrame,
+                                                          double sampleRate, double bpm) {
+    if (!(sampleRate > 0.0) || !(bpm > 0.0) || !(endFrame > startFrame) ||
+        !std::isfinite(startFrame) || !std::isfinite(endFrame) || !std::isfinite(bpm))
+        return {};
+    const double beats = (endFrame - startFrame) / sampleRate * bpm / 60.0;
+    if (!(beats > 0.0)) return {};
+    return {{startFrame, 0.0}, {endFrame, beats}};
+}
+
+/// Initialise warp state from a source frame region at `bpm` (warp enabled, whole
+/// region played).
+inline bool audioWarpInitFromRange(ClipAudioEdit& edit, double startFrame, double endFrame,
+                                   double sampleRate, double bpm) {
+    std::vector<AudioWarpMarker> markers = audioWarpTempoMarkers(startFrame, endFrame, sampleRate, bpm);
+    if (markers.size() < 2) return false;
+    edit.warp_enabled = true;
+    if (edit.warp_mode.empty()) edit.warp_mode = "stretch";
+    edit.warp_bpm = bpm;
+    edit.warp_markers = std::move(markers);
+    edit.warp_beats = edit.warp_markers.back().beat;
+    edit.warp_play_start = 0.0;
+    edit.warp_play_end = 0.0;
+    normalizeClipAudioEdit(edit);
+    return true;
+}
+
+/// Change the clip's own tempo. Existing markers / played window scale their beats by
+/// the tempo ratio so source anchors stay on the same audio. Returns false when there
+/// was no usable marker map to scale (caller can rebuild from a region).
+inline bool audioWarpSetBpm(ClipAudioEdit& edit, double newBpm) {
+    if (!(newBpm > 0.0) || !std::isfinite(newBpm)) return false;
+    const bool scale = edit.warp_markers.size() >= 2 && edit.warp_bpm > 0.0 &&
+                       std::isfinite(edit.warp_bpm);
+    if (scale) {
+        const double ratio = newBpm / edit.warp_bpm;
+        if (std::fabs(ratio - 1.0) > 1e-12) {
+            for (AudioWarpMarker& marker : edit.warp_markers) marker.beat *= ratio;
+            edit.warp_beats *= ratio;
+            edit.warp_play_start *= ratio;
+            if (edit.warp_play_end > 0.0) edit.warp_play_end *= ratio;
+        }
+        edit.warp_bpm = newBpm;
+        normalizeClipAudioEdit(edit);
+    }
+    return scale;
+}
+
+/// Build a marker map pinning detected transients to beat positions from `base` (the
+/// anchor map gives source -> beat). Beats snap to `gridBeats`; endpoints of `base`
+/// are preserved and interior markers are replaced by the pinned transients.
+inline std::vector<AudioWarpMarker> audioWarpPinTransients(
+    const std::vector<AudioWarpMarker>& base, std::vector<double> transientFrames,
+    double gridBeats = 0.25, size_t maxMarkers = 64) {
+    if (base.size() < 2) return base;
+    const AudioWarpMarker first = base.front();
+    const AudioWarpMarker last = base.back();
+    if (!(last.source_frame > first.source_frame) || !(last.beat > first.beat)) return base;
+    if (!(gridBeats > 0.0) || maxMarkers < 3) gridBeats = 0.25;
+    if (maxMarkers < 3) maxMarkers = 3;
+    std::sort(transientFrames.begin(), transientFrames.end());
+    std::vector<AudioWarpMarker> result;
+    result.reserve(std::min(maxMarkers, transientFrames.size() + 2));
+    result.push_back(first);
+    const size_t interiorCap = maxMarkers - 2;
+    double lastBeat = first.beat;
+    for (double frame : transientFrames) {
+        if (!std::isfinite(frame)) continue;
+        if (frame <= first.source_frame + 1.0 || frame >= last.source_frame - 1.0) continue;
+        double beat = std::round(audioWarpSourceToBeat(base, frame) / gridBeats) * gridBeats;
+        if (beat <= lastBeat + 1e-4 || beat >= last.beat - 1e-4) continue;
+        if (result.back().source_frame >= frame - 1.0) continue;
+        result.push_back({frame, beat});
+        lastBeat = beat;
+        if (result.size() - 1 >= interiorCap) break;
+    }
+    result.push_back(last);
+    return result;
+}
+
+/// True when the clip carries audio-editor state that requires the RONA audio engine to
+/// own its audio (trim frame region, ADSR, clip envelopes, or warp). Untouched legacy clips
+/// stay on the native OBS playback path.
+inline bool clipUsesAudioEditor(const ClipAudioEdit& edit) {
+    return edit.source_frames > 0 || edit.source_offset_frames > 0.0 ||
+           edit.source_length_frames > 0 || edit.warp_enabled || !edit.warp_markers.empty() ||
+           !edit.adsr.isIdentity() || !edit.volume_envelope.empty() ||
+           !edit.pan_envelope.empty();
+}
+
+/// Evaluates a clip-local envelope at `beat`. Before the first point / after the last point
+/// the nearest value holds; an empty envelope returns `fallback`. The segment's starting
+/// point `curve` shapes interpolation (0 = linear).
+inline float audioEnvelopeValue(const std::vector<AudioEnvelopePoint>& points, double beat,
+                                float fallback) {
+    if (points.empty()) return fallback;
+    if (!std::isfinite(beat)) return fallback;
+    if (beat <= points.front().beat) return points.front().value;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const AudioEnvelopePoint& a = points[i - 1];
+        const AudioEnvelopePoint& b = points[i];
+        if (beat <= b.beat) {
+            const double span = b.beat - a.beat;
+            if (span <= 1e-12) return b.value;
+            double t = std::clamp((beat - a.beat) / span, 0.0, 1.0);
+            const double curve = std::clamp(static_cast<double>(a.curve), -2.0, 2.0);
+            if (std::fabs(curve) > 1e-6) t = std::pow(t, std::exp2(curve));
+            return static_cast<float>(static_cast<double>(a.value) +
+                                      (static_cast<double>(b.value) - a.value) * t);
+        }
+    }
+    return points.back().value;
+}
+
+// JSON (de)serializers live in model.cpp with the rest of the project model.
+void to_json(nlohmann::json& j, const AudioWarpMarker& v);
+void from_json(const nlohmann::json& j, AudioWarpMarker& v);
+void to_json(nlohmann::json& j, const AudioEnvelopePoint& v);
+void from_json(const nlohmann::json& j, AudioEnvelopePoint& v);
+void to_json(nlohmann::json& j, const AudioAdsr& v);
+void from_json(const nlohmann::json& j, AudioAdsr& v);
+void to_json(nlohmann::json& j, const ClipAudioEdit& v);
+void from_json(const nlohmann::json& j, ClipAudioEdit& v);
+
+} // namespace rona::core

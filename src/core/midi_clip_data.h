@@ -46,7 +46,7 @@ struct MidiClipData {
 /// this single shared instrument instance without reloading on clip switches.
 struct LayerInstrumentSpec {
     /// "none", "drum_player", "drum_synth", "model_d", "wavetable",
-    /// "poly_synth", "karplus_strong", "metallic", or "vst"
+    /// "poly_synth", "karplus_strong", "metallic", "vst", or "node"
     std::string kind = "none";
     std::string plugin_path; ///< filesystem path to .vst3 or .dll when kind == "vst"
     std::string plugin_name; ///< display name of loaded VST plugin
@@ -55,7 +55,15 @@ struct LayerInstrumentSpec {
     std::string state_b64;   ///< Base64 binary chunk state for VST preset persistence
     bool bypass = false;
     float gain = 1.0f;       ///< 0..2 linear instrument output trim
-    int midi_channel = 0;    ///< 0 = Omni, 1..16 = specific MIDI channel
+    int midi_channel = 0;    ///< 0 = Omni, 1..16 = specific MIDI input channel
+    /// Parallel External MIDI Out (independent of the sound instrument above): every note
+    /// from this Layer's MIDI Clips is also sent to the selected WinMM output device.
+    bool midi_out_enabled = false;
+    std::string midi_out_device; ///< empty / "default" = first available MIDI output
+    int midi_out_channel = 0;    ///< 0 = Auto (Ch 1, or Ch 10 on Drum Grid), 1..16 explicit
+    /// Timing compensation in milliseconds: positive delays external MIDI (use when the
+    /// hardware sounds early relative to RONA's audio output); -200..200.
+    float midi_out_offset_ms = 0.0f;
 
     bool active() const { return !bypass && !kind.empty() && kind != "none"; }
     bool operator==(const LayerInstrumentSpec&) const = default;

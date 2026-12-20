@@ -11,6 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/audio_edit.h"
+#include "core/dashboard.h"
 #include "core/midi_clip_data.h"
 #include "core/modulation.h"
 #include "core/types.h"
@@ -149,22 +151,31 @@ struct Clip {
     // --- DAW MIDI Clip data (edited via MIDI Clip Panel, feeds Layer Instrument or Node MIDI In) ---
     MidiClipData midi_clip;
 
+    // --- Audio editor state (frame/beat region, warp markers, ADSR, clip envelopes) ---
+    ClipAudioEdit audio_edit;
+
     bool operator==(const Clip&) const = default;
 };
 
-/// Rate sent to the media source. BPM Sync uses the multiplier; Timeline uses speed.
+/// Reference tempo for the BPM Sync clock: at 120 BPM a multiplier of 1 plays at 1x.
+inline constexpr float kBpmSyncReference = 120.0f;
+
+/// Rate sent to the media source. Timeline uses speed. BPM Sync follows RONA's tempo:
+/// multiplier 1 is native speed at 120 BPM, and changing the project BPM scales audio and
+/// video together (clamped to the OBS 0.01x..2x range so both stay in lock-step).
 /// Zero means freeze (handled by pausing the source).
-inline float clipPlaybackRate(const Clip& clip) {
+inline float clipPlaybackRate(const Clip& clip, float bpm = kBpmSyncReference) {
     if (clip.transport_mode == 1) {
         if (clip.bpm_multiplier <= 0.0f) return 0.0f;
-        return std::clamp(clip.bpm_multiplier, 0.01f, 2.0f);
+        const float syncBpm = std::clamp(bpm, 1.0f, 400.0f);
+        return std::clamp(clip.bpm_multiplier * (syncBpm / kBpmSyncReference), 0.01f, 2.0f);
     }
     return std::clamp(clip.speed, 0.01f, 2.0f);
 }
 
 /// OBS media source speed_percent. A freeze (rate 0) uses 100% and is paused by the UI.
-inline int clipSpeedPercent(const Clip& clip) {
-    const float rate = clipPlaybackRate(clip);
+inline int clipSpeedPercent(const Clip& clip, float bpm = kBpmSyncReference) {
+    const float rate = clipPlaybackRate(clip, bpm);
     if (rate <= 0.0f) return 100;
     return std::clamp(static_cast<int>(std::lround(rate * 100.0f)), 1, 200);
 }
@@ -172,10 +183,10 @@ inline int clipSpeedPercent(const Clip& clip) {
 /// True when the clip's audio has to be time-stretched (pitch preserved) instead of
 /// played at its native rate. Stretch mode 0 keeps the stretcher lazy: nothing is
 /// allocated while the clip plays at 1x with locked pitch.
-inline bool clipNeedsStretch(const Clip& clip) {
+inline bool clipNeedsStretch(const Clip& clip, float bpm = kBpmSyncReference) {
     if (clip.stretch_mode == 1) return false;
     if (clip.stretch_mode == 2) return true;
-    const float rate = clipPlaybackRate(clip);
+    const float rate = clipPlaybackRate(clip, bpm);
     return std::fabs(rate - 1.0f) > 0.001f ||
            std::fabs(clip.pitch - 1.0f) > 0.001f;
 }
@@ -285,10 +296,14 @@ struct Composition {
     Crossfader crossfader{};
     /// Internal audio buses. Layers route to one with Layer::audio_output (1-based).
     std::vector<AudioBus> audio_buses;
+    /// Composition Master Audio FX chain processing the summed master output.
+    std::vector<LayerAudioFxSpec> audio_effects;
     float reactivity = 1.0f;
     LaunchQuantise launch_quantise = LaunchQuantise::Off;
     /// Eight global dashboard macros, 0..1, usable as modulation sources.
     std::array<float, 8> dashboard{};
+    /// User-designed Dashboard Panel layouts and control definitions.
+    DashboardConfig dashboard_panel{};
     uint64_t next_id = 1;
 
     bool operator==(const Composition&) const = default;

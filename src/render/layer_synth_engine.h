@@ -34,6 +34,14 @@ struct LayerTrackSpec {
     int directOutputPair = -1; ///< optional ASIO stereo pair; -1 accumulates into master
 };
 
+/// Composition-level (master) Audio FX chain. Processes the summed master mix after all
+/// layer instruments, layer audio FX and media voices have been accumulated.
+struct CompositionAudioFxChain {
+    std::vector<core::LayerAudioFxSpec> audioFx;
+    std::vector<uint64_t> fxParamsHashes; ///< aligned with `audioFx`
+    std::vector<std::shared_ptr<VstPluginInstance>> vstAudioFx; ///< aligned with `audioFx`
+};
+
 struct LayerAudioOutputStem {
     int pair = -1;
     float* left = nullptr;
@@ -66,8 +74,10 @@ public:
     explicit LayerSynthEngine(int sampleRate = 48000, int maxBlockFrames = 512);
     ~LayerSynthEngine();
 
-    /// Publishes the current layer tracks from the UI thread (non-blocking pointer swap).
-    void setTracks(std::vector<LayerTrackSpec> tracks, double bpm);
+    /// Publishes the current layer tracks and optional composition master Audio FX chain from
+    /// the UI thread (non-blocking pointer swap).
+    void setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                   CompositionAudioFxChain masterFx = {});
 
     /// Synchronizes the 48 kHz master beat anchor with the UI `BeatClock` (e.g. on TAP / Resync).
     void syncMasterBeat(double masterBeat, bool hardResync = false);

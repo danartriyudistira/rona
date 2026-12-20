@@ -1492,7 +1492,7 @@ void ModSlider::rebuildBody() {
             addRow(QStringLiteral("Learn"), learnBtn);
         } else if (config_.external == core::ExternalKind::Osc) {
             auto* address = new QLineEdit(QString::fromStdString(config_.oscAddress), this);
-            address->setToolTip(QStringLiteral("UDP OSC Port 7000 (e.g. /rona/slider)"));
+            address->setToolTip(QStringLiteral("UDP OSC Port 7001 (e.g. /rona/slider; Resolume memakai 7000)"));
             connect(address, &QLineEdit::editingFinished, this, [this, address] {
                 config_.oscAddress = address->text().toStdString();
                 emitChange();
@@ -1500,7 +1500,7 @@ void ModSlider::rebuildBody() {
             addRow(QStringLiteral("Address"), address);
 
             auto* oscLearnBtn = new QToolButton(this);
-            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7001)"));
             oscLearnBtn->setCheckable(true);
             oscLearnBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             oscLearnBtn->setStyleSheet(QStringLiteral(
@@ -1514,11 +1514,11 @@ void ModSlider::rebuildBody() {
                     [oscLearnBtn, oscTimer, oscEp](bool on) {
                         if (on) {
                             *oscEp = ExternalControlHub::instance().lastOscEpoch();
-                            oscLearnBtn->setText(QStringLiteral("Listening UDP 7000…"));
+                            oscLearnBtn->setText(QStringLiteral("Listening UDP 7001…"));
                             oscTimer->start();
                         } else {
                             oscTimer->stop();
-                            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+                            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7001)"));
                         }
                     });
             connect(oscTimer, &QTimer::timeout, this,

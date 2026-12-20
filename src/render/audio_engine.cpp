@@ -21,6 +21,7 @@
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
+#include "media/audio_warp.h"
 #include "platform/preferences.h"
 #include "platform/asio_backend.h"
 #include "render/native_audio.h"
@@ -60,10 +61,13 @@ struct Voice {
     std::string path;
     uint64_t nativeClipId = 0;
     const media::AudioCache* nativeCache = nullptr; ///< which cache the reader points at
+    bool warpActive = false;                        ///< reader is a rendered warp cache
+    uint64_t warpKey = 0;                           ///< cache identity when warpActive
     std::shared_ptr<const media::PcmReader> pcm;
     std::unique_ptr<media::StretchVoice> stretch;
 
     core::TransportClock clock;
+    double blockStart = 0.0; ///< media position of the block about to be rendered
     float volume = 1.0f;
     float pan = 0.0f;
 
@@ -308,14 +312,46 @@ public:
         scene->clips = std::move(clips);
         scene->master = master;
         paths.reserve(scene->clips.size());
-        for (const AudioClipSpec& clip : scene->clips)
-            if (!clip.path.empty()) paths.push_back(clip.path);
+        std::unordered_set<uint64_t> wanted;
+        std::vector<const AudioClipSpec*> warpClips;
+        for (const AudioClipSpec& clip : scene->clips) {
+            if (clip.path.empty()) continue;
+            paths.push_back(clip.path);
+            if (warpActiveFor(clip)) {
+                wanted.insert(warpKeyOf(clip));
+                warpClips.push_back(&clip);
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(sceneMutex_);
             scene_ = scene;
         }
-        // Warm the cache from the caller's thread: a decode never blocks the mixer.
+        // Update the wanted warp set and prune derived caches / stale requests before
+        // queueing new builds, so a marker drag never accumulates old caches.
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            warpWanted_ = std::move(wanted);
+            for (auto it = warpCaches_.begin(); it != warpCaches_.end();) {
+                if (warpWanted_.count(it->first)) ++it;
+                else it = warpCaches_.erase(it);
+            }
+            for (auto it = warpFailed_.begin(); it != warpFailed_.end();) {
+                if (warpWanted_.count(it->first)) ++it;
+                else it = warpFailed_.erase(it);
+            }
+            warpQueue_.erase(
+                std::remove_if(warpQueue_.begin(), warpQueue_.end(),
+                               [this](const WarpRequest& request) {
+                                   return !warpWanted_.count(request.key);
+                               }),
+                warpQueue_.end());
+            queuedWarpKeys_.clear();
+            for (const WarpRequest& request : warpQueue_) queuedWarpKeys_.insert(request.key);
+        }
+        // Warm the cache from the caller's thread: a decode or warp render never blocks
+        // the mixer.
         for (const std::string& path : paths) requestDecode(path);
+        for (const AudioClipSpec* clip : warpClips) requestWarp(*clip);
         publishIntents(*scene);
     }
 
@@ -393,6 +429,12 @@ public:
         decoding_.clear();
         failed_.clear();
         queue_.clear();
+        warpQueue_.clear();
+        queuedWarpKeys_.clear();
+        warpInFlight_.clear();
+        warpWanted_.clear();
+        warpFailed_.clear();
+        warpCaches_.clear();
     }
 
     LayerSynthEngine& layerSynth() { return layerSynth_; }
@@ -426,7 +468,40 @@ private:
         float master = 1.0f;
     };
 
-    // --- decode cache -----------------------------------------------------
+    struct WarpRequest {
+        uint64_t key = 0;
+        std::string path;
+        media::WarpRenderParams params;
+    };
+
+    // --- warp cache inputs -------------------------------------------------
+
+    static media::WarpRenderParams warpParamsOf(const AudioClipSpec& spec) {
+        media::WarpRenderParams params;
+        params.path = spec.path;
+        params.markers.reserve(spec.warpMarkers.size());
+        for (const core::AudioWarpMarker& marker : spec.warpMarkers)
+            params.markers.push_back({marker.source_frame, marker.beat});
+        params.playStart = spec.warpPlayStart;
+        params.playEnd = spec.warpPlayEnd;
+        params.warpBeats = spec.warpBeats;
+        params.mode = spec.warpMode;
+        params.bpm = spec.projectBpm;
+        params.pitch = spec.warpPitch;
+        params.outputSampleRate = kSampleRate;
+        return params;
+    }
+
+    static bool warpActiveFor(const AudioClipSpec& spec) {
+        if (!spec.warpEnabled || spec.path.empty() || spec.nativeClipId != 0) return false;
+        return media::warpParamsValid(warpParamsOf(spec));
+    }
+
+    static uint64_t warpKeyOf(const AudioClipSpec& spec) {
+        return media::warpCacheKey(warpParamsOf(spec));
+    }
+
+    // --- decode / warp cache ----------------------------------------------
 
     void requestDecode(const std::string& path) {
         {
@@ -439,6 +514,28 @@ private:
             decoding_.insert(path);
             queue_.push_back(path);
         }
+        decodeCv_.notify_one();
+    }
+
+    void requestWarp(const AudioClipSpec& spec) {
+        if (!warpActiveFor(spec)) return;
+        media::WarpRenderParams params = warpParamsOf(spec);
+        const uint64_t key = media::warpCacheKey(params);
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            if (warpCaches_.count(key) || queuedWarpKeys_.count(key) ||
+                warpInFlight_.count(key))
+                return;
+            const auto failed = warpFailed_.find(key);
+            if (failed != warpFailed_.end() && failed->second >= 2) return;
+            WarpRequest request;
+            request.key = key;
+            request.path = spec.path;
+            request.params = std::move(params);
+            warpQueue_.push_back(std::move(request));
+            queuedWarpKeys_.insert(key);
+        }
+        requestDecode(spec.path);
         decodeCv_.notify_one();
     }
 
@@ -457,38 +554,105 @@ private:
         return true;
     }
 
+    /// Status of a warped clip while holding decodeMutex_. `decoded` becomes true once
+    /// the warp cache exists; `pending` stays true while source decode or the cache
+    /// build is still in flight (native audio must stay muted). A twice-failed build
+    /// clears both so OBS native playback can take over instead of leaving silence.
+    void warpStatusLocked(const AudioClipSpec& spec, bool& decoded, bool& pending) const {
+        if (!decoded) pending = pending || decodePendingLocked(spec.path);
+        if (!warpActiveFor(spec)) return;
+        if (!decoded_.count(spec.path)) {
+            // Source decode status already decides pending/decoded.
+            decoded = false;
+            return;
+        }
+        const uint64_t key = warpKeyOf(spec);
+        if (warpCaches_.count(key)) {
+            decoded = true;
+            pending = false;
+            return;
+        }
+        const auto failed = warpFailed_.find(key);
+        if (failed != warpFailed_.end() && failed->second >= 2) {
+            decoded = false;
+            pending = false; // fall back to native playback
+            return;
+        }
+        decoded = false;
+        pending = true;
+    }
+
     void decodeThreadMain() {
         const std::string cacheDir = Paths::cacheDir().toStdString();
         std::unique_lock<std::mutex> lock(decodeMutex_);
         while (decodingRunning_) {
-            decodeCv_.wait(lock, [this] { return !queue_.empty() || !decodingRunning_; });
-            if (queue_.empty()) break;
-            const std::string path = queue_.front();
-            queue_.pop_front();
+            decodeCv_.wait(lock, [this] {
+                return !queue_.empty() || !warpQueue_.empty() || !decodingRunning_;
+            });
+            if (!decodingRunning_ && queue_.empty() && warpQueue_.empty()) break;
+            if (!queue_.empty()) {
+                const std::string path = queue_.front();
+                queue_.pop_front();
+                lock.unlock();
+
+                std::string reason;
+                const std::string cache = media::decodeAudioCache(path, cacheDir, &reason);
+                std::shared_ptr<const media::PcmClip> pcm =
+                    cache.empty() ? nullptr : media::PcmClip::open(cache);
+                if (std::getenv("RONA_AUDIO_LOG")) {
+                    std::fprintf(stderr, "rona-audio decode %.60s -> %s\n", path.c_str(),
+                                 pcm ? "ok"
+                                     : (reason.empty() ? "could not map the cache"
+                                                       : reason.c_str()));
+                }
+
+                lock.lock();
+                decoding_.erase(path);
+                if (pcm) {
+                    decoded_[path] = std::move(pcm);
+                    failed_.erase(path);
+                    empty_.erase(path);
+                } else if (reason == "no audio track") {
+                    // A genuinely silent file: do not retry every tick.
+                    empty_.insert(path);
+                } else {
+                    ++failed_[path];
+                }
+                continue;
+            }
+
+            // Warp cache build: sources are decoded ahead of warp requests (queue_ has
+            // priority above), so the source PCM is normally available here.
+            WarpRequest request = std::move(warpQueue_.front());
+            warpQueue_.pop_front();
+            queuedWarpKeys_.erase(request.key);
+            warpInFlight_.insert(request.key);
+            std::shared_ptr<const media::PcmClip> source;
+            if (const auto it = decoded_.find(request.path); it != decoded_.end())
+                source = it->second;
             lock.unlock();
 
             std::string reason;
-            const std::string cache = media::decodeAudioCache(path, cacheDir, &reason);
-            std::shared_ptr<const media::PcmClip> pcm =
-                cache.empty() ? nullptr : media::PcmClip::open(cache);
+            std::shared_ptr<const media::WarpedPcm> built;
+            if (source) {
+                built = media::renderWarpCache(source, request.params, &reason);
+            } else {
+                reason = "source not decoded";
+            }
             if (std::getenv("RONA_AUDIO_LOG")) {
-                std::fprintf(stderr, "rona-audio decode %.60s -> %s\n", path.c_str(),
-                             pcm ? "ok"
-                                 : (reason.empty() ? "could not map the cache"
-                                                   : reason.c_str()));
+                std::fprintf(stderr, "rona-audio warp %.52s -> %s\n", request.path.c_str(),
+                             built ? "ok" : (reason.empty() ? "failed" : reason.c_str()));
             }
 
             lock.lock();
-            decoding_.erase(path);
-            if (pcm) {
-                decoded_[path] = std::move(pcm);
-                failed_.erase(path);
-                empty_.erase(path);
-            } else if (reason == "no audio track") {
-                // A genuinely silent file: do not retry every tick.
-                empty_.insert(path);
-            } else {
-                ++failed_[path];
+            warpInFlight_.erase(request.key);
+            if (built) {
+                if (warpWanted_.count(request.key)) {
+                    warpCaches_[request.key] = std::move(built);
+                    warpFailed_.erase(request.key);
+                }
+            } else if (warpWanted_.count(request.key)) {
+                ++warpFailed_[request.key];
             }
         }
     }
@@ -639,10 +803,60 @@ private:
                 voice->stretch->render(voiceL, voiceR, frames);
             if (produced <= 0) continue;
 
-            const float gain = voice->volume * scene.master;
-            const float pan = std::clamp(voice->pan, -1.0f, 1.0f);
-            const float gl = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
-            const float gr = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+            const float baseGain = voice->volume * scene.master;
+            const float basePan = std::clamp(voice->pan, -1.0f, 1.0f);
+            const bool hasShape = !spec.adsr.isIdentity() || !spec.volumeEnvelope.empty() ||
+                                  !spec.panEnvelope.empty();
+            if (!hasShape) {
+                const float gl = baseGain * (basePan > 0.0f ? 1.0f - basePan : 1.0f);
+                const float gr = baseGain * (basePan < 0.0f ? 1.0f + basePan : 1.0f);
+                for (int i = 0; i < produced; ++i) {
+                    voiceL[i] *= gl;
+                    voiceR[i] *= gr;
+                }
+            } else {
+                // Clip-local beat domain for ADSR / volume / pan envelopes. The clock
+                // position is the block start; each sample advances by velocity / 48 kHz
+                // and wraps inside the trim range for Loop.
+                const double span = voice->clock.out - voice->clock.in;
+                const double lenBeats = spec.clipLengthBeats > 0.0
+                                            ? spec.clipLengthBeats
+                                            : std::max(0.25, span * 2.0);
+                const double velocity = voice->clock.velocity();
+                // The clock has already advanced by this block; the stretched audio
+                // belongs to [blockStart, blockStart + velocity * blockSeconds). After a
+                // wrap the stretcher is re-seeked to the new position, so the block
+                // starts there instead.
+                const double blockStart = voice->blockStart;
+                for (int i = 0; i < produced; ++i) {
+                    double pos = blockStart +
+                                 velocity * (static_cast<double>(i) / kSampleRate);
+                    if (span > 0.0) {
+                        if (voice->clock.mode == core::ClockMode::Loop) {
+                            pos = voice->clock.in +
+                                  std::fmod(pos - voice->clock.in, span);
+                            if (pos < voice->clock.in) pos += span;
+                        } else {
+                            pos = std::clamp(pos, voice->clock.in, voice->clock.out);
+                        }
+                    }
+                    double u = span > 0.0
+                                   ? (velocity < 0.0 ? (voice->clock.out - pos) / span
+                                                     : (pos - voice->clock.in) / span)
+                                   : 0.0;
+                    u = std::clamp(u, 0.0, 1.0);
+                    const double beat = u * lenBeats;
+                    const float adsrGain =
+                        static_cast<float>(spec.adsr.gainAt(beat, lenBeats));
+                    const float envVol = std::clamp(
+                        core::audioEnvelopeValue(spec.volumeEnvelope, beat, 1.0f), 0.0f, 2.0f);
+                    const float envPan = core::audioEnvelopeValue(spec.panEnvelope, beat, 0.0f);
+                    const float gain = baseGain * adsrGain * envVol;
+                    const float pan = std::clamp(basePan + envPan, -1.0f, 1.0f);
+                    voiceL[i] *= gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+                    voiceR[i] *= gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+                }
+            }
 
             if (spec.routeToLayerFx && spec.layerIndex >= 0 && spec.layerIndex < 64) {
                 int slot = layerToStemSlot[static_cast<size_t>(spec.layerIndex)];
@@ -667,8 +881,8 @@ private:
                     }
                 } else {
                     for (int i = 0; i < frames; ++i) {
-                        mixL[i] += voiceL[i] * gl;
-                        mixR[i] += voiceR[i] * gr;
+                        mixL[i] += voiceL[i];
+                        mixR[i] += voiceR[i];
                     }
                 }
             } else if (spec.directOutputPair >= 0 &&
@@ -677,17 +891,17 @@ private:
                 float* dstR = directR_[static_cast<size_t>(spec.directOutputPair)].data();
                 directStems[static_cast<size_t>(spec.directOutputPair)].active = true;
                 for (int i = 0; i < frames; ++i) {
-                    dstL[i] += voiceL[i] * gl;
-                    dstR[i] += voiceR[i] * gr;
+                    dstL[i] += voiceL[i];
+                    dstR[i] += voiceR[i];
                 }
             } else {
                 for (int i = 0; i < frames; ++i) {
-                    mixL[i] += voiceL[i] * gl;
-                    mixR[i] += voiceR[i] * gr;
+                    mixL[i] += voiceL[i];
+                    mixR[i] += voiceR[i];
                 }
             }
             voice->lastProduced = now;
-            voice->fft.pushStereoPlanar(voiceL, voiceR, produced, gain);
+            voice->fft.pushStereoPlanar(voiceL, voiceR, produced, 1.0f);
             float peak = 0.0f;
             for (int i = 0; i < produced; ++i)
                 peak = std::max(peak, std::max(std::fabs(voiceL[i]), std::fabs(voiceR[i])));
@@ -750,19 +964,87 @@ private:
 
     Voice* ensureVoice(const AudioClipSpec& spec) {
         auto it = voices_.find(spec.clipId);
+        const bool warp = warpActiveFor(spec);
+        if (warp) {
+            const uint64_t key = warpKeyOf(spec);
+            std::shared_ptr<const media::WarpedPcm> cache;
+            {
+                std::lock_guard<std::mutex> lock(decodeMutex_);
+                if (const auto found = warpCaches_.find(key); found != warpCaches_.end())
+                    cache = found->second;
+            }
+            if (!cache) {
+                requestWarp(spec);
+                // Keep the previous cache audible while the new one renders (live marker
+                // edits); otherwise wait for the background build.
+                if (it != voices_.end() && it->second->warpActive &&
+                    it->second->path == spec.path)
+                    return it->second.get();
+                return nullptr;
+            }
+            if (it != voices_.end()) {
+                Voice* existing = it->second.get();
+                if (existing->warpActive && existing->warpKey == key &&
+                    existing->path == spec.path)
+                    return existing;
+                if (existing->warpActive && existing->path == spec.path) {
+                    // Same clip, new warp cache: swap the reader in place and keep the
+                    // clock position so a marker edit does not restart playback.
+                    const bool sameTake = existing->generation == spec.generation;
+                    const double dur = cache->seconds();
+                    const double pos = sameTake
+                                           ? std::clamp(existing->clock.position, 0.0, dur)
+                                           : std::clamp(spec.position, 0.0, dur);
+                    existing->pcm = cache;
+                    existing->warpKey = key;
+                    existing->generation = spec.generation;
+                    existing->stretch = std::make_unique<media::StretchVoice>(cache);
+                    existing->clock.setRange(0.0, dur);
+                    existing->clock.seek(pos);
+                    existing->clock.ended = false;
+                    existing->endedReported = false;
+                    existing->stretch->setRate(existing->clock.velocity());
+                    existing->stretch->setPitch(spec.pitch);
+                    existing->stretch->seek(existing->clock.position);
+                    existing->primed = true;
+                    existing->blockStart = existing->clock.position;
+                    return existing;
+                }
+                voices_.erase(it);
+                it = voices_.end();
+            }
+            auto voice = std::make_unique<Voice>();
+            voice->clipId = spec.clipId;
+            voice->path = spec.path;
+            voice->nativeClipId = 0;
+            voice->nativeCache = nullptr;
+            voice->warpActive = true;
+            voice->warpKey = key;
+            voice->pcm = cache;
+            voice->stretch = std::make_unique<media::StretchVoice>(cache);
+            Voice* raw = voice.get();
+            voices_[spec.clipId] = std::move(voice);
+            return raw;
+        }
+
         std::shared_ptr<media::AudioCache> native;
         if (spec.nativeClipId != 0) native = nativeAudio(spec.nativeClipId);
         if (it != voices_.end()) {
-            // A replaced source publishes a new cache: the voice must be rebuilt, or the
-            // clip would keep playing the audio of the file it used to hold.
-            const bool sameSource =
-                it->second->path == spec.path &&
-                (spec.nativeClipId == 0
-                     ? it->second->nativeClipId == 0
-                     : it->second->nativeClipId == spec.nativeClipId &&
-                           it->second->nativeCache == native.get());
-            if (sameSource) return it->second.get();
-            voices_.erase(it); // media changed: rebuild from scratch
+            if (it->second->warpActive) {
+                voices_.erase(it);
+                it = voices_.end();
+            } else {
+                // A replaced source publishes a new cache: the voice must be rebuilt, or the
+                // clip would keep playing the audio of the file it used to hold.
+                const bool sameSource =
+                    it->second->path == spec.path &&
+                    (spec.nativeClipId == 0
+                         ? it->second->nativeClipId == 0
+                         : it->second->nativeClipId == spec.nativeClipId &&
+                               it->second->nativeCache == native.get());
+                if (sameSource) return it->second.get();
+                voices_.erase(it); // media changed: rebuild from scratch
+            }
         }
 
         std::shared_ptr<const media::PcmReader> pcm;
@@ -805,8 +1087,12 @@ private:
         voice.clock.mode = static_cast<core::ClockMode>(std::clamp(spec.clockMode, 0, 4));
 
         const double mediaSeconds = voice.pcm ? voice.pcm->seconds() : 0.0;
-        const double in = std::clamp(spec.in, 0.0, std::max(0.0, mediaSeconds));
-        const double out = spec.out > in ? spec.out : std::max(in, mediaSeconds);
+        double in = 0.0;
+        double out = mediaSeconds;
+        if (!voice.warpActive) {
+            in = std::clamp(spec.in, 0.0, std::max(0.0, mediaSeconds));
+            out = spec.out > in ? spec.out : std::max(in, mediaSeconds);
+        }
         voice.clock.setRange(in, out);
 
         double seekTo = 0.0;
@@ -820,6 +1106,7 @@ private:
             voice.stretch->setPitch(spec.pitch);
             voice.stretch->seek(target);
             voice.primed = true;
+            voice.blockStart = voice.clock.position;
             return;
         }
 
@@ -828,8 +1115,10 @@ private:
 
         // Free-run. A wrap (loop / bounce / end) is the only discontinuity that needs the
         // stretcher to re-seat.
+        voice.blockStart = voice.clock.position;
         if (voice.clock.advance(blockSeconds)) {
             voice.stretch->seek(voice.clock.position);
+            voice.blockStart = voice.clock.position;
             // A loop/end wrap invalidates a previous "ended" latch only when it actually
             // restarts; a wrap that stops the clock latches it below.
             if (!voice.clock.ended) voice.endedReported = false;
@@ -1028,8 +1317,11 @@ private:
                 status.fft = it->second->fft.bands();
             } else if (!spec.path.empty()) {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
-                status.decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
-                status.pending = spec.path.empty() || decodePendingLocked(spec.path);
+                bool decoded = decoded_.count(spec.path) > 0;
+                bool pending = spec.path.empty() || decodePendingLocked(spec.path);
+                warpStatusLocked(spec, decoded, pending);
+                status.decoded = decoded;
+                status.pending = pending;
             } else {
                 // Native clip: the source decodes into its own cache; wait for a voice.
                 status.pending = true;
@@ -1051,8 +1343,11 @@ private:
             for (const AudioClipSpec& spec : scene.clips) {
                 AudioClipStatus status;
                 status.generation = spec.generation;
-                status.decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
-                status.pending = spec.path.empty() || decodePendingLocked(spec.path);
+                bool decoded = !spec.path.empty() && decoded_.count(spec.path) > 0;
+                bool pending = spec.path.empty() || decodePendingLocked(spec.path);
+                warpStatusLocked(spec, decoded, pending);
+                status.decoded = decoded;
+                status.pending = pending;
                 intents[spec.clipId] = status;
             }
         }
@@ -1154,6 +1449,12 @@ private:
     std::unordered_set<std::string> empty_;
     std::unordered_map<std::string, int> failed_; ///< failed decode attempts, capped at 2
     std::unordered_map<std::string, std::shared_ptr<const media::PcmClip>> decoded_;
+    std::deque<WarpRequest> warpQueue_;
+    std::unordered_set<uint64_t> queuedWarpKeys_;
+    std::unordered_set<uint64_t> warpInFlight_;
+    std::unordered_set<uint64_t> warpWanted_;
+    std::unordered_map<uint64_t, std::shared_ptr<const media::WarpedPcm>> warpCaches_;
+    std::unordered_map<uint64_t, int> warpFailed_;
     bool decodingRunning_ = true;
 };
 
@@ -1486,12 +1787,14 @@ void AudioEngine::clearCache() {
 #endif
 }
 
-void AudioEngine::setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm) {
+void AudioEngine::setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                                 CompositionAudioFxChain masterFx) {
 #if defined(RONA_HAVE_OBS)
-    engine().layerSynth().setTracks(std::move(tracks), bpm);
+    engine().layerSynth().setTracks(std::move(tracks), bpm, std::move(masterFx));
 #else
     (void)tracks;
     (void)bpm;
+    (void)masterFx;
 #endif
 }
 

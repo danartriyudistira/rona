@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audio_edit.h"
 #include "render/layer_synth_engine.h"
 #include "platform/asio_backend.h"
 
@@ -37,6 +38,22 @@ struct AudioClipSpec {
     int layerIndex = -1;     ///< owning layer index when routed through Layer Audio FX
     bool routeToLayerFx = false; ///< true when this clip's audio should pass through Layer Audio FX
     int directOutputPair = -1; ///< optional ASIO stereo pair; -1 keeps the master/bus path
+    /// Audio-editor shape evaluated in the audio thread. Beat positions are clip-local over
+    /// the played window [in, out] mapped to clipLengthBeats (0 -> 120 BPM fallback).
+    core::AudioAdsr adsr;
+    std::vector<core::AudioEnvelopePoint> volumeEnvelope;
+    std::vector<core::AudioEnvelopePoint> panEnvelope;
+    double clipLengthBeats = 0.0;
+    /// Warp playback: the engine builds a background warp cache (source markers mapped
+    /// onto the project tempo) and plays that cache through the normal voice path.
+    bool warpEnabled = false;
+    std::string warpMode = "stretch";
+    std::vector<core::AudioWarpMarker> warpMarkers;
+    double warpPlayStart = 0.0;
+    double warpPlayEnd = 0.0;
+    double warpBeats = 0.0;
+    double projectBpm = 120.0;
+    float warpPitch = 1.0f;
 };
 
 struct AudioClipStatus {
@@ -151,7 +168,8 @@ public:
     void clearCache();
 
     /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
-    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm);
+    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                        CompositionAudioFxChain masterFx = {});
     void syncLayerMasterBeat(double masterBeat, bool hardResync = false);
     void seekLayerClipBeat(size_t layerIndex, double beat);
     void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn,

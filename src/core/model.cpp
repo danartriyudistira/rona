@@ -124,6 +124,99 @@ void from_json(const json& j, Effect& v) {
         v.mix = Param{1.0f, {}};
 }
 
+// --- Audio editor state ---------------------------------------------------
+
+void to_json(json& j, const AudioWarpMarker& v) {
+    j = json{{"source_frame", v.source_frame}, {"beat", v.beat}};
+}
+
+void from_json(const json& j, AudioWarpMarker& v) {
+    v = AudioWarpMarker{};
+    if (!j.is_object()) return;
+    v.source_frame = value_or<double>(j, "source_frame", 0.0);
+    v.beat = value_or<double>(j, "beat", 0.0);
+}
+
+void to_json(json& j, const AudioEnvelopePoint& v) {
+    j = json{{"beat", v.beat}, {"value", v.value}, {"curve", v.curve}};
+}
+
+void from_json(const json& j, AudioEnvelopePoint& v) {
+    v = AudioEnvelopePoint{};
+    if (!j.is_object()) return;
+    v.beat = value_or<double>(j, "beat", 0.0);
+    v.value = value_or<float>(j, "value", 0.0f);
+    v.curve = value_or<float>(j, "curve", 0.0f);
+}
+
+void to_json(json& j, const AudioAdsr& v) {
+    j = json{{"attack_beats", v.attack_beats},
+             {"decay_beats", v.decay_beats},
+             {"release_beats", v.release_beats},
+             {"sustain", v.sustain}};
+}
+
+void from_json(const json& j, AudioAdsr& v) {
+    v = AudioAdsr{};
+    if (!j.is_object()) return;
+    v.attack_beats = value_or<double>(j, "attack_beats", 0.0);
+    v.decay_beats = value_or<double>(j, "decay_beats", 0.0);
+    v.release_beats = value_or<double>(j, "release_beats", 0.0);
+    v.sustain = value_or<float>(j, "sustain", 1.0f);
+}
+
+void to_json(json& j, const ClipAudioEdit& v) {
+    j = json{{"source_sample_rate", v.source_sample_rate},
+             {"source_frames", v.source_frames},
+             {"source_offset_frames", v.source_offset_frames},
+             {"source_length_frames", v.source_length_frames},
+             {"clip_length_beats", v.clip_length_beats},
+             {"warp_enabled", v.warp_enabled},
+             {"warp_mode", v.warp_mode},
+             {"warp_bpm", v.warp_bpm},
+             {"warp_beats", v.warp_beats},
+             {"warp_play_start", v.warp_play_start},
+             {"warp_play_end", v.warp_play_end},
+             {"warp_markers", v.warp_markers},
+             {"adsr", v.adsr},
+             {"volume_envelope", v.volume_envelope},
+             {"pan_envelope", v.pan_envelope}};
+}
+
+void from_json(const json& j, ClipAudioEdit& v) {
+    v = ClipAudioEdit{};
+    if (!j.is_object()) return;
+    v.source_sample_rate = value_or<double>(j, "source_sample_rate", 0.0);
+    v.source_frames = value_or<int64_t>(j, "source_frames", 0);
+    v.source_offset_frames = value_or<double>(j, "source_offset_frames", 0.0);
+    v.source_length_frames = value_or<int64_t>(j, "source_length_frames", 0);
+    v.clip_length_beats = value_or<double>(j, "clip_length_beats", 0.0);
+    v.warp_enabled = value_or<bool>(j, "warp_enabled", false);
+    v.warp_mode = value_or<std::string>(j, "warp_mode", "stretch");
+    v.warp_bpm = value_or<double>(j, "warp_bpm", 0.0);
+    v.warp_beats = value_or<double>(j, "warp_beats", 0.0);
+    v.warp_play_start = value_or<double>(j, "warp_play_start", 0.0);
+    v.warp_play_end = value_or<double>(j, "warp_play_end", 0.0);
+    if (const auto it = j.find("warp_markers"); it != j.end() && it->is_array()) {
+        for (const auto& marker : *it) {
+            if (marker.is_object()) v.warp_markers.push_back(marker.get<AudioWarpMarker>());
+        }
+    }
+    if (const auto it = j.find("adsr"); it != j.end() && it->is_object())
+        v.adsr = it->get<AudioAdsr>();
+    if (const auto it = j.find("volume_envelope"); it != j.end() && it->is_array()) {
+        for (const auto& point : *it) {
+            if (point.is_object()) v.volume_envelope.push_back(point.get<AudioEnvelopePoint>());
+        }
+    }
+    if (const auto it = j.find("pan_envelope"); it != j.end() && it->is_array()) {
+        for (const auto& point : *it) {
+            if (point.is_object()) v.pan_envelope.push_back(point.get<AudioEnvelopePoint>());
+        }
+    }
+    normalizeClipAudioEdit(v);
+}
+
 // --- Clip -----------------------------------------------------------------
 
 void to_json(json& j, const Clip& v) {
@@ -193,6 +286,7 @@ void to_json(json& j, const Clip& v) {
              {"cue_points", v.cue_points},
              {"playhead", v.playhead},
              {"midi_clip", v.midi_clip}};
+    if (!(v.audio_edit == ClipAudioEdit{})) j["audio_edit"] = v.audio_edit;
 }
 
 void from_json(const json& j, Clip& v) {
@@ -275,6 +369,8 @@ void from_json(const json& j, Clip& v) {
     v.playhead = value_or<double>(j, "playhead", 0.0);
     if (const auto it = j.find("midi_clip"); it != j.end() && it->is_object())
         v.midi_clip = it->get<MidiClipData>();
+    if (const auto it = j.find("audio_edit"); it != j.end() && it->is_object())
+        v.audio_edit = it->get<ClipAudioEdit>();
 }
 
 // --- Column / Deck --------------------------------------------------------
@@ -452,9 +548,11 @@ void to_json(json& j, const Composition& v) {
              {"groups", v.groups},
              {"crossfader", v.crossfader},
              {"audio_buses", v.audio_buses},
+             {"audio_effects", v.audio_effects},
              {"reactivity", v.reactivity},
              {"launch_quantise", std::string(to_string(v.launch_quantise))},
              {"dashboard", v.dashboard},
+             {"dashboard_panel", dashboardConfigToJson(v.dashboard_panel)},
              {"next_id", v.next_id}};
 }
 
@@ -489,10 +587,17 @@ void from_json(const json& j, Composition& v) {
         if (layer.audio_output > v.audio_buses.size() &&
             !isDirectAudioOutput(layer.audio_output))
             layer.audio_output = 0;
+    if (const auto it = j.find("audio_effects"); it != j.end() && it->is_array())
+        v.audio_effects = it->get<std::vector<LayerAudioFxSpec>>();
     v.reactivity = value_or<float>(j, "reactivity", 1.0f);
     v.launch_quantise =
         launch_quantise_from(value_or<std::string>(j, "launch_quantise", "off"));
     v.dashboard = value_or<std::array<float, 8>>(j, "dashboard", {});
+    if (const auto it = j.find("dashboard_panel"); it != j.end() && it->is_object())
+        v.dashboard_panel = dashboardConfigFromJson(*it);
+    else
+        v.dashboard_panel = DashboardConfig{};
+    normalizeDashboardConfig(v.dashboard_panel);
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
 
     // Repair clip ids: must be unique and non-zero because the renderer keys its source

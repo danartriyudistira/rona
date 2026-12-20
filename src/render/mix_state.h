@@ -13,11 +13,19 @@
 
 namespace rona::render {
 
+/// Sentinel for LayerRuntime::active_deck meaning "the composition's current deck"
+/// (used by legacy/default-initialised runtimes that select a clip from comp.layers).
+inline constexpr size_t kNoActiveDeck = static_cast<size_t>(-1);
+
 /// Per-layer runtime state. Owned by the UI; the renderer only reads a copy.
 struct LayerRuntime {
     std::optional<size_t> active; ///< active column, nullopt when the layer is empty
     uint64_t clip_id = 0;         ///< id of the active clip (0 = none)
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts
+    /// Deck that owns `active`. Switching the visible deck does not stop playback: a layer
+    /// keeps playing its active clip from this deck until a clip is triggered in the selected
+    /// deck. kNoActiveDeck means the current composition deck.
+    size_t active_deck = kNoActiveDeck;
     std::optional<size_t> queued; ///< column waiting for a quantise boundary
     bool queuedClear = false;     ///< empty column slot: clear this layer at the boundary
     double queued_beat = 0.0;     ///< beat at which the queued launch fires
@@ -26,6 +34,41 @@ struct LayerRuntime {
     /// renderer consumes it once: it must attach without restarting the media.
     uint64_t carry_id = 0;
 };
+
+/// True when the layer runtime's active clip is the given column of the current deck.
+inline bool runtimeActiveInDeck(const LayerRuntime& rt, size_t currentDeck, size_t column) {
+    return rt.active && *rt.active == column &&
+           (rt.active_deck == kNoActiveDeck || rt.active_deck == currentDeck);
+}
+
+/// True when the layer runtime's active clip belongs to the current deck (not a deck the
+/// user switched away from).
+inline bool runtimeActiveInCurrentDeck(const LayerRuntime& rt, size_t currentDeck) {
+    return rt.active && (rt.active_deck == kNoActiveDeck || rt.active_deck == currentDeck);
+}
+
+/// Resolves the clip that is actually playing on `layerIndex`, following `active_deck` when
+/// the user has switched to another deck and the old deck's clip must keep playing.
+inline const core::Clip* activeClipFor(const core::Composition& comp, const LayerRuntime& rt,
+                                       size_t layerIndex) {
+    if (!rt.active) return nullptr;
+    const size_t column = *rt.active;
+    const bool fromCurrentDeck =
+        rt.active_deck == kNoActiveDeck || rt.active_deck == comp.current_deck;
+    if (fromCurrentDeck && layerIndex < comp.layers.size() &&
+        column < comp.layers[layerIndex].clips.size()) {
+        const auto& slot = comp.layers[layerIndex].clips[column];
+        if (slot) return &*slot;
+    }
+    if (rt.active_deck != kNoActiveDeck && rt.active_deck < comp.decks.size()) {
+        const core::Deck& deck = comp.decks[rt.active_deck];
+        if (layerIndex < deck.clips.size() && column < deck.clips[layerIndex].size()) {
+            const auto& slot = deck.clips[layerIndex][column];
+            if (slot) return &*slot;
+        }
+    }
+    return nullptr;
+}
 
 enum class MixEventKind { Ended, Error };
 
@@ -210,8 +253,8 @@ inline MixView takeView(MixState& state) {
         if (i < state.layers.size()) {
             LayerRuntime& rt = state.layers[i];
             lv.generation = rt.generation;
-            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active]) {
-                lv.clip = layer.clips[*rt.active];
+            if (const core::Clip* active = activeClipFor(*state.comp, rt, i)) {
+                lv.clip = *active;
                 // Sources render at the composition resolution so nothing is upscaled; the
                 // project values are kept in sync by the UI, this is the render-time guard.
                 core::applyCanvasSize(*lv.clip, static_cast<int>(state.comp->width),
@@ -318,8 +361,8 @@ inline ProgramView takeProgramView(MixState& state) {
 
         if (i < state.program.layers.size()) {
             const LayerRuntime& rt = state.program.layers[i];
-            if (rt.active && *rt.active < layer.clips.size() && layer.clips[*rt.active]) {
-                lv.clip = layer.clips[*rt.active];
+            if (const core::Clip* active = activeClipFor(state.program.comp, rt, i)) {
+                lv.clip = *active;
                 // Sources render at the composition resolution so nothing is upscaled; the
                 // project values are kept in sync by the UI, this is the render-time guard.
                 core::applyCanvasSize(*lv.clip, static_cast<int>(state.program.comp.width),

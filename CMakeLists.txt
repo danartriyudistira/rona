@@ -97,6 +97,9 @@ add_library(rona-audio STATIC
     src/media/audio_stretch.cpp
     src/media/audio_cache.cpp
     src/media/audio_fft.cpp
+    src/media/audio_peaks.cpp
+    src/media/audio_analysis.cpp
+    src/media/audio_warp.cpp
 )
 target_include_directories(rona-audio PUBLIC src)
 target_link_libraries(rona-audio PUBLIC rona-bungee rona-pffft)
@@ -127,6 +130,10 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/midi_input.h
     src/platform/external_control.cpp
     src/platform/external_control.h
+    src/platform/dashboard_server.cpp
+    src/platform/dashboard_server.h
+    src/platform/resolume_link.cpp
+    src/platform/resolume_link.h
     src/platform/asio_backend.cpp
     src/platform/asio_backend.h
     src/platform/mcp_server.cpp
@@ -158,10 +165,14 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/hypercube.cpp
     src/render/hypercube.h
     src/media/proxy.cpp
+    src/ui/audio_clip_panel.cpp
+    src/ui/audio_clip_panel.h
     src/ui/clip_cell.cpp
     src/ui/code_editor.cpp
     src/ui/code_editor.h
     src/ui/column_header.cpp
+    src/ui/dashboard_panel.cpp
+    src/ui/dashboard_panel.h
     src/ui/icon_button.cpp
     src/ui/layer_strip.cpp
     src/ui/mini_fader.cpp
@@ -221,6 +232,8 @@ add_library(rona-core STATIC
     src/core/source_size.cpp
     src/core/types.cpp
     src/core/model.cpp
+    src/core/dashboard.cpp
+    src/core/resolume_osc.cpp
     src/core/modulation.cpp
     src/core/midi_clip_tools.cpp
     src/core/midi_file.cpp

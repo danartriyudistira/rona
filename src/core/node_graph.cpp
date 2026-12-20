@@ -141,10 +141,21 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode(
         "blend", "Blend",
-        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture}},
+        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture},
+         {"mask", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
         {choiceParam("mode", "Mode", {"normal", "add", "screen", "multiply"}, "normal"),
-         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         choiceParam("mask_scope", "Mask Scope", {"output", "blend"}, "output"),
+         choiceParam("mask_shape", "Mask Shape", {"none", "circle", "rect", "linear"}, "none"),
+         floatParam("mask_x", "Mask X", -100.0f, 100.0f, 0.0f),
+         floatParam("mask_y", "Mask Y", -100.0f, 100.0f, 0.0f),
+         floatParam("mask_size", "Mask Size", 0.0f, 200.0f, 50.0f),
+         floatParam("mask_feather", "Mask Feather", 0.0f, 100.0f, 20.0f),
+         floatParam("mask_angle", "Mask Angle", 0.0f, 360.0f, 0.0f),
+         boolParam("mask_invert", "Invert Mask", false),
+         choiceParam("mask_channel", "Mask Channel", {"auto", "luma", "alpha"}, "auto"),
+         choiceParam("mask_fit", "Mask Fit", {"stretch", "cover", "contain"}, "stretch")}));
     out.push_back(visualNode(
         "bright_contrast", "Bright.Contrast", {{"in", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
@@ -667,6 +678,14 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("vel_gain", "Velocity Scale", 0.1f, 2.0f, 1.0f)}));
     out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
+        "midi_layer", "MIDI Layer", {},
+        {{"midi", NodePortType::Midi},
+         {"env", NodePortType::Float},
+         {"pitch", NodePortType::Float}},
+        {floatParam("transpose", "Transpose (st)", -24.0f, 24.0f, 0.0f),
+         floatParam("vel_gain", "Velocity Scale", 0.1f, 2.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
         "midi_clip", "Midi Clip", {},
         {{"midi", NodePortType::Midi}, {"audio", NodePortType::Audio}},
         {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
@@ -1054,6 +1073,16 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
                 node.params = *params;
             else
                 node.params = json::object();
+            // Pre-scope Blend mask projects stored the old default channel "luma" and had no
+            // mask_scope key; upgrade them to the new "auto" default so shape alpha masks
+            // work immediately. New projects include mask_scope and keep explicit choices.
+            if (node.type == "blend" && node.params.is_object() &&
+                node.params.find("mask_scope") == node.params.end()) {
+                const auto channel = node.params.find("mask_channel");
+                if (channel != node.params.end() && channel->is_string() &&
+                    channel->get<std::string>() == "luma")
+                    node.params["mask_channel"] = "auto";
+            }
             if (const auto data = item.find("data"); data != item.end() && data->is_object())
                 node.data = *data;
             else
@@ -1191,6 +1220,95 @@ NodeGraph NodeGraph::createDefault() {
     graph.nodes = {solid, output};
     graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
     return graph;
+}
+
+namespace {
+
+NodeGraphNode makeDefaultNode(uint32_t id, const char* type, float x, float y) {
+    NodeGraphNode node;
+    node.id = id;
+    node.type = type;
+    node.x = x;
+    node.y = y;
+    if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+    return node;
+}
+
+bool isMidiConsumerType(const std::string& type) {
+    return type == "synth" || type == "drum_synth" || type == "drum_player" ||
+           type == "model_d" || type == "wavetable" || type == "karplus_strong" ||
+           type == "metallic" || type == "chorder" || type == "arpeggiator" ||
+           type == "note_echo";
+}
+
+} // namespace
+
+NodeGraph createNodeInstrumentGraph() {
+    NodeGraph graph;
+    graph.nodes = {makeDefaultNode(1, "midi_layer", 60.0f, 60.0f),
+                   makeDefaultNode(2, "synth", 330.0f, 60.0f),
+                   makeDefaultNode(3, "audio_output", 600.0f, 60.0f)};
+    graph.cables = {NodeGraphCable{1, "midi", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    return graph;
+}
+
+bool ensureMidiLayerNode(NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == "midi_layer") return false;
+    }
+    float leftX = 60.0f;
+    if (!graph.nodes.empty()) {
+        float minX = graph.nodes.front().x;
+        for (const NodeGraphNode& node : graph.nodes) minX = std::min(minX, node.x);
+        leftX = std::max(20.0f, minX - 280.0f);
+    }
+    const uint32_t midiLayerId = graph.nextNodeId();
+    NodeGraphNode midiLayer = makeDefaultNode(midiLayerId, "midi_layer", leftX, 60.0f);
+
+    auto hasInputCable = [&](uint32_t nodeId, const std::string& port) {
+        return std::any_of(graph.cables.begin(), graph.cables.end(),
+                           [&](const NodeGraphCable& c) {
+                               return c.to == nodeId && c.to_port == port;
+                           });
+    };
+
+    uint32_t unconnectedConsumer = 0;
+    uint32_t anyConsumer = 0;
+    uint32_t audioOutputId = 0;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (isMidiConsumerType(node.type)) {
+            if (anyConsumer == 0) anyConsumer = node.id;
+            if (unconnectedConsumer == 0 && !hasInputCable(node.id, "in"))
+                unconnectedConsumer = node.id;
+        }
+        if (node.type == "audio_output" && audioOutputId == 0) audioOutputId = node.id;
+    }
+
+    graph.nodes.push_back(midiLayer);
+    uint32_t targetConsumer = unconnectedConsumer != 0 ? unconnectedConsumer : anyConsumer;
+    if (targetConsumer != 0) {
+        if (!hasInputCable(targetConsumer, "in"))
+            graph.cables.push_back(
+                NodeGraphCable{midiLayerId, "midi", targetConsumer, "in"});
+        if (audioOutputId == 0) {
+            const uint32_t outId = graph.nextNodeId();
+            float maxX = leftX;
+            for (const NodeGraphNode& node : graph.nodes) maxX = std::max(maxX, node.x);
+            graph.nodes.push_back(
+                makeDefaultNode(outId, "audio_output", maxX + 280.0f, 60.0f));
+            graph.cables.push_back(NodeGraphCable{targetConsumer, "out", outId, "in"});
+        }
+    } else {
+        const float synthX = leftX + 280.0f;
+        const uint32_t synthId = graph.nextNodeId();
+        graph.nodes.push_back(makeDefaultNode(synthId, "synth", synthX, 60.0f));
+        const uint32_t outId = graph.nextNodeId();
+        graph.nodes.push_back(
+            makeDefaultNode(outId, "audio_output", synthX + 280.0f, 60.0f));
+        graph.cables.push_back(NodeGraphCable{midiLayerId, "midi", synthId, "in"});
+        graph.cables.push_back(NodeGraphCable{synthId, "out", outId, "in"});
+    }
+    return true;
 }
 
 bool syncSvgDocumentsFromFiles(json& graphJson) {
@@ -1407,7 +1525,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
-            node.type == "audio_noise" || node.type == "midi_in" || node.type == "midi_clip" ||
+            node.type == "audio_noise" || node.type == "midi_in" ||
+            node.type == "midi_layer" || node.type == "midi_clip" ||
             node.type == "sequencer" ||
             node.type == "drum_sequencer" || node.type == "drum_player" ||
             node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||

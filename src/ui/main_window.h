@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ui/clip_cell.h"
+#include "core/midi_clip_tools.h"
 #include "core/model.h"
 #include "core/node_graph.h"
 #include "core/tempo.h"
@@ -23,6 +24,7 @@
 #include "render/mix_state.h"
 
 class QCloseEvent;
+class QAction;
 class QDialog;
 class QFileSystemWatcher;
 class QFrame;
@@ -58,6 +60,10 @@ class QWidget;
 namespace rona {
 class PreviewDisplay;
 class OutputWindow;
+namespace platform {
+class DashboardServer;
+class ResolumeLink;
+}
 namespace ui {
 class RotaryKnob;
 }
@@ -71,6 +77,8 @@ class LayerStrip;
 class ColumnHeader;
 class NodeEditorWindow;
 class MidiClipPanel;
+class AudioClipPanel;
+class DashboardPanel;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -113,6 +121,7 @@ public:
     void trigger(int layer, int column);
     void launchColumn(int column);
     void openLayerAudioFxEditor(int fxIndex);
+    void openCompositionAudioFxEditor(int fxIndex);
     void resetLayout();
 
 signals:
@@ -250,6 +259,7 @@ private:
     /// the clip panel only when the pin list actually changes.
     std::vector<core::NodeGraphExposed> nodeEditorExposed_;
     void updateClipTransport();
+    void syncProjectBpmToSources();
     void enforceUiTransport();
     /// Drives the virtual mouse (sliders or a recorded take) for interactive sources.
     void updateVirtualInput();
@@ -274,6 +284,24 @@ private:
     void renameDeck(size_t deckIndex);
     void removeDeck(size_t deckIndex);
     void refreshDashboardPanel();
+    void syncDashboardPanel();
+    void handleDashboardControlValue(uint64_t controlId, int cellIndex, float normalizedValue);
+    void applyDashboardBindings(const std::vector<core::DashboardGroupBinding>& bindings,
+                                float normalizedValue);
+    bool applyDashboardTargetLocked(const std::string& target, float value);
+    void triggerCells(const std::vector<core::DashboardMatrixTarget>& targets);
+    void pollDashboardMidi();
+    void startDashboardMidiLearn(uint64_t controlId, int cellIndex = 0);
+    void showDashboardControlMenu(uint64_t controlId, int cellIndex, const QPoint& globalPos);
+    void captureActiveClipsToMatrixCell(uint64_t controlId, int cellIndex);
+    void setDashboardPerformanceMode(bool on);
+    void openDashboardEditor();
+    core::json dashboardEditorState();
+    void applyResolumeUiSettings(bool restartLink);
+    void saveResolumePreferences();
+    void syncResolumeLink(bool force = false);
+    void refreshResolumeUi();
+    bool applyDashboardEditorConfig(const core::json& configValue, std::string* error);
     void syncLayerToTransport(int layer);
     void showLayerAutopilotMenu(int layer, const QPoint& globalPos);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
@@ -298,13 +326,17 @@ private:
             updateClipProps);
     void refreshLayerPanel();
     void refreshBusPanel();
+    void refreshCompositionAudioFxPanel();
     void refreshMidiClipPanel();
+    void refreshAudioClipPanel();
+    void flushPendingNodeMidiGraphUpdate();
     void createMidiClipAt(int layer, int column, const core::MidiClipData& initialData,
                           const std::string& suggestedInstrument,
                           const QString& clipTitle = QString());
     void browseLayerVstInstrument(int layer);
     void openLayerVstGui(int layer);
     void connectNodeMidiIn(uint64_t clipId);
+    void ensureNodeInstrumentGraph(int layer, int column);
     void showAttachVisualMenu(int layer, int column, const QPoint& globalPos);
     void attachVisualFamilyToClip(int layer, int column, const QString& familyId,
                                   const QString& presetId);
@@ -385,6 +417,12 @@ private:
     QDockWidget* clipDock_ = nullptr;
     QDockWidget* midiClipDock_ = nullptr;
     MidiClipPanel* midiClipPanel_ = nullptr;
+    QDockWidget* audioClipDock_ = nullptr;
+    AudioClipPanel* audioClipPanel_ = nullptr;
+    std::string midiDrumVoicesCacheKey_;
+    std::vector<core::DrumPadVoice> midiDrumVoicesCache_;
+    uint64_t pendingNodeMidiClipId_ = 0;
+    std::optional<core::MidiClipData> pendingNodeMidiData_;
     QDockWidget* groupDock_ = nullptr;
     QDockWidget* sourcesDock_ = nullptr;
     QDockWidget* effectsDock_ = nullptr;
@@ -423,6 +461,9 @@ private:
     QComboBox* layerColumnCombo_ = nullptr;
     QComboBox* layerAudioOutCombo_ = nullptr;
     QComboBox* layerInstrumentCombo_ = nullptr;
+    QComboBox* layerMidiOutCombo_ = nullptr;
+    QComboBox* layerMidiOutChanCombo_ = nullptr;
+    QSpinBox* layerMidiOutOffsetSpin_ = nullptr;
     QPushButton* layerVstBrowseBtn_ = nullptr;
     QPushButton* layerVstGuiBtn_ = nullptr;
     QComboBox* layerAudioFxCombo_ = nullptr;
@@ -434,9 +475,34 @@ private:
     QPushButton* layerAudioFxBypassBtn_ = nullptr;
     QPushButton* layerAudioFxVstBtn_ = nullptr;
     QPushButton* layerAudioFxGuiBtn_ = nullptr;
+    /// Composition tab: master Audio FX chain (processes the summed master output).
+    QComboBox* compAudioFxCombo_ = nullptr;
+    QPushButton* compAudioFxAddBtn_ = nullptr;
+    QListWidget* compAudioFxList_ = nullptr;
+    QPushButton* compAudioFxRemoveBtn_ = nullptr;
+    QPushButton* compAudioFxMoveUpBtn_ = nullptr;
+    QPushButton* compAudioFxMoveDownBtn_ = nullptr;
+    QPushButton* compAudioFxBypassBtn_ = nullptr;
+    QPushButton* compAudioFxVstBtn_ = nullptr;
+    QPushButton* compAudioFxGuiBtn_ = nullptr;
     double nextMidiPollAt_ = 0.0;
     uint64_t liveMidiPreviewClipId_ = 0;
     std::optional<core::MidiClipData> liveMidiPreviewData_;
+    /// Composition tab: RONA -> Resolume Link (master control, one-way).
+    platform::ResolumeLink* resolumeLink_ = nullptr;
+    QCheckBox* resolumeEnableCheck_ = nullptr;
+    QLineEdit* resolumeHostEdit_ = nullptr;
+    QSpinBox* resolumeOscPortSpin_ = nullptr;
+    QSpinBox* resolumeWebPortSpin_ = nullptr;
+    QSpinBox* resolumeLayersSpin_ = nullptr;
+    QSpinBox* resolumeColumnsSpin_ = nullptr;
+    QCheckBox* resolumeTriggersCheck_ = nullptr;
+    QCheckBox* resolumeBpmCheck_ = nullptr;
+    QCheckBox* resolumeClearCheck_ = nullptr;
+    QCheckBox* resolumeTakeoverCheck_ = nullptr;
+    QPushButton* resolumeRefreshBtn_ = nullptr;
+    QLabel* resolumeStatusLabel_ = nullptr;
+    bool resolumeLoadingUi_ = false;
     /// Composition tab: internal audio buses (track -> bus -> master routing).
     QListWidget* busList_ = nullptr;
     QLineEdit* busNameEdit_ = nullptr;
@@ -471,6 +537,27 @@ private:
     QToolButton* layerTransportStop_ = nullptr;
     std::array<RotaryKnob*, 8> dashboardSliders_{};
     std::array<QLabel*, 8> dashboardLabels_{};
+    QDockWidget* dashboardDock_ = nullptr;
+    DashboardPanel* dashboardPanel_ = nullptr;
+    QAction* dashboardPerformanceAction_ = nullptr;
+    platform::DashboardServer* dashboardServer_ = nullptr;
+    std::unordered_map<uint64_t, float> dashboardValues_;
+    std::vector<int> lastLayerColumn_;
+    uint64_t dashboardMidiCursor_ = 0;
+    bool dashboardMidiCursorReady_ = false;
+    std::vector<std::string> dashboardMidiDevices_;
+    std::unordered_map<uint64_t, bool> dashboardMidiButtonState_;
+    std::unordered_map<int, float> dashboardActiveNotes_;
+    bool dashboardLearnActive_ = false;
+    uint64_t dashboardLearnControl_ = 0;
+    int dashboardLearnCell_ = 0;
+    bool dashboardPerformanceMode_ = false;
+    QByteArray dashboardSavedState_;
+    bool dashboardSavedMenuVisible_ = true;
+    bool dashboardSavedStatusVisible_ = true;
+    std::vector<bool> dashboardSavedToolbarVisible_;
+    double nextDashboardUiRefresh_ = 0.0;
+    bool dashboardUiDirty_ = false;
     QLabel* fpsLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;
@@ -518,6 +605,9 @@ private:
     double lastTransportTick_ = 0.0;
     int trimSnapToken_ = 0;
     std::unordered_map<uint64_t, int> speedTokens_;
+    /// Pending debounced video-source speed/tempo refresh for clips whose source settings lag
+    /// behind a live change of the project BPM (BPM clock) or node-graph BPM sync.
+    std::unordered_map<uint64_t, int> bpmRateTokens_;
     std::unordered_map<uint64_t, double> speedBefore_;
     /// When the speed of a clip last changed. OBS restarts its decoder for a new
     /// speed_percent, so the media time dips for a moment; the audio engine keeps playing

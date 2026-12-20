@@ -39,6 +39,20 @@ struct VideoPreferences {
     std::string spoutSenderName = "Rona Output";
 };
 
+/// RONA-as-master Resolume Link settings (machine-local, not stored in the project).
+struct ResolumePreferences {
+    std::string host = "127.0.0.1";
+    int oscPort = 7000;
+    int webPort = 8080;
+    int fallbackLayers = 16;
+    int fallbackColumns = 16;
+    bool linkTriggers = true;
+    bool linkBpm = true;
+    bool clearUnused = true;
+    bool takeOverOnConnect = true;
+    bool enabled = false;
+};
+
 class Preferences {
 public:
     static Preferences& instance();
@@ -52,6 +66,7 @@ public:
     std::string theme = "rona_monochrome";
     AudioPreferences audio;
     VideoPreferences video;
+    ResolumePreferences resolume;
     std::map<std::string, PluginPreferences> plugins;
 
     static std::string filePath();

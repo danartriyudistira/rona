@@ -1252,8 +1252,199 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             } else if (node.type == "blend") {
                 const QImage& a = inputImage("a");
                 const QImage& b = inputImage("b");
+                const QImage* maskPtr = inputImagePtr("mask");
+                const bool hasMaskTexture = maskPtr && maskPtr != &pool.emptyImage &&
+                                            !maskPtr->isNull() && maskPtr->width() > 0;
+                const QString maskShape = paramString(params, "mask_shape", "none");
+                const bool hasShape = maskShape != QStringLiteral("none");
+                const bool maskActive = hasShape || hasMaskTexture;
+                const QString maskScope = paramString(params, "mask_scope", "output");
+                const bool maskOutput = maskActive && maskScope == QStringLiteral("output");
+                const bool maskBlend = maskActive && !maskOutput;
+
+                QImage maskTex;
+                bool maskUseAlpha = false;
+                bool maskStretch = true;
+                bool maskContain = false;
+                double maskScale = 1.0;
+                double maskOffX = 0.0;
+                double maskOffY = 0.0;
+                const uchar* maskBits = nullptr;
+                qsizetype maskBpl = 0;
+                int maskW = 0;
+                int maskH = 0;
+                if (hasMaskTexture) {
+                    maskTex = maskPtr->convertToFormat(QImage::Format_ARGB32);
+                    maskW = maskTex.width();
+                    maskH = maskTex.height();
+                    const QString channel = paramString(params, "mask_channel", "auto");
+                    if (channel == QStringLiteral("alpha")) {
+                        maskUseAlpha = true;
+                    } else if (channel == QStringLiteral("auto")) {
+                        // Real transparency (shape / PNG alpha) uses alpha; an opaque
+                        // grayscale image is read as a luminance mask.
+                        bool anyTransparent = false;
+                        const uchar* bits = maskTex.constBits();
+                        const qsizetype bpl = maskTex.bytesPerLine();
+                        for (int sy = 0; sy < maskH && !anyTransparent; ++sy) {
+                            const QRgb* line = reinterpret_cast<const QRgb*>(bits + sy * bpl);
+                            for (int sx = 0; sx < maskW; ++sx) {
+                                if (qAlpha(line[sx]) != 255) {
+                                    anyTransparent = true;
+                                    break;
+                                }
+                            }
+                        }
+                        maskUseAlpha = anyTransparent;
+                    }
+                    const QString fit = paramString(params, "mask_fit", "stretch");
+                    if (fit == QStringLiteral("cover")) {
+                        maskStretch = false;
+                        maskScale = std::max(static_cast<double>(width) / maskW,
+                                             static_cast<double>(height) / maskH);
+                        maskOffX = (width - maskW * maskScale) * 0.5;
+                        maskOffY = (height - maskH * maskScale) * 0.5;
+                    } else if (fit == QStringLiteral("contain")) {
+                        maskStretch = false;
+                        maskContain = true;
+                        maskScale = std::min(static_cast<double>(width) / maskW,
+                                             static_cast<double>(height) / maskH);
+                        maskOffX = (width - maskW * maskScale) * 0.5;
+                        maskOffY = (height - maskH * maskScale) * 0.5;
+                    }
+                    maskBits = maskTex.constBits();
+                    maskBpl = maskTex.bytesPerLine();
+                }
+
+                const double cx = width * 0.5 + evalParam("mask_x", 0.0f) / 100.0 * width;
+                const double cy = height * 0.5 + evalParam("mask_y", 0.0f) / 100.0 * height;
+                const double sizeNorm =
+                    std::clamp(static_cast<double>(evalParam("mask_size", 50.0f)), 0.0, 200.0) /
+                    100.0;
+                const double feather =
+                    std::clamp(static_cast<double>(evalParam("mask_feather", 20.0f)), 0.0, 100.0) /
+                    100.0;
+                const double angle =
+                    evalParam("mask_angle", 0.0f) * 3.14159265358979 / 180.0;
+                const bool invert = paramBool(params, "mask_invert", false);
+                const double minDim = static_cast<double>(std::min(width, height));
+                const double circleR = std::max(0.5, 0.5 * minDim * sizeNorm);
+                const double rectHalfW =
+                    std::max(0.5, 0.5 * static_cast<double>(width) * sizeNorm);
+                const double rectHalfH =
+                    std::max(0.5, 0.5 * static_cast<double>(height) * sizeNorm);
+                const double linearBand = std::max(
+                    0.5, 0.5 * static_cast<double>(std::max(width, height)) * sizeNorm *
+                             std::max(feather, 1e-4));
+                const double cosA = std::cos(angle);
+                const double sinA = std::sin(angle);
+
+                auto maskValueAt = [&](int px, int py) -> double {
+                    double m = 1.0;
+                    if (hasShape) {
+                        if (sizeNorm <= 1e-4) {
+                            m = 0.0;
+                        } else {
+                            const double fx = px + 0.5;
+                            const double fy = py + 0.5;
+                            if (maskShape == QStringLiteral("circle")) {
+                                const double dx = (fx - cx) / circleR;
+                                const double dy = (fy - cy) / circleR;
+                                const double d = 1.0 - std::sqrt(dx * dx + dy * dy);
+                                if (feather <= 1e-4) {
+                                    m = d >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t = std::clamp(d / feather, 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            } else if (maskShape == QStringLiteral("rect")) {
+                                const double dx = std::fabs(fx - cx) / rectHalfW;
+                                const double dy = std::fabs(fy - cy) / rectHalfH;
+                                const double d = 1.0 - std::max(dx, dy);
+                                if (feather <= 1e-4) {
+                                    m = d >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t = std::clamp(d / feather, 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            } else { // linear directional gradient / wipe
+                                const double proj = (fx - cx) * cosA + (fy - cy) * sinA;
+                                if (feather <= 1e-4) {
+                                    m = proj >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t =
+                                        std::clamp(0.5 + proj / (2.0 * linearBand), 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            }
+                        }
+                    }
+                    if (hasMaskTexture) {
+                        double fx = 0.0;
+                        double fy = 0.0;
+                        bool valid = true;
+                        if (maskStretch) {
+                            fx = (px + 0.5) / width * maskW;
+                            fy = (py + 0.5) / height * maskH;
+                        } else {
+                            const double dx = (px + 0.5) - maskOffX;
+                            const double dy = (py + 0.5) - maskOffY;
+                            if (maskContain &&
+                                (dx < 0.0 || dy < 0.0 || dx >= maskW * maskScale ||
+                                 dy >= maskH * maskScale)) {
+                                valid = false;
+                            } else {
+                                fx = dx / maskScale;
+                                fy = dy / maskScale;
+                            }
+                        }
+                        double tm = 0.0;
+                        if (valid) {
+                            const int mx = std::clamp(static_cast<int>(std::floor(fx)), 0,
+                                                      maskW - 1);
+                            const int my = std::clamp(static_cast<int>(std::floor(fy)), 0,
+                                                      maskH - 1);
+                            const QRgb mp =
+                                reinterpret_cast<const QRgb*>(maskBits + my * maskBpl)[mx];
+                            if (maskUseAlpha) {
+                                tm = qAlpha(mp) / 255.0;
+                            } else {
+                                tm = (0.2126 * qRed(mp) + 0.7152 * qGreen(mp) +
+                                      0.0722 * qBlue(mp)) /
+                                     255.0;
+                            }
+                        }
+                        m *= tm;
+                    }
+                    if (invert) m = 1.0 - m;
+                    return std::clamp(m, 0.0, 1.0);
+                };
+
                 if (!a.isNull()) painter.drawImage(0, 0, a);
                 if (!b.isNull()) {
+                    const QImage* drawB = &b;
+                    QImage maskedB;
+                    if (maskBlend) {
+                        const QImage srcB =
+                            b.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                        maskedB = QImage(b.width(), b.height(),
+                                         QImage::Format_ARGB32_Premultiplied);
+                        for (int y = 0; y < maskedB.height(); ++y) {
+                            const QRgb* in =
+                                reinterpret_cast<const QRgb*>(srcB.constScanLine(y));
+                            QRgb* out = reinterpret_cast<QRgb*>(maskedB.scanLine(y));
+                            for (int x = 0; x < maskedB.width(); ++x) {
+                                const double m = maskValueAt(x, y);
+                                const QRgb px = in[x];
+                                out[x] = qRgba(
+                                    static_cast<int>(std::lround(qRed(px) * m)),
+                                    static_cast<int>(std::lround(qGreen(px) * m)),
+                                    static_cast<int>(std::lround(qBlue(px) * m)),
+                                    static_cast<int>(std::lround(qAlpha(px) * m)));
+                            }
+                        }
+                        drawB = &maskedB;
+                    }
                     const QString mode = paramString(params, "mode", "normal");
                     if (mode == QStringLiteral("add"))
                         painter.setCompositionMode(QPainter::CompositionMode_Plus);
@@ -1262,7 +1453,24 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     else if (mode == QStringLiteral("multiply"))
                         painter.setCompositionMode(QPainter::CompositionMode_Multiply);
                     painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
-                    painter.drawImage(0, 0, b);
+                    painter.drawImage(0, 0, *drawB);
+                }
+                if (maskOutput && (!a.isNull() || !b.isNull())) {
+                    // Mask the finished blend result (a + b). Outside the mask stays transparent.
+                    painter.end();
+                    for (int y = 0; y < output.height(); ++y) {
+                        QRgb* line = reinterpret_cast<QRgb*>(output.scanLine(y));
+                        for (int x = 0; x < output.width(); ++x) {
+                            const double m = maskValueAt(x, y);
+                            if (m >= 0.99999) continue;
+                            const QRgb px = line[x];
+                            line[x] = qRgba(
+                                static_cast<int>(std::lround(qRed(px) * m)),
+                                static_cast<int>(std::lround(qGreen(px) * m)),
+                                static_cast<int>(std::lround(qBlue(px) * m)),
+                                static_cast<int>(std::lround(qAlpha(px) * m)));
+                        }
+                    }
                 }
             } else if (node.type == "image") {
                 const QString path = node.data.is_object()
@@ -2730,9 +2938,9 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
     auto isBlockSequencer = [&](int portIdx) -> bool {
         if (portIdx < 0 || static_cast<size_t>(portIdx) >= n) return false;
         const std::string& t = graph.nodes[static_cast<size_t>(portIdx)].type;
-        return t == "midi_in" || t == "sequencer" || t == "drum_sequencer" ||
-               t == "euclidean_sequencer" || t == "m185_sequencer" || t == "bouncing_balls" ||
-               t == "chorder" || t == "arpeggiator" || t == "note_echo";
+        return t == "midi_in" || t == "midi_layer" || t == "sequencer" ||
+               t == "drum_sequencer" || t == "euclidean_sequencer" || t == "m185_sequencer" ||
+               t == "bouncing_balls" || t == "chorder" || t == "arpeggiator" || t == "note_echo";
     };
 
     std::set<std::string> seenClockDevices;
@@ -2799,12 +3007,14 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
         const core::json& params = node.params;
         AudioNodeState& state = states[index];
 
-        if (node.type == "midi_in") {
+        if (node.type == "midi_in" || node.type == "midi_layer") {
             const QString srcMode = paramString(params, "source", "clip_and_hw");
             PreparedMidiStage ms;
             ms.index = index;
             ms.kind = MidiStageKind::MidiIn;
-            ms.midiInSource = (srcMode == QStringLiteral("clip"))       ? 1
+            // `MIDI Layer` always reads the DAW MIDI Clip editor data attached to this clip.
+            ms.midiInSource = (node.type == "midi_layer") ? 1
+                              : (srcMode == QStringLiteral("clip"))       ? 1
                               : (srcMode == QStringLiteral("hardware")) ? 2
                                                                         : 0;
             ms.midiInChannel =
@@ -2866,9 +3076,10 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
                           ? WaveKind::Saw
                           : WaveKind::Sine;
             op.p0 = paramFloat(params, "gain", 0.35f);
-        } else if (node.type == "midi_in" || node.type == "drum_sequencer" ||
-                   node.type == "bouncing_balls" || node.type == "chorder" ||
-                   node.type == "arpeggiator" || node.type == "note_echo") {
+        } else if (node.type == "midi_in" || node.type == "midi_layer" ||
+                   node.type == "drum_sequencer" || node.type == "bouncing_balls" ||
+                   node.type == "chorder" || node.type == "arpeggiator" ||
+                   node.type == "note_echo") {
             op.kind = AudioOpKind::DrumSequencer;
         } else if (node.type == "euclidean_sequencer") {
             op.kind = AudioOpKind::EuclideanSequencer;
@@ -4111,7 +4322,8 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
     bool hasAudioOrMidi = false;
     for (const core::NodeGraphNode& node : graph.nodes) {
         if (node.type == "audio_output" || node.type == "midi_out" ||
-            node.type == "midi_clock_out" || node.type == "midi_in") {
+            node.type == "midi_clock_out" || node.type == "midi_in" ||
+            node.type == "midi_layer") {
             hasAudioOrMidi = true;
             break;
         }

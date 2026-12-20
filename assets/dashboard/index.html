@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RONA Dashboard Editor</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">RONA <span>Dashboard Editor</span></div>
+    <div class="layout-tools">
+      <label for="layoutSelect">Layout</label>
+      <select id="layoutSelect"></select>
+      <button id="btnNewLayout" title="New layout">+ New</button>
+      <button id="btnDupLayout" title="Duplicate layout">Duplicate</button>
+      <button id="btnRenameLayout" title="Rename layout">Rename</button>
+      <button id="btnDelLayout" title="Delete layout">Delete</button>
+    </div>
+    <div class="spacer"></div>
+    <span id="status" class="status">Connecting...</span>
+    <button id="btnReload">Reload</button>
+    <button id="btnExport">Export JSON</button>
+    <button id="btnImport">Import JSON</button>
+    <input id="fileImport" type="file" accept="application/json,.json" hidden>
+    <button id="btnApply" class="primary">Apply to RONA</button>
+  </header>
+
+  <main id="workspace">
+    <aside id="leftPanel">
+      <section>
+        <h3>Add Control</h3>
+        <div class="palette">
+          <button data-add="rotary">Rotary</button>
+          <button data-add="fader_x">Fader X</button>
+          <button data-add="fader_y">Fader Y</button>
+          <button data-add="matrix_button">Matrix Button</button>
+          <button data-add="piano">Piano Keyboard</button>
+          <button data-add="text">Text</button>
+        </div>
+      </section>
+      <section>
+        <h3>Layout Canvas</h3>
+        <div class="field"><label>Width</label><input id="layoutWidth" type="number" min="320" max="7680" step="10"></div>
+        <div class="field"><label>Height</label><input id="layoutHeight" type="number" min="180" max="4320" step="10"></div>
+        <div class="field"><label>Background</label><input id="layoutBackground" type="color"></div>
+        <div class="field"><label>Grid</label><input id="layoutGrid" type="number" min="1" max="256" step="1"></div>
+        <div class="field check"><label><input id="layoutSnap" type="checkbox"> Snap to grid</label></div>
+        <div class="hint">Drag controls on the canvas to move. Use the corner handle to resize. Double-click a field to type exact values.</div>
+      </section>
+      <section>
+        <h3>Shortcuts</h3>
+        <div class="hint">Delete: remove selected control<br>Arrow keys: nudge 1 px (Shift = grid)<br>Ctrl+D: duplicate selected</div>
+      </section>
+    </aside>
+
+    <section id="canvasArea">
+      <div id="canvasViewport">
+        <div id="canvas"></div>
+      </div>
+      <div id="canvasHint" class="canvas-hint">Click a control to edit its properties.</div>
+    </section>
+
+    <aside id="rightPanel">
+      <div id="inspectorEmpty" class="empty">Select a control to edit it, or add one from the left palette.</div>
+      <div id="inspector" hidden>
+        <h2 id="inspectorTitle">Control</h2>
+        <section class="props">
+          <div class="field" id="propNameField" hidden><label>Label</label><input id="propLabel" type="text" maxlength="64"></div>
+          <div class="row2">
+            <div class="field"><label>Type</label><input id="propType" type="text" disabled></div>
+            <div class="field"><label>ID</label><input id="propId" type="text" disabled></div>
+          </div>
+          <div class="row4">
+            <div class="field"><label>X</label><input id="propX" type="number" step="1"></div>
+            <div class="field"><label>Y</label><input id="propY" type="number" step="1"></div>
+            <div class="field"><label>Width</label><input id="propW" type="number" min="24" step="1"></div>
+            <div class="field"><label>Height</label><input id="propH" type="number" min="24" step="1"></div>
+          </div>
+          <div class="row4">
+            <div class="field"><label>Color</label><input id="propColor" type="color"></div>
+            <div class="field" id="propValueField"><label>Default (0–1)</label><input id="propValue" type="number" min="0" max="1" step="0.01"></div>
+            <div class="field check" id="propBipolarField" hidden><label><input id="propBipolar" type="checkbox"> Bipolar</label></div>
+            <div class="field check" id="propHideLabelField" hidden><label><input id="propHideLabel" type="checkbox"> Hide Label</label></div>
+          </div>
+        </section>
+
+        <section id="controlGridSection" hidden>
+          <h3>Control Grid</h3>
+          <div class="hint">Arrange multiple Rotary/Fader controls in one grid (1x1 = one control, 2x4 = 2 rows × 4 controls). Select a cell below to edit its bindings, MIDI mapping and default value.</div>
+          <div class="row2">
+            <div class="field"><label>Rows</label><input id="gridRows" type="number" min="1" max="8" step="1"></div>
+            <div class="field"><label>Columns</label><input id="gridCols" type="number" min="1" max="8" step="1"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>Selected Control</label><select id="gridCellSelect"></select></div>
+            <div class="field" hidden><label>Control Label</label><input id="gridCellLabel" type="text" maxlength="32"></div>
+          </div>
+        </section>
+
+        <section id="groupSection" hidden>
+          <h3>Group Slider Bindings</h3>
+          <div class="hint">One control moves several targets. Each binding has its own min/max range and curve.</div>
+          <div id="bindingsList" class="stack"></div>
+          <button id="btnAddBinding">+ Add Binding</button>
+        </section>
+
+        <section id="matrixSection" hidden>
+          <h3>Matrix Button Grid</h3>
+          <div class="hint">Set how many buttons the matrix shows (1x1 = 1 button, 2x4 = 2 rows of 4 buttons). Select a cell below, then click clip cells to assign targets for that button.</div>
+          <div class="row2">
+            <div class="field"><label>Rows</label><input id="matrixRows" type="number" min="1" max="8" step="1"></div>
+            <div class="field"><label>Columns</label><input id="matrixCols" type="number" min="1" max="8" step="1"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>Selected Button</label><select id="matrixCellSelect"></select></div>
+            <div class="field" hidden><label>Button Label</label><input id="matrixCellLabel" type="text" maxlength="32" placeholder="Button number"></div>
+          </div>
+          <div class="hint">Target clips for the selected button:</div>
+          <div id="matrixGrid" class="matrix-grid"></div>
+          <div id="matrixSelection" class="selection-list"></div>
+        </section>
+
+        <section id="pianoSection" hidden>
+          <h3>Piano Monitor</h3>
+          <div class="row2">
+            <div class="field"><label>Start Note</label><input id="pianoStart" type="number" min="0" max="127" step="1"></div>
+            <div class="field"><label>Octaves</label><input id="pianoOctaves" type="number" min="1" max="8" step="1"></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>Channel</label><select id="pianoChannel"></select></div>
+            <div class="field"><label>Device</label><select id="pianoDevice"></select></div>
+          </div>
+        </section>
+
+        <section id="textSection" hidden>
+          <h3>Text</h3>
+          <div class="field"><label>Text Content</label><textarea id="textContent" rows="3" maxlength="512" placeholder="Text label..."></textarea></div>
+          <div class="row3">
+            <div class="field"><label>Font Size (px)</label><input id="textFontSize" type="number" min="6" max="256" step="1"></div>
+            <div class="field"><label>Align</label><select id="textAlign"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></div>
+            <div class="field check"><label><input id="textBold" type="checkbox"> Bold</label></div>
+          </div>
+        </section>
+
+        <section id="midiSection">
+          <h3>MIDI Mapping</h3>
+          <div class="field check"><label><input id="midiEnabled" type="checkbox"> Enable hardware MIDI mapping</label></div>
+          <div class="row2">
+            <div class="field"><label>Device</label><select id="midiDevice"></select></div>
+            <div class="field"><label>Channel</label><select id="midiChannel"></select></div>
+          </div>
+          <div class="row3">
+            <div class="field"><label>Message</label><select id="midiMessage"><option value="cc">CC</option><option value="note">Note</option></select></div>
+            <div class="field"><label>Number</label><input id="midiNumber" type="number" min="0" max="127" step="1"></div>
+            <div class="field check"><label><input id="midiInvert" type="checkbox"> Invert</label></div>
+          </div>
+          <div class="learn-row">
+            <button id="btnLearn">Learn from MIDI</button>
+            <span id="learnStatus" class="learn-status"></span>
+          </div>
+        </section>
+
+        <div class="control-actions">
+          <button id="btnDuplicateControl">Duplicate Control</button>
+          <button id="btnDeleteControl" class="danger">Delete Control</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

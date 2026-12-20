@@ -554,7 +554,11 @@ void to_json(json& j, const LayerInstrumentSpec& v) {
              {"state_b64", v.state_b64},
              {"bypass", v.bypass},
              {"gain", v.gain},
-             {"midi_channel", v.midi_channel}};
+             {"midi_channel", v.midi_channel},
+             {"midi_out_enabled", v.midi_out_enabled},
+             {"midi_out_device", v.midi_out_device},
+             {"midi_out_channel", v.midi_out_channel},
+             {"midi_out_offset_ms", v.midi_out_offset_ms}};
 }
 
 void from_json(const json& j, LayerInstrumentSpec& v) {
@@ -569,6 +573,26 @@ void from_json(const json& j, LayerInstrumentSpec& v) {
     v.bypass = j.value("bypass", false);
     v.gain = std::clamp(j.value("gain", 1.0f), 0.0f, 2.0f);
     v.midi_channel = std::clamp(j.value("midi_channel", 0), 0, 16);
+    v.midi_out_enabled = j.value("midi_out_enabled", false);
+    v.midi_out_device = j.value("midi_out_device", std::string());
+    v.midi_out_channel = std::clamp(j.value("midi_out_channel", 0), 0, 16);
+    v.midi_out_offset_ms = std::clamp(j.value("midi_out_offset_ms", 0.0f), -200.0f, 200.0f);
+
+    // Legacy projects stored the external MIDI output as the layer instrument itself
+    // (`kind == "midi_out"`, plugin_path = device). Migrate it to the parallel MIDI Out.
+    if (v.kind == "midi_out") {
+        const std::string legacyDevice = v.plugin_path;
+        const int legacyChannel = j.value("midi_channel", 0);
+        v.kind = "none";
+        v.midi_out_enabled = true;
+        if (v.midi_out_device.empty()) v.midi_out_device = legacyDevice;
+        if (legacyChannel >= 1 && legacyChannel <= 16) v.midi_out_channel = legacyChannel;
+        v.plugin_path.clear();
+        v.plugin_name.clear();
+        v.plugin_uid.clear();
+        v.state_b64.clear();
+        v.midi_channel = 0;
+    }
 }
 
 void to_json(json& j, const LayerAudioFxSpec& v) {

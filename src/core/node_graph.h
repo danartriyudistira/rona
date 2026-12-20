@@ -171,6 +171,13 @@ struct CompiledGraph {
 
 bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error = nullptr);
 
+/// Minimal audio-only Node Instrument graph: MIDI Layer -> Synth -> Audio Output.
+NodeGraph createNodeInstrumentGraph();
+
+/// Adds a MIDI Layer node to an existing graph and auto-wires it to a synth / Audio Output
+/// when those are missing or unconnected. Returns true when the graph changed.
+bool ensureMidiLayerNode(NodeGraph& graph);
+
 /// True when the graph's picture cannot change over time (static generators and effects
 /// only). Used by the renderer to keep one frame instead of re-rasterising it every tick.
 bool nodeGraphIsStatic(const NodeGraph& graph);
