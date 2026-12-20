@@ -4357,6 +4357,54 @@ TEST_CASE("Audio warp helpers initialise, trim, scale tempo and pin transients")
     REQUIRE(audioWarpPinTransients({base.front()}, {24000.0}).size() == 1);
 }
 
+TEST_CASE("Warp maps cache time back to source seconds for video retiming") {
+    const std::vector<AudioWarpMarker> markers{{0.0, 0.0}, {96000.0, 2.0}};
+    // 2 beats @120 BPM = 1 s cache: cache time t maps to source 2t seconds.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.0) == Catch::Approx(0.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.25) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.5) == Catch::Approx(1.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 1.0) == Catch::Approx(2.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 1.5) == Catch::Approx(2.0));
+    // Played window [0.5, 1.5] beats: half a second of cache from source 0.5 s to 1.5 s.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.5, 1.5, 120.0, 0.0) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.5, 1.5, 120.0, 0.5) == Catch::Approx(1.5));
+    // At 60 BPM one cache second advances one beat -> 1 s of source here.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 60.0, 0.5) == Catch::Approx(0.5));
+    // Piecewise markers {0->beat0, 48000->beat1, 96000->beat4} @120 BPM.
+    const std::vector<AudioWarpMarker> piecewise{{0.0, 0.0}, {48000.0, 1.0}, {96000.0, 4.0}};
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 0.25) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 0.5) == Catch::Approx(1.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 1.0) ==
+            Catch::Approx(64000.0 / 48000.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 1.5) ==
+            Catch::Approx(80000.0 / 48000.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 2.0) == Catch::Approx(2.0));
+    // Degenerate inputs fall back to the cache position.
+    REQUIRE(audioWarpSourceSecondsAt({}, 0.0, 0.0, 120.0, 0.75) == Catch::Approx(0.75));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 0.0, 0.75) == Catch::Approx(0.75));
+
+    // Only media/video clips with a valid warp map switch video to the native decoder.
+    Clip clip;
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "obs"}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    ClipAudioEdit edit;
+    REQUIRE(audioWarpInitFromRange(edit, 0.0, 96000.0, 48000.0, 120.0));
+    clip.audio_edit = edit;
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "rona_media"}, {"type", "obs"}};
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "video"}};
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "image_source"}, {"type", "image"}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "obs"}};
+    clip.audio_edit.warp_enabled = false;
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.audio_edit.warp_enabled = true;
+    clip.audio_edit.warp_markers = {{100.0, 0.0}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+}
+
 namespace audio_edit_test {
 
 std::vector<float> sineFrames(int frames, double hz, float amplitude = 0.5f,

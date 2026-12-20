@@ -273,7 +273,15 @@ double clipMediaPosition(uint64_t clipId) {
     if (!live) live = render::acquireSource(clipId, true);
     if (live) {
         auto* source = static_cast<obs_source_t*>(live);
-        position = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        const char* sourceId = obs_source_get_id(source);
+        if (sourceId && std::strcmp(sourceId, "rona_media") == 0) {
+            // rona_media has no obs media clock; the engine's mapped source playhead is
+            // its media position (warped video) or zero while it runs without audio.
+            const auto head = render::AudioEngine::instance().playhead(clipId);
+            position = head.valid ? head.sourceSeconds : 0.0;
+        } else {
+            position = static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        }
         obs_source_release(source);
     }
 #else
@@ -8678,8 +8686,10 @@ void MainWindow::syncAudioEngine() {
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
         spec.path = clipMediaFile(*item.clip);
-        if (item.clip->source.value("id", std::string()) == "rona_media") {
+        if (item.clip->source.value("id", std::string()) == "rona_media" &&
+            !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
+            // Warped clips always use the file audio cache so the warp map can be built.
             spec.nativeClipId = item.clip->id;
             spec.path.clear();
         }
@@ -9071,7 +9081,7 @@ void MainWindow::syncProjectBpmToSources() {
                 QTimer::singleShot(220, this, [this, clipId] {
                     double target = clipMediaPosition(clipId);
                     const auto head = render::AudioEngine::instance().playhead(clipId);
-                    if (head.valid) target = head.seconds;
+                    if (head.valid) target = head.sourceSeconds;
                     if (target > 0.0) seekClipMedia(clipId, target);
                 });
             }
@@ -9205,6 +9215,13 @@ void MainWindow::enforceUiTransport() {
         if (entry.clip->source.value("id", std::string()) == "rona_nodes")
             obs_source_media_play_pause(source, entry.clip->direction == 2);
         const auto head = render::AudioEngine::instance().playhead(entry.clip->id);
+        if (core::clipVideoFollowsWarp(*entry.clip)) {
+            // Warped video is rendered through rona_media, which follows the engine's
+            // source-time playhead per frame (external playheads). OBS media calls do not
+            // apply to it; the engine clock already handles loop/pause/trim.
+            obs_source_release(source);
+            continue;
+        }
         if (head.valid) {
             if (head.velocity == 0.0) {
                 obs_source_media_play_pause(source, true);
@@ -9216,7 +9233,7 @@ void MainWindow::enforceUiTransport() {
                     obs_source_media_play_pause(source, false);
                 const double position =
                     static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-                const double drift = head.seconds - position;
+                const double drift = head.sourceSeconds - position;
 
                 // OBS reports the frame currently in its pipeline and the engine reports
                 // the audio it just queued, so a constant offset of a few frames is
@@ -9231,7 +9248,8 @@ void MainWindow::enforceUiTransport() {
                 if (std::fabs(drift) > 1.5) {
                     if (seekCooledDown) {
                         obs_source_media_set_time(
-                            source, static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
+                            source,
+                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
                         sync = VideoSync{};
                         sync.generation = entry.generation;
                         sync.lastSeekAt = now;
@@ -9248,7 +9266,7 @@ void MainWindow::enforceUiTransport() {
                     if (std::fabs(error) > 0.28 && seekCooledDown) {
                         obs_source_media_set_time(
                             source,
-                            static_cast<int64_t>(std::llround(head.seconds * 1000.0)));
+                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
                         sync = VideoSync{};
                         sync.generation = entry.generation;
                         sync.lastSeekAt = now;

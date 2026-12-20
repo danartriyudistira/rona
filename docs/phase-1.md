@@ -2914,3 +2914,43 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
   `out clip` tetap `edit=1 muted=1`, `voices=1` kontinu (1 baris awal `voices=0` sebelum
   trigger), semua build warp `-> ok`. Canvas diberi objectName/accessibleName
   `audioClipCanvas` untuk aksesibilitas & pengujian.
+
+
+## Audio Editor ? Warp Video (video mengikuti audio yang di-warp)
+
+- **Playhead sumber** (`src/render/audio_engine.{h,cpp}`, `src/core/audio_edit.h`):
+  `Playhead` mendapat `sourceSeconds`; untuk voice warp nilainya hasil
+  `audioWarpSourceSecondsAt(markers, playStart, playEnd, projectBpm, cacheSeconds)` (cache detik
+  -> beat -> frame sumber / 48 kHz), untuk non-warp sama dengan `seconds`. Saat cache warp
+  masih dibangun, engine menerbitkan playhead placeholder valid dengan velocity 0 di frame awal
+  agar video menunggu audio, bukan berjalan sendiri. `replaceExternalPlayheads()` menerima
+  `sourceSeconds`, sehingga `rona_media` menarik frame sesuai peta warp.
+- **Pemilihan source video** (`src/core/model.h` `clipVideoFollowsWarp`, `src/render/composition_source.cpp`):
+  clip media/video yang memiliki warp valid dirender gambarnya melalui decoder native
+  `rona_media` (walau model clip tetap `ffmpeg_source` agar inspector/media panel tetap normal).
+  `sourceForClip` menyimpan `sourceKey` efektif dan membuat ulang source saat warp on/off
+  (ffmpeg <-> rona_media), termasuk membersihkan filter/probe source lama; `acquireOutputSource`
+  memeriksa key yang sama. `createClipSource` mengatur `clip_id/in_point/out_point/play_mode`
+  native dengan rentang penuh untuk clip warp; update settings untuk implementasi source yang
+  berbeda diabaikan agar setting decoder native tidak tertimpa.
+- **Sinkronisasi UI** (`src/ui/main_window.cpp`): `enforceUiTransport` melewati logika
+  `obs_source_media_*` untuk video warp (ditangani `rona_media` lewat external playhead);
+  sinkronisasi ffmpeg_source memakai `head.sourceSeconds`; `clipMediaPosition` membaca
+  `sourceSeconds` engine untuk source `rona_media`. Clip model `rona_media` yang di-warp juga
+  memakai cache audio file (bukan nativeClipId) sehingga peta warp terbentuk.
+- **Fix renderer video native** (`src/render/media_source.cpp`): tekstur frame sebelumnya
+  dibuat immutable dengan data awal sehingga `gs_texture_set_image()` tidak pernah memperbarui
+  frame (video tampak beku di frame pertama). Sekarang tekstur dibuat `GS_DYNAMIC` lalu setiap
+  frame di-upload via `gs_texture_set_image`.
+- **Unit test**: mapping cache detik -> `sourceSeconds` (linear, window trim, BPM, marker
+  piecewise, clamp) dan `clipVideoFollowsWarp` (ffmpeg/rona_media/video vs image, warp
+  off/invalid); total **3339 assertions / 92 test cases** lulus.
+- **Verifikasi runtime**: mp4 2 s (merah + 440 Hz detik pertama, hijau + 880 Hz detik kedua),
+  marker `0->beat0`, `96000->beat2` @120 BPM (2x): audio loop 1 s 440/880 Hz; log
+  `RONA_MEDIA_STATS` menunjukkan `engine=1`, `pos == published`, `err=0.000`, seek hanya saat
+  loop wrap; probe piksel preview monitor menampilkan merah saat 440 Hz dan hijau saat 880 Hz
+  dengan transisi warna bersamaan dengan transisi audio (~0.5 s per fase). Toggle Enable Warp
+  off mengembalikan source ke `ffmpeg_source`: log `warp=0 edit=1 muted=1`, video kembali
+  merah 1 s / hijau 1 s mengikuti audio 440/880 Hz tanpa crash. Batasan: reverse video belum
+  didukung decoder native (maju/loop), dan preview-only clip yang tidak aktif di output tidak
+  di-drive engine.

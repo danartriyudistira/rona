@@ -595,17 +595,20 @@ void mediaRender(void* data, gs_effect_t* effect) {
     if (self->uploadedSerial != self->current.serial) {
         const uint32_t width = static_cast<uint32_t>(self->current.width);
         const uint32_t height = static_cast<uint32_t>(self->current.height);
-        const uint8_t* planes[1] = {self->current.bgra.data()};
         if (!self->texture || self->texWidth != width || self->texHeight != height) {
             if (self->texture) gs_texture_destroy(self->texture);
-            self->texture = gs_texture_create(width, height, GS_BGRA, 1, planes, 0);
+            // Dynamic upload target: gs_texture_set_image() only updates dynamic textures;
+            // an immutable create-with-data texture stays on its first frame forever.
+            self->texture =
+                gs_texture_create(width, height, GS_BGRA, 1, nullptr, GS_DYNAMIC);
             self->texWidth = width;
             self->texHeight = height;
-        } else {
-            // Re-uploading into the same texture avoids churning GPU allocations every frame.
-            gs_texture_set_image(self->texture, self->current.bgra.data(), width * 4, false);
+            self->uploadedSerial = 0;
         }
-        self->uploadedSerial = self->current.serial;
+        if (self->texture) {
+            gs_texture_set_image(self->texture, self->current.bgra.data(), width * 4, false);
+            self->uploadedSerial = self->current.serial;
+        }
     }
 
     if (self->texture) {

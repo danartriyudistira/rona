@@ -501,6 +501,14 @@ private:
         return media::warpCacheKey(warpParamsOf(spec));
     }
 
+    /// Maps a position in the warped cache timeline back to source-media seconds using
+    /// the clip's marker map (used to retime video to the warped audio).
+    static double warpSourceSecondsFor(const AudioClipSpec& spec, double cacheSeconds) {
+        return core::audioWarpSourceSecondsAt(spec.warpMarkers, spec.warpPlayStart,
+                                              spec.warpPlayEnd, spec.projectBpm, cacheSeconds,
+                                              48000.0);
+    }
+
     // --- decode / warp cache ----------------------------------------------
 
     void requestDecode(const std::string& path) {
@@ -1136,6 +1144,9 @@ private:
     }
 
     void publishPlayheads(const Scene& scene) {
+        std::unordered_map<uint64_t, const AudioClipSpec*> specs;
+        specs.reserve(scene.clips.size());
+        for (const AudioClipSpec& spec : scene.clips) specs[spec.clipId] = &spec;
         std::unordered_map<uint64_t, Playhead> next;
         next.reserve(voices_.size());
         for (const auto& [clipId, voice] : voices_) {
@@ -1143,15 +1154,26 @@ private:
             head.seconds = voice->clock.position;
             head.velocity = voice->clock.velocity();
             head.valid = true;
+            const auto specIt = specs.find(clipId);
+            if (specIt != specs.end() && specIt->second && voice->warpActive &&
+                warpActiveFor(*specIt->second)) {
+                head.sourceSeconds = warpSourceSecondsFor(*specIt->second, head.seconds);
+            } else {
+                head.sourceSeconds = head.seconds;
+            }
             next[clipId] = head;
         }
-        // A native clip whose cache is not ready yet still owns the playhead: holding it
-        // at the start point is what keeps the video from running ahead and then jumping
-        // backwards when the first audio block arrives.
+        // A clip whose audio cache is not ready yet still owns the playhead: holding it
+        // at the start point (velocity 0 for warped clips) keeps the video from running
+        // ahead and then jumping backwards when the first audio block arrives.
         for (const AudioClipSpec& spec : scene.clips) {
-            if (spec.nativeClipId == 0 || voices_.count(spec.clipId)) continue;
+            if (voices_.count(spec.clipId)) continue;
+            const bool warp = warpActiveFor(spec);
+            if (spec.nativeClipId == 0 && !warp) continue;
             Playhead head;
             head.seconds = spec.position;
+            head.sourceSeconds =
+                warp ? warpSourceSecondsFor(spec, head.seconds) : head.seconds;
             head.velocity = 0.0;
             head.valid = true;
             next[spec.clipId] = head;
@@ -1160,11 +1182,12 @@ private:
         playheads_.swap(next);
         // Hand the same playheads to the media sources straight from the audio thread.
         // Routing them through the UI timer adds a second of jitter in the worst case,
-        // and any tick that sees a stale value skips a video frame.
+        // and any tick that sees a stale value skips a video frame. The native media
+        // source reads source-media seconds so warped video follows the warped audio map.
         std::unordered_map<uint64_t, double> seconds;
         seconds.reserve(next.size());
         for (const auto& [clipId, head] : next)
-            if (head.valid) seconds[clipId] = head.seconds;
+            if (head.valid) seconds[clipId] = head.sourceSeconds;
         replaceExternalPlayheads(seconds);
     }
 

@@ -172,6 +172,7 @@ struct CompositionStub {
     struct VideoEntry {
         obs_source_t* src = nullptr;
         double lastUsed = 0.0;
+        std::string sourceKey; ///< effective OBS source id used to create `src`
     };
     std::unordered_map<uint64_t, VideoEntry> videos;
     std::mutex videosMutex;
@@ -527,8 +528,12 @@ obs_data_t* buildSourceSettings(const core::json& source) {
 obs_source_t* createClipSource(const core::json& source, const std::string& name,
                                const std::string& proxy = {}, int speedPercent = -1,
                                const core::Clip* clip = nullptr) {
-    const std::string id = sourceId(source);
+    std::string id = sourceId(source);
     if (id.empty()) return nullptr;
+    // A warped media clip renders its picture through RONA's native decoder so the video
+    // frames can follow the engine's source-time warp playhead instead of an ffmpeg clock.
+    const bool warpVideo = clip && clipVideoFollowsWarp(*clip);
+    if (warpVideo) id = "rona_media";
 
     obs_data_t* settings = buildSourceSettings(source);
     if (!proxy.empty()) {
@@ -557,9 +562,17 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
         // Rona's own decoder needs the transport-owned values; OBS's ffmpeg_source reads
         // them from its own media interface instead.
         obs_data_set_int(settings, "clip_id", static_cast<long long>(clip->id));
-        obs_data_set_double(settings, "in_point", clip->in_point >= 0.0f ? clip->in_point : 0.0);
-        obs_data_set_double(settings, "out_point", clip->out_point > 0.0f ? clip->out_point : 0.0);
-        obs_data_set_int(settings, "play_mode", static_cast<int>(clip->play_mode));
+        if (warpVideo) {
+            // The warp playhead spans the whole source; the cadence comes from the engine
+            // (source-time mapping), not from a local trim clock.
+            obs_data_set_double(settings, "in_point", 0.0);
+            obs_data_set_double(settings, "out_point", 0.0);
+            obs_data_set_int(settings, "play_mode", static_cast<int>(core::PlayMode::Loop));
+        } else {
+            obs_data_set_double(settings, "in_point", clip->in_point >= 0.0f ? clip->in_point : 0.0);
+            obs_data_set_double(settings, "out_point", clip->out_point > 0.0f ? clip->out_point : 0.0);
+            obs_data_set_int(settings, "play_mode", static_cast<int>(clip->play_mode));
+        }
     }
     obs_source_t* created = obs_source_create_private(id.c_str(), name.c_str(), settings);
     obs_data_release(settings);
@@ -1261,14 +1274,49 @@ void reorderLayers(CompositionStub* ctx) {
     }
 }
 
+/// Cache identity of the OBS source a clip needs. A warped media clip renders through
+/// rona_media in warp mode; toggling warp changes the key so the decoder is recreated with
+/// the right cadence wiring.
+std::string effectiveSourceKey(const core::Clip& clip) {
+    if (clipVideoFollowsWarp(clip)) return "rona_media|warp";
+    const std::string id = sourceId(clip.source);
+    if (id == "rona_media") return "rona_media|plain";
+    return id;
+}
+
 obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
+    const std::string declaredId = sourceId(clip.source);
+    if (declaredId.empty()) return nullptr;
+    const bool warpVideo = clipVideoFollowsWarp(clip);
+    const std::string wantKey = effectiveSourceKey(clip);
+    obs_source_t* stale = nullptr;
     {
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         const auto found = ctx->videos.find(clip.id);
         if (found != ctx->videos.end()) {
-            found->second.lastUsed = now;
-            return found->second.src;
+            if (found->second.sourceKey.empty()) {
+                // Entries created before sourceKey existed keep their declared id.
+                found->second.sourceKey = wantKey;
+            }
+            if (found->second.sourceKey == wantKey) {
+                found->second.lastUsed = now;
+                return found->second.src;
+            }
+            // Warp toggled: the effective OBS source type changed (ffmpeg <-> rona_media),
+            // so the old decoder must be replaced rather than settings-updated.
+            stale = found->second.src;
+            ctx->videos.erase(found);
         }
+    }
+    if (stale) {
+        detachNativeFftProbe(stale);
+        if (auto filter = ctx->filters.find(stale); filter != ctx->filters.end()) {
+            obs_source_filter_remove(stale, filter->second);
+            obs_source_release(filter->second);
+            ctx->filters.erase(filter);
+        }
+        ctx->sourceLooks.erase(stale);
+        obs_source_release(stale);
     }
 
     std::string proxy;
@@ -1277,8 +1325,8 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         const auto it = g_proxies.find(clip.id);
         if (it != g_proxies.end()) proxy = it->second;
     }
-    const bool media = isMediaSource(sourceId(clip.source));
-    const bool nativeMedia = sourceId(clip.source) == "rona_media";
+    const bool media = isMediaSource(declaredId) && !warpVideo;
+    const bool nativeMedia = declaredId == "rona_media" || warpVideo;
     const float projectBpm = g_mix && g_mix->comp ? g_mix->comp->bpm : core::kBpmSyncReference;
     const int speedPercent = core::clipSpeedPercent(clip, projectBpm);
     obs_source_t* source =
@@ -1287,7 +1335,7 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     if (source) {
         attachNativeFftProbe(clip.id, source);
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
-        ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now});
+        ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now, wantKey});
     }
     return source;
 }
@@ -1334,6 +1382,21 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
             source = obs_source_get_ref(it->second.src);
         }
         if (!source) continue;
+        {
+            // A warped media clip is rendered through rona_media even though the clip
+            // model keeps its ffmpeg_source identity; ignore updates addressed to a
+            // different OBS implementation so we never overwrite native decoder settings.
+            const char* actualId = obs_source_get_id(source);
+            const std::string actual = actualId ? actualId : std::string();
+            if (actual == "rona_media" && update.id != "rona_media") {
+                obs_source_release(source);
+                continue;
+            }
+            if (actual != "rona_media" && update.id == "rona_media") {
+                obs_source_release(source);
+                continue;
+            }
+        }
         core::json settings = update.settings;
         if (settings.is_object()) {
             std::string proxy;
@@ -1484,13 +1547,15 @@ obs_source_t* acquireOutputSource(const core::Clip& clip, double now) {
         }
     }
 
+    const std::string wantKey = effectiveSourceKey(clip);
     std::lock_guard<std::mutex> contexts(g_contextsMutex);
     for (CompositionStub* outCtx : g_contexts) {
         if (outCtx->isPreview) continue;
         {
             std::lock_guard<std::mutex> lock(outCtx->videosMutex);
             const auto found = outCtx->videos.find(clip.id);
-            if (found != outCtx->videos.end() && found->second.src) {
+            if (found != outCtx->videos.end() && found->second.src &&
+                found->second.sourceKey == wantKey) {
                 found->second.lastUsed = now;
                 return obs_source_get_ref(found->second.src);
             }
@@ -1629,7 +1694,8 @@ void drawPreview(CompositionStub* ctx) {
         stopPreview(ctx);
         return;
     }
-    const bool media = isMediaSource(sourceId(view.clip->source));
+    const bool media =
+        isMediaSource(sourceId(view.clip->source)) && !clipVideoFollowsWarp(*view.clip);
     if (source && !borrowed) {
         core::ModContext fxContext;
         fxContext.time = view.time;
@@ -1890,7 +1956,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             }
 
             const std::string id = sourceId(clip->source);
-            const bool media = isMediaSource(id);
+            const bool media = isMediaSource(id) && !clipVideoFollowsWarp(*clip);
             const bool nodeGraph = id == "rona_nodes";
 
             {
@@ -2063,7 +2129,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 context.clipFft = layer.clip_fft;
                 context.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
-                if (slot.source && isMediaSource(sourceId(clip->source))) {
+                if (slot.source && isMediaSource(sourceId(clip->source)) &&
+                    !clipVideoFollowsWarp(*clip)) {
                     const int64_t duration = obs_source_media_get_duration(slot.source);
                     const int64_t position = obs_source_media_get_time(slot.source);
                     if (duration > 0) {
@@ -2399,7 +2466,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.compositionFft = view.composition_fft;
         modContext.externalFft = view.external_fft;
         modContext.clipFft = layer.clip_fft;
-        const bool media = isMediaSource(sourceId(clip->source));
+        const bool media =
+            isMediaSource(sourceId(clip->source)) && !clipVideoFollowsWarp(*clip);
         if (media) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
@@ -2645,7 +2713,7 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
             modContext.compositionFft = compositionFft;
             modContext.externalFft = externalFft;
             modContext.clipFft = clipFft;
-            if (isMediaSource(sourceId(clip.source))) {
+            if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip)) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);
                 if (duration > 0)

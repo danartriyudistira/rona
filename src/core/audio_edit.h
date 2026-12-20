@@ -233,6 +233,24 @@ inline double audioWarpTempoBpm(const std::vector<AudioWarpMarker>& markers, dou
     return beats * 60.0 * sampleRate / frames;
 }
 
+/// Maps a position in the warped playback (seconds on the warp cache timeline rendered
+/// at `bpm`) back to source-media seconds. Used to retime video frames to warped audio.
+inline double audioWarpSourceSecondsAt(const std::vector<AudioWarpMarker>& markers,
+                                       double playStart, double playEnd, double bpm,
+                                       double cacheSeconds, double sourceSampleRate = 48000.0) {
+    if (markers.size() < 2 || !(bpm > 0.0) || !(sourceSampleRate > 0.0) ||
+        !std::isfinite(cacheSeconds))
+        return cacheSeconds;
+    const double total = markers.back().beat;
+    if (!(total > 0.0)) return cacheSeconds;
+    const double start = std::clamp(playStart, 0.0, total);
+    double end = playEnd;
+    if (!(end > start + 0.05) || end > total) end = total;
+    const double beat =
+        std::clamp(start + cacheSeconds * bpm / 60.0, start, std::max(start, end));
+    return audioWarpBeatToSource(markers, beat) / sourceSampleRate;
+}
+
 /// True when the clip carries usable warp geometry: at least two markers spanning
 /// source frames and musical beats, with warp switched on.
 inline bool audioWarpValid(const ClipAudioEdit& edit) {

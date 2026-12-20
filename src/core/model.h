@@ -157,6 +157,17 @@ struct Clip {
     bool operator==(const Clip&) const = default;
 };
 
+/// True when a media/video clip with a warp map should render its picture through the
+/// native `rona_media` decoder: that source follows the engine playhead per frame, so it
+/// can retime to the warped audio (beat -> source frame) instead of its own ffmpeg clock.
+inline bool clipVideoFollowsWarp(const Clip& clip) {
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
+                       sid == "rona_media" || type == "video";
+    return media && audioWarpValid(clip.audio_edit);
+}
+
 /// Reference tempo for the BPM Sync clock: at 120 BPM a multiplier of 1 plays at 1x.
 inline constexpr float kBpmSyncReference = 120.0f;
 

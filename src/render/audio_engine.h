@@ -77,7 +77,8 @@ struct BusDiagnostics {
 
 /// The engine's view of a clip's playhead: the master clock the video follows.
 struct Playhead {
-    double seconds = 0.0; ///< media position the engine is reading right now
+    double seconds = 0.0; ///< engine reader timeline position (warp cache timeline when warped)
+    double sourceSeconds = 0.0; ///< source-media position mapped by warp markers (for video sync)
     double velocity = 0.0; ///< signed media seconds per wall second (0 = frozen)
     bool valid = false;   ///< false when the engine has no voice for this clip
 };
