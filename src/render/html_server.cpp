@@ -86,23 +86,66 @@ QByteArray mimeFor(const QString& suffix) {
 ///
 /// Served as its own file (not inline) so a page with `Content-Security-Policy: script-src
 /// 'self'` still runs it; only pages that forbid external scripts block it.
-QByteArray scrollScript(const Entry& entry) {
+QByteArray scrollScript(uint64_t clipId, const std::string& token) {
     QByteArray script;
     script += "(function(){";
-    script += "var es=new EventSource('/sse/";
-    script += QByteArray::fromStdString(entry.token);
-    script += "?id=" + QByteArray::number(static_cast<qulonglong>(entry.clipId)) + "');";
-    script += "es.onmessage=function(e){";
-    script += "var f=parseFloat(e.data);if(!isFinite(f))return;";
+    script += "function targetInfo(){";
+    script += "var d=document.documentElement,b=document.body||d;";
+    script += "var root=document.scrollingElement||d;";
+    script += "var pageMax=Math.max(root.scrollHeight,d.scrollHeight,b?b.scrollHeight:0)-window.innerHeight;";
+    script += "if(pageMax<0)pageMax=0;";
+    script += "if(pageMax>0)return {el:root,body:b,root:true,max:pageMax};";
+    script += "var best=null,bestMax=0,all=document.querySelectorAll('*');";
+    script += "for(var i=0;i<all.length;i++){var el=all[i];";
+    script += "if(el.clientWidth<=0||el.clientHeight<=0)continue;";
+    script += "var m=el.scrollHeight-el.clientHeight;";
+    script += "if(m>bestMax){bestMax=m;best=el;}";
+    script += "}";
+    script += "return best?{el:best,body:null,root:false,max:bestMax}:null;";
+    script += "}";
+    script += "function setFraction(f){";
     script += "f=Math.max(0,Math.min(1,f));window.ronaScroll=f;";
+    script += "var info=targetInfo(),pos=0,max=0;";
+    script += "if(info){max=info.max;pos=f*max;";
+    script += "if(info.root){";
+    script += "try{window.scrollTo(0,pos);}catch(err){}";
+    script += "try{info.el.scrollTop=pos;}catch(err){}";
+    script += "if(info.body&&info.body!==info.el){try{info.body.scrollTop=pos;}catch(err){}}";
+    script += "}else{try{info.el.scrollTop=pos;}catch(err){}}";
+    script += "}";
     script += "var d=document.documentElement;";
-    script += "var max=Math.max(0,d.scrollHeight-window.innerHeight);";
-    script += "try{window.scrollTo(0,f*max);}catch(err){}";
-    script += "d.style.setProperty('--rona-scroll',f);";
+    script += "if(d&&d.style)d.style.setProperty('--rona-scroll',f);";
     script += "document.dispatchEvent(new CustomEvent('ronascroll',";
-    script += "{detail:{fraction:f,y:f*max}}));};";
+    script += "{detail:{fraction:f,y:f*max}}));";
+    script += "}";
+    script += "function scrollByPixels(delta){";
+    script += "var info=targetInfo();if(!info)return;";
+    script += "var cur=0;";
+    script += "if(info.root){";
+    script += "cur=Math.max(window.scrollY||0,window.pageYOffset||0,";
+    script += "info.el.scrollTop||0,info.body?info.body.scrollTop||0:0);";
+    script += "}else{cur=info.el.scrollTop||0;}";
+    script += "setFraction((cur+delta)/info.max);";
+    script += "}";
+    script += "var pending=null,ready=false;";
+    script += "function receive(f){if(ready)setFraction(f);else pending=f;}";
+    script += "if(document.readyState==='loading'){";
+    script += "document.addEventListener('DOMContentLoaded',function(){ready=true;";
+    script += "if(pending!==null){setFraction(pending);pending=null;}});";
+    script += "}else{ready=true;}";
+    script += "var es=new EventSource('/sse/";
+    script += QByteArray::fromStdString(token);
+    script += "?id=" + QByteArray::number(static_cast<qulonglong>(clipId)) + "');";
+    script += "es.onmessage=function(e){var s=e.data;";
+    script += "if(s.indexOf('by:')===0){var p=parseFloat(s.slice(3));";
+    script += "if(isFinite(p)){if(ready)scrollByPixels(p);}return;}";
+    script += "var f=parseFloat(s);if(!isFinite(f))return;receive(f);};";
     script += "})();";
     return script;
+}
+
+QByteArray scrollScript(const Entry& entry) {
+    return scrollScript(entry.clipId, entry.token);
 }
 
 /// Wraps console.log/warn/error and window.onerror, and posts each line back to the
@@ -301,14 +344,25 @@ private:
         respondText(socket, "204 No Content", "");
     }
 
+    static bool validTokenForClip(const std::string& token, uint64_t clipId) {
+        if (token.empty() || clipId == 0) return false;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (const auto code = g_code.find(token); code != g_code.end())
+            return code->second.clipId == clipId;
+        for (const auto& [id, entry] : g_entries) {
+            (void)id;
+            if (entry.token == token) return entry.clipId == clipId;
+        }
+        return false;
+    }
+
     static void serveEvents(QTcpSocket* socket, const QByteArray& token, const QByteArray& query) {
         uint64_t clipId = 0;
         for (const QByteArray& pair : query.split('&')) {
             if (!pair.startsWith("id=")) continue;
             clipId = pair.mid(3).toULongLong();
         }
-        const Entry entry = entryForToken(token.toStdString());
-        if (entry.token.empty() || entry.clipId != clipId) {
+        if (!validTokenForClip(token.toStdString(), clipId)) {
             respondText(socket, "404 Not Found", "unknown page");
             return;
         }
@@ -442,8 +496,8 @@ std::string serve(uint64_t clipId, const std::string& localFile) {
             QString::number(QRandomGenerator::global()->generate64(), 16).toStdString();
     }
     const QString name = QFileInfo(file).fileName();
-    // Cache-buster: when the file on disk changes (a re-exported Cables patch, an edited
-    // HTML page), the served URL changes too, so re-sending the source settings makes the
+    // Cache-buster: when the file on disk changes (an edited
+    // page), the served URL changes too, so re-sending the source settings makes the
     // browser source reload instead of keeping the old page. The request handler strips the
     // query before resolving the file.
     const qint64 version = QFileInfo(file).lastModified().toMSecsSinceEpoch();
@@ -465,14 +519,20 @@ std::string serveCode(uint64_t clipId, const std::string& token, const std::stri
     // The console bridge must exist before the page's own scripts run, otherwise the
     // first console.log of the page is sent to a console object that is not wrapped yet.
     const std::string bridge = consoleBridge(token).toStdString();
+    // Inline pages need the same scroll channel as file pages: inject the EventSource
+    // script directly (the token is registered in g_code, not g_entries).
+    const QByteArray scroll = scrollScript(clipId, token);
+    const std::string scrollTag =
+        "<script data-rona-scroll=\"1\">" + scroll.toStdString() + "</script>";
+    const std::string injections = bridge + scrollTag;
     std::string lower = document;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const size_t headEnd = lower.find("</head>");
     if (headEnd != std::string::npos)
-        document.insert(headEnd, bridge);
+        document.insert(headEnd, injections);
     else
-        document = bridge + document;
+        document = injections + document;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_code[token] = CodePage{clipId, std::move(document), js};
@@ -533,6 +593,16 @@ void setScroll(uint64_t clipId, double fraction) {
     }
 }
 
+void scrollBy(uint64_t clipId, double pixels) {
+    if (clipId == 0 || !std::isfinite(pixels) || std::fabs(pixels) < 0.01) return;
+    const QByteArray message = "data: by:" + QByteArray::number(pixels, 'f', 2) + "\n\n";
+    for (const Subscriber& subscriber : g_subscribers) {
+        if (subscriber.clipId != clipId || !subscriber.socket) continue;
+        subscriber.socket->write(message);
+        subscriber.socket->flush();
+    }
+}
+
 double scroll(uint64_t clipId) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto it = g_scroll.find(clipId);
@@ -541,7 +611,12 @@ double scroll(uint64_t clipId) {
 
 bool serves(uint64_t clipId) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_entries.count(clipId) > 0;
+    if (g_entries.count(clipId) > 0) return true;
+    for (const auto& [token, page] : g_code) {
+        (void)token;
+        if (page.clipId == clipId) return true;
+    }
+    return false;
 }
 
 } // namespace rona::render::html

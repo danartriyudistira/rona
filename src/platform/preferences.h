@@ -7,7 +7,7 @@
 namespace rona {
 
 /// Global, machine-local settings. Project data stays in the project file; this file only
-/// holds things that belong to the installation (audio device, future MIDI/plugin paths).
+/// holds things that belong to the installation (audio device, video output, link settings).
 struct AudioPreferences {
     /// "obs" keeps the existing OBS/WASAPI monitoring path; "asio" selects the optional
     /// native Steinberg backend when a matching driver is available.
@@ -24,13 +24,6 @@ struct AudioPreferences {
     std::string inputDeviceName;
     /// Audio-input sources are not monitored by default (feedback protection).
     bool monitorInputs = false;
-};
-
-struct PluginPreferences {
-    bool enabled = false;
-    std::string version;
-    /// Last catalogue version the startup reminder was shown for, so it does not nag.
-    std::string remindedVersion;
 };
 
 /// Video output sharing. Spout2 is optional at build time; the preference persists either way.
@@ -67,7 +60,6 @@ public:
     AudioPreferences audio;
     VideoPreferences video;
     ResolumePreferences resolume;
-    std::map<std::string, PluginPreferences> plugins;
 
     static std::string filePath();
 };

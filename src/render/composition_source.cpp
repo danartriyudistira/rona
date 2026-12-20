@@ -424,9 +424,6 @@ std::string sourceId(const core::json& source) {
     if (type == "video") return "ffmpeg_source";
     if (type == "image") return "image_source";
     if (type == "camera") return "dshow_input";
-    // A Cables clip is a browser page (the standalone export). Keeping the renderer a plain
-    // browser source means the whole HTML/serving/packaging pipeline is reused.
-    if (type == "cables") return "browser_source";
     if (type == "obs") {
         const auto it = source.find("id");
         if (it != source.end() && it->is_string()) return it->get<std::string>();
@@ -436,8 +433,7 @@ std::string sourceId(const core::json& source) {
 
 bool isObsClip(const core::json& source) {
     const std::string type = sourceType(source);
-    return type == "video" || type == "image" || type == "camera" || type == "obs" ||
-           type == "cables";
+    return type == "video" || type == "image" || type == "camera" || type == "obs";
 }
 
 bool isMediaSource(const std::string& id) {
@@ -498,9 +494,20 @@ obs_data_t* buildSourceSettings(const core::json& source) {
     } else if (type == "image") {
         obs_data_set_string(settings, "file", sourcePath(source).c_str());
         obs_data_set_bool(settings, "unload", false);
-    } else if (type == "obs" || type == "cables") {
+    } else if (type == "obs") {
         const auto it = source.find("settings");
         if (it != source.end()) applyJsonSettings(settings, *it);
+        if (source.value("id", std::string()) == "browser_source") {
+            // OBS injects a default CSS with `overflow: hidden` on body, which blocks the
+            // mouse wheel from scrolling the page (needed by the Interactive window). Keep
+            // the transparent default look but let normal documents scroll unless the clip
+            // carries its own CSS.
+            const bool hasCss = it != source.end() && it->is_object() && it->contains("css");
+            if (!hasCss) {
+                obs_data_set_string(settings, "css",
+                                    "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; }");
+            }
+        }
         if (source.value("id", std::string()) == "rona_nodes") {
             // OBS data cannot carry arrays of objects; the graph travels as one JSON string.
             std::string graphText = core::NodeGraph::createDefault().toJson().dump();
@@ -3093,6 +3100,77 @@ bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
     gs_enable_framebuffer_srgb(previousSrgb);
     return true;
 #else
+    (void)region;
+    (void)viewW;
+    (void)viewH;
+    return false;
+#endif
+}
+
+bool drawSourceFrame(void* rawSource, const core::FitRegion& region, int viewW, int viewH) {
+#if defined(RONA_HAVE_OBS)
+    if (!rawSource || !region.valid() || viewW <= 0 || viewH <= 0) return false;
+    auto* source = static_cast<obs_source_t*>(rawSource);
+    const uint32_t sourceW = std::max<uint32_t>(1, obs_source_get_width(source));
+    const uint32_t sourceH = std::max<uint32_t>(1, obs_source_get_height(source));
+
+    // Render the source into a texture at its own resolution, then scale that texture into
+    // the requested region. Sources (especially browser_source custom draw) render into the
+    // current projection, which is why the source render needs its own ortho.
+    struct FrameTarget {
+        gs_texrender_t* target = nullptr;
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+    static FrameTarget frame;
+    if (!frame.target || frame.width != sourceW || frame.height != sourceH) {
+        if (frame.target) gs_texrender_destroy(frame.target);
+        frame.target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        frame.width = sourceW;
+        frame.height = sourceH;
+    }
+    if (!frame.target) return false;
+
+    gs_viewport_push();
+    gs_projection_push();
+    gs_texrender_reset(frame.target);
+    if (!gs_texrender_begin(frame.target, sourceW, sourceH)) {
+        gs_projection_pop();
+        gs_viewport_pop();
+        return false;
+    }
+    vec4 black;
+    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+    gs_ortho(0.0f, static_cast<float>(sourceW), 0.0f, static_cast<float>(sourceH), -100.0f,
+             100.0f);
+    obs_source_video_render(source);
+    gs_texrender_end(frame.target);
+    gs_projection_pop();
+    gs_viewport_pop();
+
+    gs_texture_t* texture = gs_texrender_get_texture(frame.target);
+    if (!texture) return false;
+    gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    if (!effect) return false;
+
+    gs_effect_set_texture_srgb(gs_effect_get_param_by_name(effect, "image"), texture);
+    const bool previousSrgb = gs_framebuffer_srgb_enabled();
+    gs_enable_framebuffer_srgb(true);
+    gs_projection_push();
+    gs_ortho(0.0f, static_cast<float>(viewW), 0.0f, static_cast<float>(viewH), -100.0f, 100.0f);
+    gs_matrix_push();
+    gs_matrix_translate3f(region.x, region.y, 0.0f);
+    while (gs_effect_loop(effect, "Draw")) {
+        gs_draw_sprite(texture, 0, static_cast<uint32_t>(std::lround(region.w)),
+                       static_cast<uint32_t>(std::lround(region.h)));
+    }
+    gs_matrix_pop();
+    gs_projection_pop();
+    gs_enable_framebuffer_srgb(previousSrgb);
+    return true;
+#else
+    (void)rawSource;
     (void)region;
     (void)viewW;
     (void)viewH;

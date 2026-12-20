@@ -105,9 +105,7 @@
 #include "core/source_catalog.h"
 #include "core/source_size.h"
 #include "core/effect_catalog.h"
-#include "platform/plugin_manager.h"
 #include "platform/preferences.h"
-#include "ui/feature_flags.h"
 #include "render/composition_source.h"
 #include "render/audio_engine.h"
 #include "render/html_server.h"
@@ -238,7 +236,6 @@ QString kindOf(const core::json& source) {
         if (id.find("capture") != std::string::npos) return QStringLiteral("CAP");
         return QStringLiteral("OBS");
     }
-    if (type == "cables") return QStringLiteral("CBL");
     return QString();
 }
 
@@ -387,7 +384,6 @@ QString sourceTypeLabel(const core::json& source) {
     if (!source.is_object()) return QString();
     const QString id = QString::fromStdString(source.value("id", std::string()));
     const QString type = QString::fromStdString(source.value("type", std::string()));
-    if (type == QStringLiteral("cables")) return QStringLiteral("Cables");
     if (type == QStringLiteral("isf")) return QStringLiteral("ISF");
     if (source.contains("label") && source["label"].is_string())
         return QString::fromStdString(source["label"].get<std::string>());
@@ -412,24 +408,13 @@ bool isLegacySource(const char* id) {
     return QLatin1String(id) == QLatin1String("text_ft2_source_v2");
 }
 
-/// Catalogue offered in Sources and the Add-source menu. File-loaded sources are skipped;
-/// Cables only appears after its plugin has been downloaded and enabled.
+/// Catalogue offered in Sources and the Add-source menu. File-loaded sources are skipped.
 std::vector<CuratedSource> availableSources() {
     std::vector<CuratedSource> sources;
-    const PluginManager& plugins = PluginManager::instance();
-    const bool cables = kCablesEnabled &&
-                        plugins.isInstalled(QStringLiteral("cables")) &&
-                        plugins.isEnabled(QStringLiteral("cables"));
-    bool cablesAdded = false;
     for (const CuratedSource& entry : kCuratedSources) {
         if (isFileLoadedSource(entry.id) || isLegacySource(entry.id)) continue;
         sources.push_back(entry);
-        if (cables && !cablesAdded && QLatin1String(entry.id) == QLatin1String("rona_nodes")) {
-            sources.push_back({"Cables", "cables"});
-            cablesAdded = true;
-        }
     }
-    if (cables && !cablesAdded) sources.push_back({"Cables", "cables"});
     return sources;
 }
 
@@ -951,45 +936,6 @@ setInterval(() => {
 console.log('website code running');)");
 }
 
-/// Placeholder page for a Cables clip before an export is attached. A data: URL is passed to
-/// the browser source as-is, so no file is needed.
-QString blankCablesPage() {
-    return QStringLiteral(
-        "data:text/html,<body style='margin:0;background:%230E0E10;color:%23F2F2F7;"
-        "font:24px sans-serif;display:grid;place-items:center;text-align:center'>"
-        "<div>Cables<br><span style='font-size:14px;color:%238E8E93'>"
-        "Attach a standalone export in the Clip panel</span></div></body>");
-}
-
-/// Cables Standalone is an external app; its path is machine-specific, never part of the
-/// project. Stored in the app settings next to layout.ini.
-QString cablesSettingsFile() {
-    return QString::fromStdString(
-        (std::filesystem::path(rona::Paths::settingsDir().toStdString()) / "cables.ini")
-            .string());
-}
-
-QString cablesAppPath() {
-    const QString override = qEnvironmentVariable("RONA_CABLES_EXE");
-    if (!override.isEmpty() && QFileInfo::exists(override)) return override;
-
-    PluginManager& plugins = PluginManager::instance();
-    if (plugins.isEnabled(QStringLiteral("cables"))) {
-        const QString bundled = plugins.executablePath(QStringLiteral("cables"));
-        if (!bundled.isEmpty()) return bundled;
-    }
-
-    // Legacy manual installs keep working: the old cables.ini override and the default
-    // Program Files location are only consulted when the plugin itself is unavailable.
-    QSettings settings(cablesSettingsFile(), QSettings::IniFormat);
-    const QString saved = settings.value(QStringLiteral("app")).toString();
-    if (!saved.isEmpty() && QFileInfo::exists(saved)) return saved;
-
-    const QString legacy = QStringLiteral("C:/Program Files/cables/cables.exe");
-    if (QFileInfo::exists(legacy)) return legacy;
-    return {};
-}
-
 std::string fileUrl(const QString& path) {
     return QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString().toStdString();
 }
@@ -1434,8 +1380,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     timer_ = new QTimer(this);
     connect(timer_, &QTimer::timeout, this, &MainWindow::tick);
     timer_->start(33);
-
-    QTimer::singleShot(1800, this, [this] { remindCablesPlugin(); });
 
     refreshGrid();
     setWindowTitle(QStringLiteral("Rona"));
@@ -3292,10 +3236,6 @@ void MainWindow::buildUi() {
             &MainWindow::showSourceTreeMenu);
     connect(search, &QLineEdit::textChanged, this, &MainWindow::filterSourceTree);
     sourcesLayout->addWidget(sourceList_, 1);
-    connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this, [this] {
-        refreshSourceList();
-        rebuildInspector();
-    });
 
     auto* effectsPage = new QWidget(this);
     auto* effectsLayout = new QVBoxLayout(effectsPage);
@@ -7079,8 +7019,11 @@ void MainWindow::updateVirtualInput() {
         }
         if (!needsInput) continue;
 
-        void* live = render::acquireSource(target.id, target.preview);
-        if (!live && !target.preview) live = render::acquireSource(target.id, true);
+        // One composition context now owns sources for both the output and the preview
+        // monitor (selection preview included), so ask the primary context first regardless
+        // of whether the clip is only selected in preview.
+        void* live = render::acquireSource(target.id, false);
+        if (!live) live = render::acquireSource(target.id, true);
         if (!live) continue;
         auto* source = static_cast<obs_source_t*>(live);
         if (!(obs_source_get_output_flags(source) & OBS_SOURCE_INTERACTION)) {
@@ -7408,175 +7351,6 @@ void MainWindow::updateProgramLabel() {
         liveMode_ ? QStringLiteral("COMPOSITION") : QStringLiteral("PROGRAM");
     outputRes_->setText(
         QStringLiteral("%1  %2x%3 - %4").arg(label).arg(comp_.width).arg(comp_.height).arg(fit));
-}
-
-void MainWindow::watchCablesExport(const QString& path, uint64_t clipId) {
-    if (path.isEmpty() || clipId == 0) return;
-    if (!cablesWatcher_) {
-        cablesWatcher_ = new QFileSystemWatcher(this);
-        connect(cablesWatcher_, &QFileSystemWatcher::fileChanged, this,
-                [this](const QString& changed) { reloadCablesForPath(changed); });
-    }
-    cablesWatch_[path] = clipId;
-    if (QFileInfo::exists(path) && !cablesWatcher_->files().contains(path))
-        cablesWatcher_->addPath(path);
-}
-
-void MainWindow::reloadCablesForPath(const QString& path) {
-    const auto it = cablesWatch_.find(path);
-    if (it == cablesWatch_.end()) return;
-    core::json settings;
-    bool found = false;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        for (const auto& layer : comp_.layers)
-            for (const auto& slot : layer.clips)
-                if (slot && slot->id == it->second) {
-                    settings = slot->source.value("settings", core::json::object());
-                    found = true;
-                }
-    }
-    if (!found) return;
-    // Re-send the settings: the served URL carries the file's mtime, so a changed export
-    // looks like a new URL and the browser source reloads it.
-    render::SourceUpdate update;
-    update.clip_id = it->second;
-    update.id = "browser_source";
-    update.settings = std::move(settings);
-    render::sendSourceUpdate(mix_, std::move(update));
-    // A replaced file drops its watch; add it back.
-    if (cablesWatcher_ && QFileInfo::exists(path) && !cablesWatcher_->files().contains(path))
-        cablesWatcher_->addPath(path);
-}
-
-void MainWindow::watchCablesFolder(const QString& path, uint64_t clipId) {
-    if (path.isEmpty() || clipId == 0 || !QFileInfo(path).isDir()) return;
-    if (!cablesWatcher_) {
-        cablesWatcher_ = new QFileSystemWatcher(this);
-        connect(cablesWatcher_, &QFileSystemWatcher::fileChanged, this,
-                [this](const QString& changed) { reloadCablesForPath(changed); });
-        connect(cablesWatcher_, &QFileSystemWatcher::directoryChanged, this,
-                [this](const QString& changed) { scanCablesFolder(changed); });
-    }
-    cablesFolderWatch_[path] = clipId;
-    if (!cablesWatcher_->directories().contains(path)) cablesWatcher_->addPath(path);
-    QTimer::singleShot(0, this, [this, path] { scanCablesFolder(path); });
-}
-
-void MainWindow::scanCablesFolder(const QString& path) {
-    const auto it = cablesFolderWatch_.find(path);
-    if (it == cablesFolderWatch_.end()) return;
-    const uint64_t clipId = it->second;
-
-    QDir dir(path);
-    if (!dir.exists()) return;
-
-    QString html;
-    const QString index = dir.absoluteFilePath(QStringLiteral("index.html"));
-    if (QFileInfo::exists(index)) html = index;
-    if (html.isEmpty()) {
-        for (const QFileInfo& info :
-             dir.entryInfoList({QStringLiteral("*.html"), QStringLiteral("*.htm")},
-                               QDir::Files, QDir::Time)) {
-            html = info.absoluteFilePath();
-            break;
-        }
-    }
-    QString patch;
-    for (const QFileInfo& info :
-         dir.entryInfoList({QStringLiteral("*.cables")}, QDir::Files, QDir::Time)) {
-        patch = info.absoluteFilePath();
-        break;
-    }
-    if (html.isEmpty() && patch.isEmpty()) return;
-
-    core::json settings;
-    bool found = false;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        for (const auto& layer : comp_.layers) {
-            for (const auto& slot : layer.clips) {
-                if (!slot || slot->id != clipId) continue;
-                settings = slot->source.value("settings", core::json::object());
-                found = true;
-            }
-        }
-    }
-    if (!found) return;
-
-    bool changed = false;
-    if (!html.isEmpty()) {
-        const QString current = QString::fromStdString(
-            settings.value("cables_export", std::string()));
-        if (current.isEmpty() ||
-            QFileInfo(current).absoluteFilePath() != QFileInfo(html).absoluteFilePath()) {
-            settings["cables_export"] = html.toStdString();
-            settings["url"] = fileUrl(html);
-            settings["local_file"] = true;
-            changed = true;
-        }
-    }
-    if (!patch.isEmpty()) {
-        const QString current =
-            QString::fromStdString(settings.value("cables_patch", std::string()));
-        if (current.isEmpty() ||
-            QFileInfo(current).absoluteFilePath() != QFileInfo(patch).absoluteFilePath()) {
-            settings["cables_patch"] = patch.toStdString();
-            changed = true;
-        }
-    }
-    if (!changed) return;
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        for (auto& layer : comp_.layers) {
-            for (auto& slot : layer.clips) {
-                if (!slot || slot->id != clipId) continue;
-                if (!slot->source.contains("settings") ||
-                    !slot->source["settings"].is_object())
-                    slot->source["settings"] = core::json::object();
-                slot->source["settings"] = settings;
-            }
-        }
-    }
-    render::SourceUpdate update;
-    update.clip_id = clipId;
-    update.id = "browser_source";
-    update.settings = settings;
-    render::sendSourceUpdate(mix_, std::move(update));
-    if (!html.isEmpty()) watchCablesExport(html, clipId);
-    if (lastCell_) {
-        uint64_t selected = 0;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            const auto& clips = comp_.layers[lastCell_->first].clips;
-            if (lastCell_->second >= 0 &&
-                lastCell_->second < static_cast<int>(clips.size()) && clips[lastCell_->second])
-                selected = clips[lastCell_->second]->id;
-        }
-        if (selected == clipId) rebuildInspector();
-    }
-    setStatusNotice(QStringLiteral("Cables patch/export updated from folder"), 2.0);
-}
-
-void MainWindow::registerCablesWatches() {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    for (const auto& layer : comp_.layers) {
-        for (const auto& slot : layer.clips) {
-            if (!slot) continue;
-            if (slot->source.value("type", std::string()) != "cables") continue;
-            const core::json settings = slot->source.value("settings", core::json::object());
-            QString path;
-            const QString url = QString::fromStdString(settings.value("url", std::string()));
-            if (url.startsWith(QStringLiteral("file:"))) path = QUrl(url).toLocalFile();
-            if (path.isEmpty())
-                path = QString::fromStdString(settings.value("cables_export", std::string()));
-            watchCablesExport(path, slot->id);
-            const QString folder =
-                QString::fromStdString(settings.value("cables_folder", std::string()));
-            if (!folder.isEmpty()) watchCablesFolder(folder, slot->id);
-        }
-    }
 }
 
 void MainWindow::updateMonitorAspect() {
@@ -9819,7 +9593,7 @@ void MainWindow::openInteractWindow(int layer, int column, bool record) {
 
     auto* window = new InteractWindow(this, source,
                                       name.isEmpty() ? QStringLiteral("Interact") : name,
-                                      saveTake, record);
+                                      saveTake, record, clipId);
     window->show();
     window->raise();
 #else
@@ -9893,7 +9667,6 @@ void MainWindow::resetProject() {
     setWindowTitle(QStringLiteral("Rona"));
     syncCanvasSize();
     render::takeProgram(mix_);
-    registerCablesWatches();
     applyPreviewSource();
     if (masterSlider_) masterSlider_->setValue(100);
     if (crossfader_) {
@@ -10044,7 +9817,6 @@ void MainWindow::openProjectPath(const QString& path) {
     applyPreviewSource();
     syncCanvasSize();
     render::takeProgram(mix_);
-    registerCablesWatches();
     setWindowTitle(QStringLiteral("Rona - %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
     // A freshly opened project starts with a clean history.
@@ -10235,9 +10007,6 @@ void MainWindow::openProjectPath(const QString& path) {
     // Test hook: open Preferences, so the audio device list can be inspected headlessly.
     if (qEnvironmentVariableIsSet("RONA_OPEN_PREFERENCES")) {
         QTimer::singleShot(1200, this, [this] { openPreferences(); });
-    }
-    if (qEnvironmentVariableIsSet("RONA_OPEN_PLUGINS")) {
-        QTimer::singleShot(1200, this, [this] { openPluginPreferences(); });
     }
     if (const QByteArray wantTheme = qgetenv("RONA_THEME"); !wantTheme.isEmpty()) {
         QTimer::singleShot(1100, this, [this, wantTheme] {
@@ -10507,30 +10276,6 @@ void MainWindow::openProjectPath(const QString& path) {
                                 QStringLiteral("Transform"), QStringLiteral("Virtual Input")};
         for (const QString& name : names) inspectorSectionOpen_[name.toStdString()] = true;
     }
-    // Test hook: create a Cables clip with an export already attached.
-    // RONA_CABLES=<absolute path to the exported standalone HTML>.
-    if (const QByteArray cables = qgetenv("RONA_CABLES"); !cables.isEmpty()) {
-        QTimer::singleShot(600, this, [this, cables] {
-            const QString file = QString::fromLocal8Bit(cables);
-            core::json settings{{"url", fileUrl(file)},
-                                {"local_file", true},
-                                {"cables_export", file.toStdString()},
-                                {"cables_patch", ""},
-                                {"width", 1280},
-                                {"height", 720},
-                                {"fps_custom", false},
-                                {"fps", 30},
-                                {"shutdown_when_not_visible", true},
-                                {"restart_when_active", true},
-                                {"reroute_audio", false}};
-            core::Clip clip;
-            clip.name = "Cables";
-            clip.source = core::json{{"type", "cables"},
-                                     {"id", "browser_source"},
-                                     {"settings", std::move(settings)}};
-            placeClipAt(0, 0, std::move(clip), true);
-        });
-    }
     // Test hook: show the Composition tab and/or set a canvas size without clicking.
     if (qEnvironmentVariableIsSet("RONA_COMP_TAB")) {
         QTimer::singleShot(800, this, [this] {
@@ -10670,12 +10415,6 @@ void MainWindow::openPreferences() {
     dialog.exec();
 }
 
-void MainWindow::openPluginPreferences() {
-    PreferencesDialog dialog(this, [this](const QString& themeId) { applyAppTheme(themeId); });
-    dialog.showPluginsTab();
-    dialog.exec();
-}
-
 void MainWindow::applyAppTheme(const QString& themeId) {
     ui::setTheme(themeId);
     const QString resolvedId = ui::currentThemeId();
@@ -10751,33 +10490,6 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     setStatusNotice(QStringLiteral("Theme: %1").arg(ui::currentThemeName()), 2.5);
 }
 
-void MainWindow::remindCablesPlugin() {
-    if (!kCablesEnabled) return;
-    // Automated runs (screenshots, smoke tests) must never stop on a modal reminder.
-    if (qEnvironmentVariableIsSet("RONA_AUTOTRIGGER") ||
-        qEnvironmentVariableIsSet("RONA_NO_PLUGIN_REMINDER"))
-        return;
-    PluginManager& plugins = PluginManager::instance();
-    const PluginCatalogEntry* entry = plugins.find(QStringLiteral("cables"));
-    if (!entry) return;
-    if (plugins.isEnabled(entry->id) || plugins.wasReminded(entry->id)) return;
-    plugins.markReminded(entry->id);
-
-    QMessageBox box(this);
-    box.setWindowTitle(QStringLiteral("Cables Standalone"));
-    box.setText(QStringLiteral("Plugin Cables Standalone belum aktif."));
-    box.setInformativeText(
-        QStringLiteral("Aktifkan untuk mengunduh Cables %1 (~315 MB) dari GitHub resmi "
-                       "cables.gl. Setelah aktif, Cables muncul di Sources dan bisa dipakai "
-                       "untuk mengedit patch.")
-            .arg(entry->version));
-    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-    box.setDefaultButton(QMessageBox::Yes);
-    box.button(QMessageBox::Yes)->setText(QStringLiteral("Enable now"));
-    box.button(QMessageBox::No)->setText(QStringLiteral("Later"));
-    if (box.exec() == QMessageBox::Yes) openPluginPreferences();
-}
-
 void MainWindow::closeNodeEditor() {
     if (nodeEditor_) {
         nodeEditor_->close();
@@ -10817,7 +10529,7 @@ void MainWindow::openClipEditor(int layer, int column) {
         openNodeEditor(layer, column);
         return;
     }
-    if (sourceId == "browser_source" || sourceType == "cables") {
+    if (sourceId == "browser_source") {
         openHtmlSettings(layer, column);
         return;
     }
@@ -13744,9 +13456,7 @@ void MainWindow::rebuildInspector() {
         });
     }
 
-    const bool cablesSource = type == QStringLiteral("cables");
-    // A Cables clip carries the browser source id, but its panel is the Cables one.
-    const bool htmlSource = sourceId == QStringLiteral("browser_source") && !cablesSource;
+    const bool htmlSource = sourceId == QStringLiteral("browser_source");
 
     // --- transform controls, shared by every visual source -----------------
     // Captured by value on purpose: the HTML settings popup keeps copies of these after
@@ -14031,7 +13741,7 @@ void MainWindow::rebuildInspector() {
                                       "preview monitor to move or scale it."));
     }
 
-    // Browser-like sources (HTML and Cables) share the virtual pointer: sliders plus a
+    // Website sources share the virtual pointer: sliders plus a
     // recorded take can drive the page without a real mouse.
     auto addVirtualInput = [this, clip, updateClipProps, addSection, addNote, layer, column] {
         // --- virtual mouse: sliders (and a recorded take) instead of a real pointer ---
@@ -14138,209 +13848,6 @@ void MainWindow::rebuildInspector() {
                     : QStringLiteral("Belum ada rekaman. Buka jendela interaktif lalu rekam."));
     };
 
-    // --- Cables: parked until the workflow is finalised (see feature_flags.h) ----
-    if (cablesSource && kCablesEnabled) {
-        QString exportPath;
-        const QString currentUrl = QString::fromStdString(settings.value("url", std::string()));
-        if (currentUrl.startsWith(QStringLiteral("file:")))
-            exportPath = QUrl(currentUrl).toLocalFile();
-        if (exportPath.isEmpty())
-            exportPath = QString::fromStdString(
-                settings.value("cables_export", std::string()));
-        const QString patchPath =
-            QString::fromStdString(settings.value("cables_patch", std::string()));
-
-        struct PathRow {
-            QWidget* wrap = nullptr;
-            QLineEdit* edit = nullptr;
-            QPushButton* browse = nullptr;
-        };
-        auto makePathRow = [this](const QString& text, const QString& placeholder) {
-            PathRow row;
-            row.wrap = new QWidget(clipBody_);
-            auto* layout = new QHBoxLayout(row.wrap);
-            layout->setContentsMargins(0, 0, 0, 0);
-            layout->setSpacing(4);
-            row.edit = new QLineEdit(text, row.wrap);
-            row.edit->setReadOnly(true);
-            row.edit->setPlaceholderText(placeholder);
-            row.browse = new QPushButton(QStringLiteral("…"), row.wrap);
-            row.browse->setFixedWidth(28);
-            layout->addWidget(row.edit, 1);
-            layout->addWidget(row.browse);
-            return row;
-        };
-
-        const PathRow exportRow = makePathRow(QDir::toNativeSeparators(exportPath),
-                                              QStringLiteral("No export attached"));
-        addRow(src, QStringLiteral("Export"), exportRow.wrap);
-        const PathRow patchRow = makePathRow(QDir::toNativeSeparators(patchPath),
-                                             QStringLiteral("No patch file"));
-        addRow(src, QStringLiteral("Patch"), patchRow.wrap);
-
-        // A new Cables clip gets its own workspace. Saving a `.cables` patch or exporting
-        // `index.html` there attaches both automatically; no manual file picking.
-        const bool hasMedia = !exportPath.isEmpty() || !patchPath.isEmpty();
-        QString workspace = QString::fromStdString(settings.value("cables_folder", ""));
-        if (workspace.isEmpty() && !hasMedia) {
-            workspace = Paths::contentDir() + QStringLiteral("/Cables/") +
-                        QUuid::createUuid().toString(QUuid::WithoutBraces);
-            QDir().mkpath(workspace);
-            applyValues(core::json{{"cables_folder", workspace.toStdString()}});
-        }
-        if (!workspace.isEmpty()) {
-            auto* folderWrap = new QWidget(clipBody_);
-            auto* folderLayout = new QHBoxLayout(folderWrap);
-            folderLayout->setContentsMargins(0, 0, 0, 0);
-            folderLayout->setSpacing(4);
-            auto* folderEdit =
-                new QLineEdit(QDir::toNativeSeparators(workspace), folderWrap);
-            folderEdit->setReadOnly(true);
-            auto* reveal = new QPushButton(QStringLiteral("Reveal"), folderWrap);
-            auto* scan = new QPushButton(QStringLiteral("Scan"), folderWrap);
-            reveal->setFixedHeight(22);
-            scan->setFixedHeight(22);
-            folderLayout->addWidget(folderEdit, 1);
-            folderLayout->addWidget(reveal);
-            folderLayout->addWidget(scan);
-            addRow(src, QStringLiteral("Folder"), folderWrap);
-            connect(reveal, &QPushButton::clicked, this, [workspace] {
-                QDesktopServices::openUrl(QUrl::fromLocalFile(workspace));
-            });
-            connect(scan, &QPushButton::clicked, this, [this, workspace] {
-                scanCablesFolder(workspace);
-            });
-            watchCablesFolder(workspace, clip.id);
-            addNote(src, QStringLiteral(
-                             "Simpan patch .cables dan export HTML (index.html) ke folder "
-                             "ini. Rona memuat patch dan output secara otomatis."));
-        }
-
-        const bool remoteCables = currentUrl.startsWith(QStringLiteral("http://")) ||
-                                  currentUrl.startsWith(QStringLiteral("https://"));
-        auto* urlWrap = new QWidget(clipBody_);
-        auto* urlLayout = new QHBoxLayout(urlWrap);
-        urlLayout->setContentsMargins(0, 0, 0, 0);
-        urlLayout->setSpacing(4);
-        auto* urlEdit = new QLineEdit(remoteCables ? currentUrl : QString(), urlWrap);
-        urlEdit->setPlaceholderText(QStringLiteral("https://cables.gl/view/…"));
-        urlEdit->setToolTip(
-            QStringLiteral("Public Cables view URL. Leave empty when using a local export."));
-        urlLayout->addWidget(urlEdit, 1);
-        addRow(src, QStringLiteral("URL"), urlWrap);
-        connect(urlEdit, &QLineEdit::editingFinished, this,
-                [this, applyValues, urlEdit, exportRow] {
-                    const QString text = urlEdit->text().trimmed();
-                    if (!text.startsWith(QStringLiteral("http://")) &&
-                        !text.startsWith(QStringLiteral("https://")))
-                        return;
-                    applyValues(core::json{{"url", text.toStdString()},
-                                           {"local_file", false},
-                                           {"cables_export", ""}});
-                    exportRow.edit->clear();
-                    setStatusNotice(QStringLiteral("Cables view URL attached"), 3.0);
-                });
-
-        auto* pluginRow = new QWidget(clipBody_);
-        auto* pluginLayout = new QHBoxLayout(pluginRow);
-        pluginLayout->setContentsMargins(0, 0, 0, 0);
-        pluginLayout->setSpacing(4);
-        PluginManager& plugins = PluginManager::instance();
-        const bool pluginInstalled = plugins.isInstalled(QStringLiteral("cables"));
-        const bool pluginEnabled = plugins.isEnabled(QStringLiteral("cables"));
-        const QString pluginPath = plugins.executablePath(QStringLiteral("cables"));
-        auto* pluginLabel = new QLabel(
-            pluginEnabled
-                ? QStringLiteral("Cables 0.12.1 \u00b7 %1").arg(
-                      QDir::toNativeSeparators(pluginPath))
-                : (pluginInstalled ? QStringLiteral("Installed, disabled")
-                                   : QStringLiteral("Not installed")),
-            pluginRow);
-        pluginLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:9px;"));
-        pluginLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        auto* pluginButton = new QPushButton(
-            pluginEnabled ? QStringLiteral("Plugins\u2026") : QStringLiteral("Enable\u2026"),
-            pluginRow);
-        pluginButton->setFixedHeight(22);
-        pluginLayout->addWidget(pluginLabel, 1);
-        pluginLayout->addWidget(pluginButton);
-        addRow(src, QStringLiteral("Plugin"), pluginRow);
-        connect(pluginButton, &QPushButton::clicked, this,
-                [this] { openPluginPreferences(); });
-
-        auto* buttonRow = new QHBoxLayout();
-        buttonRow->setSpacing(4);
-        auto* editorButton = new QPushButton(QStringLiteral("Editor"), clipBody_);
-        editorButton->setMinimumHeight(27);
-        editorButton->setToolTip(
-            QStringLiteral("Open the patch in Cables Standalone (offline)"));
-        auto* reloadButton = new QPushButton(QStringLiteral("Reload export"), clipBody_);
-        reloadButton->setMinimumHeight(27);
-        reloadButton->setToolTip(QStringLiteral("Load the exported page from disk again"));
-        buttonRow->addWidget(editorButton);
-        buttonRow->addWidget(reloadButton);
-        src->addLayout(buttonRow);
-
-        connect(exportRow.browse, &QPushButton::clicked, this,
-                [this, applyValues, exportRow, urlEdit, clipId = clip.id] {
-                    QString start;
-                    if (!exportRow.edit->text().isEmpty()) {
-                        start = QFileInfo(exportRow.edit->text()).absolutePath();
-                    }
-                    const QString file = QFileDialog::getOpenFileName(
-                        this, QStringLiteral("Attach Cables export"), start,
-                        QStringLiteral("HTML (*.html *.htm);;All files (*)"));
-                    if (file.isEmpty()) return;
-                    applyValues(core::json{{"url", fileUrl(file)},
-                                           {"local_file", true},
-                                           {"cables_export", file.toStdString()}});
-                    exportRow.edit->setText(QDir::toNativeSeparators(file));
-                    urlEdit->clear();
-                    watchCablesExport(QFileInfo(file).absoluteFilePath(), clipId);
-                    setStatusNotice(QStringLiteral("Cables export attached"), 3.0);
-                });
-        connect(patchRow.browse, &QPushButton::clicked, this,
-                [this, applyValues, patchRow] {
-                    const QString file = QFileDialog::getOpenFileName(
-                        this, QStringLiteral("Cables patch"), QString(),
-                        QStringLiteral("Cables patch (*.json);;All files (*)"));
-                    if (file.isEmpty()) return;
-                    applyValues(core::json{{"cables_patch", file.toStdString()}});
-                    patchRow.edit->setText(QDir::toNativeSeparators(file));
-                });
-        connect(reloadButton, &QPushButton::clicked, this, [this, applyValues] {
-            applyValues(core::json::object());
-            setStatusNotice(QStringLiteral("Reloading Cables export"), 2.0);
-        });
-        connect(editorButton, &QPushButton::clicked, this, [this, patchPath] {
-            const QString app = cablesAppPath();
-            if (app.isEmpty() || !QFileInfo::exists(app)) {
-                setStatusNotice(
-                    QStringLiteral("Cables plugin belum aktif. Aktifkan di Settings > Plugins."),
-                    4.0);
-                openPluginPreferences();
-                return;
-            }
-            QStringList args;
-            if (!patchPath.isEmpty() && QFileInfo::exists(patchPath))
-                args << QStringLiteral("--patch=%1").arg(patchPath);
-            if (!QProcess::startDetached(app, args)) {
-                setStatusNotice(QStringLiteral("Could not start Cables: %1").arg(app), 5.0);
-                return;
-            }
-            setStatusNotice(patchPath.isEmpty()
-                                ? QStringLiteral("Cables opened; open or create the patch there")
-                                : QStringLiteral("Cables opened with the project patch"),
-                            4.0);
-        });
-
-        watchCablesExport(exportPath, clip.id);
-        addNote(src, QStringLiteral(
-                         "Desain patch di Cables Standalone (offline), export sebagai standalone "
-                         "HTML, lalu Attach di sini. Rona memuat ulang otomatis saat file export "
-                         "berubah; tombol Editor membuka aplikasi Cables."));
-    }
-
     // HTML gets its own short stack (see below), so the generic video controls are not
     // added here for it.
     if (audioOnly) {
@@ -14353,8 +13860,6 @@ void MainWindow::rebuildInspector() {
             addVideoExtras(xform);
         }
     }
-    if (cablesSource && kCablesEnabled) addVirtualInput();
-
     if (std::getenv("RONA_INSPECT_DUMP")) {
         std::fprintf(stderr, "inspector dump for clip %llu\n",
                      static_cast<unsigned long long>(clip.id));
@@ -16487,33 +15992,6 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["file"] = file.toStdString();
         settings["unload"] = false;
         name = QFileInfo(file).completeBaseName();
-    } else if (id == QStringLiteral("cables")) {
-        // A Cables clip is a browser page (the standalone export). `type` marks it as Cables
-        // for the clip panel and the editor button; the renderer stays a plain browser source.
-        source["type"] = "cables";
-        source["id"] = "browser_source";
-        settings["url"] = blankCablesPage().toStdString();
-        settings["local_file"] = false;
-        settings["width"] = static_cast<int>(comp_.width);
-        settings["height"] = static_cast<int>(comp_.height);
-        settings["fps_custom"] = false;
-        settings["fps"] = 30;
-        settings["shutdown_when_not_visible"] = true;
-        settings["restart_when_active"] = true;
-        settings["reroute_audio"] = false;
-        settings["cables_export"] = "";
-        settings["cables_patch"] = "";
-        name = QStringLiteral("Cables");
-
-        const QString exportFile = QFileDialog::getOpenFileName(
-            this, QStringLiteral("Cables export (standalone HTML)"), QString(),
-            QStringLiteral("HTML (*.html *.htm);;All files (*)"));
-        if (!exportFile.isEmpty()) {
-            settings["url"] = fileUrl(exportFile);
-            settings["local_file"] = true;
-            settings["cables_export"] = exportFile.toStdString();
-            name = QFileInfo(exportFile).completeBaseName();
-        }
     } else if (id == QStringLiteral("browser_source")) {
         QString target = blankHtmlPage();
         bool local = false;

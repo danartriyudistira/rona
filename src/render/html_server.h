@@ -43,6 +43,9 @@ void forget(uint64_t clipId);
 /// Scroll position of a served page, 0..1. Pushed to every page connected for that clip; a
 /// newly connected page immediately receives the current value.
 void setScroll(uint64_t clipId, double fraction);
+/// Scrolls a served page by `pixels` (positive scrolls down/right), for interactive wheel input
+/// on pages whose own CSS may disable native document scrolling.
+void scrollBy(uint64_t clipId, double pixels);
 double scroll(uint64_t clipId);
 
 /// True when the clip's page is served by us, so it can receive `setScroll`.

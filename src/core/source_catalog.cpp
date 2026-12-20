@@ -1196,8 +1196,8 @@ bool captureUserPreset(const Clip& clip, UserSourcePreset& out, std::string* err
     if (error) error->clear();
     const std::string id = clip.source.value("id", std::string());
     const std::string type = clip.source.value("type", std::string());
-    if (type == "cables" || type == "isf") {
-        if (error) *error = "Cables and ISF clips keep their own export";
+    if (type == "isf") {
+        if (error) *error = "ISF clips keep their own export";
         return false;
     }
 

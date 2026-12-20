@@ -26,7 +26,6 @@
 class QCloseEvent;
 class QAction;
 class QDialog;
-class QFileSystemWatcher;
 class QFrame;
 class QPushButton;
 class QScreen;
@@ -141,7 +140,7 @@ private:
     void applyDefaultDockLayout();
     /// Brings a dock to the front, activating its tab when it shares an area.
     void showPanelDock(QDockWidget* dock);
-    /// Rebuilds the Sources list from the built-in catalogue plus enabled plugins.
+    /// Rebuilds the Sources list from the built-in catalogue.
     void refreshSourceList();
     /// Dock a dragged panel tab: tabify with the dock under the cursor, dock to the nearest
     /// edge of the window, or float it when dropped outside.
@@ -218,14 +217,6 @@ private:
     void updatePreviewFitButton();
     /// Keeps each monitor at the canvas aspect (height derived from the dock width).
     void updateMonitorAspect();
-    /// Cables clips: reload the exported page when the file changes (editor workflow).
-    void watchCablesExport(const QString& path, uint64_t clipId);
-    void reloadCablesForPath(const QString& path);
-    /// Watch a per-clip Cables workspace: when the user saves a `.cables` patch or exports
-    /// `index.html` there, attach both to the clip automatically.
-    void watchCablesFolder(const QString& path, uint64_t clipId);
-    void scanCablesFolder(const QString& path);
-    void registerCablesWatches();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
@@ -368,9 +359,6 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
-    void openPluginPreferences();
-    /// One-time nudge to download/enable the Cables plugin.
-    void remindCablesPlugin();
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -676,10 +664,6 @@ private:
     QPointer<QDialog> outputsDialog_;
     QPointer<NodeEditorWindow> nodeEditor_;
     uint64_t nodeEditorClipId_ = 0;
-    /// Cables: reload the browser page when the exported HTML changes on disk.
-    QFileSystemWatcher* cablesWatcher_ = nullptr;
-    std::unordered_map<QString, uint64_t> cablesWatch_;
-    std::unordered_map<QString, uint64_t> cablesFolderWatch_;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 

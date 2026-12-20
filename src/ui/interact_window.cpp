@@ -7,6 +7,7 @@
 
 #include <cstring>
 
+#include "render/html_server.h"
 #include "ui/preview_display.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -17,7 +18,7 @@ namespace rona::ui {
 
 InteractWindow::InteractWindow(QWidget* parent, void* source, const QString& title,
                                std::function<void(const std::string&)> onRecorded,
-                               bool startRecording)
+                               bool startRecording, uint64_t clipId)
     : QDialog(parent), source_(source), onRecorded_(std::move(onRecorded)) {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(title);
@@ -28,8 +29,19 @@ InteractWindow::InteractWindow(QWidget* parent, void* source, const QString& tit
     layout->setSpacing(0);
 
     view_ = new PreviewDisplay(this);
+    view_->setDrawSourceOnly(true);
     view_->setSource(source);
     view_->setInteractionSource(source);
+    // Served pages (local HTML files and inline code pages) can be scrolled through the
+    // injected SSE channel even when obs-browser's default `overflow: hidden` CSS blocks
+    // native document scrolling. Remote pages keep using the OBS wheel path.
+    view_->setWheelHandler([clipId](int deltaY) {
+        if (clipId != 0 && render::html::serves(clipId)) {
+            render::html::scrollBy(clipId, -static_cast<double>(deltaY));
+            return true;
+        }
+        return false;
+    });
     layout->addWidget(view_, 1);
 
     auto* bar = new QWidget(this);

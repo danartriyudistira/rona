@@ -26,6 +26,11 @@ public:
     void setSource(void* source);
     void* source() const { return source_; }
 
+    /// Draw `source()` itself (fitted into the widget) instead of the composition canvas.
+    /// Used by the interactive window so the page is visible while it receives input.
+    void setDrawSourceOnly(bool on) { drawSourceOnly_ = on; }
+    bool drawSourceOnly() const { return drawSourceOnly_; }
+
     /// Forward mouse, wheel and keyboard input to `source` (an obs_source_t*).
     /// The widget does not own the reference. Pass nullptr to stop forwarding.
     /// Use for interactive sources such as Browser.
@@ -41,6 +46,11 @@ public:
     using InputRecorder = std::function<void(const char* type, int x, int y, int button,
                                              int delta)>;
     void setInputRecorder(InputRecorder recorder) { recorder_ = std::move(recorder); }
+
+    /// Optional wheel hook for sources Rona can scroll directly (served HTML pages).
+    /// Receives the wheel delta; return true when it consumed the event.
+    using WheelHandler = std::function<bool(int deltaY)>;
+    void setWheelHandler(WheelHandler handler) { wheelHandler_ = std::move(handler); }
 
     /// OBS-style transform editing: the preview monitor hit-tests and drags the selected
     /// clip. Coordinates are handed over in composition pixels.
@@ -130,12 +140,14 @@ private:
     void* interaction_ = nullptr;
     bool interactionFitted_ = true;
     InputRecorder recorder_;
+    WheelHandler wheelHandler_;
     bool pointerInside_ = false;
 
     // Transform editing (preview monitor only).
     bool transformEditing_ = false;
     int compW_ = 0;
     int compH_ = 0;
+    bool drawSourceOnly_ = false;
     /// Backbuffer size in device pixels, kept in sync by resize/show (the draw callback runs
     /// on libobs's graphics thread and must not query Qt).
     int viewW_ = 0;

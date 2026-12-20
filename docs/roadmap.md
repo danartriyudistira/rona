@@ -198,7 +198,7 @@ Catatan:
     “fit size only” agar tidak mengejutkan.
 13. Zoom/pan monitor tidak tersimpan dan reset saat ganti fit mode.
 14. Decks: tombol tambah deck masih disabled; hanya satu deck efektif di UI.
-15. Cables/ISF dan depth/background-removal effects belum ada.
+15. ISF dan depth/background-removal effects belum ada.
 16. Beberapa dialog (Website/Effects) masih memakai bahasa campur ID/EN.
 
 ---

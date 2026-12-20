@@ -176,29 +176,6 @@ Pembersihan tampilan sebelum melanjutkan audio loop/warp:
   sama dengan kolom strip supaya header kolom dan cell di bawahnya tidak bergeser.
 - **Clip transport**: baris timeline dibuat setinggi track (30 px); playhead menempel di
   tepi atas track, tidak lagi melayang di baris kosong. In/Out dan cue tetap di tempat.
-- **Cables**: dihapus dari daftar source baru (Sources dan menu sel); project lama yang
-  berisi clip Cables tetap dibuka dan editornya tetap jalan.
-
-## Plugin Cables Standalone - selesai
-
-Cables diperlakukan sebagai plugin, bukan source bawaan:
-
-- Katalog bawaan menunjuk rilis resmi GitHub `cables-gl/cables_electron` 0.12.1
-  (MIT), asset Windows `cables-0.12.1-win-x64.zip` (~315 MB) dengan SHA-256 yang
-  dipatok. Isi ZIP portable dan menaruh `cables.exe` di root.
-- Preferences > **Plugins**: status, versi, publisher, lisensi, ukuran, progress
-  download, cancel, Disable, Remove, dan Reveal folder.
-- Enable pertama kali mengunduh ZIP lewat Qt Network, memverifikasi SHA-256,
-  mengekstrak otomatis ke `<Rona>/plugins/cables/`, menulis `plugin.json`, lalu
-  mengaktifkan plugin. Tidak ada extract/install manual.
-- Plugin nonaktif secara default. Reminder sekali per versi; project lama dengan
-  clip Cables tetap dibuka dan menawarkan Enable.
-- Cables baru muncul di **Sources** setelah plugin terinstal dan aktif. Project
-  lama yang sudah berisi clip Cables tetap dirender.
-- `installer/plugins/cables/` bisa diisi ZIP hasil ekstrak untuk instalasi offline;
-  build menyalinnya ke samping `rona.exe`. Jika kosong, RONA mengunduh.
-- Fallback lama tetap dibaca: `cables.ini` dan `C:\Program Files\cables\cables.exe`.
-- `.syntetika` tetap membawa `cables_patch` dan export HTML beserta asetnya.
 
 ## Node editor visual pass - selesai
 
@@ -580,35 +557,6 @@ Modul tunggal **Multi-Mode MIDI Sequencer** (`type = "sequencer"`, kategori `MID
   - Trigger MIDI dikirim secara *sample-accurate* (`SampleMidiEvent::sample_offset`) di dalam
     blok audio 48 kHz sehingga sub-ketukan *ratchet* cepat (`1..8`) terartikulasi tajam.
 - Test hook: `RONA_NODES_SEQUENCER=1`.
-
-## Contoh Cables: GltfLoader - selesai
-
-**Status: diparkir.** Flag `kCablesEnabled` di `src/ui/feature_flags.h` dimatikan. Source
-Cables, tab Plugins, Editor, workspace, dan reminder disembunyikan. Kode, plugin manager,
-dan dukungan project lama tetap ada untuk pengembangan berikutnya.
-
-`examples/cables-gltf-loader.syntetika` memakai patch publik
-[GltfLoader Example](https://cables.gl/edit/Wy3aN4):
-
-- Export HTML Cables beserta `DamagedHelmet.glb`, `js/patch.js`, dan aset lain ikut
-  dipaketkan ke `.syntetika`; clip tampil offline tanpa plugin.
-- Panel Clip menambah baris **URL** untuk memutar patch publik lewat
-  `https://cables.gl/view/<id>`; mengisi URL akan melepas export lokal.
-- Project yang menyimpan halaman HTML sebagai path relatif sekarang di-resolve kembali
-  ke file hasil ekstraksi saat dibuka (sebelumnya hanya URL `file://` yang ditulis ulang).
-- Plugin Cables hanya perlu untuk mengedit patch lewat tombol **Editor**. Editor memakai
-  argumen `--patch=<file>`; contoh GltfLoader ikut membawa `.cables` sehingga node langsung
-  terbuka.
-- Clip Cables sekarang memakai **Virtual Input** yang sama dengan HTML: Scroll, Mouse X/Y,
-- Clip Cables baru mendapat **workspace** di `Documents/Rona/Cables/<uuid>/`. Panel
-  menampilkan Folder (Reveal/Scan). Saat user menyimpan `.cables` dan export
-  `index.html` ke folder itu, RONA meng-attach patch dan output secara otomatis
-  (folder watcher), lalu ikut memaketkan keduanya saat project disimpan.
-- Editor membuka patch yang sudah ter-attach dengan `--patch=`. Untuk clip baru yang
-  belum punya patch, Cables terbuka kosong; user membuat node lalu menyimpan/export
-  ke workspace. Cables Standalone tidak menyediakan output video eksternal, jadi
-  RONA menampilkan HTML hasil export, bukan frame live dari editor.
-  dan Click left/middle/right, termasuk rekaman gerakan mouse.
 
 ## Preview interaktif (Browser) — selesai
 
@@ -1504,34 +1452,6 @@ Hook verifikasi: `RONA_OUTPUT=1` (fullscreen) atau `RONA_OUTPUT=window` (framed)
 - Hook verifikasi: `RONA_SECTIONS_OPEN=1` membuka semua section (untuk screenshot panel penuh),
   atau daftar nama dipisah koma (mis. `RONA_SECTIONS_OPEN=Transform`).
 
-### Source Cables (offline, export standalone)
-
-Sumber baru **Cables** untuk patch dari [cables.gl](https://github.com/cables-gl/cables) yang
-dijalankan **offline**: desain di aplikasi **Cables Standalone** (Electron), export sebagai
-standalone HTML, lalu Rona merendernya lewat pipeline browser source yang sudah ada.
-
-- **Sources → Cables** (atau drop) membuat clip `type: "cables"`, `id: "browser_source"`.
-  Tanpa export, clip menampilkan halaman placeholder "Attach a standalone export".
-- Section **Source** untuk clip Cables: **Export** (path), **Patch** (path .json opsional),
-  **Cables app** (path aplikasi, disimpan di `settings/cables.ini` per mesin), tombol
-  **Editor**, **Attach export…**, **Reload export**.
-- **Editor** menjalankan Cables Standalone; kalau path patch diisi, file itu ikut dikirim
-  sebagai argumen (kalau aplikasinya tidak menerima argumen, patch dibuka dari UI Cables).
-- **Attach export** menyimpan `url` file lokal + `cables_export`; renderer memakai
-  `html_server` (serve file lokal) seperti HTML clip.
-- **Auto-reload**: `QFileSystemWatcher` memantau file export. Saat Cables menulis export baru,
-  Rona mengirim ulang settings; URL yang diserve memakai cache-buster `?v=<mtime>` sehingga
-  `browser_source` benar-benar memuat ulang. **Reload export** melakukan hal yang sama manual.
-- **Packaging**: halaman export + asetnya ikut lewat `htmlBundle`; file patch (.json, kalau
-  diisi) dikemas sebagai media dan path-nya ditulis ulang saat save/load.
-- Transform, opacity, blend, dan layer berlaku normal karena clip ini tetap source video
-  (browser) di komposisi.
-
-Hook verifikasi: `RONA_CABLES=<path export html>` membuat clip Cables siap-render saat start.
-
-Catatan: node editor adalah **aplikasi eksternal** (konsekuensi workflow offline); jendela
-editor tidak ditanam di dalam Rona.
-
 ### Perbaikan hasil review (audio, program, interaksi, look)
 
 - **Audio mengikuti PROGRAM di Studio.** `syncAudioEngine` memakai snapshot program
@@ -1728,7 +1648,7 @@ texture privat dan tidak pernah masuk ke scene output.
 Menaruh source baru ke cell (Add Media, drop file, File browser, atau source dari tab Sources)
 sekarang hanya **memuat dan menyeleksi** cell. Tidak ada `trigger()` otomatis, jadi
 Composition/Program dan Preview tidak berubah sampai cell diklik. `placeClipAt` default
-`fire=false`; satu-satunya pemanggil yang meminta trigger eksplisit adalah hook uji Cables.
+`fire=false`.
 Clip yang di-load tetap muncul di grid dan mengisi inspector.
 
 ### Drag & drop clip antar-cell
@@ -2992,3 +2912,11 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
     ~59 fps, drop ~55 fps, 1 seek per loop, `gapmax=16.7 ms`, `err=0.000`. Tidak ada tick
     video yang terlewat, tetapi decode software 1080p60 2x memang berat; clip 720p/proxy
     disarankan untuk live yang padat layer.
+
+## Website (browser_source): Interactive window & scroll slider
+- **Interactive window black**: `PreviewDisplay` only drew the composition canvas through `drawCompositionFrame`; `InteractWindow` has no composition size/source, so its view stayed black even though clicks were forwarded. Added `drawSourceFrame()` (`src/render/composition_source.cpp/.h`) which renders a single live OBS source into a fitted region, and `PreviewDisplay::setDrawSourceOnly(true)` so `InteractWindow` draws the website page itself.
+  - Verified: clicking a page button in the interactive window changes it (`CLICKED`), and the page remains live.
+- **Virtual Input sliders dead on preview-only clips**: `updateVirtualInput()` called `acquireSource(clipId, target.preview)` (preview context no longer exists); for preview-only clips `preview=true` returned null and never fell back. Now it queries the primary context first. Also verified dragging the `Scroll` slider in the inspector updates `input/scroll`, pushes 0..1 through SSE, and scrolls the page (`Scroll 94%` -> page `Y=2148 F=0.94`).
+- **Inline code pages had no scroll channel**: `serveCode` now injects the scroll script inline, `serveEvents` accepts tokens from both `g_entries` (file pages) and `g_code` (code pages), and `serves()` includes code pages. `scrollScript` now handles document scrolling, `overflow:hidden` layers (root/body scrollTop), inner scroll containers, and waits for DOMContentLoaded for the initial value.
+- **Wheel scrolling**: obs-browser's default CSS (`body { ... overflow: hidden; }`) blocked native document scrolling. Rona now supplies an equivalent transparent default CSS without `overflow: hidden` when the clip has no custom CSS (`buildSourceSettings`). For served pages (file + inline code), `InteractWindow` routes wheel input through the SSE channel (`html::scrollBy` -> `scrollByPixels`) so wheel works even with `overflow:hidden`; remote pages keep OBS's native wheel path.
+  - Verified interactive wheel: local page `Y=0` -> `Y=120` and content moved; inline code page scrolled to its bottom marker; remote HTTP page scrolled natively.

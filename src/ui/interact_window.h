@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QElapsedTimer>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -28,7 +29,7 @@ public:
     /// `onRecorded` receives the take as JSON; `startRecording` arms recording at once.
     InteractWindow(QWidget* parent, void* source, const QString& title,
                    std::function<void(const std::string&)> onRecorded = {},
-                   bool startRecording = false);
+                   bool startRecording = false, uint64_t clipId = 0);
     ~InteractWindow() override;
 
 private:

@@ -122,8 +122,6 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/paths.cpp
     src/platform/preferences.cpp
     src/platform/preferences.h
-    src/platform/plugin_manager.cpp
-    src/platform/plugin_manager.h
     src/platform/midi_output.cpp
     src/platform/midi_output.h
     src/platform/midi_input.cpp
@@ -289,13 +287,6 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
                 "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
         COMMENT "Copying Rona assets next to rona.exe")
 
-    if(EXISTS "${CMAKE_SOURCE_DIR}/installer/plugins")
-        add_custom_command(TARGET rona POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    "${CMAKE_SOURCE_DIR}/installer/plugins"
-                    "$<TARGET_FILE_DIR:rona>/plugins"
-            COMMENT "Staging bundled plugin cache next to rona.exe")
-    endif()
     if(EXISTS "${CMAKE_SOURCE_DIR}/vendor/ffmpeg/ffmpeg.exe")
         add_custom_command(TARGET rona POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -315,8 +306,8 @@ if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
         message(WARNING "vendor/obs/qt missing; run scripts/bootstrap-obs.ps1")
     endif()
 
-    # OBS's Qt runtime ships platform/image plugins but not the TLS backend. Rona's
-    # plugin downloader needs it, so deploy Schannel (system TLS, no OpenSSL DLLs).
+    # OBS's Qt runtime ships platform/image plugins but not the TLS backend. Deploy
+    # Schannel (system TLS, no OpenSSL DLLs) for Qt HTTPS networking.
     if(WIN32)
         get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)
         if(_rona_qmake)
