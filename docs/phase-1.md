@@ -2969,3 +2969,26 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
     file baru.
   - Test tambahan untuk inverse mapping cache-seconds dan deteksi media audio-only:
     **3355 assertions / 92 test cases** lulus.
+
+- **Penyelesaian warp video**:
+  - **Reverse playback** (`src/render/media_source.cpp`): deteksi arah dari pergeseran target
+    (discontinuity besar = seek/loop tidak mengubah arah); saat reverse decoder melakukan
+    pre-roll seek 0.2 s sebelum target lalu antrean frame dimakan mundur (frame terbaru <=
+    target), dengan seek ulang saat buffer habis; saat arah kembali maju dilakukan seek segar.
+    Terverifikasi pada clip warp `direction=1`: preview hijau saat audio 880 Hz lalu merah
+    saat 440 Hz mengikuti audio reverse (loop 1 s, `vel=-1`).
+  - **Preview-only clip** (`src/ui/main_window.cpp`): `syncAudioEngine` menambahkan voice
+    monitor senyap (volume 0) untuk preview clip ber-warp video yang belum aktif di output,
+    sehingga `sourceSeconds` terbit dan `rona_media` di Preview Monitor retime sesuai peta
+    warp sebelum clip di-trigger. Terverifikasi Shift+klik clip (preview tanpa trigger):
+    preview merah/hijau bergantian tiap 0,5 s, `RONA_MEDIA_STATS` `engine=1 err=0.000`,
+    log `voices=1 peak=0`.
+  - **Fix spawn ffmpeg** (`src/media/audio_pcm.cpp`, `src/media/proxy.cpp`): flag
+    `BELOW_NORMAL_PRIORITY_CLASS` dihapus dari `CreateProcessW` (hanya `CREATE_NO_WINDOW`);
+    pada Windows power throttling (EcoQoS) flag tersebut membuat proses ffmpeg decode/proxy
+    macet total di 0 byte CPU rendah. Batas thread 2 tetap dipertahankan.
+  - **Uji performa i5-10310U + UHD** (file uji 1080p60 `testsrc2` 2 s, warp 2x loop 1 s):
+    CPU proses RONA ~278% dari satu core (termasuk render); dekoder ~117 fps, presentasi
+    ~59 fps, drop ~55 fps, 1 seek per loop, `gapmax=16.7 ms`, `err=0.000`. Tidak ada tick
+    video yang terlewat, tetapi decode software 1080p60 2x memang berat; clip 720p/proxy
+    disarankan untuk live yang padat layer.

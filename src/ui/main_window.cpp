@@ -8442,6 +8442,28 @@ void MainWindow::syncAudioEngine() {
                                     static_cast<int>(l), layerHasActiveFx, directPair});
             }
         }
+        // A selected preview-only warped video clip needs the engine clock too so its
+        // Preview Monitor retimes to the warp map before it is triggered onto a layer.
+        // The voice is silent (volume 0): it only publishes the source-time playhead.
+        if (mix_.preview.clip && core::clipVideoFollowsWarp(*mix_.preview.clip)) {
+            const uint64_t previewId = mix_.preview.clip->id;
+            bool alreadyActive = false;
+            for (const Pending& item : active) {
+                if (item.clip && item.clip->id == previewId) {
+                    alreadyActive = true;
+                    break;
+                }
+            }
+            if (!alreadyActive) {
+                Pending item;
+                item.clip = &*mix_.preview.clip;
+                item.generation = mix_.preview.generation;
+                item.volume = 0.0f;
+                item.pan = 0.0f;
+                item.layerIndex = -1;
+                pending.push_back(item);
+            }
+        }
     }
 
     // Sync DAW Layer Instrument Tracks (Built-in Synths/Drums & VST Instruments + Layer Audio FX)
@@ -8898,6 +8920,9 @@ void MainWindow::syncAudioEngine() {
             if (mix_.preview.clip) {
                 const bool alsoActive =
                     std::any_of(active.begin(), active.end(), [&](const Pending& item) {
+                        return item.clip->id == mix_.preview.clip->id;
+                    }) ||
+                    std::any_of(pending.begin(), pending.end(), [&](const Pending& item) {
                         return item.clip->id == mix_.preview.clip->id;
                     });
                 if (!alsoActive) {

@@ -94,13 +94,15 @@ bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
                            L"-movflags +faststart " +
                            L"\"" + widen(output) + L"\"";
 
+    // CREATE_NO_WINDOW only: BELOW_NORMAL_PRIORITY_CLASS can stall ffmpeg completely under
+    // Windows power throttling (EcoQoS), leaving proxy builds stuck at zero bytes.
+    // CPU contention stays bounded via the explicit 2-thread cap below.
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     std::wstring mutableCommand = command;
     if (!CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr,
-                        &startup, &process)) {
+                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
         return false;
     }
     WaitForSingleObject(process.hProcess, INFINITE);
