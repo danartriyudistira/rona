@@ -7770,6 +7770,9 @@ void MainWindow::updateNodeParamStream() {
             }
             cache.graph = std::move(parsedGraph);
             cache.raw = std::move(rawGraph);
+            // Graph contents changed: the renderer recompiles the full graph, so the next
+            // evaluated patch must be sent again even if its numeric values match the old one.
+            nodeParamPatchCache_.erase(clip.id);
         }
         const core::NodeGraph& graph = cache.graph;
         if (graph.exposed.empty()) continue;
@@ -7859,11 +7862,24 @@ void MainWindow::updateNodeParamStream() {
             anyPatch = true;
         }
         if (!anyPatch) continue;
+        const std::string patchText = patch.dump();
+        std::string patchKey = patchText;
+        patchKey += '|';
+        patchKey += std::to_string(target.width);
+        patchKey += '|';
+        patchKey += std::to_string(target.height);
+        patchKey += '|';
+        patchKey += std::to_string(target.speedPercent);
+        patchKey += '|';
+        patchKey += std::to_string(comp_.bpm);
+        auto& lastPatch = nodeParamPatchCache_[target.id];
+        if (lastPatch == patchKey) continue;
+        lastPatch = patchKey;
         // Lightweight patch update: topology is untouched, so the source only copies its
         // compiled graph and updates the modulated parameter values (no JSON graph parse,
         // no full recompilation, no full graph serialization per tick).
         core::json settings = core::json::object();
-        settings["param_patch"] = patch.dump();
+        settings["param_patch"] = patchText;
         settings["width"] = target.width;
         settings["height"] = target.height;
         settings["speed_percent"] = target.speedPercent;

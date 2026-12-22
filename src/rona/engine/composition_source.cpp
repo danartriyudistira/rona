@@ -1753,7 +1753,8 @@ void pushEvent(size_t layer, uint64_t clipId, MixEventKind kind) {
     g_mix->events.push_back(MixEvent{kind, layer, clipId});
 }
 
-void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {    for (const SourceUpdate& update : updates) {
+void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates) {
+    for (const SourceUpdate& update : updates) {
         obs_source_t* source = nullptr;
         {
             std::lock_guard<std::mutex> lock(ctx->videosMutex);

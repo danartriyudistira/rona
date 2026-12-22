@@ -567,6 +567,9 @@ private:
         rona::core::NodeGraph graph;
     };
     std::unordered_map<uint64_t, NodeParamGraphCache> nodeParamGraphCache_;
+    /// Last param-patch payload sent per clip, so unchanged evaluated values do not enqueue
+    /// redundant SourceUpdates / OBS source updates every UI tick.
+    std::unordered_map<uint64_t, std::string> nodeParamPatchCache_;
     std::vector<int> lastLayerColumn_;
     uint64_t dashboardMidiCursor_ = 0;
     bool dashboardMidiCursorReady_ = false;
