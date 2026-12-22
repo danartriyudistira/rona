@@ -14,13 +14,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
 
 QColor controlColor(const core::DashboardControl& control, int alpha = 255) {
-    QColor color(QString::fromStdString(control.color));
-    if (!color.isValid()) color = QColor("#80FFD2");
+    const QString stored = QString::fromStdString(control.color).trimmed();
+    QColor color(stored);
+    // The default accent is stored in dashboard layouts; keep it on the active theme accent.
+    if (!color.isValid() || stored.compare(QStringLiteral("#80FFD2"), Qt::CaseInsensitive) == 0)
+        color = token("accent");
     color.setAlpha(std::clamp(alpha, 0, 255));
     return color;
 }
@@ -53,7 +57,7 @@ void paintRotaryCell(QPainter& painter, const QRectF& cell, float value, const Q
         const double labelH = std::clamp(cell.height() * 0.20, 8.0, 16.0);
         drawCenteredText(painter,
                          QRectF(cell.left(), cell.top(), cell.width(), labelH), label,
-                         QColor("#B5C0C9"), std::clamp(static_cast<int>(cell.height() * 0.15), 7, 13),
+                         ui::themedColor("#B5C0C9"), std::clamp(static_cast<int>(cell.height() * 0.15), 7, 13),
                          false);
         content.setTop(cell.top() + labelH);
     }
@@ -65,12 +69,12 @@ void paintRotaryCell(QPainter& painter, const QRectF& cell, float value, const Q
         std::max(3.0, std::min(dialArea.width(), dialArea.height()) * 0.5 - 1.0);
     const QPointF center = dialArea.center();
     const QRectF knob(center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0);
-    painter.setBrush(QColor("#0D1012"));
-    painter.setPen(QPen(QColor("#313840"), 1.0));
+    painter.setBrush(ui::themedColor("#0D1012"));
+    painter.setPen(QPen(ui::themedColor("#313840"), 1.0));
     painter.drawEllipse(knob);
     const QRectF arcRect =
         knob.adjusted(radius * 0.16, radius * 0.16, -radius * 0.16, -radius * 0.16);
-    QPen trackPen(QColor("#2C343B"), std::max(1.6, radius * 0.15));
+    QPen trackPen(ui::themedColor("#2C343B"), std::max(1.6, radius * 0.15));
     trackPen.setCapStyle(Qt::RoundCap);
     painter.setPen(trackPen);
     painter.setBrush(Qt::NoBrush);
@@ -99,12 +103,12 @@ void paintFaderCell(QPainter& painter, const QRectF& cell, float value, const QC
         const double labelH = std::clamp(cell.height() * 0.20, 8.0, 16.0);
         drawCenteredText(painter,
                          QRectF(cell.left(), cell.top(), cell.width(), labelH), label,
-                         QColor("#B5C0C9"), std::clamp(static_cast<int>(cell.height() * 0.15), 7, 13),
+                         ui::themedColor("#B5C0C9"), std::clamp(static_cast<int>(cell.height() * 0.15), 7, 13),
                          false);
     }
     const QRectF track = faderTrackRect(cell, horizontal);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor("#2C333A"));
+    painter.setBrush(ui::themedColor("#2C333A"));
     painter.drawRoundedRect(track, 2.0, 2.0);
     QRectF fill = track;
     if (horizontal) fill.setWidth(std::max(0.0, track.width() * value));
@@ -116,7 +120,7 @@ void paintFaderCell(QPainter& painter, const QRectF& cell, float value, const QC
     QPointF handle = track.center();
     if (horizontal) handle.setX(track.left() + track.width() * value);
     else handle.setY(track.bottom() - track.height() * value);
-    painter.setBrush(QColor("#E6ECEF"));
+    painter.setBrush(ui::themedColor("#E6ECEF"));
     painter.setPen(QPen(accent, 1.2));
     if (horizontal)
         painter.drawRoundedRect(QRectF(handle.x() - handleThick * 0.5, handle.y() - handleLen * 0.5,
@@ -301,20 +305,23 @@ float DashboardCanvasWidget::faderValueFromMouse(const core::DashboardControl& c
 void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), QColor("#0E1012"));
+    painter.fillRect(rect(), ui::themedColor("#0E1012"));
     const core::DashboardLayout* layout = activeLayout();
     if (!layout) {
         drawCenteredText(painter, rect(), QStringLiteral("No dashboard layout"),
-                         QColor("#7D848B"), 13);
+                         ui::themedColor("#7D848B"), 13);
         return;
     }
     const QPointF offset = canvasOffset();
     const double scale = canvasScale();
     const QRectF canvasRect(offset.x(), offset.y(), layout->width * scale,
                             layout->height * scale);
-    QColor background(QString::fromStdString(layout->background));
-    if (!background.isValid()) background = QColor("#101214");
-    painter.setPen(QPen(QColor("#2A3036"), 1.36));
+    const QString storedBackground = QString::fromStdString(layout->background).trimmed();
+    QColor background(storedBackground);
+    if (!background.isValid() ||
+        storedBackground.compare(QStringLiteral("#101214"), Qt::CaseInsensitive) == 0)
+        background = token("bg.window");
+    painter.setPen(QPen(ui::themedColor("#2A3036"), 1.36));
     painter.setBrush(background);
     painter.drawRoundedRect(canvasRect, 6.0, 6.0);
     painter.setClipRect(canvasRect.adjusted(1.0, 1.0, -1.0, -1.0));
@@ -348,7 +355,7 @@ void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
                     (pressedMatrixId_ == control.id && pressedMatrixCell_ == 0) ||
                     (flashMatrixId_ == control.id && flashMatrixCell_ == 0);
                 const QRectF body = controlCellRect(control, 0);
-                painter.setPen(QPen(pressed ? QColor("#FFFFFF") : controlColor(control, 190),
+                painter.setPen(QPen(pressed ? ui::themedColor("#FFFFFF") : controlColor(control, 190),
                                     pressed ? 2.0 : 1.2));
                 painter.setBrush(pressed ? accent : controlColor(control, 42));
                 painter.drawRoundedRect(body, 5.0, 5.0);
@@ -363,7 +370,7 @@ void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
                         (pressedMatrixId_ == control.id && pressedMatrixCell_ == idx) ||
                         (flashMatrixId_ == control.id && flashMatrixCell_ == idx);
                     const bool hasTargets = cell && !cell->actions.empty();
-                    painter.setPen(QPen(pressed ? QColor("#FFFFFF")
+                    painter.setPen(QPen(pressed ? ui::themedColor("#FFFFFF")
                                                 : controlColor(control, hasTargets ? 200 : 90),
                                         pressed ? 1.8 : 1.1));
                     painter.setBrush(pressed ? accent : controlColor(control, hasTargets ? 45 : 16));
@@ -398,7 +405,7 @@ void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
             }
             if (whiteCount <= 0) continue;
             const double whiteW = body.width() / whiteCount;
-            painter.setPen(QPen(QColor("#2B3035"), 0.8));
+            painter.setPen(QPen(ui::themedColor("#2B3035"), 0.8));
             int wi = 0;
             for (int n = startNote; n <= endNote; ++n) {
                 const int pc = n % 12;
@@ -410,7 +417,7 @@ void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
                 if (activeIt != activeNotes_.end() && activeIt->second > 0.0f)
                     painter.setBrush(accent.lighter(130));
                 else
-                    painter.setBrush(QColor("#DDE3E8"));
+                    painter.setBrush(ui::themedColor("#DDE3E8"));
                 painter.drawRect(key);
                 ++wi;
             }
@@ -432,15 +439,15 @@ void DashboardCanvasWidget::paintEvent(QPaintEvent*) {
                     painter.setPen(QPen(accent, 1.2));
                     painter.setBrush(accent.darker(115));
                 } else {
-                    painter.setPen(QPen(QColor("#111417"), 0.8));
-                    painter.setBrush(QColor("#111418"));
+                    painter.setPen(QPen(ui::themedColor("#111417"), 0.8));
+                    painter.setBrush(ui::themedColor("#111418"));
                 }
                 painter.drawRoundedRect(key, 1.5, 1.5);
             }
         }
     }
     if (!performanceMode_) {
-        painter.setPen(QPen(QColor("#2D343B"), 1.0));
+        painter.setPen(QPen(ui::themedColor("#2D343B"), 1.0));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(rect().adjusted(0, 0, -1, -1));
     }
@@ -570,7 +577,7 @@ DashboardPanel::DashboardPanel(QWidget* parent) : QWidget(parent) {
     root->setSpacing(0);
     auto* bar = new QWidget(this);
     bar->setObjectName(QStringLiteral("dashboardBar"));
-    bar->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(bar, QStringLiteral(
         "QWidget#dashboardBar{background:#15181B;border-bottom:1px solid #2A3036;}"
         "QLabel{color:#9AA3AC;font-size:10px;}"
         "QComboBox{background:#1B1F23;color:#D8E0E6;border:1px solid #343B42;"

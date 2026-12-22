@@ -87,12 +87,12 @@ void TrimBar::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     const QRectF track(1.0, 6.0, width() - 2.0, height() - 10.0);
-    painter.setPen(QPen(QColor("#26262A"), 1.0));
-    painter.setBrush(QColor("#0C0C0E"));
+    painter.setPen(QPen(ui::themedColor("#26262A"), 1.0));
+    painter.setBrush(ui::themedColor("#0C0C0E"));
     painter.drawRoundedRect(track, 3.0, 3.0);
 
     if (duration_ <= 0.0) {
-        painter.setPen(QColor("#6E6E73"));
+        painter.setPen(ui::themedColor("#6E6E73"));
         painter.drawText(track, Qt::AlignCenter, QStringLiteral("no media"));
         return;
     }
@@ -101,11 +101,11 @@ void TrimBar::paintEvent(QPaintEvent*) {
     QRectF region(track.left() + track.width() * in_ / duration_, track.top() + 1.0,
                   track.width() * (out_ - in_) / duration_, track.height() - 2.0);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(79, 230, 218, 40));
+    painter.setBrush(ui::themedColor(QColor(79, 230, 218, 40)));
     painter.drawRect(region);
 
     // Cue markers.
-    painter.setBrush(QColor("#FF9F0A"));
+    painter.setBrush(ui::themedColor("#FF9F0A"));
     for (float cue : cues_) {
         const double x = xFor(cue);
         QPolygonF diamond;
@@ -119,22 +119,22 @@ void TrimBar::paintEvent(QPaintEvent*) {
     const QColor accent = token("accent");
     painter.setPen(QPen(accent, 3.0));
     painter.drawLine(QPointF(xFor(in_), track.top()), QPointF(xFor(in_), track.bottom()));
-    painter.setPen(QPen(QColor("#FF6EC7"), 3.0));
+    painter.setPen(QPen(ui::themedColor("#FF6EC7"), 3.0));
     painter.drawLine(QPointF(xFor(out_), track.top()), QPointF(xFor(out_), track.bottom()));
     painter.setPen(Qt::NoPen);
     painter.setBrush(accent);
     painter.drawRect(QRectF(xFor(in_) - 3.0, track.top() - 3.0, 6.0, 5.0));
-    painter.setBrush(QColor("#FF6EC7"));
+    painter.setBrush(ui::themedColor("#FF6EC7"));
     painter.drawRect(QRectF(xFor(out_) - 3.0, track.bottom() - 2.0, 6.0, 5.0));
 
     // Playhead, anchored to the track (the knob sits on its top edge).
     if (playhead_ >= 0.0) {
         const double x = xFor(playhead_);
-        painter.setPen(QPen(QColor("#F2F2F7"), 1.5));
+        painter.setPen(QPen(ui::themedColor("#F2F2F7"), 1.5));
         painter.drawLine(QPointF(x, track.top() - 1.0),
                          QPointF(x, track.bottom() + 1.0));
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#F2F2F7"));
+        painter.setBrush(ui::themedColor("#F2F2F7"));
         painter.drawEllipse(QPointF(x, track.top() - 1.0), 3.5, 3.5);
     }
 }

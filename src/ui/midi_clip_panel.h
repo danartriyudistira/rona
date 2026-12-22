@@ -205,6 +205,8 @@ private:
     QWidget* genreARow_ = nullptr;
     QComboBox* genreBCombo_ = nullptr;
     QWidget* genreBRow_ = nullptr;
+    QComboBox* bassStyleCombo_ = nullptr;
+    QWidget* bassStyleRow_ = nullptr;
     QSlider* mixSlider_ = nullptr;
     QLabel* mixValLabel_ = nullptr;
     QWidget* mixRow_ = nullptr;

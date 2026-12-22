@@ -109,6 +109,7 @@ void from_json(const json& j, Param& v) {
 
 void to_json(json& j, const Effect& v) {
     j = json{{"kind", v.kind}, {"enabled", v.enabled}, {"params", v.params}, {"mix", v.mix}};
+    if (!v.mask_path.empty()) j["mask_path"] = v.mask_path;
 }
 
 void from_json(const json& j, Effect& v) {
@@ -122,6 +123,9 @@ void from_json(const json& j, Effect& v) {
         v.mix = it->get<Param>();
     else
         v.mix = Param{1.0f, {}};
+    if (const auto it = j.find("mask_path");
+        it != j.end() && it->is_string())
+        v.mask_path = it->get<std::string>();
 }
 
 // --- Audio editor state ---------------------------------------------------
@@ -272,6 +276,7 @@ void to_json(json& j, const Clip& v) {
              {"resize_mode", v.resize_mode},
              {"channels", v.channels},
              {"volume_db", v.volume_db},
+             {"sample_gain_db", v.sample_gain_db},
              {"pan", v.pan},
              {"pitch", v.pitch},
              {"stretch_mode", v.stretch_mode},
@@ -286,6 +291,9 @@ void to_json(json& j, const Clip& v) {
              {"cue_points", v.cue_points},
              {"playhead", v.playhead},
              {"midi_clip", v.midi_clip}};
+    if (v.pre_transform_count > 0 && !v.effects.empty())
+        j["pre_transform_count"] = std::clamp(
+            v.pre_transform_count, 0, static_cast<int>(v.effects.size()));
     if (!(v.audio_edit == ClipAudioEdit{})) j["audio_edit"] = v.audio_edit;
 }
 
@@ -313,6 +321,9 @@ void from_json(const json& j, Clip& v) {
         v.transform = it->get<Effect>();
     if (const auto it = j.find("effects"); it != j.end() && it->is_array())
         v.effects = it->get<std::vector<Effect>>();
+    v.pre_transform_count = std::clamp(
+        value_or<int>(j, "pre_transform_count", 0), 0,
+        static_cast<int>(v.effects.size()));
     if (const auto it = j.find("macros"); it != j.end()) v.macros = *it;
     if (const auto it = j.find("input_recording"); it != j.end() && it->is_object())
         v.input_recording = *it;
@@ -353,6 +364,8 @@ void from_json(const json& j, Clip& v) {
     v.resize_mode = value_or<int>(j, "resize_mode", 1);
     v.channels = value_or<std::array<bool, 4>>(j, "channels", {true, true, true, true});
     v.volume_db = value_or<float>(j, "volume_db", 0.0f);
+    v.sample_gain_db =
+        std::clamp(value_or<float>(j, "sample_gain_db", 0.0f), -60.0f, 24.0f);
     v.pan = std::clamp(value_or<float>(j, "pan", 0.0f), -1.0f, 1.0f);
     v.pitch = std::clamp(value_or<float>(j, "pitch", 1.0f), 0.25f, 4.0f);
     v.stretch_mode = std::clamp(value_or<int>(j, "stretch_mode", 0), 0, 2);

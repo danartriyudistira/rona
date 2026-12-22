@@ -9,6 +9,7 @@
 
 #include "render/html_server.h"
 #include "ui/preview_display.h"
+#include "ui/theme.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -54,7 +55,7 @@ InteractWindow::InteractWindow(QWidget* parent, void* source, const QString& tit
         QStringLiteral("Rekam gerakan mouse di jendela ini menjadi animasi looping."));
     clearButton_ = new QPushButton(QStringLiteral("Hapus"), bar);
     status_ = new QLabel(QStringLiteral("Belum ada rekaman"), bar);
-    status_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:11px;"));
+    ui::applyStoredStyle(status_, QStringLiteral("color:#8E8E93;font-size:11px;"));
     barLayout->addWidget(recordButton_);
     barLayout->addWidget(clearButton_);
     barLayout->addWidget(status_, 1);

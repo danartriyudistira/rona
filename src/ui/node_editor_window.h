@@ -15,6 +15,7 @@ class QFormLayout;
 class QKeyEvent;
 class QLabel;
 class QPushButton;
+class QSpinBox;
 class QWidget;
 
 namespace rona::ui {
@@ -30,7 +31,13 @@ public:
     ~NodeEditorWindow() override;
 
     using ChangeCallback = std::function<void(const core::NodeGraph&)>;
+    using OutputChangeCallback = std::function<void(int width, int height, const QString& format)>;
     void setOnChanged(ChangeCallback callback);
+    void setOnOutputChanged(OutputChangeCallback callback);
+    /// Visual output resolution/format shown in the editor (persisted into the clip's
+    /// `rona_nodes` source settings as `width`, `height` and `output_format`).
+    void setOutputConfig(int width, int height, const QString& format = QString());
+    void setCompositionSize(int width, int height);
 
     core::NodeGraph graph() const;
     void setGraph(const core::NodeGraph& graph);
@@ -54,6 +61,12 @@ private:
     void openNodeAnimation(uint32_t nodeId);
     void ensureSvgOutput(uint32_t nodeId);
     bool applyMidiFile(uint32_t nodeId, const QString& path);
+    QString outputFormatFromSize(int width, int height) const;
+    void syncOutputControls(int width, int height, const QString& format);
+    void applyOutputControls();
+    void onOutputFormatChanged(int index);
+    void onOutputResolutionChanged(int index);
+    void onOutputSizeChanged();
 
     /// Local history. Every user edit records the state before it; a drag or a slider
     /// gesture opens a group so the whole gesture collapses into one undo step.
@@ -75,8 +88,17 @@ private:
     QFormLayout* paramForm_ = nullptr;
     QPushButton* undoButton_ = nullptr;
     QPushButton* redoButton_ = nullptr;
+    QComboBox* outputFormatCombo_ = nullptr;
+    QComboBox* outputResolutionCombo_ = nullptr;
+    QSpinBox* outputWidthSpin_ = nullptr;
+    QSpinBox* outputHeightSpin_ = nullptr;
+    int compositionWidth_ = 0;
+    int compositionHeight_ = 0;
+    int compositionPresetIndex_ = -1;
+    bool syncingOutput_ = false;
     QDialog* animationDialog_ = nullptr;
     ChangeCallback onChanged_;
+    OutputChangeCallback onOutputChanged_;
 
     std::deque<core::NodeGraph> undoStack_;
     std::deque<core::NodeGraph> redoStack_;

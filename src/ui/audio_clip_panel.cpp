@@ -1,4 +1,5 @@
 #include "ui/audio_clip_panel.h"
+#include "ui/elided_label.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@
 
 #include "platform/paths.h"
 #include "media/audio_analysis.h"
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -216,27 +218,27 @@ protected:
         const int w = width();
         const int h = height();
         if (w <= 0 || h <= 1) return;
-        p.fillRect(rect(), QColor("#0F1114"));
+        p.fillRect(rect(), ui::themedColor("#0F1114"));
 
         if (!hasAudio_) {
             p.setRenderHint(QPainter::Antialiasing, true);
             const QRect box = rect().adjusted(18, 14, -18, -14);
-            p.setPen(QPen(QColor("#2A3038"), 1.1, Qt::DashLine));
-            p.setBrush(QColor("#14171B"));
+            p.setPen(QPen(ui::themedColor("#2A3038"), 1.1, Qt::DashLine));
+            p.setBrush(ui::themedColor("#14171B"));
             p.drawRoundedRect(box, 6, 6);
             QFont f = font();
             f.setPixelSize(11);
             f.setBold(!loading_);
             p.setFont(f);
-            p.setPen(loading_ ? QColor("#80FFD2") : QColor("#8B95A1"));
+            p.setPen(loading_ ? ui::themedColor("#80FFD2") : ui::themedColor("#8B95A1"));
             p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap,
                        message_.isEmpty() ? QStringLiteral("Select an audio clip") : message_);
             return;
         }
 
         // Ruler strip.
-        p.fillRect(QRect(0, 0, w, kRulerHeight), QColor("#12151A"));
-        p.setPen(QColor("#242A31"));
+        p.fillRect(QRect(0, 0, w, kRulerHeight), ui::themedColor("#12151A"));
+        p.setPen(ui::themedColor("#242A31"));
         p.drawLine(0, kRulerHeight - 1, w, kRulerHeight - 1);
 
         // Waveform columns (min/max envelope + RMS body).
@@ -249,12 +251,12 @@ protected:
         const double midY = kRulerHeight + (h - kRulerHeight) * 0.5;
         const double halfH = std::max(4.0, (h - kRulerHeight) * 0.5 - 8.0);
         if (columns_.empty()) {
-            p.setPen(QColor("#5F6873"));
+            p.setPen(ui::themedColor("#5F6873"));
             p.drawText(rect().adjusted(0, kRulerHeight, 0, 0), Qt::AlignCenter,
                        QStringLiteral("No waveform data"));
         } else {
-            const QColor envelope(0x80, 0xFF, 0xD2, 155);
-            const QColor body(0x9B, 0xFF, 0xDF, 215);
+            const QColor envelope = ui::themedColor(QColor(0x80, 0xFF, 0xD2, 155));
+            const QColor body = ui::themedColor(QColor(0x9B, 0xFF, 0xDF, 215));
             const int count = static_cast<int>(columns_.size());
             for (int i = 0; i < count; ++i) {
                 const media::AudioPeakBucket& b = columns_[static_cast<size_t>(i)];
@@ -272,7 +274,7 @@ protected:
                 p.fillRect(QRect(x0, ry0, x1 - x0, std::max(1, ry1 - ry0)), body);
             }
         }
-        p.setPen(QColor(255, 255, 255, 18));
+        p.setPen(ui::themedColor(QColor(255, 255, 255, 18)));
         p.drawLine(0, static_cast<int>(midY), w, static_cast<int>(midY));
 
         // Beat ruler + grid. Sample modes derive beats from the project BPM; Warp mode
@@ -305,9 +307,9 @@ protected:
             const double x = frameToX(frame);
             if (x < -1.0 || x > static_cast<double>(w) + 1.0) continue;
             const int xi = static_cast<int>(std::lround(x));
-            p.setPen(QColor(255, 255, 255, 12));
+            p.setPen(ui::themedColor(QColor(255, 255, 255, 12)));
             p.drawLine(xi, kRulerHeight, xi, h);
-            p.setPen(QColor(110, 120, 134));
+            p.setPen(ui::themedColor(QColor(110, 120, 134)));
             p.drawLine(xi, kRulerHeight - 5, xi, kRulerHeight - 1);
             const QString label = (std::fabs(beat - std::round(beat)) < 1e-6)
                                       ? QString::number(static_cast<long long>(std::llround(beat)))
@@ -333,20 +335,20 @@ protected:
         const double clampedOut = std::clamp(xOut, 0.0, static_cast<double>(w));
         if (clampedIn > 0.0)
             p.fillRect(QRectF(0.0, kRulerHeight, clampedIn, h - kRulerHeight),
-                       QColor(7, 9, 12, 135));
+                       ui::themedColor(QColor(7, 9, 12, 135)));
         if (clampedOut < w)
             p.fillRect(QRectF(clampedOut, kRulerHeight, w - clampedOut, h - kRulerHeight),
-                       QColor(7, 9, 12, 135));
+                       ui::themedColor(QColor(7, 9, 12, 135)));
 
         if (mode_ == 0) {
             const auto drawBracket = [&](double x, bool isStart) {
                 if (x < -8.0 || x > static_cast<double>(w) + 8.0) return;
                 const int xi = static_cast<int>(std::lround(x));
-                const QColor accent("#80FFD2");
+                const QColor accent(ui::themedColor("#80FFD2"));
                 p.setPen(QPen(accent, 1.5));
                 p.drawLine(xi, kRulerHeight + 1, xi, h - 1);
                 p.setBrush(accent);
-                p.setPen(QPen(QColor("#0E1416"), 1.0));
+                p.setPen(QPen(ui::themedColor("#0E1416"), 1.0));
                 QPainterPath path;
                 if (isStart) {
                     path.moveTo(xi + 1.0, kRulerHeight + 2.0);
@@ -371,9 +373,9 @@ protected:
             p.save();
             p.setClipRect(QRect(0, kRulerHeight + 1, w, h - kRulerHeight - 2));
             p.setRenderHint(QPainter::Antialiasing, true);
-            const QColor envColor("#FFC857");
+            const QColor envColor(ui::themedColor("#FFC857"));
             if (envelopePoints_.empty()) {
-                p.setPen(QPen(QColor(255, 200, 87, 110), 1.2, Qt::DashLine));
+                p.setPen(QPen(ui::themedColor(QColor(255, 200, 87, 110)), 1.2, Qt::DashLine));
                 const double baseY = envelopeYFromValue(envelopeTarget_ == 0 ? 1.0 : 0.0);
                 p.drawLine(QPointF(px0, baseY), QPointF(px1, baseY));
             } else {
@@ -399,8 +401,8 @@ protected:
                     const double px = beatToX(point.beat);
                     const double py = envelopeYFromValue(point.value);
                     const bool hot = static_cast<int>(i) == envelopeDrag_;
-                    p.setPen(QPen(QColor("#0E1416"), 1.2));
-                    p.setBrush(hot ? QColor("#FFFFFF") : envColor);
+                    p.setPen(QPen(ui::themedColor("#0E1416"), 1.2));
+                    p.setBrush(hot ? ui::themedColor("#FFFFFF") : envColor);
                     p.drawEllipse(QPointF(px, py), hot ? 5.0 : 4.0, hot ? 5.0 : 4.0);
                 }
             }
@@ -429,7 +431,7 @@ protected:
                     curve.lineTo(pt);
                 }
             }
-            p.setPen(QPen(QColor("#7FD8FF"), 1.8));
+            p.setPen(QPen(ui::themedColor("#7FD8FF"), 1.8));
             p.setBrush(Qt::NoBrush);
             p.drawPath(curve);
             p.restore();
@@ -442,11 +444,11 @@ protected:
             const auto drawBracket = [&](double x, bool isStart) {
                 if (x < -8.0 || x > static_cast<double>(w) + 8.0) return;
                 const int xi = static_cast<int>(std::lround(x));
-                const QColor accent("#80FFD2");
+                const QColor accent(ui::themedColor("#80FFD2"));
                 p.setPen(QPen(accent, 1.5));
                 p.drawLine(xi, kRulerHeight + 1, xi, h - 1);
                 p.setBrush(accent);
-                p.setPen(QPen(QColor("#0E1416"), 1.0));
+                p.setPen(QPen(ui::themedColor("#0E1416"), 1.0));
                 QPainterPath path;
                 if (isStart) {
                     path.moveTo(xi + 1.0, kRulerHeight + 2.0);
@@ -463,7 +465,7 @@ protected:
             drawBracket(xStart, true);
             drawBracket(xEnd, false);
 
-            const QColor markerColor("#FFC857");
+            const QColor markerColor(ui::themedColor("#FFC857"));
             const bool dense = warpMarkers_.size() > 24;
             double lastLabelX = -1e9;
             for (size_t i = 0; i < warpMarkers_.size(); ++i) {
@@ -473,11 +475,11 @@ protected:
                 const int xi = static_cast<int>(std::lround(x));
                 const bool hot = warpDragKind_ == WarpDrag::Marker &&
                                  warpDragIndex_ == static_cast<int>(i);
-                const QColor color = hot ? QColor("#FFFFFF") : markerColor;
+                const QColor color = hot ? ui::themedColor("#FFFFFF") : markerColor;
                 p.setPen(QPen(color, hot ? 2.0 : 1.5));
                 p.drawLine(xi, kRulerHeight, xi, h);
                 p.setBrush(color);
-                p.setPen(QPen(QColor("#0E1416"), 1.0));
+                p.setPen(QPen(ui::themedColor("#0E1416"), 1.0));
                 QPainterPath flag;
                 flag.moveTo(xi - 4.0, kRulerHeight - 10.0);
                 flag.lineTo(xi + 4.0, kRulerHeight - 10.0);
@@ -500,9 +502,9 @@ protected:
             const double px = frameToX(playheadSeconds_ * sr);
             if (px >= -1.0 && px <= static_cast<double>(w) + 1.0) {
                 const int x = static_cast<int>(std::lround(px));
-                p.setPen(QPen(QColor("#FF6EC7"), 1.5));
+                p.setPen(QPen(ui::themedColor("#FF6EC7"), 1.5));
                 p.drawLine(x, 0, x, h);
-                p.setBrush(QColor("#FF6EC7"));
+                p.setBrush(ui::themedColor("#FF6EC7"));
                 p.setPen(Qt::NoPen);
                 QPainterPath tri;
                 tri.moveTo(x - 4.0, 0.0);
@@ -1002,7 +1004,7 @@ private:
 // ============================================================================
 
 AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
-    setStyleSheet(QStringLiteral("AudioClipPanel{background:#0C0E11;}"));
+    ui::applyStoredStyle(this, QStringLiteral("AudioClipPanel{background:#0C0E11;}"));
     setMinimumHeight(230);
 
     auto* root = new QVBoxLayout(this);
@@ -1013,22 +1015,23 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     auto* header = new QHBoxLayout();
     header->setSpacing(6);
     nameLabel_ = new QLabel(QStringLiteral("Audio Clip"), this);
-    nameLabel_->setStyleSheet(
+    ui::applyStoredStyle(nameLabel_, 
         QStringLiteral("color:#E6EAF0;font-size:12px;font-weight:700;"));
-    infoLabel_ = new QLabel(QStringLiteral("Select an audio clip"), this);
-    infoLabel_->setStyleSheet(QStringLiteral("color:#8A94A2;font-size:10px;"));
+    infoLabel_ = new ElidedLabel(this);
+    infoLabel_->setFullText(QStringLiteral("Select an audio clip"));
+    ui::applyStoredStyle(infoLabel_, QStringLiteral("color:#8A94A2;font-size:10px;"));
     playheadLabel_ = new QLabel(QStringLiteral("0.00 s"), this);
-    playheadLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+    ui::applyStoredStyle(playheadLabel_, QStringLiteral("color:#80FFD2;font-size:10px;"));
     zoomOutBtn_ = new QPushButton(QStringLiteral("−"), this);
     zoomInBtn_ = new QPushButton(QStringLiteral("+"), this);
     zoomFitBtn_ = new QPushButton(QStringLiteral("Fit"), this);
     zoomLabel_ = new QLabel(QStringLiteral("100%"), this);
     zoomLabel_->setFixedWidth(38);
     zoomLabel_->setAlignment(Qt::AlignCenter);
-    zoomLabel_->setStyleSheet(QStringLiteral("color:#9AA5B3;font-size:10px;"));
+    ui::applyStoredStyle(zoomLabel_, QStringLiteral("color:#9AA5B3;font-size:10px;"));
     for (QPushButton* button : {zoomOutBtn_, zoomInBtn_, zoomFitBtn_}) {
         button->setFixedHeight(20);
-        button->setStyleSheet(sideButtonStyle());
+        ui::applyStoredStyle(button, sideButtonStyle());
         button->setFocusPolicy(Qt::NoFocus);
     }
     zoomOutBtn_->setToolTip(QStringLiteral("Zoom out (−)"));
@@ -1039,7 +1042,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         button->setCheckable(true);
         button->setFixedHeight(20);
         button->setFocusPolicy(Qt::NoFocus);
-        button->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(button, QStringLiteral(
             "QPushButton{background:#15181C;border:1px solid #2C3138;color:#9AA5B3;"
             "border-radius:3px;padding:2px 7px;font-size:10px;}"
             "QPushButton:hover{color:#D8DEE8;border-color:#4A5563;}"
@@ -1081,7 +1084,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     auto addRailLabel = [&](QVBoxLayout* target, QWidget* parent, const QString& text,
                             bool section) {
         auto* label = new QLabel(text, parent);
-        label->setStyleSheet(section ? sectionStyle : smallStyle);
+        ui::applyStoredStyle(label, section ? sectionStyle : smallStyle);
         if (!section) label->setWordWrap(true);
         target->addWidget(label);
         return label;
@@ -1093,14 +1096,14 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         row->setSpacing(4);
         auto* label = new QLabel(labelText, parent);
         label->setFixedWidth(48);
-        label->setStyleSheet(smallStyle);
+        ui::applyStoredStyle(label, smallStyle);
         spin = new QDoubleSpinBox(parent);
         spin->setDecimals(decimals);
         spin->setSingleStep(step);
         spin->setRange(minValue, maxValue);
         spin->setSuffix(suffix);
         spin->setFixedHeight(21);
-        spin->setStyleSheet(spinStyle());
+        ui::applyStoredStyle(spin, spinStyle());
         spin->setKeyboardTracking(false);
         row->addWidget(label);
         row->addWidget(spin, 1);
@@ -1123,18 +1126,20 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
                0.01);
     resetTrimBtn_ = new QPushButton(QStringLiteral("Reset Trim"), samplePage);
     resetTrimBtn_->setFixedHeight(20);
-    resetTrimBtn_->setStyleSheet(sideButtonStyle());
+    ui::applyStoredStyle(resetTrimBtn_, sideButtonStyle());
     sampleLayout->addWidget(resetTrimBtn_);
     sampleLayout->addSpacing(4);
 
     addRailLabel(sampleLayout, samplePage, QStringLiteral("PLAYBACK"), true);
     auto* gainRow = new QHBoxLayout();
     gainRow->setSpacing(4);
-    auto* gainLabel = new QLabel(QStringLiteral("Gain"), samplePage);
-    gainLabel->setStyleSheet(smallStyle);
+    auto* gainLabel = new QLabel(QStringLiteral("Sample Gain"), samplePage);
+    ui::applyStoredStyle(gainLabel, smallStyle);
+    gainLabel->setToolTip(QStringLiteral(
+        "Gain for this audio sample only; layer volume and MIDI instruments are unaffected"));
     gainValueLabel_ = new QLabel(QStringLiteral("0.0 dB"), samplePage);
     gainValueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    gainValueLabel_->setStyleSheet(QStringLiteral("color:#D8DEE8;font-size:10px;"));
+    ui::applyStoredStyle(gainValueLabel_, QStringLiteral("color:#D8DEE8;font-size:10px;"));
     gainRow->addWidget(gainLabel);
     gainRow->addStretch(1);
     gainRow->addWidget(gainValueLabel_);
@@ -1142,7 +1147,9 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     gainSlider_ = new QSlider(Qt::Horizontal, samplePage);
     gainSlider_->setRange(-600, 120); // -60.0 .. +12.0 dB in 0.1 dB steps
     gainSlider_->setValue(0);
-    gainSlider_->setStyleSheet(QStringLiteral(
+    gainSlider_->setToolTip(QStringLiteral(
+        "Sample gain (dB): adjusts only this audio clip's sample playback"));
+    ui::applyStoredStyle(gainSlider_, QStringLiteral(
         "QSlider::groove:horizontal{height:3px;background:#232830;border-radius:1px;}"
         "QSlider::handle:horizontal{width:9px;margin:-4px 0;border-radius:4px;background:#80FFD2;}"
         "QSlider::sub-page:horizontal{background:#3B8C7C;border-radius:1px;}"));
@@ -1152,7 +1159,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     pitchRow->setSpacing(4);
     auto* pitchLabel = new QLabel(QStringLiteral("Pitch"), samplePage);
     pitchLabel->setFixedWidth(42);
-    pitchLabel->setStyleSheet(smallStyle);
+    ui::applyStoredStyle(pitchLabel, smallStyle);
     pitchSpin_ = new QDoubleSpinBox(samplePage);
     pitchSpin_->setRange(-24.0, 24.0);
     pitchSpin_->setDecimals(2);
@@ -1160,18 +1167,18 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     pitchSpin_->setSuffix(QStringLiteral(" st"));
     pitchSpin_->setFixedHeight(21);
     pitchSpin_->setKeyboardTracking(false);
-    pitchSpin_->setStyleSheet(spinStyle());
+    ui::applyStoredStyle(pitchSpin_, spinStyle());
     pitchSpin_->setValue(0.0);
     pitchRow->addWidget(pitchLabel);
     pitchRow->addWidget(pitchSpin_, 1);
     sampleLayout->addLayout(pitchRow);
 
     reverseCheck_ = new QCheckBox(QStringLiteral("Reverse"), samplePage);
-    reverseCheck_->setStyleSheet(QStringLiteral("QCheckBox{color:#C8D0DC;font-size:10px;}"));
+    ui::applyStoredStyle(reverseCheck_, QStringLiteral("QCheckBox{color:#C8D0DC;font-size:10px;}"));
     sampleLayout->addWidget(reverseCheck_);
     resetPlaybackBtn_ = new QPushButton(QStringLiteral("Reset Playback"), samplePage);
     resetPlaybackBtn_->setFixedHeight(20);
-    resetPlaybackBtn_->setStyleSheet(sideButtonStyle());
+    ui::applyStoredStyle(resetPlaybackBtn_, sideButtonStyle());
     sampleLayout->addWidget(resetPlaybackBtn_);
     sampleLayout->addStretch(1);
     sidebarStack_->addWidget(samplePage);
@@ -1185,7 +1192,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     envelopeTargetCombo_ = new QComboBox(envelopePage);
     envelopeTargetCombo_->addItem(QStringLiteral("Volume (0..1)"));
     envelopeTargetCombo_->addItem(QStringLiteral("Pan (-1..+1)"));
-    envelopeTargetCombo_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(envelopeTargetCombo_, QStringLiteral(
         "QComboBox{background:#15181C;border:1px solid #2C3138;color:#D8DEE8;"
         "border-radius:3px;padding:1px 4px;font-size:10px;}"));
     envelopeLayout->addWidget(envelopeTargetCombo_);
@@ -1196,7 +1203,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         false);
     clearEnvelopeBtn_ = new QPushButton(QStringLiteral("Clear Envelope"), envelopePage);
     clearEnvelopeBtn_->setFixedHeight(20);
-    clearEnvelopeBtn_->setStyleSheet(sideButtonStyle());
+    ui::applyStoredStyle(clearEnvelopeBtn_, sideButtonStyle());
     envelopeLayout->addWidget(clearEnvelopeBtn_);
     envelopeLayout->addStretch(1);
     sidebarStack_->addWidget(envelopePage);
@@ -1221,7 +1228,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
                  false);
     resetAdsrBtn_ = new QPushButton(QStringLiteral("Reset ADSR"), adsrPage);
     resetAdsrBtn_->setFixedHeight(20);
-    resetAdsrBtn_->setStyleSheet(sideButtonStyle());
+    ui::applyStoredStyle(resetAdsrBtn_, sideButtonStyle());
     adsrLayout->addWidget(resetAdsrBtn_);
     adsrLayout->addStretch(1);
     sidebarStack_->addWidget(adsrPage);
@@ -1233,7 +1240,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     warpLayout->setSpacing(3);
     addRailLabel(warpLayout, warpPage, QStringLiteral("WARP"), true);
     warpEnableCheck_ = new QCheckBox(QStringLiteral("Enable Warp"), warpPage);
-    warpEnableCheck_->setStyleSheet(QStringLiteral("QCheckBox{color:#C8D0DC;font-size:10px;}"));
+    ui::applyStoredStyle(warpEnableCheck_, QStringLiteral("QCheckBox{color:#C8D0DC;font-size:10px;}"));
     warpEnableCheck_->setToolTip(QStringLiteral(
         "Route this clip through the warp cache: markers map source frames onto beats and "
         "playback follows the project tempo."));
@@ -1243,7 +1250,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     warpModeCombo_->addItem(QStringLiteral("Re-pitch (varispeed)"));
     warpModeCombo_->setToolTip(QStringLiteral(
         "Warp mode: Stretch keeps pitch while stretching; Re-pitch lets pitch follow speed."));
-    warpModeCombo_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(warpModeCombo_, QStringLiteral(
         "QComboBox{background:#15181C;border:1px solid #2C3138;color:#D8DEE8;"
         "border-radius:3px;padding:1px 4px;font-size:9px;}"));
     warpLayout->addWidget(warpModeCombo_);
@@ -1262,7 +1269,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         "when warp has no markers yet)."));
     for (QPushButton* button : {detectTempoBtn_, transientsBtn_}) {
         button->setFixedHeight(20);
-        button->setStyleSheet(sideButtonStyle());
+        ui::applyStoredStyle(button, sideButtonStyle());
         button->setFocusPolicy(Qt::NoFocus);
         detectRow->addWidget(button);
     }
@@ -1275,7 +1282,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     warpEndSpin_->setToolTip(QStringLiteral("Warped loop window end in clip beats."));
     resetWarpWindowBtn_ = new QPushButton(QStringLiteral("Reset Window"), warpPage);
     resetWarpWindowBtn_->setFixedHeight(20);
-    resetWarpWindowBtn_->setStyleSheet(sideButtonStyle());
+    ui::applyStoredStyle(resetWarpWindowBtn_, sideButtonStyle());
     resetWarpWindowBtn_->setFocusPolicy(Qt::NoFocus);
     resetWarpWindowBtn_->setToolTip(QStringLiteral("Play the whole warp again."));
     warpLayout->addWidget(resetWarpWindowBtn_);
@@ -1284,13 +1291,13 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("Deteksi tempo / BPM membuat marker. Klik strip atas untuk tambah "
                        "marker, drag flag, klik kanan hapus; bracket cyan trim loop."),
         false);
-    warpInfoLabel_->setStyleSheet(QStringLiteral("color:#7D8896;font-size:9px;"));
+    ui::applyStoredStyle(warpInfoLabel_, QStringLiteral("color:#7D8896;font-size:9px;"));
     warpLayout->addStretch(1);
     sidebarStack_->addWidget(warpPage);
 
     statusLabel_ = new QLabel(QStringLiteral("No audio clip selected"), rail);
     statusLabel_->setWordWrap(true);
-    statusLabel_->setStyleSheet(QStringLiteral("color:#7D8896;font-size:9px;"));
+    ui::applyStoredStyle(statusLabel_, QStringLiteral("color:#7D8896;font-size:9px;"));
     railLayout->addWidget(statusLabel_);
     body->addWidget(rail);
 
@@ -1381,7 +1388,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     connect(gainSlider_, &QSlider::valueChanged, this, [this](int value) {
         if (syncingControls_) return;
         const float db = static_cast<float>(value) / 10.0f;
-        ctx_.clip.volume_db = db;
+        ctx_.clip.sample_gain_db = db;
         gainValueLabel_->setText(QStringLiteral("%1 dB").arg(db, 0, 'f', 1));
         emitCurrentEdit(false, true, false, false, false);
     });
@@ -1406,7 +1413,7 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     });
     connect(resetPlaybackBtn_, &QPushButton::clicked, this, [this] {
         if (!ctx_.hasClip || !ctx_.isAudioClip) return;
-        ctx_.clip.volume_db = 0.0f;
+        ctx_.clip.sample_gain_db = 0.0f;
         ctx_.clip.pitch = 1.0f;
         ctx_.clip.direction = 0;
         syncPlaybackControls();
@@ -1865,7 +1872,7 @@ void AudioClipPanel::syncRegionControls() {
 
 void AudioClipPanel::syncPlaybackControls() {
     syncingControls_ = true;
-    const int gainValue = std::clamp(static_cast<int>(std::lround(ctx_.clip.volume_db * 10.0f)),
+    const int gainValue = std::clamp(static_cast<int>(std::lround(ctx_.clip.sample_gain_db * 10.0f)),
                                      gainSlider_->minimum(), gainSlider_->maximum());
     gainSlider_->setValue(gainValue);
     gainValueLabel_->setText(
@@ -1881,7 +1888,7 @@ void AudioClipPanel::updateInfoLabels() {
     const QString fallbackName = QStringLiteral("Audio Clip");
     if (!ctx_.hasClip) {
         nameLabel_->setText(fallbackName);
-        infoLabel_->setText(QStringLiteral("Select an audio clip"));
+        infoLabel_->setFullText(QStringLiteral("Select an audio clip"));
         statusLabel_->setText(QStringLiteral("No audio clip selected"));
         playheadLabel_->setText(QStringLiteral("0.00 s"));
         return;
@@ -1893,7 +1900,7 @@ void AudioClipPanel::updateInfoLabels() {
     const QString fileName = QFileInfo(QString::fromStdString(ctx_.mediaPath)).fileName();
     if (peaks_.valid()) {
         const double seconds = static_cast<double>(peaks_.frames) / sampleRate();
-        infoLabel_->setText(QStringLiteral("%1 · 48 kHz stereo · %2")
+        infoLabel_->setFullText(QStringLiteral("%1 · 48 kHz stereo · %2")
                                 .arg(fileName, formatSeconds(seconds)));
         statusLabel_->setText(QStringLiteral("BPM %1 · frame/beat editor")
                                   .arg(ctx_.projectBpm, 0, 'f', 1));
@@ -1901,16 +1908,16 @@ void AudioClipPanel::updateInfoLabels() {
                                     .arg(lastPlayheadSeconds_, 0, 'f', 2)
                                     .arg(seconds, 0, 'f', 2));
     } else if (peaksLoading_) {
-        infoLabel_->setText(fileName.isEmpty() ? QStringLiteral("Loading…") : fileName);
+        infoLabel_->setFullText(fileName.isEmpty() ? QStringLiteral("Loading…") : fileName);
         statusLabel_->setText(QStringLiteral("Loading waveform…"));
     } else if (!peaksError_.empty()) {
-        infoLabel_->setText(fileName.isEmpty() ? QStringLiteral("Audio") : fileName);
+        infoLabel_->setFullText(fileName.isEmpty() ? QStringLiteral("Audio") : fileName);
         statusLabel_->setText(QString::fromStdString(peaksError_));
     } else if (!ctx_.isAudioClip) {
-        infoLabel_->setText(QStringLiteral("Not an audio clip"));
+        infoLabel_->setFullText(QStringLiteral("Not an audio clip"));
         statusLabel_->setText(QStringLiteral("Select an audio/media clip with audio"));
     } else {
-        infoLabel_->setText(fileName);
+        infoLabel_->setFullText(fileName);
         statusLabel_->setText(QStringLiteral("Preparing waveform…"));
     }
 }
@@ -1964,7 +1971,7 @@ void AudioClipPanel::fillRegionFields(core::ClipAudioEdit& edit) const {
     }
 }
 
-void AudioClipPanel::emitCurrentEdit(bool audio, bool volume, bool pitch, bool direction,
+void AudioClipPanel::emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
                                      bool commitUndo) {
     if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
     Edit edit;
@@ -1977,9 +1984,9 @@ void AudioClipPanel::emitCurrentEdit(bool audio, bool volume, bool pitch, bool d
         edit.updateAudioEdit = true;
         pushEditVisuals();
     }
-    if (volume) {
-        edit.volumeDb = ctx_.clip.volume_db;
-        edit.updateVolume = true;
+    if (sampleGain) {
+        edit.sampleGainDb = ctx_.clip.sample_gain_db;
+        edit.updateSampleGain = true;
     }
     if (pitch) {
         edit.pitch = ctx_.clip.pitch;
@@ -1996,7 +2003,7 @@ void AudioClipPanel::applyRegionEdit(bool commitUndo) {
     emitCurrentEdit(true, false, false, false, commitUndo);
 }
 
-void AudioClipPanel::applyVolumeEdit(bool commitUndo) {
+void AudioClipPanel::applySampleGainEdit(bool commitUndo) {
     emitCurrentEdit(false, true, false, false, commitUndo);
 }
 

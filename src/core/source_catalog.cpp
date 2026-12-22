@@ -363,6 +363,26 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(param3d);
 
+        SourceFamily particles;
+        particles.id = "particle_sparks";
+        particles.name = "Particle 3D";
+        particles.section = "video";
+        particles.engine = "nodes";
+        particles.generator = "points_generator";
+        particles.defaults = json{{"shape", "sphere"},
+                                  {"count", 1500.0f},
+                                  {"radius", 1.35f},
+                                  {"spread", 0.55f},
+                                  {"lifetime", 4.5f}};
+        particles.presets = {
+            preset("sparks-gold", "Sparks Gold", json::object()),
+            preset("galaxy-swarm", "Neon Galaxy Swarm", json::object()),
+            preset("ember-vortex", "Ember Vortex", json::object()),
+            preset("pulsing-sparks", "Pulsing Sparks (Timer + Math)", json::object()),
+            preset("texture-pointcloud", "Texture Point Cloud", json::object()),
+        };
+        out.push_back(particles);
+
         SourceFamily voronoiFam;
         voronoiFam.id = "voronoi_plexus";
         voronoiFam.name = "Voronoi & Plexus";
@@ -564,6 +584,53 @@ const std::vector<SourceFamily>& sourceFamilies() {
                    json{{"mode", "waterfall_spectrum"}, {"color_a", "#FF9F0A"}, {"color_b", "#B18CFF"}}),
         };
         out.push_back(wtBass);
+
+        SourceFamily basslineGen;
+        basslineGen.id = "bassline_generator";
+        basslineGen.name = "Bassline Generator";
+        basslineGen.section = "av_bassline";
+        basslineGen.engine = "nodes";
+        basslineGen.generator = "bassline_generator";
+        basslineGen.defaults = json{{"genre", "tech_house"},
+                                    {"kick_hz", 0.0f},
+                                    {"root_note", 0.0f},
+                                    {"scale", "minor"},
+                                    {"bars", 1.0f},
+                                    {"density", 0.5f},
+                                    {"variation", 0.25f},
+                                    {"octave_jump", 0.45f},
+                                    {"swing", 0.0f},
+                                    {"gate", 1.0f},
+                                    {"sidechain", 0.55f},
+                                    {"tone", 0.5f},
+                                    {"drive", 0.35f},
+                                    {"resonance", 0.35f},
+                                    {"sub_level", 0.5f},
+                                    {"mid_level", 0.5f},
+                                    {"decay", 0.30f},
+                                    {"release", 0.18f},
+                                    {"gain", 0.65f},
+                                    {"seed", 1.0f},
+                                    {"channel", 1.0f}};
+        basslineGen.presets = {
+            preset("tech_house", "Tech House Bounce",
+                   json{{"genre", "tech_house"}, {"seed", 3.0f}}),
+            preset("techno", "Techno Peak Drive",
+                   json{{"genre", "techno"}, {"seed", 1.0f}}),
+            preset("melodic_techno", "Melodic Techno Rolling",
+                   json{{"genre", "melodic_techno"}, {"seed", 5.0f}, {"density", 0.62f}}),
+            preset("dubstep", "Dubstep Growl",
+                   json{{"genre", "dubstep"}, {"seed", 2.0f}}),
+            preset("drum_and_bass", "Drum & Bass Sub",
+                   json{{"genre", "drum_and_bass"}, {"seed", 4.0f}}),
+            preset("trance", "Trance Offbeat",
+                   json{{"genre", "trance"}, {"seed", 7.0f}}),
+            preset("afro_house", "Afro House Groove",
+                   json{{"genre", "afro_house"}, {"seed", 6.0f}}),
+            preset("hard_dance", "Hard Dance Drive",
+                   json{{"genre", "hard_dance"}, {"seed", 8.0f}}),
+        };
+        out.push_back(basslineGen);
 
         SourceFamily physPlucks;
         physPlucks.id = "physics_plucks";
@@ -1108,6 +1175,233 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
                     {"speed_percent", 100}};
     }
 
+    if (family.id == "bassline_generator") {
+        // Bassline Generator -> Audio Output, plus Audio Ribbon -> Output for live visuals.
+        NodeGraphNode bass = makeNode(1, "bassline_generator", 60.0f, 80.0f);
+        bass.params = familyPresetParams(family, presetId);
+
+        NodeGraphNode audOut = makeNode(2, "audio_output", 470.0f, 80.0f);
+        audOut.params["gain"] = 0.86f;
+
+        NodeGraphNode ribbon = makeNode(3, "audio_ribbon", 470.0f, 360.0f);
+        ribbon.params["mode"] = "ribbon_3d";
+        ribbon.params["color_a"] = "#80FFD2";
+        ribbon.params["color_b"] = "#FF2E93";
+        ribbon.params["layers"] = 6.0f;
+        ribbon.params["amp"] = 1.1f;
+        ribbon.params["backdrop_opacity"] = 1.0f;
+        ribbon.params["background"] = "#05070B";
+
+        NodeGraphNode out = makeNode(4, "output", 820.0f, 360.0f);
+
+        graph.nodes = {bass, audOut, ribbon, out};
+        graph.cables = {
+            NodeGraphCable{1, "audio", 2, "in"},
+            NodeGraphCable{1, "audio", 3, "audio"},
+            NodeGraphCable{3, "out", 4, "in"},
+        };
+        graph.setExposed(1, "genre", true);
+        graph.setExposed(1, "sidechain", true);
+        graph.setExposed(1, "tone", true);
+        graph.setExposed(1, "drive", true);
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "particle_sparks") {
+        // Points Generator -> Particle Simulate -> Orbit Camera -> Particle Render -> Output
+        // Optional helper branch per preset: Gradient ramp, Timer -> Math/Vector modulation,
+        // or Pattern texture -> Points Generator (PointCloudFromTexture sampling).
+        NodeGraphNode pts = makeNode(1, "points_generator", 40.0f, 90.0f);
+        NodeGraphNode sim = makeNode(2, "particle_simulate", 300.0f, 90.0f);
+        NodeGraphNode cam = makeNode(3, "orbit_camera", 560.0f, 90.0f);
+        NodeGraphNode render = makeNode(4, "particle_render", 820.0f, 90.0f);
+        NodeGraphNode out = makeNode(5, "output", 1100.0f, 90.0f);
+
+        // Shared default: golden Sparks.
+        pts.params["shape"] = "sphere";
+        pts.params["count"] = 1500.0f;
+        pts.params["radius"] = 1.35f;
+        pts.params["spread"] = 0.55f;
+        pts.params["size"] = 1.0f;
+        pts.params["seed"] = 7.0f;
+        pts.params["color_a"] = "#FFE7A0";
+        pts.params["color_b"] = "#FF7A1A";
+        sim.params["lifetime"] = 4.5f;
+        sim.params["speed"] = 0.72f;
+        sim.params["spread"] = 0.68f;
+        sim.params["gravity"] = 0.18f;
+        sim.params["turbulence"] = 0.8f;
+        sim.params["turb_scale"] = 0.72f;
+        sim.params["air_resistance"] = 0.34f;
+        sim.params["swirl"] = 0.9f;
+        sim.params["time_scale"] = 1.0f;
+        sim.params["seed"] = 7.0f;
+        sim.params["size"] = 1.0f;
+        cam.params["yaw"] = 26.0f;
+        cam.params["pitch"] = 16.0f;
+        cam.params["distance"] = 4.9f;
+        cam.params["fov"] = 55.0f;
+        cam.params["zoom"] = 1.0f;
+        cam.params["auto_orbit"] = 16.0f;
+        render.params["size"] = 4.6f;
+        render.params["opacity"] = 1.0f;
+        render.params["glow"] = 0.78f;
+        render.params["depth_fade"] = 0.65f;
+        render.params["size_over_life"] = -0.38f;
+        render.params["lifetime_fade"] = 0.72f;
+        render.params["background_opacity"] = 1.0f;
+        render.params["background"] = "#030509";
+        render.params["color_a"] = "#FFF3B8";
+        render.params["color_b"] = "#FF9A1F";
+        render.params["color_c"] = "#FF2D3A";
+
+        graph.cables = {
+            NodeGraphCable{1, "out", 2, "in"},
+            NodeGraphCable{2, "out", 3, "in"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+        };
+
+        if (presetId == "galaxy-swarm") {
+            pts.params["shape"] = "sphere_volume";
+            pts.params["count"] = 1800.0f;
+            pts.params["radius"] = 1.55f;
+            pts.params["spread"] = 0.8f;
+            pts.params["seed"] = 19.0f;
+            sim.params["lifetime"] = 6.0f;
+            sim.params["speed"] = 0.42f;
+            sim.params["spread"] = 0.48f;
+            sim.params["gravity"] = 0.02f;
+            sim.params["turbulence"] = 0.9f;
+            sim.params["turb_scale"] = 0.55f;
+            sim.params["air_resistance"] = 0.16f;
+            sim.params["swirl"] = 1.35f;
+            sim.params["time_scale"] = 0.85f;
+            cam.params["yaw"] = 34.0f;
+            cam.params["pitch"] = 24.0f;
+            cam.params["distance"] = 5.0f;
+            cam.params["fov"] = 52.0f;
+            cam.params["auto_orbit"] = 12.0f;
+            render.params["size"] = 3.9f;
+            render.params["glow"] = 0.88f;
+            render.params["depth_fade"] = 0.8f;
+            render.params["size_over_life"] = -0.22f;
+            render.params["lifetime_fade"] = 0.8f;
+            render.params["background"] = "#02030A";
+
+            NodeGraphNode ramp = makeNode(6, "gradient", 820.0f, 360.0f);
+            ramp.params["angle"] = 0.0f;
+            ramp.params["color_a"] = "#7DF9FF";
+            ramp.params["color_b"] = "#8A3DFF";
+            graph.nodes = {pts, sim, cam, render, out, ramp};
+            graph.cables.push_back(NodeGraphCable{6, "out", 4, "gradient"});
+        } else if (presetId == "ember-vortex") {
+            pts.params["shape"] = "helix";
+            pts.params["count"] = 1800.0f;
+            pts.params["radius"] = 1.05f;
+            pts.params["spread"] = 0.7f;
+            pts.params["seed"] = 13.0f;
+            pts.params["color_a"] = "#FFE08A";
+            pts.params["color_b"] = "#FF3B1F";
+            sim.params["lifetime"] = 3.6f;
+            sim.params["speed"] = 1.15f;
+            sim.params["spread"] = 0.35f;
+            sim.params["gravity"] = 0.28f;
+            sim.params["turbulence"] = 1.35f;
+            sim.params["turb_scale"] = 0.65f;
+            sim.params["air_resistance"] = 0.5f;
+            sim.params["swirl"] = 2.3f;
+            sim.params["time_scale"] = 1.1f;
+            sim.params["seed"] = 13.0f;
+            cam.params["yaw"] = 15.0f;
+            cam.params["pitch"] = 8.0f;
+            cam.params["distance"] = 4.9f;
+            cam.params["fov"] = 58.0f;
+            cam.params["auto_orbit"] = 22.0f;
+            render.params["size"] = 4.2f;
+            render.params["glow"] = 0.7f;
+            render.params["depth_fade"] = 0.7f;
+            render.params["size_over_life"] = -0.5f;
+            render.params["lifetime_fade"] = 0.8f;
+            render.params["background"] = "#050202";
+            render.params["color_a"] = "#FFF2B0";
+            render.params["color_b"] = "#FF7A18";
+            render.params["color_c"] = "#B3001B";
+            graph.nodes = {pts, sim, cam, render, out};
+        } else if (presetId == "pulsing-sparks") {
+            // Timer (radians/s) -> Math/Vector (sin + bias 1) -> Particle Render opacity.
+            render.params["opacity"] = 0.45f;
+            NodeGraphNode timer = makeNode(6, "timer", 40.0f, 360.0f);
+            timer.params["mode"] = "seconds";
+            timer.params["speed"] = 3.0f;
+            timer.params["offset"] = 0.0f;
+            timer.params["length"] = 4.0f;
+            NodeGraphNode math = makeNode(7, "math_op", 300.0f, 360.0f);
+            math.params["op"] = "sin";
+            math.params["a"] = 0.0f;
+            math.params["b"] = 1.0f;
+            math.params["scale"] = 1.0f;
+            math.params["bias"] = 1.0f;
+            graph.nodes = {pts, sim, cam, render, out, timer, math};
+            graph.cables.push_back(NodeGraphCable{6, "out", 7, "a"});
+            graph.cables.push_back(NodeGraphCable{7, "out", 4, "opacity"});
+        } else if (presetId == "texture-pointcloud") {
+            // Pattern rings -> Points Generator `texture` (PointCloudFromTexture sampling).
+            pts.params["shape"] = "texture";
+            pts.params["count"] = 2200.0f;
+            pts.params["radius"] = 1.45f;
+            pts.params["spread"] = 0.45f;
+            pts.params["seed"] = 5.0f;
+            pts.x = 320.0f;
+            sim.x = 580.0f;
+            cam.x = 840.0f;
+            render.x = 1100.0f;
+            out.x = 1380.0f;
+            sim.params["lifetime"] = 5.5f;
+            sim.params["speed"] = 0.55f;
+            sim.params["spread"] = 0.4f;
+            sim.params["gravity"] = 0.06f;
+            sim.params["turbulence"] = 0.95f;
+            sim.params["turb_scale"] = 0.8f;
+            sim.params["air_resistance"] = 0.3f;
+            sim.params["swirl"] = 1.2f;
+            cam.params["auto_orbit"] = 18.0f;
+            render.params["size"] = 4.0f;
+            render.params["glow"] = 0.8f;
+            render.params["background"] = "#020608";
+            render.params["color_a"] = "#EAFFF9";
+            render.params["color_b"] = "#2EE59D";
+            render.params["color_c"] = "#1C6BFF";
+
+            NodeGraphNode rings = makeNode(6, "pattern", 40.0f, 320.0f);
+            rings.params["mode"] = "rings";
+            rings.params["color"] = "#80FFD2";
+            rings.params["count"] = 12.0f;
+            rings.params["thickness"] = 0.055f;
+            rings.params["spacing"] = 0.05f;
+            rings.params["angle"] = 0.0f;
+            rings.params["speed"] = 0.0f;
+            rings.params["backdrop_opacity"] = 0.0f;
+            rings.params["background"] = "#000000";
+            graph.nodes = {pts, sim, cam, render, out, rings};
+            graph.cables.push_back(NodeGraphCable{6, "out", 1, "texture"});
+        } else {
+            // sparks-gold (default)
+            graph.nodes = {pts, sim, cam, render, out};
+        }
+
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
     if (family.id == "arp_superformula") {
         // M185 Sequencer (Berlin Arp) -> Chorder (Seventh) -> Arpeggiator -> Wavetable Synth -> Multitap Delay -> Audio Out
         // + L-System Superformula -> Output
@@ -1214,6 +1508,7 @@ bool captureUserPreset(const Clip& clip, UserSourcePreset& out, std::string* err
         json payload{{"graph", settings["graph"]}};
         copyIfPresent(settings, payload, "width");
         copyIfPresent(settings, payload, "height");
+        copyIfPresent(settings, payload, "output_format");
         copyIfPresent(settings, payload, "speed_percent");
         out.source = json{{"id", "rona_nodes"}, {"type", "obs"}, {"settings", payload}};
     } else if (id == "browser_source" && settings.value("mode", std::string("url")) == "code") {

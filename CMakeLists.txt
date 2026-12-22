@@ -138,6 +138,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/mcp_server.h
     src/platform/spout_sender.cpp
     src/platform/spout_sender.h
+    src/platform/update_checker.cpp
+    src/platform/update_checker.h
     src/platform/vst_host.cpp
     src/platform/vst_host.h
     src/render/mix_state.h
@@ -176,6 +178,7 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/mini_fader.cpp
     src/ui/file_browser.cpp
     src/ui/file_browser.h
+    src/ui/elided_label.h
     src/ui/flat_slider.cpp
     src/ui/flat_slider.h
     src/ui/interact_window.cpp
@@ -193,6 +196,10 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/ui/preview_display.cpp
     src/ui/rotary_knob.cpp
     src/ui/rotary_knob.h
+    src/ui/splash_screen.cpp
+    src/ui/splash_screen.h
+    src/ui/svg_live_editor.cpp
+    src/ui/svg_live_editor.h
     src/ui/theme.cpp
     src/ui/trim_bar.cpp
 )
@@ -201,6 +208,19 @@ target_include_directories(rona PRIVATE src)
 if(MSVC)
     target_compile_options(rona PRIVATE /bigobj)
 endif()
+# Build identity shown on the splash screen; the update checker compares this version
+# and commit against the latest GitHub release / tag / main commit.
+execute_process(
+    COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --short HEAD
+    OUTPUT_VARIABLE RONA_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT RONA_GIT_COMMIT)
+    set(RONA_GIT_COMMIT "unknown")
+endif()
+target_compile_definitions(rona PRIVATE
+    RONA_VERSION="${PROJECT_VERSION}"
+    RONA_GIT_COMMIT="${RONA_GIT_COMMIT}")
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg rona-core rona-audio)
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
@@ -236,6 +256,7 @@ add_library(rona-core STATIC
     src/core/midi_clip_tools.cpp
     src/core/midi_file.cpp
     src/core/midi_sequencer.cpp
+    src/core/bassline_generator.cpp
     src/core/midi_fx.cpp
     src/core/drum_sequencer.cpp
     src/core/drum_player.cpp

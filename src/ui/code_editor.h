@@ -2,6 +2,10 @@
 
 #include <QPlainTextEdit>
 
+class QEvent;
+class QKeyEvent;
+class QResizeEvent;
+
 class QSyntaxHighlighter;
 
 namespace rona::ui {
@@ -26,6 +30,7 @@ signals:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     void updateLineNumberWidth();

@@ -48,11 +48,18 @@ struct MidiGenreInfo {
 
 const std::vector<MidiGenreInfo>& midiPartGenres();
 
+/// Kick/bass style library for the MIDI Clip bassline generator. Each style follows the
+/// genre balance rules: bass above a deep kick, mid-focused techno drive, rolling melodic
+/// ostinato, half-time dubstep, octave-split drum & bass, offbeat trance, syncopated afro
+/// house, and distorted hard dance.
+const std::vector<MidiGenreInfo>& midiBassStyles();
+
 struct MidiPartGenOptions {
     MidiPartKind part = MidiPartKind::Bassline;
     std::string genre_a = "house";
     std::string genre_b; ///< optional second genre to blend with `mix`
     double mix = 0.5;    ///< 0 = Genre A, 1 = Genre B
+    std::string bass_style; ///< kick/bass style id from midiBassStyles(); empty = Genre A/B
     int root = 0;        ///< 0..11 (C..B)
     int scale_index = 1; ///< 0..N-1 (1 = Natural Minor)
     double density = 0.5;

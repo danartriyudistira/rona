@@ -208,6 +208,103 @@ const std::vector<EffectSpec>& effectSpecs() {
         };
         out.push_back(kaleidoscope);
 
+        EffectSpec removeBg;
+        removeBg.kind = "remove_bg";
+        removeBg.label = "Remove Background";
+        removeBg.category = "Key";
+        removeBg.params = {
+            param("hue", "Key Hue", 0.0f, 360.0f, 120.0f),
+            param("tolerance", "Tolerance", 0.01f, 1.0f, 0.30f),
+            param("softness", "Softness", 0.0f, 0.5f, 0.10f),
+            param("spill", "Spill Suppress", 0.0f, 1.0f, 0.60f),
+            param("auto", "Auto Backdrop (0 Hue / 1 Border)", 0.0f, 1.0f, 1.0f),
+            param("shadow", "Dark Cut (Luma)", 0.0f, 1.0f, 0.0f),
+        };
+        removeBg.presets = {
+            preset("auto_backdrop", "Auto Backdrop",
+                   {{"auto", 1.0f}, {"tolerance", 0.30f}, {"softness", 0.10f},
+                    {"spill", 0.60f}, {"shadow", 0.0f}}),
+            preset("green_screen", "Green Screen",
+                   {{"auto", 0.0f}, {"hue", 120.0f}, {"tolerance", 0.30f},
+                    {"softness", 0.08f}, {"spill", 0.75f}, {"shadow", 0.0f}}),
+            preset("blue_screen", "Blue Screen",
+                   {{"auto", 0.0f}, {"hue", 225.0f}, {"tolerance", 0.30f},
+                    {"softness", 0.08f}, {"spill", 0.75f}, {"shadow", 0.0f}}),
+            preset("dark_studio", "Dark Studio",
+                   {{"auto", 1.0f}, {"tolerance", 0.34f}, {"softness", 0.12f},
+                    {"spill", 0.50f}, {"shadow", 0.08f}}),
+            preset("white_backdrop", "White Backdrop",
+                   {{"auto", 1.0f}, {"tolerance", 0.24f}, {"softness", 0.12f},
+                    {"spill", 0.25f}, {"shadow", 0.0f}}),
+        };
+        out.push_back(removeBg);
+
+        EffectSpec mask;
+        mask.kind = "mask";
+        mask.label = "Mask";
+        mask.category = "Mask";
+        mask.params = {
+            param("shape", "Shape (0 None 1 Circle 2 Rect 3 Linear)", 0.0f, 3.0f, 1.0f),
+            param("x", "X", -100.0f, 100.0f, 0.0f),
+            param("y", "Y", -100.0f, 100.0f, 0.0f),
+            param("size", "Size", 0.0f, 200.0f, 50.0f),
+            param("ratio", "Aspect Ratio", 0.1f, 4.0f, 1.0f),
+            param("feather", "Feather", 0.0f, 100.0f, 20.0f),
+            param("angle", "Angle", 0.0f, 360.0f, 0.0f),
+            param("invert", "Invert", 0.0f, 1.0f, 0.0f),
+        };
+        mask.presets = {
+            preset("circle", "Circle",
+                   {{"shape", 1.0f}, {"size", 60.0f}, {"feather", 20.0f}, {"invert", 0.0f}}),
+            preset("rectangle", "Rectangle",
+                   {{"shape", 2.0f}, {"size", 70.0f}, {"feather", 10.0f}, {"invert", 0.0f}}),
+            preset("linear_wipe", "Linear Wipe",
+                   {{"shape", 3.0f}, {"size", 100.0f}, {"feather", 20.0f}, {"angle", 0.0f},
+                    {"invert", 0.0f}}),
+            preset("svg_image", "SVG / Image Shape",
+                   {{"shape", 0.0f}, {"feather", 0.0f}, {"invert", 0.0f}}),
+            preset("invert", "Invert", {{"invert", 1.0f}}),
+        };
+        out.push_back(mask);
+
+        EffectSpec dropShadow;
+        dropShadow.kind = "drop_shadow";
+        dropShadow.label = "Drop Shadow";
+        dropShadow.category = "Stylize";
+        dropShadow.params = {
+            param("offset_x", "Offset X (%)", -50.0f, 50.0f, 3.0f),
+            param("offset_y", "Offset Y (%)", -50.0f, 50.0f, 4.0f),
+            param("blur", "Blur (%)", 0.0f, 30.0f, 4.0f),
+            param("opacity", "Opacity", 0.0f, 1.0f, 0.65f),
+            param("red", "Shadow R", 0.0f, 1.0f, 0.0f),
+            param("green", "Shadow G", 0.0f, 1.0f, 0.0f),
+            param("blue", "Shadow B", 0.0f, 1.0f, 0.0f),
+        };
+        dropShadow.presets = {
+            preset("soft_black", "Soft Black",
+                   {{"offset_x", 3.0f}, {"offset_y", 4.0f}, {"blur", 5.0f}, {"opacity", 0.65f},
+                    {"red", 0.0f}, {"green", 0.0f}, {"blue", 0.0f}}),
+            preset("hard_offset", "Hard Offset",
+                   {{"offset_x", 4.0f}, {"offset_y", 4.0f}, {"blur", 0.0f}, {"opacity", 0.85f},
+                    {"red", 0.0f}, {"green", 0.0f}, {"blue", 0.0f}}),
+            preset("deep", "Deep Shadow",
+                   {{"offset_x", 2.0f}, {"offset_y", 5.0f}, {"blur", 12.0f}, {"opacity", 0.75f},
+                    {"red", 0.0f}, {"green", 0.0f}, {"blue", 0.0f}}),
+            preset("long", "Long Shadow",
+                   {{"offset_x", 9.0f}, {"offset_y", 9.0f}, {"blur", 2.0f}, {"opacity", 0.55f},
+                    {"red", 0.0f}, {"green", 0.0f}, {"blue", 0.0f}}),
+            preset("white_glow", "White Glow",
+                   {{"offset_x", 0.0f}, {"offset_y", 0.0f}, {"blur", 10.0f}, {"opacity", 0.9f},
+                    {"red", 1.0f}, {"green", 1.0f}, {"blue", 1.0f}}),
+            preset("neon_cyan", "Neon Cyan",
+                   {{"offset_x", 0.0f}, {"offset_y", 0.0f}, {"blur", 9.0f}, {"opacity", 0.9f},
+                    {"red", 0.20f}, {"green", 0.90f}, {"blue", 1.0f}}),
+            preset("neon_pink", "Neon Pink",
+                   {{"offset_x", 0.0f}, {"offset_y", 0.0f}, {"blur", 9.0f}, {"opacity", 0.9f},
+                    {"red", 1.0f}, {"green", 0.18f}, {"blue", 0.58f}}),
+        };
+        out.push_back(dropShadow);
+
         return out;
     }();
     return specs;

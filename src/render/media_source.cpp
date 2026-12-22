@@ -535,6 +535,25 @@ void mediaTick(void* data, float seconds) {
     }
     self->lastTargetNs = targetNs;
 
+    // Queue a decoder seek and release any decoded look-ahead. The decoder thread blocks
+    // in pushFrame() while the queue is full; without draining the queue here it can never
+    // wake up to process a loop/trim rewind, leaving video frozen on one frame while audio
+    // keeps looping (especially when a warp loop/trim ends before the source EOF).
+    auto requestSeek = [self](int64_t targetNs) {
+        std::lock_guard<std::mutex> lock(self->queueMutex);
+        self->seekInFlight.store(true, std::memory_order_release);
+        self->seekRequestNs.store(targetNs, std::memory_order_release);
+        self->lastPtsNs = kNoSeek;
+        while (!self->queue.empty()) {
+            if (self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                !self->queue.front().bgra.empty()) {
+                self->freeBgraPool.push_back(std::move(self->queue.front().bgra));
+            }
+            self->queue.pop_front();
+        }
+        self->queueCv.notify_all();
+    };
+
     DecodedFrame taken;
     bool gotFrame = false;
     int64_t newest = kNoSeek;
@@ -582,9 +601,7 @@ void mediaTick(void* data, float seconds) {
         if (needReverseSeek && !self->seekInFlight.load(std::memory_order_acquire) &&
             self->seekRequestNs.load() == kNoSeek) {
             constexpr int64_t kReversePrerollNs = 200000000; // 0.2 s window before target
-            self->seekInFlight.store(true, std::memory_order_release);
-            self->seekRequestNs.store(std::max<int64_t>(0, targetNs - kReversePrerollNs));
-            self->lastPtsNs = kNoSeek;
+            requestSeek(std::max<int64_t>(0, targetNs - kReversePrerollNs));
         }
     } else {
         // Pull every frame that is due; the newest wins so a slow frame never accumulates lag.
@@ -625,11 +642,7 @@ void mediaTick(void* data, float seconds) {
                               anchor - targetNs > static_cast<int64_t>(kSeekThreshold * 1e9);
         if ((requestForwardSeek || !self->hasCurrent || farBehind || farAhead) &&
             !self->seekInFlight.load(std::memory_order_acquire)) {
-            if (self->seekRequestNs.load() == kNoSeek) {
-                self->seekInFlight.store(true, std::memory_order_release);
-                self->seekRequestNs.store(targetNs);
-                self->lastPtsNs = kNoSeek;
-            }
+            if (self->seekRequestNs.load() == kNoSeek) requestSeek(targetNs);
         }
     }
 

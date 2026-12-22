@@ -26,11 +26,13 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTextEdit>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include "platform/midi_output.h"
 #include "platform/vst_host.h"
+#include "ui/theme.h"
 
 namespace rona::ui {
 
@@ -164,25 +166,25 @@ protected:
         QPainter p(this);
         const QRect dirtyRect = event ? event->rect() : rect();
         p.setRenderHint(QPainter::Antialiasing, false);
-        p.fillRect(rect(), QColor("#0F1114"));
+        p.fillRect(rect(), ui::themedColor("#0F1114"));
 
         if (!hasClip_) {
             p.setRenderHint(QPainter::Antialiasing, true);
             const QRect box = rect().adjusted(24, 18, -24, -18);
-            p.setPen(QPen(QColor("#2A3038"), 1.2, Qt::DashLine));
-            p.setBrush(QColor("#14171B"));
+            p.setPen(QPen(ui::themedColor("#2A3038"), 1.2, Qt::DashLine));
+            p.setBrush(ui::themedColor("#14171B"));
             p.drawRoundedRect(box, 6, 6);
             QFont f = p.font();
             f.setPixelSize(13);
             f.setBold(true);
             p.setFont(f);
-            p.setPen(QColor("#80FFD2"));
+            p.setPen(ui::themedColor("#80FFD2"));
             p.drawText(box.adjusted(0, -14, 0, 0), Qt::AlignCenter,
                        QStringLiteral("+ Click Here to Create a DAW MIDI Clip on This Slot"));
             f.setPixelSize(11);
             f.setBold(false);
             p.setFont(f);
-            p.setPen(QColor("#7D8590"));
+            p.setPen(ui::themedColor("#7D8590"));
             p.drawText(box.adjusted(0, 18, 0, 0), Qt::AlignCenter,
                        QStringLiteral("1 Layer = 1 Instrument / VST / MIDI Out Track · Multiple MIDI Clips per Layer"));
             return;
@@ -205,19 +207,19 @@ protected:
         topRowIdx_ = std::clamp(topRowIdx_, 0, maxTop);
 
         // 1. Top Bar / Beat Ruler (+ Horizontal Zoom Overview Thumb when zoomed in)
-        p.fillRect(QRect(0, 0, width(), kRulerH), QColor("#16191E"));
-        p.setPen(QColor("#282D35"));
+        p.fillRect(QRect(0, 0, width(), kRulerH), ui::themedColor("#16191E"));
+        p.setPen(ui::themedColor("#282D35"));
         p.drawLine(0, kRulerH - 1, width(), kRulerH - 1);
 
         if (zoomX_ > 1.01) {
             const QRect ovTrack(gridLeft, 1, gridW, 5);
-            p.fillRect(ovTrack, QColor("#0D0F13"));
+            p.fillRect(ovTrack, ui::themedColor("#0D0F13"));
             const int thumbX =
                 gridLeft + static_cast<int>(std::lround((scrollBeat_ / loopBeats) * gridW));
             const int thumbW =
                 std::max(16, static_cast<int>(std::lround((visBeats / loopBeats) * gridW)));
             p.fillRect(QRect(thumbX, 1, std::min(thumbW, width() - thumbX), 5),
-                       QColor("#3E8E78"));
+                       ui::themedColor("#3E8E78"));
         }
 
         QFont rf = p.font();
@@ -226,7 +228,7 @@ protected:
         p.setFont(rf);
 
         // Tool mode badge in top-left corner above Piano Keys
-        p.setPen(QColor("#7E8896"));
+        p.setPen(ui::themedColor("#7E8896"));
         p.drawText(QRect(3, 0, keyW - 6, kRulerH), Qt::AlignCenter,
                    drawToolMode_ ? QStringLiteral("DRAW") : QStringLiteral("SEL"));
 
@@ -239,14 +241,14 @@ protected:
             if (x < gridLeft - 2 || x > width() + 2) continue;
             if (x < dirtyRect.left() - 2 || x > dirtyRect.right() + 2) continue;
             const bool isBar = (b % 4 == 0);
-            p.setPen(isBar ? QColor("#4E5868") : QColor("#292E36"));
+            p.setPen(isBar ? ui::themedColor("#4E5868") : ui::themedColor("#292E36"));
             p.drawLine(x, isBar ? 5 : 12, x, kRulerH - 1);
             if (isBar && b < static_cast<int>(std::ceil(loopBeats))) {
-                p.setPen(QColor("#B6C0CE"));
+                p.setPen(ui::themedColor("#B6C0CE"));
                 p.drawText(QRect(x + 4, 4, 44, kRulerH - 4), Qt::AlignLeft | Qt::AlignVCenter,
                            QStringLiteral("%1").arg(b / 4 + 1));
             } else if (!isBar && pxPerBeat >= 32.0 && b < static_cast<int>(std::ceil(loopBeats))) {
-                p.setPen(QColor("#66707E"));
+                p.setPen(ui::themedColor("#66707E"));
                 p.drawText(QRect(x + 3, 4, 36, kRulerH - 4), Qt::AlignLeft | Qt::AlignVCenter,
                            QStringLiteral("%1.%2").arg(b / 4 + 1).arg((b % 4) + 1));
             }
@@ -271,25 +273,25 @@ protected:
 
             QColor rowBg;
             if (isDrum) {
-                rowBg = (vis % 2 == 0) ? QColor("#14171C") : QColor("#111418");
+                rowBg = (vis % 2 == 0) ? ui::themedColor("#14171C") : ui::themedColor("#111418");
             } else if (isRoot && shownData_.scale_enabled) {
-                rowBg = QColor("#182224");
+                rowBg = ui::themedColor("#182224");
             } else if (!inScale) {
-                rowBg = QColor("#0C0E11");
+                rowBg = ui::themedColor("#0C0E11");
             } else {
-                rowBg = kBlackKey[pc] ? QColor("#121519") : QColor("#161A1F");
+                rowBg = kBlackKey[pc] ? ui::themedColor("#121519") : ui::themedColor("#161A1F");
             }
             p.fillRect(QRect(gridLeft, y, gridW, h), rowBg);
-            p.setPen(isRoot && !isDrum ? QColor("#243638") : QColor("#1D2128"));
+            p.setPen(isRoot && !isDrum ? ui::themedColor("#243638") : ui::themedColor("#1D2128"));
             p.drawLine(gridLeft, y + h - 1, width(), y + h - 1);
 
             const QRect keyRect(0, y, keyW - 1, h);
             const bool auditioned = (auditionPitch_ == pitch);
             if (isDrum) {
-                p.fillRect(keyRect, auditioned ? QColor("#24483E") : QColor("#181C22"));
-                p.setPen(QColor("#262B34"));
+                p.fillRect(keyRect, auditioned ? ui::themedColor("#24483E") : ui::themedColor("#181C22"));
+                p.setPen(ui::themedColor("#262B34"));
                 p.drawLine(0, y + h - 1, keyW - 1, y + h - 1);
-                p.setPen(auditioned ? QColor("#80FFD2") : QColor("#C6CDD7"));
+                p.setPen(auditioned ? ui::themedColor("#80FFD2") : ui::themedColor("#C6CDD7"));
                 rf.setPixelSize(9);
                 rf.setBold(false);
                 p.setFont(rf);
@@ -297,19 +299,19 @@ protected:
                            drumLabelForPitch(pitch));
             } else {
                 const bool black = kBlackKey[pc];
-                p.fillRect(keyRect, auditioned ? QColor("#80FFD2")
-                                    : black    ? QColor("#181B20")
-                                               : QColor("#2A2F37"));
-                p.setPen(QColor("#111317"));
+                p.fillRect(keyRect, auditioned ? ui::themedColor("#80FFD2")
+                                    : black    ? ui::themedColor("#181B20")
+                                               : ui::themedColor("#2A2F37"));
+                p.setPen(ui::themedColor("#111317"));
                 p.drawLine(0, y + h - 1, keyW - 1, y + h - 1);
                 if (pc == 0 || isRoot || h >= 13) {
                     rf.setPixelSize(8);
                     rf.setBold(pc == 0 || isRoot);
                     p.setFont(rf);
-                    p.setPen(auditioned ? QColor("#0B0D10")
-                             : isRoot   ? QColor("#80FFD2")
-                             : black    ? QColor("#8D95A2")
-                                        : QColor("#DCE2EC"));
+                    p.setPen(auditioned ? ui::themedColor("#0B0D10")
+                             : isRoot   ? ui::themedColor("#80FFD2")
+                             : black    ? ui::themedColor("#8D95A2")
+                                        : ui::themedColor("#DCE2EC"));
                     const int oct = (pitch / 12) - 1;
                     p.drawText(keyRect.adjusted(4, 0, -3, 0), Qt::AlignRight | Qt::AlignVCenter,
                                QStringLiteral("%1%2")
@@ -318,7 +320,7 @@ protected:
                 }
             }
         }
-        p.setPen(QColor("#2A3039"));
+        p.setPen(ui::themedColor("#2A3039"));
         p.drawLine(keyW - 1, 0, keyW - 1, height());
 
         // 3. Vertical Beat & Grid Subdivision Lines
@@ -333,25 +335,25 @@ protected:
                 if (x < dirtyRect.left() - 2 || x > dirtyRect.right() + 2) continue;
                 const bool isBar = std::fabs(std::fmod(beat, 4.0)) < 1e-4;
                 const bool isBeat = std::fabs(std::fmod(beat, 1.0)) < 1e-4;
-                p.setPen(isBar ? QColor("#3A4350") : isBeat ? QColor("#262C36") : QColor("#1A1E24"));
+                p.setPen(isBar ? ui::themedColor("#3A4350") : isBeat ? ui::themedColor("#262C36") : ui::themedColor("#1A1E24"));
                 p.drawLine(x, rollTop, x, velTop);
             }
         }
 
         // 4. Velocity / Probability (Chance) Lane Background + Toggle Pill
-        p.fillRect(QRect(0, velTop, width(), height() - velTop), QColor("#121519"));
-        p.setPen(QColor("#2A3038"));
+        p.fillRect(QRect(0, velTop, width(), height() - velTop), ui::themedColor("#121519"));
+        p.setPen(ui::themedColor("#2A3038"));
         p.drawLine(0, velTop, width(), velTop);
 
         const QRect laneToggleRect(3, velTop + 4, keyW - 7, 16);
         p.setRenderHint(QPainter::Antialiasing, true);
-        p.setPen(QPen(laneChanceMode_ ? QColor("#9F67FF") : QColor("#355E52"), 1.0));
-        p.setBrush(laneChanceMode_ ? QColor("#241938") : QColor("#172622"));
+        p.setPen(QPen(laneChanceMode_ ? ui::themedColor("#9F67FF") : ui::themedColor("#355E52"), 1.0));
+        p.setBrush(laneChanceMode_ ? ui::themedColor("#241938") : ui::themedColor("#172622"));
         p.drawRoundedRect(laneToggleRect, 3.0, 3.0);
         rf.setPixelSize(8);
         rf.setBold(true);
         p.setFont(rf);
-        p.setPen(laneChanceMode_ ? QColor("#D7B8FF") : QColor("#80FFD2"));
+        p.setPen(laneChanceMode_ ? ui::themedColor("#D7B8FF") : ui::themedColor("#80FFD2"));
         p.drawText(laneToggleRect, Qt::AlignCenter,
                    laneChanceMode_ ? QStringLiteral("CHC %") : QStringLiteral("VEL"));
 
@@ -376,10 +378,10 @@ protected:
             const int velAreaH = std::max(10, height() - velTop - 6);
             const int stalkH = std::max(2, static_cast<int>(std::lround(laneVal * velAreaH)));
             const int stalkY = height() - 3 - stalkH;
-            QColor velCol = ghost            ? QColor("#FFBD4A")
-                            : sel            ? QColor("#FFFFFF")
-                            : laneChanceMode_ ? QColor("#B983FF")
-                                             : QColor("#80FFD2");
+            QColor velCol = ghost            ? ui::themedColor("#FFBD4A")
+                            : sel            ? ui::themedColor("#FFFFFF")
+                            : laneChanceMode_ ? ui::themedColor("#B983FF")
+                                             : ui::themedColor("#80FFD2");
             velCol.setAlphaF(0.42f + 0.58f * laneVal);
             p.setPen(QPen(velCol, 2.0));
             p.drawLine(x0 + 2, height() - 3, x0 + 2, stalkY);
@@ -395,41 +397,41 @@ protected:
             const int nh = std::max(4, std::min(rowH_ - 2, velTop - ny - 1));
             const QRectF nRect(x0, ny, nw, nh);
 
-            QColor fill = isDrum ? QColor("#FF9F0A") : QColor("#53D8B2");
-            if (ghost) fill = QColor("#E5A93B");
+            QColor fill = isDrum ? ui::themedColor("#FF9F0A") : ui::themedColor("#53D8B2");
+            if (ghost) fill = ui::themedColor("#E5A93B");
             fill = fill.darker(static_cast<int>(145 - n.velocity * 50));
-            if (sel) fill = QColor("#9CFFE0");
+            if (sel) fill = ui::themedColor("#9CFFE0");
 
             if (ghost) {
                 QColor wash = fill;
                 wash.setAlpha(150);
                 p.setBrush(wash);
-                p.setPen(QPen(QColor("#FFD479"), 1.6));
+                p.setPen(QPen(ui::themedColor("#FFD479"), 1.6));
             } else {
                 p.setBrush(fill);
-                p.setPen(QPen(sel ? QColor("#FFFFFF") : QColor("#0B0E11"), sel ? 1.5 : 0.9));
+                p.setPen(QPen(sel ? ui::themedColor("#FFFFFF") : ui::themedColor("#0B0E11"), sel ? 1.5 : 0.9));
             }
             p.drawRoundedRect(nRect, isDrum ? 3.0 : 2.2, isDrum ? 3.0 : 2.2);
 
             // Probability indicator dot/bar when note has chance < 100%
             if (n.chance < 0.99f && nw >= 10 && nh >= 8) {
                 p.setPen(Qt::NoPen);
-                p.setBrush(QColor(185, 131, 255, 220));
+                p.setBrush(ui::themedColor(QColor(185, 131, 255, 220)));
                 p.drawRect(QRectF(x0 + 2.0, ny + nh - 2.6, (nw - 4.0) * std::clamp(n.chance, 0.0f, 1.0f), 1.8));
             }
         }
 
         // Lane Ramp Line preview
         if (dragMode_ == DragMode::LaneRamp) {
-            p.setPen(QPen(laneChanceMode_ ? QColor("#D7B8FF") : QColor("#80FFD2"), 1.5, Qt::DashLine));
+            p.setPen(QPen(laneChanceMode_ ? ui::themedColor("#D7B8FF") : ui::themedColor("#80FFD2"), 1.5, Qt::DashLine));
             p.drawLine(dragStartPos_, dragCurPos_);
         }
 
         // 6. Rubber-band Marquee Selection
         if (dragMode_ == DragMode::Marquee) {
             const QRect mRect = QRect(dragStartPos_, dragCurPos_).normalized();
-            p.setPen(QPen(QColor("#80FFD2"), 1.1, Qt::DashLine));
-            p.setBrush(QColor(128, 255, 210, 32));
+            p.setPen(QPen(ui::themedColor("#80FFD2"), 1.1, Qt::DashLine));
+            p.setBrush(ui::themedColor(QColor(128, 255, 210, 32)));
             p.drawRect(mRect);
         }
         p.restore();
@@ -439,7 +441,7 @@ protected:
             const double wrapped = std::fmod(std::max(0.0, playheadBeat_), loopBeats);
             const int px = beatToX(wrapped);
             if (px >= gridLeft && px <= width()) {
-                p.setPen(QPen(QColor("#80FFD2"), 1.6));
+                p.setPen(QPen(ui::themedColor("#80FFD2"), 1.6));
                 p.drawLine(px, 0, px, height());
                 QPainterPath tri;
                 tri.moveTo(px - 4.5, 0.0);
@@ -447,7 +449,7 @@ protected:
                 tri.lineTo(px, 7.0);
                 tri.closeSubpath();
                 p.setPen(Qt::NoPen);
-                p.setBrush(QColor("#80FFD2"));
+                p.setBrush(ui::themedColor("#80FFD2"));
                 p.drawPath(tri);
             }
         }
@@ -1508,7 +1510,7 @@ private:
 // ============================================================================
 
 MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
-    setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(this, QStringLiteral(
         "QWidget{font-size:11px;color:#D8DEE6;}"
         "QComboBox{background:#1A1D22;border:1px solid #2F353F;border-radius:3px;padding:2px 6px;}"
         "QPushButton{background:#1E2228;border:1px solid #323843;border-radius:3px;padding:3px 7px;}"
@@ -1530,7 +1532,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     editBar->setSpacing(4);
 
     trackBadge_ = new QLabel(QStringLiteral("Layer 1"), this);
-    trackBadge_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(trackBadge_, QStringLiteral(
         "background:#182422;color:#80FFD2;border:1px solid #2A4740;border-radius:3px;"
         "padding:2px 6px;font-weight:700;"));
     topBar->addWidget(trackBadge_);
@@ -1583,7 +1585,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     for (int ch = 1; ch <= 16; ++ch) {
         midiOutChanCombo_->addItem(QStringLiteral("Ch %1").arg(ch), ch);
     }
-    midiOutChanCombo_->setFixedWidth(58);
+    midiOutChanCombo_->setFixedWidth(72);
     midiOutChanCombo_->setToolTip(QStringLiteral(
         "External MIDI Out channel (Auto = Ch 1, or Ch 10 on Drum Grid)"));
     midiOutChanCombo_->setVisible(false);
@@ -1593,7 +1595,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     midiOutOffsetSpin_->setRange(-200, 200);
     midiOutOffsetSpin_->setSingleStep(1);
     midiOutOffsetSpin_->setSuffix(QStringLiteral(" ms"));
-    midiOutOffsetSpin_->setFixedWidth(68);
+    midiOutOffsetSpin_->setFixedWidth(92);
     midiOutOffsetSpin_->setToolTip(QStringLiteral(
         "MIDI Out timing offset: positive delays external MIDI to match RONA audio output "
         "(use if external sounds early); negative sends earlier (use if external sounds late)"));
@@ -1610,13 +1612,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(vstGuiBtn_);
 
     createClipBtn_ = new QPushButton(QStringLiteral("+ MIDI Clip"), this);
-    createClipBtn_->setStyleSheet(
+    ui::applyStoredStyle(createClipBtn_, 
         QStringLiteral("background:#1D3831;color:#80FFD2;border:1px solid #3C7A6A;font-weight:600;"));
     createClipBtn_->setToolTip(QStringLiteral("Create a new DAW MIDI Clip in the selected slot"));
     topBar->addWidget(createClipBtn_);
 
     visualMenuBtn_ = new QPushButton(QStringLiteral("+ Visual ▾"), this);
-    visualMenuBtn_->setStyleSheet(
+    ui::applyStoredStyle(visualMenuBtn_, 
         QStringLiteral("background:#222834;color:#FFB454;border:1px solid #5E4B2E;font-weight:600;"));
     visualMenuBtn_->setToolTip(QStringLiteral(
         "Attach, change, or remove a MIDI-reactive Visual Generator or Video/Image on this MIDI Clip"));
@@ -1624,7 +1626,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(visualMenuBtn_);
 
     routeNodeBtn_ = new QPushButton(QStringLiteral("+ MIDI In"), this);
-    routeNodeBtn_->setStyleSheet(
+    ui::applyStoredStyle(routeNodeBtn_, 
         QStringLiteral("background:#2C2240;color:#D2B8FF;border:1px solid #6E54A3;font-weight:600;"));
     routeNodeBtn_->setToolTip(
         QStringLiteral("Insert and connect a MIDI In module inside this clip's Node Graph"));
@@ -1632,7 +1634,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(routeNodeBtn_);
 
     nodeEditorBtn_ = new QPushButton(QStringLiteral("Node Editor"), this);
-    nodeEditorBtn_->setStyleSheet(
+    ui::applyStoredStyle(nodeEditorBtn_, 
         QStringLiteral("background:#24203A;color:#D2B8FF;border:1px solid #5A4A8A;font-weight:600;"));
     nodeEditorBtn_->setToolTip(QStringLiteral(
         "Open this clip's Node Graph instrument editor (Node Instrument)"));
@@ -1735,31 +1737,31 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
     // --- 1B. Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls) ---
     macroBar_ = new QFrame(this);
-    macroBar_->setStyleSheet(
+    ui::applyStoredStyle(macroBar_, 
         QStringLiteral("QFrame{background:#14181E;border:1px solid #242A33;border-radius:3px;}"));
     auto* macroLay = new QHBoxLayout(macroBar_);
     macroLay->setContentsMargins(7, 2, 7, 2);
     macroLay->setSpacing(10);
     auto* macroTitle = new QLabel(QStringLiteral("SYNTH MACROS"), macroBar_);
-    macroTitle->setStyleSheet(
+    ui::applyStoredStyle(macroTitle, 
         QStringLiteral("color:#80FFD2;font-size:9px;font-weight:700;border:none;"));
     macroLay->addWidget(macroTitle);
 
     for (size_t m = 0; m < macroSlots_.size(); ++m) {
         auto& slot = macroSlots_[m];
         slot.wrap = new QWidget(macroBar_);
-        slot.wrap->setStyleSheet(QStringLiteral("border:none;"));
+        ui::applyStoredStyle(slot.wrap, QStringLiteral("border:none;"));
         auto* sl = new QHBoxLayout(slot.wrap);
         sl->setContentsMargins(0, 0, 0, 0);
         sl->setSpacing(4);
         slot.nameLbl = new QLabel(QStringLiteral("Param"), slot.wrap);
-        slot.nameLbl->setStyleSheet(QStringLiteral("color:#9AA3B0;font-size:10px;border:none;"));
+        ui::applyStoredStyle(slot.nameLbl, QStringLiteral("color:#9AA3B0;font-size:10px;border:none;"));
         slot.slider = new QSlider(Qt::Horizontal, slot.wrap);
         slot.slider->setRange(0, 1000);
         slot.slider->setMinimumWidth(68);
         slot.valLbl = new QLabel(QStringLiteral("0"), slot.wrap);
         slot.valLbl->setFixedWidth(40);
-        slot.valLbl->setStyleSheet(QStringLiteral("color:#D4DCE8;font-size:10px;border:none;"));
+        ui::applyStoredStyle(slot.valLbl, QStringLiteral("color:#D4DCE8;font-size:10px;border:none;"));
         sl->addWidget(slot.nameLbl);
         sl->addWidget(slot.slider, 1);
         sl->addWidget(slot.valLbl);
@@ -1800,7 +1802,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
     toolsRail_ = new QFrame(this);
     toolsRail_->setFixedWidth(266);
-    toolsRail_->setStyleSheet(
+    ui::applyStoredStyle(toolsRail_, 
         QStringLiteral("QFrame{background:#14171C;border:1px solid #262B33;border-radius:4px;}"));
     toolsRail_->setVisible(false);
     auto* railLay = new QVBoxLayout(toolsRail_);
@@ -1824,13 +1826,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     auto makeLabeledCombo = [&](const QString& title, QLabel*& outLbl, QComboBox*& outBox,
                                 QWidget*& outRow) {
         outRow = new QWidget(toolsRail_);
-        outRow->setStyleSheet(QStringLiteral("border:none;"));
+        ui::applyStoredStyle(outRow, QStringLiteral("border:none;"));
         auto* h = new QHBoxLayout(outRow);
         h->setContentsMargins(0, 0, 0, 0);
         h->setSpacing(6);
         outLbl = new QLabel(title, outRow);
         outLbl->setFixedWidth(62);
-        outLbl->setStyleSheet(QStringLiteral("color:#8E97A4;font-size:10px;border:none;"));
+        ui::applyStoredStyle(outLbl, QStringLiteral("color:#8E97A4;font-size:10px;border:none;"));
         outBox = new QComboBox(outRow);
         h->addWidget(outLbl);
         h->addWidget(outBox, 1);
@@ -1845,6 +1847,15 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     QLabel* genreBLbl = nullptr;
     makeLabeledCombo(QStringLiteral("Mix With"), genreBLbl, genreBCombo_, genreBRow_);
 
+    QLabel* bassStyleLbl = nullptr;
+    makeLabeledCombo(QStringLiteral("Bass Style"), bassStyleLbl, bassStyleCombo_, bassStyleRow_);
+    bassStyleCombo_->setToolTip(QStringLiteral(
+        "Kick/bass genre library for Bassline: bass register, rhythm, sub balance and groove"));
+    bassStyleCombo_->addItem(QStringLiteral("Auto (Genre A/B)"), QString());
+    for (const auto& style : core::midiBassStyles()) {
+        bassStyleCombo_->addItem(QString::fromLatin1(style.name), QString::fromLatin1(style.id));
+    }
+
     const auto& genres = core::midiPartGenres();
     genreBCombo_->addItem(QStringLiteral("None"), QString());
     for (const auto& g : genres) {
@@ -1858,20 +1869,20 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
                              QLabel*& outTitle, QSlider*& outSlider, QLabel*& outVal,
                              QWidget*& outRow) {
         outRow = new QWidget(toolsRail_);
-        outRow->setStyleSheet(QStringLiteral("border:none;"));
+        ui::applyStoredStyle(outRow, QStringLiteral("border:none;"));
         auto* h = new QHBoxLayout(outRow);
         h->setContentsMargins(0, 0, 0, 0);
         h->setSpacing(5);
         outTitle = new QLabel(title, outRow);
         outTitle->setFixedWidth(62);
-        outTitle->setStyleSheet(QStringLiteral("color:#8E97A4;font-size:10px;border:none;"));
+        ui::applyStoredStyle(outTitle, QStringLiteral("color:#8E97A4;font-size:10px;border:none;"));
         outSlider = new QSlider(Qt::Horizontal, outRow);
         outSlider->setRange(minV, maxV);
         outSlider->setValue(initV);
         outVal = new QLabel(QString::number(initV), outRow);
         outVal->setFixedWidth(34);
         outVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        outVal->setStyleSheet(QStringLiteral("color:#B8C1CE;font-size:10px;border:none;"));
+        ui::applyStoredStyle(outVal, QStringLiteral("color:#B8C1CE;font-size:10px;border:none;"));
         h->addWidget(outTitle);
         h->addWidget(outSlider, 1);
         h->addWidget(outVal);
@@ -1882,7 +1893,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     makeSliderRow(QStringLiteral("Mix A/B"), 0, 100, 50, mixTitle, mixSlider_, mixValLabel_, mixRow_);
 
     altBarsCheck_ = new QCheckBox(QStringLiteral("Alternate Bars (A / B)"), toolsRail_);
-    altBarsCheck_->setStyleSheet(QStringLiteral("border:none;font-size:10px;color:#9BA4B2;"));
+    ui::applyStoredStyle(altBarsCheck_, QStringLiteral("border:none;font-size:10px;color:#9BA4B2;"));
     railLay->addWidget(altBarsCheck_);
 
     QWidget* denRow = nullptr;
@@ -1903,7 +1914,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     auto* seedRow = new QHBoxLayout();
     seedRow->setSpacing(4);
     seedLabel_ = new QLabel(QStringLiteral("SEED #1"), toolsRail_);
-    seedLabel_->setStyleSheet(QStringLiteral("color:#8E97A4;font-size:10px;font-weight:700;border:none;"));
+    ui::applyStoredStyle(seedLabel_, QStringLiteral("color:#8E97A4;font-size:10px;font-weight:700;border:none;"));
     rerollBtn_ = new QPushButton(QStringLiteral("Reroll"), toolsRail_);
     surpriseBtn_ = new QPushButton(QStringLiteral("Surprise"), toolsRail_);
     seedRow->addWidget(seedLabel_, 1);
@@ -1923,7 +1934,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     railLay->addLayout(blendRow);
 
     statusLabel_ = new QLabel(QStringLiteral("Ready — adjust or press Reroll to preview"), toolsRail_);
-    statusLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;border:none;"));
+    ui::applyStoredStyle(statusLabel_, QStringLiteral("color:#80FFD2;font-size:10px;border:none;"));
     railLay->addWidget(statusLabel_);
 
     auto* commitRow = new QHBoxLayout();
@@ -1940,6 +1951,17 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     root->addLayout(body, 1);
 
     if (qApp) qApp->installEventFilter(this);
+
+    // Test hook: open the Generate tools rail and select the first styled bassline so the
+    // MIDI Clip bass-style library can be verified visually without synthetic mouse input.
+    // RONA_MIDI_TOOLS=1
+    if (qEnvironmentVariableIsSet("RONA_MIDI_TOOLS")) {
+        QTimer::singleShot(900, this, [this] {
+            toolsToggleBtn_->setChecked(true);
+            if (bassStyleCombo_ && bassStyleCombo_->count() > 1)
+                bassStyleCombo_->setCurrentIndex(1);
+        });
+    }
 
     // --- Signal Connections ---
     connect(toolsToggleBtn_, &QPushButton::toggled, toolsRail_, &QWidget::setVisible);
@@ -2214,7 +2236,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         densityValLabel_->setText(QStringLiteral("%1%").arg(densitySlider_->value()));
         variationValLabel_->setText(QStringLiteral("%1%").arg(variationSlider_->value()));
         stepsValLabel_->setText(QString::number(stepsSlider_->value()));
-        mixRow_->setEnabled(genreBCombo_->currentIndex() > 0);
+        const bool isPart = !toolKindTransform_ && selectedGenTool_ == 0;
+        const bool isBass = isPart && partOrModeCombo_->currentIndex() == 0;
+        const bool customBass = isBass && bassStyleCombo_->currentIndex() > 0;
+        if (bassStyleRow_) bassStyleRow_->setVisible(isBass);
+        genreARow_->setEnabled(!customBass);
+        genreBRow_->setEnabled(!customBass);
+        mixRow_->setEnabled(!customBass && genreBCombo_->currentIndex() > 0);
         altBarsCheck_->setEnabled(genreBCombo_->currentIndex() > 0);
         runToolPreview();
     };
@@ -2223,6 +2251,8 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     connect(genreACombo_, QOverload<int>::of(&QComboBox::activated), this,
             [triggerPreviewOnChange](int) { triggerPreviewOnChange(); });
     connect(genreBCombo_, QOverload<int>::of(&QComboBox::activated), this,
+            [triggerPreviewOnChange](int) { triggerPreviewOnChange(); });
+    connect(bassStyleCombo_, QOverload<int>::of(&QComboBox::activated), this,
             [triggerPreviewOnChange](int) { triggerPreviewOnChange(); });
     connect(rateOrOctCombo_, QOverload<int>::of(&QComboBox::activated), this,
             [triggerPreviewOnChange](int) { triggerPreviewOnChange(); });
@@ -2818,7 +2848,10 @@ void MidiClipPanel::rebuildToolParamsUi() {
         genreARow_->setVisible(isPart || isDrum);
         genreBRow_->setVisible(isPart || isDrum);
         mixRow_->setVisible(isPart || isDrum);
+        if (bassStyleRow_) bassStyleRow_->setVisible(false);
         altBarsCheck_->setVisible(isDrum);
+        genreARow_->setEnabled(true);
+        genreBRow_->setEnabled(true);
         mixRow_->setEnabled(genreBCombo_->currentIndex() > 0);
         altBarsCheck_->setEnabled(genreBCombo_->currentIndex() > 0);
 
@@ -2827,6 +2860,11 @@ void MidiClipPanel::rebuildToolParamsUi() {
             partOrModeCombo_->addItems(
                 {QStringLiteral("Bassline"), QStringLiteral("Pad (Voice-Led)"), QStringLiteral("Melody (Motif)")});
             partOrModeCombo_->parentWidget()->setVisible(true);
+            const bool customBass = bassStyleCombo_ && bassStyleCombo_->currentIndex() > 0;
+            if (bassStyleRow_) bassStyleRow_->setVisible(true);
+            genreARow_->setEnabled(!customBass);
+            genreBRow_->setEnabled(!customBass);
+            mixRow_->setEnabled(!customBass && genreBCombo_->currentIndex() > 0);
             densityTitleLabel_->setText(QStringLiteral("Density"));
             variationTitleLabel_->setText(QStringLiteral("Variation"));
             rateOrOctLabel_->setText(QStringLiteral("Octave"));
@@ -2889,6 +2927,7 @@ void MidiClipPanel::rebuildToolParamsUi() {
         genreARow_->setVisible(false);
         genreBRow_->setVisible(false);
         mixRow_->setVisible(false);
+        if (bassStyleRow_) bassStyleRow_->setVisible(false);
         altBarsCheck_->setVisible(false);
 
         rateOrOctLabel_->setText(QStringLiteral("Rate"));
@@ -3006,6 +3045,9 @@ void MidiClipPanel::runToolPreview() {
         opts.genre_a = genreACombo_->currentData().toString().toStdString();
         opts.genre_b = genreBCombo_->currentData().toString().toStdString();
         opts.mix = mixSlider_->value() / 100.0;
+        if (opts.part == core::MidiPartKind::Bassline && bassStyleCombo_) {
+            opts.bass_style = bassStyleCombo_->currentData().toString().toStdString();
+        }
         opts.root = ctx_.midi.scale_root;
         opts.scale_index = ctx_.midi.scale_enabled ? ctx_.midi.scale_mode : 1;
         opts.density = den;
@@ -3131,18 +3173,36 @@ void MidiClipPanel::surpriseTool() {
             }
         }
         mixSlider_->setValue(35 + static_cast<int>(u01(sRng) * 35.0));
+        if (selectedGenTool_ == 0 && partOrModeCombo_->currentIndex() == 0 &&
+            bassStyleCombo_ && bassStyleCombo_->count() > 0) {
+            // Bassline Surprise: mostly choose one of the 8 kick/bass styles, sometimes
+            // fall back to the genre A/B blend.
+            const int styleCount = bassStyleCombo_->count();
+            const int styleIdx = (u01(sRng) < 0.85)
+                                     ? 1 + static_cast<int>(sRng() %
+                                                            static_cast<uint32_t>(styleCount - 1))
+                                     : 0;
+            bassStyleCombo_->setCurrentIndex(styleIdx);
+        }
     }
     densitySlider_->setValue(38 + static_cast<int>(u01(sRng) * 42.0));
     variationSlider_->setValue(18 + static_cast<int>(u01(sRng) * 45.0));
     toolSeed_ = (sRng() % 9998u) + 1u;
     seedLabel_->setText(QStringLiteral("SEED #%1").arg(toolSeed_));
+    const bool isBass = !toolKindTransform_ && selectedGenTool_ == 0 &&
+                        partOrModeCombo_->currentIndex() == 0;
+    const bool customBass = isBass && bassStyleCombo_ && bassStyleCombo_->currentIndex() > 0;
+    if (bassStyleRow_) bassStyleRow_->setVisible(isBass);
+    if (genreARow_) genreARow_->setEnabled(!customBass);
+    if (genreBRow_) genreBRow_->setEnabled(!customBass);
+    if (mixRow_) mixRow_->setEnabled(!customBass && genreBCombo_->currentIndex() > 0);
     syncingUi_ = false;
     runToolPreview();
 }
 
 QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, int height) {
     QImage img(width, height, QImage::Format_ARGB32_Premultiplied);
-    img.fill(QColor("#101318"));
+    img.fill(ui::themedColor("#101318"));
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
 
@@ -3152,7 +3212,7 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
     const int areaH = std::max(10, height - padY - 10);
 
     const int bars = std::clamp(static_cast<int>(std::round(loop / 4.0)), 1, 16);
-    p.setPen(QColor("#1E242E"));
+    p.setPen(ui::themedColor("#1E242E"));
     for (int b = 0; b <= bars; ++b) {
         const int x = padX + (areaW * b) / bars;
         p.drawLine(x, padY, x, padY + areaH);
@@ -3162,7 +3222,7 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
     f.setPixelSize(9);
     f.setBold(true);
     p.setFont(f);
-    p.setPen(data.view_mode == 1 ? QColor("#FF9F0A") : QColor("#80FFD2"));
+    p.setPen(data.view_mode == 1 ? ui::themedColor("#FF9F0A") : ui::themedColor("#80FFD2"));
     const QString headerTitle =
         data.view_mode == 1
             ? QStringLiteral("MIDI DRUM · %1B").arg(bars)
@@ -3174,7 +3234,7 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
     p.drawText(QRect(padX, 2, areaW, 13), Qt::AlignLeft | Qt::AlignVCenter, headerTitle);
 
     if (data.notes.empty()) {
-        p.setPen(QColor("#596270"));
+        p.setPen(ui::themedColor("#596270"));
         p.drawText(QRect(padX, padY, areaW, areaH), Qt::AlignCenter, QStringLiteral("Empty Clip"));
         return QPixmap::fromImage(img);
     }
@@ -3193,7 +3253,7 @@ QPixmap MidiClipPanel::renderPoster(const core::MidiClipData& data, int width, i
         const double nw = std::max(2.5, (n.length / loop) * areaW - 0.8);
         const double normY = 1.0 - static_cast<double>(n.pitch - minP) / std::max(1, spanP - 1);
         const double y0 = padY + normY * (areaH - noteH);
-        QColor c = (data.view_mode == 1) ? QColor("#FF9F0A") : QColor("#80FFD2");
+        QColor c = (data.view_mode == 1) ? ui::themedColor("#FF9F0A") : ui::themedColor("#80FFD2");
         c.setAlphaF((0.45f + 0.55f * n.velocity) * std::clamp(n.chance, 0.35f, 1.0f));
         p.setBrush(c);
         p.drawRoundedRect(QRectF(x0, y0, nw, noteH), 1.2, 1.2);

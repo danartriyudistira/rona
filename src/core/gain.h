@@ -27,6 +27,12 @@ inline float crossfadeSideGain(CrossfadeSide side, float position, CrossfadeCurv
     return std::clamp(towards, 0.0f, 1.0f);
 }
 
+/// Linear gain of a clip's sample/audio-only gain (separate from layerGain, which also feeds
+/// the layer MIDI instrument). 0 dB = unity.
+inline float sampleGainLinear(float sampleGainDb) {
+    return std::pow(10.0f, std::clamp(sampleGainDb, -60.0f, 24.0f) / 20.0f);
+}
+
 /// Gate is 0 for a bypassed layer, or for a non-solo layer while any layer is soloed.
 inline LayerGain layerGain(const Layer& layer, const Crossfader& crossfader, float compMaster,
                            const Clip* activeClip, bool anySolo) {

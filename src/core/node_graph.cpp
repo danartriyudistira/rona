@@ -81,7 +81,7 @@ NodeTypeSpec visualNode(std::string type, std::string label,
     spec.type = std::move(type);
     spec.label = std::move(label);
     spec.domain = NodeDomain::Visual;
-    spec.category = NodeCategory::Visual;
+    spec.category = NodeCategory::VisualSource;
     spec.inputs = std::move(inputs);
     spec.outputs = std::move(outputs);
     spec.params = std::move(params);
@@ -96,7 +96,7 @@ NodeTypeSpec audioNode(std::string type, std::string label,
     spec.type = std::move(type);
     spec.label = std::move(label);
     spec.domain = NodeDomain::Audio;
-    spec.category = NodeCategory::Audio;
+    spec.category = NodeCategory::AudioEffect;
     spec.inputs = std::move(inputs);
     spec.outputs = std::move(outputs);
     spec.params = std::move(params);
@@ -465,6 +465,16 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          boolParam("invert", "Invert Map / Key", false),
          floatParam("mix", "Dry / Wet Mix", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode(
+        "drop_shadow", "Drop Shadow", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("offset_x", "Offset X (%)", -50.0f, 50.0f, 3.0f),
+         floatParam("offset_y", "Offset Y (%)", -50.0f, 50.0f, 4.0f),
+         floatParam("blur", "Blur (%)", 0.0f, 30.0f, 4.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 0.65f),
+         floatParam("red", "Shadow R", 0.0f, 1.0f, 0.0f),
+         floatParam("green", "Shadow G", 0.0f, 1.0f, 0.0f),
+         floatParam("blue", "Shadow B", 0.0f, 1.0f, 0.0f)}));
+    out.push_back(visualNode(
         "switcher", "Beat Switcher / 4-Layer Stack",
         {{"in1", NodePortType::Texture},
          {"in2", NodePortType::Texture},
@@ -482,6 +492,96 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("opacity", "Master Opacity", 0.0f, 1.0f, 1.0f)}));
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
+
+    // --- Particle / point-cloud 3D pipeline (Sparks / SwarmMotion style) -------------
+    // The ports travel as Texture bundles so the compiler keeps strict type checking and
+    // bypass rewiring, while the renderer carries a `ParticleState` payload internally.
+    out.push_back(visualNode(
+        "points_generator", "Points Generator", {{"texture", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("shape", "Distribution",
+                     {"sphere", "sphere_volume", "box", "disk", "ring", "spiral", "helix",
+                      "grid", "texture"},
+                     "sphere"),
+         floatParam("count", "Count", 16.0f, 6000.0f, 1400.0f),
+         floatParam("radius", "Radius", 0.1f, 4.0f, 1.45f),
+         floatParam("spread", "Spread", 0.0f, 2.0f, 0.35f),
+         floatParam("size", "Point Size", 0.2f, 5.0f, 1.0f),
+         floatParam("thickness", "Thickness", 0.01f, 1.0f, 0.18f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
+         colorParam("color_a", "Color A", "#FFE08A"),
+         colorParam("color_b", "Color B", "#FF7A1A")}));
+    out.push_back(visualNode(
+        "particle_simulate", "Particle Simulate", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("lifetime", "Lifetime (s)", 0.2f, 30.0f, 4.5f),
+         floatParam("speed", "Emit Speed", 0.0f, 8.0f, 0.65f),
+         floatParam("spread", "Velocity Spread", 0.0f, 2.0f, 0.55f),
+         floatParam("gravity", "Gravity", -5.0f, 5.0f, 0.12f),
+         floatParam("turbulence", "Turbulence", 0.0f, 5.0f, 0.55f),
+         floatParam("turb_scale", "Turbulence Scale", 0.05f, 4.0f, 0.85f),
+         floatParam("air_resistance", "Air Resistance", 0.0f, 4.0f, 0.28f),
+         floatParam("swirl", "Swirl", 0.0f, 5.0f, 0.7f),
+         floatParam("time_scale", "Time Scale", 0.0f, 4.0f, 1.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
+         floatParam("size", "Size Scale", 0.2f, 4.0f, 1.0f)}));
+    out.push_back(visualNode(
+        "orbit_camera", "Orbit Camera", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("yaw", "Yaw (deg)", -180.0f, 180.0f, 28.0f),
+         floatParam("pitch", "Pitch (deg)", -85.0f, 85.0f, 18.0f),
+         floatParam("roll", "Roll (deg)", -180.0f, 180.0f, 0.0f),
+         floatParam("distance", "Distance", 0.8f, 16.0f, 4.2f),
+         floatParam("fov", "Field of View", 20.0f, 120.0f, 55.0f),
+         floatParam("zoom", "Zoom", 0.2f, 4.0f, 1.0f),
+         floatParam("auto_orbit", "Auto Orbit (deg/s)", -180.0f, 180.0f, 14.0f),
+         floatParam("target_x", "Target X", -4.0f, 4.0f, 0.0f),
+         floatParam("target_y", "Target Y", -4.0f, 4.0f, 0.0f),
+         floatParam("target_z", "Target Z", -4.0f, 4.0f, 0.0f)}));
+    out.push_back(visualNode(
+        "particle_render", "Particle Render",
+        {{"in", NodePortType::Texture},
+         {"camera", NodePortType::Texture},
+         {"sprite", NodePortType::Texture},
+         {"gradient", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("size", "Point Size", 0.5f, 30.0f, 4.2f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("glow", "Glow", 0.0f, 1.0f, 0.65f),
+         floatParam("depth_fade", "Depth Fade", 0.0f, 1.0f, 0.65f),
+         floatParam("size_over_life", "Size over Life", -1.0f, 1.0f, -0.45f),
+         floatParam("lifetime_fade", "Fade over Life", 0.0f, 1.0f, 0.7f),
+         floatParam("frames", "Atlas Frames", 1.0f, 16.0f, 1.0f),
+         floatParam("background_opacity", "Backdrop Opacity", 0.0f, 1.0f, 1.0f),
+         boolParam("additive", "Additive Blend", true),
+         boolParam("depth_sort", "Depth Sort", true),
+         boolParam("use_sprite", "Use Sprite Texture", true),
+         colorParam("color_a", "Birth Color", "#FFF4D6"),
+         colorParam("color_b", "Mid Color", "#FFB020"),
+         colorParam("color_c", "Death Color", "#FF2D55"),
+         colorParam("background", "Background", "#05070B")}));
+
+    // Control / utility nodes. They live in the audio domain so they can modulate audio
+    // parameters too, and the visual evaluator computes them before the live-audio fast
+    // path so they work in visual-only patches as well.
+    out.push_back(audioNode(
+        "timer", "Timer", {}, {{"out", NodePortType::Float}},
+        {choiceParam("mode", "Mode", {"seconds", "beats", "pingpong"}, "seconds"),
+         floatParam("speed", "Speed", -20.0f, 20.0f, 1.0f),
+         floatParam("offset", "Offset", -1000.0f, 1000.0f, 0.0f),
+         floatParam("length", "Loop Length (s)", 0.1f, 120.0f, 4.0f)}));
+    out.push_back(audioNode(
+        "math_op", "Math / Vector",
+        {{"a", NodePortType::Float}, {"b", NodePortType::Float}},
+        {{"out", NodePortType::Float}},
+        {choiceParam("op", "Operation",
+                     {"add", "subtract", "multiply", "divide", "pow", "min", "max", "sin",
+                      "cos", "abs", "fract", "floor", "sqrt", "negate"},
+                     "add"),
+         floatParam("a", "A", -1000.0f, 1000.0f, 0.0f),
+         floatParam("b", "B", -1000.0f, 1000.0f, 1.0f),
+         floatParam("bias", "Bias", -100.0f, 100.0f, 0.0f),
+         floatParam("scale", "Scale", -100.0f, 100.0f, 1.0f)}));
 
     out.push_back(audioNode(
         "oscillator", "Oscillator",
@@ -778,6 +878,41 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f)}));
     out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
+        "bassline_generator", "Bassline Generator",
+        {{"tone_mod", NodePortType::Float},
+         {"reso_mod", NodePortType::Float},
+         {"drive_mod", NodePortType::Float}},
+        {{"audio", NodePortType::Audio},
+         {"midi", NodePortType::Midi},
+         {"mod", NodePortType::Float}},
+        {choiceParam("genre", "Genre / Kick-Bass Style",
+                     {"tech_house", "techno", "melodic_techno", "dubstep", "drum_and_bass",
+                      "trance", "afro_house", "hard_dance"},
+                     "tech_house"),
+         floatParam("kick_hz", "Kick Fundamental Hz (0=Auto)", 0.0f, 120.0f, 0.0f),
+         floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
+         choiceParam("scale", "Scale",
+                     {"minor", "major", "dorian", "phrygian", "pentatonic", "blues",
+                      "pelog", "slendro", "chromatic"},
+                     "minor"),
+         floatParam("bars", "Loop Bars", 1.0f, 4.0f, 1.0f),
+         floatParam("density", "Density", 0.0f, 1.0f, 0.5f),
+         floatParam("variation", "Variation / Fills", 0.0f, 1.0f, 0.25f),
+         floatParam("octave_jump", "Octave / Fifth Jumps", 0.0f, 1.0f, 0.45f),
+         floatParam("swing", "Swing", 0.0f, 0.5f, 0.0f),
+         floatParam("gate", "Note Length / Gate", 0.25f, 1.75f, 1.0f),
+         floatParam("sidechain", "Kick Duck / Sidechain", 0.0f, 1.0f, 0.55f),
+         floatParam("tone", "Tone / Brightness", 0.0f, 1.0f, 0.5f),
+         floatParam("drive", "Drive / Distortion", 0.0f, 1.0f, 0.35f),
+         floatParam("resonance", "Filter Resonance", 0.0f, 0.95f, 0.35f),
+         floatParam("sub_level", "Sub Osc Level", 0.0f, 1.0f, 0.5f),
+         floatParam("mid_level", "Mid Osc Level", 0.0f, 1.0f, 0.5f),
+         floatParam("decay", "Amp / Filter Decay (s)", 0.04f, 1.2f, 0.30f),
+         floatParam("release", "Release (s)", 0.01f, 1.0f, 0.18f),
+         floatParam("gain", "Output Gain", 0.0f, 1.5f, 0.65f),
+         floatParam("seed", "Seed", 1.0f, 9999.0f, 1.0f),
+         floatParam("channel", "MIDI Channel", 1.0f, 16.0f, 1.0f)}));
+    out.push_back(audioNode(
         "karplus_strong", "Karplus-Strong Pluck",
         {{"in", NodePortType::Midi},
          {"audio_in", NodePortType::Audio},
@@ -980,6 +1115,31 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          colorParam("color", "Color", "#3A7F6E"),
          textParam("comment", "Comment", "")}));
 
+    // Refined picker taxonomy: sources vs FX, audio instruments vs audio FX, shared utility.
+    auto assignCategory = [&out](NodeCategory category, std::initializer_list<const char*> types) {
+        for (const char* type : types) {
+            for (NodeTypeSpec& spec : out) {
+                if (spec.type == type) {
+                    spec.category = category;
+                    break;
+                }
+            }
+        }
+    };
+    assignCategory(NodeCategory::VisualEffect,
+                   {"transform", "animation_transform", "blend", "bright_contrast", "colorize",
+                    "fx_glitch", "trails", "kaleidoscope", "cloner", "audio_displace",
+                    "color_map", "drop_shadow", "switcher"});
+    assignCategory(NodeCategory::AudioInstrument,
+                   {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
+                    "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable"});
+    assignCategory(NodeCategory::AudioEffect,
+                   {"filter", "gain", "granulator", "stutter", "reverb", "multitap_delay",
+                    "pumper", "transient_shaper"});
+    assignCategory(NodeCategory::Utility,
+                   {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
+                    "output", "frame"});
+
     return out;
 }
 
@@ -1017,8 +1177,11 @@ const NodeTypeSpec* findNodeType(const std::string& type) {
 
 const char* nodeCategoryLabel(NodeCategory category) {
     switch (category) {
-        case NodeCategory::Visual: return "VIS";
-        case NodeCategory::Audio: return "AUD";
+        case NodeCategory::VisualSource: return "VIS";
+        case NodeCategory::VisualEffect: return "VFX";
+        case NodeCategory::AudioInstrument: return "INST";
+        case NodeCategory::AudioEffect: return "AFX";
+        case NodeCategory::Utility: return "UTIL";
         case NodeCategory::Midi: return "MIDI";
     }
     return "VIS";
@@ -1526,6 +1689,10 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
             node.type == "audio_noise" || node.type == "midi_in" ||
+            node.type == "timer" || node.type == "math_op" ||
+            node.type == "bassline_generator" ||
+            node.type == "points_generator" || node.type == "particle_simulate" ||
+            node.type == "orbit_camera" || node.type == "particle_render" ||
             node.type == "midi_layer" || node.type == "midi_clip" ||
             node.type == "sequencer" ||
             node.type == "drum_sequencer" || node.type == "drum_player" ||
@@ -1541,7 +1708,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
         }
         if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
-            node.type == "transform" || node.type == "color_map" || node.type == "output" ||
+            node.type == "transform" || node.type == "color_map" ||
+            node.type == "drop_shadow" || node.type == "output" ||
             node.type == "frame") {
             continue;
         }
@@ -1600,9 +1768,15 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
         out.index_by_id[node.id] = i;
     }
 
+    struct RawCable {
+        size_t from = 0;
+        std::string from_port;
+        size_t to = 0;
+        std::string to_port;
+    };
     std::unordered_set<std::string> occupiedInputs;
-    std::vector<int> indegree(graph.nodes.size(), 0);
-    std::vector<std::vector<size_t>> edges(graph.nodes.size());
+    std::vector<RawCable> rawCables;
+    rawCables.reserve(graph.cables.size());
     for (const NodeGraphCable& cable : graph.cables) {
         const auto fromIt = out.index_by_id.find(cable.from);
         const auto toIt = out.index_by_id.find(cable.to);
@@ -1634,9 +1808,86 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
             if (error) *error = "input already connected: " + inputKey;
             return false;
         }
-        out.inputs[toIt->second][cable.to_port] = fromIt->second;
-        edges[fromIt->second].push_back(toIt->second);
-        ++indegree[toIt->second];
+        rawCables.push_back({fromIt->second, cable.from_port, toIt->second, cable.to_port});
+    }
+
+    const size_t nodeCount = graph.nodes.size();
+    out.bypassed.assign(nodeCount, 0);
+    for (size_t i = 0; i < nodeCount; ++i) {
+        const NodeGraphNode& node = graph.nodes[i];
+        if (node.type != "frame" && node.data.is_object() &&
+            node.data.value("bypass", false))
+            out.bypassed[i] = 1;
+    }
+    auto portKey = [](uint32_t nodeId, const std::string& port) {
+        std::string key = std::to_string(nodeId);
+        key.push_back('\x1f');
+        key += port;
+        return key;
+    };
+    std::unordered_map<std::string, std::pair<size_t, std::string>> incoming;
+    incoming.reserve(rawCables.size());
+    for (const RawCable& cable : rawCables) {
+        incoming[portKey(graph.nodes[cable.to].id, cable.to_port)] = {cable.from, cable.from_port};
+    }
+    auto resolveSource = [&](size_t source, std::string sourcePort) -> std::optional<size_t> {
+        for (size_t guard = 0; guard <= nodeCount; ++guard) {
+            if (source >= nodeCount) return std::nullopt;
+            if (!out.bypassed[source]) return source;
+            const NodeGraphNode& node = graph.nodes[source];
+            if (node.type == "output") return std::nullopt; // bypassed sink = empty
+            const NodeTypeSpec* spec = findNodeType(node.type);
+            if (!spec) return std::nullopt;
+            NodePortType outputType = NodePortType::Float;
+            bool outputFound = false;
+            for (const NodePortSpec& p : spec->outputs) {
+                if (p.name == sourcePort) {
+                    outputType = p.type;
+                    outputFound = true;
+                    break;
+                }
+            }
+            if (!outputFound) return std::nullopt;
+            std::string inputName;
+            for (const NodePortSpec& p : spec->inputs) {
+                if (p.name == "in" && p.type == outputType) {
+                    inputName = p.name;
+                    break;
+                }
+            }
+            if (inputName.empty()) {
+                for (const NodePortSpec& p : spec->inputs) {
+                    if (p.name == "a" && p.type == outputType) {
+                        inputName = p.name;
+                        break;
+                    }
+                }
+            }
+            if (inputName.empty()) {
+                for (const NodePortSpec& p : spec->inputs) {
+                    if (p.type == outputType) {
+                        inputName = p.name;
+                        break;
+                    }
+                }
+            }
+            if (inputName.empty()) return std::nullopt; // bypassed generator = empty
+            const auto it = incoming.find(portKey(node.id, inputName));
+            if (it == incoming.end()) return std::nullopt;
+            source = it->second.first;
+            sourcePort = it->second.second;
+        }
+        return std::nullopt;
+    };
+
+    std::vector<int> indegree(nodeCount, 0);
+    std::vector<std::vector<size_t>> edges(nodeCount);
+    for (const RawCable& cable : rawCables) {
+        const std::optional<size_t> source = resolveSource(cable.from, cable.from_port);
+        if (!source) continue;
+        out.inputs[cable.to][cable.to_port] = *source;
+        edges[*source].push_back(cable.to);
+        ++indegree[cable.to];
     }
 
     std::queue<size_t> ready;

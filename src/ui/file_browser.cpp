@@ -34,6 +34,7 @@
 #include <algorithm>
 
 #include "ui/resolume_theme.h"
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -89,7 +90,7 @@ QIcon magnifierIcon() {
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(QColor("#8E8E93"), 1.4));
+    painter.setPen(QPen(ui::themedColor("#8E8E93"), 1.4));
     painter.setBrush(Qt::NoBrush);
     painter.drawEllipse(QRectF(2.2, 2.2, 7.6, 7.6));
     painter.drawLine(QPointF(8.4, 8.4), QPointF(12.0, 12.0));
@@ -103,8 +104,8 @@ QIcon folderGlyph() {
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor("#C8C8C8"), 1.0));
-        painter.setBrush(QColor("#8E8E8E"));
+        painter.setPen(QPen(ui::themedColor("#C8C8C8"), 1.0));
+        painter.setBrush(ui::themedColor("#8E8E8E"));
         QPainterPath path;
         path.moveTo(2.0, 4.5);
         path.lineTo(6.2, 4.5);
@@ -126,7 +127,7 @@ QIcon fileGlyph() {
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor("#B8B8B8"), 1.0));
+        painter.setPen(QPen(ui::themedColor("#B8B8B8"), 1.0));
         painter.setBrush(Qt::NoBrush);
         QPainterPath page;
         page.moveTo(3.5, 2.0);
@@ -179,7 +180,7 @@ QIcon imageThumbnailIcon(const QString& path, const QSize& target) {
         framed.fill(Qt::transparent);
         QPainter painter(&framed);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor("#3A3A40"), 1.0));
+        painter.setPen(QPen(ui::themedColor("#3A3A40"), 1.0));
         painter.setBrush(Qt::black);
         painter.drawRoundedRect(0.0, 0.0, framed.width() - 1.0, framed.height() - 1.0, 4.0, 4.0);
         const QRectF inner(2.0, 2.0, framed.width() - 4.0, framed.height() - 4.0);
@@ -210,9 +211,9 @@ QIcon heartIcon(bool filled) {
     path.closeSubpath();
     if (filled) {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#80FFD2"));
+        painter.setBrush(ui::themedColor("#80FFD2"));
     } else {
-        painter.setPen(QPen(QColor("#B8B8B8"), 1.1));
+        painter.setPen(QPen(ui::themedColor("#B8B8B8"), 1.1));
         painter.setBrush(Qt::NoBrush);
     }
     painter.drawPath(path);
@@ -338,14 +339,14 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
 
     auto* favoritesHeader = new QHBoxLayout();
     auto* favoritesLabel = new QLabel(QStringLiteral("Favorites"), side);
-    favoritesLabel->setStyleSheet(
+    ui::applyStoredStyle(favoritesLabel, 
         QStringLiteral("color:#8E8E93;font-size:10px;font-weight:600;"));
     favoriteButton_ = new QToolButton(side);
     favoriteButton_->setText(QStringLiteral("\u2605"));
     favoriteButton_->setCheckable(true);
     favoriteButton_->setFixedSize(22, 22);
     favoriteButton_->setToolTip(QStringLiteral("Add or remove the current folder"));
-    favoriteButton_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(favoriteButton_, QStringLiteral(
         "QToolButton{border:1px solid #232326;border-radius:3px;background:#101012;"
         "color:#6E6E73;font-size:12px;}"
         "QToolButton:hover{color:#80FFD2;}"
@@ -355,7 +356,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     sideLayout->addLayout(favoritesHeader);
 
     favorites_ = new QListWidget(side);
-    favorites_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(favorites_, QStringLiteral(
         "QListWidget{background:#0D0D0E;border:1px solid #232326;border-radius:4px;"
         "color:#D8D8DC;font-size:10px;outline:none;}"
         "QListWidget::item{height:22px;padding:0 4px;}"
@@ -389,12 +390,12 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     up->setText(QStringLiteral("\u2191"));
     up->setToolTip(QStringLiteral("Parent folder"));
     up->setFixedSize(26, 24);
-    up->setStyleSheet(buttonStyle + buttonHover);
+    ui::applyStoredStyle(up, buttonStyle + buttonHover);
 
     pathEdit_ = new QLineEdit(this);
     pathEdit_->setPlaceholderText(QStringLiteral("Folder path"));
     pathEdit_->setFixedHeight(24);
-    pathEdit_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(pathEdit_, QStringLiteral(
         "QLineEdit{border:1px solid %1;background:%2;color:#D8D8D8;font-size:11px;"
         "padding:0 6px;}")
                                  .arg(QLatin1String(resolume::kBorder))
@@ -403,7 +404,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     historyButton->setText(QStringLiteral("\u25be"));
     historyButton->setToolTip(QStringLiteral("Favourites and recent folders"));
     historyButton->setFixedSize(22, 24);
-    historyButton->setStyleSheet(buttonStyle + buttonHover);
+    ui::applyStoredStyle(historyButton, buttonStyle + buttonHover);
 
     favoriteButton_ = new QToolButton(this);
     favoriteButton_->setCheckable(true);
@@ -411,7 +412,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     favoriteButton_->setIconSize(QSize(14, 14));
     favoriteButton_->setIcon(heartIcon(false));
     favoriteButton_->setToolTip(QStringLiteral("Add or remove the current folder"));
-    favoriteButton_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(favoriteButton_, QStringLiteral(
         "QToolButton{border:none;background:transparent;color:#8E8E93;padding:0;}"
         "QToolButton:hover{background:#1E1E1E;}"
         "QToolButton:checked{background:transparent;}"));
@@ -419,7 +420,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     auto* viewButton = new QToolButton(this);
     viewButton->setFixedSize(26, 24);
     viewButton->setToolTip(QStringLiteral("List / grid"));
-    viewButton->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(viewButton, QStringLiteral(
         "QToolButton{border:none;background:transparent;color:#D8D8D8;padding:0;}"
         "QToolButton:hover{background:#1E1E1E;}"));
 
@@ -435,7 +436,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     searchEdit_->setClearButtonEnabled(true);
     searchEdit_->setFixedHeight(24);
     searchEdit_->addAction(magnifierIcon(), QLineEdit::LeadingPosition);
-    searchEdit_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(searchEdit_, QStringLiteral(
         "QLineEdit{border:1px solid %1;background:%2;color:#D8D8D8;font-size:11px;"
         "padding:0 6px;}")
                                    .arg(QLatin1String(resolume::kBorder))
@@ -463,7 +464,7 @@ FileBrowser::FileBrowser(QWidget* parent) : QWidget(parent) {
     view_->setDefaultDropAction(Qt::CopyAction);
     view_->setAcceptDrops(false);
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
-    view_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(view_, QStringLiteral(
         "QListView{background:#0B0B0B;border:none;color:#D8D8D8;font-size:11px;"
         "outline:none;}"
         "QListView::item{height:26px;padding:0 4px;border:none;}"

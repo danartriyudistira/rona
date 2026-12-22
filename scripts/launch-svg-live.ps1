@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$File,
     [int]$Port = 18400,
+    [string]$Background = '',
     [switch]$NoBrowser
 )
 $root = Join-Path $env:LOCALAPPDATA 'Rona\svg-editor\svgedit\dist\editor'
@@ -37,5 +38,9 @@ for ($i = 0; $i -lt 40; $i++) {
 if (-not $ready) { throw "RONA live SVG bridge did not listen on port $Port." }
 
 if (-not $NoBrowser) {
-    Start-Process ("http://127.0.0.1:{0}/rona-live.html?file={1}" -f $Port, [uri]::EscapeDataString($resolved))
+    $url = "http://127.0.0.1:{0}/rona-live.html?file={1}" -f $Port, [uri]::EscapeDataString($resolved)
+    if ($Background) {
+        $url += "&bkgd=" + [uri]::EscapeDataString($Background)
+    }
+    Start-Process $url
 }

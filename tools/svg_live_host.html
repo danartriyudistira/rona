@@ -7,6 +7,9 @@ import Editor from './Editor.js'
 
 const query = new URLSearchParams(location.search)
 const file = query.get('file') || ''
+// Optional editor-only canvas backdrop (for example "chessboard" for SVG mask editing, where
+// white shapes sit on a transparent document). It is never part of the saved SVG.
+const background = query.get('bkgd') || ''
 const apiUrl = '/api/svg?file=' + encodeURIComponent(file)
 
 // RONA persists edits to its own live file; disable SVG-Edit's first-run
@@ -144,6 +147,13 @@ window.addEventListener('blur', () => { pointerDown = false })
 window.addEventListener('keyup', () => requestPush(120), true)
 
 editor.ready(() => {
+  if (background) {
+    try {
+      editor.setBackground(background)
+    } catch (error) {
+      console.warn('RONA live SVG background override failed:', error)
+    }
+  }
   const canvas = editor.svgCanvas || editor.canvas
   if (canvas) {
     canvas.bind('changed', () => requestPush(90))

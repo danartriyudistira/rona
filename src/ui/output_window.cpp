@@ -14,6 +14,7 @@
 #include <functional>
 
 #include "ui/preview_display.h"
+#include "ui/theme.h"
 
 namespace rona {
 namespace {
@@ -36,7 +37,7 @@ OutputWindow::OutputWindow(void* source, int compW, int compH, QWidget* parent)
     setWindowTitle(QStringLiteral("Rona Output"));
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAutoFillBackground(true);
-    setStyleSheet(QStringLiteral("background:#000000;"));
+    ui::applyStoredStyle(this, QStringLiteral("background:#000000;"));
     setCursor(Qt::BlankCursor);
     compW_ = compW > 0 ? compW : 16;
     compH_ = compH > 0 ? compH : 9;

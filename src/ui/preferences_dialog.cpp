@@ -101,7 +101,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     root->setSpacing(8);
 
     auto* title = new QLabel(QStringLiteral("Preferences"), this);
-    title->setStyleSheet(
+    ui::applyStoredStyle(title, 
         QStringLiteral("color:#E8FFF8;font-size:16px;font-weight:600;"));
     root->addWidget(title);
 
@@ -140,14 +140,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     form->addRow(QStringLiteral("Buffer size"), asioBufferFrames_);
 
     auto* asioInputLabel = new QLabel(QStringLiteral("Input Configuration"), audioPage);
-    asioInputLabel->setStyleSheet(QStringLiteral("font-weight:600;color:#E8FFF8;"));
+    ui::applyStoredStyle(asioInputLabel, QStringLiteral("font-weight:600;color:#E8FFF8;"));
     audioLayout->addWidget(asioInputLabel);
     asioInputList_ = new QListWidget(audioPage);
     asioInputList_->setMaximumHeight(90);
     audioLayout->addWidget(asioInputList_);
 
     auto* asioOutputLabel = new QLabel(QStringLiteral("Output Configuration"), audioPage);
-    asioOutputLabel->setStyleSheet(QStringLiteral("font-weight:600;color:#E8FFF8;"));
+    ui::applyStoredStyle(asioOutputLabel, QStringLiteral("font-weight:600;color:#E8FFF8;"));
     audioLayout->addWidget(asioOutputLabel);
     asioOutputList_ = new QListWidget(audioPage);
     asioOutputList_->setMaximumHeight(120);
@@ -176,7 +176,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     monitoringState_ = new QLabel(audioPage);
     monitoringState_->setWordWrap(true);
-    monitoringState_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    ui::applyStoredStyle(monitoringState_, QStringLiteral("color:#8E8E93;font-size:10px;"));
     audioLayout->addWidget(monitoringState_);
 
     auto* note = new QLabel(
@@ -185,13 +185,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "device choice when the audio-input source lands."),
         audioPage);
     note->setWordWrap(true);
-    note->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    ui::applyStoredStyle(note, QStringLiteral("color:#6E6E73;font-size:10px;"));
     audioLayout->addWidget(note);
     audioLayout->addStretch();
 
     status_ = new QLabel(audioPage);
     status_->setWordWrap(true);
-    status_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+    ui::applyStoredStyle(status_, QStringLiteral("color:#80FFD2;font-size:10px;"));
     audioLayout->addWidget(status_);
 
     tabs_->addTab(audioPage, QStringLiteral("Audio"));
@@ -217,7 +217,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         {
             QPainter p(&swatch);
             p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(QColor("#2E2E34"), 1.0));
+            p.setPen(QPen(ui::themedColor("#2E2E34"), 1.0));
             p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
             p.drawRoundedRect(QRectF(1.0, 1.0, 12.0, 12.0), 3.0, 3.0);
         }
@@ -241,7 +241,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "choice is saved in preferences.json."),
         appearancePage_);
     themeNote->setWordWrap(true);
-    themeNote->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+    ui::applyStoredStyle(themeNote, QStringLiteral("color:#8E8E93;font-size:10px;"));
     appearanceLayout->addWidget(themeNote);
     appearanceLayout->addStretch();
 
@@ -283,7 +283,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     spoutStatus_ = new QLabel(videoPage_);
     spoutStatus_->setWordWrap(true);
-    spoutStatus_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
+    ui::applyStoredStyle(spoutStatus_, QStringLiteral("color:#80FFD2;font-size:11px;"));
     videoLayout->addWidget(spoutStatus_);
 
     auto* spoutNote = new QLabel(
@@ -294,7 +294,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "the sender stays off."),
         videoPage_);
     spoutNote->setWordWrap(true);
-    spoutNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    ui::applyStoredStyle(spoutNote, QStringLiteral("color:#6E6E73;font-size:10px;"));
     videoLayout->addWidget(spoutNote);
     videoLayout->addStretch();
 

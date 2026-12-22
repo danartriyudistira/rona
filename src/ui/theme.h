@@ -6,6 +6,7 @@
 #include <vector>
 
 class QApplication;
+class QWidget;
 
 namespace rona::ui {
 
@@ -38,5 +39,21 @@ QString fontDir();
 
 /// A named colour from the active theme palette (default: measured Resolume Arena palette).
 QColor token(const char* name);
+
+/// Maps a legacy hard-coded UI colour onto the equivalent semantic colour of the active theme,
+/// so custom-painted widgets follow the selected theme without per-widget colour tables.
+QColor themedColor(const QColor& legacyColor);
+QColor themedColor(const char* legacyHex);
+
+/// Remaps hard-coded colour literals inside a Qt stylesheet according to the active theme.
+QString themedCss(const QString& rawCss);
+
+/// Installs a stylesheet while remembering its raw text so rethemeWidgets() can rebuild it
+/// whenever the user switches themes.
+void applyStoredStyle(QWidget* widget, const QString& rawCss);
+
+/// Rebuilds the application stylesheet and every widget style installed through
+/// applyStoredStyle(), then repaints all widgets. Call after changing the active theme palette.
+void rethemeWidgets();
 
 } // namespace rona::ui

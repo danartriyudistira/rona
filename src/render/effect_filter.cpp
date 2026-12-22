@@ -13,7 +13,15 @@
 #include <obs.h>
 #include <graphics/graphics.h>
 #include <graphics/matrix4.h>
+#include <graphics/vec3.h>
 #include <util/platform.h>
+
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QPainter>
+#include <QRectF>
+#include <QSvgRenderer>
 
 #include "core/effect_catalog.h"
 
@@ -25,7 +33,8 @@ constexpr const char* kEffectName = "Rona FX";
 
 /// One shared fragment shader; `fx_kind` selects the branch. A single effect avoids
 /// recompiling shaders when the chain changes, and every kind has its own uniform branch.
-constexpr const char* kEffectSource = R"(
+// Split into chunks: MSVC limits a single string literal to 16 KB.
+constexpr const char* kEffectSourceA = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 
@@ -41,6 +50,12 @@ uniform float p6;
 uniform float p7;
 uniform float time;
 uniform float2 texel;
+uniform texture2d mask_tex;
+uniform int mask_mode;
+uniform float mask_aspect;
+// 1 when the result feeds OBS's premultiplied-alpha scene compositor (source filters),
+// 0 for the post-transform effect chain (its output is straight RGBA).
+uniform int premultiply_output;
 
 sampler_state textureSampler {
     Filter   = Linear;
@@ -78,6 +93,12 @@ float3 hsv2rgb(float3 c)
     return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
 }
 
+float3 rgb2ycbcr(float3 c)
+{
+    float y = dot(c, float3(0.299, 0.587, 0.114));
+    return float3(y, (c.b - y) * 0.564, (c.r - y) * 0.713);
+}
+
 float2 mirrorRepeatUv(float2 q)
 {
     float2 t = q * 0.5;
@@ -85,6 +106,16 @@ float2 mirrorRepeatUv(float2 q)
     return 1.0 - abs(t * 2.0 - 1.0);
 }
 
+void addKeySample(float2 p, inout float3 acc, inout float weight)
+{
+    float4 s = image.Sample(textureSampler, p);
+    acc += s.rgb * s.a;
+    weight += s.a;
+}
+
+)";
+
+constexpr const char* kEffectSourceB = R"(
 float4 PSFx(VertData v_in) : TARGET
 {
     float2 uv = v_in.uv;
@@ -253,7 +284,10 @@ float4 PSFx(VertData v_in) : TARGET
             }
             dst = acc;
         }
-    } else if (fx_kind == 8) {
+    )";
+
+constexpr const char* kEffectSourceC = R"(
+} else if (fx_kind == 8) {
         // Kaleidoscope (Resolume-style aspect-corrected dihedral wedge kaleidoscope):
         // p0=angles, p1=rotation, p2=zoom, p3=source_angle, p4=speed, p5=center_x, p6=center_y
         float aspect = texel.y / max(texel.x, 1.0e-6);
@@ -272,9 +306,215 @@ float4 PSFx(VertData v_in) : TARGET
         float2 samplePos = float2(cos(srcAngle), sin(srcAngle)) * (r / zoom);
         samplePos.x /= aspect;
         dst = image.Sample(textureSampler, mirrorRepeatUv(center + samplePos));
+    } else if (fx_kind == 9) {
+        // Remove Background: chroma key (manual hue) or border-sampled backdrop key with a
+        // soft matte, optional dark cut and spill suppression. Output alpha is transparent on
+        // keyed pixels so lower layers / the composition background show through.
+        // p0=hue, p1=tolerance, p2=softness, p3=spill, p4=auto, p5=shadow cut
+        float3 keyColor;
+        if (p4 >= 0.5) {
+            // Average opaque border samples so a centred subject does not bias the backdrop
+            // colour. Transformed clips may not cover the canvas border: then fall back to a
+            // 3x3 grid of opaque pixels inside the transformed image.
+            float3 acc = float3(0.0, 0.0, 0.0);
+            float weight = 0.0;
+            addKeySample(float2(0.02, 0.02), acc, weight);
+            addKeySample(float2(0.98, 0.02), acc, weight);
+            addKeySample(float2(0.02, 0.98), acc, weight);
+            addKeySample(float2(0.98, 0.98), acc, weight);
+            addKeySample(float2(0.50, 0.02), acc, weight);
+            addKeySample(float2(0.50, 0.98), acc, weight);
+            addKeySample(float2(0.02, 0.50), acc, weight);
+            addKeySample(float2(0.98, 0.50), acc, weight);
+            if (weight < 0.5) {
+                for (int gy = 1; gy <= 3; ++gy)
+                    for (int gx = 1; gx <= 3; ++gx)
+                        addKeySample(float2(float(gx) * 0.25, float(gy) * 0.25), acc, weight);
+            }
+            keyColor = weight > 1.0e-4 ? acc / weight : float3(0.0, 0.0, 0.0);
+        } else {
+            keyColor = hsv2rgb(float3(frac(p0 / 360.0), 1.0, 1.0));
+        }
+        float3 sycc = rgb2ycbcr(src.rgb);
+        float3 kycc = rgb2ycbcr(keyColor);
+        float keyMag = max(length(kycc.yz), 1.0e-4);
+        float srcMag = length(sycc.yz);
+        float dist;
+        if (p4 >= 0.5) {
+            // Backdrop auto mode: straight colour distance from the sampled border colour.
+            dist = length(src.rgb - keyColor) * 0.85;
+        } else {
+            // Chroma mode: hue-angle mismatch plus saturation deficit, independent of
+            // brightness so shadows/highlights on a green screen still key evenly.
+            float dirDot = dot(sycc.yz, kycc.yz) / max(srcMag * keyMag, 1.0e-5);
+            float hueDist = acos(clamp(dirDot, -1.0, 1.0)) / 3.14159265;
+            float strength = saturate(srcMag / max(keyMag * 0.45, 0.02));
+            float satDeficit = 1.0 - strength;
+            dist = sqrt(hueDist * hueDist + satDeficit * satDeficit);
+        }
+        float tol = clamp(p1, 0.01, 1.0);
+        float soft = clamp(p2, 0.0, 0.5) + 1.0e-4;
+        float alpha = smoothstep(tol - soft, tol + soft, dist);
+        float luma = dot(src.rgb, float3(0.299, 0.587, 0.114));
+        if (p5 > 0.001) {
+            float shadowSoft = max(0.015, soft * 0.75);
+            alpha *= smoothstep(p5 - shadowSoft, p5 + shadowSoft, luma);
+        }
+        float keyness = saturate(1.0 - dist / max(tol + soft, 0.001));
+        float despill = saturate(p3) * keyness;
+        float3 clean = lerp(src.rgb, float3(luma, luma, luma), despill);
+        dst = float4(clean, src.a * alpha);
+    )";
+
+constexpr const char* kEffectSourceD = R"(
+} else if (fx_kind == 10) {
+        // Mask: procedural shape (none / circle / rectangle / linear wipe), optionally
+        // multiplied with an SVG/image mask file (alpha or luma), then optional invert.
+        // Everything outside the mask becomes transparent so lower layers show through.
+        // p0=shape (0 none, 1 circle, 2 rectangle, 3 linear), p1=x%, p2=y%, p3=size%,
+        // p4=aspect ratio, p5=feather%, p6=angle deg (linear), p7=invert
+        float cw = 1.0 / max(texel.x, 1.0e-6);
+        float ch = 1.0 / max(texel.y, 1.0e-6);
+        float aspect = cw / max(ch, 1.0e-6);
+        float2 px = float2(uv.x * cw, uv.y * ch);
+        float2 center = float2(cw * (0.5 + p1 * 0.005), ch * (0.5 + p2 * 0.005));
+        float sizeNorm = clamp(p3 * 0.01, 0.0, 2.0);
+        float ratio = clamp(p4, 0.1, 4.0);
+        float rt = sqrt(ratio);
+        float feather = clamp(p5 * 0.01, 0.0, 1.0);
+        float m = 1.0;
+        if (p0 > 0.5 && p0 < 1.5) {
+            // Circle (ellipse when Aspect Ratio is not 1): diameter is Size of the
+            // canvas' shorter side; the ratio stretches X and shrinks Y around 1.
+            float r = 0.5 * min(cw, ch) * sizeNorm;
+            if (r <= 1.0e-4) {
+                m = 0.0;
+            } else {
+                float2 d = float2((px.x - center.x) / (r * rt),
+                                  (px.y - center.y) / (r / rt));
+                float dd = 1.0 - length(d);
+                if (feather <= 0.001) {
+                    m = dd >= 0.0 ? 1.0 : 0.0;
+                } else {
+                    float t = saturate(dd / feather);
+                    m = t * t * (3.0 - 2.0 * t);
+                }
+            }
+        } else if (p0 >= 1.5 && p0 < 2.5) {
+            // Rectangle: Size 100% at ratio 1 covers the whole canvas.
+            float hw = 0.5 * cw * sizeNorm * rt;
+            float hh = 0.5 * ch * sizeNorm / rt;
+            if (hw <= 1.0e-4 || hh <= 1.0e-4) {
+                m = 0.0;
+            } else {
+                float2 d = float2(abs(px.x - center.x) / hw, abs(px.y - center.y) / hh);
+                float dd = 1.0 - max(d.x, d.y);
+                if (feather <= 0.001) {
+                    m = dd >= 0.0 ? 1.0 : 0.0;
+                } else {
+                    float t = saturate(dd / feather);
+                    m = t * t * (3.0 - 2.0 * t);
+                }
+            }
+        } else if (p0 >= 2.5 && p0 < 3.5) {
+            // Linear wipe: gradient along Angle through the mask centre; Feather sets
+            // how wide the soft transition band is (Size scales that band).
+            float ang = radians(p6);
+            float2 dir = float2(cos(ang), sin(ang));
+            float maxDim = max(cw, ch);
+            float band = 0.5 * maxDim * sizeNorm * feather;
+            float proj = (px.x - center.x) * dir.x + (px.y - center.y) * dir.y;
+            if (sizeNorm <= 1.0e-4) {
+                m = 0.0;
+            } else if (band <= 1.0e-4) {
+                m = proj >= 0.0 ? 1.0 : 0.0;
+            } else {
+                float t = saturate(0.5 + proj / (2.0 * band));
+                m = t * t * (3.0 - 2.0 * t);
+            }
+        }
+        if (mask_mode != 0) {
+            // Contain the mask image in the canvas, centred, keeping its aspect ratio.
+            float cu = 1.0;
+            float cv = 1.0;
+            if (mask_aspect <= aspect)
+                cu = mask_aspect / max(aspect, 1.0e-6);
+            else
+                cv = aspect / max(mask_aspect, 1.0e-6);
+            float2 muv = (uv - float2(0.5, 0.5)) / float2(cu, cv) + float2(0.5, 0.5);
+            float tm = 0.0;
+            if (muv.x >= 0.0 && muv.x <= 1.0 && muv.y >= 0.0 && muv.y <= 1.0) {
+                float4 ms = mask_tex.Sample(textureSampler, muv);
+                tm = (mask_mode == 1) ? ms.a
+                                      : dot(ms.rgb, float3(0.299, 0.587, 0.114));
+            }
+            m *= tm;
+        }
+        if (p7 >= 0.5) m = 1.0 - m;
+        dst = float4(src.rgb, src.a * saturate(m));
+    } else if (fx_kind == 11) {
+        // Drop Shadow (source-filter path used when the effect runs before Transform).
+        // Single-pass disc Gaussian approximation; post-transform chains use the dedicated
+        // separable passes in applyEffectChain.
+        // p0=x%, p1=y%, p2=blur%, p3=opacity, p4..p6 shadow RGB.
+        float cw = 1.0 / max(texel.x, 1.0e-6);
+        float ch = 1.0 / max(texel.y, 1.0e-6);
+        float minDim = min(cw, ch);
+        float2 off = float2(p0, p1) * 0.01;
+        float R = max(0.0, p2) * 0.01 * minDim;
+        float op = saturate(p3);
+        float3 col = float3(saturate(p4), saturate(p5), saturate(p6));
+        float shA = 0.0;
+        if (R <= 0.001) {
+            float2 suv = uv - off;
+            shA = (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0)
+                      ? image.Sample(textureSampler, suv).a
+                      : 0.0;
+        } else {
+            float2 base = uv - off;
+            float2 pxToUv = float2(1.0 / cw, 1.0 / ch);
+            float acc = 0.0;
+            float wsum = 0.0;
+            {
+                float a = (base.x >= 0.0 && base.x <= 1.0 && base.y >= 0.0 && base.y <= 1.0)
+                              ? image.Sample(textureSampler, base).a
+                              : 0.0;
+                acc += a;
+                wsum += 1.0;
+            }
+            for (int i = 0; i < 8; ++i) {
+                float ang = 6.2831853 * float(i) / 8.0;
+                float2 suv = base + float2(cos(ang), sin(ang)) * (0.45 * R) * pxToUv;
+                float a = (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0)
+                              ? image.Sample(textureSampler, suv).a
+                              : 0.0;
+                acc += a * 0.402;
+                wsum += 0.402;
+            }
+            for (int i = 0; i < 16; ++i) {
+                float ang = 6.2831853 * (float(i) + 0.5) / 16.0;
+                float2 suv = base + float2(cos(ang), sin(ang)) * (0.85 * R) * pxToUv;
+                float a = (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0)
+                              ? image.Sample(textureSampler, suv).a
+                              : 0.0;
+                acc += a * 0.0388;
+                wsum += 0.0388;
+            }
+            shA = acc / max(wsum, 0.0001);
+        }
+        float addA = shA * op * saturate(1.0 - src.a);
+        float outA = saturate(src.a + addA);
+        float3 srcStraight =
+            (src.a > 0.0001) ? saturate(src.rgb / src.a) : float3(0.0, 0.0, 0.0);
+        float3 outRgb = (outA > 0.0001)
+                            ? saturate((src.rgb + col * addA) / outA)
+                            : float3(0.0, 0.0, 0.0);
+        dst = float4(outRgb, outA);
     }
 
-    return lerp(src, dst, saturate(mix_amount));
+    float4 result = lerp(src, dst, saturate(mix_amount));
+    if (premultiply_output != 0) result.rgb *= result.a;
+    return result;
 }
 
 technique Draw
@@ -287,12 +527,105 @@ technique Draw
 }
 )";
 
+const std::string kEffectSource = std::string(kEffectSourceA) + kEffectSourceB + kEffectSourceC +
+                                  kEffectSourceD;
+
+/// Dedicated shader for the multi-pass drop shadow: a separable 13-tap Gaussian blur of the
+/// source alpha (technique "Blur") followed by a composite of the tinted shadow behind the
+/// original pixels (technique "Composite"). Separable passes keep the blur smooth and cheap.
+constexpr const char* kDropShadowSource = R"(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d shadow_tex;
+uniform float2 texel;
+uniform float2 shift_uv;
+uniform float2 step_uv;
+uniform float opacity;
+uniform float mix_amount;
+uniform float3 shadow_color;
+
+sampler_state dsSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv  = v_in.uv;
+    return v_out;
+}
+
+float4 PSBlur(VertData v_in) : TARGET
+{
+    float2 base = v_in.uv + shift_uv;
+    float sum = 0.0;
+    float weightSum = 0.0;
+    for (int i = -6; i <= 6; ++i) {
+        float fi = float(i);
+        float w = exp(-0.5 * (fi * 0.5) * (fi * 0.5));
+        float2 suv = base + step_uv * fi;
+        float a = image.Sample(dsSampler, suv).a;
+        // Pixels outside the canvas do not cast shadow.
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0)
+            a = 0.0;
+        sum += a * w;
+        weightSum += w;
+    }
+    float blurred = sum / max(weightSum, 0.0001);
+    // Store the scalar in alpha too: the vertical pass reads `.a` of this intermediate.
+    return float4(blurred, blurred, blurred, blurred);
+}
+
+float4 PSComposite(VertData v_in) : TARGET
+{
+    float4 src = image.Sample(dsSampler, v_in.uv);
+    float shadowA = shadow_tex.Sample(dsSampler, v_in.uv).r * opacity;
+    float occl = saturate(1.0 - src.a);
+    float addA = shadowA * occl;
+    float outA = saturate(src.a + addA);
+    float3 srcStraight = (src.a > 0.0001) ? saturate(src.rgb / src.a)
+                                          : float3(0.0, 0.0, 0.0);
+    float3 shadowedRgb = (outA > 0.0001)
+                             ? saturate((src.rgb + shadow_color * addA) / outA)
+                             : float3(0.0, 0.0, 0.0);
+    float m = saturate(mix_amount);
+    return float4(lerp(srcStraight, shadowedRgb, m), lerp(src.a, outA, m));
+}
+
+technique Blur
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSBlur(v_in);
+    }
+}
+
+technique Composite
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSComposite(v_in);
+    }
+}
+)";
+
 struct FxData {
     obs_source_t* source = nullptr; ///< the filter source (not owned)
     int kind = 0;
     float params[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     float mix = 1.0f;
     bool enabled = true;
+    std::string maskPath;
 };
 
 constexpr const char* kParamKeys[8] = {"p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7"};
@@ -305,6 +638,10 @@ struct SharedFxHandles {
     gs_eparam_t* mixAmount = nullptr;
     gs_eparam_t* time = nullptr;
     gs_eparam_t* texel = nullptr;
+    gs_eparam_t* maskTex = nullptr;
+    gs_eparam_t* maskMode = nullptr;
+    gs_eparam_t* maskAspect = nullptr;
+    gs_eparam_t* premultiplyOutput = nullptr;
     gs_eparam_t* p[8] = {};
     gs_technique_t* drawTech = nullptr;
 };
@@ -316,7 +653,7 @@ const SharedFxHandles& sharedEffectHandles() {
     if (g_fxTried) return g_fxHandles;
     g_fxTried = true;
     char* errors = nullptr;
-    g_fxHandles.fx = gs_effect_create(kEffectSource, "rona_fx.effect", &errors);
+    g_fxHandles.fx = gs_effect_create(kEffectSource.c_str(), "rona_fx.effect", &errors);
     if (!g_fxHandles.fx && errors)
         std::fprintf(stderr, "rona-fx: shader compile failed: %s\n", errors);
     if (errors) bfree(errors);
@@ -327,11 +664,61 @@ const SharedFxHandles& sharedEffectHandles() {
         g_fxHandles.mixAmount = gs_effect_get_param_by_name(g_fxHandles.fx, "mix_amount");
         g_fxHandles.time = gs_effect_get_param_by_name(g_fxHandles.fx, "time");
         g_fxHandles.texel = gs_effect_get_param_by_name(g_fxHandles.fx, "texel");
+        g_fxHandles.maskTex = gs_effect_get_param_by_name(g_fxHandles.fx, "mask_tex");
+        g_fxHandles.maskMode = gs_effect_get_param_by_name(g_fxHandles.fx, "mask_mode");
+        g_fxHandles.maskAspect = gs_effect_get_param_by_name(g_fxHandles.fx, "mask_aspect");
+        g_fxHandles.premultiplyOutput =
+            gs_effect_get_param_by_name(g_fxHandles.fx, "premultiply_output");
         for (int i = 0; i < 8; ++i)
             g_fxHandles.p[i] = gs_effect_get_param_by_name(g_fxHandles.fx, kParamKeys[i]);
         g_fxHandles.drawTech = gs_effect_get_technique(g_fxHandles.fx, "Draw");
     }
     return g_fxHandles;
+}
+
+struct DropShadowHandles {
+    gs_effect_t* fx = nullptr;
+    gs_eparam_t* viewProj = nullptr;
+    gs_eparam_t* image = nullptr;
+    gs_eparam_t* shadowTex = nullptr;
+    gs_eparam_t* texel = nullptr;
+    gs_eparam_t* shiftUv = nullptr;
+    gs_eparam_t* stepUv = nullptr;
+    gs_eparam_t* opacity = nullptr;
+    gs_eparam_t* mixAmount = nullptr;
+    gs_eparam_t* shadowColor = nullptr;
+    gs_technique_t* blurTech = nullptr;
+    gs_technique_t* compositeTech = nullptr;
+};
+
+DropShadowHandles g_dropShadow;
+bool g_dropShadowTried = false;
+/// Scratch buffers for the horizontal/vertical blur passes of the drop shadow effect.
+gs_texrender_t* g_shadowBlurA = nullptr;
+gs_texrender_t* g_shadowBlurB = nullptr;
+
+const DropShadowHandles& dropShadowHandles() {
+    if (g_dropShadowTried) return g_dropShadow;
+    g_dropShadowTried = true;
+    char* errors = nullptr;
+    g_dropShadow.fx = gs_effect_create(kDropShadowSource, "rona_drop_shadow.effect", &errors);
+    if (!g_dropShadow.fx && errors)
+        std::fprintf(stderr, "rona-fx: drop shadow shader compile failed: %s\n", errors);
+    if (errors) bfree(errors);
+    if (g_dropShadow.fx) {
+        g_dropShadow.viewProj = gs_effect_get_param_by_name(g_dropShadow.fx, "ViewProj");
+        g_dropShadow.image = gs_effect_get_param_by_name(g_dropShadow.fx, "image");
+        g_dropShadow.shadowTex = gs_effect_get_param_by_name(g_dropShadow.fx, "shadow_tex");
+        g_dropShadow.texel = gs_effect_get_param_by_name(g_dropShadow.fx, "texel");
+        g_dropShadow.shiftUv = gs_effect_get_param_by_name(g_dropShadow.fx, "shift_uv");
+        g_dropShadow.stepUv = gs_effect_get_param_by_name(g_dropShadow.fx, "step_uv");
+        g_dropShadow.opacity = gs_effect_get_param_by_name(g_dropShadow.fx, "opacity");
+        g_dropShadow.mixAmount = gs_effect_get_param_by_name(g_dropShadow.fx, "mix_amount");
+        g_dropShadow.shadowColor = gs_effect_get_param_by_name(g_dropShadow.fx, "shadow_color");
+        g_dropShadow.blurTech = gs_effect_get_technique(g_dropShadow.fx, "Blur");
+        g_dropShadow.compositeTech = gs_effect_get_technique(g_dropShadow.fx, "Composite");
+    }
+    return g_dropShadow;
 }
 
 /// Shader branch for a kind; must match the `fx_kind` numbers in the shader above.
@@ -345,7 +732,162 @@ int kindIndex(const std::string& kind) {
     if (kind == "mirror") return 6;
     if (kind == "cloner") return 7;
     if (kind == "kaleidoscope") return 8;
+    if (kind == "remove_bg") return 9;
+    if (kind == "mask") return 10;
+    // drop_shadow (11) does not use the single-pass shader; it runs the dedicated separable
+    // blur + composite passes in applyEffectChain.
+    if (kind == "drop_shadow") return 11;
     return 0;
+}
+
+// --- Mask file textures -----------------------------------------------------
+//
+// The `mask` effect can take an SVG or raster image as its shape. Files are rasterised with
+// Qt once and uploaded to a small GPU texture cache keyed by path + size + mtime, so editing
+// the file on disk (or picking another one) is picked up without restarting.
+struct LoadedMaskImage {
+    QImage image;      ///< Format_ARGB32_Premultiplied, top-down
+    int mode = 0;      ///< 1 = use alpha channel, 2 = use luminance
+    float aspect = 1.0f;
+};
+
+bool isSvgMaskPath(const QString& path) {
+    return path.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive);
+}
+
+LoadedMaskImage loadMaskImage(const QString& path) {
+    LoadedMaskImage out;
+    QImage image;
+    if (isSvgMaskPath(path)) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return out;
+        const QByteArray data = file.readAll();
+        QSvgRenderer renderer(data);
+        if (!renderer.isValid()) return out;
+        QRectF viewBox = renderer.viewBoxF();
+        if (viewBox.width() <= 0.0 || viewBox.height() <= 0.0) {
+            const QSize fallback = renderer.defaultSize();
+            viewBox = QRectF(0.0, 0.0, std::max(1, fallback.width()),
+                             std::max(1, fallback.height()));
+        }
+        const double aspect = viewBox.width() / std::max(1.0e-6, viewBox.height());
+        constexpr int kLongestSide = 1024;
+        const int width = aspect >= 1.0
+                              ? kLongestSide
+                              : std::max(1, static_cast<int>(std::lround(kLongestSide * aspect)));
+        const int height = aspect >= 1.0
+                               ? std::max(1, static_cast<int>(std::lround(kLongestSide / aspect)))
+                               : kLongestSide;
+        QImage raster(width, height, QImage::Format_ARGB32_Premultiplied);
+        raster.fill(Qt::transparent);
+        {
+            QPainter painter(&raster);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            renderer.render(&painter, QRectF(0.0, 0.0, width, height));
+        }
+        image = raster;
+        out.aspect = static_cast<float>(aspect);
+    } else {
+        if (!image.load(path)) return out;
+        out.aspect = image.height() > 0
+                         ? static_cast<float>(image.width()) / static_cast<float>(image.height())
+                         : 1.0f;
+        if (image.width() > 2048 || image.height() > 2048)
+            image = image.scaled(2048, 2048, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0) return out;
+    if (image.format() != QImage::Format_ARGB32_Premultiplied)
+        image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    // Real transparency (SVG shapes / PNG alpha) masks by alpha; an opaque image (for
+    // example black shapes on a white background) is read as a luminance mask.
+    bool anyTransparent = false;
+    for (int y = 0; y < image.height() && !anyTransparent; ++y) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            if (qAlpha(line[x]) != 255) {
+                anyTransparent = true;
+                break;
+            }
+        }
+    }
+    out.mode = anyTransparent ? 1 : 2;
+    out.image = image;
+    return out;
+}
+
+struct CachedMaskTexture {
+    gs_texture_t* texture = nullptr;
+    int mode = 0;
+    float aspect = 1.0f;
+    std::string sourceKey;
+    uint64_t lastUsed = 0;
+};
+
+std::mutex g_maskCacheMutex;
+std::unordered_map<std::string, CachedMaskTexture> g_maskCache;
+uint64_t g_maskCacheTick = 0;
+
+/// Returns the GPU texture for a mask file. Must be called with the OBS graphics context
+/// current (composition effect passes / filter render). Returns false if the file is
+/// missing or cannot be decoded; callers then behave as if no mask file was selected.
+bool acquireMaskTexture(const std::string& path, gs_texture_t*& outTexture, int& outMode,
+                        float& outAspect) {
+    outTexture = nullptr;
+    outMode = 0;
+    outAspect = 1.0f;
+    if (path.empty()) return false;
+    const QString qpath = QString::fromStdString(path);
+    const QFileInfo info(qpath);
+    if (!info.exists() || !info.isFile()) return false;
+    const std::string key = path + "|" + std::to_string(info.size()) + "|" +
+                            std::to_string(info.lastModified().toMSecsSinceEpoch());
+    {
+        std::lock_guard<std::mutex> lock(g_maskCacheMutex);
+        auto it = g_maskCache.find(path);
+        if (it != g_maskCache.end() && it->second.texture && it->second.sourceKey == key) {
+            it->second.lastUsed = ++g_maskCacheTick;
+            outTexture = it->second.texture;
+            outMode = it->second.mode;
+            outAspect = it->second.aspect;
+            return true;
+        }
+    }
+
+    LoadedMaskImage loaded = loadMaskImage(qpath);
+    if (loaded.image.isNull()) return false;
+    gs_texture_t* texture =
+        gs_texture_create(static_cast<uint32_t>(loaded.image.width()),
+                          static_cast<uint32_t>(loaded.image.height()), GS_BGRA, 1, nullptr,
+                          GS_DYNAMIC);
+    if (!texture) return false;
+    gs_texture_set_image(texture, loaded.image.constBits(),
+                         static_cast<uint32_t>(loaded.image.bytesPerLine()), false);
+
+    std::lock_guard<std::mutex> lock(g_maskCacheMutex);
+    CachedMaskTexture& entry = g_maskCache[path];
+    if (entry.texture) gs_texture_destroy(entry.texture);
+    entry.texture = texture;
+    entry.mode = loaded.mode;
+    entry.aspect = loaded.aspect;
+    entry.sourceKey = key;
+    entry.lastUsed = ++g_maskCacheTick;
+    while (g_maskCache.size() > 8) {
+        auto oldest = g_maskCache.end();
+        for (auto it = g_maskCache.begin(); it != g_maskCache.end(); ++it) {
+            if (it->first == path) continue;
+            if (oldest == g_maskCache.end() ||
+                it->second.lastUsed < oldest->second.lastUsed)
+                oldest = it;
+        }
+        if (oldest == g_maskCache.end()) break;
+        if (oldest->second.texture) gs_texture_destroy(oldest->second.texture);
+        g_maskCache.erase(oldest);
+    }
+    outTexture = texture;
+    outMode = loaded.mode;
+    outAspect = loaded.aspect;
+    return true;
 }
 
 void fillSettings(obs_data_t* settings, const core::Effect& effect) {
@@ -353,6 +895,7 @@ void fillSettings(obs_data_t* settings, const core::Effect& effect) {
     obs_data_set_string(settings, "kind", effect.kind.c_str());
     obs_data_set_double(settings, "mix", effect.mix.value);
     obs_data_set_bool(settings, "enabled", effect.enabled);
+    obs_data_set_string(settings, "mask_path", effect.mask_path.c_str());
     for (int i = 0; i < 8; ++i) {
         float value = 0.0f;
         if (spec && i < static_cast<int>(spec->params.size())) {
@@ -368,6 +911,7 @@ void readData(FxData* data, obs_data_t* settings) {
     data->kind = kindIndex(obs_data_get_string(settings, "kind"));
     data->mix = static_cast<float>(obs_data_get_double(settings, "mix"));
     data->enabled = obs_data_get_bool(settings, "enabled");
+    data->maskPath = obs_data_get_string(settings, "mask_path");
     for (int i = 0; i < 8; ++i) {
         data->params[i] = static_cast<float>(obs_data_get_double(settings, kParamKeys[i]));
     }
@@ -430,12 +974,25 @@ void fxRender(void* p, gs_effect_t*) {
 
     gs_effect_set_int(h.fxKind, data->kind);
     gs_effect_set_float(h.mixAmount, data->enabled ? data->mix : 0.0f);
+    gs_effect_set_int(h.premultiplyOutput, 1);
     gs_effect_set_float(h.time, static_cast<float>(os_gettime_ns() / 1000000000.0));
     vec2 texel;
     vec2_set(&texel, 1.0f / static_cast<float>(width), 1.0f / static_cast<float>(height));
     gs_effect_set_vec2(h.texel, &texel);
     for (int i = 0; i < 8; ++i) {
         gs_effect_set_float(h.p[i], data->params[i]);
+    }
+    gs_effect_set_int(h.maskMode, 0);
+    gs_effect_set_float(h.maskAspect, 1.0f);
+    if (data->kind == 10 && !data->maskPath.empty()) {
+        gs_texture_t* maskTex = nullptr;
+        int maskMode = 0;
+        float maskAspect = 1.0f;
+        if (acquireMaskTexture(data->maskPath, maskTex, maskMode, maskAspect) && maskTex) {
+            gs_effect_set_texture(h.maskTex, maskTex);
+            gs_effect_set_int(h.maskMode, maskMode);
+            gs_effect_set_float(h.maskAspect, maskAspect);
+        }
     }
 
     obs_source_process_filter_end(filter, h.fx, width, height);
@@ -448,20 +1005,21 @@ void collectFilter(obs_source_t* parent, obs_source_t* filter, void* param) {
         out->push_back(filter);
 }
 
-std::string chainStructureSignature(const std::vector<core::Effect>& effects) {
+std::string chainStructureSignature(const core::Effect* effects, size_t count) {
     std::string sig;
-    sig.reserve(effects.size() * 12);
-    for (const core::Effect& effect : effects) {
-        sig += effect.kind;
+    sig.reserve(count * 12);
+    for (size_t i = 0; i < count; ++i) {
+        sig += effects[i].kind;
         sig += '|';
     }
     return sig;
 }
 
-std::string chainSignature(const std::vector<core::Effect>& effects) {
+std::string chainSignature(const core::Effect* effects, size_t count) {
     std::string signature;
-    signature.reserve(effects.size() * 48);
-    for (const core::Effect& effect : effects) {
+    signature.reserve(count * 48);
+    for (size_t i = 0; i < count; ++i) {
+        const core::Effect& effect = effects[i];
         signature += effect.kind;
         signature += effect.enabled ? '1' : '0';
         signature += std::to_string(effect.mix.value);
@@ -473,6 +1031,9 @@ std::string chainSignature(const std::vector<core::Effect>& effects) {
                                                                         : param.default_value);
             }
         }
+        // The mask file is not a numeric param, so track it explicitly: picking or editing
+        // an SVG/graphic mask must rebuild the source filter chain.
+        signature += "|mask:" + effect.mask_path;
         signature += '|';
     }
     return signature;
@@ -496,6 +1057,18 @@ void setPassUniforms(const SharedFxHandles& h, const core::Effect& effect, float
             if (found != effect.params.end()) value = found->second.value;
         }
         gs_effect_set_float(h.p[i], value);
+    }
+    gs_effect_set_int(h.maskMode, 0);
+    gs_effect_set_float(h.maskAspect, 1.0f);
+    if (effect.kind == "mask" && !effect.mask_path.empty()) {
+        gs_texture_t* maskTex = nullptr;
+        int maskMode = 0;
+        float maskAspect = 1.0f;
+        if (acquireMaskTexture(effect.mask_path, maskTex, maskMode, maskAspect) && maskTex) {
+            gs_effect_set_texture(h.maskTex, maskTex);
+            gs_effect_set_int(h.maskMode, maskMode);
+            gs_effect_set_float(h.maskAspect, maskAspect);
+        }
     }
 }
 
@@ -526,13 +1099,15 @@ void registerEffectFilter() {
     // during a live set has 0 ms shader-compile stutter.
     obs_enter_graphics();
     sharedEffectHandles();
+    dropShadowHandles();
     obs_leave_graphics();
 }
 
-void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effects) {
+void syncClipEffects(obs_source_t* source, const core::Effect* effects, size_t count) {
     if (!source) return;
-    const std::string signature = chainSignature(effects);
-    const std::string structSig = chainStructureSignature(effects);
+    if (!effects) count = 0;
+    const std::string signature = chainSignature(effects, count);
+    const std::string structSig = chainStructureSignature(effects, count);
     bool structuralChanged = true;
     {
         std::lock_guard<std::mutex> lock(g_syncMutex);
@@ -547,12 +1122,12 @@ void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effe
     std::vector<obs_source_t*> current;
     obs_source_enum_filters(source, collectFilter, &current);
 
-    bool structural = structuralChanged || (current.size() != effects.size());
+    bool structural = structuralChanged || (current.size() != count);
 
     if (structural) {
         for (obs_source_t* filter : current) obs_source_filter_remove(source, filter);
         current.clear();
-        for (size_t i = 0; i < effects.size(); ++i) {
+        for (size_t i = 0; i < count; ++i) {
             obs_data_t* settings = obs_data_create();
             fillSettings(settings, effects[i]);
             obs_source_t* filter = obs_source_create_private(kEffectId, kEffectName, settings);
@@ -566,7 +1141,7 @@ void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effe
         return;
     }
 
-    for (size_t i = 0; i < effects.size(); ++i) {
+    for (size_t i = 0; i < count; ++i) {
         obs_source_t* filter = current[i];
         obs_data_t* settings = obs_source_get_settings(filter);
         fillSettings(settings, effects[i]);
@@ -577,11 +1152,132 @@ void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effe
     }
 }
 
+void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effects) {
+    syncClipEffects(source, effects.data(), effects.size());
+}
+
+void forgetClipEffects(obs_source_t* source) {
+    if (!source) return;
+    std::lock_guard<std::mutex> lock(g_syncMutex);
+    g_signatures.erase(source);
+}
+
 } // namespace rona::render
 #endif
 
 #if defined(RONA_HAVE_OBS)
 namespace rona::render {
+namespace {
+
+float dropShadowParam(const core::Effect& effect, const char* key, float fallback) {
+    if (const auto it = effect.params.find(key); it != effect.params.end())
+        return it->second.value;
+    if (const core::EffectSpec* spec = core::findEffectSpec(effect.kind)) {
+        for (const core::EffectParamSpec& param : spec->params)
+            if (param.key == key) return param.default_value;
+    }
+    return fallback;
+}
+
+/// Runs the three-pass drop shadow (horizontal blur, vertical blur, composite behind the
+/// original pixels) from `source` into `target`. Offset is in percent of the canvas width /
+/// height and blur is a percent of the canvas' shorter side. Returns false when the effect
+/// shader or scratch targets are unavailable.
+bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
+                            const core::Effect& effect, uint32_t width, uint32_t height) {
+    if (!target || !source || width == 0 || height == 0) return false;
+    const DropShadowHandles& h = dropShadowHandles();
+    if (!h.fx || !h.blurTech || !h.compositeTech) return false;
+    if (!g_shadowBlurA) g_shadowBlurA = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!g_shadowBlurB) g_shadowBlurB = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!g_shadowBlurA || !g_shadowBlurB) return false;
+
+    const float w = static_cast<float>(width);
+    const float hgt = static_cast<float>(height);
+    const float minDim = std::min(w, hgt);
+    // UV shift (fraction of the canvas) applied while sampling the source silhouette.
+    const float offsetX = dropShadowParam(effect, "offset_x", 3.0f) * 0.01f;
+    const float offsetY = dropShadowParam(effect, "offset_y", 4.0f) * 0.01f;
+    const float blurPx =
+        std::max(0.0f, dropShadowParam(effect, "blur", 4.0f)) * 0.01f * minDim;
+    const float opacity = std::clamp(dropShadowParam(effect, "opacity", 0.65f), 0.0f, 1.0f);
+    vec3 shadowColor;
+    vec3_set(&shadowColor, std::clamp(dropShadowParam(effect, "red", 0.0f), 0.0f, 1.0f),
+             std::clamp(dropShadowParam(effect, "green", 0.0f), 0.0f, 1.0f),
+             std::clamp(dropShadowParam(effect, "blue", 0.0f), 0.0f, 1.0f));
+    const float mixValue = std::clamp(effect.mix.value, 0.0f, 1.0f);
+
+    matrix4 ortho{};
+    ortho.x.x = 2.0f / w;
+    ortho.y.y = -2.0f / hgt;
+    ortho.z.z = 1.0f;
+    ortho.t.x = -1.0f;
+    ortho.t.y = 1.0f;
+    ortho.t.w = 1.0f;
+
+    auto drawPass = [&](gs_texrender_t* dest, gs_texture_t* input, gs_texture_t* shadowTex,
+                        gs_technique_t* technique, float shiftX, float shiftY, float stepX,
+                        float stepY) -> bool {
+        if (!technique) return false;
+        gs_texrender_reset(dest);
+        gs_projection_push();
+        gs_ortho(0.0f, w, 0.0f, hgt, -100.0f, 100.0f);
+        gs_matrix_push();
+        gs_matrix_identity();
+        gs_blend_state_push();
+        gs_enable_blending(false);
+        if (!gs_texrender_begin(dest, width, height)) {
+            gs_blend_state_pop();
+            gs_matrix_pop();
+            gs_projection_pop();
+            return false;
+        }
+        vec2 texel, shift, step;
+        vec2_set(&texel, 1.0f / w, 1.0f / hgt);
+        vec2_set(&shift, shiftX, shiftY);
+        vec2_set(&step, stepX, stepY);
+        gs_effect_set_matrix4(h.viewProj, &ortho);
+        gs_effect_set_vec2(h.texel, &texel);
+        gs_effect_set_vec2(h.shiftUv, &shift);
+        gs_effect_set_vec2(h.stepUv, &step);
+        gs_effect_set_float(h.opacity, opacity);
+        gs_effect_set_float(h.mixAmount, mixValue);
+        gs_effect_set_vec3(h.shadowColor, &shadowColor);
+        gs_effect_set_texture(h.image, input);
+        // Bind a valid texture even for blur passes that never sample shadow_tex.
+        gs_effect_set_texture(h.shadowTex, shadowTex ? shadowTex : input);
+        gs_technique_begin(technique);
+        gs_technique_begin_pass(technique, 0);
+        gs_draw_sprite(input, 0, width, height);
+        gs_technique_end_pass(technique);
+        gs_technique_end(technique);
+        gs_texrender_end(dest);
+        gs_blend_state_pop();
+        gs_matrix_pop();
+        gs_projection_pop();
+        return true;
+    };
+
+    // 13-tap Gaussian per pass: weights exp(-0.5*(i/2)^2), sigma = 2 steps. Covering +/-6
+    // steps sets the total spread to +/-blurPx (3 sigma).
+    const float stepX = (blurPx / 6.0f) / w;
+    const float stepY = (blurPx / 6.0f) / hgt;
+
+    // Pass 1: shift by the shadow offset and blur horizontally.
+    if (!drawPass(g_shadowBlurA, source, nullptr, h.blurTech, -offsetX, -offsetY, stepX, 0.0f))
+        return false;
+    gs_texture_t* blurA = gs_texrender_get_texture(g_shadowBlurA);
+    if (!blurA) return false;
+    // Pass 2: blur vertically.
+    if (!drawPass(g_shadowBlurB, blurA, nullptr, h.blurTech, 0.0f, 0.0f, 0.0f, stepY)) return false;
+    gs_texture_t* blurB = gs_texrender_get_texture(g_shadowBlurB);
+    if (!blurB) return false;
+    // Pass 3: composite the shadow behind the original pixels (with the effect Mix blend).
+    if (!drawPass(target, source, blurB, h.compositeTech, 0.0f, 0.0f, 0.0f, 0.0f)) return false;
+    return gs_texrender_get_texture(target) != nullptr;
+}
+
+} // namespace
 
 gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
                                const std::vector<core::Effect>& effects, uint32_t width,
@@ -599,6 +1295,16 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
         if (!effect.enabled || effect.mix.value <= 0.0001f) continue;
         if (!targets[slot]) targets[slot] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
         if (!targets[slot]) break;
+        if (effect.kind == "drop_shadow") {
+            // Multi-pass shadow: dedicated separable blur + composite shader.
+            if (renderDropShadowEffect(targets[slot], source, effect, width, height)) {
+                gs_texture_t* out = gs_texrender_get_texture(targets[slot]);
+                if (!out) break;
+                source = out;
+                slot ^= 1;
+            }
+            continue;
+        }
         gs_texrender_reset(targets[slot]);
         // A source filter chain may leave its own projection/matrix/blend state behind.
         // Isolate the pass so composition effects always draw a full-screen, unblended quad.
@@ -625,6 +1331,10 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
         ortho.t.w = 1.0f;
         gs_effect_set_matrix4(h.viewProj, &ortho);
         gs_effect_set_texture(h.image, source);
+        gs_effect_set_int(h.premultiplyOutput, 0);
+        // Always bind a valid texture to mask_tex; the shader only samples it when
+        // setPassUniforms resolved a mask file and raised mask_mode.
+        gs_effect_set_texture(h.maskTex, source);
         setPassUniforms(h, effect, static_cast<float>(width), static_cast<float>(height));
 
         gs_technique_t* tech = h.drawTech;

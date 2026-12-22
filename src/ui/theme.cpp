@@ -5,14 +5,19 @@
 #include <QColor>
 #include <QDir>
 #include <QFontDatabase>
+#include <QHash>
 #include <QPalette>
 #include <QStandardPaths>
+#include <QVariant>
 #include <QWidget>
 
 #if defined(_WIN32)
 #include <windows.h>
 #endif
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <string_view>
 
@@ -282,9 +287,36 @@ QWidget { color: %1; }
 QMainWindow, QDialog { background: %2; }
 QMenuBar { background: %3; color: %1; border-bottom: 1px solid %4; }
 QMenuBar::item { background: transparent; padding: 4px 10px; }
+QMenuBar::item:hover { background: %8; color: %1; }
 QMenuBar::item:selected { background: %8; color: %12; }
+QMenuBar::item:pressed { background: %14; color: %12; }
 QToolBar { background: %3; border: none; border-bottom: 1px solid %4; spacing: 6px; padding: 4px 8px; }
 QToolBar QLabel { color: %5; }
+QToolBar#ronaHeaderToolBar QToolButton {
+    background: %6; border: 1px solid %7; border-radius: 3px; padding: 0;
+    color: %1; min-height: 22px;
+}
+QToolBar#ronaHeaderToolBar QToolButton:hover { background: %8; border-color: %12; color: %1; }
+QToolBar#ronaHeaderToolBar QToolButton:focus { border-color: %12; }
+QToolBar#ronaHeaderToolBar QToolButton:checked {
+    background: %12; border-color: %12; color: %15; font-weight: 700;
+}
+QToolBar#ronaHeaderToolBar QToolButton:checked:hover { background: %13; border-color: %13; }
+QToolBar#ronaHeaderToolBar QToolButton:pressed,
+QToolBar#ronaHeaderToolBar QToolButton:checked:pressed {
+    background: %14; border-color: %12; color: %12;
+}
+QToolBar#ronaHeaderToolBar QToolButton:disabled {
+    background: transparent; color: %5; border-color: %4;
+}
+QToolBar#ronaHeaderToolBar QPushButton { padding: 3px 8px; }
+QToolBar#ronaHeaderToolBar QPushButton:hover { background: %8; border-color: %12; }
+QToolBar#ronaHeaderToolBar QPushButton:pressed { background: %14; border-color: %12; color: %12; }
+QToolBar#ronaHeaderToolBar QPushButton:checked {
+    background: %12; border-color: %12; color: %15; font-weight: 700;
+}
+QToolBar#ronaHeaderToolBar QPushButton:checked:hover { background: %13; border-color: %13; }
+QToolBar#ronaHeaderToolBar QPushButton:disabled { color: %5; border-color: %4; }
 QDockWidget { color: %5; }
 QDockWidget::title { background: %3; padding: 4px 8px; border-bottom: 1px solid %4; }
 QDockWidget::close-button, QDockWidget::float-button { background: transparent; border: none; }
@@ -303,6 +335,8 @@ QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
     selection-background-color: %12; selection-color: %15;
 }
 QComboBox:hover, QDoubleSpinBox:hover, QSpinBox:hover, QLineEdit:hover { border-color: %12; }
+QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: %12; }
+QComboBox:on { background: %8; border-color: %12; }
 QComboBox QAbstractItemView { background: %6; border: 1px solid %7; selection-background-color: %8; }
 QSlider { background: transparent; min-height: 20px; }
 QSlider::groove:horizontal { height: 20px; background: %2; border: none; border-radius: 4px; }
@@ -317,7 +351,7 @@ QSlider::add-page:vertical { background: %8; border-radius: 4px; }
 QSlider::handle:vertical { height: 3px; margin: 0 1px; border: none; border-radius: 1px; background: %12; }
 QSlider::handle:vertical:hover { background: %13; }
 QSlider::handle:vertical:disabled { background: %7; }
-QTabWidget::pane { background: %9; border: 1px solid %4; top: -1px; }
+QTabWidget::pane { background: %2; border: 1px solid %4; top: -1px; }
 QTabBar::tab { background: %2; color: %5; padding: 5px 12px; border: 1px solid %4; border-bottom: none; }
 QTabBar::tab:selected { background: %10; color: %11; border-top: 2px solid %12; }
 QTabBar::tab:hover { background: %8; }
@@ -421,9 +455,7 @@ void setTheme(const QString& themeId) {
     const ThemePalette& p = findPalette(themeId);
     g_activeTheme = &p;
     syncResolumeTokens(p);
-    if (qApp) {
-        qApp->setStyleSheet(buildStyleSheet(p));
-    }
+    rethemeWidgets();
 }
 
 QFont brandFont(int pixelSize) {
@@ -433,28 +465,415 @@ QFont brandFont(int pixelSize) {
     return font;
 }
 
+namespace {
+
+QColor mixColor(const QColor& base, const QColor& top, double amount) {
+    const double t = std::clamp(amount, 0.0, 1.0);
+    return QColor::fromRgbF(static_cast<float>(base.redF() * (1.0 - t) + top.redF() * t),
+                            static_cast<float>(base.greenF() * (1.0 - t) + top.greenF() * t),
+                            static_cast<float>(base.blueF() * (1.0 - t) + top.blueF() * t));
+}
+
+enum class LegacyRole { Neutral, Accent, Queue, Preview, Error };
+
+LegacyRole classifyLegacy(const QColor& c) {
+    if (c.red() == c.green() && c.green() == c.blue()) return LegacyRole::Neutral;
+    const float saturation = c.hslSaturationF();
+    const float lightness = c.lightnessF();
+    if (saturation < 0.18f || lightness < 0.015f || lightness > 0.985f)
+        return LegacyRole::Neutral;
+    const float hue = c.hslHueF() * 360.0f;
+    if (hue >= 68.0f && hue <= 202.0f) return LegacyRole::Accent;
+    if (hue >= 15.0f && hue < 68.0f) return LegacyRole::Queue;
+    if (hue >= 202.0f && hue < 340.0f) return LegacyRole::Preview;
+    return LegacyRole::Error;
+}
+
+const char* roleToken(LegacyRole role) {
+    switch (role) {
+    case LegacyRole::Accent: return "accent";
+    case LegacyRole::Queue: return "queue";
+    case LegacyRole::Preview: return "preview";
+    case LegacyRole::Error: return "error";
+    default: return "text.primary";
+    }
+}
+
+const char* roleBackgroundToken(LegacyRole role) {
+    switch (role) {
+    case LegacyRole::Accent: return "bg.accent";
+    case LegacyRole::Queue: return "bg.queue";
+    case LegacyRole::Preview: return "bg.preview";
+    case LegacyRole::Error: return "bg.error";
+    default: return "bg.panel";
+    }
+}
+
+QColor themedColorInternal(const QColor& legacy, bool allowReverse);
+
+QHash<QRgb, QString> buildReversePalette() {
+    QHash<QRgb, QString> map;
+    const auto add = [&map](const char* hex, const char* key) {
+        if (!hex || !*hex) return;
+        const QColor c(QString::fromLatin1(hex));
+        if (!c.isValid() || c.alpha() < 255) return;
+        const float lightness = c.lightnessF();
+        const float saturation = c.hslSaturationF();
+        // Pure white/black are handled by the neutral text/overlay rules; keeping them out of
+        // the reverse table avoids confusing text white with an accent color.
+        if ((lightness > 0.955f && saturation < 0.08f) || lightness < 0.02f) return;
+        const QRgb rgb = c.rgb() & 0x00FFFFFFu;
+        if (!map.contains(rgb)) map.insert(rgb, QString::fromLatin1(key));
+    };
+    for (const ThemePalette& p : kThemes) {
+        add(p.accent, "accent");
+        add(p.accentHover, "accent.hover");
+        add(p.accentDisabled, "accent.disabled");
+        add(p.textOnAccent, "text.onAccent");
+        add(p.preview, "preview");
+        add(p.queue, "queue");
+        add(p.error, "error");
+        add(p.faderTrack, "fader.track");
+        add(p.faderMaster, "fader.master");
+        add(p.faderMasterLow, "fader.masterLow");
+        add(p.faderAudio, "fader.audio");
+        add(p.faderVideo, "fader.video");
+        add(p.resEffect, "effect.bg");
+        add(p.resEffectHover, "effect.hover");
+        add(p.resEffectOff, "effect.off");
+        add(p.resEffectText, "effect.text");
+        add(p.resEffectButton, "effect.button");
+        add(p.resEffectButtonText, "effect.buttonText");
+        add(p.resPanelHeader, "bg.panelHeader");
+        add(p.resPanelHeaderSelected, "bg.panelHeaderSelected");
+        add(p.resSection, "bg.section");
+        add(p.resSectionHover, "bg.sectionHover");
+        add(p.resSectionBorder, "border.section");
+        add(p.resBorder, "border");
+        add(p.resRow, "bg.row");
+        add(p.resRowAlt, "bg.rowAlt");
+        add(p.resPanel, "bg.panel");
+        add(p.resWindow, "bg.window");
+        add(p.resSectionText, "section.text");
+        add(p.resPanelHeaderText, "header.text");
+        add(p.resLabel, "text.dim");
+        add(p.resValue, "text.value");
+        add(p.resHint, "text.muted");
+        add(p.controlBg, "control.bg");
+        add(p.controlBorder, "control.border");
+        add(p.controlHover, "control.hover");
+        add(p.textMain, "text.primary");
+        add(p.labelMuted, "text.dim");
+        add(p.tabSelectedBg, "bg.panelHeaderSelected");
+    }
+    return map;
+}
+
+const QHash<QRgb, QString>& reversePalette() {
+    static const QHash<QRgb, QString> map = buildReversePalette();
+    return map;
+}
+
+QColor themedColorInternal(const QColor& legacy, bool allowReverse) {
+    if (!legacy.isValid()) return legacy;
+    const int alpha = legacy.alpha();
+    auto withAlpha = [alpha](QColor c) {
+        c.setAlpha(alpha);
+        return c;
+    };
+    if (legacy.red() == 0 && legacy.green() == 0 && legacy.blue() == 0)
+        return withAlpha(QColor(0, 0, 0));
+    if (allowReverse) {
+        const QRgb rgb = legacy.rgb() & 0x00FFFFFFu;
+        const auto rev = reversePalette().constFind(rgb);
+        if (rev != reversePalette().constEnd()) {
+            return withAlpha(token(rev.value().toUtf8().constData()));
+        }
+    }
+    const LegacyRole role = classifyLegacy(legacy);
+    const float lightness = legacy.lightnessF();
+    if (role != LegacyRole::Neutral) {
+        if (lightness < 0.30f) return withAlpha(token(roleBackgroundToken(role)));
+        return withAlpha(token(roleToken(role)));
+    }
+    if (lightness <= 0.105f) return withAlpha(token("bg.panel"));
+    if (lightness <= 0.165f) return withAlpha(token("control.bg"));
+    if (lightness <= 0.26f) return withAlpha(token("bg.section"));
+    if (lightness <= 0.40f) return withAlpha(token("border"));
+    if (lightness <= 0.52f) return withAlpha(token("text.muted"));
+    if (lightness <= 0.70f) return withAlpha(token("text.dim"));
+    if (lightness <= 0.84f) return withAlpha(token("text.value"));
+    return withAlpha(token("text.primary"));
+}
+
+QColor mapCssColor(const QColor& legacy, const QString& prop, const QString& selector,
+                   bool overlay) {
+    const int alpha = legacy.alpha();
+    auto withAlpha = [alpha](QColor c) {
+        c.setAlpha(alpha);
+        return c;
+    };
+    if (overlay) return withAlpha(themedColorInternal(legacy, true));
+    if (legacy.red() == 0 && legacy.green() == 0 && legacy.blue() == 0)
+        return withAlpha(QColor(0, 0, 0));
+
+    const QRgb rgb = legacy.rgb() & 0x00FFFFFFu;
+    const auto rev = reversePalette().constFind(rgb);
+    if (rev != reversePalette().constEnd()) {
+        return withAlpha(token(rev.value().toUtf8().constData()));
+    }
+
+    const QString sel = selector.toLower();
+    const bool hover = sel.contains(QStringLiteral(":hover"));
+    const bool checked = sel.contains(QStringLiteral(":checked")) ||
+                         sel.contains(QStringLiteral(":selected"));
+    const bool pressed = sel.contains(QStringLiteral(":pressed"));
+    const bool disabled = sel.contains(QStringLiteral(":disabled"));
+    const float lightness = legacy.lightnessF();
+    const LegacyRole role = classifyLegacy(legacy);
+
+    const bool isBackground = prop.startsWith(QStringLiteral("background")) ||
+                              prop == QStringLiteral("selection-background-color") ||
+                              prop == QStringLiteral("alternate-background-color");
+    const bool isForeground = prop == QStringLiteral("color") ||
+                              prop == QStringLiteral("selection-color");
+    const bool isBorder = prop.startsWith(QStringLiteral("border")) ||
+                          prop.contains(QStringLiteral("outline")) ||
+                          prop == QStringLiteral("gridline-color");
+    const bool isControl =
+        sel.contains(QStringLiteral("qpushbutton")) ||
+        sel.contains(QStringLiteral("qtoolbutton")) ||
+        sel.contains(QStringLiteral("qcheckbox")) ||
+        sel.contains(QStringLiteral("qcombobox")) ||
+        sel.contains(QStringLiteral("qspinbox")) ||
+        sel.contains(QStringLiteral("qdoublespinbox")) ||
+        sel.contains(QStringLiteral("qlineedit"));
+    const bool isPanelView =
+        sel.contains(QStringLiteral("qtreewidget")) ||
+        sel.contains(QStringLiteral("qlistwidget")) ||
+        sel.contains(QStringLiteral("qlistview")) ||
+        sel.contains(QStringLiteral("qtable")) ||
+        sel.contains(QStringLiteral("qabstractitemview")) ||
+        sel.contains(QStringLiteral("qscrollarea")) ||
+        sel.contains(QStringLiteral("qplaintextedit")) ||
+        sel.contains(QStringLiteral("qtextedit"));
+
+    if (isBackground) {
+        if (role != LegacyRole::Neutral) {
+            if (role == LegacyRole::Accent && lightness >= 0.55f) {
+                if (pressed || checked) return withAlpha(token("accent"));
+                if (hover) return withAlpha(token("accent.hover"));
+                return withAlpha(token("accent"));
+            }
+            if (hover) return withAlpha(token("bg.accentHover"));
+            return withAlpha(token(roleBackgroundToken(role)));
+        }
+        if (disabled) return withAlpha(token("control.bg"));
+        if (checked) {
+            if (sel.contains(QStringLiteral("qtabbar::tab")))
+                return withAlpha(token("bg.panelHeaderSelected"));
+            return withAlpha(token("bg.accent"));
+        }
+        if (hover) return withAlpha(token("control.hover"));
+        if (sel.contains(QStringLiteral("qtabbar::tab")))
+            return withAlpha(token("bg.panelHeader"));
+        if (sel.contains(QStringLiteral("qmenubar")) || sel.contains(QStringLiteral("qtoolbar")) ||
+            sel.contains(QStringLiteral("qstatusbar")) || sel.contains(QStringLiteral("qtooltip")) ||
+            sel.contains(QStringLiteral("qmenu")))
+            return withAlpha(token("bg.panelHeader"));
+        if (sel.contains(QStringLiteral("qtabwidget::pane"))) return withAlpha(token("bg.panel"));
+        if (isPanelView) return withAlpha(token("bg.panel"));
+        if (isControl) return withAlpha(token("control.bg"));
+        return withAlpha(token("bg.panel"));
+    }
+    if (isForeground) {
+        if (disabled) return withAlpha(token("text.muted"));
+        if (role != LegacyRole::Neutral) return withAlpha(token(roleToken(role)));
+        if (lightness < 0.32f) {
+            if (checked || pressed) return withAlpha(token("text.onAccent"));
+            return withAlpha(token("text.muted"));
+        }
+        if (lightness >= 0.82f) return withAlpha(token("text.primary"));
+        if (lightness >= 0.68f) return withAlpha(token("text.value"));
+        if (lightness >= 0.48f) return withAlpha(token("text.dim"));
+        return withAlpha(token("text.muted"));
+    }
+    if (isBorder) {
+        if (role != LegacyRole::Neutral) return withAlpha(token(roleToken(role)));
+        if (hover || sel.contains(QStringLiteral(":focus")) || checked)
+            return withAlpha(token("border.strong"));
+        if (isControl) return withAlpha(token("control.border"));
+        return withAlpha(token("border"));
+    }
+    return withAlpha(themedColorInternal(legacy, true));
+}
+
+QString cssColorString(const QColor& c) {
+    if (c.alpha() < 255) {
+        return QStringLiteral("rgba(%1,%2,%3,%4)")
+            .arg(c.red())
+            .arg(c.green())
+            .arg(c.blue())
+            .arg(c.alphaF(), 0, 'f', 3);
+    }
+    return c.name(QColor::HexRgb);
+}
+
+QString mapCssValue(const QString& value, const QString& prop, const QString& selector) {
+    QString out;
+    out.reserve(value.size() + 16);
+    int i = 0;
+    const int n = value.size();
+    while (i < n) {
+        const QChar ch = value.at(i);
+        if (ch == QLatin1Char('#') && i + 6 < n) {
+            bool ok = true;
+            const QString hex = value.mid(i + 1, 6);
+            for (int k = 0; k < 6; ++k) {
+                if (!isxdigit(hex.at(k).toLatin1())) { ok = false; break; }
+            }
+            if (ok) {
+                const QColor legacy(QStringLiteral("#") + hex);
+                if (legacy.isValid()) {
+                    out += cssColorString(mapCssColor(legacy, prop, selector, false));
+                    i += 7;
+                    continue;
+                }
+            }
+        }
+        if (i + 3 < n && (ch == QLatin1Char('r') || ch == QLatin1Char('R')) &&
+            value.mid(i, 3).compare(QStringLiteral("rgb"), Qt::CaseInsensitive) == 0) {
+            int cursor = i + 3;
+            const bool hasAlpha =
+                cursor < n && value.at(cursor) == QLatin1Char('a');
+            if (hasAlpha) ++cursor;
+            if (cursor < n && value.at(cursor) == QLatin1Char('(')) {
+                const int close = value.indexOf(QLatin1Char(')'), cursor + 1);
+                if (close > cursor) {
+                    const QStringList parts =
+                        value.mid(cursor + 1, close - cursor - 1).split(QLatin1Char(','));
+                    if (parts.size() >= (hasAlpha ? 4 : 3)) {
+                        bool okR = false, okG = false, okB = false;
+                        const int r = parts[0].trimmed().toInt(&okR);
+                        const int g = parts[1].trimmed().toInt(&okG);
+                        const int b = parts[2].trimmed().toInt(&okB);
+                        if (okR && okG && okB) {
+                            QColor legacy(std::clamp(r, 0, 255), std::clamp(g, 0, 255),
+                                          std::clamp(b, 0, 255));
+                            int alphaOut = 255;
+                            const QString alphaText =
+                                hasAlpha ? parts[3].trimmed() : QString();
+                            if (hasAlpha) {
+                                bool okA = false;
+                                const double a = alphaText.toDouble(&okA);
+                                if (okA) alphaOut = std::clamp(
+                                    static_cast<int>(std::lround(a <= 1.0 ? a * 255.0 : a)), 0, 255);
+                            }
+                            const QColor mapped = themedColorInternal(legacy, true);
+                            out += hasAlpha
+                                       ? QStringLiteral("rgba(%1,%2,%3,%4)")
+                                             .arg(mapped.red())
+                                             .arg(mapped.green())
+                                             .arg(mapped.blue())
+                                             .arg(alphaText)
+                                       : QStringLiteral("rgb(%1,%2,%3)")
+                                             .arg(mapped.red())
+                                             .arg(mapped.green())
+                                             .arg(mapped.blue());
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out += ch;
+        ++i;
+    }
+    return out;
+}
+
+QString processDeclarations(const QString& body, const QString& selector) {
+    QString out;
+    out.reserve(body.size() + 16);
+    int start = 0;
+    for (int i = 0; i <= body.size(); ++i) {
+        if (i != body.size() && body.at(i) != QLatin1Char(';')) continue;
+        const QString declaration = body.mid(start, i - start);
+        start = i + 1;
+        const int colon = declaration.indexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            const QString prop = declaration.left(colon);
+            const QString value = declaration.mid(colon + 1);
+            out += prop;
+            out += QLatin1Char(':');
+            out += mapCssValue(value, prop.trimmed().toLower(), selector);
+        } else {
+            out += declaration;
+        }
+        if (i < body.size()) out += QLatin1Char(';');
+    }
+    return out;
+}
+
+} // namespace
+
 QColor token(const char* name) {
     const ThemePalette& p = g_activeTheme ? *g_activeTheme : kThemes[0];
     const std::string_view key(name ? name : "");
-    if (key == "bg.menu") return QColor(p.bgMenu);
-    if (key == "bg.panel") return QColor(p.bgPanel);
-    if (key == "bg.grid") return QColor(p.bgGrid);
-    if (key == "bg.cell") return QColor(p.bgCell);
-    if (key == "bg.monitor") return QColor(p.bgMonitor);
-    if (key == "bg.monitorFooter") return QColor(p.bgMonitorFooter);
-    if (key == "bg.headerTrigger") return QColor(p.bgHeaderTrigger);
+    if (key == "bg.menu") return QColor(p.resPanelHeader);
+    if (key == "bg.window") return QColor(p.resWindow);
+    if (key == "bg.panel") return QColor(p.resPanel);
+    if (key == "bg.panelHeader") return QColor(p.resPanelHeader);
+    if (key == "bg.panelHeaderSelected") return QColor(p.resPanelHeaderSelected);
+    if (key == "bg.section") return QColor(p.resSection);
+    if (key == "bg.sectionHover") return QColor(p.resSectionHover);
+    if (key == "bg.row") return QColor(p.resRow);
+    if (key == "bg.rowAlt") return QColor(p.resRowAlt);
+    if (key == "bg.grid") return QColor(p.resPanel);
+    if (key == "bg.cell") return QColor(p.resRowAlt);
+    if (key == "bg.monitor") return QColor(p.resWindow);
+    if (key == "bg.monitorFooter") return QColor(p.resPanelHeader);
+    if (key == "bg.headerTrigger") return QColor(p.resRowAlt);
+    if (key == "bg.accent")
+        return mixColor(QColor(p.resPanel), QColor(p.accent), 0.18);
+    if (key == "bg.accentHover")
+        return mixColor(QColor(p.resPanel), QColor(p.accent), 0.28);
+    if (key == "bg.queue") return mixColor(QColor(p.resPanel), QColor(p.queue), 0.20);
+    if (key == "bg.preview") return mixColor(QColor(p.resPanel), QColor(p.preview), 0.20);
+    if (key == "bg.error") return mixColor(QColor(p.resPanel), QColor(p.error), 0.22);
+    if (key == "bg.control") return QColor(p.controlBg);
+    if (key == "bg.controlHover") return QColor(p.controlHover);
+    if (key == "bg.input") return QColor(p.controlBg);
+    if (key == "control.bg") return QColor(p.controlBg);
+    if (key == "control.border") return QColor(p.controlBorder);
+    if (key == "control.hover") return QColor(p.controlHover);
+    if (key == "border") return QColor(p.resBorder);
+    if (key == "border.control") return QColor(p.controlBorder);
+    if (key == "border.section") return QColor(p.resSectionBorder);
+    if (key == "border.strong") return mixColor(QColor(p.resBorder), QColor(p.textMain), 0.14);
+    if (key == "effect.bg") return QColor(p.resEffect);
+    if (key == "effect.hover") return QColor(p.resEffectHover);
+    if (key == "effect.off") return QColor(p.resEffectOff);
+    if (key == "effect.text") return QColor(p.resEffectText);
+    if (key == "effect.button") return QColor(p.resEffectButton);
+    if (key == "effect.buttonText") return QColor(p.resEffectButtonText);
+    if (key == "section.text") return QColor(p.resSectionText);
+    if (key == "header.text") return QColor(p.resPanelHeaderText);
     if (key == "line.black") return QColor("#000000");
-    if (key == "line.edge") return QColor(p.lineEdge);
-    if (key == "line.subtle") return QColor(p.lineSubtle);
-    if (key == "divider") return QColor(p.divider);
+    if (key == "line.edge") return QColor(p.resBorder);
+    if (key == "line.subtle") return QColor(p.resBorder);
+    if (key == "divider") return QColor(p.resBorder);
     if (key == "accent") return QColor(p.accent);
+    if (key == "accent.hover") return QColor(p.accentHover);
     if (key == "accent.disabled") return QColor(p.accentDisabled);
     if (key == "preview") return QColor(p.preview);
     if (key == "queue") return QColor(p.queue);
     if (key == "error") return QColor(p.error);
-    if (key == "text.primary") return QColor(p.textPrimary);
-    if (key == "text.dim") return QColor(p.textDim);
-    if (key == "text.muted") return QColor(p.textMuted);
+    if (key == "text.primary") return QColor(p.textMain);
+    if (key == "text.dim") return QColor(p.resLabel);
+    if (key == "text.muted") return QColor(p.resHint);
+    if (key == "text.value") return QColor(p.resValue);
     if (key == "text.onAccent") return QColor(p.textOnAccent);
     if (key == "fader.track") return QColor(p.faderTrack);
     if (key == "fader.master") return QColor(p.faderMaster);
@@ -466,4 +885,61 @@ QColor token(const char* name) {
     return QColor("#FF00FF");
 }
 
+QColor themedColor(const QColor& legacyColor) {
+    return themedColorInternal(legacyColor, true);
+}
+
+QColor themedColor(const char* legacyHex) {
+    return themedColorInternal(QColor(QString::fromLatin1(legacyHex ? legacyHex : "")), true);
+}
+
+QString themedCss(const QString& rawCss) {
+    QString out;
+    out.reserve(rawCss.size() + 64);
+    int i = 0;
+    const int n = rawCss.size();
+    while (i < n) {
+        const int brace = rawCss.indexOf(QLatin1Char('{'), i);
+        if (brace < 0) {
+            const QString tail = rawCss.mid(i);
+            if (tail.contains(QLatin1Char(':')) && tail.contains(QLatin1Char(';')))
+                out += processDeclarations(tail, QString());
+            else
+                out += tail;
+            break;
+        }
+        const QString selectorPart = rawCss.mid(i, brace - i);
+        out += selectorPart;
+        out += QLatin1Char('{');
+        const int close = rawCss.indexOf(QLatin1Char('}'), brace + 1);
+        if (close < 0) {
+            out += processDeclarations(rawCss.mid(brace + 1), selectorPart.trimmed());
+            break;
+        }
+        const QString body = rawCss.mid(brace + 1, close - brace - 1);
+        out += processDeclarations(body, selectorPart.trimmed());
+        out += QLatin1Char('}');
+        i = close + 1;
+    }
+    return out;
+}
+
+void applyStoredStyle(QWidget* widget, const QString& rawCss) {
+    if (!widget) return;
+    widget->setProperty("ronaRawStyle", rawCss);
+    widget->setStyleSheet(themedCss(rawCss));
+}
+
+void rethemeWidgets() {
+    if (qApp) qApp->setStyleSheet(buildStyleSheet(*g_activeTheme));
+    if (!qApp) return;
+    const QWidgetList widgets = QApplication::allWidgets();
+    for (QWidget* widget : widgets) {
+        if (!widget) continue;
+        const QVariant raw = widget->property("ronaRawStyle");
+        if (raw.isValid() && raw.typeId() == QMetaType::QString)
+            widget->setStyleSheet(themedCss(raw.toString()));
+        widget->update();
+    }
+}
 } // namespace rona::ui

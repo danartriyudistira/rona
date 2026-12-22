@@ -1,5 +1,6 @@
 #include "ui/code_editor.h"
 
+#include <QEvent>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QKeyEvent>
@@ -10,6 +11,7 @@
 #include <QTextCharFormat>
 
 #include <vector>
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -42,6 +44,12 @@ public:
     Highlighter(QTextDocument* document, CodeLanguage language)
         : QSyntaxHighlighter(document), language_(language) {
         build();
+    }
+
+    void refreshColors() {
+        rules_.clear();
+        build();
+        rehighlight();
     }
 
 protected:
@@ -78,7 +86,7 @@ private:
 
     QTextCharFormat make(const char* color, bool bold = false, bool italic = false) {
         QTextCharFormat format;
-        format.setForeground(QColor(color));
+        format.setForeground(ui::themedColor(color));
         if (bold) format.setFontWeight(QFont::DemiBold);
         format.setFontItalic(italic);
         return format;
@@ -156,7 +164,7 @@ CodeEditor::CodeEditor(CodeLanguage language, QWidget* parent)
     setFont(codeFont());
     setLineWrapMode(QPlainTextEdit::NoWrap);
     setTabStopDistance(QFontMetricsF(font()).horizontalAdvance(QLatin1Char(' ')) * 2.0);
-    setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(this, QStringLiteral(
         "QPlainTextEdit{background:#0E1012;color:#D8DEE2;border:1px solid #2A2E32;"
         "selection-background-color:#2A4A47;selection-color:#E8FFF8;}"
         "QScrollBar:vertical{background:#111315;width:10px;}"
@@ -208,9 +216,9 @@ void CodeEditor::resizeEvent(QResizeEvent* event) {
 void CodeEditor::paintLineNumbers(QPaintEvent* event) {
     if (!numbers_) return;
     QPainter painter(numbers_);
-    painter.fillRect(event->rect(), QColor("#141719"));
+    painter.fillRect(event->rect(), ui::themedColor("#141719"));
     painter.setFont(font());
-    painter.setPen(QColor("#4E5A5F"));
+    painter.setPen(ui::themedColor("#4E5A5F"));
 
     QTextBlock block = firstVisibleBlock();
     int number = block.blockNumber() + 1;
@@ -219,13 +227,21 @@ void CodeEditor::paintLineNumbers(QPaintEvent* event) {
     const int current = textCursor().blockNumber() + 1;
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
-            painter.setPen(QColor(number == current ? "#CFE9E2" : "#4E5A5F"));
+            painter.setPen(ui::themedColor(QColor(number == current ? "#CFE9E2" : "#4E5A5F")));
             painter.drawText(0, top, numbers_->width() - 6,
                              fontMetrics().height(), Qt::AlignRight, QString::number(number));
         }
         block = block.next();
         top = bottom;
         number = block.blockNumber() + 1;
+    }
+}
+
+void CodeEditor::changeEvent(QEvent* event) {
+    QPlainTextEdit::changeEvent(event);
+    if (event && (event->type() == QEvent::StyleChange || event->type() == QEvent::PaletteChange) &&
+        highlighter_) {
+        static_cast<Highlighter*>(highlighter_)->refreshColors();
     }
 }
 

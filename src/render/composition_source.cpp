@@ -162,6 +162,7 @@ struct CompositionStub {
         bool clipFlipV = false;
         core::BlendMode lastBlend = core::BlendMode::Normal;
         bool hasLastBlend = false;
+        bool isolationBlend = false;
 
         // Cached colour-channel multipliers for the colour correction filter.
         std::array<bool, 4> lastChannels{true, true, true, true};
@@ -227,6 +228,9 @@ struct CompositionStub {
     /// Composition effect ping-pong targets and the texture monitors should present (the
     /// input itself when no composition effect is active).
     gs_texrender_t* canvasFxTr[2] = {nullptr, nullptr};
+    /// Post-transform clip/layer effect targets and transparent single-layer render target.
+    gs_texrender_t* layerFxTr[2] = {nullptr, nullptr};
+    gs_texrender_t* layerSceneTr = nullptr;
     gs_texture_t* canvasOutput = nullptr;
     uint64_t canvasFrame = 0;
     bool canvasFrameValid = false;
@@ -236,6 +240,7 @@ struct CompositionStub {
     obs_source_t* programSceneSrc = nullptr;
     std::vector<LayerSlot> programSlots;
     gs_texrender_t* programTr = nullptr;
+    gs_texrender_t* programBlendTr = nullptr;
     gs_texrender_t* programFxTr[2] = {nullptr, nullptr};
     gs_texture_t* programOutput = nullptr;
     uint64_t programFrame = 0;
@@ -617,6 +622,7 @@ uniform float4x4 ViewProj;
 uniform texture2d base_image;
 uniform texture2d top_image;
 uniform int blend_mode;
+uniform int top_straight;
 
 sampler_state blendSampler {
     Filter   = Linear;
@@ -644,18 +650,34 @@ float overlayChan(float b, float t)
 
 float4 PSBlend(VertData v_in) : TARGET
 {
-    float4 base = base_image.Sample(blendSampler, v_in.uv);
+    float4 base = (blend_mode < 0) ? float4(0.0, 0.0, 0.0, 1.0)
+                                   : base_image.Sample(blendSampler, v_in.uv);
     float4 top  = top_image.Sample(blendSampler, v_in.uv);
     float a = saturate(top.a);
-    if (a <= 0.0001) return base;
-    float3 tRgb = saturate(top.rgb / max(a, 0.0001));
+    if (a <= 0.0001) return float4(base.rgb, 1.0);
+    // OBS scene renders are premultiplied; applyEffectChain outputs straight RGBA so
+    // multi-effect chains operate on true colours (including transparent pixels).
+    float3 tRgb = (top_straight != 0) ? saturate(top.rgb)
+                                      : saturate(top.rgb / max(a, 0.0001));
     float3 blended = tRgb;
-    if (blend_mode == 0) {
+    if (blend_mode == 1) {
+        blended = saturate(base.rgb + tRgb);
+    } else if (blend_mode == 2) {
+        blended = 1.0 - (1.0 - base.rgb) * (1.0 - tRgb);
+    } else if (blend_mode == 3) {
+        blended = base.rgb * tRgb;
+    } else if (blend_mode == 4) {
         blended = float3(overlayChan(base.r, tRgb.r),
                          overlayChan(base.g, tRgb.g),
                          overlayChan(base.b, tRgb.b));
-    } else {
+    } else if (blend_mode == 5) {
         blended = abs(base.rgb - tRgb);
+    } else if (blend_mode == 6) {
+        blended = max(base.rgb, tRgb);
+    } else if (blend_mode == 7) {
+        blended = min(base.rgb, tRgb);
+    } else if (blend_mode == 8) {
+        blended = saturate(base.rgb - tRgb);
     }
     return float4(lerp(base.rgb, saturate(blended), a), 1.0);
 }
@@ -672,9 +694,11 @@ technique Draw
 
 struct CustomBlendHandles {
     gs_effect_t* fx = nullptr;
+    gs_eparam_t* viewProj = nullptr;
     gs_eparam_t* baseImg = nullptr;
     gs_eparam_t* topImg = nullptr;
     gs_eparam_t* mode = nullptr;
+    gs_eparam_t* topStraight = nullptr;
 };
 
 const CustomBlendHandles& customBlendShader() {
@@ -686,11 +710,29 @@ const CustomBlendHandles& customBlendShader() {
     s.fx = gs_effect_create(kCustomLayerBlendSource, "rona_layer_blend.effect", &errs);
     if (errs) bfree(errs);
     if (s.fx) {
+        s.viewProj = gs_effect_get_param_by_name(s.fx, "ViewProj");
         s.baseImg = gs_effect_get_param_by_name(s.fx, "base_image");
         s.topImg = gs_effect_get_param_by_name(s.fx, "top_image");
         s.mode = gs_effect_get_param_by_name(s.fx, "blend_mode");
+        s.topStraight = gs_effect_get_param_by_name(s.fx, "top_straight");
     }
     return s;
+}
+
+int blendModeIndex(core::BlendMode mode) {
+    using core::BlendMode;
+    switch (mode) {
+    case BlendMode::Normal: return 0;
+    case BlendMode::Add: return 1;
+    case BlendMode::Screen: return 2;
+    case BlendMode::Multiply: return 3;
+    case BlendMode::Overlay: return 4;
+    case BlendMode::Difference: return 5;
+    case BlendMode::Lighten: return 6;
+    case BlendMode::Darken: return 7;
+    case BlendMode::Subtract: return 8;
+    default: return 0;
+    }
 }
 
 vec4 clipColor(uint64_t id, double t) {
@@ -863,8 +905,10 @@ ThumbEvent makeHtmlPoster(uint64_t clipId) {
 /// A clip thumbnail is a still, like Resolume's: capture it once when the clip first
 /// plays and leave it alone. The grid never pays for a per-frame or periodic readback.
 /// `force` is only used by the right-click "Update Thumbnail" action.
+bool hasRenderableEffects(const std::vector<core::Effect>& chain);
+
 void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, double now,
-                  bool force = false) {
+                  bool force = false, const core::Clip* clip = nullptr) {
     (void)now;
     if (!force) {
         if (ctx->captured.count(clipId)) return;
@@ -912,6 +956,12 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
         obs_sceneitem_remove(ctx->thumbItem);
         ctx->thumbItem = nullptr;
     }
+    if (clip) {
+        // Effects placed before the clip transform are OBS source filters, so make sure the
+        // thumbnail source carries the current pre-transform chain before it is rendered.
+        const int pre = core::clipPreTransformCount(*clip);
+        syncClipEffects(source, clip->effects.data(), static_cast<size_t>(pre));
+    }
     ctx->thumbItem = obs_scene_add(ctx->thumbScene, source);
     if (!ctx->thumbItem) return;
 
@@ -952,6 +1002,21 @@ void captureThumb(CompositionStub* ctx, uint64_t clipId, obs_source_t* source, d
     gs_projection_pop();
     gs_viewport_pop();
     gs_texture_t* tex = gs_texrender_get_texture(ctx->thumbTr);
+    if (tex && clip) {
+        // Thumbnail stills preview only the effects after the transform here: effects before
+        // the transform already ran as source filters on the OBS source.
+        const int pre = core::clipPreTransformCount(*clip);
+        if (pre < static_cast<int>(clip->effects.size())) {
+            core::ModContext fxContext;
+            fxContext.time = now;
+            const std::vector<core::Effect> post(clip->effects.begin() + pre,
+                                                 clip->effects.end());
+            const std::vector<core::Effect> evaluated =
+                core::evaluateEffectChain(post, fxContext);
+            if (hasRenderableEffects(evaluated))
+                tex = applyEffectChain(ctx->layerFxTr, tex, evaluated, 160, 90);
+        }
+    }
     if (tex) {
         gs_stage_texture(ctx->thumbStage, tex);
         uint8_t* data = nullptr;
@@ -1106,10 +1171,13 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
             return;
     }
 
-    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0) {
+    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0 &&
+        core::clipPreTransformCount(clip) == 0) {
         // For procedural node-graph sources, apply the clip's transform (including FFT/BPM
         // modulation) inside the vector generator canvas rather than shrinking/rotating the
-        // OBS scene-item quad into a cropped rectangular box.
+        // OBS scene-item quad into a cropped rectangular box. When pre-transform effects are
+        // active they run as OBS source filters, which OBS applies before the scene-item
+        // transform, so those clips use the ordinary item transform below instead.
         const float posXNorm = (rect.cx - compW * 0.5f) / (std::max)(1.0f, compW);
         const float posYNorm = (rect.cy - compH * 0.5f) / (std::max)(1.0f, compH);
         const float sx = (rect.w / (std::max)(1.0f, compW)) * (clip.flip_h ? -1.0f : 1.0f);
@@ -1140,6 +1208,13 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
             cache->srcH = srcH;
         }
         return;
+    }
+    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0) {
+        // Pre-transform effects path for node-graph clips: render the graph untransformed
+        // inside its canvas; the normal OBS scene-item transform below places and rotates
+        // the filtered result, so filters see the raw (untransformed) image.
+        setNodeGraphClipTransform(source, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+        setNodeGraphClipMidi(source, clip.midi_clip);
     }
 
     // The anchor is the item's pivot: it sits at the rect's matching corner or edge, which
@@ -1196,6 +1271,237 @@ void drawSolidClip(CompositionStub* ctx, const core::Clip& clip, const matrix4& 
     gs_technique_end(tech);
 }
 
+/// True when an evaluated effect chain has anything visible to run.
+bool hasRenderableEffects(const core::Effect* effects, size_t count) {
+    if (!effects) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const core::Effect& effect = effects[i];
+        if (effect.enabled && effect.mix.value > 0.0001f) return true;
+    }
+    return false;
+}
+
+bool hasRenderableEffects(const std::vector<core::Effect>& chain) {
+    return hasRenderableEffects(chain.data(), chain.size());
+}
+
+/// True when this layer needs the post-transform clip pipeline (image -> transform ->
+/// effect -> output). Effects placed BEFORE the transform are OBS source filters and run
+/// in the direct scene path already, so they don't force the isolation pipeline. Layers
+/// without post effects keep the fast direct-scene path.
+bool layerHasPostTransformEffects(const LayerView& layer) {
+    const core::Clip* clip = layer.clip ? &*layer.clip : nullptr;
+    if (!clip || !isObsClip(clip->source)) return false;
+    const int pre = core::clipPreTransformCount(*clip);
+    const size_t postCount = clip->effects.size() - static_cast<size_t>(pre);
+    return hasRenderableEffects(clip->effects.data() + pre, postCount) ||
+           hasRenderableEffects(layer.effects);
+}
+
+/// Draws a single full-canvas texture over a black backdrop (selection preview).
+void drawTopOverBlack(CompositionStub* ctx, gs_texrender_t* target, gs_texture_t* top,
+                      uint32_t w, uint32_t h) {
+    if (!target || !top) return;
+    const CustomBlendHandles& cb = customBlendShader();
+    if (!cb.fx) return;
+    gs_texrender_reset(target);
+    if (!gs_texrender_begin(target, w, h)) return;
+    vec4 black;
+    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+    gs_ortho(0.0f, static_cast<float>(w), 0.0f, static_cast<float>(h), -100.0f, 100.0f);
+    const matrix4 ortho = orthoFor(static_cast<float>(w), static_cast<float>(h));
+    gs_effect_set_matrix4(cb.viewProj, &ortho);
+    gs_effect_set_texture(cb.baseImg, top);
+    gs_effect_set_texture(cb.topImg, top);
+    gs_effect_set_int(cb.mode, -1); // black backdrop, straight Normal composite
+    gs_effect_set_int(cb.topStraight, 1);
+    gs_blend_state_push();
+    gs_enable_blending(false);
+    while (gs_effect_loop(cb.fx, "Draw")) gs_draw_sprite(top, 0, w, h);
+    gs_blend_state_pop();
+    gs_texrender_end(target);
+}
+
+/// Composites one isolated (and already effected) layer over the opaque accumulator using
+/// the layer/clip blend mode. Both targets ping-pong; `accum` points at the new result.
+void compositeLayerTop(CompositionStub* ctx, gs_texrender_t*& accum, gs_texrender_t*& scratch,
+                       gs_texture_t* top, core::BlendMode mode, bool topStraight, uint32_t w,
+                       uint32_t h) {
+    (void)ctx;
+    if (!accum || !scratch || !top) return;
+    const CustomBlendHandles& cb = customBlendShader();
+    gs_texture_t* base = gs_texrender_get_texture(accum);
+    if (!cb.fx || !base) return;
+    gs_texrender_reset(scratch);
+    if (!gs_texrender_begin(scratch, w, h)) return;
+    vec4 black;
+    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+    gs_ortho(0.0f, static_cast<float>(w), 0.0f, static_cast<float>(h), -100.0f, 100.0f);
+    const matrix4 ortho = orthoFor(static_cast<float>(w), static_cast<float>(h));
+    gs_effect_set_matrix4(cb.viewProj, &ortho);
+    gs_effect_set_texture(cb.baseImg, base);
+    gs_effect_set_texture(cb.topImg, top);
+    gs_effect_set_int(cb.mode, blendModeIndex(mode));
+    gs_effect_set_int(cb.topStraight, topStraight ? 1 : 0);
+    gs_blend_state_push();
+    gs_enable_blending(false);
+    while (gs_effect_loop(cb.fx, "Draw")) gs_draw_sprite(base, 0, w, h);
+    gs_blend_state_pop();
+    gs_texrender_end(scratch);
+    std::swap(accum, scratch);
+}
+
+/// Renders every layer through the post-transform pipeline: isolate the transformed scene
+/// item into a transparent canvas-sized target, run the clip + layer effect chain on that
+/// target (image -> transform -> effect), then composite it over the accumulator with the
+/// layer/clip blend mode. Used only when at least one active layer carries effects.
+void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& layers,
+                        std::vector<CompositionStub::LayerSlot>& slots, obs_source_t* sceneSrc,
+                        gs_texrender_t*& accum, gs_texrender_t*& scratch, uint32_t w,
+                        uint32_t h, double time, float beat, float crossfaderPhase,
+                        const std::array<float, 8>& dashboard,
+                        const std::array<float, 3>& compFft,
+                        const std::array<float, 3>& externalFft, bool drawSolids,
+                        const matrix4& ortho) {
+    if (!accum || !scratch || !sceneSrc) return;
+    if (!ctx->layerSceneTr) ctx->layerSceneTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+
+    gs_texrender_reset(accum);
+    if (gs_texrender_begin(accum, w, h)) {
+        vec4 black;
+        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+        gs_texrender_end(accum);
+    }
+
+    for (const LayerView& layer : layers) {
+        if (layer.index >= slots.size()) continue;
+        CompositionStub::LayerSlot& slot = slots[layer.index];
+        if (!slot.item && !slot.oldItem) continue;
+
+        for (size_t i = 0; i < slots.size(); ++i) {
+            CompositionStub::LayerSlot& other = slots[i];
+            if (other.item) obs_sceneitem_set_visible(other.item, &other == &slot);
+            if (other.oldItem) obs_sceneitem_set_visible(other.oldItem, &other == &slot);
+        }
+        // Isolation renders with plain Normal blending; the desired clip/layer blend mode is
+        // applied later when the finished layer texture is composited over the accumulator.
+        if (slot.item) obs_sceneitem_set_blending_mode(slot.item, OBS_BLEND_NORMAL);
+        if (slot.oldItem) obs_sceneitem_set_blending_mode(slot.oldItem, OBS_BLEND_NORMAL);
+
+        std::vector<core::Effect> chain;
+        if (layer.clip && slot.source) {
+            const core::Clip& clip = *layer.clip;
+            // Effects in front of the clip transform are OBS source filters; keep them in
+            // sync so the isolated scene render below shows image -> pre-effects -> transform.
+            const int pre = core::clipPreTransformCount(clip);
+            syncClipEffects(slot.source, clip.effects.data(), static_cast<size_t>(pre));
+            core::ModContext fx;
+            fx.time = time;
+            fx.beat = beat;
+            fx.dashboard = dashboard;
+            fx.crossfaderPhase = crossfaderPhase;
+            fx.compositionFft = compFft;
+            fx.externalFft = externalFft;
+            fx.clipFft = layer.clip_fft;
+            fx.envelopeElapsed = slot.triggerTime > 0.0 ? time - slot.triggerTime : -1.0;
+            const std::string id = sourceId(clip.source);
+            const bool media = isMediaSource(id) && !clipVideoFollowsWarp(clip);
+            if (media) {
+                const int64_t dur = obs_source_media_get_duration(slot.source);
+                const int64_t pos = obs_source_media_get_time(slot.source);
+                if (dur > 0)
+                    fx.clipProgress = std::clamp(
+                        static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
+            }
+            // Only the effects after the transform run here, on the canvas-sized isolated
+            // layer texture; earlier effects already ran as source filters.
+            const std::vector<core::Effect> postClip(clip.effects.begin() + pre,
+                                                     clip.effects.end());
+            chain = core::evaluateEffectChain(postClip, fx);
+            const std::vector<core::Effect> layerChain =
+                core::evaluateEffectChain(layer.effects, fx);
+            chain.insert(chain.end(), layerChain.begin(), layerChain.end());
+        }
+
+        gs_texture_t* layerTex = nullptr;
+        if (ctx->layerSceneTr) {
+            gs_texrender_reset(ctx->layerSceneTr);
+            if (gs_texrender_begin(ctx->layerSceneTr, w, h)) {
+                vec4 zero;
+                vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+                gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                obs_source_video_render(sceneSrc);
+                gs_texrender_end(ctx->layerSceneTr);
+                layerTex = gs_texrender_get_texture(ctx->layerSceneTr);
+            }
+        }
+        if (!layerTex) continue;
+        const bool appliedFx = hasRenderableEffects(chain);
+        if (appliedFx) layerTex = applyEffectChain(ctx->layerFxTr, layerTex, chain, w, h);
+        if (!layerTex) continue;
+        const core::BlendMode mode = slot.hasLastBlend ? slot.lastBlend : layer.blend;
+        compositeLayerTop(ctx, accum, scratch, layerTex, mode, appliedFx, w, h);
+    }
+
+    for (CompositionStub::LayerSlot& slot : slots) {
+        if (slot.item) obs_sceneitem_set_visible(slot.item, true);
+        if (slot.oldItem) obs_sceneitem_set_visible(slot.oldItem, true);
+    }
+
+    if (drawSolids) {
+        bool any = false;
+        for (const LayerView& layer : layers) {
+            if (layer.clip && !isObsClip(layer.clip->source) &&
+                !core::isPureMidiClipSource(layer.clip->source)) {
+                any = true;
+                break;
+            }
+        }
+        if (any) {
+            gs_texture_t* under = gs_texrender_get_texture(accum);
+            if (under) {
+                gs_texrender_reset(scratch);
+                if (gs_texrender_begin(scratch, w, h)) {
+                    vec4 black;
+                    vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+                    gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+                    gs_ortho(0.0f, static_cast<float>(w), 0.0f, static_cast<float>(h),
+                             -100.0f, 100.0f);
+                    gs_effect_t* def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+                    if (def) {
+                        gs_effect_set_texture_srgb(gs_effect_get_param_by_name(def, "image"),
+                                                   under);
+                        gs_blend_state_push();
+                        gs_enable_blending(false);
+                        while (gs_effect_loop(def, "Draw")) gs_draw_sprite(under, 0, w, h);
+                        gs_blend_state_pop();
+                    }
+                    gs_blend_state_push();
+                    gs_enable_blending(true);
+                    gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                    for (const LayerView& layer : layers) {
+                        if (!layer.clip || isObsClip(layer.clip->source) ||
+                            core::isPureMidiClipSource(layer.clip->source))
+                            continue;
+                        const float opacity =
+                            layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
+                        vec4 color = clipColor(layer.clip->id, time);
+                        color.w = opacity;
+                        drawSolidClip(ctx, *layer.clip, ortho, color);
+                    }
+                    gs_blend_state_pop();
+                    gs_texrender_end(scratch);
+                    std::swap(accum, scratch);
+                }
+            }
+        }
+    }
+}
+
 void removeSlotItem(CompositionStub::LayerSlot& slot) {
     if (slot.oldItem) {
         obs_sceneitem_remove(slot.oldItem);
@@ -1213,6 +1519,7 @@ void removeSlotItem(CompositionStub::LayerSlot& slot) {
     slot.lastOpacity = -1.0f;
     slot.lastOldOpacity = -1.0f;
     slot.hasLastBlend = false;
+    slot.isolationBlend = false;
     slot.hasLastChannels = false;
     slot.transformCache = {};
 }
@@ -1334,6 +1641,7 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
             ctx->filters.erase(filter);
         }
         ctx->sourceLooks.erase(stale);
+        forgetClipEffects(stale);
         obs_source_release(stale);
     }
 
@@ -1607,6 +1915,7 @@ void releaseVideoSources(CompositionStub* ctx) {
             ctx->filters.erase(filter);
         }
         ctx->sourceLooks.erase(source);
+        forgetClipEffects(source);
         obs_source_release(source);
     }
     // Pointers can be reused by the next project, so no per-source record may survive.
@@ -1676,6 +1985,7 @@ void evictSources(CompositionStub* ctx, double now) {
             ctx->filters.erase(filter);
         }
         ctx->sourceLooks.erase(source);
+        forgetClipEffects(source);
         obs_source_release(source);
     }
 }
@@ -1687,6 +1997,7 @@ void drawPreview(CompositionStub* ctx) {
         ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
     }
     const PreviewView view = takePreview(*g_mix);
+    const bool transportPaused = view.transport_paused;
     const auto commands = takePreviewCommands(*g_mix);
     applySourceUpdates(ctx, takeSourceUpdates(*g_mix, ctx->seenUpdates));
 
@@ -1714,7 +2025,11 @@ void drawPreview(CompositionStub* ctx) {
     }
     const bool media =
         isMediaSource(sourceId(view.clip->source)) && !clipVideoFollowsWarp(*view.clip);
-    if (source && !borrowed) {
+    const int previewPre = core::clipPreTransformCount(*view.clip);
+    // Effects before the transform are OBS source filters on the shared clip source.
+    syncClipEffects(source, view.clip->effects.data(), static_cast<size_t>(previewPre));
+    std::vector<core::Effect> previewChain;
+    {
         core::ModContext fxContext;
         fxContext.time = view.time;
         fxContext.beat = view.beat;
@@ -1730,7 +2045,9 @@ void drawPreview(CompositionStub* ctx) {
                 fxContext.clipProgress = std::clamp(
                     static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
         }
-        syncClipEffects(source, core::evaluateEffectChain(view.clip->effects, fxContext));
+        const std::vector<core::Effect> post(view.clip->effects.begin() + previewPre,
+                                             view.clip->effects.end());
+        previewChain = core::evaluateEffectChain(post, fxContext);
     }
 
     if (!ctx->previewScene) {
@@ -1769,6 +2086,7 @@ void drawPreview(CompositionStub* ctx) {
         }
         ctx->previewItemClipId = view.clip->id;
         if (media && !borrowed) obs_source_media_restart(source);
+        if (transportPaused) obs_source_media_play_pause(source, true);
     }
 
     // The transform follows the clip every frame (position/scale/rotation, optionally
@@ -1814,7 +2132,7 @@ void drawPreview(CompositionStub* ctx) {
             if (borrowed) continue;
             switch (command.kind) {
             case PreviewCommand::PlayPause:
-                obs_source_media_play_pause(source, command.paused);
+                obs_source_media_play_pause(source, command.paused || transportPaused);
                 break;
             case PreviewCommand::Restart:
                 obs_source_media_restart(source);
@@ -1868,12 +2186,53 @@ void drawPreview(CompositionStub* ctx) {
     }
 
     // The clip preview presents a single clip into the current viewport, in canvas space so
-    // it matches the composition (the monitor sets the viewport to its fit region).
+    // it matches the composition (the monitor sets the viewport to its fit region). Clip
+    // effects also run after the preview item transform.
+    const uint32_t previewW = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+    const uint32_t previewH = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    bool previewDrawFx = hasRenderableEffects(previewChain);
+    gs_texture_t* previewTop = nullptr;
+    if (previewDrawFx) {
+        if (!ctx->layerSceneTr) ctx->layerSceneTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (ctx->layerSceneTr) {
+            gs_texrender_reset(ctx->layerSceneTr);
+            if (gs_texrender_begin(ctx->layerSceneTr, previewW, previewH)) {
+                vec4 zero;
+                vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+                gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                obs_source_video_render(ctx->previewSceneSrc);
+                gs_texrender_end(ctx->layerSceneTr);
+                previewTop = gs_texrender_get_texture(ctx->layerSceneTr);
+            }
+        }
+        if (previewTop)
+            previewTop = applyEffectChain(ctx->layerFxTr, previewTop, previewChain, previewW,
+                                          previewH);
+    }
     gs_projection_push();
-    gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
-    obs_source_video_render(ctx->previewSceneSrc);
+    if (previewDrawFx && previewTop) {
+        if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (ctx->selectionTr) {
+            drawTopOverBlack(ctx, ctx->selectionTr, previewTop, previewW, previewH);
+            gs_texture_t* flat = gs_texrender_get_texture(ctx->selectionTr);
+            gs_effect_t* def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+            if (flat && def) {
+                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                gs_effect_set_texture_srgb(gs_effect_get_param_by_name(def, "image"), flat);
+                gs_blend_state_push();
+                gs_enable_blending(false);
+                while (gs_effect_loop(def, "Draw"))
+                    gs_draw_sprite(flat, 0, previewW, previewH);
+                gs_blend_state_pop();
+            }
+        }
+    } else {
+        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+        obs_source_video_render(ctx->previewSceneSrc);
+    }
     gs_projection_pop();
-    captureThumb(ctx, view.clip->id, source, ctx->time);
+    captureThumb(ctx, view.clip->id, source, ctx->time, false, &*view.clip);
     evictSources(ctx, view.time);
 }
 
@@ -1905,8 +2264,7 @@ void captureRequestedThumbs(CompositionStub* ctx) {
         if (!found || !isObsClip(clip.source)) continue;
         obs_source_t* source = sourceForClip(ctx, clip, ctx->time);
         if (!source) continue;
-        syncClipEffects(source, clip.effects);
-        captureThumb(ctx, id, source, ctx->time, true);
+        captureThumb(ctx, id, source, ctx->time, true, &clip);
     }
 }
 
@@ -1924,6 +2282,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         return ctx->canvasOutput;
 
     const MixView view = takeView(*mix);
+    const bool transportPaused = view.transport_paused;
     applySourceUpdates(ctx, takeSourceUpdates(*mix, ctx->seenUpdates));
     if (std::getenv("RONA_FX_DEBUG")) {
         static int logged = 0;
@@ -1931,6 +2290,13 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             std::fprintf(stderr, "rona-fx: view comp effects=%zu layers=%zu\n",
                          view.comp_effects.size(), view.layers.size());
     }
+    // Clip and layer effects run after the clip transform (image -> transform -> effect ->
+    // output). When any active layer carries effects, compose layers through isolated
+    // full-canvas passes; otherwise the direct OBS scene path stays unchanged.
+    const bool usePostFx = std::any_of(view.layers.begin(), view.layers.end(),
+                                       [](const LayerView& layer) {
+                                           return layerHasPostTransformEffects(layer);
+                                       });
 
     ctx->time = view.time;
     if (ctx->seenReset != view.reset_generation) {
@@ -1973,39 +2339,15 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 continue;
             }
 
+            // Effects in front of the clip transform run as OBS source filters on the clip
+            // source (image -> pre-effects -> transform); the remaining effects are applied
+            // after the transform by the isolated post-FX pipeline.
+            syncClipEffects(source, clip->effects.data(),
+                            static_cast<size_t>(core::clipPreTransformCount(*clip)));
+
             const std::string id = sourceId(clip->source);
             const bool media = isMediaSource(id) && !clipVideoFollowsWarp(*clip);
             const bool nodeGraph = id == "rona_nodes";
-
-            {
-                // Layer effects persist across clips: apply the clip chain first, then the
-                // layer chain, on whichever clip this layer is playing. Evaluate any active
-                // parameter modulation (BPM Sync, Timeline, FFT, Envelope, Dashboard) each
-                // frame before syncing the filter uniforms.
-                core::ModContext fxContext;
-                fxContext.time = view.time;
-                fxContext.beat = view.beat;
-                fxContext.dashboard = view.dashboard;
-                fxContext.crossfaderPhase = view.crossfader_phase;
-                fxContext.compositionFft = view.composition_fft;
-                fxContext.externalFft = view.external_fft;
-                fxContext.clipFft = layer.clip_fft;
-                fxContext.envelopeElapsed =
-                    slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
-                if (media) {
-                    const int64_t dur = obs_source_media_get_duration(source);
-                    const int64_t pos = obs_source_media_get_time(source);
-                    if (dur > 0)
-                        fxContext.clipProgress = std::clamp(
-                            static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
-                }
-                std::vector<core::Effect> chain =
-                    core::evaluateEffectChain(clip->effects, fxContext);
-                const std::vector<core::Effect> layerChain =
-                    core::evaluateEffectChain(layer.effects, fxContext);
-                chain.insert(chain.end(), layerChain.begin(), layerChain.end());
-                syncClipEffects(source, chain);
-            }
 
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -2048,11 +2390,13 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                             obs_source_media_restart(source);
                         }
                     }
+                    if (transportPaused) obs_source_media_play_pause(source, true);
                 } else if (nodeGraph && !layer.carry) {
                     obs_source_media_restart(source);
                     obs_source_media_set_time(
                         source, static_cast<int64_t>(std::llround(view.time * 1000.0)));
-                    obs_source_media_play_pause(source, clip->direction == 2);
+                    obs_source_media_play_pause(source,
+                                                clip->direction == 2 || transportPaused);
                 }
                 changed = true;
             } else if (slot.generation != layer.generation) {
@@ -2064,9 +2408,11 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                         clip->play_mode_away != core::PlayModeAway::Restart &&
                         obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
                     if (!keepPlaying) obs_source_media_restart(source);
+                    if (transportPaused) obs_source_media_play_pause(source, true);
                 } else if (nodeGraph) {
-                    obs_source_media_play_pause(source, clip->direction == 2);
-                    if (clip->direction != 2) {
+                    const bool paused = clip->direction == 2 || transportPaused;
+                    obs_source_media_play_pause(source, paused);
+                    if (!paused) {
                         obs_source_media_restart(source);
                         obs_source_media_set_time(
                             source, static_cast<int64_t>(std::llround(view.time * 1000.0)));
@@ -2085,10 +2431,18 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                     else if (layer.transition_blend)
                         drawBlend = *layer.transition_blend;
                 }
-                if (!slot.hasLastBlend || slot.lastBlend != drawBlend) {
+                if (usePostFx) {
+                    // Isolation rendering always uses Normal; the desired blend mode is applied
+                    // when the processed layer texture is composited over the accumulator.
+                    slot.lastBlend = drawBlend;
+                    slot.hasLastBlend = true;
+                    slot.isolationBlend = true;
+                } else if (slot.isolationBlend || !slot.hasLastBlend ||
+                           slot.lastBlend != drawBlend) {
                     obs_sceneitem_set_blending_mode(slot.item, obsBlend(drawBlend));
                     slot.lastBlend = drawBlend;
                     slot.hasLastBlend = true;
+                    slot.isolationBlend = false;
                 }
                 // Transform follows the clip every frame: position/scale/rotation may be
                 // modulated, so a value comparison would miss the animation.
@@ -2203,7 +2557,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     if (!ctx->canvasTr) ctx->canvasTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!ctx->canvasTr) return nullptr;
 
-    // Check whether any active layer requires GPU shader compositing (`Overlay` or `Difference`).
+    // Check whether any active layer requires post-transform effect compositing, or GPU
+    // shader compositing for the Overlay / Difference blend modes.
     bool hasCustomBlend = false;
     for (const auto& sl : ctx->slots) {
         if (sl.item && sl.hasLastBlend && isShaderCustomBlend(sl.lastBlend)) {
@@ -2213,7 +2568,17 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     }
 
     gs_texture_t* texture = nullptr;
-    if (!hasCustomBlend) {
+    if (usePostFx) {
+        gs_texrender_t* accum = ctx->canvasTr;
+        if (!ctx->customBlendPingTr)
+            ctx->customBlendPingTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        gs_texrender_t* scratch = ctx->customBlendPingTr;
+        const matrix4 canvasOrtho = orthoFor(ctx->compW, ctx->compH);
+        renderPostFxLayers(ctx, view.layers, ctx->slots, ctx->sceneSrc, accum, scratch, canvasW,
+                           canvasH, view.time, view.beat, view.crossfader_phase, view.dashboard,
+                           view.composition_fft, view.external_fft, true, canvasOrtho);
+        texture = gs_texrender_get_texture(accum);
+    } else if (!hasCustomBlend) {
         gs_texrender_reset(ctx->canvasTr);
         if (gs_texrender_begin(ctx->canvasTr, canvasW, canvasH)) {
             const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
@@ -2322,10 +2687,13 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                     if (gs_texrender_begin(scratchTr, canvasW, canvasH)) {
                         gs_ortho(0.0f, static_cast<float>(canvasW), 0.0f,
                                  static_cast<float>(canvasH), -100.0f, 100.0f);
+                        const matrix4 blendOrtho =
+                            orthoFor(static_cast<float>(canvasW), static_cast<float>(canvasH));
+                        gs_effect_set_matrix4(cb.viewProj, &blendOrtho);
                         gs_effect_set_texture(cb.baseImg, baseTex);
                         gs_effect_set_texture(cb.topImg, topTex);
-                        gs_effect_set_int(cb.mode,
-                                          sl.lastBlend == core::BlendMode::Overlay ? 0 : 1);
+                        gs_effect_set_int(cb.mode, blendModeIndex(sl.lastBlend));
+                        gs_effect_set_int(cb.topStraight, 0);
                         gs_blend_state_push();
                         gs_enable_blending(false);
                         while (gs_effect_loop(cb.fx, "Draw"))
@@ -2357,7 +2725,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             if (entry != ctx->videos.end()) source = obs_source_get_ref(entry->second.src);
         }
         if (!source) continue;
-        captureThumb(ctx, layer.clip->id, source, view.time);
+        captureThumb(ctx, layer.clip->id, source, view.time, false, &*layer.clip);
         obs_source_release(source);
     }
 
@@ -2408,6 +2776,21 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     const ProgramView view = takeProgramView(*mix);
     if (!view.valid) return nullptr;
 
+    bool usePostFx = std::any_of(view.layers.begin(), view.layers.end(),
+                                 [](const LayerView& layer) {
+                                     return layerHasPostTransformEffects(layer);
+                                 });
+    if (!usePostFx) {
+        // The program snapshot also needs the shader compositor for Overlay / Difference.
+        for (const LayerView& layer : view.layers) {
+            if (!layer.clip || !isObsClip(layer.clip->source)) continue;
+            if (isShaderCustomBlend(layer.clip->blend.value_or(layer.blend))) {
+                usePostFx = true;
+                break;
+            }
+        }
+    }
+
     const uint64_t frame = obs_get_video_frame_time();
     if (ctx->programFrameValid && ctx->programFrame == frame && ctx->programOutput)
         return ctx->programOutput;
@@ -2456,6 +2839,10 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
             continue;
         }
 
+        // Pre-transform effects are source filters on the shared clip source.
+        syncClipEffects(source, clip->effects.data(),
+                        static_cast<size_t>(core::clipPreTransformCount(*clip)));
+
         if (slot.source != source) {
             removeSlotItem(slot);
             slot.item = obs_scene_add(ctx->programScene, source);
@@ -2470,10 +2857,15 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         }
 
         const core::BlendMode blend = clip->blend.value_or(layer.blend);
-        if (!slot.hasLastBlend || slot.lastBlend != blend) {
+        if (usePostFx) {
+            slot.lastBlend = blend;
+            slot.hasLastBlend = true;
+            slot.isolationBlend = true;
+        } else if (slot.isolationBlend || !slot.hasLastBlend || slot.lastBlend != blend) {
             obs_sceneitem_set_blending_mode(slot.item, obsBlend(blend));
             slot.lastBlend = blend;
             slot.hasLastBlend = true;
+            slot.isolationBlend = false;
         }
 
         core::ModContext modContext;
@@ -2518,44 +2910,57 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     if (!ctx->programTr) return nullptr;
 
     gs_texture_t* texture = nullptr;
-    gs_texrender_reset(ctx->programTr);
-    if (gs_texrender_begin(ctx->programTr, width, height)) {
-        const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
-        vec4 black;
-        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
-        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
-        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
-        obs_source_video_render(ctx->programSceneSrc);
+    if (usePostFx) {
+        gs_texrender_t* accum = ctx->programTr;
+        if (!ctx->programBlendTr)
+            ctx->programBlendTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        gs_texrender_t* scratch = ctx->programBlendTr;
+        const matrix4 canvasOrtho = orthoFor(ctx->compW, ctx->compH);
+        renderPostFxLayers(ctx, view.layers, ctx->programSlots, ctx->programSceneSrc, accum,
+                           scratch, width, height, view.time, view.beat,
+                           view.crossfader_phase, view.dashboard, view.composition_fft,
+                           view.external_fft, true, canvasOrtho);
+        texture = gs_texrender_get_texture(accum);
+    } else {
+        gs_texrender_reset(ctx->programTr);
+        if (gs_texrender_begin(ctx->programTr, width, height)) {
+            const matrix4 ortho = orthoFor(ctx->compW, ctx->compH);
+            vec4 black;
+            vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+            gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+            gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+            obs_source_video_render(ctx->programSceneSrc);
 
-        if (!solids.empty()) {
-            gs_blend_state_push();
-            gs_enable_blending(true);
-            for (const auto& entry : solids) {
-                const core::Clip& clip = *entry.first;
-                const LayerView& layer = *entry.second;
-                float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
-                if (const auto mod = clip.modulation.find("video/opacity");
-                    mod != clip.modulation.end()) {
-                    core::ModContext context;
-                    context.time = view.time;
-                    context.beat = view.beat;
-                    context.dashboard = view.dashboard;
-                    context.crossfaderPhase = view.crossfader_phase;
-                    context.compositionFft = view.composition_fft;
-                    context.externalFft = view.external_fft;
-                    context.clipFft = layer.clip_fft;
-                    clipOpacity = core::evaluateModulation(mod->second, context);
+            if (!solids.empty()) {
+                gs_blend_state_push();
+                gs_enable_blending(true);
+                for (const auto& entry : solids) {
+                    const core::Clip& clip = *entry.first;
+                    const LayerView& layer = *entry.second;
+                    float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
+                    if (const auto mod = clip.modulation.find("video/opacity");
+                        mod != clip.modulation.end()) {
+                        core::ModContext context;
+                        context.time = view.time;
+                        context.beat = view.beat;
+                        context.dashboard = view.dashboard;
+                        context.crossfaderPhase = view.crossfader_phase;
+                        context.compositionFft = view.composition_fft;
+                        context.externalFft = view.external_fft;
+                        context.clipFft = layer.clip_fft;
+                        clipOpacity = core::evaluateModulation(mod->second, context);
+                    }
+                    const float opacity = layer.video * clipOpacity;
+                    vec4 color = clipColor(clip.id, view.time);
+                    color.w = opacity;
+                    drawSolidClip(ctx, clip, ortho, color);
                 }
-                const float opacity = layer.video * clipOpacity;
-                vec4 color = clipColor(clip.id, view.time);
-                color.w = opacity;
-                drawSolidClip(ctx, clip, ortho, color);
+                gs_blend_state_pop();
             }
-            gs_blend_state_pop();
-        }
 
-        gs_texrender_end(ctx->programTr);
-        texture = gs_texrender_get_texture(ctx->programTr);
+            gs_texrender_end(ctx->programTr);
+            texture = gs_texrender_get_texture(ctx->programTr);
+        }
     }
 
     if (texture && !view.comp_effects.empty()) {
@@ -2714,48 +3119,77 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!ctx->selectionTr) return nullptr;
 
+    std::vector<core::Effect> selectionChain;
+    bool hasSelectionFx = false;
+    if (haveClip && source && ctx->selectionItem) {
+        core::ModContext modContext;
+        modContext.time = time;
+        modContext.beat = beat;
+        modContext.dashboard = dashboard;
+        modContext.crossfaderPhase = crossfaderPhase;
+        modContext.compositionFft = compositionFft;
+        modContext.externalFft = externalFft;
+        modContext.clipFft = clipFft;
+        if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip)) {
+            const int64_t duration = obs_source_media_get_duration(source);
+            const int64_t position = obs_source_media_get_time(source);
+            if (duration > 0)
+                modContext.clipProgress = std::clamp(
+                    static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
+        }
+        const bool clipOnOutput = clipActiveOnOutput(clip.id);
+        const int pre = core::clipPreTransformCount(clip);
+        // Pre-transform effects live as OBS source filters on the clip source.
+        syncClipEffects(source, clip.effects.data(), static_cast<size_t>(pre));
+        applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext,
+                        &ctx->selectionTransform);
+        if (!clipOnOutput) {
+            float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
+            const auto modulated = clip.modulation.find("video/opacity");
+            if (modulated != clip.modulation.end())
+                clipOpacity = core::evaluateModulation(modulated->second, modContext);
+            applyLookIfNeeded(ctx, source, clipOpacity, clip.channels);
+        }
+        const std::vector<core::Effect> post(clip.effects.begin() + pre, clip.effects.end());
+        selectionChain = core::evaluateEffectChain(post, modContext);
+        hasSelectionFx = hasRenderableEffects(selectionChain);
+    }
+
     gs_texture_t* texture = nullptr;
-    gs_texrender_reset(ctx->selectionTr);
-    if (gs_texrender_begin(ctx->selectionTr, width, height)) {
-        vec4 black;
-        vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
-        gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
-        gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
-
-        if (haveClip && source && ctx->selectionItem) {
-            core::ModContext modContext;
-            modContext.time = time;
-            modContext.beat = beat;
-            modContext.dashboard = dashboard;
-            modContext.crossfaderPhase = crossfaderPhase;
-            modContext.compositionFft = compositionFft;
-            modContext.externalFft = externalFft;
-            modContext.clipFft = clipFft;
-            if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip)) {
-                const int64_t duration = obs_source_media_get_duration(source);
-                const int64_t position = obs_source_media_get_time(source);
-                if (duration > 0)
-                    modContext.clipProgress = std::clamp(
-                        static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
-            }
-            const bool clipOnOutput = clipActiveOnOutput(clip.id);
-            if (!clipOnOutput) {
-                syncClipEffects(source, core::evaluateEffectChain(clip.effects, modContext));
-            }
-            applyClipBounds(ctx, ctx->selectionItem, clip, source, &modContext,
-                            &ctx->selectionTransform);
-
-            if (!clipOnOutput) {
-                float clipOpacity = std::clamp(clip.opacity, 0.0f, 1.0f);
-                const auto modulated = clip.modulation.find("video/opacity");
-                if (modulated != clip.modulation.end())
-                    clipOpacity = core::evaluateModulation(modulated->second, modContext);
-                applyLookIfNeeded(ctx, source, clipOpacity, clip.channels);
+    if (hasSelectionFx) {
+        // Preview pipeline is also image -> transform -> effect -> black backdrop.
+        if (!ctx->layerSceneTr) ctx->layerSceneTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        gs_texture_t* top = nullptr;
+        if (ctx->layerSceneTr) {
+            gs_texrender_reset(ctx->layerSceneTr);
+            if (gs_texrender_begin(ctx->layerSceneTr, width, height)) {
+                vec4 zero;
+                vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+                gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                obs_source_video_render(ctx->selectionSceneSrc);
+                gs_texrender_end(ctx->layerSceneTr);
+                top = gs_texrender_get_texture(ctx->layerSceneTr);
             }
         }
-        obs_source_video_render(ctx->selectionSceneSrc);
-        gs_texrender_end(ctx->selectionTr);
-        texture = gs_texrender_get_texture(ctx->selectionTr);
+        if (top) top = applyEffectChain(ctx->layerFxTr, top, selectionChain, width, height);
+        if (top) {
+            drawTopOverBlack(ctx, ctx->selectionTr, top, width, height);
+            texture = gs_texrender_get_texture(ctx->selectionTr);
+        }
+    }
+    if (!texture) {
+        gs_texrender_reset(ctx->selectionTr);
+        if (gs_texrender_begin(ctx->selectionTr, width, height)) {
+            vec4 black;
+            vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
+            gs_clear(GS_CLEAR_COLOR, &black, 1.0f, 0);
+            gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+            if (haveClip && source && ctx->selectionItem)
+                obs_source_video_render(ctx->selectionSceneSrc);
+            gs_texrender_end(ctx->selectionTr);
+            texture = gs_texrender_get_texture(ctx->selectionTr);
+        }
     }
 
     ctx->selectionFrame = frame;
@@ -2927,17 +3361,24 @@ void compositionDestroy(void* data) {
         ctx->previewSceneSrc = nullptr;
     }
 
-    for (auto& [id, entry] : ctx->videos) obs_source_release(entry.src);
+    for (auto& [id, entry] : ctx->videos) {
+        forgetClipEffects(entry.src);
+        obs_source_release(entry.src);
+    }
     for (gs_texture_t* tex : ctx->benchTex) gs_texture_destroy(tex);
     if (ctx->canvasTr) gs_texrender_destroy(ctx->canvasTr);
     if (ctx->customBlendLayerTr) gs_texrender_destroy(ctx->customBlendLayerTr);
     if (ctx->customBlendPingTr) gs_texrender_destroy(ctx->customBlendPingTr);
     if (ctx->programTr) gs_texrender_destroy(ctx->programTr);
+    if (ctx->programBlendTr) gs_texrender_destroy(ctx->programBlendTr);
     if (ctx->selectionTr) gs_texrender_destroy(ctx->selectionTr);
     for (gs_texrender_t*& target : ctx->canvasFxTr)
         if (target) gs_texrender_destroy(target);
     for (gs_texrender_t*& target : ctx->programFxTr)
         if (target) gs_texrender_destroy(target);
+    for (gs_texrender_t*& target : ctx->layerFxTr)
+        if (target) gs_texrender_destroy(target);
+    if (ctx->layerSceneTr) gs_texrender_destroy(ctx->layerSceneTr);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 

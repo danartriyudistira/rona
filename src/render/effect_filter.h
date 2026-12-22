@@ -17,9 +17,16 @@ namespace rona::render {
 /// load, next to the other native sources.
 void registerEffectFilter();
 
-/// Makes the OBS source render exactly `effects`, in order. Filters are created, updated or
+/// Makes the OBS source render exactly `effects`, in order, as OBS source filters. Used for
+/// clip effects positioned BEFORE the clip transform (image -> effect -> transform): OBS
+/// applies source filters before the scene-item transform. Filters are created, updated or
 /// removed only when the chain changes; the check is O(effects) per frame.
+void syncClipEffects(obs_source_t* source, const core::Effect* effects, size_t count);
 void syncClipEffects(obs_source_t* source, const std::vector<core::Effect>& effects);
+
+/// Drops the cached filter-chain signature for a source before it is destroyed, so a new
+/// source allocated at the same address is always synced from scratch.
+void forgetClipEffects(obs_source_t* source);
 
 #if defined(RONA_HAVE_OBS)
 /// Runs a chain of effects over `input` into two scratch render targets and returns the

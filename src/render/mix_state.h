@@ -133,6 +133,9 @@ struct MixState {
     PreviewState preview;
     double time = 0.0;
     float beat = 0.0f;
+    /// Global transport pause (Layer Control play/pause/stop). Freezes every active clip,
+    /// the BPM clock and the engines without editing the clips' own direction property.
+    bool transportPaused = false;
     int activeColumn = -1;
     int queuedColumn = -1;
     double queuedColumnBeat = 0.0;
@@ -208,6 +211,7 @@ struct MixView {
     float comp_master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
+    bool transport_paused = false;
     bool any_solo = false;
     uint64_t reset_generation = 0;
     std::vector<core::Effect> comp_effects;
@@ -223,6 +227,7 @@ inline MixView takeView(MixState& state) {
     MixView view;
     view.time = state.time;
     view.beat = state.beat;
+    view.transport_paused = state.transportPaused;
     view.reset_generation = state.resetGeneration;
     view.composition_fft = state.compositionFft;
     view.external_fft = state.externalFft;
@@ -301,6 +306,7 @@ struct ProgramView {
     float comp_master = 1.0f;
     double time = 0.0;
     float beat = 0.0f;
+    bool transport_paused = false;
     bool any_solo = false;
     std::vector<core::Effect> comp_effects;
     std::array<float, 8> dashboard{};
@@ -315,6 +321,7 @@ inline ProgramView takeProgramView(MixState& state) {
     ProgramView view;
     view.time = state.time;
     view.beat = state.beat;
+    view.transport_paused = state.transportPaused;
     view.composition_fft = state.compositionFft;
     view.external_fft = state.externalFft;
     if (!state.program.valid) return view;
@@ -414,6 +421,7 @@ struct PreviewView {
     uint64_t generation = 0;
     double time = 0.0;
     float beat = 0.0f;
+    bool transport_paused = false;
     uint64_t reset_generation = 0;
     std::array<float, 8> dashboard{};
     float crossfader_phase = 0.5f;
@@ -429,6 +437,7 @@ inline PreviewView takePreview(MixState& state) {
     view.generation = state.preview.generation;
     view.time = state.time;
     view.beat = state.beat;
+    view.transport_paused = state.transportPaused;
     view.reset_generation = state.resetGeneration;
     view.composition_fft = state.compositionFft;
     view.external_fft = state.externalFft;

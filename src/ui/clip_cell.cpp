@@ -56,14 +56,14 @@ bool hasClipMime(const QMimeData* mime) {
 }
 
 QColor kindColor(const QString& kind) {
-    if (kind == QStringLiteral("MIDI")) return QColor("#80FFD2");
-    if (kind == QStringLiteral("GEN")) return QColor("#BF5AF2");
-    if (kind == QStringLiteral("IMG")) return QColor("#FF375F");
-    if (kind == QStringLiteral("VID")) return QColor("#FF9F0A");
-    if (kind == QStringLiteral("CAM")) return QColor("#FF6961");
-    if (kind == QStringLiteral("SYP")) return QColor("#5E5CE6");
-    if (kind == QStringLiteral("RTR")) return QColor("#30D158");
-    return QColor("#C8C8C8");
+    if (kind == QStringLiteral("MIDI")) return ui::themedColor("#80FFD2");
+    if (kind == QStringLiteral("GEN")) return ui::themedColor("#BF5AF2");
+    if (kind == QStringLiteral("IMG")) return ui::themedColor("#FF375F");
+    if (kind == QStringLiteral("VID")) return ui::themedColor("#FF9F0A");
+    if (kind == QStringLiteral("CAM")) return ui::themedColor("#FF6961");
+    if (kind == QStringLiteral("SYP")) return ui::themedColor("#5E5CE6");
+    if (kind == QStringLiteral("RTR")) return ui::themedColor("#30D158");
+    return ui::themedColor("#C8C8C8");
 }
 
 } // namespace
@@ -77,7 +77,7 @@ ClipCell::ClipCell(QWidget* parent) : QWidget(parent) {
     nameEdit_ = new QLineEdit(this);
     nameEdit_->setGeometry(0, metrics::kThumbHeight, metrics::kCellWidth,
                            metrics::kTitleHeight);
-    nameEdit_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(nameEdit_, QStringLiteral(
         "QLineEdit{background:#101210;color:#FFFFFF;border:1px solid #80FFD2;"
         "font-size:12px;padding-left:4px;}"));
     nameEdit_->hide();
@@ -188,11 +188,11 @@ void ClipCell::paintEvent(QPaintEvent*) {
         static const char* kTagColors[] = {"#FF453A", "#FF9F0A", "#FFD60A", "#30D158",
                                            "#80FFD2", "#0A84FF", "#BF5AF2", "#FF375F"};
         painter.fillRect(QRect(4, 3, metrics::kCellWidth - 8, 2),
-                         QColor(kTagColors[std::clamp(colorTag_ - 1, 0, 7)]));
+                         ui::themedColor(kTagColors[std::clamp(colorTag_ - 1, 0, 7)]));
     }
 
-    if (dropActive_) painter.fillRect(thumb, QColor("#10201E"));
-    else if (hover_) painter.fillRect(thumb, QColor(255, 255, 255, 10));
+    if (dropActive_) painter.fillRect(thumb, ui::themedColor("#10201E"));
+    else if (hover_) painter.fillRect(thumb, ui::themedColor(QColor(255, 255, 255, 10)));
 
     // Borders: error > queued > playing; selected adds a white outline when it is not
     // already the preview (the preview uses the green title bar).
@@ -240,7 +240,7 @@ void ClipCell::paintEvent(QPaintEvent*) {
         const QFontMetrics bfm(badgeFont);
         const int badgeWidth = bfm.horizontalAdvance(kind_) + 6;
         const QRect badge(thumb.x() + 4, thumb.y() + 3, badgeWidth, 12);
-        painter.fillRect(badge, QColor(0, 0, 0, 158));
+        painter.fillRect(badge, ui::themedColor(QColor(0, 0, 0, 158)));
         painter.setPen(kindColor(kind_));
         painter.drawText(badge, Qt::AlignCenter, kind_);
     }

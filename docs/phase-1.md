@@ -2920,3 +2920,750 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 - **Inline code pages had no scroll channel**: `serveCode` now injects the scroll script inline, `serveEvents` accepts tokens from both `g_entries` (file pages) and `g_code` (code pages), and `serves()` includes code pages. `scrollScript` now handles document scrolling, `overflow:hidden` layers (root/body scrollTop), inner scroll containers, and waits for DOMContentLoaded for the initial value.
 - **Wheel scrolling**: obs-browser's default CSS (`body { ... overflow: hidden; }`) blocked native document scrolling. Rona now supplies an equivalent transparent default CSS without `overflow: hidden` when the clip has no custom CSS (`buildSourceSettings`). For served pages (file + inline code), `InteractWindow` routes wheel input through the SSE channel (`html::scrollBy` -> `scrollByPixels`) so wheel works even with `overflow:hidden`; remote pages keep OBS's native wheel path.
   - Verified interactive wheel: local page `Y=0` -> `Y=120` and content moved; inline code page scrolled to its bottom marker; remote HTTP page scrolled natively.
+
+## Konsistensi theme di semua panel (monochrome default) - selesai
+- **Akar masalah**: selain stylesheet global, banyak panel (Layer Control, MIDI Clip, Audio Clip,
+  Dashboard, Node Editor, Preferences, File Browser, dsb.) memakai `setStyleSheet` berisi warna
+  hex hard-coded dan custom `QPainter` memakai `QColor("#...")` / `QColor(r,g,b)` sendiri, sehingga
+  background tiap panel berbeda dan aksen hijau `#80FFD2` tetap muncul di theme monochrome.
+- **Mapping warna legacy ke token theme** (`src/ui/theme.cpp`): `themedColor()` memetakan warna
+  hard-coded ke token semantik theme aktif (reverse palette + klasifikasi role neutral/accent/
+  queue/preview/error); `themedCss()` memetakan literal `#hex`/`rgb()`/`rgba()` di stylesheet sesuai
+  property (background/color/border) dan selector; `applyStoredStyle()` menyimpan CSS mentah di
+  properti `ronaRawStyle`; `rethemeWidgets()` membangun ulang global QSS + semua widget tersimpan
+  saat `setTheme()` dipanggil sehingga ganti theme live tetap konsisten.
+- **Token background disatukan**: `bg.panel`, `bg.grid`, `bg.cell`, `bg.row`/`bg.rowAlt`,
+  `bg.window`, `bg.panelHeader(Selected)`, `bg.section`, `control.*`, `border.*` diturunkan dari
+  palette panel/header yang sama (`resPanel`, `resRowAlt`, `resWindow`, dst.). Global
+  `QTabWidget::pane` memakai `windowBg`; semua `setStyleSheet` di `src/ui/*.cpp` (kecuali swatch
+  warna pilihan user: tombol kanal RGB, swatch node/clip, color picker Node Editor) memakai
+  `applyStoredStyle`; semua `QColor` hard-coded di custom paint memakai `themedColor`.
+- **Dashboard & editor**: default layout background `#101214` diikuti `bg.window` theme dan warna
+  default control `#80FFD2` diikuti `accent`; syntax highlighter `CodeEditor` me-rebuild warna saat
+  `StyleChange`/`PaletteChange`. Swatch tema di menu View > Theme tetap menampilkan warna asli
+  masing-masing theme.
+- **Verifikasi**: `rona-tests` 3343 assertions / 91 test cases lulus; hook `RONA_THEME=cycle`
+  melaporkan `cycle ok themes=7 current=rona_monochrome accent=#e8e8ec`. Screenshot runtime
+  (default monochrome, Resolume Arena, Cyberpunk Neon) dengan `examples/rona-complete-av-demo.rona`
+  + MIDI Clip panel menunjukkan background panel/Layer Control/MIDI/Composition/Dashboard/Files
+  seragam per theme (mono `#121213`, Arena `#141414`, Cyberpunk `#0D0B14`), header panel
+  `#171719/#171717/#120F1C`, toolbar `#18181A/#1A1A1C/#14111F`; tidak ada blok hijau `#80FFD2`
+  yang tersisa di panel UI monochrome, dan live switch mono -> Arena/Cyberpunk mengganti aksen
+  (hijau/magenta) di panel custom paint.
+
+## Fix video beku saat loop warp sebelum akhir file (`media_source.cpp`) - selesai
+- **Gejala**: video dari file H.264/AAC standar (`kayyisa.mp4`, 1280x720 24 fps 10 s) beku di satu frame setelah loop warp (mis. 16 beat @ 114 BPM = 8,42 s, sebelum EOF 10 s), sementara audio warp tetap berjalan/looping.
+- **Akar masalah**: saat playhead warp mundur ke awal loop, `mediaTick()` meminta seek tanpa mengosongkan antrean frame. Decoder thread sedang menunggu di `pushFrame()` karena antrean penuh (16 frame), sehingga tidak pernah bangun untuk memproses `seekRequestNs`; `decoded/presented` menjadi 0 selamanya. Loop di EOF tidak terkena karena antrean sudah kosong.
+- **Fix**: `requestSeek` di `mediaTick()` mengosongkan antrean (recycle buffer ke pool), memasang `seekRequestNs` + `seekInFlight` di bawah `queueMutex`, lalu `notify_all()` agar decoder thread bangun dan memproses seek (dipakai jalur reverse dan forward).
+- **Verifikasi**: proyek uji BPM 114, warp 16 beat + trim 2?8 s, decode kembali berjalan 24?25 frame/detik dengan `presented=24` setelah loop (`jumpmax?8400 ms`), tidak lagi `decoded=0 presented=0`; `rona-tests` 3343 assertions / 91 test cases lulus.
+- **Catatan**: selama Warp aktif, panjang loop mengikuti Start/End di tab Warp; trim In/Out di tab Sample belum memotong warp cache/loop.
+
+## Efek Remove Background (Key) - selesai
+- **Katalog**: `remove_bg` / label **Remove Background** / kategori **Key** (`src/core/effect_catalog.cpp`),
+ 6 parameter: `hue` (Key Hue 0-360?), `tolerance`, `softness`, `spill` (Spill Suppress),
+ `auto` (Auto Backdrop: 0 = Hue manual, 1 = sampel warna border), `shadow` (Dark Cut / luma).
+ Preset: **Auto Backdrop**, **Green Screen**, **Blue Screen**, **Dark Studio**, **White Backdrop**.
+- **Shader** (`src/render/effect_filter.cpp`, `fx_kind=9`): mode Hue memakai chroma key
+ YCbCr (selisih sudut hue + kekurangan saturasi, sehingga bayangan/highlight green screen
+ tetap ter-key); mode Auto mengambil rata-rata 8 titik border sebagai warna background lalu
+ menghitung jarak RGB. Output alpha = matte lembut (`smoothstep`) sehingga layer di bawah
+ terlihat; ada spill suppression (desaturasi ke luma di area dekat key) dan dark cut opsional.
+- **Verifikasi**: proyek uji dua layer (video green-screen merah di atas test pattern) ? background
+ hijau hilang dan test pattern bawah terlihat di Composition Monitor; preset Auto Backdrop juga
+ menghapus green screen; preset Dark Studio menguji video `kayyisa.mp4` di atas test pattern
+ (subjek terlihat, latar gelap sebagian transparan; akurasi bergantung kontras subjek/latar).
+ `rona-tests`: 3500 assertions / 92 test cases lulus (termasuk spec/preset/round-trip JSON).
+- **Pakai**: Effects browser ? **Remove Background** ? pilih preset atau drag ke clip/layer/
+ composition. Atur Tolerance (atau Softness) jika tepi belum bersih; untuk green screen pilih
+ preset **Green Screen** lalu sesuaikan Key Hue bila warna screen tidak standar.
+
+## Bugfix lanjutan: waveform Audio Clip masih hijau di theme monochrome - selesai
+- **Gejala**: di theme Rona Monochrome, waveform pada panel Audio Clip masih tampil hijau
+  (dan envelope/playhead berwarna) meskipun panel lain sudah monokrom.
+- **Penyebab**: dua warna custom-paint ditulis sebagai komponen hex numerik
+  `QColor(0x80, 0xFF, 0xD2, 155)` dan `QColor(0x9B, 0xFF, 0xDF, 215)` di
+  `AudioWaveformCanvas::paintEvent`, sehingga lolos dari konversi `themedColor()` sebelumnya.
+- **Fix**: kedua warna dibungkus `ui::themedColor(QColor(...))`, mengikuti token accent theme
+  aktif (monochrome menjadi abu-abu terang) dengan alpha tetap.
+- **Verifikasi**: screenshot runtime monochrome panel Audio Clip: 0 piksel kehijauan pada area
+  waveform; `rona-tests` 3500 assertions / 92 test cases lulus.
+
+## Urutan clip effects setelah transform (image -> transform -> effect -> output) - selesai
+- **Masalah**: clip/layer effects dipasang sebagai OBS source filter pada source gambar,
+  sehingga diproses sebelum scene-item transform (efek "di dalam image"): clip yang di-scale/
+  rotate/geser memproses efek pada ruang sumber lalu hasilnya ditransform, bukan
+  `image -> transform -> effect -> output` seperti node graph.
+- **Fix** (`src/render/composition_source.cpp`):
+  - Saat ada clip/layer effect aktif, layer dirender lewat pipeline baru: item yang sudah
+    ditransform (posisi/scale/rotate/anchor/opacity) dirender terisolasi ke target transparan
+    seukuran canvas, lalu `evaluateEffectChain(clip.effects + layer.effects)` dijalankan
+    sebagai pass GPU penuh (`applyEffectChain`), baru dikomposit ke accumulator dengan blend
+    mode layer/clip. Tanpa efek, jalur scene OBS langsung tetap dipakai (fast path).
+  - Berfungsi di Composition canvas, Program snapshot, Selection/Preview Monitor, dan thumbnail.
+  - Custom layer blend diperluas ke semua mode (Normal/Add/Screen/Multiply/Overlay/Difference/
+    Lighten/Darken/Subtract) + memperbaiki `ViewProj` shader blend yang sebelumnya tidak di-set;
+    konversi alpha premultiplied (scene) vs straight (hasil effect chain) ditangani di shader.
+  - Remove Background mode Auto kini hanya merata-rata sampel opaque border (fallback grid 3x3
+    bila clip yang ditransform tidak menyentuh border canvas).
+- **Verifikasi**: proyek uji Mirror pada clip green-screen yang di-scale 40%, digeser ke kiri-atas,
+  dan dirotasi 15 derajat menghasilkan 4 salinan cermin dari clip yang sudah ditransform (bukan
+  1 clip bercermin internal); Remove Background (Green Screen & Auto) + transform 40%/rotasi
+  menampilkan hanya kotak merah kecil di atas test pattern; Composition, Selection preview, dan
+  thumbnail tetap benar; `rona-tests` 3500 assertions / 92 test cases lulus.
+
+## Effect Mask untuk clip video (bentuk prosedural + file SVG/gambar) - selesai
+- **Masalah**: clip video belum punya masking bentuk (Circle/Rectangle/Linear) maupun mask dari
+  file SVG/PNG; Remove Background hanya keying warna.
+- **Model** (`src/core/model.h/.cpp`): `Effect::mask_path` (string). Diserialisasi sebagai
+  `"mask_path"` hanya bila tidak kosong, sehingga file proyek lama tetap sama.
+- **Katalog** (`src/core/effect_catalog.cpp`): `kind="mask"`, label `Mask`, kategori `Mask`,
+  8 parameter: `shape` (0 None, 1 Circle, 2 Rectangle, 3 Linear), `x`/`y` (-100..100 =
+  -50%..+50% lebar/tinggi dari tengah; 100 = tepi canvas), `size` (0..200%), `ratio`
+  (0.1..4, melebarkan X dan menyempitkan Y), `feather` (0..100%), `angle` (0..360, arah
+  linear wipe), `invert` (0/1). Preset: Circle, Rectangle, Linear Wipe, SVG / Image Shape,
+  Invert.
+- **Shader** (`src/render/effect_filter.cpp`, `fx_kind == 10`): menghitung mask prosedural
+  lingkaran/elips, persegi, atau linear wipe (soft edge smoothstep), mengalikannya dengan
+  mask file bila ada, lalu invert; piksel di luar mask menjadi transparan sehingga layer
+  bawah terlihat. File mask di-rasterisasi dengan Qt (`QSvgRenderer` untuk `.svg`, `QImage`
+  untuk PNG/JPG/BMP/WebP) lalu diunggah ke tekstur GPU; cache per path+size+mtime (LRU 8)
+  sehingga mengganti/mengedit file langsung terlihat tanpa restart. File mask di-contain
+  di tengah canvas dengan aspek aslinya; mode otomatis memakai alpha jika gambar punya
+  transparansi (SVG shape/PNG alpha) dan luminansi jika opaque (mis. bentuk hitam di atas
+  putih: hitam = tersembunyi, putih = terlihat). File hilang ? mask file diabaikan.
+  Shader dipecah menjadi beberapa string literal karena batas 16 KB MSVC.
+- **Urutan**: sebagai clip/layer effect, Mask berjalan setelah transform clip
+  (image -> transform -> effect -> output); koordinat bentuk mengacu pada canvas penuh.
+  Berlaku di Composition, Program snapshot, Selection/Preview Monitor, dan thumbnail.
+- **UI** (`src/ui/main_window.cpp`, `buildEffectScopeStack`): kartu Mask memakai combo
+  `Shape` (None (mask file only) / Circle / Rectangle / Linear Wipe), slider parameter,
+  baris `Mask file: <nama>` (menandai `(missing)` bila hilang), tombol `Browse SVG / Image...`
+  (saat memilih file, Shape None/Circle otomatis diubah ke None agar file menentukan bentuk;
+  Rectangle/Linear dikombinasikan dengan file) dan `Clear` (mengembalikan Shape ke Circle
+  bila tadi None).
+- **Verifikasi**: proyek uji berisi clip green-screen di atas test pattern: Circle + feather,
+  Rectangle (X/Y/ratio/feather), Linear wipe (angle 0 / angle 90 + invert), Invert;
+  SVG bintang transparan (alpha, orientasi benar), SVG putih+hitam opaque (luma + contain),
+  SVG 4:1 (contain di tengah), PNG ring; clip di-transform 40% + rotasi 15? + Circle
+  menghasilkan irisan clip dengan lingkaran di canvas (mask setelah transform); kombinasi
+  Rectangle ? SVG luma; kartu Mask tampil benar di Clip inspector; `rona-tests`
+  3621 assertions / 93 test cases lulus.
+
+## SVG Editor untuk effect Mask (membuat shape custom di browser SVG-Edit) - selesai
+- **Fitur**: kartu effect Mask sekarang punya tombol **Edit SVG...** yang membuka editor SVG
+  yang sama dengan node `svg` di Node Editor (SVG-Edit MIT di browser lewat jembatan live
+  `scripts/launch-svg-live.ps1` + `tools/svg_live_server.py`). Pengguna bisa menggambar
+  shape mask custom langsung di browser; setiap perubahan disimpan live ke file mask dan
+  clip langsung ter-mask tanpa restart.
+- **Perilaku tombol** (`src/ui/main_window.cpp`, `buildEffectScopeStack`):
+  - Jika `mask_path` sudah menunjuk file `.svg` yang ada (termasuk live file sebelumnya),
+    file itu dibuka dan diedit di tempat (path tidak berubah).
+  - Jika belum ada mask SVG (kosong atau mask raster PNG/JPG), dibuat live file baru
+    `mask-<uuid>.svg` di `%APPDATA%\Rona\Rona\svg-live` berisi starter shape: bintang
+    putih di latar transparan (`viewBox 0 0 1000 1000`). Shape otomatis menjadi `None (mask
+    file only)` (bila tadinya None/Circle) sehingga gambar SVG yang menentukan mask; klik
+    berikutnya memakai ulang live file yang sama.
+  - Jendela editor dibuka dengan latar papan catur (`bkgd=chessboard`, hanya tampilan
+    editor, tidak ikut tersimpan di SVG) supaya shape putih di dokumen transparan terlihat
+    saat digambar. Transparan = tersembunyi, area tergambar = terlihat (mode alpha).
+- **Helper bersama** (`src/ui/svg_live_editor.h/.cpp`): `svgLiveEditorDir()`,
+  `newLiveSvgFilePath()`, `writeLiveSvgFile()`, `launchSvgLiveEditor(liveFile, parent,
+  background)`. Menulis live file secara atomik (QSaveFile) hanya bila isinya berbeda,
+  mencari `scripts/launch-svg-live.ps1` dengan menelusuri folder induk dari folder exe,
+  lalu menjalankan PowerShell detached. `NodeEditorWindow::editSvg` di-refactor memakai
+  helper yang sama (perilaku node tidak berubah).
+- **Bridge/browser**: `scripts/launch-svg-live.ps1` menerima parameter `-Background` dan
+  menambahkan `&bkgd=...` ke URL; `tools/svg_live_host.html` membaca `bkgd` lalu memanggil
+  `editor.setBackground(...)` setelah editor siap. Renderer membaca ulang file mask saat
+  ukuran/mtime berubah (cache tekstur GPU yang sudah ada), jadi POST live dari editor
+  langsung tampil.
+- **Verifikasi**:
+  - UI otomatis (klik tombol Edit SVG... pada clip dengan Mask Circle tanpa file): live file
+    `mask-*.svg` dibuat berisi bintang putih; Composition Monitor berubah dari lingkaran ke
+    mask bintang; kartu menampilkan `Mask file: mask-<uuid>.svg`; script launcher dipanggil
+    dengan `-File <live> -Port 18400 -Background chessboard` dan cwd root repo.
+  - Klik Edit SVG... kedua kali memakai path live yang sama (tidak membuat file baru).
+  - Jembatan live asli (`tools/svg_live_server.py`) diuji di port terpisah: `GET
+    /rona-live.html?...&bkgd=chessboard` 200, `GET /api/svg` mengembalikan dokumen, `POST
+    /api/svg` menulis SVG bingkai persegi; Composition Monitor langsung menampilkan mask
+    bingkai.
+  - Halaman editor di-render dengan Edge headless (`rona-live.html?...&bkgd=chessboard`):
+    latar papan catur tampil dan bintang putih terlihat di SVG-Edit.
+  - `rona-tests`: 3621 assertions / 93 test cases lulus.
+
+## Effect Drop Shadow (clip/layer/komposisi + node editor) - selesai
+- **Effect clip** (`src/core/effect_catalog.cpp`, `src/render/effect_filter.cpp`): kind
+  `drop_shadow`, label `Drop Shadow`, kategori `Stylize`, 7 parameter: `offset_x`/`offset_y`
+  (-50..50% lebar/tinggi canvas; positif = kanan/bawah), `blur` (0..30% sisi terpendek canvas,
+  radius bayangan), `opacity` (0..1), `red`/`green`/`blue` (0..1 warna bayangan). Preset:
+  Soft Black, Hard Offset, Deep Shadow, Long Shadow, White Glow, Neon Cyan, Neon Pink.
+- **Renderer GPU**: `applyEffectChain` menjalankan drop shadow sebagai 3 pass pada shader
+  khusus `kDropShadowSource` (di-compile di `registerEffectFilter`): (1) shift offset +
+  Gaussian blur horizontal 13 tap, (2) Gaussian blur vertikal 13 tap, (3) composite bayangan
+  berwarna di belakang source. Nilai blur scalar disimpan di channel alpha texture antara
+  supaya pass vertikal benar; piksel di luar canvas tidak menghasilkan bayangan. Alpha output
+  `outA = srcA + shadowA*(1-srcA)`; `Mix` mem-blend source vs hasil. Dua scratch texrender
+  (`g_shadowBlurA/B`) dipakai untuk pass blur. Karena clip effect berjalan setelah transform
+  clip, bayangan mengikuti silhouette clip yang sudah ditransform/di-mask (Mask/Remove
+  Background) dan area transparan menampilkan layer di bawahnya. Clip opaque penuh canvas
+  tidak menampilkan bayangan (tertutup clip).
+- **Node Editor** (`src/core/node_graph.cpp`, `src/render/node_graph_source.cpp`,
+  `src/ui/node_editor_window.cpp`): node visual `drop_shadow` ("Drop Shadow") dengan input
+  Texture `in` (ditambah input Float otomatis untuk tiap parameter: offset_x, offset_y, blur,
+  opacity, dst.) dan output Texture. Renderer CPU `renderDropShadowNode`: alpha source
+  di-shift, didownsample (factor 1/2/4/6 sesuai blur), di-blur Gaussian separable, lalu
+  dicomposite sebagai premultiplied ARGB32 di belakang source; scratch memakai
+  `VisualRenderPool::shadowScratchA/B`. `nodeGraphIsStatic` mengenali `drop_shadow` sebagai
+  node statis (ikut input). Kartu node di editor menampilkan thumbnail silhouette + bayangan.
+- **Verifikasi**: `rona-tests` 3879 assertions / 94 test cases lulus (test baru: spec effect +
+  preset + node spec + compile graph Shape -> Drop Shadow -> Output + static check).
+  Runtime screenshot: clip effect Soft Black (bayangan lembut kanan-bawah), Hard Offset
+  (bayangan keras), Neon Cyan (glow), dan clip full-frame opaque (tidak berubah); node graph
+  Shape -> Drop Shadow -> Output untuk Soft Black, Pink Glow, dan Hard Offset; Node Editor
+  menampilkan kartu `Drop Shadow` dengan 7 parameter (Offset X/Y %, Blur %, Opacity, Shadow
+  R/G/B) dan thumbnail bayangan.
+
+## Pipeline clip effect + Transform yang bisa di-drag-reorder - selesai
+- **Model** (`src/core/model.h/.cpp`): `Clip::pre_transform_count` = jumlah entri awal
+  `clip.effects` yang berjalan SEBELUM transform. `0` = urutan lama (image -> transform ->
+  effects); `N` = semua effect sebelum transform; nilai di-clamp ke `effects.size()` lewat
+  `clipPreTransformCount()`. Disimpan sebagai `"pre_transform_count"` hanya jika > 0 sehingga
+  proyek lama tetap sama. Urutan pipeline: `image -> effects[0..pre) -> transform ->
+  effects[pre..] -> layer effects -> output`.
+- **Renderer** (`src/render/composition_source.cpp`, `src/render/effect_filter.cpp`):
+  - Effect di depan Transform dipasang sebagai OBS source filter `rona_fx` pada source clip
+    (`syncClipEffects(source, clip.effects.data(), pre)`), sehingga OBS menerapkannya
+    sebelum scene-item transform: gambar sudah ter-mask/ter-effect lalu di-scale/rotate/geser.
+    Effect setelah Transform tetap lewat pipeline isolasi `applyEffectChain` seperti
+    sebelumnya. Sinkronisasi pre-filter dilakukan di renderCanvas, renderProgramCanvas,
+    renderPostFxLayers, renderSelectionCanvas, drawPreview, dan captureThumb.
+  - `fxRender` (filter) kini mem-pre-multiply output (`premultiply_output`), mendukung Mask
+    (uniform mask) dan Drop Shadow single-pass (`fx_kind == 11`, 25-tap disc Gaussian), serta
+    cache signature menyertakan `mask_path`; `forgetClipEffects()` dipanggil sebelum source
+    di-release agar pointer source yang dipakai ulang selalu disinkron ulang.
+  - Clip node graph (`rona_nodes`) dengan pre-effect merender graph tanpa transform internal
+    lalu memakai scene-item transform biasa (karena source filter OBS berjalan sebelum
+    transform item); tanpa pre-effect tetap memakai transform internal seperti sebelumnya.
+  - Urutan effect dievaluasi per segmen; `hasRenderableEffects`/`layerHasPostTransformEffects`
+    hanya menghitung effect setelah Transform + layer effects untuk memilih pipeline isolasi.
+- **UI** (`src/ui/main_window.cpp`): panel Clip (media maupun sumber generik) kini memakai
+  satu stack **Effects** berisi kartu Transform (judul `Transform`, tombol `P` reset, grip
+  `≡`) di antara kartu-kartu effect sesuai urutan eksekusi. Header stack menampilkan
+  `N effect + Transform - drag to reorder` dan tombol `Add effect...`.
+  - **Drag & drop**: `EffectStackReorder` memulai `QDrag` dari header kartu (judul/grip),
+    container stack menampilkan garis indikator posisi sisip dan menghitung indeks sisip dari
+    posisi kursor; drop memanggil callback reorder yang menulis ulang `clip.effects` +
+    `pre_transform_count` lewat `updateClipProps` lalu refresh. Contoh: Mask yang awalnya di
+    bawah Transform di-drag ke atas Transform -> pipeline menjadi image -> mask -> transform
+    -> output. Berlaku juga untuk stack effect layer & komposisi (tanpa kartu Transform).
+  - Context menu header tetap menyediakan Move up / Move down dalam urutan visual yang sama
+    (termasuk melewati Transform), dan tombol X menghapus effect sambil menyesuaikan
+    `pre_transform_count`. Hook uji `RONA_FX_TEST_REORDER=1` memindahkan effect pertama di
+    bawah Transform ke atasnya lewat jalur commit yang sama dengan drop.
+- **Verifikasi**: `rona-tests` 3893 assertions / 95 test cases lulus (test round-trip
+  `pre_transform_count`, clamp, dan default lama). Runtime screenshot: proyek dengan Mask
+  sebelum Transform (pre_transform_count=1) menampilkan lingkaran kecil yang ikut
+  di-scale/dirotasi (mask di source space lalu ditransform), sedangkan Mask setelah Transform
+  menampilkan potongan lingkaran besar di canvas; Drop Shadow sebelum vs sesudah Transform;
+  kombinasi Mask + Drop Shadow sebelum Transform; Selection/Preview Monitor ikut menampilkan
+  hasil pre-mask; hook `RONA_FX_TEST_REORDER` pada proyek Mask-pos-transform mengubah output
+  Composition Monitor menjadi hasil pre-mask dan kartu Mask berpindah di atas kartu Transform
+  pada Clip inspector. Kartu Transform + stack tampil di Clip inspector klip media dan klip
+  node graph.
+
+## Collapse kartu effect / Transform untuk mempermudah reorder - selesai
+- **UI** (`src/ui/main_window.cpp`): setiap kartu effect (clip/layer/komposisi) dan kartu
+  Transform kini punya tombol panah collapse/expand di kiri header (sebelum grip `≡`).
+  Klik header kartu tanpa drag (di area judul/grip) juga men-toggle collapse; drag tetap
+  memulai reorder. Saat collapsed hanya header yang tampil (body widget disembunyikan),
+  sehingga stack menjadi ringkas dan kartu mudah di-drag melewati kartu lain, termasuk
+  melewati Transform.
+- **In-place**: collapse/expand hanya mengganti visibilitas body dan arah panah (tanpa
+  rebuild inspector), sehingga posisi scroll tidak melompat dan state kartu lain tidak
+  terganggu. Status collapse effect disimpan di `Effect::collapsed` (UI-only: tidak
+  diserialisasi dan diabaikan oleh `operator==`, jadi tidak mengotori undo/proyek);
+  status collapse Transform disimpan di `MainWindow::transformStackCollapsed_` (reset saat
+  memilih clip lain). Status collapse tetap bertahan saat inspector di-rebuild (mis. setelah
+  reorder/preset) karena tersimpan di data effect / member MainWindow.
+- **Stabilitas drag controller**: `EffectStackReorder` sekarang di-parent ke host yang
+  berumur panjang (bukan ke container stack) dan punya `detach()`/`isAlive()`; controller
+  milik container lama di-detach dan dihapus saat rebuild berikutnya. Ini memperbaiki crash
+  use-after-free saat container stack dihapus oleh rebuild dan lambda collapse yang menangkap
+  pointer `EffectStackTransform` lokal pemanggil (kini nilai callback/state disalin ke nilai).
+- **Verifikasi**: `rona-tests` 3899 assertions / 96 test cases lulus (test baru: `collapsed`
+  tidak mempengaruhi equality/serialisasi). Runtime UI otomatis (klik pada band header
+  terdeteksi): klik header Transform dan panah collapse sama-sama menyembunyikan body
+  Transform (header Bright.Contrast naik ke bawah header Transform) lalu expand kembali;
+  scroll tetap di tempat; collapse kartu Drop Shadow menyembunyikan semua slider-nya dan
+  menampilkan panah collapsed; proses tetap hidup tanpa crash. Hook `RONA_FX_TEST_REORDER`
+  tetap bekerja.
+
+## Splash screen 20% layar + View -> About RONA (tampil saat aplikasi berjalan) - selesai
+
+- **Ukuran splash 20% layar**: `SplashScreen` (`src/ui/splash_screen.{h,cpp}`) mengambil
+  `availableGeometry()` layar target (argumen `QScreen*` atau primary screen) dan
+  menghitung `scale = min(availW * 0.20 / 1376, availH * 0.20 / 768)` lalu
+  `setFixedSize(w, h)` dan center di available geometry. Tidak ada clamp minimum 640 lagi;
+  di workarea 1920x1048 hasilnya 376x210 (19.6% x 20.0%), rasio artwork tetap.
+  Digunakan untuk splash startup maupun About.
+- **About mode**: `SplashScreen::setAboutMode(true)` menghentikan auto-fade di `tick()`,
+  mengganti spinner footer dengan marker statis, dan menampilkan hint
+  "Klik atau Esc untuk menutup" di kanan atas. Klik di mana saja (selain tombol
+  "Buka Repo") atau Esc/Enter/Space langsung `dismiss()`; `beginFade()` menyalakan lagi
+  `animTimer_` bila sudah dihentikan oleh selesainya update check, sehingga window
+  benar-benar tertutup. `setUpdateInfo()` menghentikan `animTimer_` setelah state update
+  selesai (Idle/Checking -> stop), jadi kartu About tidak beranimasi setelah settle.
+- **Menu View**: `MainWindow::showAboutSplash()` + action `About RONA...`
+  (objectName `aboutRonaAction`) setelah `Reset layout` + separator. Action membuat
+  `SplashScreen(nullptr, targetScreen)` dengan `WA_DeleteOnClose`, mode About, status
+  "Tentang RONA AV Sequencer", dan `UpdateChecker` anak splash yang memanggil `check()`
+  lalu meneruskan `infoChanged` ke `setUpdateInfo`. Bila About sudah terbuka, action hanya
+  me-raise/mengaktifkan window yang ada (single instance lewat `QPointer<SplashScreen>
+  aboutSplash_`).
+- **Verifikasi**: build sukses; `rona-tests` 3899 assertions / 96 test cases lulus.
+  Runtime UI (hook `RONA_TEST_ABOUT=1` memicu action View -> About via QTimer):
+  window `RONA AV Sequencer` muncul 376x210 di tengah workarea (posisi 771,418; 19.6% x
+  20.0%), tetap terbuka >7 dtk (tidak auto-fade), kartu update selesai ke state
+  "Info update tidak tersedia" dan frame statis (diff kosong 1 dtk kemudian), Esc dan klik
+  menutup window About (fade selesai) sementara main window tetap hidup. `RONA_SPLASH_CAPTURE`
+  startup tetap 376x210. Duplikat untracked `Splash Screen Background.jpg` di root
+  teridentifikasi identik (SHA-256 sama) dengan `assets/splash.jpg` dan dibiarkan.
+
+## Tombol Play / Pause / Stop sebagai Global Transport - selesai
+
+- **Play / Pause / Stop global**: tombol di Layer Control (`src/ui/main_window.cpp`) tidak
+  lagi hanya menyentuh layer/clip terpilih. `MainWindow::globalTransportStop()` menghentikan
+  semua layer aktif (termasuk clip dari deck lain), membatalkan queue/antrean, me-silence
+  clip aktif, mereset runtime semua layer, dan membekukan preview monitor. Tombol Play
+  setelah stop meluncurkan column terpilih lagi; saat sedang pause Play hanya melanjutkan
+  (playhead tidak di-restart). `globalTransportPause()` menjeda seluruh playback tanpa
+  mengubah properti `direction` clip di model/proyek.
+- **Flag runtime `MixState::transportPaused`**: diteruskan ke `MixView`, `ProgramView`, dan
+  `PreviewView` (`src/render/mix_state.h`). Saat pause: jam BPM (`clock_.advance`) berhenti,
+  antrean/autopilot ditunda, `enforceUiTransport()` mem-pause semua source (native media,
+  node graph, preview, plus clip program Studio), `AudioClipSpec.rate = 0` membekukan voice
+  AudioEngine (termasuk warp), dan track Layer Synth `playing = false` (menahan beat dan
+  melepas note). Resume mengembalikan semuanya dari posisi beku.
+- **Studio mode**: `enforceUiTransport()` sekarang juga memeriksa clip di snapshot program
+  yang tidak ada di runtime live, sehingga pause/stop ikut berlaku untuk output program.
+- **Indikator tombol**: `updateTransportButtons()` menjaga status checked tombol Play/Pause
+  sesuai kondisi layer aktif dan `transportPaused_`.
+- **Verifikasi**: `rona-tests` 3907 assertions / 97 test cases lulus (test baru: flag pause
+  diteruskan ke view mix/program/preview). Runtime UI (project 2 layer aktif, hook sementara
+  dihapus setelah uji): sebelum pause kedua layer aktif; setelah pause posisi media dan beat
+  beku (0.250/0.208, beat 0.923 tetap sama setelah 1.4 dtk); Play melanjutkan kedua layer
+  (beat maju, posisi maju); Stop membuat `activeLayers=0` untuk kedua layer dan preview
+  `direction=2`; Play lagi memulai column terpilih dan kedua layer kembali aktif/berjalan.
+
+## Perbaikan teks terpotong pada BPM dan parameter lain (audit clipping) - selesai
+
+- **BPM terpotong**: `QDoubleSpinBox` BPM di toolbar (`bpmBox_`) dan Layer Control (`transportBpm`)
+  sebelumnya `setFixedWidth(72/74)`; dengan QSS global `padding: 2px 6px` + tombol spin
+  up/down, area `QLineEdit` internal hanya ~37px sehingga "120,0" terpotong. Keduanya
+  dilebarkan ke 92px; sekarang "120,0" / "300,0" tampil penuh di kedua lokasi.
+- **Audit widget runtime** (hook sementara, sudah dihapus): membandingkan lebar teks
+  (`fontMetrics`) dengan area `QLineEdit` internal spinbox / area combo / label / tombol
+  pada semua dock + Clip inspector dengan 5 effect (`bright_contrast`, `cloner`, `remove_bg`,
+  `mask`, `drop_shadow`). Hasil awal menemukan: 2 BPM spinbox, tombol `RESYNC` terpotong
+  jadi "...", label metadata file di Audio Clip Panel (elide manual belum ada), serta 13
+  label parameter ModSlider terpotong (mis. "Clones / Columns", "Spill Suppress",
+  "Auto Backdrop (0 Hue / 1 Border)", "Aspect Ratio", "Offset X (%)").
+- **Perbaikan**:
+  - Tombol `RESYNC` di Layer Control dilebarkan 30 -> 64px (tidak lagi "..."),
+  - `ModSlider::setLabel()` menghitung lebar judul dari font: kolom standar 88px agar
+    sejajar, label panjang boleh sampai 170px, elide + tooltip sebagai fallback;
+    `valueEdit_` 48 -> 54px,
+  - field parameter numerik yang sempit dilebarkan: Resolume OSC/Web port 68 -> 84px,
+    fallback layers 58 -> 76px, columns 64 -> 84px; MIDI Out channel combo 58 -> 72px,
+    MIDI Out offset spin 68 -> 92px (main window + MIDI Clip panel); Clip In/Out spin
+    84 -> 104px; label nilai CompactRow 44 -> 52px dan label durasi/transisi 48 -> 56px,
+  - label metadata Audio Clip Panel (`infoLabel_`) memakai `ElidedLabel` baru
+    (`src/ui/elided_label.h`): teks di-elide sesuai lebar dengan tooltip teks penuh.
+- **Verifikasi**: build sukses; `rona-tests` 3907 assertions / 97 test cases lulus. Audit
+  ulang (semua dock + FX) melaporkan 0 widget terpotong. Screenshot memastikan BPM toolbar
+  & Layer Control menampilkan "120,0" penuh, tombol RESYNC utuh; smoke test aplikasi
+  berjalan tanpa crash.
+
+## Splash screen diperbesar ke 30% layar - selesai
+
+- Mengikuti feedback splash terlalu kecil, fraksi ukuran dinaikkan dari 20% menjadi 30%
+  (`kSplashScreenFraction = 0.30` di `src/ui/splash_screen.cpp`) dengan rumus yang sama
+  (`scale = min(availW*0.30/1376, availH*0.30/768)`, rasio artwork 1376x768, center di
+  available geometry). Di workarea 1920x1048 hasilnya 563x314 (29.3% x 30.0%).
+  Splash startup dan About (View -> About RONA) memakai ukuran yang sama.
+
+## Pindah transport strip ke header + hapus duplikat menu - selesai
+
+- Seluruh strip transport yang sebelumnya berada di bawah Layer Control (`layerTransport`
+  di dalam dock Layer Control: Play/Pause/Stop global, BPM, nudge -, +, /2, x2, TAP,
+  RESYNC, metronome, beat dots, undo/redo, FFT GAIN) dipindahkan ke toolbar header utama
+  (`QToolBar "Main"`) di `src/ui/main_window.cpp`.
+- Duplikat dihapus: kontrol BPM lama di header (tombol -/+ BPM, spinbox BPM kedua, nudge
+  -, +, dan TAP kedua) dihapus; sekarang hanya ada satu `bpmBox_` (dipakai semua handler
+  project/BPM) plus satu set tombol transport. Baris transport di dalam dock Layer Control
+  dihapus beserta `centralLayout->addLayout(layerTransport)`.
+- Urutan header sekarang: Rona/alpha/nama komposisi | Play Pause Stop | BPM | - + | /2 x2
+  TAP RESYNC | metronome | beat dots | Quantise + Layer + Add Media | spacer | Undo Redo
+  FFT GAIN | Output Fullscreen Settings.
+- Verifikasi: kompilasi sukses, runtime UI (binary verifikasi) header menampilkan strip
+  lengkap sekali saja tanpa duplikat, dock Layer Control langsung berisi grid + Deck bar
+  tanpa baris transport; aplikasi berjalan tanpa crash.
+
+## Audio Clip Sample Gain terpisah dari volume layer / instrumen MIDI - selesai
+
+- Di panel Audio Clip mode Sample, label "Gain" diganti menjadi "Sample Gain".
+- Ditambahkan field `Clip::sample_gain_db` (default 0 dB, diserialisasi sebagai
+  `sample_gain_db` di `src/core/model.cpp`) dan helper `core::sampleGainLinear()` di
+  `src/core/gain.h`. `core::layerGain()` tetap memakai `clip.volume_db` saja, sehingga
+  Sample Gain tidak mengubah volume layer maupun output instrumen MIDI di layer yang sama.
+- Penerapan Sample Gain hanya pada audio sample clip itu sendiri:
+  - jalur AudioEngine: volume `AudioClipSpec` untuk clip dikalikan
+    `sampleGainLinear(slot->sample_gain_db)` (`MainWindow::syncAudioEngine`),
+  - jalur playback native OBS (ffmpeg_source non-stretch): `obs_source_set_volume(source)`
+    memakai `gain.audio * sampleGainLinear(clip->sample_gain_db)` (`enforceUiTransport`).
+  - Track Layer Synth/MIDI tetap memakai `routedGain.audio` tanpa Sample Gain.
+- Panel Audio Clip (`src/ui/audio_clip_panel.{h,cpp}`): slider, label nilai, Reset Playback,
+  dan `Edit::sampleGainDb/updateSampleGain` sekarang mengatur `clip.sample_gain_db`; tidak
+  lagi menulis `clip.volume_db`; tooltip menjelaskan Sample Gain hanya untuk audio sample.
+- Verifikasi: build sukses, `rona-tests` 3912 assertions / 97 test cases lulus (test baru:
+  round-trip JSON `sample_gain_db` dan `layerGain`/`sampleGainLinear` memastikan Sample Gain
+  tidak mempengaruhi gain layer/instrumen).
+
+## Indikator hover / pressed / aktif untuk semua tombol header - selesai
+
+- Toolbar header diberi `objectName` `ronaHeaderToolBar`; aturan QSS bertema di
+  `src/ui/theme.cpp` (`buildStyleSheet`) sekarang menata semua `QToolButton` dan
+  `QPushButton` di header: keadaan normal (background/border control), `:hover`
+  (background hover + border accent), `:pressed` (accentAlpha + border accent),
+  `:checked` (isi accent + teks textOnAccent + bold), `:checked:hover`, `:focus`, dan
+  `:disabled`.
+- Style inline hardcoded untuk tombol Play/Pause dihapus; tombol transport memakai aturan
+  bertema yang sama sehingga ikut berubah saat ganti tema. Tombol Play/Pause tetap
+  checkable dan sinkron dengan status global transport; metronome checkable memakai
+  indikator `:checked`; tombol Stop mendapat hover/pressed.
+- Tombol Fullscreen dibuat checkable; status checked mengikuti output yang aktif di layar
+  saat ini dan disinkronkan lewat sinyal `outputsChanged` (termasuk saat output ditutup
+  dengan Esc/F11).
+- Tombol undo/redo di header sekarang mengikuti enabled state `undoAction_`/`redoAction_`
+  dan tooltip-nya menampilkan label aksi (mis. "Undo ..."), termasuk gaya disabled.
+- Input header (QComboBox/QDoubleSpinBox/QSpinBox/QLineEdit) mendapat `:focus` border
+  accent dan `QComboBox:on`; item QMenuBar mendapat `:hover` dan `:pressed`. Tooltip
+  ditambahkan untuk Quantise dan Add Media yang sebelumnya belum punya.
+- Verifikasi: build final sukses, `rona-tests` 3912 assertions / 97 test cases lulus;
+  runtime capture header menunjukkan semua tombol berbingkai konsisten dan tombol Play
+  aktif tersorot accent; aplikasi berjalan tanpa crash.
+
+## Analisa bug & optimasi performa UI tick / hot path - selesai
+
+- **Bug/hotspot: JSON node graph diparse sambil memegang `mix_.mutex`** di
+  `updateNodeParamStream()`; render thread 60 fps bisa ikut tertahan. Sekarang kandidat clip
+  dikumpulkan singkat di bawah lock, parsing graph + evaluasi modulasi dilakukan di luar
+  lock, dan hanya FFT band untuk target yang benar-benar dimodulasi yang disalin (bukan
+  seluruh map `mix_.clipFft`).
+- **Hotspot: `updateClipModulation()` mengambil `mix_.mutex` lagi tiap tick** dan
+  mengevaluasi semua `ModSlider` walau panel/section tersembunyi. Konteks modulasi kecil
+  (`ModTickState`) sekarang di-snapshot dalam lock FFT yang sudah ada; fungsi berjalan
+  tanpa lock tambahan, melewati panel/slider yang tidak visible, dan `clipProgressFor()`
+  (query OBS media duration/position) hanya dipanggil untuk mode `ClipPosition` ? bukan
+  untuk setiap slider Basic/FFT/BPM.
+- **Hotspot: `updateVirtualInput()` menyalin seluruh `mix_.clipFft` dan mengambil lock
+  tambahan per target tiap tick** walau tidak ada clip interaktif. Sekarang early-out
+  sebelum menyalin konteks/FFT (sekaligus membersihkan state virtual input usang), lalu
+  hanya menyalin band FFT untuk target yang butuh input dan memakai `activeSince` yang
+  diambil sekali di lock awal.
+- **Hotspot: `updateTransportButtons()` mengambil `mix_.mutex` tiap tick hanya untuk
+  menghitung layer aktif**; tick sekarang meneruskan jumlah aktif yang sudah dihitung ke
+  overload `updateTransportButtons(bool)`, sehingga tidak ada lock tambahan.
+- **Hotspot: `gateNativeAudio()` mengalokasikan `unordered_set` tiap tick**; diganti
+  `std::vector` kecil + early return bila daftar clip output aktif tidak berubah. FFT
+  aggregation juga memakai vector kecil alih-alih `unordered_set` per tick.
+- **Hotspot: `updateClipTransport()` memanggil query durasi/posisi OBS tiap tick walau
+  Clip panel tersembunyi**; sekarang berhenti setelah durasi diketahui saat panel tidak
+  tampil, membaca data clip UI-owned tanpa lock render tambahan, dan hanya lock saat
+  benar-benar memperbarui metadata durasi.
+- **Verifikasi**: build sukses; `rona-tests` 3912 assertions / 97 test cases lulus; smoke
+  test aplikasi final berjalan tanpa crash.
+
+## Node Editor: label port selalu tampil + UI datar ringan + perbaikan bug - selesai
+
+- **Bug label port hilang**: di `NodeCanvas::paintOn()` (`src/ui/node_editor_window.cpp`)
+  label port hanya digambar jika node sedang di-hover atau kabel sedang di-hover; saat drag
+  kabel `hoverNode_` tidak ter-update sehingga label node tujuan tidak pernah tampil. Label
+  semua port input/output sekarang selalu digambar (saat node tidak collapsed), dengan
+  elide otomatis bila nama panjang; input dan output di baris yang sama berbagi lebar
+  sehingga tidak saling menimpa.
+- **Bug port parameter tersembunyi**: `visibleInputs()` menyembunyikan port Float untuk
+  node Visual/MIDI kecuali sedang drag Float/cable terhubung/flag khusus; ini membuat
+  banyak socket & label parameter hilang. Sekarang semua input port yang dideklarasikan
+  node selalu ditampilkan (dan opsi context-menu "Show parameter ports" yang sudah tidak
+  relevan dihapus).
+- **Bug tinggi node**: `nodeRect()` sekarang mengambil `max(computedHeight, custom/default
+  height)` agar resize manual tidak memotong baris port/label.
+- **Bug hit-testing**: `hitPort()` memakai toleransi yang mengikuti zoom (10px layar),
+  memeriksa node dari urutan teratas (reverse) dan quick-reject bounding box; `cableAt()`
+  quick-reject bounding box sebelum membuat `QPainterPath`/stroker. `mouseMoveEvent` saat
+  drag kabel memperbarui node target agar highlight tujuan terlihat.
+- **Bug performa**: `rebuildStatuses()` membangun cache koneksi input/output dan index node,
+  sehingga `portConnected()`/`nodeIndexFor()` tidak lagi memindai seluruh cable/node
+  berulang kali saat paint/mouse move.
+- **UI sangat ringan / tanpa banyak efek visual**:
+  - `NodeCanvas` sekarang flat: antialiasing/smooth-pixmap dimatikan, tidak ada glow
+    seleksi, drop-shadow/glow multi-pass pada kabel, rounded-rect berulang, atau hatch
+    dekoratif; grid hanya satu; socket/flag/badge/frame berupa persegi datar.
+  - Timer preview otomatis 10 fps dihapus; preview node hanya opt-in lewat flag `V` per
+    node dan refresh manual (`refreshPreviewsNow`) tetap berfungsi untuk test hook.
+  - Thumbnail kecil default di setiap node Visual dihapus; stylesheet Node Editor
+    dijadikan datar tanpa border-radius.
+  - Drag kabel tetap menyorot port input yang kompatibel (socket/label terang) dan
+    meredupkan yang tidak kompatibel.
+- **Verifikasi**: build final sukses; `rona-tests` 3912 assertions / 97 test cases lulus.
+  Runtime capture Node Editor (`examples/effect-scopes.rona`, hook `RONA_NODES_OPEN`):
+  seluruh label port Pattern (6 input + `out`) dan Output (`in`, `out`) tampil; UI flat
+  ringan; hook `RONA_NODES_STATUS=1` lulus (`empty_badge=1 missing_badge=1 cleared=1
+  previews=3`).
+
+## Warna kategori berbeda di Node Editor - selesai
+
+- `categoryColor()` di `src/ui/node_editor_window.cpp` sekarang memakai warna tetap yang
+  berbeda dan tidak lagi dipetakan `ui::themedColor` (yang pada theme monochrome membuat
+  semua kategori tampak abu-abu serupa):
+  - **Visual**: oranye `#FF8A3D`
+  - **Audio**: biru `#3DA5FF`
+  - **MIDI**: ungu `#C77DFF`
+- Warna kategori dipakai pada header tint node (alpha 58), stripe kiri 4px, border
+  selected/hover, badge kategori di footer, ikon dot pada combo Add Node, dan header
+  kategori di dropdown.
+- `portColor()` juga memakai warna tetap agar tipe port/kabel tetap terbedakan di semua
+  theme: Texture hijau `#2EE59D`, Audio kuning `#FFB020`, MIDI ungu muda `#D07CFF`,
+  Float abu-abu `#AEB8C4`.
+- Verifikasi: build sukses, `rona-tests` 3912 assertions / 97 test cases lulus.
+
+## Flag B / V / L Node Editor benar-benar aktif - selesai
+
+- **B = Bypass**: `core::CompiledGraph` mendapat penanda `bypassed`; `compileNodeGraph()`
+  me-rewire kabel melewati node bypass (input pass-through: `in`, lalu `a`, lalu input
+  pertama dengan tipe sama) ke node downstream, dan membuang output generator yang
+  di-bypass (tidak ada input passthrough). Renderer visual (`renderVisual`), audio plan
+  (`prepareAudioPlan`) dan preview melewati node bypass; Output node yang di-bypass
+  menghasilkan frame kosong. Node bypass tetap redup di kartu + flag B aktif.
+- **V = View**: timer preview otomatis (150 ms) hanya berjalan jika ada node yang
+  mengaktifkan flag V (default tetap ringan/statis). V memperbesar area preview pada kartu
+  node (semua tipe node); node Visual menampilkan thumbnail hasil render, node non-visual
+  atau preview kosong menampilkan placeholder datar, dan node bypass menampilkan
+  `BYPASSED`. V bisa di-toggle lewat flag kartu atau context menu "View preview".
+- **L = Lock**: flag L / context menu "Lock node" mencegah drag, nudge, align, resize,
+  delete, dan cut untuk node terkunci; flag tetap bisa diklik untuk unlock. Flag view
+  memakai warna kategori; flag B/V/L memiliki tooltip saat hover dan cursor pointer.
+- **Tooltip & context menu**: B/V/L menampilkan penjelasan saat hover; context menu node
+  mendapat aksi "View preview" dan "Lock node".
+- **Verifikasi**: build sukses; `rona-tests` 3924 assertions / 98 test cases lulus
+  (test baru: bypass pass-through transform ke Output, mute generator bypass, flag bypass
+  pada Output). Runtime screenshot dengan project uji (V aktif pada Pattern & Output)
+  menampilkan preview besar dan flag V tersorot.
+
+## Multi-selection flag B / V / L & collapse di Node Editor - selesai
+
+- Menambahkan `NodeCanvas::applyDataFlagToSelection(clickedId, key, enabled, includeFrames)`:
+  bila node yang diklik termasuk dalam multi-selection, flag diterapkan ke semua node
+  terpilih sekaligus (state baru dihitung dari node yang diklik, jadi B/V/L/collapse
+  menyalakan atau mematikan seluruh selection secara serempak). Bila node yang diklik
+  tidak termasuk selection, hanya node itu yang berubah.
+- Flag kartu B/V/L dan chevron collapse sekarang memakai helper tersebut; frame dilewati
+  untuk bypass/view/collapse, sedangkan lock berlaku juga untuk frame.
+- Context menu node: **Bypass**, **View preview**, **Lock node**, dan **Collapse body**
+  menerapkan ke semua node terpilih dan menampilkan jumlah node terpilih, mis.
+  "Bypass (3 selected)". Aksi multi lain yang sudah ada (delete, cut, copy, duplicate,
+  disconnect, group frame, align/distribute, nudge) tetap berjalan.
+- Verifikasi: build sukses, `rona-tests` 3924 assertions / 98 test cases lulus.
+
+## Node Editor: pengaturan resolusi & format output visual - selesai
+
+- Menambahkan baris **Visual Output** di bawah toolbar Node Editor
+  (`src/ui/node_editor_window.{h,cpp}`):
+  - combo resolusi preset: HD 1280?720, Full HD 1920?1080, QHD 2560?1440,
+    4K UHD 3840?2160, Vertical FHD 1080?1920, Square 1080?1080, Composition (sesuai
+    ukuran komposisi), dan Custom;
+  - spinbox Width/Height 16..4096 px (step 2) untuk ukuran tetap;
+  - combo format/aspek: 16:9 Landscape, 9:16 Portrait, 1:1 Square, 4:3 Classic,
+    21:9 Ultrawide, Custom. Mengganti format menyesuaikan/menukar lebar-tinggi agar
+    rasio tepat; mengedit width/height otomatis memilih preset/format yang cocok.
+- Nilai disimpan ke settings sumber `rona_nodes` clip sebagai `width`, `height`, dan
+  `output_format`; MainWindow mengirim `SourceUpdate` sehingga `NodeGraphSource`
+  merender output visual pada resolusi tetap tersebut (tidak lagi terpaksa 1280?720
+  low-res). User preset (`captureUserPreset`) ikut menyalin `output_format`.
+- Verifikasi: build sukses; `rona-tests` 3925 assertions / 98 test cases lulus (test
+  round-trip user preset dengan `output_format`). Runtime screenshot Node Editor
+  menampilkan baris Visual Output lengkap (HD 1280?720, 16:9 Landscape, 1280 ? 720 px).
+
+## Node partikel 3D / point-cloud (Sparks / SwarmMotion) - selesai
+
+- **4 node visual baru** di `src/core/node_graph.cpp` dan renderer
+  `src/render/node_graph_source.cpp` (total node visual menjadi 38):
+  - `points_generator` ? **Points Generator**: distribusi `sphere`,
+    `sphere_volume`, `box`, `disk`, `ring`, `spiral`, `helix`, `grid`, dan `texture`
+    (sampling PointCloudFromTexture lewat input `texture`); parameter Count (16..6000),
+    Radius, Spread, Point Size, Thickness, Seed, Color A/B.
+  - `particle_simulate` ? **Particle Simulate**: simulasi analitik/deterministik
+    berbasis waktu dengan Lifetime, Emit Speed, Velocity Spread, Gravity, Turbulence,
+    Turbulence Scale, Air Resistance, Swirl, Time Scale, Seed, Size Scale. Mendukung
+    loop umur partikel, swirl, redaman udara, dan turbulensi noise sehingga cocok untuk
+    efek sparks; deterministik untuk scrub/pause/preview.
+  - `orbit_camera` ? **Orbit Camera**: Yaw, Pitch, Roll, Distance, FOV, Zoom, Auto Orbit
+    (deg/s), Target X/Y/Z. Bisa dipasang inline di rantai partikel
+    (`... -> orbit_camera -> particle_render`) atau sebagai input `camera` terpisah.
+  - `particle_render` ? **Particle Render**: proyeksi 3D perspektif, ukuran & opasitas
+    titik, glow, depth fade, size/fade over lifetime, additive blend atau alpha blend,
+    depth sorting, background/backdrop opacity, Color A/B/C over lifetime; input opsional
+    `sprite` (Particle Textures, dengan Atlas Frames 1..16 per umur) dan `gradient`
+    (GradientTexture sebagai color ramp over lifetime).
+  - Port partikel memakai tipe `Texture` agar compiler tetap strict dan bypass pass-through
+    bekerja; payload `ParticleState` dibawa internal di `VisualRenderPool`.
+- **2 node utilitas kontrol baru** (domain Audio, output Float):
+  - `timer` ? **Timer**: mode `seconds`, `beats`, `pingpong`; Speed, Offset, Loop Length.
+    Dievaluasi di visual evaluator sebelum fast-path live-audio sehingga tetap jalan di
+    patch visual-only maupun audio.
+  - `math_op` ? **Math / Vector**: operasi `add`, `subtract`, `multiply`, `divide`, `pow`,
+    `min`, `max`, `sin`, `cos`, `abs`, `fract`, `floor`, `sqrt`, `negate`; input A/B
+    (bisa dikabeli dari output Float), Scale, Bias.
+- `nodeGraphIsStatic()` menandai seluruh node partikel/timer/math sebagai dinamis.
+- Optimasi render: lookup table falloff radial 256 entri (tanpa sqrt/exp per piksel),
+  fast-path additive opaque background, dan `glowExtent` lebih ringan. Pada contoh
+  1500 partikel 1920?1080 terukur rata-rata ~21.6 ms/frame di mesin uji (sebelumnya
+  ~93.7 ms/frame); preview 1080p berjalan ~58 fps.
+- **Contoh proyek**: `examples/sparks-particles.rona` ? rantai
+  `Points Generator -> Particle Simulate -> Orbit Camera -> Particle Render -> Output`
+  pada 1920?1080 (16:9), siap dibuka dan dijalankan.
+- Verifikasi: build sukses; `rona-tests` 3955 assertions / 99 test cases lulus (test
+  compile chain partikel inline, kamera samping, Timer -> Math/Vector -> parameter
+  partikel, penolakan tipe port salah, dan deteksi graph dinamis). Runtime screenshot
+  contoh Sparks menampilkan partikel emas/oranye 3D; Node Editor menampilkan kartu
+  node baru beserta panel parameter dan Visual Output 1920?1080.
+
+## Template Node Editor untuk modul partikel 3D - selesai
+
+- Menambahkan source family `particle_sparks` ("Particle 3D") di
+  `src/core/source_catalog.cpp` dengan 5 preset template yang membangun graph lengkap
+  siap pakai:
+  - `sparks-gold` - **Sparks Gold 3D**: `Points Generator (sphere) -> Particle Simulate
+    -> Orbit Camera -> Particle Render -> Output`, partikel emas/oranye.
+  - `galaxy-swarm` - **Neon Galaxy Swarm**: sphere volume 1800 partikel, orbit lebih
+    lambat, ditambah node `Gradient` sebagai color ramp over lifetime ke input
+    `particle_render.gradient`.
+  - `ember-vortex` - **Ember Vortex Funnel**: distribusi `helix`, swirl dan turbulensi
+    tinggi, warna bara merah/oranye.
+  - `pulsing-sparks` - **Pulsing Sparks - Timer + Math**: `Timer` (seconds, speed 3)
+    -> `Math / Vector` (`sin`, bias 1) -> `particle_render.opacity`, contoh modul
+    kontrol baru memodulasi partikel.
+  - `texture-pointcloud` - **Texture Point Cloud**: `Pattern` (rings) -> input
+    `texture` pada `Points Generator` dengan distribusi `texture`, contoh
+    PointCloudFromTexture.
+- Semua template muncul di menu **Templates** pada toolbar Node Editor
+  (`src/ui/node_editor_window.cpp`) di grup terpisah setelah template Visual.
+- Verifikasi: build sukses; `rona-tests` 4058 assertions / 100 test cases lulus
+  (test baru membangun dan meng-compile kelima template, memeriksa rantai node,
+  kabel Gradient/Timer-Math/Pattern-Texture, serta family name dan clip name).
+
+## Bassline Generator: 8 gaya kick-bass dari tutorial - selesai
+
+- Mempelajari tutorial "Every Genre's Kick Drum Explained In Detail"
+  (`youtube.com/watch?v=rswG_lIggmY`): prinsip utama yang diterapkan adalah
+  kick dan bass tidak boleh memperebutkan sub yang sama. Kick dalam (40 Hz) membuat bass
+  duduk di atasnya (tech house); kick 50-60 Hz + rumble membuat bass tipis di mid dengan
+  duck kuat (techno); bass rolling tersebar beberapa oktaf saat kick menguasai sub
+  (melodic techno); kick lebih pelan dan bass sub/growl besar (dubstep); dua frekuensi
+  bass terpisah satu oktaf mengapit kick (drum & bass); kick setengah beat pendek
+  menyisakan offbeat bass (trance/psytrance); kick pendek dipadukan bass sustained
+  sinkopasi (afro house); serta distorsi mid/high saat kick menguasai low end (hard
+  dance/hardcore).
+- **Node baru `bassline_generator` ("Bassline Generator")** di Node Editor
+  (`src/core/node_graph.cpp`, `src/core/bassline_generator.{h,cpp}`,
+  `src/render/node_graph_source.cpp`):
+  - 8 profil genre: `tech_house`, `techno`, `melodic_techno`, `dubstep`,
+    `drum_and_bass`, `trance`, `afro_house`, `hard_dance`.
+  - `Kick Fundamental Hz (0=Auto)`; engine memilih register bass dari profil
+    (`kickHz * bassRatio`) sehingga bass duduk di atas kick atau mengisi sub sesuai gaya.
+  - Pattern deterministik 16-step x 1..4 bar, dengan Density, Variation/Fills,
+    Octave/Fifth Jumps, Swing, Gate, Root, Scale (termasuk Pelog/Slendro), Seed.
+  - Built-in voice memakai mesin Model D ladder synth: Tone/Brightness, Drive,
+    Resonance, Sub Osc Level, Mid Osc Level, Decay, Release, Gain; ditambah duck
+    sidechain yang mengikuti grid kick tiap genre, wobble LFO untuk dubstep, dan
+    post-drive untuk hard dance/distorsi.
+  - Output `audio` (built-in bass voice), `midi` (untuk synth eksternal seperti Wavetable
+    atau Model D), dan `mod` (envelope untuk visual/telemetry). Input modulasi Float:
+    `tone_mod`, `reso_mod`, `drive_mod`.
+  - Terintegrasi di audio plan (MIDI stage + audio op), telemetry `nodeMod`, bypass,
+    dan `nodeGraphIsStatic()` (dinamis).
+- **Templates Node Editor**: 8 template baru di grup **Bassline Generator** pada menu
+  Templates (Tech House, Techno, Melodic Techno, Dubstep, Drum & Bass, Trance,
+  Afro House, Hard Dance). Tiap template berisi `Bassline Generator -> Audio Output`
+  plus `Audio Ribbon / Lissajous -> Output` agar langsung terlihat dan terdengar.
+- **Source family** `bassline_generator` ("Bassline Generator") juga ditambahkan ke
+  katalog Sources pada section `av_bassline` dengan 8 preset yang sama.
+- Verifikasi: build `rona-tests` sukses; **4897 assertions / 102 test cases lulus**
+  (test baru: spec node, compile graph audio langsung dan via MIDI ke synth, seluruh 8
+  genre menghasilkan pattern non-overlap + event MIDI + audio non-silent, sidechain
+  mengikuti kick grid dan bisa dimatikan, serta semua template keluarga
+  meng-compile). Runtime `rona_verify.exe` pada proyek uji Tech House: log audio
+  menghasilkan peak/rms nonzero (contoh peak 0.194 / rms 0.144), visual Audio Ribbon
+  tampil di preview 1280x720 pada 60 fps, dan Node Editor menampilkan kartu Bassline
+  Generator beserta seluruh parameter.
+
+## MIDI Clip Editor: library Bass Style untuk generator bassline - selesai
+
+- Menerapkan prinsip tutorial kick/bass ke generator MIDI Clip (`Random Part` di panel
+  **Tools > Generate**) melalui library **Bass Style** baru:
+  - `Tech House - Above Kick`, `Techno - Mid Drive`, `Melodic - Rolling 16th`,
+    `Dubstep - Half-Time Growl`, `Drum & Bass - Octave Sub`, `Trance - Offbeat`,
+    `Afro House - Syncopated`, `Hard Dance - Distorted` (8 style, ID sama dengan profil
+    `bassline_generator`).
+  - Combo **Bass Style** muncul di rail Tools saat Part = Bassline. Pilihan
+    `Auto (Genre A/B)` mempertahankan generator lama; memilih style khusus menonaktifkan
+    Genre A/Mix With dan memakai pattern, register, sub/mid balance, serta groove dari
+    style tersebut.
+  - `Surprise` sekarang juga merandom Bass Style (85% memilih salah satu dari 8 style,
+    15% Auto), Density, Variation, Seed, dan Genre A/B; `Reroll` tetap mengacak seed
+    sehingga variasi frasa tiap style terus baru.
+  - Core `generateMidiPart()` mendapat field `MidiPartGenOptions::bass_style` dan
+    `midiBassStyles()`; style khusus membangun `BasslineConfig` + engine pattern lalu
+    mengonversi `BasslineNote` menjadi `MidiClipNote` (monophonic, non-overlap, mengisi
+    seluruh panjang clip, repeat 4-bar untuk clip panjang, transpose Octave -1/0/+1).
+    Semua 10 scale MIDI Clip dipetakan tepat, termasuk Lydian, Mixolydian, dan Harmonic
+    Minor lewat custom mask; Pelog/Slendro memakai mode aslinya.
+  - Quick action **Random Bassline Clip** di menu Add Media sekarang memutar 8 style tutorial
+    dan membuat clip 8 beat, bukan selalu techno generik.
+- Verifikasi: build `rona-tests` sukses; **5991 assertions / 103 test cases lulus**
+  (test baru: 8 style unik, pattern non-overlap dalam skala, seed Reroll berbeda,
+  transpose oktaf, seluruh 10 scale tetap in-key, clip 20 beat repeat pola, fallback
+  legacy tetap jalan). Runtime screenshot MIDI Clip editor menampilkan rail Generate
+  dengan Part Bassline, combo **Bass Style** aktif memilih "Tech House - Above Kick",
+  dan Genre A/Mix With dinonaktifkan.
+
+## Node Editor: kategori Visual Source, Visual FX, Audio Instrument, Audio FX, Utility, MIDI - selesai
+
+- Kategori node diperhalus dari 3 grup (`Visual`, `Audio`, `MIDI`) menjadi 6 grup di
+  `NodeCategory` (`src/core/node_graph.h`):
+  - **Visual Source** (`VIS`, oranye `#FF8A3D`): 23 generator/source visual (Solid,
+    Gradient, Noise, Shape, Image, SVG, Text, Pattern, Particle Morph, Parametric 3D,
+    Points Generator, Particle Render, dll.).
+  - **Visual FX** (`VFX`, emas `#FFD23D`): 13 effect visual (Transform, Animation
+    Transform, Blend, Bright.Contrast, Colorize, Visual FX, Trails, Kaleidoscope, Cloner,
+    Audio Displace, Color Map, Drop Shadow, Switcher).
+  - **Audio Instrument** (`INST`, biru `#3DA5FF`): 10 sumber/synth audio (Oscillator,
+    Noise Audio, Drum Player, Poly/Acid Synth, Drum Machine, Bassline Generator,
+    Karplus-Strong, Model D, Metallic Resonator, Wavetable).
+  - **Audio FX** (`AFX`, mint `#2EE59D`): 8 pemroses audio (Filter, Gain/Pan, Live
+    Granulator, Beat Stutter, Freeverb, Multitap Delay, Sidechain Pumper, Transient
+    Shaper).
+  - **Utility** (`UTIL`, silver `#AEB8C4`): 8 kontrol/I-O (Timer, Math/Vector, Envelope,
+    LFO, Audio Analyze, Audio Output, Output, Group Frame).
+  - **MIDI** (`MIDI`, ungu `#C77DFF`): 13 node MIDI (sequencer, arpeggiator, MIDI In/Out,
+    dll.).
+- Pengelompokan ini otomatis dipakai di search palette (Tab/double-click), submenu
+  "Add node" klik kanan, combo tipe node di toolbar, header/warna kartu node, dan badge
+  footer kartu (`VIS`, `VFX`, `INST`, `AFX`, `UTIL`, `MIDI`). Warna kategori tetap fixed
+  dan kontras di semua tema, termasuk Rona Monochrome.
+- Verifikasi: build `rona-tests` dan `rona.exe` sukses; **6030 assertions / 103 test
+  cases lulus** (test kategori memeriksa 6 grup, jumlah 23/13/10/8/8/13, label badge, dan
+  pemetaan node kunci). Runtime screenshot search palette Node Editor menampilkan header
+  **Visual Source** dengan dot oranye serta node Audio Output/Audio FX/MIDI memakai dot
+  kategori masing-masing.

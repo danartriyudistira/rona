@@ -14,9 +14,10 @@ using json = nlohmann::json;
 enum class NodePortType { Texture, Audio, Float, Midi };
 enum class NodeDomain { Visual, Audio };
 
-/// Coarse operator family. The editor groups the picker by this and colours the node
-/// frames with it; MIDI nodes are audio-domain nodes that deserve their own group.
-enum class NodeCategory { Visual, Audio, Midi };
+/// Operator family shown in the Node Editor picker, menus and card footer. Visual modules
+/// are split into sources and FX, audio modules into instruments and FX, shared control /
+/// I/O modules live under Utility, and MIDI generators/FX keep their own group.
+enum class NodeCategory { VisualSource, VisualEffect, AudioInstrument, AudioEffect, Utility, Midi };
 
 struct NodePortSpec {
     std::string name;
@@ -40,7 +41,7 @@ struct NodeTypeSpec {
     std::string type;
     std::string label;
     NodeDomain domain = NodeDomain::Visual;
-    NodeCategory category = NodeCategory::Visual;
+    NodeCategory category = NodeCategory::VisualSource;
     std::vector<NodePortSpec> inputs;
     std::vector<NodePortSpec> outputs;
     std::vector<NodeParamSpec> params;
@@ -51,8 +52,8 @@ struct NodeTypeSpec {
 const std::vector<NodeTypeSpec>& nodeTypeSpecs();
 const NodeTypeSpec* findNodeType(const std::string& type);
 
-/// Short label for a category ("VIS", "AUD", "MIDI"), shared by the picker and the
-/// node cards so both always agree.
+/// Short label for a category ("VIS", "VFX", "INST", "AFX", "UTIL", "MIDI"), shared by
+/// the picker and the node cards so both always agree.
 const char* nodeCategoryLabel(NodeCategory category);
 
 /// Builds the default parameter object for a node type.
@@ -165,9 +166,17 @@ struct CompiledGraph {
     NodeGraph graph;
     std::vector<size_t> order; ///< node indices in dependency order
     std::unordered_map<uint32_t, size_t> index_by_id;
-    /// to node index -> input port -> source node index
+    /// to node index -> input port -> source node index (bypass chains already resolved)
     std::unordered_map<size_t, std::unordered_map<std::string, size_t>> inputs;
+    /// node indices with data["bypass"]=true; renderers skip them (cables are rewired
+    /// through the bypassed node at compile time).
+    std::vector<uint8_t> bypassed;
 };
+
+/// True when the compiled graph marks node `index` as bypassed.
+inline bool compiledNodeBypassed(const CompiledGraph& graph, size_t index) {
+    return index < graph.bypassed.size() && graph.bypassed[index] != 0;
+}
 
 bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error = nullptr);
 

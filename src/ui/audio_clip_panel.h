@@ -27,6 +27,7 @@ class QStackedWidget;
 namespace rona::ui {
 
 class AudioWaveformCanvas;
+class ElidedLabel;
 
 /// Dockable `Audio Clip` editor for an existing audio/media clip in a grid cell.
 ///
@@ -58,8 +59,8 @@ public:
     struct Edit {
         core::ClipAudioEdit audioEdit;
         bool updateAudioEdit = false;
-        float volumeDb = 0.0f;
-        bool updateVolume = false;
+        float sampleGainDb = 0.0f;
+        bool updateSampleGain = false;
         float pitch = 1.0f;
         bool updatePitch = false;
         int direction = 0;
@@ -99,7 +100,7 @@ private:
     void syncPlaybackControls();
     void updateInfoLabels();
     void applyRegionEdit(bool commitUndo);
-    void applyVolumeEdit(bool commitUndo);
+    void applySampleGainEdit(bool commitUndo);
     void applyPitchEdit(bool commitUndo);
     void applyDirectionEdit(bool commitUndo);
     void applyResetTrim();
@@ -119,7 +120,8 @@ private:
     void fillRegionFields(core::ClipAudioEdit& edit) const;
     void requestAnalysis(int kind);
     void consumeAnalysisResult();
-    void emitCurrentEdit(bool audio, bool volume, bool pitch, bool direction, bool commitUndo);
+    void emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
+                         bool commitUndo);
     void setControlsEnabled(bool enabled);
     void setMode(int mode);
     void syncModeUi();
@@ -152,7 +154,7 @@ private:
 
     AudioWaveformCanvas* canvas_ = nullptr;
     QLabel* nameLabel_ = nullptr;
-    QLabel* infoLabel_ = nullptr;
+    ElidedLabel* infoLabel_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QLabel* playheadLabel_ = nullptr;
     QLabel* zoomLabel_ = nullptr;

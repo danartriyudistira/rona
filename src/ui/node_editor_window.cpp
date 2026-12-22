@@ -10,6 +10,7 @@
 #include "platform/midi_output.h"
 #include "render/node_graph_preview.h"
 #include "ui/node_editor_window.h"
+#include "ui/svg_live_editor.h"
 
 #include <algorithm>
 #include <chrono>
@@ -49,20 +50,18 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
-#include <QProcess>
 #include <QPushButton>
 #include <QHideEvent>
 #include <QScrollArea>
 #include <QScreen>
-#include <QSaveFile>
 #include <QDir>
-#include <QStandardPaths>
 #include <QSplitter>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QKeySequence>
 #include <QShortcut>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStandardItemModel>
 #include <QToolButton>
 #include <QTimer>
@@ -73,6 +72,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_set>
+#include "ui/theme.h"
 
 namespace rona::ui {
 namespace {
@@ -139,35 +139,43 @@ QString portLabel(core::NodePortType type) {
 }
 
 QColor portColor(core::NodePortType type) {
+    // Fixed, high-contrast port colours so wire/socket types stay distinguishable in every
+    // theme (the monochrome theme would otherwise collapse them all to grey).
     switch (type) {
-        case core::NodePortType::Texture: return QColor("#80FFD2");
-        case core::NodePortType::Audio: return QColor("#FF9F0A");
-        case core::NodePortType::Midi: return QColor("#B18CFF");
+        case core::NodePortType::Texture: return QColor("#2EE59D");
+        case core::NodePortType::Audio: return QColor("#FFB020");
+        case core::NodePortType::Midi: return QColor("#D07CFF");
         case core::NodePortType::Float:
-        default: return QColor("#B8B8C0");
+        default: return QColor("#AEB8C4");
     }
 }
 
 QString nodeTitle(const core::NodeTypeSpec& spec) { return QString::fromStdString(spec.label); }
 
-/// Category accent, TouchDesigner-style: border, header tint and badge use the same
-/// colour, so the operator family is readable before the label is.
+/// Category accent: fixed, distinct colours (Visual Source orange, Visual FX gold, Audio
+/// Instrument blue, Audio FX mint, Utility silver, MIDI violet) in every theme.
 QColor categoryColor(core::NodeCategory category) {
     switch (category) {
-        case core::NodeCategory::Visual: return QColor("#FFB454");
-        case core::NodeCategory::Audio: return QColor("#6EA8FF");
-        case core::NodeCategory::Midi: return QColor("#B18CFF");
+        case core::NodeCategory::VisualSource: return QColor("#FF8A3D");
+        case core::NodeCategory::VisualEffect: return QColor("#FFD23D");
+        case core::NodeCategory::AudioInstrument: return QColor("#3DA5FF");
+        case core::NodeCategory::AudioEffect: return QColor("#2EE59D");
+        case core::NodeCategory::Utility: return QColor("#AEB8C4");
+        case core::NodeCategory::Midi: return QColor("#C77DFF");
     }
-    return QColor("#FFB454");
+    return QColor("#FF8A3D");
 }
 
 QString categoryTitle(core::NodeCategory category) {
     switch (category) {
-        case core::NodeCategory::Visual: return QStringLiteral("Visual");
-        case core::NodeCategory::Audio: return QStringLiteral("Audio");
+        case core::NodeCategory::VisualSource: return QStringLiteral("Visual Source");
+        case core::NodeCategory::VisualEffect: return QStringLiteral("Visual FX");
+        case core::NodeCategory::AudioInstrument: return QStringLiteral("Audio Instrument");
+        case core::NodeCategory::AudioEffect: return QStringLiteral("Audio FX");
+        case core::NodeCategory::Utility: return QStringLiteral("Utility");
         case core::NodeCategory::Midi: return QStringLiteral("MIDI");
     }
-    return QStringLiteral("Visual");
+    return QStringLiteral("Visual Source");
 }
 
 /// Small colour dot used as the icon in the Add node menus and the type combo.
@@ -176,16 +184,17 @@ QIcon categoryDot(core::NodeCategory category) {
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(QColor(12, 14, 16, 190), 1.0));
+    painter.setPen(QPen(ui::themedColor(QColor(12, 14, 16, 190)), 1.0));
     painter.setBrush(categoryColor(category));
     painter.drawEllipse(QRectF(1.0, 1.0, 8.0, 8.0));
     painter.end();
     return QIcon(pixmap);
 }
 
-constexpr core::NodeCategory kCategoryOrder[] = {core::NodeCategory::Visual,
-                                                 core::NodeCategory::Audio,
-                                                 core::NodeCategory::Midi};
+constexpr core::NodeCategory kCategoryOrder[] = {
+    core::NodeCategory::VisualSource,    core::NodeCategory::VisualEffect,
+    core::NodeCategory::AudioInstrument, core::NodeCategory::AudioEffect,
+    core::NodeCategory::Utility,         core::NodeCategory::Midi};
 
 QString readableOn(const QString& color) {
     const QColor parsed(color);
@@ -282,7 +291,7 @@ public:
         slider_ = new SliderBar(this);
         slider_->setRange(0, 1000);
         slider_->setMinimumHeight(18);
-        slider_->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(slider_, QStringLiteral(
             "QSlider{background:transparent;}"
             "QSlider::groove:horizontal{height:4px;background:#23262A;"
             "border:1px solid #2C3034;border-radius:2px;}"
@@ -293,7 +302,7 @@ public:
         valueLabel_ = new QLabel(this);
         valueLabel_->setFixedWidth(58);
         valueLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        ui::applyStoredStyle(valueLabel_, QStringLiteral("color:#80FFD2;font-size:10px;"));
         layout->addWidget(slider_, 1);
         layout->addWidget(valueLabel_);
         slider_->installEventFilter(this);
@@ -383,7 +392,7 @@ private:
         editor->setGeometry(0, 0, width(), height());
         editor->setAlignment(Qt::AlignRight);
         editor->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        editor->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(editor, QStringLiteral(
             "QDoubleSpinBox{background:#0F1113;color:#E4E7EA;padding:2px;"
             "border:1px solid #80FFD2;font-size:11px;}"));
         editor->installEventFilter(this);
@@ -495,10 +504,10 @@ public:
         : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint) {
         setAttribute(Qt::WA_DeleteOnClose, false);
         auto* frame = new QFrame(this);
-        frame->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(frame, QStringLiteral(
             "QFrame{background:#141516;border:1px solid #34343A;}"
             "QLineEdit{background:#1B1C1F;color:#E8E8EC;border:1px solid #34343A;"
-            "border-radius:3px;padding:4px 6px;font-size:12px;}"
+            "padding:4px 6px;font-size:12px;}"
             "QLineEdit:focus{border-color:#80FFD2;}"
             "QTreeWidget{background:#111214;border:none;outline:0;font-size:12px;}"
             "QTreeWidget::item{height:20px;padding:1px 2px;color:#C8C8CC;}"
@@ -607,7 +616,7 @@ private:
         if (query.isEmpty()) {
             const QStringList recent = recentNodeTypes();
             if (!recent.isEmpty()) {
-                Group group{QStringLiteral("Recent"), QColor("#80FFD2"), {}};
+                Group group{QStringLiteral("Recent"), ui::themedColor("#80FFD2"), {}};
                 for (const QString& type : recent)
                     if (const core::NodeTypeSpec* spec =
                             core::findNodeType(type.toStdString()))
@@ -639,7 +648,7 @@ private:
             header->setText(0, group.title);
             header->setFlags(Qt::ItemIsEnabled);
             header->setForeground(0, group.color);
-            header->setBackground(0, QColor("#17171A"));
+            header->setBackground(0, ui::themedColor("#17171A"));
             QFont font = header->font(0);
             font.setBold(true);
             header->setFont(0, font);
@@ -661,7 +670,7 @@ private:
             auto* empty = new QTreeWidgetItem(list_);
             empty->setText(0, QStringLiteral("No node matches \"%1\"").arg(query));
             empty->setFlags(Qt::ItemIsEnabled);
-            empty->setForeground(0, QColor("#6E6E73"));
+            empty->setForeground(0, ui::themedColor("#6E6E73"));
         }
     }
 
@@ -718,6 +727,8 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
         zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
         viewSaveTimer_ = new QTimer(this);
@@ -726,11 +737,13 @@ public:
             syncView();
             changed();
         });
+        // Live previews only run while at least one node has the View (V) flag enabled;
+        // the default graph stays completely static and lightweight.
         previewTimer_ = new QTimer(this);
-        previewTimer_->setInterval(120); // <= 10 fps throttle
+        previewTimer_->setInterval(150);
         connect(previewTimer_, &QTimer::timeout, this, [this] { tickPreviews(); });
-        previewTimer_->start();
         rebuildStatuses();
+        syncPreviewTimer();
     }
 
     core::NodeGraph& graph() { return graph_; }
@@ -820,6 +833,7 @@ public:
         ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
+        syncPreviewTimer();
         if (onSelection_) onSelection_();
         update();
     }
@@ -840,6 +854,7 @@ public:
         ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
+        syncPreviewTimer();
         if (onSelection_) onSelection_();
         update();
     }
@@ -1069,6 +1084,23 @@ protected:
         return ids;
     }
 
+    /// Applies an editor flag (`bypass`, `view`, `lock`, `collapsed`) to the clicked node
+    /// and, when it belongs to a multi-selection, to every selected node at once.
+    void applyDataFlagToSelection(uint32_t clickedId, const char* key, bool enabled,
+                                  bool includeFrames) {
+        std::unordered_set<uint32_t> ids = activeSelectionIds();
+        if (ids.size() <= 1 || !ids.count(clickedId)) ids = {clickedId};
+        bool any = false;
+        for (core::NodeGraphNode& node : graph_.nodes) {
+            if (!ids.count(node.id)) continue;
+            if (!includeFrames && node.type == "frame") continue;
+            if (!node.data.is_object()) node.data = core::json::object();
+            node.data[key] = enabled;
+            any = true;
+        }
+        if (any) changed();
+    }
+
     void copySelection() {
         const std::unordered_set<uint32_t> ids = activeSelectionIds();
         if (ids.empty()) return;
@@ -1200,7 +1232,11 @@ protected:
     }
 
     void deleteSelected() {
-        const std::unordered_set<uint32_t> ids = activeSelectionIds();
+        std::unordered_set<uint32_t> ids;
+        for (uint32_t id : activeSelectionIds()) {
+            const core::NodeGraphNode* node = graph_.findNode(id);
+            if (node && !nodeLocked(*node)) ids.insert(id);
+        }
         if (ids.empty()) return;
         graph_.nodes.erase(std::remove_if(graph_.nodes.begin(), graph_.nodes.end(),
                                           [&](const core::NodeGraphNode& n) {
@@ -1295,50 +1331,37 @@ protected:
                 if (onSelection_) onSelection_();
             }
             const core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(nodeIndex)];
-            QAction* bypass = menu.addAction(QStringLiteral("Bypass"));
+            const size_t selectedCount = activeSelectionIds().size();
+            const QString multiSuffix =
+                selectedCount > 1 ? QStringLiteral(" (%1 selected)").arg(selectedCount)
+                                  : QString();
+            QAction* bypass = menu.addAction(QStringLiteral("Bypass") + multiSuffix);
             bypass->setCheckable(true);
             bypass->setChecked(node.data.is_object() && node.data.value("bypass", false));
             connect(bypass, &QAction::triggered, this, [this, id](bool on) {
-                if (core::NodeGraphNode* target = graph_.findNode(id)) {
-                    if (!target->data.is_object()) target->data = core::json::object();
-                    target->data["bypass"] = on;
-                    changed();
-                }
+                applyDataFlagToSelection(id, "bypass", on, false);
             });
-            QAction* lock = menu.addAction(QStringLiteral("Lock position"));
+            QAction* viewPreview = menu.addAction(QStringLiteral("View preview") + multiSuffix);
+            viewPreview->setCheckable(true);
+            viewPreview->setChecked(node.data.is_object() && node.data.value("view", false));
+            connect(viewPreview, &QAction::triggered, this, [this, id](bool on) {
+                applyDataFlagToSelection(id, "view", on, false);
+            });
+            QAction* lock = menu.addAction(QStringLiteral("Lock node") + multiSuffix);
+            lock->setToolTip(QStringLiteral("Prevent moving, resizing, nudging and deleting selected nodes"));
             lock->setCheckable(true);
             lock->setChecked(node.data.is_object() && node.data.value("lock", false));
             connect(lock, &QAction::triggered, this, [this, id](bool on) {
-                if (core::NodeGraphNode* target = graph_.findNode(id)) {
-                    if (!target->data.is_object()) target->data = core::json::object();
-                    target->data["lock"] = on;
-                    changed();
-                }
+                applyDataFlagToSelection(id, "lock", on, true);
             });
             if (node.type != "frame") {
-                QAction* collapse = menu.addAction(QStringLiteral("Collapse body"));
+                QAction* collapse = menu.addAction(QStringLiteral("Collapse body") + multiSuffix);
                 collapse->setCheckable(true);
                 collapse->setChecked(nodeCollapsed(node));
                 connect(collapse, &QAction::triggered, this, [this, id](bool on) {
-                    if (core::NodeGraphNode* target = graph_.findNode(id)) {
-                        if (!target->data.is_object()) target->data = core::json::object();
-                        target->data["collapsed"] = on;
-                        changed();
-                    }
+                    applyDataFlagToSelection(id, "collapsed", on, false);
                 });
-                if (collapse) {
-                    QAction* showParamPorts = menu.addAction(QStringLiteral("Show parameter ports"));
-                    showParamPorts->setCheckable(true);
-                    showParamPorts->setChecked(node.data.is_object() &&
-                                               node.data.value("show_param_ports", false));
-                    connect(showParamPorts, &QAction::triggered, this, [this, id](bool on) {
-                        if (core::NodeGraphNode* target = graph_.findNode(id)) {
-                            if (!target->data.is_object()) target->data = core::json::object();
-                            target->data["show_param_ports"] = on;
-                            changed();
-                        }
-                    });
-                }
+                (void)collapse;
             }
             if (activeSelectionIds().size() >= 1 && node.type != "frame") {
                 QAction* frameSel = menu.addAction(QStringLiteral("Group in frame"));
@@ -1458,18 +1481,16 @@ protected:
             const QRect rect = nodeRect(static_cast<size_t>(flagsNode));
             core::NodeGraphNode& fNode = graph_.nodes[static_cast<size_t>(flagsNode)];
             if (fNode.type != "frame" && collapseRect(rect).contains(pos)) {
-                if (!fNode.data.is_object()) fNode.data = core::json::object();
-                fNode.data["collapsed"] = !fNode.data.value("collapsed", false);
-                changed();
+                applyDataFlagToSelection(fNode.id, "collapsed", !nodeCollapsed(fNode), false);
                 return;
             }
             if (fNode.type != "frame") {
                 const char* keys[] = {"bypass", "view", "lock"};
                 for (int f = 0; f < 3; ++f) {
                     if (!flagRect(rect, f).contains(pos)) continue;
-                    if (!fNode.data.is_object()) fNode.data = core::json::object();
-                    fNode.data[keys[f]] = !fNode.data.value(keys[f], false);
-                    changed();
+                    const bool current =
+                        fNode.data.is_object() && fNode.data.value(keys[f], false);
+                    applyDataFlagToSelection(fNode.id, keys[f], !current, f == 2);
                     return;
                 }
             }
@@ -1526,6 +1547,7 @@ protected:
 
         for (size_t i = graph_.nodes.size(); i-- > 0;) {
             if (graph_.nodes[i].type != "frame" && nodeCollapsed(graph_.nodes[i])) continue;
+            if (nodeLocked(graph_.nodes[i])) continue;
             const QRect r = nodeRect(i);
             if (QRect(r.right() - 14, r.bottom() - 14, 14, 14).contains(pos)) {
                 resizingNode_ = static_cast<int>(i);
@@ -1790,6 +1812,11 @@ protected:
             cableDragTarget_ = hitPort(pos);
             cableTo_ = cableDragTarget_.valid ? portCenter(cableDragTarget_)
                                               : toGraph(screen);
+            const int dragHover = cableDragTarget_.valid ? cableDragTarget_.nodeIndex : -1;
+            if (dragHover != hoverNode_) {
+                hoverNode_ = dragHover;
+                hoverCable_ = -1;
+            }
             update();
             return;
         }
@@ -1857,15 +1884,28 @@ protected:
         const int hover = hitNode(pos);
         if (hover != hoverNode_) {
             hoverNode_ = hover;
-            QString tip;
-            if (hover >= 0 && hover < static_cast<int>(graph_.nodes.size())) {
+            update();
+        }
+        QString tip;
+        bool overFlag = false;
+        if (hover >= 0 && hover < static_cast<int>(graph_.nodes.size())) {
+            const QRect rect = nodeRect(static_cast<size_t>(hover));
+            for (int f = 0; f < 3; ++f) {
+                if (flagRect(rect, f).contains(pos)) {
+                    overFlag = true;
+                    tip = f == 0 ? QStringLiteral("B ? Bypass node processing (pass-through)")
+                                 : f == 1 ? QStringLiteral("V ? View live preview on node card")
+                                          : QStringLiteral("L ? Lock node (no move / resize / delete)");
+                    break;
+                }
+            }
+            if (tip.isEmpty()) {
                 const uint32_t hid = graph_.nodes[static_cast<size_t>(hover)].id;
                 const auto errIt = nodeErrors_.find(hid);
                 if (errIt != nodeErrors_.end()) tip = errIt->second;
             }
-            setToolTip(tip);
-            update();
         }
+        if (tip != toolTip()) setToolTip(tip);
         const int cable = hover < 0 ? cableAt(pos) : -1;
         if (cable != hoverCable_) {
             hoverCable_ = cable;
@@ -1873,6 +1913,8 @@ protected:
         }
         if (hitPort(pos).valid) {
             setCursor(Qt::CrossCursor);
+        } else if (overFlag) {
+            setCursor(Qt::PointingHandCursor);
         } else if (cable >= 0) {
             setCursor(Qt::PointingHandCursor);
         } else if (spaceHeld_) {
@@ -2176,32 +2218,12 @@ private:
     }
 
     std::vector<core::NodePortSpec> visibleInputs(size_t index) const {
-        std::vector<core::NodePortSpec> out;
-        if (index >= graph_.nodes.size()) return out;
-        const core::NodeGraphNode& node = graph_.nodes[index];
-        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
-        if (!spec) return out;
-        const bool isFloatDrag = [&] {
-            if (!cableDrag_) return false;
-            const auto fromIdx = nodeIndexFor(cableFromNode_);
-            if (!fromIdx) return false;
-            const core::NodeTypeSpec* fromSpec =
-                core::findNodeType(graph_.nodes[*fromIdx].type);
-            if (!fromSpec) return false;
-            for (const core::NodePortSpec& p : fromSpec->outputs)
-                if (p.name == cableFromPort_) return p.type == core::NodePortType::Float;
-            return false;
-        }();
-        const bool showAllFloatPorts =
-            (spec->domain == core::NodeDomain::Audio) || isFloatDrag ||
-            (node.data.is_object() && node.data.value("show_param_ports", false));
-        for (const core::NodePortSpec& p : spec->inputs) {
-            if (p.type != core::NodePortType::Float || showAllFloatPorts ||
-                portConnected(node.id, p.name, false)) {
-                out.push_back(p);
-            }
-        }
-        return out;
+        // Every declared input port is always shown (including Float modulation inputs).
+        // Hiding them made labels/sockets disappear and users had to guess where to wire.
+        if (index >= graph_.nodes.size()) return {};
+        const core::NodeTypeSpec* spec = core::findNodeType(graph_.nodes[index].type);
+        if (!spec) return {};
+        return spec->inputs;
     }
 
     QRect nodeRect(size_t index) const {
@@ -2218,13 +2240,12 @@ private:
             spec ? std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())) : 1;
         const int defaultHeight = defaultNodeHeight(node.type);
         const bool viewOn = node.data.is_object() && node.data.value("view", false);
-        const int viewExtra =
-            (viewOn && spec && spec->domain == core::NodeDomain::Visual) ? 54 : 0;
+        const int viewExtra = viewOn ? 54 : 0;
         const int computedHeight =
             kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + viewExtra + kNodeFooter;
-        const int height = node.height > 0.0f
-                               ? static_cast<int>(node.height)
-                               : std::max(computedHeight, defaultHeight);
+        const int height =
+            std::max(computedHeight,
+                     node.height > 0.0f ? static_cast<int>(node.height) : defaultHeight);
         return QRect(static_cast<int>(node.x), static_cast<int>(node.y), width, height);
     }
 
@@ -2251,15 +2272,16 @@ private:
         return QRect(start + index * (size + gap), nodeRect.top() + 7, size, 14);
     }
 
+    static std::string portKey(uint32_t nodeId, const std::string& port) {
+        std::string key = std::to_string(nodeId);
+        key.push_back('\x1f');
+        key += port;
+        return key;
+    }
+
     bool portConnected(uint32_t nodeId, const std::string& port, bool output) const {
-        for (const core::NodeGraphCable& cable : graph_.cables) {
-            if (output) {
-                if (cable.from == nodeId && cable.from_port == port) return true;
-            } else if (cable.to == nodeId && cable.to_port == port) {
-                return true;
-            }
-        }
-        return false;
+        const auto& cache = output ? connectedOutputs_ : connectedInputs_;
+        return cache.count(portKey(nodeId, port)) != 0;
     }
 
     static QPainterPath buildWirePath(const QPointF& a, const QPointF& b, bool orthogonal) {
@@ -2339,11 +2361,23 @@ private:
 
     int cableAt(const QPoint& pos) const {
         for (size_t i = 0; i < graph_.cables.size(); ++i) {
+            const core::NodeGraphCable& cable = graph_.cables[i];
+            const auto fromIndex = nodeIndexFor(cable.from);
+            const auto toIndex = nodeIndexFor(cable.to);
+            if (!fromIndex || !toIndex) continue;
+            const QRect fromRect = nodeRect(*fromIndex);
+            const QRect toRect = nodeRect(*toIndex);
+            const int minX = std::min(fromRect.right(), toRect.left()) - 12;
+            const int maxX = std::max(fromRect.right(), toRect.left()) + 12;
+            const int minY = std::min(fromRect.top(), toRect.top()) - 12;
+            const int maxY = std::max(fromRect.bottom(), toRect.bottom()) + 12;
+            if (pos.x() < minX || pos.x() > maxX || pos.y() < minY || pos.y() > maxY)
+                continue;
             QPoint from;
             QPoint to;
             QPainterPath path;
             core::NodePortType type = core::NodePortType::Float;
-            if (!cableGeometry(graph_.cables[i], &from, &to, &path, &type)) continue;
+            if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
             QPainterPathStroker stroker;
             stroker.setWidth(9.0);
             if (stroker.createStroke(path).contains(pos)) return static_cast<int>(i);
@@ -2365,21 +2399,26 @@ private:
     }
 
     PortHit hitPort(const QPoint& pos) const {
-        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+        const int tolerance =
+            std::max(5, static_cast<int>(std::lround(10.0 / std::max(0.1, zoom_))));
+        for (size_t i = graph_.nodes.size(); i-- > 0;) {
             const core::NodeGraphNode& node = graph_.nodes[i];
             if (node.type == "frame") continue;
             const core::NodeTypeSpec* spec = core::findNodeType(node.type);
             if (!spec) continue;
             const QRect rect = nodeRect(i);
+            if (pos.x() < rect.left() - tolerance || pos.x() > rect.right() + tolerance ||
+                pos.y() < rect.top() || pos.y() > rect.bottom())
+                continue;
             const auto visIn = visibleInputs(i);
             for (size_t p = 0; p < visIn.size(); ++p) {
                 const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
-                if ((pos - center).manhattanLength() <= 10)
+                if ((pos - center).manhattanLength() <= tolerance)
                     return PortHit{true, false, i, visIn[p].name, visIn[p].type};
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
                 const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
-                if ((pos - center).manhattanLength() <= 10)
+                if ((pos - center).manhattanLength() <= tolerance)
                     return PortHit{true, true, i, spec->outputs[p].name,
                                    spec->outputs[p].type};
             }
@@ -2432,13 +2471,49 @@ private:
         ++cardCacheRev_;
         previewsDirty_ = true;
         rebuildStatuses();
+        syncPreviewTimer();
         update();
         if (onChanged_) onChanged_();
+    }
+
+    bool hasVisualViewNode() const {
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (node.type == "frame") continue;
+            if (!node.data.is_object() || !node.data.value("view", false)) continue;
+            const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+            if (spec && spec->domain == core::NodeDomain::Visual) return true;
+        }
+        return false;
+    }
+
+    void syncPreviewTimer() {
+        if (!previewTimer_) return;
+        if (hasVisualViewNode()) {
+            previewsDirty_ = true;
+            if (!previewTimer_->isActive()) {
+                previewTimer_->start();
+                QTimer::singleShot(0, this, [this] { tickPreviews(); });
+            }
+        } else if (previewTimer_->isActive()) {
+            previewTimer_->stop();
+        }
     }
 
     void rebuildStatuses() {
         nodeErrors_.clear();
         invalidCables_.clear();
+        connectedInputs_.clear();
+        connectedOutputs_.clear();
+        nodeIndexById_.clear();
+        nodeIndexById_.reserve(graph_.nodes.size());
+        for (size_t i = 0; i < graph_.nodes.size(); ++i)
+            nodeIndexById_[graph_.nodes[i].id] = i;
+        connectedInputs_.reserve(graph_.cables.size());
+        connectedOutputs_.reserve(graph_.cables.size());
+        for (const core::NodeGraphCable& cable : graph_.cables) {
+            connectedOutputs_.insert(portKey(cable.from, cable.from_port));
+            connectedInputs_.insert(portKey(cable.to, cable.to_port));
+        }
 
         // 1. Validate cables (unknown endpoints, unknown ports, or port type mismatch).
         for (size_t i = 0; i < graph_.cables.size(); ++i) {
@@ -2553,8 +2628,13 @@ private:
         return QString::fromStdString(it->get<std::string>());
     }
     static QColor thumbColor(const core::json& p, const char* key, const char* fallback) {
-        const QColor c(thumbStr(p, key, fallback));
-        return c.isValid() ? c : QColor(fallback);
+        const auto it = p.find(key);
+        if (it != p.end() && it->is_string()) {
+            const QColor chosen(QString::fromStdString(it->get<std::string>()));
+            if (chosen.isValid()) return chosen;
+        }
+        const QColor fallbackColor(QString::fromUtf8(fallback));
+        return fallbackColor.isValid() ? ui::themedColor(fallbackColor) : QColor(fallback);
     }
 
     struct CachedNodeCard {
@@ -2671,7 +2751,7 @@ private:
         constexpr int kThumbW = 80;
         constexpr int kThumbH = 45;
         QImage blank(kThumbW, kThumbH, QImage::Format_ARGB32_Premultiplied);
-        blank.fill(QColor("#0B0C0E"));
+        blank.fill(ui::themedColor("#0B0C0E"));
 
         std::unordered_map<uint32_t, QImage> imgs;
         std::unordered_map<uint32_t, float> floatVals;
@@ -2779,7 +2859,7 @@ private:
             }
 
             QImage out(kThumbW, kThumbH, QImage::Format_ARGB32_Premultiplied);
-            out.fill(QColor("#0B0C0E"));
+            out.fill(ui::themedColor("#0B0C0E"));
             QPainter p(&out);
             p.setRenderHint(QPainter::Antialiasing, true);
 
@@ -2925,7 +3005,7 @@ private:
                 p.setOpacity(1.0);
                 p.setCompositionMode(QPainter::CompositionMode_SourceOver);
             } else if (node.type == "audio_ribbon" || node.type == "audio_displace") {
-                p.fillRect(out.rect(), QColor("#08090C"));
+                p.fillRect(out.rect(), ui::themedColor("#08090C"));
                 const QImage in = inputImg("in");
                 if (!in.isNull()) p.drawImage(0, 0, in);
                 p.setPen(QPen(thumbColor(params, "color_a", "#80FFD2"), 1.3));
@@ -2939,7 +3019,7 @@ private:
                 }
                 p.drawPath(wp);
             } else if (node.type == "reaction_diffusion" || node.type == "metaballs") {
-                p.fillRect(out.rect(), QColor("#08090C"));
+                p.fillRect(out.rect(), ui::themedColor("#08090C"));
                 const QColor ca = thumbColor(params, "color_a", "#80FFD2");
                 p.setPen(Qt::NoPen);
                 p.setBrush(ca);
@@ -2950,7 +3030,7 @@ private:
                 }
             } else if (node.type == "voronoi" || node.type == "parametric_3d" ||
                        node.type == "lsystem") {
-                p.fillRect(out.rect(), QColor("#08090C"));
+                p.fillRect(out.rect(), ui::themedColor("#08090C"));
                 p.setPen(QPen(thumbColor(params, "color", "#80FFD2"), 1.2));
                 p.setBrush(Qt::NoBrush);
                 const QPointF c(kThumbW * 0.5, kThumbH * 0.5);
@@ -2959,6 +3039,43 @@ private:
                     const QPointF pt(c.x() + std::cos(a) * 14.0, c.y() + std::sin(a) * 11.0);
                     p.drawLine(c, pt);
                     p.drawEllipse(pt, 2.0, 2.0);
+                }
+            } else if (node.type == "drop_shadow") {
+                const QImage in = inputImg("in");
+                if (!in.isNull()) {
+                    const double ox = evalThumbParam("offset_x", 3.0f) * kThumbW / 100.0;
+                    const double oy = evalThumbParam("offset_y", 4.0f) * kThumbH / 100.0;
+                    const double blur =
+                        std::clamp(evalThumbParam("blur", 4.0f), 0.0f, 30.0f) * kThumbH / 100.0;
+                    const double op = std::clamp(evalThumbParam("opacity", 0.65f), 0.0f, 1.0f);
+                    const QColor col = QColor::fromRgbF(
+                        std::clamp(evalThumbParam("red", 0.0f), 0.0f, 1.0f),
+                        std::clamp(evalThumbParam("green", 0.0f), 0.0f, 1.0f),
+                        std::clamp(evalThumbParam("blue", 0.0f), 0.0f, 1.0f));
+                    QImage silhouette(kThumbW, kThumbH, QImage::Format_ARGB32_Premultiplied);
+                    silhouette.fill(Qt::transparent);
+                    {
+                        QPainter sp(&silhouette);
+                        sp.drawImage(0, 0, in);
+                        sp.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                        sp.fillRect(silhouette.rect(), col);
+                    }
+                    const int rings = 3;
+                    const int steps = 10;
+                    p.setOpacity(op * 0.14);
+                    for (int ring = rings; ring >= 1; --ring) {
+                        const double rad = blur * ring / rings;
+                        for (int i = 0; i < steps; ++i) {
+                            const double ang = i * 6.2831853 / steps;
+                            p.drawImage(QPointF(ox + std::cos(ang) * rad,
+                                                oy + std::sin(ang) * rad),
+                                        silhouette);
+                        }
+                    }
+                    p.setOpacity(op * 0.5);
+                    p.drawImage(QPointF(ox, oy), silhouette);
+                    p.setOpacity(1.0);
+                    p.drawImage(0, 0, in);
                 }
             } else if (node.type == "fx_glitch" || node.type == "trails" ||
                        node.type == "kaleidoscope" || node.type == "cloner" ||
@@ -3008,8 +3125,8 @@ private:
         const QRect grid = midiGridRect(rect);
         if (grid.width() <= 8 || grid.height() <= 8) return;
 
-        painter.fillRect(grid, QColor("#101214"));
-        painter.setPen(QPen(QColor("#24282B"), 1.0));
+        painter.fillRect(grid, ui::themedColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#24282B"), 1.0));
         const int steps = midiSteps(node);
         const auto [low, high] = midiPitchRange(node);
         const int pitches = high - low + 1;
@@ -3017,13 +3134,13 @@ private:
         const double rowHeight = static_cast<double>(grid.height()) / pitches;
         for (int s = 0; s <= steps; ++s) {
             const int x = static_cast<int>(grid.left() + s * stepWidth);
-            painter.setPen(QPen(s % 4 == 0 ? QColor("#343A3E") : QColor("#202427"), 1.0));
+            painter.setPen(QPen(s % 4 == 0 ? ui::themedColor("#343A3E") : ui::themedColor("#202427"), 1.0));
             painter.drawLine(x, grid.top(), x, grid.bottom());
         }
         for (int p = 0; p <= pitches; ++p) {
             const int y = static_cast<int>(grid.top() + p * rowHeight);
             const int pitch = high - p;
-            painter.setPen(QPen(pitch % 12 == 0 ? QColor("#343A3E") : QColor("#202427"),
+            painter.setPen(QPen(pitch % 12 == 0 ? ui::themedColor("#343A3E") : ui::themedColor("#202427"),
                                 1.0));
             painter.drawLine(grid.left(), y, grid.right(), y);
         }
@@ -3034,12 +3151,12 @@ private:
             if (!noteRect.intersects(grid)) continue;
             const bool selected = node.id == selectedNoteNode_ &&
                                   static_cast<int>(i) == selectedNote_;
-            painter.setPen(QPen(selected ? QColor("#E8FFF8") : QColor("#6D5AA8"), 1.0));
-            painter.setBrush(selected ? QColor("#80FFD2") : QColor("#B18CFF"));
+            painter.setPen(QPen(selected ? ui::themedColor("#E8FFF8") : ui::themedColor("#6D5AA8"), 1.0));
+            painter.setBrush(selected ? ui::themedColor("#80FFD2") : ui::themedColor("#B18CFF"));
             painter.drawRoundedRect(noteRect.adjusted(1, 1, -1, -1), 2, 2);
         }
         if (notes.empty()) {
-            painter.setPen(QColor("#5A5F63"));
+            painter.setPen(ui::themedColor("#5A5F63"));
             painter.drawText(grid, Qt::AlignCenter, QStringLiteral("Click to add notes"));
         }
     }
@@ -3051,8 +3168,8 @@ private:
         if (botY - topY < 28) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         ensureCardCache();
@@ -3067,7 +3184,7 @@ private:
         f.setPixelSize(9);
         f.setBold(true);
         painter.setFont(f);
-        painter.setPen(QColor("#B18CFF"));
+        painter.setPen(ui::themedColor("#B18CFF"));
         const QString modeText =
             QString::fromLatin1(core::sequencerModeName(cfg.mode)).toUpper();
         const QString scaleText =
@@ -3082,7 +3199,7 @@ private:
         if (cfg.lock_pitch) lockStr += QStringLiteral("[P]");
         if (cfg.lock_mod) lockStr += QStringLiteral("[M]");
         if (!lockStr.isEmpty()) {
-            painter.setPen(QColor("#80FFD2"));
+            painter.setPen(ui::themedColor("#80FFD2"));
             painter.drawText(infoRow, Qt::AlignRight | Qt::AlignVCenter, lockStr);
         }
 
@@ -3101,18 +3218,18 @@ private:
             const int x0 = stepArea.left() + relX0;
             const int w = std::max(2, relX1 - relX0 - 1);
             const QRect slotRect(x0, stepArea.top(), w, stepArea.height());
-            painter.fillRect(slotRect, (s % 4 == 0) ? QColor("#1A1E22") : QColor("#14171A"));
+            painter.fillRect(slotRect, (s % 4 == 0) ? ui::themedColor("#1A1E22") : ui::themedColor("#14171A"));
 
             if (sig.trigger) {
                 const int barH = std::max(
                     3, static_cast<int>(std::lround(sig.velocity * stepArea.height())));
                 const QRect barRect(x0, stepArea.bottom() - barH + 1, w, barH);
                 painter.fillRect(barRect,
-                                 (s == playStep) ? QColor("#80FFD2")
-                                 : (sig.ratchet_count > 1) ? QColor("#FF9F0A")
-                                                           : QColor("#B18CFF"));
+                                 (s == playStep) ? ui::themedColor("#80FFD2")
+                                 : (sig.ratchet_count > 1) ? ui::themedColor("#FF9F0A")
+                                                           : ui::themedColor("#B18CFF"));
             } else if (s == playStep) {
-                painter.fillRect(QRect(x0, stepArea.bottom() - 2, w, 2), QColor("#80FFD2"));
+                painter.fillRect(QRect(x0, stepArea.bottom() - 2, w, 2), ui::themedColor("#80FFD2"));
             }
         }
     }
@@ -3124,8 +3241,8 @@ private:
         if (botY - topY < 24) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3138,7 +3255,7 @@ private:
 
         if (node.type == "drum_synth") {
             const QString kit = thumbStr(node.params, "kit", "analog_808").toUpper();
-            painter.setPen(QColor("#6EA8FF"));
+            painter.setPen(ui::themedColor("#6EA8FF"));
             painter.drawText(QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
                              Qt::AlignLeft | Qt::AlignVCenter,
                              QStringLiteral("KIT · %1").arg(kit));
@@ -3154,17 +3271,17 @@ private:
                 const QRect pr(padsRect.left() + p * (padW + 2), padsRect.top(), padW,
                                padsRect.height());
                 const bool lit = (p == activePad) || (p == 0 && (activePad % 2 == 0));
-                painter.setPen(QPen(lit ? QColor("#80FFD2") : QColor("#2C3138"), 1.0));
-                painter.setBrush(lit ? QColor("#1A3830") : QColor("#16191D"));
+                painter.setPen(QPen(lit ? ui::themedColor("#80FFD2") : ui::themedColor("#2C3138"), 1.0));
+                painter.setBrush(lit ? ui::themedColor("#1A3830") : ui::themedColor("#16191D"));
                 painter.drawRoundedRect(pr, 2, 2);
-                painter.setPen(lit ? QColor("#E8FFF8") : QColor("#7E848C"));
+                painter.setPen(lit ? ui::themedColor("#E8FFF8") : ui::themedColor("#7E848C"));
                 painter.drawText(pr, Qt::AlignCenter, QString::fromLatin1(kPadLabels[p]));
             }
         } else if (node.type == "synth") {
             const QString wave = thumbStr(node.params, "wave", "saw").toUpper();
             const int cutoff = static_cast<int>(std::lround(thumbFloat(node.params, "cutoff", 2200.0f)));
             const int reso = static_cast<int>(std::lround(thumbFloat(node.params, "resonance", 0.35f) * 100.0f));
-            painter.setPen(QColor("#6EA8FF"));
+            painter.setPen(ui::themedColor("#6EA8FF"));
             painter.drawText(QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
                              Qt::AlignLeft | Qt::AlignVCenter,
                              QStringLiteral("%1 · %2 Hz · Q %3%").arg(wave).arg(cutoff).arg(reso));
@@ -3188,7 +3305,7 @@ private:
             envPath.lineTo(xD, ySus);
             envPath.lineTo(xS, ySus);
             envPath.lineTo(curveRect.right(), curveRect.bottom());
-            painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+            painter.setPen(QPen(ui::themedColor("#80FFD2"), 1.4));
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(envPath);
         }
@@ -3202,8 +3319,8 @@ private:
         if (botY - topY < 32) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3223,14 +3340,14 @@ private:
         f.setPixelSize(9);
         f.setBold(true);
         painter.setFont(f);
-        painter.setPen(QColor("#B18CFF"));
+        painter.setPen(ui::themedColor("#B18CFF"));
         const QString styleText = QString::fromStdString(cfg.pattern_style).toUpper();
         const QString intervalText =
             QString::fromLatin1(core::drumStepIntervalToString(cfg.step_interval)).toUpper();
         painter.drawText(
             infoRow, Qt::AlignLeft | Qt::AlignVCenter,
             QStringLiteral("STEPSEQ · %1 · %2×%3").arg(intervalText).arg(engine.numRows()).arg(engine.numSteps()));
-        painter.setPen(QColor("#80FFD2"));
+        painter.setPen(ui::themedColor("#80FFD2"));
         painter.drawText(infoRow, Qt::AlignRight | Qt::AlignVCenter, styleText);
 
         // Draw Syntetika-Studio UIGrid matrix inside box with compact row labels on the left
@@ -3259,7 +3376,7 @@ private:
             const int h = std::max(2, relY1 - relY0 - 1);
 
             if (h >= 5) {
-                painter.setPen(QColor("#6E747C"));
+                painter.setPen(ui::themedColor("#6E747C"));
                 painter.drawText(QRect(box.left() + 5, y0, labelW - 2, h),
                                  Qt::AlignRight | Qt::AlignVCenter,
                                  QString::fromLatin1(kShortRowLabels[r & 15]));
@@ -3275,12 +3392,12 @@ private:
                 const bool colOn = (c == playCol);
                 QColor fill;
                 if (val > 0.75f) {
-                    fill = colOn ? QColor("#80FFD2") : QColor("#B18CFF");
+                    fill = colOn ? ui::themedColor("#80FFD2") : ui::themedColor("#B18CFF");
                 } else if (val > 0.01f) {
-                    fill = colOn ? QColor("#4EBFA0") : QColor("#664E96");
+                    fill = colOn ? ui::themedColor("#4EBFA0") : ui::themedColor("#664E96");
                 } else {
-                    fill = colOn ? QColor("#252B33")
-                           : ((c % 4 == 0) ? QColor("#1D2127") : QColor("#15181C"));
+                    fill = colOn ? ui::themedColor("#252B33")
+                           : ((c % 4 == 0) ? ui::themedColor("#1D2127") : ui::themedColor("#15181C"));
                 }
                 painter.fillRect(cellRect, fill);
             }
@@ -3295,8 +3412,8 @@ private:
         if (botY - topY < 32) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3314,7 +3431,7 @@ private:
         f.setPixelSize(9);
         f.setBold(true);
         painter.setFont(f);
-        painter.setPen(QColor("#FF9F0A"));
+        painter.setPen(ui::themedColor("#FF9F0A"));
         painter.drawText(
             QRect(box.left() + 6, box.top() + 2, box.width() - 12, 13),
             Qt::AlignLeft | Qt::AlignVCenter,
@@ -3340,13 +3457,13 @@ private:
                 const bool lit = (padIdx == (activeStep % 8)) ||
                                  (padIdx == 0 && (activeStep % 4 == 0));
                 const bool isSel = (padIdx == selectedPad);
-                painter.setPen(QPen(isSel ? QColor("#80FFD2")
-                                    : lit ? QColor("#FF9F0A")
-                                          : QColor("#2C3138"),
+                painter.setPen(QPen(isSel ? ui::themedColor("#80FFD2")
+                                    : lit ? ui::themedColor("#FF9F0A")
+                                          : ui::themedColor("#2C3138"),
                                     1.0));
-                painter.setBrush(lit ? QColor("#3A2408") : QColor("#16191D"));
+                painter.setBrush(lit ? ui::themedColor("#3A2408") : ui::themedColor("#16191D"));
                 painter.drawRoundedRect(pr, 2, 2);
-                painter.setPen(lit ? QColor("#FFE8C2") : QColor("#9DA3AB"));
+                painter.setPen(lit ? ui::themedColor("#FFE8C2") : ui::themedColor("#9DA3AB"));
                 painter.drawText(pr, Qt::AlignCenter,
                                  cached.drumPadLabels[static_cast<size_t>(padIdx)]);
             }
@@ -3361,8 +3478,8 @@ private:
         if (botY - topY < 40) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3384,10 +3501,10 @@ private:
         const double maxR = std::max(14.0, dialSize * 0.44);
 
         static const QColor kRingColors[4] = {
-            QColor(255, 150, 150),
-            QColor(255, 255, 150),
-            QColor(150, 255, 255),
-            QColor(150, 150, 255),
+            ui::themedColor(QColor(255, 150, 150)),
+            ui::themedColor(QColor(255, 255, 150)),
+            ui::themedColor(QColor(150, 255, 255)),
+            ui::themedColor(QColor(150, 150, 255)),
         };
 
         for (int r = 0; r < core::kNumEuclideanRings; ++r) {
@@ -3423,7 +3540,7 @@ private:
         // Rotating lime transport hand (Syntetika-Studio line 186)
         const double barPos = std::fmod(previewPhase_ * 0.5, 1.0);
         const double handAngle = barPos * 6.283185307179586;
-        painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+        painter.setPen(QPen(ui::themedColor("#80FFD2"), 1.4));
         painter.drawLine(center,
                          QPointF(center.x() + std::sin(handAngle) * (maxR + 4.0),
                                  center.y() - std::cos(handAngle) * (maxR + 4.0)));
@@ -3459,8 +3576,8 @@ private:
         if (botY - topY < 32) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3479,7 +3596,7 @@ private:
         f.setPixelSize(9);
         f.setBold(true);
         painter.setFont(f);
-        painter.setPen(QColor("#B18CFF"));
+        painter.setPen(ui::themedColor("#B18CFF"));
         const QRect infoRow(box.left() + 6, box.top() + 2, box.width() - 12, 13);
         painter.drawText(
             infoRow, Qt::AlignLeft | Qt::AlignVCenter,
@@ -3504,17 +3621,17 @@ private:
             const QRect slot(x0, stageArea.top(), w, stageArea.height());
             const bool isAct = (i == activeStage);
 
-            painter.fillRect(slot, isAct ? QColor("#202830") : QColor("#15181C"));
+            painter.fillRect(slot, isAct ? ui::themedColor("#202830") : ui::themedColor("#15181C"));
             const float normPitch = std::clamp((st.pitch - 36) / 36.0f, 0.12f, 1.0f);
             const int barH = static_cast<int>(normPitch * (stageArea.height() - 14));
             const QRect barRect(x0 + 1, stageArea.bottom() - 12 - barH, std::max(2, w - 2), barH);
-            const QColor barCol = (st.gate == core::M185GateType::Rest) ? QColor("#2C3036")
-                                  : isAct                               ? QColor("#80FFD2")
-                                  : (st.gate == core::M185GateType::Hold) ? QColor("#FF9F0A")
-                                                                          : QColor("#B18CFF");
+            const QColor barCol = (st.gate == core::M185GateType::Rest) ? ui::themedColor("#2C3036")
+                                  : isAct                               ? ui::themedColor("#80FFD2")
+                                  : (st.gate == core::M185GateType::Hold) ? ui::themedColor("#FF9F0A")
+                                                                          : ui::themedColor("#B18CFF");
             painter.fillRect(barRect, barCol);
 
-            painter.setPen(isAct ? QColor("#FFFFFF") : QColor("#8E949C"));
+            painter.setPen(isAct ? ui::themedColor("#FFFFFF") : ui::themedColor("#8E949C"));
             painter.drawText(QRect(x0, stageArea.top() + 1, w, 10), Qt::AlignCenter,
                              QStringLiteral("%1p").arg(st.pulse_count));
             painter.drawText(QRect(x0, stageArea.bottom() - 11, w, 10), Qt::AlignCenter,
@@ -3531,8 +3648,8 @@ private:
         if (botY - topY < 24) return;
 
         const QRect box(rect.left() + 10, topY, rect.width() - 20, botY - topY);
-        painter.setPen(QPen(QColor("#2A2E34"), 1.0));
-        painter.setBrush(QColor("#101214"));
+        painter.setPen(QPen(ui::themedColor("#2A2E34"), 1.0));
+        painter.setBrush(ui::themedColor("#101214"));
         painter.drawRoundedRect(box, 3, 3);
 
         painter.save();
@@ -3542,7 +3659,7 @@ private:
         f.setPixelSize(9);
         f.setBold(true);
         painter.setFont(f);
-        painter.setPen(QColor("#FF9F0A"));
+        painter.setPen(ui::themedColor("#FF9F0A"));
 
         const QRect headerR(box.left() + 6, box.top() + 2, box.width() - 12, 13);
         const QRect bodyR(box.left() + 6, box.top() + 16, box.width() - 12,
@@ -3563,7 +3680,7 @@ private:
                 if (x == 0) path.moveTo(bodyR.left() + x, y);
                 else path.lineTo(bodyR.left() + x, y);
             }
-            painter.setPen(QPen(QColor("#80FFD2"), 1.3));
+            painter.setPen(QPen(ui::themedColor("#80FFD2"), 1.3));
             painter.drawPath(path);
         } else if (node.type == "model_d") {
             const QString mode = thumbStr(node.params, "filter_mode", "lowpass").toUpper();
@@ -3579,7 +3696,7 @@ private:
                 if (x == 0) path.moveTo(bodyR.left() + x, y);
                 else path.lineTo(bodyR.left() + x, y);
             }
-            painter.setPen(QPen(QColor("#FF9F0A"), 1.4));
+            painter.setPen(QPen(ui::themedColor("#FF9F0A"), 1.4));
             painter.drawPath(path);
         } else if (node.type == "granulator") {
             const int len = static_cast<int>(std::lround(thumbFloat(node.params, "grain_length", 65.0f)));
@@ -3590,7 +3707,7 @@ private:
             for (int g = 0; g < 14; ++g) {
                 const double gx = std::fmod((g * 0.173) + previewPhase_ * (0.3 + (g % 3) * 0.15), 1.0);
                 const double gy = std::fmod((g * 0.291) + 0.15, 0.85);
-                painter.setBrush((g & 1) ? QColor("#80FFD2") : QColor("#FF9F0A"));
+                painter.setBrush((g & 1) ? ui::themedColor("#80FFD2") : ui::themedColor("#FF9F0A"));
                 painter.drawEllipse(
                     QPointF(bodyR.left() + gx * bodyR.width(), bodyR.top() + gy * bodyR.height()),
                     2.5, 2.5);
@@ -3605,7 +3722,7 @@ private:
             const int act = static_cast<int>(std::floor(previewPhase_ * 8.0)) % slices;
             for (int s = 0; s < slices; ++s) {
                 const QRect sr(bodyR.left() + s * (sw + 2), bodyR.top(), sw, bodyR.height());
-                painter.fillRect(sr, (s == act) ? QColor("#FF9F0A") : QColor("#1C2026"));
+                painter.fillRect(sr, (s == act) ? ui::themedColor("#FF9F0A") : ui::themedColor("#1C2026"));
             }
         } else if (node.type == "reverb" || node.type == "multitap_delay") {
             const bool isRev = (node.type == "reverb");
@@ -3618,7 +3735,7 @@ private:
                 const double decay = std::exp(-b * (isRev ? 0.18 : 0.35));
                 const int bh = std::max(3, static_cast<int>(bodyR.height() * decay));
                 const QRect br(bodyR.left() + b * (bw + 3), bodyR.bottom() - bh, bw, bh);
-                painter.fillRect(br, (b & 1) ? QColor("#80FFD2") : QColor("#FF9F0A"));
+                painter.fillRect(br, (b & 1) ? ui::themedColor("#80FFD2") : ui::themedColor("#FF9F0A"));
             }
         } else if (node.type == "pumper") {
             // Matches Syntetika-Studio Pumper::DrawModule ducking curve + moving beat cursor
@@ -3638,12 +3755,12 @@ private:
                     if (x == 0) path.moveTo(bodyR.left() + x, y);
                     else path.lineTo(bodyR.left() + x, y);
                 }
-                painter.setPen(QPen(QColor("#F53A87"), 1.5));
+                painter.setPen(QPen(ui::themedColor("#F53A87"), 1.5));
                 painter.drawPath(path);
             }
             const int curX =
                 bodyR.left() + static_cast<int>(std::fmod(previewPhase_ * 2.0, 1.0) * bodyR.width());
-            painter.setPen(QPen(QColor("#FFFFFF"), 1.0));
+            painter.setPen(QPen(ui::themedColor("#FFFFFF"), 1.0));
             painter.drawLine(curX, bodyR.top(), curX, bodyR.bottom());
         } else if (node.type == "metallic") {
             const QString mat = thumbStr(node.params, "material", "gamelan_bronze").toUpper();
@@ -3656,7 +3773,7 @@ private:
                                      (0.75 + 0.25 * std::sin(previewPhase_ * 10.0 + p * 1.4));
                 const int bh = std::max(3, static_cast<int>(bodyR.height() * hFrac));
                 const QRect br(bodyR.left() + p * (pw + 3), bodyR.bottom() - bh, pw, bh);
-                painter.fillRect(br, (p & 1) ? QColor("#FF9F0A") : QColor("#80FFD2"));
+                painter.fillRect(br, (p & 1) ? ui::themedColor("#FF9F0A") : ui::themedColor("#80FFD2"));
             }
         } else if (node.type == "wavetable") {
             ensureCardCache();
@@ -3677,7 +3794,7 @@ private:
                 if (x == 0) path.moveTo(bodyR.left() + x, y);
                 else path.lineTo(bodyR.left() + x, y);
             }
-            painter.setPen(QPen(QColor("#80FFD2"), 1.4));
+            painter.setPen(QPen(ui::themedColor("#80FFD2"), 1.4));
             painter.drawPath(path);
         } else if (node.type == "transient_shaper" || node.type == "audio_analyze") {
             const bool isAnalyze = (node.type == "audio_analyze");
@@ -3694,7 +3811,7 @@ private:
                 const double lv = 0.25 + 0.72 * std::fabs(std::sin(previewPhase_ * 7.0 + b * 0.85));
                 const int bh = std::max(3, static_cast<int>(bodyR.height() * lv));
                 const QRect br(bodyR.left() + b * (bw + 3), bodyR.bottom() - bh, bw, bh);
-                painter.fillRect(br, (b < 2) ? QColor("#FF9F0A") : QColor("#80FFD2"));
+                painter.fillRect(br, (b < 2) ? ui::themedColor("#FF9F0A") : ui::themedColor("#80FFD2"));
             }
         } else if (node.type == "bouncing_balls") {
             ensureCardCache();
@@ -3702,12 +3819,12 @@ private:
             if (cacheIt != cardCache_.end() && cacheIt->second.bouncingBalls) {
                 const core::BouncingBallsConfig& bCfg = cacheIt->second.ballsCfg;
                 const core::BouncingBallsEngine& bEng = *cacheIt->second.bouncingBalls;
-                painter.setPen(QColor("#B18CFF"));
+                painter.setPen(ui::themedColor("#B18CFF"));
                 painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
                                  QStringLiteral("PHYSICS · %1 BALLS · G %2")
                                      .arg(bCfg.num_balls)
                                      .arg(bCfg.gravity, 0, 'f', 1));
-                painter.setPen(QPen(QColor("#2E333B"), 1.0));
+                painter.setPen(QPen(ui::themedColor("#2E333B"), 1.0));
                 painter.drawLine(bodyR.left(), bodyR.bottom() - 2, bodyR.right(), bodyR.bottom() - 2);
                 const int n = std::clamp(bCfg.num_balls, 1, 8);
                 const double slotW = static_cast<double>(bodyR.width()) / n;
@@ -3716,7 +3833,7 @@ private:
                     const float h = bEng.ballHeightAtBeat(b, previewPhase_ * 4.0);
                     const double cx = bodyR.left() + (b + 0.5) * slotW;
                     const double cy = bodyR.bottom() - 6.0 - h * (bodyR.height() - 10.0);
-                    painter.setBrush((h < 0.08f) ? QColor("#80FFD2") : QColor("#B18CFF"));
+                    painter.setBrush((h < 0.08f) ? ui::themedColor("#80FFD2") : ui::themedColor("#B18CFF"));
                     painter.drawEllipse(QPointF(cx, cy), 4.0, 4.0);
                 }
             }
@@ -3729,7 +3846,7 @@ private:
                                                                            : QStringLiteral("CLIP + HW");
             const int ch = static_cast<int>(std::lround(thumbFloat(node.params, "channel", 0.0f)));
             const int tr = static_cast<int>(std::lround(thumbFloat(node.params, "transpose", 0.0f)));
-            painter.setPen(QColor("#80FFD2"));
+            painter.setPen(ui::themedColor("#80FFD2"));
             const QString headerText =
                 midiLayer ? QStringLiteral("%1 · %2%3")
                                 .arg(srcLabel)
@@ -3747,16 +3864,16 @@ private:
             const int act = static_cast<int>(std::floor(previewPhase_ * 8.0)) % 8;
             for (int r = 0; r < lanes; ++r) {
                 const int y = bodyR.top() + r * (lh + 2);
-                painter.fillRect(QRect(bodyR.left(), y, bodyR.width(), lh), QColor("#15191F"));
+                painter.fillRect(QRect(bodyR.left(), y, bodyR.width(), lh), ui::themedColor("#15191F"));
                 const int segX = bodyR.left() + (((r * 3 + act) % 8) * bodyR.width()) / 8;
                 const int segW = std::max(8, bodyR.width() / 5);
                 painter.fillRect(
                     QRect(segX, y, std::min(segW, bodyR.right() - segX + 1), lh),
-                    (r == (act % lanes)) ? QColor("#80FFD2") : QColor("#B18CFF"));
+                    (r == (act % lanes)) ? ui::themedColor("#80FFD2") : ui::themedColor("#B18CFF"));
             }
         } else if (node.type == "chorder" || node.type == "arpeggiator" ||
                    node.type == "note_echo") {
-            painter.setPen(QColor("#B18CFF"));
+            painter.setPen(ui::themedColor("#B18CFF"));
             if (node.type == "chorder") {
                 painter.drawText(headerR, Qt::AlignLeft | Qt::AlignVCenter,
                                  QStringLiteral("CHORDER · %1")
@@ -3782,7 +3899,7 @@ private:
                                                : (0.25 + (static_cast<double>(c) / cols) * 0.72);
                 const int bh = std::max(4, static_cast<int>(bodyR.height() * frac));
                 const QRect br(bodyR.left() + c * (cw + 4), bodyR.bottom() - bh, cw, bh);
-                painter.fillRect(br, (c == act) ? QColor("#80FFD2") : QColor("#B18CFF"));
+                painter.fillRect(br, (c == act) ? ui::themedColor("#80FFD2") : ui::themedColor("#B18CFF"));
             }
         }
 
@@ -3795,8 +3912,11 @@ private:
     }
 
     void paintOn(QPainter& painter) {
+        // Flat, lightweight canvas: no antialiasing/glow/shadow passes. Cards, flags and
+        // sockets are plain rectangles; only one subtle grid is drawn.
         painter.setRenderHint(QPainter::Antialiasing, false);
-        painter.fillRect(rect(), QColor("#0F1113"));
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.fillRect(rect(), ui::themedColor("#0F1113"));
 
         const auto drawGrid = [&](double spacing, const QColor& color) {
             const double step = spacing * zoom_;
@@ -3811,10 +3931,8 @@ private:
             for (double y = offset; y < height(); y += step)
                 painter.drawLine(QPointF(0.0, y), QPointF(width(), y));
         };
-        drawGrid(24.0, QColor("#191C1F"));
-        drawGrid(120.0, QColor("#262A2E"));
+        drawGrid(24.0, ui::themedColor("#1B1E22"));
 
-        painter.setRenderHint(QPainter::Antialiasing, true);
         painter.save();
         painter.setTransform(viewTransform());
         const QRectF visibleGraph(toGraph(QPoint(0, 0)),
@@ -3841,23 +3959,19 @@ private:
                                       : baseColor;
             border.setAlpha(selected ? 235 : 170);
 
-            painter.setPen(QPen(border, selected ? 2.0 : 1.3));
-            painter.setBrush(fill);
-            painter.drawRoundedRect(rect, 7, 7);
-
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(headerFill);
-            painter.drawRoundedRect(
-                QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2, kNodeHeader), 6, 6);
+            painter.fillRect(rect, fill);
+            painter.setPen(QPen(border, selected ? 2.0 : 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(rect);
             painter.fillRect(
-                QRect(rect.left() + 1, rect.top() + kNodeHeader - 5, rect.width() - 2, 5),
+                QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2, kNodeHeader),
                 headerFill);
 
             QFont f = painter.font();
             f.setPixelSize(11);
             f.setBold(true);
             painter.setFont(f);
-            painter.setPen(QColor("#F2F5F7"));
+            painter.setPen(ui::themedColor("#F2F5F7"));
             const QString title = thumbStr(node.params, "title", "Group");
             painter.drawText(QRect(rect.left() + 10, rect.top(), rect.width() - 20, kNodeHeader),
                              Qt::AlignVCenter | Qt::AlignLeft, title);
@@ -3867,18 +3981,11 @@ private:
                 f.setPixelSize(9);
                 f.setBold(false);
                 painter.setFont(f);
-                painter.setPen(QColor(235, 240, 245, 190));
+                painter.setPen(ui::themedColor(QColor(235, 240, 245, 190)));
                 painter.drawText(rect.adjusted(10, kNodeHeader + 6, -10, -10),
                                  Qt::AlignTop | Qt::AlignLeft | Qt::TextWordWrap, comment);
             }
 
-            if (selected || hovered) {
-                painter.setPen(QPen(border, 1.0));
-                for (int k = 1; k <= 3; ++k) {
-                    painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
-                                     rect.right() - 2, rect.bottom() - k * 3);
-                }
-            }
         }
 
         // Cables first, so nodes sit on top of the wires.
@@ -3906,36 +4013,19 @@ private:
             const bool nodePathLit =
                 hoveredNodeId != 0 && (cable.from == hoveredNodeId || cable.to == hoveredNodeId);
             const bool invalid = invalidCables_.count(i) != 0;
-            const QColor base = invalid ? QColor("#FF453A") : portColor(type);
-
-            painter.setBrush(Qt::NoBrush);
-            if (hovered || selected) {
-                painter.setPen(QPen(QColor("#090A0B"), 4.2));
-                painter.drawPath(path);
-            }
-
-            // Selection stays inside the cable's own colour: a white slab across the
-            // canvas reads as a stray shape rather than as "this wire is selected".
-            if (hovered || selected || nodePathLit || invalid) {
-                QColor glow = selected ? base.lighter(125) : base;
-                glow.setAlpha(selected ? 85 : hovered ? 65 : 42);
-                painter.setPen(QPen(glow, selected ? 7.5 : hovered ? 6.2 : 5.2));
-                painter.drawPath(path);
-            }
+            const QColor base = invalid ? ui::themedColor("#FF453A") : portColor(type);
 
             QColor line = base;
-            if (selected) line = QColor("#F4FFFC");
-            else if (hovered || nodePathLit) line = base.lighter(135);
-            QPen pen(line, selected ? 2.6 : type == core::NodePortType::Float ? 1.6 : 2.4);
+            if (selected) line = ui::themedColor("#F4FFFC");
+            else if (hovered || nodePathLit) line = base.lighter(125);
+            QPen pen(line, selected ? 2.4 : type == core::NodePortType::Float ? 1.4 : 1.9);
             if ((type == core::NodePortType::Float || invalid) && !selected)
                 pen.setStyle(Qt::DashLine);
+            painter.setBrush(Qt::NoBrush);
             painter.setPen(pen);
             painter.drawPath(path);
-
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(line);
-            painter.drawEllipse(from, 3, 3);
-            painter.drawEllipse(to, 3, 3);
+            painter.fillRect(QRect(from.x() - 2, from.y() - 2, 5, 5), line);
+            painter.fillRect(QRect(to.x() - 2, to.y() - 2, 5, 5), line);
         }
 
         if (cableDrag_) {
@@ -3957,11 +4047,26 @@ private:
                 // No fill: the brush may still hold the last cable's endpoint colour, and
                 // an unreset brush turns the whole cubic into a solid band while dragging.
                 painter.setBrush(Qt::NoBrush);
-                painter.setPen(QPen(portColor(type), 2.0, Qt::DashLine));
+                painter.setPen(QPen(portColor(type), 1.6, Qt::DashLine));
                 painter.drawPath(path);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(portColor(type));
-                painter.drawEllipse(a, 4, 4);
+                painter.fillRect(QRect(a.x() - 2, a.y() - 2, 5, 5), portColor(type));
+            }
+        }
+
+        bool cableDragActive = false;
+        core::NodePortType cableDragType = core::NodePortType::Float;
+        if (cableDrag_) {
+            if (const auto fromIndex = nodeIndexFor(cableFromNode_)) {
+                if (const core::NodeTypeSpec* fromSpec =
+                        core::findNodeType(graph_.nodes[*fromIndex].type)) {
+                    for (const core::NodePortSpec& out : fromSpec->outputs) {
+                        if (out.name == cableFromPort_) {
+                            cableDragActive = true;
+                            cableDragType = out.type;
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -3982,51 +4087,32 @@ private:
             const QColor accent = categoryColor(spec->category);
 
             painter.save();
-            if (bypass) painter.setOpacity(0.5);
+            if (bypass) painter.setOpacity(0.55);
 
-            if (selected) {
-                QColor glow = hasError ? QColor("#FF453A") : accent;
-                glow.setAlpha(55);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(glow);
-                painter.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 8, 8);
-            }
-
-            painter.setPen(QPen(hasError ? QColor("#FF453A")
+            painter.fillRect(rect, ui::themedColor("#17191C"));
+            painter.setPen(QPen(hasError ? ui::themedColor("#FF453A")
                                 : selected ? accent
-                                : hovered ? accent.darker(115)
-                                          : QColor("#2B2F34"),
-                                (selected || hasError) ? 2.0 : 1.2));
-            painter.setBrush(QColor("#17191C"));
-            painter.drawRoundedRect(rect, 6, 6);
+                                : hovered ? accent
+                                          : ui::themedColor("#2B2F34"),
+                                (selected || hasError) ? 2.0 : 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(rect);
 
-            // Header and footer fills without expensive QPainterPath clipping.
+            // Flat header/footer fills and category stripe.
             QColor headerTint = accent;
-            headerTint.setAlpha(bypass ? 18 : 40);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(headerTint);
-            painter.drawRoundedRect(QRect(rect.left() + 1, rect.top() + 1,
-                                          rect.width() - 2, collapsed ? rect.height() - 2 : kNodeHeader),
-                                    5, 5);
-            if (!collapsed) {
-                painter.fillRect(QRect(rect.left() + 1, rect.top() + kNodeHeader - 5,
-                                       rect.width() - 2, 5),
-                                 headerTint);
-            }
-            painter.fillRect(QRect(rect.left() + 1, rect.top() + 5, 3, rect.height() - 10),
+            headerTint.setAlpha(bypass ? 22 : 58);
+            painter.fillRect(QRect(rect.left() + 1, rect.top() + 1, rect.width() - 2,
+                                   collapsed ? rect.height() - 2 : kNodeHeader),
+                             headerTint);
+            painter.fillRect(QRect(rect.left() + 1, rect.top() + 3, 4, rect.height() - 6),
                              QColor(accent.red(), accent.green(), accent.blue(),
-                                    bypass ? 90 : 200));
+                                    bypass ? 90 : 230));
             if (!collapsed) {
-                QColor footerFill("#111315");
-                painter.setBrush(footerFill);
-                painter.drawRoundedRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
-                                              rect.width() - 2, kNodeFooter - 1),
-                                        4, 4);
+                const QColor footerFill(ui::themedColor("#111315"));
                 painter.fillRect(QRect(rect.left() + 1, rect.bottom() - kNodeFooter + 1,
-                                       rect.width() - 2, 4),
+                                       rect.width() - 2, kNodeFooter - 1),
                                  footerFill);
-
-                painter.setPen(QPen(QColor("#24272B"), 1.0));
+                painter.setPen(QPen(ui::themedColor("#24272B"), 1.0));
                 painter.drawLine(rect.left() + 3, rect.bottom() - kNodeFooter,
                                  rect.right(), rect.bottom() - kNodeFooter);
             }
@@ -4035,7 +4121,7 @@ private:
             {
                 const QRect cRect = collapseRect(rect);
                 painter.setPen(Qt::NoPen);
-                painter.setBrush(QColor("#A7ADB4"));
+                painter.setBrush(ui::themedColor("#A7ADB4"));
                 QPolygonF tri;
                 const QPointF c = cRect.center();
                 if (collapsed) {
@@ -4054,7 +4140,7 @@ private:
             font.setPixelSize(11);
             font.setBold(true);
             painter.setFont(font);
-            painter.setPen(bypass ? QColor("#8A8F96") : QColor("#E4E7EA"));
+            painter.setPen(bypass ? ui::themedColor("#8A8F96") : ui::themedColor("#E4E7EA"));
             const QString title = painter.fontMetrics().elidedText(
                 nodeTitle(*spec), Qt::ElideRight, rect.width() - 76);
             painter.drawText(QRect(rect.left() + 20, rect.top(), rect.width() - 68,
@@ -4070,12 +4156,12 @@ private:
                 const QRect flag = flagRect(rect, f);
                 const bool active = node.data.is_object() &&
                                     node.data.value(flagKeys[f], false);
-                painter.setPen(QPen(active ? accent : QColor("#343A40"), 1.0));
+                painter.setPen(QPen(active ? accent : ui::themedColor("#343A40"), 1.0));
                 painter.setBrush(active ? QColor(accent.red(), accent.green(),
                                                  accent.blue(), 210)
-                                        : QColor("#202429"));
-                painter.drawRoundedRect(flag, 2, 2);
-                painter.setPen(active ? QColor("#0C0E10") : QColor("#8A9097"));
+                                        : ui::themedColor("#202429"));
+                painter.drawRect(flag);
+                painter.setPen(active ? ui::themedColor("#0C0E10") : ui::themedColor("#8A9097"));
                 painter.drawText(flag, Qt::AlignCenter, QString::fromLatin1(flagLabels[f]));
             }
 
@@ -4106,32 +4192,39 @@ private:
                  node.type == "midi_layer"))
                 paintSyntetikaAudioCard(painter, node, rect, portRows);
 
-            // Visual node preview thumbnail (P0-5): automatically disabled at low zoom
-            // (< 0.55) or when the node body is collapsed.
-            if (!collapsed && zoom_ >= 0.55 && spec->domain == core::NodeDomain::Visual) {
-                const auto thumbIt = nodeThumbs_.find(node.id);
-                if (thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
-                    const bool viewOn =
-                        node.data.is_object() && node.data.value("view", false);
-                    const size_t rows =
-                        std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size()));
-                    QRect thumbRect;
-                    if (viewOn) {
-                        const int topY = rect.top() + kNodeHeader + 4 +
-                                         static_cast<int>(rows) * kPortRow;
-                        const int availH = rect.bottom() - kNodeFooter - 4 - topY;
-                        const int th = std::clamp(availH, 28, 60);
-                        const int tw = std::min(rect.width() - 20, (th * 16) / 9);
-                        thumbRect = QRect(rect.center().x() - tw / 2, topY, tw, th);
+            // V flag (View): enlarge the live preview area on the card. Visual nodes show
+            // the rendered thumbnail; non-visual nodes/empty previews show a flat
+            // placeholder (or BYPASSED) so the flag always has a visible effect.
+            const bool viewOn = node.data.is_object() && node.data.value("view", false);
+            if (!collapsed && viewOn && zoom_ >= 0.55) {
+                const size_t rows =
+                    std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size()));
+                const int topY = rect.top() + kNodeHeader + 4 +
+                                 static_cast<int>(rows) * kPortRow;
+                const int availH = rect.bottom() - kNodeFooter - 4 - topY;
+                if (availH >= 16) {
+                    const int th = std::clamp(availH, 28, 60);
+                    const int tw = std::max(40, std::min(rect.width() - 20, (th * 16) / 9));
+                    const QRect viewRect(rect.center().x() - tw / 2, topY, tw, th);
+                    const QRect frameRect = viewRect.adjusted(-1, -1, 1, 1);
+                    painter.fillRect(frameRect, ui::themedColor("#0B0C0E"));
+                    painter.setPen(QPen(ui::themedColor("#2C3136"), 1.0));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawRect(frameRect);
+                    const auto thumbIt = nodeThumbs_.find(node.id);
+                    if (!bypass && spec->domain == core::NodeDomain::Visual &&
+                        thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
+                        painter.drawImage(viewRect, thumbIt->second);
                     } else {
-                        thumbRect = QRect(rect.center().x() - 22,
-                                          rect.top() + kNodeHeader + 3, 44, 25);
+                        QFont viewFont = font;
+                        viewFont.setPixelSize(8);
+                        viewFont.setBold(false);
+                        painter.setFont(viewFont);
+                        painter.setPen(ui::themedColor("#8A9097"));
+                        painter.drawText(viewRect, Qt::AlignCenter,
+                                         bypass ? QStringLiteral("BYPASSED")
+                                                : QStringLiteral("No visual preview"));
                     }
-                    painter.setPen(QPen(QColor("#2C3136"), 1.0));
-                    painter.setBrush(QColor("#0B0C0E"));
-                    painter.drawRoundedRect(thumbRect.adjusted(-1, -1, 1, 1), 2, 2);
-                    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                    painter.drawImage(thumbRect, thumbIt->second);
                 }
             }
 
@@ -4139,41 +4232,66 @@ private:
             if (hasError) {
                 const int flagStart = flagRect(rect, 0).left();
                 const QRect errBadge(flagStart - 19, rect.top() + 7, 14, 14);
-                painter.setPen(QPen(QColor("#FF6B63"), 1.0));
-                painter.setBrush(QColor("#C3382B"));
-                painter.drawRoundedRect(errBadge, 3, 3);
+                painter.setPen(QPen(ui::themedColor("#FF6B63"), 1.0));
+                painter.setBrush(ui::themedColor("#C3382B"));
+                painter.drawRect(errBadge);
                 QFont errFont = font;
                 errFont.setBold(true);
                 errFont.setPixelSize(9);
                 painter.setFont(errFont);
-                painter.setPen(QColor("#FFFFFF"));
+                painter.setPen(ui::themedColor("#FFFFFF"));
                 painter.drawText(errBadge, Qt::AlignCenter, QStringLiteral("!"));
             }
 
-            const bool showLabels =
-                !collapsed &&
-                (hovered || (hoveredCablePtr &&
-                             (hoveredCablePtr->from == node.id || hoveredCablePtr->to == node.id)));
             font.setBold(false);
             font.setPixelSize(9);
             painter.setFont(font);
+            const QFontMetrics labelMetrics = painter.fontMetrics();
+            const int labelLeft = rect.left() + 12;
+            const int labelRight = rect.right() - 12;
+            const int labelTotal = std::max(0, labelRight - labelLeft);
+            auto drawPortLabel = [&](const std::string& name, int row, bool output,
+                                     const QColor& color, bool bright) {
+                const bool both = output
+                                      ? (row < static_cast<int>(visIn.size()))
+                                      : (row < static_cast<int>(spec->outputs.size()));
+                int width = labelTotal;
+                int left = labelLeft;
+                if (both) {
+                    width = std::max(0, (labelTotal - 6) / 2);
+                    if (output) left = labelRight - width;
+                }
+                if (width <= 4) return;
+                const QString shown =
+                    labelMetrics.elidedText(QString::fromStdString(name), Qt::ElideRight, width);
+                const int y = portCenterY(i, row);
+                painter.setPen(bright ? ui::themedColor("#F4FFFC") : color);
+                painter.drawText(QRect(left, y - 8, width, 16),
+                                 output ? (Qt::AlignVCenter | Qt::AlignRight)
+                                        : (Qt::AlignVCenter | Qt::AlignLeft),
+                                 shown);
+            };
             for (size_t p = 0; p < visIn.size(); ++p) {
                 const QPoint center(rect.left(), portCenterY(i, static_cast<int>(p)));
                 const bool connected = portConnected(node.id, visIn[p].name, false);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->to == node.id &&
                                      hoveredCablePtr->to_port == visIn[p].name;
+                const bool compatible =
+                    cableDragActive && visIn[p].type == cableDragType;
+                const bool incompatible = cableDragActive && !compatible;
+                const QColor pcolor = portColor(visIn[p].type);
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
-                painter.setPen(QPen(portColor(visIn[p].type), portLit ? 2.2 : 1.4));
-                painter.setBrush(connected
-                                     ? portColor(visIn[p].type)
-                                     : QColor("#101214"));
-                painter.drawRoundedRect(socket, 2, 2);
-                if (showLabels) {
-                    painter.setPen(portLit ? QColor("#F4FFFC") : QColor("#A7ADB4"));
-                    painter.drawText(QRect(rect.left() + 12, center.y() - 8,
-                                           rect.width() - 32, 16),
-                                     Qt::AlignVCenter | Qt::AlignLeft,
-                                     QString::fromStdString(visIn[p].name));
+                painter.setPen(QPen(compatible ? ui::themedColor("#F4FFFC") : pcolor,
+                                    (portLit || compatible) ? 2.0 : 1.2));
+                painter.setBrush(connected ? pcolor : ui::themedColor("#101214"));
+                painter.drawRect(socket);
+                if (!collapsed) {
+                    const QColor labelColor =
+                        incompatible ? ui::themedColor("#737980")
+                                     : (connected ? ui::themedColor("#D6DAE0")
+                                                  : ui::themedColor("#B4B9C0"));
+                    drawPortLabel(visIn[p].name, static_cast<int>(p), false, labelColor,
+                                  portLit || compatible);
                 }
             }
             for (size_t p = 0; p < spec->outputs.size(); ++p) {
@@ -4181,18 +4299,16 @@ private:
                 const bool connected = portConnected(node.id, spec->outputs[p].name, true);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->from == node.id &&
                                      hoveredCablePtr->from_port == spec->outputs[p].name;
+                const QColor pcolor = portColor(spec->outputs[p].type);
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
-                painter.setPen(QPen(portColor(spec->outputs[p].type), portLit ? 2.2 : 1.4));
-                painter.setBrush(connected
-                                     ? portColor(spec->outputs[p].type)
-                                     : QColor("#101214"));
-                painter.drawRoundedRect(socket, 2, 2);
-                if (showLabels) {
-                    painter.setPen(portLit ? QColor("#F4FFFC") : QColor("#A7ADB4"));
-                    painter.drawText(QRect(rect.left() + 30, center.y() - 8,
-                                           rect.width() - 42, 16),
-                                     Qt::AlignVCenter | Qt::AlignRight,
-                                     QString::fromStdString(spec->outputs[p].name));
+                painter.setPen(QPen(pcolor, portLit ? 2.0 : 1.2));
+                painter.setBrush(connected ? pcolor : ui::themedColor("#101214"));
+                painter.drawRect(socket);
+                if (!collapsed) {
+                    drawPortLabel(spec->outputs[p].name, static_cast<int>(p), true,
+                                  connected ? ui::themedColor("#D6DAE0")
+                                            : ui::themedColor("#B4B9C0"),
+                                  portLit);
                 }
             }
 
@@ -4208,18 +4324,18 @@ private:
                                       painter.fontMetrics().horizontalAdvance(badge) + 8,
                                       kNodeFooter - 6);
                 QColor badgeFill = accent;
-                badgeFill.setAlpha(48);
+                badgeFill.setAlpha(72);
                 painter.setPen(
-                    QPen(QColor(accent.red(), accent.green(), accent.blue(), 130), 1.0));
+                    QPen(QColor(accent.red(), accent.green(), accent.blue(), 170), 1.0));
                 painter.setBrush(badgeFill);
-                painter.drawRoundedRect(badgeRect, 2, 2);
+                painter.drawRect(badgeRect);
                 painter.setPen(accent);
                 painter.drawText(badgeRect, Qt::AlignCenter, badge);
 
                 font.setPixelSize(7);
                 font.setBold(false);
                 painter.setFont(font);
-                painter.setPen(QColor("#6F757C"));
+                painter.setPen(ui::themedColor("#6F757C"));
                 const int typeLeft = badgeRect.right() + 6;
                 painter.drawText(QRect(typeLeft, rect.bottom() - kNodeFooter + 1,
                                        rect.right() - typeLeft - 62, kNodeFooter - 1),
@@ -4233,13 +4349,6 @@ private:
                                      .arg(static_cast<int>(spec->inputs.size()))
                                      .arg(static_cast<int>(spec->outputs.size())));
 
-                if (selected || hovered) {
-                    painter.setPen(QPen(QColor(selected ? "#80FFD2" : "#4A4F53"), 1.0));
-                    for (int k = 1; k <= 3; ++k) {
-                        painter.drawLine(rect.right() - k * 3, rect.bottom() - 2,
-                                         rect.right() - 2, rect.bottom() - k * 3);
-                    }
-                }
             }
             painter.restore();
         }
@@ -4248,13 +4357,17 @@ private:
         if (marqueeActive_) {
             const QRectF selectionRect =
                 QRectF(marqueeStartScreen_, marqueeEndScreen_).normalized();
-            painter.setPen(QPen(QColor("#80FFD2"), 1.0, Qt::DashLine));
-            painter.setBrush(QColor(128, 255, 210, 28));
+            painter.setPen(QPen(ui::themedColor("#80FFD2"), 1.0, Qt::DashLine));
+            painter.setBrush(ui::themedColor(QColor(128, 255, 210, 28)));
             painter.drawRect(selectionRect);
         }
     }
 
     std::optional<size_t> nodeIndexFor(uint32_t id) const {
+        const auto it = nodeIndexById_.find(id);
+        if (it != nodeIndexById_.end() && it->second < graph_.nodes.size() &&
+            graph_.nodes[it->second].id == id)
+            return it->second;
         for (size_t i = 0; i < graph_.nodes.size(); ++i)
             if (graph_.nodes[i].id == id) return i;
         return std::nullopt;
@@ -4293,6 +4406,9 @@ private:
     std::unordered_map<QString, QImage> imageFileCache_;
     std::unordered_map<uint32_t, QString> nodeErrors_;
     std::unordered_set<size_t> invalidCables_;
+    std::unordered_set<std::string> connectedInputs_;
+    std::unordered_set<std::string> connectedOutputs_;
+    std::unordered_map<uint32_t, size_t> nodeIndexById_;
     bool panning_ = false;
     bool spaceHeld_ = false;
     bool snapToGrid_ = false;
@@ -4390,7 +4506,7 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
-        painter.fillRect(rect(), QColor("#080A0C"));
+        painter.fillRect(rect(), ui::themedColor("#080A0C"));
         if (!image_.isNull()) {
             const QRect area = rect().adjusted(2, 2, -2, -2);
             const QSize scaled =
@@ -4401,7 +4517,7 @@ protected:
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             painter.drawImage(target, image_);
         }
-        painter.setPen(QColor("#2A2E34"));
+        painter.setPen(ui::themedColor("#2A2E34"));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(rect().adjusted(0, 0, -1, -1));
     }
@@ -4496,11 +4612,11 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.fillRect(rect(), QColor("#101214"));
+        painter.fillRect(rect(), ui::themedColor("#101214"));
         const double total = duration();
 
-        painter.fillRect(QRect(0, 0, width(), kRulerH), QColor("#171A1D"));
-        painter.setPen(QColor("#2A2E34"));
+        painter.fillRect(QRect(0, 0, width(), kRulerH), ui::themedColor("#171A1D"));
+        painter.setPen(ui::themedColor("#2A2E34"));
         painter.drawLine(0, kRulerH, width(), kRulerH);
         QFont font = painter.font();
         font.setPixelSize(9);
@@ -4513,9 +4629,9 @@ protected:
         else if (total < 1.0) step = 0.1;
         for (double t = 0.0; t <= total + 1e-6; t += step) {
             const double x = xForTime(std::min(t, total));
-            painter.setPen(QColor("#2A2E34"));
+            painter.setPen(ui::themedColor("#2A2E34"));
             painter.drawLine(QPointF(x, kRulerH - 5.0), QPointF(x, kRulerH));
-            painter.setPen(QColor("#8E949B"));
+            painter.setPen(ui::themedColor("#8E949B"));
             painter.drawText(QRectF(x - 22.0, 1.0, 44.0, kRulerH - 6.0), Qt::AlignCenter,
                              QString::number(t, 'f', step < 0.25 ? 2 : (step < 1.0 ? 1 : 0)));
         }
@@ -4524,24 +4640,24 @@ protected:
             const int top = kRulerH + kTopPad + row * kRowH;
             const QRect rowRect(0, top, width(), kRowH);
             const bool selectedRow = row == selectedProp_;
-            painter.fillRect(rowRect, selectedRow ? QColor("#182724")
-                                                  : (row % 2 ? QColor("#121417")
-                                                             : QColor("#14171A")));
-            painter.setPen(QColor("#24282C"));
+            painter.fillRect(rowRect, selectedRow ? ui::themedColor("#182724")
+                                                  : (row % 2 ? ui::themedColor("#121417")
+                                                             : ui::themedColor("#14171A")));
+            painter.setPen(ui::themedColor("#24282C"));
             painter.drawLine(0, top + kRowH - 1, width(), top + kRowH - 1);
 
             const NodeAnimPropDef& def = kNodeAnimProps[row];
             font.setPixelSize(10);
             font.setBold(selectedRow);
             painter.setFont(font);
-            painter.setPen(selectedRow ? QColor("#80FFD2") : QColor("#C8C8CC"));
+            painter.setPen(selectedRow ? ui::themedColor("#80FFD2") : ui::themedColor("#C8C8CC"));
             painter.drawText(QRect(7, top, kLabelW - 10, kRowH),
                              Qt::AlignVCenter | Qt::AlignLeft,
                              QString::fromLatin1(def.label));
 
             const auto* track =
                 animation_ ? findNodeAnimationTrack(*animation_, def.key) : nullptr;
-            painter.setPen(QPen(QColor("#242C2B"), 1.0));
+            painter.setPen(QPen(ui::themedColor("#242C2B"), 1.0));
             painter.drawLine(QPointF(laneLeft(), top + kRowH * 0.5),
                              QPointF(laneRight(), top + kRowH * 0.5));
             if (!track) continue;
@@ -4557,15 +4673,15 @@ protected:
                 diamond.lineTo(x - r, cy);
                 diamond.closeSubpath();
                 const bool selected = selectedRow && index == selectedKey_;
-                painter.setPen(QPen(selected ? QColor("#FFFFFF") : QColor("#0A0C0E"),
+                painter.setPen(QPen(selected ? ui::themedColor("#FFFFFF") : ui::themedColor("#0A0C0E"),
                                     selected ? 1.8 : 1.0));
-                painter.setBrush(selected ? QColor("#80FFD2") : QColor("#4FE6DA"));
+                painter.setBrush(selected ? ui::themedColor("#80FFD2") : ui::themedColor("#4FE6DA"));
                 painter.drawPath(diamond);
             }
         }
 
         const double px = xForTime(playhead_);
-        painter.setPen(QPen(QColor("#FF9F0A"), 1.5));
+        painter.setPen(QPen(ui::themedColor("#FF9F0A"), 1.5));
         painter.drawLine(QPointF(px, kRulerH), QPointF(px, height()));
         QPainterPath marker;
         marker.moveTo(px - 5.0, 1.0);
@@ -4573,10 +4689,10 @@ protected:
         marker.lineTo(px, kRulerH - 2.0);
         marker.closeSubpath();
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor("#FF9F0A"));
+        painter.setBrush(ui::themedColor("#FF9F0A"));
         painter.drawPath(marker);
 
-        painter.setPen(QColor("#2A2E34"));
+        painter.setPen(ui::themedColor("#2A2E34"));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(rect().adjusted(0, 0, -1, -1));
     }
@@ -4682,18 +4798,18 @@ public:
         setModal(false);
         setAttribute(Qt::WA_DeleteOnClose);
         setMinimumSize(860, 540);
-        setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(this, QStringLiteral(
             "QDialog{background:#141516;}"
             "QLabel{color:#C8C8CC;font-size:11px;}"
             "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
-            "border-radius:3px;padding:4px 9px;}"
+            "padding:4px 9px;}"
             "QPushButton:hover{background:#262829;border-color:#4A4E52;}"
             "QPushButton:checked{background:#17302B;border-color:#80FFD2;color:#80FFD2;}"
             "QPushButton:disabled{color:#63666A;}"
             "QDoubleSpinBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
-            "border-radius:3px;padding:2px 4px;}"
+            "padding:2px 4px;}"
             "QComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
-            "border-radius:3px;padding:2px 4px;}"
+            "padding:2px 4px;}"
             "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;}"
             "QCheckBox{color:#C8C8CC;font-size:11px;}"));
 
@@ -4844,7 +4960,7 @@ private:
             QStringLiteral("When a property has keyframes, its slider edits the keyframe at "
                            "the playhead; otherwise it sets the base pose."),
             this);
-        baseHint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        ui::applyStoredStyle(baseHint, QStringLiteral("color:#6E7378;font-size:10px;"));
         root->addWidget(baseHint);
 
         auto* middle = new QHBoxLayout();
@@ -4925,7 +5041,7 @@ private:
                            "slider keys the value at the playhead."),
             this);
         hint->setWordWrap(true);
-        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
         root->addWidget(hint);
 
         playTimer_ = new QTimer(this);
@@ -5316,21 +5432,21 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     } else {
         resize(1100, 680);
     }
-    setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(this, QStringLiteral(
         "QDialog{background:#141516;}"
         "QWidget#nodeSide{background:#161718;}"
         "QScrollArea{background:#121314;border:none;}"
-        "QComboBox,QDoubleSpinBox,QLineEdit{background:#1B1C1D;color:#D8D8D8;"
-        "border:1px solid #343638;border-radius:3px;padding:2px;}"
+        "QComboBox,QDoubleSpinBox,QSpinBox,QLineEdit{background:#1B1C1D;color:#D8D8D8;"
+        "border:1px solid #343638;padding:2px;}"
         "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;"
         "selection-background-color:#2A4A47;}"
         "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
-        "border-radius:3px;padding:3px 8px;}"
+        "padding:3px 8px;}"
         "QPushButton:hover{background:#262829;}"
         "QScrollBar:vertical{background:#141516;width:9px;}"
-        "QScrollBar::handle:vertical{background:#343638;border-radius:4px;}"
+        "QScrollBar::handle:vertical{background:#343638;}"
         "QScrollBar:horizontal{background:#141516;height:9px;}"
-        "QScrollBar::handle:horizontal{background:#343638;border-radius:4px;}"));
+        "QScrollBar::handle:horizontal{background:#343638;}"));
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(8, 8, 8, 8);
@@ -5339,9 +5455,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     auto* bar = new QHBoxLayout();
     bar->setSpacing(6);
     typeCombo_ = new QComboBox(this);
-    typeCombo_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(typeCombo_, QStringLiteral(
         "QComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
-        "border-radius:3px;padding:2px 6px;}"
+        "padding:2px 6px;}"
         "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;"
         "selection-background-color:#2A4A47;}"));
     for (const core::NodeCategory category : kCategoryOrder) {
@@ -5366,45 +5482,45 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (typeCombo_->count() > 1) typeCombo_->setCurrentIndex(1);
     bar->addWidget(typeCombo_, 1);
     auto* addButton = new QPushButton(QStringLiteral("Add"), this);
-    addButton->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(addButton, QStringLiteral(
         "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
-        "border-radius:3px;padding:3px 8px;}"
+        "padding:3px 8px;}"
         "QPushButton:hover{background:#262829;}"));
     connect(addButton, &QPushButton::clicked, this,
             [this] { addNode(typeCombo_->currentData().toString()); });
     bar->addWidget(addButton);
     auto* deleteButton = new QPushButton(QStringLiteral("Delete"), this);
-    deleteButton->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(deleteButton, QStringLiteral(
         "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
-        "border-radius:3px;padding:3px 8px;}"
+        "padding:3px 8px;}"
         "QPushButton:hover{background:#262829;}"));
     connect(deleteButton, &QPushButton::clicked, this, [this] { deleteSelected(); });
     bar->addWidget(deleteButton);
 
     undoButton_ = new QPushButton(QStringLiteral("Undo"), this);
     undoButton_->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
-    undoButton_->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(undoButton_, deleteButton->styleSheet());
     undoButton_->setEnabled(false);
     connect(undoButton_, &QPushButton::clicked, this, [this] { undo(); });
     bar->addWidget(undoButton_);
 
     redoButton_ = new QPushButton(QStringLiteral("Redo"), this);
     redoButton_->setToolTip(QStringLiteral("Redo (Ctrl+Y / Ctrl+Shift+Z)"));
-    redoButton_->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(redoButton_, deleteButton->styleSheet());
     redoButton_->setEnabled(false);
     connect(redoButton_, &QPushButton::clicked, this, [this] { redo(); });
     bar->addWidget(redoButton_);
 
     auto* homeButton = new QPushButton(QStringLiteral("Home"), this);
     homeButton->setToolTip(QStringLiteral("Frame all nodes (H)"));
-    homeButton->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(homeButton, deleteButton->styleSheet());
     connect(homeButton, &QPushButton::clicked, this,
             [this] { canvas_->frameAllNodes(); });
     bar->addWidget(homeButton);
 
     auto* frameButton = new QPushButton(QStringLiteral("Frame"), this);
     frameButton->setToolTip(QStringLiteral("Frame selected nodes (F)"));
-    frameButton->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(frameButton, deleteButton->styleSheet());
     connect(frameButton, &QPushButton::clicked, this,
             [this] { canvas_->frameSelectedNodes(); });
     bar->addWidget(frameButton);
@@ -5413,7 +5529,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     snapButton->setCheckable(true);
     snapButton->setToolTip(
         QStringLiteral("Snap dragged nodes to 24 px grid (hold Alt to bypass)"));
-    snapButton->setStyleSheet(
+    ui::applyStoredStyle(snapButton, 
         deleteButton->styleSheet() +
         QStringLiteral("QPushButton:checked{background:#17302B;color:#80FFD2;"
                        "border-color:#80FFD2;}"));
@@ -5423,13 +5539,13 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     orthoButton->setCheckable(true);
     orthoButton->setToolTip(
         QStringLiteral("Toggle orthogonal (90\u00b0 stepped) vs smooth Bezier cables"));
-    orthoButton->setStyleSheet(snapButton->styleSheet());
+    ui::applyStoredStyle(orthoButton, snapButton->styleSheet());
     bar->addWidget(orthoButton);
 
     auto* alignButton = new QPushButton(QStringLiteral("Align"), this);
     alignButton->setToolTip(
         QStringLiteral("Align or distribute selected nodes (select 2+ nodes)"));
-    alignButton->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(alignButton, deleteButton->styleSheet());
     auto* alignMenu = new QMenu(alignButton);
     auto addAlignAct = [this, alignMenu](const QString& label, NodeCanvas::AlignMode mode) {
         QAction* act = alignMenu->addAction(label);
@@ -5455,7 +5571,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     auto* groupButton = new QPushButton(QStringLiteral("Group"), this);
     groupButton->setToolTip(
         QStringLiteral("Wrap selected nodes in a Group Frame (moves contained nodes with it)"));
-    groupButton->setStyleSheet(deleteButton->styleSheet());
+    ui::applyStoredStyle(groupButton, deleteButton->styleSheet());
     connect(groupButton, &QPushButton::clicked, this, [this] {
         if (canvas_) canvas_->groupSelectedInFrame();
     });
@@ -5463,15 +5579,15 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
 
     auto* templatesBtn = new QPushButton(QStringLiteral("Templates \u25BE"), this);
     templatesBtn->setToolTip(
-        QStringLiteral("Load a complete ready-to-play Audiovisual or Visual starter patch"));
-    templatesBtn->setStyleSheet(QStringLiteral(
+        QStringLiteral("Load a complete ready-to-play Audiovisual, Visual, Particle or Bassline starter patch"));
+    ui::applyStoredStyle(templatesBtn, QStringLiteral(
         "QPushButton{background:#1E2524;color:#80FFD2;border:1px solid #3A6B60;"
-        "border-radius:3px;padding:3px 9px;font-weight:600;}"
+        "padding:3px 9px;font-weight:600;}"
         "QPushButton:hover{background:#253330;color:#FFFFFF;}"));
     auto* tplMenu = new QMenu(templatesBtn);
-    tplMenu->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(tplMenu, QStringLiteral(
         "QMenu{background:#181A1D;color:#E4E7EA;border:1px solid #34383E;padding:4px;}"
-        "QMenu::item{padding:5px 14px;border-radius:3px;}"
+        "QMenu::item{padding:5px 14px;}"
         "QMenu::item:selected{background:#243B35;color:#80FFD2;}"
         "QMenu::separator{height:1px;background:#2A2E34;margin:4px 6px;}"));
 
@@ -5491,9 +5607,22 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         {"Liquid Metaballs Plasma (Visual)", "metaballs", "mint-plasma"},
         {"Reaction Diffusion Coral Labyrinth (Visual)", "reaction_diffusion", "coral-labyrinth"},
         {"Sacred Gielis Superformula (Visual)", "lsystem_fractal", "sacred-superformula"},
+        {"Sparks Gold 3D (Particle)", "particle_sparks", "sparks-gold"},
+        {"Neon Galaxy Swarm (Particle)", "particle_sparks", "galaxy-swarm"},
+        {"Ember Vortex Funnel (Particle)", "particle_sparks", "ember-vortex"},
+        {"Pulsing Sparks - Timer + Math (Particle)", "particle_sparks", "pulsing-sparks"},
+        {"Texture Point Cloud (Particle)", "particle_sparks", "texture-pointcloud"},
+        {"Tech House Bounce Bassline (AV)", "bassline_generator", "tech_house"},
+        {"Techno Peak Drive Bassline (AV)", "bassline_generator", "techno"},
+        {"Melodic Techno Rolling Bassline (AV)", "bassline_generator", "melodic_techno"},
+        {"Dubstep Growl Bassline (AV)", "bassline_generator", "dubstep"},
+        {"Drum & Bass Sub Bassline (AV)", "bassline_generator", "drum_and_bass"},
+        {"Trance Offbeat Bassline (AV)", "bassline_generator", "trance"},
+        {"Afro House Groove Bassline (AV)", "bassline_generator", "afro_house"},
+        {"Hard Dance Drive Bassline (AV)", "bassline_generator", "hard_dance"},
     };
     for (size_t s = 0; s < sizeof(kStarters) / sizeof(kStarters[0]); ++s) {
-        if (s == 5) tplMenu->addSeparator();
+        if (s == 5 || s == 10 || s == 15) tplMenu->addSeparator();
         const StarterDef& sd = kStarters[s];
         tplMenu->addAction(QString::fromLatin1(sd.label), this, [this, sd] {
             const core::SourceFamily* fam = core::findSourceFamily(sd.familyId);
@@ -5515,9 +5644,73 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         QStringLiteral("Wheel zoom  ·  middle/space-drag pan  ·  right-drag marquee  ·  "
                        "drag port to port  ·  drag a wire to rewire  ?  double-click or Tab = search node"),
         this);
-    hint->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
+    ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:10px;"));
     bar->addWidget(hint, 2);
     root->addLayout(bar);
+
+    // Visual output resolution/format controls. `width`/`height` map to the rona_nodes
+    // source settings (actual render size), `output_format` stores the aspect preset.
+    auto* outputRow = new QHBoxLayout();
+    outputRow->setSpacing(6);
+    outputRow->setContentsMargins(0, 0, 0, 0);
+    auto* outputLabel = new QLabel(QStringLiteral("Visual Output"), this);
+    ui::applyStoredStyle(outputLabel, QStringLiteral("color:#8E8E93;font-size:10px;font-weight:600;"));
+    outputRow->addWidget(outputLabel);
+    outputResolutionCombo_ = new QComboBox(this);
+    outputResolutionCombo_->setToolTip(QStringLiteral("Fixed render resolution for this Node clip"));
+    outputResolutionCombo_->addItem(QStringLiteral("HD \u2014 1280 \u00d7 720"), QPoint(1280, 720));
+    outputResolutionCombo_->addItem(QStringLiteral("Full HD \u2014 1920 \u00d7 1080"), QPoint(1920, 1080));
+    outputResolutionCombo_->addItem(QStringLiteral("QHD \u2014 2560 \u00d7 1440"), QPoint(2560, 1440));
+    outputResolutionCombo_->addItem(QStringLiteral("4K UHD \u2014 3840 \u00d7 2160"), QPoint(3840, 2160));
+    outputResolutionCombo_->addItem(QStringLiteral("Vertical FHD \u2014 1080 \u00d7 1920"), QPoint(1080, 1920));
+    outputResolutionCombo_->addItem(QStringLiteral("Square \u2014 1080 \u00d7 1080"), QPoint(1080, 1080));
+    outputResolutionCombo_->addItem(QStringLiteral("Custom"), QPoint(-1, -1));
+    outputRow->addWidget(outputResolutionCombo_);
+    outputFormatCombo_ = new QComboBox(this);
+    outputFormatCombo_->setToolTip(QStringLiteral("Aspect format of the visual output"));
+    outputFormatCombo_->addItem(QStringLiteral("16:9 Landscape"), QStringLiteral("16:9"));
+    outputFormatCombo_->addItem(QStringLiteral("9:16 Portrait"), QStringLiteral("9:16"));
+    outputFormatCombo_->addItem(QStringLiteral("1:1 Square"), QStringLiteral("1:1"));
+    outputFormatCombo_->addItem(QStringLiteral("4:3 Classic"), QStringLiteral("4:3"));
+    outputFormatCombo_->addItem(QStringLiteral("21:9 Ultrawide"), QStringLiteral("21:9"));
+    outputFormatCombo_->addItem(QStringLiteral("Custom"), QStringLiteral("custom"));
+    outputRow->addWidget(outputFormatCombo_);
+    auto makeSizeSpin = [this](const QString& tip) {
+        auto* spin = new QSpinBox(this);
+        spin->setRange(16, 4096);
+        spin->setSingleStep(2);
+        spin->setFixedWidth(84);
+        spin->setKeyboardTracking(false);
+        spin->setToolTip(tip);
+        return spin;
+    };
+    outputWidthSpin_ = makeSizeSpin(QStringLiteral("Output width (16..4096 px)"));
+    outputHeightSpin_ = makeSizeSpin(QStringLiteral("Output height (16..4096 px)"));
+    outputRow->addWidget(outputWidthSpin_);
+    auto* times = new QLabel(QStringLiteral("\u00d7"), this);
+    ui::applyStoredStyle(times, QStringLiteral("color:#8E8E93;font-size:11px;"));
+    outputRow->addWidget(times);
+    outputRow->addWidget(outputHeightSpin_);
+    auto* outputPx = new QLabel(QStringLiteral("px"), this);
+    ui::applyStoredStyle(outputPx, QStringLiteral("color:#8E8E93;font-size:10px;"));
+    outputRow->addWidget(outputPx);
+    outputRow->addStretch(1);
+    root->addLayout(outputRow);
+    connect(outputFormatCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+                if (!syncingOutput_) onOutputFormatChanged(index);
+            });
+    connect(outputResolutionCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+                if (!syncingOutput_) onOutputResolutionChanged(index);
+            });
+    connect(outputWidthSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        if (!syncingOutput_) onOutputSizeChanged();
+    });
+    connect(outputHeightSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        if (!syncingOutput_) onOutputSizeChanged();
+    });
+    syncOutputControls(1280, 720, QString());
 
     auto* body = new QHBoxLayout();
     body->setSpacing(8);
@@ -5560,7 +5753,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     auto* sideLayout = new QVBoxLayout(side);
     sideLayout->setContentsMargins(4, 4, 4, 4);
     nodeTitle_ = new QLabel(QStringLiteral("Select a node"), side);
-    nodeTitle_->setStyleSheet(
+    ui::applyStoredStyle(nodeTitle_, 
         QStringLiteral("color:#D8D8D8;font-size:12px;font-weight:600;"));
     sideLayout->addWidget(nodeTitle_);
     paramForm_ = new QFormLayout();
@@ -5698,7 +5891,8 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             const core::NodeGraph start = canvas_->graph();
             std::vector<std::string> types;
             for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs())
-                if (spec.category == core::NodeCategory::Visual)
+                if (spec.category == core::NodeCategory::VisualSource ||
+                    spec.category == core::NodeCategory::VisualEffect)
                     types.push_back(spec.type);
             if (types.empty()) {
                 std::fprintf(stderr, "rona-nodes history FAIL no visual node types\n");
@@ -6111,6 +6305,167 @@ void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
     onChanged_ = std::move(callback);
 }
 
+void NodeEditorWindow::setOnOutputChanged(OutputChangeCallback callback) {
+    onOutputChanged_ = std::move(callback);
+}
+
+void NodeEditorWindow::setOutputConfig(int width, int height, const QString& format) {
+    syncOutputControls(width, height, format);
+}
+
+void NodeEditorWindow::setCompositionSize(int width, int height) {
+    if (width <= 0 || height <= 0) return;
+    compositionWidth_ = std::clamp(width, 16, 4096);
+    compositionHeight_ = std::clamp(height, 16, 4096);
+    if (!outputResolutionCombo_) return;
+    const int curW = outputWidthSpin_->value();
+    const int curH = outputHeightSpin_->value();
+    const QSignalBlocker block(outputResolutionCombo_);
+    const QString text = QStringLiteral("Composition \u2014 %1 \u00d7 %2")
+                             .arg(compositionWidth_)
+                             .arg(compositionHeight_);
+    if (compositionPresetIndex_ >= 0 && compositionPresetIndex_ < outputResolutionCombo_->count()) {
+        outputResolutionCombo_->setItemText(compositionPresetIndex_, text);
+        outputResolutionCombo_->setItemData(
+            compositionPresetIndex_, QPoint(compositionWidth_, compositionHeight_));
+    } else {
+        for (int i = 0; i < outputResolutionCombo_->count(); ++i) {
+            if (outputResolutionCombo_->itemData(i).toPoint() ==
+                QPoint(compositionWidth_, compositionHeight_)) {
+                // Composition matches a built-in preset; keep that preset (no duplicate).
+                compositionPresetIndex_ = i;
+                syncOutputControls(curW, curH, QString());
+                return;
+            }
+        }
+        int customIndex = outputResolutionCombo_->count() - 1;
+        for (int i = 0; i < outputResolutionCombo_->count(); ++i) {
+            if (outputResolutionCombo_->itemData(i).toPoint() == QPoint(-1, -1)) {
+                customIndex = i;
+                break;
+            }
+        }
+        outputResolutionCombo_->insertItem(
+            customIndex, text, QPoint(compositionWidth_, compositionHeight_));
+        compositionPresetIndex_ = customIndex;
+    }
+    syncOutputControls(curW, curH, QString());
+}
+
+QString NodeEditorWindow::outputFormatFromSize(int width, int height) const {
+    if (width <= 0 || height <= 0) return QStringLiteral("custom");
+    const double ratio = static_cast<double>(width) / static_cast<double>(height);
+    auto near = [&](double target) {
+        return std::fabs(ratio - target) / target < 0.012;
+    };
+    if (near(16.0 / 9.0)) return QStringLiteral("16:9");
+    if (near(9.0 / 16.0)) return QStringLiteral("9:16");
+    if (near(1.0)) return QStringLiteral("1:1");
+    if (near(4.0 / 3.0)) return QStringLiteral("4:3");
+    if (near(21.0 / 9.0)) return QStringLiteral("21:9");
+    return QStringLiteral("custom");
+}
+
+void NodeEditorWindow::syncOutputControls(int width, int height, const QString& format) {
+    (void)format;
+    if (!outputWidthSpin_ || !outputHeightSpin_ || !outputFormatCombo_ ||
+        !outputResolutionCombo_)
+        return;
+    width = std::clamp(width, 16, 4096);
+    height = std::clamp(height, 16, 4096);
+    syncingOutput_ = true;
+    const QSignalBlocker b1(outputWidthSpin_);
+    const QSignalBlocker b2(outputHeightSpin_);
+    const QSignalBlocker b3(outputFormatCombo_);
+    const QSignalBlocker b4(outputResolutionCombo_);
+    outputWidthSpin_->setValue(width);
+    outputHeightSpin_->setValue(height);
+
+    int resolutionIndex = outputResolutionCombo_->count() - 1;
+    int customIndex = -1;
+    for (int i = 0; i < outputResolutionCombo_->count(); ++i) {
+        const QPoint size = outputResolutionCombo_->itemData(i).toPoint();
+        if (size == QPoint(-1, -1)) {
+            customIndex = i;
+            continue;
+        }
+        if (size.x() == width && size.y() == height) {
+            resolutionIndex = i;
+            break;
+        }
+    }
+    if (customIndex < 0) customIndex = outputResolutionCombo_->count() - 1;
+    if (resolutionIndex < 0 || resolutionIndex == customIndex) resolutionIndex = customIndex;
+    outputResolutionCombo_->setCurrentIndex(resolutionIndex);
+
+    const QString fmt = outputFormatFromSize(width, height);
+    int formatIndex = outputFormatCombo_->count() - 1;
+    for (int i = 0; i < outputFormatCombo_->count(); ++i) {
+        if (outputFormatCombo_->itemData(i).toString() == fmt) {
+            formatIndex = i;
+            break;
+        }
+    }
+    outputFormatCombo_->setCurrentIndex(formatIndex);
+    syncingOutput_ = false;
+}
+
+void NodeEditorWindow::applyOutputControls() {
+    if (!outputWidthSpin_ || !outputHeightSpin_) return;
+    const int width = std::clamp(outputWidthSpin_->value(), 16, 4096);
+    const int height = std::clamp(outputHeightSpin_->value(), 16, 4096);
+    const QString format = outputFormatFromSize(width, height);
+    if (onOutputChanged_) onOutputChanged_(width, height, format);
+}
+
+void NodeEditorWindow::onOutputFormatChanged(int index) {
+    if (syncingOutput_ || index < 0 || !outputFormatCombo_ || !outputWidthSpin_ ||
+        !outputHeightSpin_)
+        return;
+    const QString fmt = outputFormatCombo_->itemData(index).toString();
+    if (fmt == QStringLiteral("custom") || !fmt.contains(QLatin1Char(':'))) return;
+    const QStringList parts = fmt.split(QLatin1Char(':'));
+    if (parts.size() != 2) return;
+    bool okNum = false, okDen = false;
+    const double num = parts[0].toDouble(&okNum);
+    const double den = parts[1].toDouble(&okDen);
+    if (!okNum || !okDen || num <= 0.0 || den <= 0.0) return;
+    const double ratio = num / den;
+    int width = outputWidthSpin_->value();
+    int height = outputHeightSpin_->value();
+    const double oldRatio = static_cast<double>(width) / std::max(1, height);
+    if (oldRatio >= 1.0 && ratio < 1.0) std::swap(width, height);
+    else if (oldRatio < 1.0 && ratio >= 1.0) std::swap(width, height);
+    if (ratio >= 1.0) height = static_cast<int>(std::lround(width / ratio));
+    else width = static_cast<int>(std::lround(height * ratio));
+    auto evenClamp = [](int v) {
+        v = std::clamp(v, 16, 4096);
+        return std::max(16, v - (v & 1));
+    };
+    width = evenClamp(width);
+    height = evenClamp(height);
+    syncOutputControls(width, height, fmt);
+    applyOutputControls();
+}
+
+void NodeEditorWindow::onOutputResolutionChanged(int index) {
+    if (syncingOutput_ || index < 0 || !outputResolutionCombo_ || !outputWidthSpin_ ||
+        !outputHeightSpin_)
+        return;
+    const QPoint size = outputResolutionCombo_->itemData(index).toPoint();
+    if (size.x() < 0 || size.y() < 0) return; // "Custom": keep current fields
+    syncOutputControls(size.x(), size.y(), QString());
+    applyOutputControls();
+}
+
+void NodeEditorWindow::onOutputSizeChanged() {
+    if (syncingOutput_ || !outputWidthSpin_ || !outputHeightSpin_) return;
+    const int width = std::clamp(outputWidthSpin_->value(), 16, 4096);
+    const int height = std::clamp(outputHeightSpin_->value(), 16, 4096);
+    syncOutputControls(width, height, QString());
+    applyOutputControls();
+}
+
 core::NodeGraph NodeEditorWindow::graph() const { return canvas_->graph(); }
 
 void NodeEditorWindow::setGraph(const core::NodeGraph& graph) {
@@ -6327,9 +6682,9 @@ void NodeEditorWindow::refreshNodePanel() {
     if (!statusErr.isEmpty()) {
         auto* banner = new QLabel(QStringLiteral("! ") + statusErr, this);
         banner->setWordWrap(true);
-        banner->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(banner, QStringLiteral(
             "QLabel{background:#301514;color:#FF8B84;border:1px solid #C3382B;"
-            "border-radius:3px;padding:4px 6px;font-size:10px;font-weight:600;}"));
+            "padding:4px 6px;font-size:10px;font-weight:600;}"));
         paramForm_->addRow(banner);
     }
 
@@ -6355,8 +6710,8 @@ void NodeEditorWindow::refreshNodePanel() {
             btn->setCheckable(true);
             btn->setChecked(activeSeqMode == m.key);
             btn->setFixedHeight(22);
-            btn->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+            ui::applyStoredStyle(btn, QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;"
                 "color:#A7ADB4;font-size:10px;font-weight:600;padding:1px 6px;}"
                 "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"
                 "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
@@ -6389,8 +6744,8 @@ void NodeEditorWindow::refreshNodePanel() {
             lBtn->setCheckable(true);
             lBtn->setChecked(node->params.value(l.key, false));
             lBtn->setFixedHeight(20);
-            lBtn->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#16181B;border:1px solid #2C3035;border-radius:3px;"
+            ui::applyStoredStyle(lBtn, QStringLiteral(
+                "QPushButton{background:#16181B;border:1px solid #2C3035;"
                 "color:#8E949C;font-size:9px;padding:1px 5px;}"
                 "QPushButton:checked{background:#17302B;border-color:#80FFD2;color:#80FFD2;}"));
             connect(lBtn, &QPushButton::toggled, this,
@@ -6406,8 +6761,8 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* regenBtn = new QPushButton(QStringLiteral("New Seed"), lockBar);
         regenBtn->setFixedHeight(20);
         regenBtn->setToolTip(QStringLiteral("Generate a new pattern seed (locked lanes stay frozen)"));
-        regenBtn->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+        ui::applyStoredStyle(regenBtn, QStringLiteral(
+            "QPushButton{background:#1E2227;border:1px solid #353B42;"
             "color:#D8D8DC;font-size:9px;padding:1px 6px;}"
             "QPushButton:hover{border-color:#80FFD2;color:#FFFFFF;}"));
         connect(regenBtn, &QPushButton::clicked, this, [this, id = node->id] {
@@ -6443,8 +6798,8 @@ void NodeEditorWindow::refreshNodePanel() {
             pBtn->setCheckable(true);
             pBtn->setChecked(activePart == pd.key);
             pBtn->setFixedHeight(21);
-            pBtn->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+            ui::applyStoredStyle(pBtn, QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;"
                 "color:#A7ADB4;font-size:9px;font-weight:600;padding:1px 5px;}"
                 "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"
                 "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
@@ -6475,8 +6830,8 @@ void NodeEditorWindow::refreshNodePanel() {
 
         auto styleBtn = [](QPushButton* b) {
             b->setFixedHeight(22);
-            b->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+            ui::applyStoredStyle(b, QStringLiteral(
+                "QPushButton{background:#1E2227;border:1px solid #353B42;"
                 "color:#D8D8DC;font-size:10px;font-weight:600;padding:1px 6px;}"
                 "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"));
         };
@@ -6573,7 +6928,7 @@ void NodeEditorWindow::refreshNodePanel() {
             rowL->setSpacing(2);
             auto* rLbl = new QLabel(QString::fromLatin1(core::DrumSequencerEngine::rowName(r)), rowW);
             rLbl->setFixedWidth(48);
-            rLbl->setStyleSheet(QStringLiteral("color:#8E949C;font-size:9px;"));
+            ui::applyStoredStyle(rLbl, QStringLiteral("color:#8E949C;font-size:9px;"));
             rowL->addWidget(rLbl);
 
             for (int c = 0; c < visCols; ++c) {
@@ -6584,7 +6939,7 @@ void NodeEditorWindow::refreshNodePanel() {
                                    : (cellVal > 0.01f) ? QStringLiteral("#664E96")
                                    : ((c % 4 == 0) ? QStringLiteral("#1E2228")
                                                    : QStringLiteral("#15181C"));
-                cellBtn->setStyleSheet(QStringLiteral(
+                ui::applyStoredStyle(cellBtn, QStringLiteral(
                     "QPushButton{background:%1;border:1px solid #2A2F36;border-radius:2px;}"
                     "QPushButton:hover{border-color:#80FFD2;}")
                                            .arg(bg));
@@ -6633,8 +6988,8 @@ void NodeEditorWindow::refreshNodePanel() {
 
         auto* shuffleBtn = new QPushButton(QStringLiteral("Shuffle 808Kit"), topBar);
         shuffleBtn->setFixedHeight(22);
-        shuffleBtn->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#2A1E10;border:1px solid #FF9F0A;border-radius:3px;"
+        ui::applyStoredStyle(shuffleBtn, QStringLiteral(
+            "QPushButton{background:#2A1E10;border:1px solid #FF9F0A;"
             "color:#FFE4B5;font-size:10px;font-weight:600;padding:1px 8px;}"
             "QPushButton:hover{background:#3D2B14;color:#FFFFFF;}"));
         connect(shuffleBtn, &QPushButton::clicked, this, [this, id = node->id] {
@@ -6654,8 +7009,8 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* loadWavBtn = new QPushButton(QStringLiteral("Load WAV..."), topBar);
         for (QPushButton* b : {prevSampleBtn, nextSampleBtn, loadWavBtn}) {
             b->setFixedHeight(22);
-            b->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#1E2227;border:1px solid #353B42;border-radius:3px;"
+            ui::applyStoredStyle(b, QStringLiteral(
+                "QPushButton{background:#1E2227;border:1px solid #353B42;"
                 "color:#D8D8DC;font-size:9px;font-weight:600;padding:1px 6px;}"
                 "QPushButton:hover{border-color:#FF9F0A;color:#FFFFFF;}"));
         }
@@ -6721,8 +7076,8 @@ void NodeEditorWindow::refreshNodePanel() {
                                        .arg(QString::fromStdString(
                                            dpEng.padCategory(static_cast<size_t>(padIdx))))
                                        .arg(sampleName));
-                padBtn->setStyleSheet(QStringLiteral(
-                    "QPushButton{background:#16191D;border:1px solid #2C3138;border-radius:3px;"
+                ui::applyStoredStyle(padBtn, QStringLiteral(
+                    "QPushButton{background:#16191D;border:1px solid #2C3138;"
                     "color:#A7ADB4;font-size:9px;font-weight:600;padding:1px 4px;text-align:left;}"
                     "QPushButton:hover{border-color:#FF9F0A;color:#FFFFFF;}"
                     "QPushButton:checked{background:#33210A;border-color:#FF9F0A;color:#FFE4B5;}"));
@@ -6749,8 +7104,8 @@ void NodeEditorWindow::refreshNodePanel() {
         for (int st = 0; st < 4; ++st) {
             auto* stBtn = new QPushButton(QStringLiteral("Preset %1").arg(st + 1), eucBar);
             stBtn->setFixedHeight(22);
-            stBtn->setStyleSheet(QStringLiteral(
-                "QPushButton{background:#181B1E;border:1px solid #2E3338;border-radius:3px;"
+            ui::applyStoredStyle(stBtn, QStringLiteral(
+                "QPushButton{background:#181B1E;border:1px solid #2E3338;"
                 "color:#D8D8DC;font-size:9px;font-weight:600;padding:1px 5px;}"
                 "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"));
             connect(stBtn, &QPushButton::clicked, this, [this, id = node->id, st] {
@@ -6773,8 +7128,8 @@ void NodeEditorWindow::refreshNodePanel() {
         }
         auto* rndBtn = new QPushButton(QStringLiteral("Randomize"), eucBar);
         rndBtn->setFixedHeight(22);
-        rndBtn->setStyleSheet(QStringLiteral(
-            "QPushButton{background:#2A1F3D;border:1px solid #B18CFF;border-radius:3px;"
+        ui::applyStoredStyle(rndBtn, QStringLiteral(
+            "QPushButton{background:#2A1F3D;border:1px solid #B18CFF;"
             "color:#E6D8FF;font-size:9px;font-weight:600;padding:1px 6px;}"
             "QPushButton:hover{color:#FFFFFF;}"));
         connect(rndBtn, &QPushButton::clicked, this, [this, id = node->id] {
@@ -6831,7 +7186,7 @@ void NodeEditorWindow::refreshNodePanel() {
         pin->setFixedSize(13, 13);
         pin->setCursor(Qt::PointingHandCursor);
         pin->setToolTip(QStringLiteral("Show this parameter in the Clip panel"));
-        pin->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(pin, QStringLiteral(
             "QToolButton{border:1px solid #3A3F44;border-radius:6px;background:#1B1E21;}"
             "QToolButton:hover{border-color:#80FFD2;}"
             "QToolButton:checked{background:#80FFD2;border-color:#80FFD2;}"));
@@ -6841,7 +7196,7 @@ void NodeEditorWindow::refreshNodePanel() {
                     canvas_->notify();
                 });
         auto* labelText = new QLabel(QString::fromStdString(param.label), label);
-        labelText->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        ui::applyStoredStyle(labelText, QStringLiteral("color:#8E8E93;font-size:10px;"));
         labelLayout->addWidget(pin);
         labelLayout->addWidget(labelText, 1);
         if (param.type == core::NodeParamSpec::Type::Float) {
@@ -6863,7 +7218,7 @@ void NodeEditorWindow::refreshNodePanel() {
             check->setObjectName(
                 QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
             check->setChecked(params.value(param.key, param.default_bool));
-            check->setStyleSheet(QStringLiteral(
+            ui::applyStoredStyle(check, QStringLiteral(
                 "QCheckBox{color:#D8D8D8;font-size:10px;spacing:6px;}"
                 "QCheckBox::indicator{width:26px;height:13px;border-radius:6px;"
                 "background:#26292C;border:1px solid #343638;}"
@@ -6922,9 +7277,9 @@ void NodeEditorWindow::refreshNodePanel() {
                 auto* fonts = new QFontComboBox(this);
                 fonts->setObjectName(name);
                 fonts->setCurrentFont(QFont(value));
-                fonts->setStyleSheet(QStringLiteral(
+                ui::applyStoredStyle(fonts, QStringLiteral(
                     "QFontComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
-                    "border-radius:3px;padding:2px 6px;font-size:11px;}"));
+                    "padding:2px 6px;font-size:11px;}"));
                 connect(fonts, &QFontComboBox::currentFontChanged, this,
                         [this, id = node->id, key = param.key](const QFont& chosen) {
                             if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
@@ -6944,9 +7299,9 @@ void NodeEditorWindow::refreshNodePanel() {
             } else {
                 auto* edit = new QLineEdit(value, this);
                 edit->setObjectName(name);
-                edit->setStyleSheet(QStringLiteral(
+                ui::applyStoredStyle(edit, QStringLiteral(
                     "QLineEdit{background:#0F1113;color:#E4E7EA;border:1px solid #343638;"
-                    "border-radius:3px;padding:2px 4px;font-size:11px;}"
+                    "padding:2px 4px;font-size:11px;}"
                     "QLineEdit:focus{border:1px solid #80FFD2;}"));
                 connect(edit, &QLineEdit::editingFinished, this,
                         [this, edit, id = node->id, key = param.key] {
@@ -6974,7 +7329,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 QStringLiteral("param_%1").arg(QString::fromStdString(param.key)));
             button->setStyleSheet(QStringLiteral(
                 "QPushButton{background:%1;color:%2;border:1px solid #444;"
-                "border-radius:3px;padding:3px;}")
+                "padding:3px;}")
                                       .arg(value, readableOn(value)));
             connect(button, &QPushButton::clicked, this,
                     [this, button, id = node->id, key = param.key, value] {
@@ -6984,7 +7339,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         button->setText(text);
                         button->setStyleSheet(QStringLiteral(
                                                   "QPushButton{background:%1;color:%2;"
-                                                  "border:1px solid #444;border-radius:3px;"
+                                                  "border:1px solid #444;"
                                                   "padding:3px;}")
                                                   .arg(text, readableOn(text)));
                         if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
@@ -6999,7 +7354,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         button->setText(text);
                         button->setStyleSheet(QStringLiteral(
                                                   "QPushButton{background:%1;color:%2;"
-                                                  "border:1px solid #444;border-radius:3px;"
+                                                  "border:1px solid #444;"
                                                   "padding:3px;}")
                                                   .arg(text, readableOn(text)));
                         if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
@@ -7016,9 +7371,9 @@ void NodeEditorWindow::refreshNodePanel() {
                                        node->data.value("path", std::string()))
                                  : QString();
         auto* choose = new QPushButton(QStringLiteral("Choose image..."), this);
-        choose->setStyleSheet(QStringLiteral(
+        ui::applyStoredStyle(choose, QStringLiteral(
             "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
-            "border-radius:3px;padding:3px 8px;}"
+            "padding:3px 8px;}"
             "QPushButton:hover{background:#262829;}"));
         connect(choose, &QPushButton::clicked, this,
                 [this, id = node->id] { chooseImage(id); });
@@ -7026,7 +7381,7 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* name = new QLabel(path.isEmpty() ? QStringLiteral("(none)")
                                                : QFileInfo(path).fileName(),
                                 this);
-        name->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        ui::applyStoredStyle(name, QStringLiteral("color:#8E8E93;font-size:10px;"));
         name->setWordWrap(true);
         paramForm_->addRow(QString(), name);
     }
@@ -7042,14 +7397,14 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* stateLabel = new QLabel(
             loaded ? QStringLiteral("SVG document loaded") : QStringLiteral("No SVG document"),
             this);
-        stateLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        ui::applyStoredStyle(stateLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
         stateLabel->setWordWrap(true);
         paramForm_->addRow(QString(), stateLabel);
         auto* hint = new QLabel(
             QStringLiteral("SVG content is static. Add an Animation Transform node for "
                            "keyframed motion or opacity."),
             this);
-        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
         hint->setWordWrap(true);
         paramForm_->addRow(QString(), hint);
     }
@@ -7074,14 +7429,14 @@ void NodeEditorWindow::refreshNodePanel() {
                       .arg(animation.loop ? QStringLiteral(" · loop") : QString())
                 : QStringLiteral("No animation keyframes"),
             this);
-        stateLabel->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        ui::applyStoredStyle(stateLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
         stateLabel->setWordWrap(true);
         paramForm_->addRow(QString(), stateLabel);
         auto* hint = new QLabel(
             QStringLiteral("Transform sliders set the base pose. Once a property has a "
                            "keyframe track it follows the keys; edit keys in Edit Animation."),
             this);
-        hint->setStyleSheet(QStringLiteral("color:#6E7378;font-size:10px;"));
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
         hint->setWordWrap(true);
         paramForm_->addRow(QString(), hint);
     }
@@ -7188,53 +7543,15 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
 
     // The production SVG editor runs in the external SVG-Edit MIT browser build. Keep a
     // per-node live file and let the RONA renderer follow its modification time.
-    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const QString liveDir = QDir(appData).filePath(QStringLiteral("svg-live"));
-    QDir().mkpath(liveDir);
-    const QString liveFile = QDir(liveDir).filePath(
-        QStringLiteral("node-%1.svg").arg(QString::number(nodeId)));
-    bool liveMatches = false;
-    {
-        QFile file(liveFile);
-        if (file.open(QIODevice::ReadOnly | QIODevice::Text))
-            liveMatches = QString::fromUtf8(file.readAll()) == document;
-    }
-    if (!liveMatches) {
-        QSaveFile file(liveFile);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            QMessageBox::warning(this, QStringLiteral("SVG Editor"),
-                                 QStringLiteral("Could not create the live SVG file."));
-            return;
-        }
-        file.write(document.toUtf8());
-        if (!file.commit()) {
-            QMessageBox::warning(this, QStringLiteral("SVG Editor"),
-                                 QStringLiteral("Could not write the live SVG file."));
-            return;
-        }
-    }
+    const QString liveFile = QDir(svgLiveEditorDir())
+                                 .filePath(QStringLiteral("node-%1.svg").arg(nodeId));
+    if (!writeLiveSvgFile(liveFile, document, this)) return;
     node->data["svg_document"] = document.toStdString();
     node->data["svg_path"] = liveFile.toStdString();
     ensureSvgOutput(nodeId);
     canvas_->notify();
     refreshNodePanel();
-
-    QDir repo(QApplication::applicationDirPath());
-    repo.cdUp();
-    repo.cdUp();
-    repo.cdUp();
-    const QString launcher = repo.filePath(QStringLiteral("scripts/launch-svg-live.ps1"));
-    if (!QFileInfo::exists(launcher)) {
-        QMessageBox::warning(this, QStringLiteral("SVG Editor"),
-                             QStringLiteral("Live SVG launcher is not available."));
-        return;
-    }
-    QStringList args{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", launcher,
-                     "-File", liveFile, "-Port", "18400"};
-    if (!QProcess::startDetached(QStringLiteral("powershell.exe"), args, repo.absolutePath())) {
-        QMessageBox::warning(this, QStringLiteral("SVG Editor"),
-                             QStringLiteral("Could not start the external SVG editor."));
-    }
+    launchSvgLiveEditor(liveFile, this);
 }
 
 void NodeEditorWindow::openNodeAnimation(uint32_t nodeId) {

@@ -49,7 +49,7 @@ void RotaryKnob::paintEvent(QPaintEvent*) {
     const QColor accent = token("accent");
     const QColor text = token("text.primary");
     const QColor dim = token("text.dim");
-    const QColor track = QColor("#1E1E24");
+    const QColor track = ui::themedColor("#1E1E24");
 
     // Knob body (top 48 px of the widget).
     const QRectF body(QRectF(3.0, 3.0, width() - 6.0, 48.0));
@@ -65,7 +65,7 @@ void RotaryKnob::paintEvent(QPaintEvent*) {
     QPen trackPen(track, 4.0);
     trackPen.setCapStyle(Qt::RoundCap);
     p.setPen(trackPen);
-    p.setBrush(QColor("#141418"));
+    p.setBrush(ui::themedColor("#141418"));
     p.drawEllipse(center, radius, radius);
 
     // Filled sweep (270°, from 225° to 495°).

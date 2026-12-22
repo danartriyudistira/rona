@@ -114,7 +114,7 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
 
     nameEdit_ = new QLineEdit(this);
     nameEdit_->setGeometry(kNameRect);
-    nameEdit_->setStyleSheet(QStringLiteral(
+    ui::applyStoredStyle(nameEdit_, QStringLiteral(
         "QLineEdit{background:#111412;color:#FFFFFF;border:1px solid #80FFD2;"
         "font-size:12px;padding-left:4px;}"));
     nameEdit_->hide();
@@ -321,7 +321,7 @@ void LayerStrip::paintEvent(QPaintEvent*) {
 
     const int colourIndex = std::clamp(model_.color, 0, 5);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(kLayerColors[colourIndex]));
+    painter.setBrush(ui::themedColor(kLayerColors[colourIndex]));
     painter.drawEllipse(QRectF(4.0, kNameRect.top() + 7.0, 6.0, 6.0));
     painter.setBrush(Qt::NoBrush);
 
@@ -338,7 +338,7 @@ void LayerStrip::paintEvent(QPaintEvent*) {
 
     if (model_.bypass) {
         painter.fillRect(QRect(0, 0, width(), metrics::kStripControlHeight),
-                         QColor(0, 0, 0, 90));
+                         ui::themedColor(QColor(0, 0, 0, 90)));
     }
     if (dropActive_) {
         painter.setPen(QPen(token("text.primary"), 2));

@@ -1,5 +1,7 @@
 #include "core/midi_clip_tools.h"
 
+#include "core/bassline_generator.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -748,6 +750,83 @@ const std::vector<MidiGenreInfo>& midiPartGenres() {
     return kList;
 }
 
+const std::vector<MidiGenreInfo>& midiBassStyles() {
+    static const std::vector<MidiGenreInfo> kList = {
+        {"tech_house", "Tech House - Above Kick"},
+        {"techno", "Techno - Mid Drive"},
+        {"melodic_techno", "Melodic - Rolling 16th"},
+        {"dubstep", "Dubstep - Half-Time Growl"},
+        {"drum_and_bass", "Drum & Bass - Octave Sub"},
+        {"trance", "Trance - Offbeat"},
+        {"afro_house", "Afro House - Syncopated"},
+        {"hard_dance", "Hard Dance - Distorted"},
+    };
+    return kList;
+}
+
+namespace {
+
+struct ClipScaleToSequencer {
+    SequencerScale scale = SequencerScale::Minor;
+    uint16_t customMask = 0x0AB5u;
+};
+
+ClipScaleToSequencer clipScaleToSequencer(int scaleIndex) {
+    switch (posMod(scaleIndex, 10)) {
+    case 0: return {SequencerScale::Major, 0x0AB5u};
+    case 1: return {SequencerScale::Minor, 0x0AB5u};
+    case 2: return {SequencerScale::Dorian, 0x0AD5u};
+    case 3: return {SequencerScale::Phrygian, 0x0AD5u};
+    case 4: return {SequencerScale::Custom, 0b101011010101u}; // Lydian
+    case 5: return {SequencerScale::Custom, 0b011010110101u}; // Mixolydian
+    case 6: return {SequencerScale::Custom, 0b100110101101u}; // Harmonic Minor
+    case 7: return {SequencerScale::PentatonicMinor, 0x0AB5u};
+    case 8: return {SequencerScale::Pelog, 0x0AB5u};
+    case 9: return {SequencerScale::Slendro, 0x0AB5u};
+    default: return {SequencerScale::Minor, 0x0AB5u};
+    }
+}
+
+std::vector<MidiClipNote> generateStyledBassline(double lengthBeats,
+                                                 const MidiPartGenOptions& options,
+                                                 uint32_t seed) {
+    if (lengthBeats <= 1e-6) return {};
+    BasslineConfig cfg;
+    cfg.genre = parseBasslineGenre(options.bass_style);
+    cfg.kick_hz = 0.0f;
+    cfg.root_note = posMod(options.root, 12);
+    const ClipScaleToSequencer scaleMap = clipScaleToSequencer(options.scale_index);
+    cfg.scale = scaleMap.scale;
+    cfg.custom_scale_mask = scaleMap.customMask;
+    cfg.bars = std::clamp(static_cast<int>(std::floor(lengthBeats / 4.0 + 1e-6)), 1, 4);
+    cfg.density = std::clamp(options.density, 0.0, 1.0);
+    cfg.variation = std::clamp(options.variation, 0.0, 1.0);
+    cfg.octave_jump = std::clamp(0.35 + options.variation * 0.55, 0.0, 1.0);
+    cfg.seed = std::max(1u, seed);
+
+    BasslineGeneratorEngine engine;
+    engine.configure(cfg);
+    const double loop = std::max(4.0, engine.loopBeats());
+    const int octaveShift = std::clamp(options.octave, -1, 1) * 12;
+    std::vector<MidiClipNote> notes;
+    for (int pass = 0; pass < 64; ++pass) {
+        const double base = static_cast<double>(pass) * loop;
+        if (base >= lengthBeats - 1e-9) break;
+        for (const BasslineNote& bn : engine.notes()) {
+            const double start = base + bn.start;
+            if (start >= lengthBeats - 1e-9) continue;
+            const double len = std::min(bn.length, lengthBeats - start);
+            if (len < kMinNoteLen) continue;
+            const int pitch = std::clamp(bn.pitch + octaveShift, 0, 127);
+            notes.push_back(makeNote(pitch, start, len, bn.velocity));
+        }
+    }
+    return deoverlapMidiClipNotes(makeMonophonic(tidyMidiClipNotes(notes, lengthBeats)),
+                                 lengthBeats);
+}
+
+} // namespace
+
 std::vector<MidiClipNote> generateMidiPart(double lengthBeats, int beatsPerBar,
                                            const MidiPartGenOptions& options, uint32_t seed) {
     if (lengthBeats <= 1e-6) return {};
@@ -783,6 +862,9 @@ std::vector<MidiClipNote> generateMidiPart(double lengthBeats, int beatsPerBar,
     std::vector<MidiClipNote> notes;
 
     if (options.part == MidiPartKind::Bassline) {
+        if (!options.bass_style.empty()) {
+            return generateStyledBassline(lengthBeats, options, seed);
+        }
         constexpr int kBassLo = 21, kBassHi = 55;
         const int basePitch = fitRegister(root + 36 + 12 * octave, kBassLo, kBassHi);
         const int baseDeg = degreeOfMidiClipPitch(degrees, root, basePitch);

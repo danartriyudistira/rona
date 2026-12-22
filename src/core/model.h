@@ -46,9 +46,20 @@ struct Effect {
     bool enabled = true;
     std::map<std::string, Param> params;
     Param mix{1.0f, {}};
+    /// Optional mask file (SVG or raster image) for the `mask` effect. Kept empty for other
+    /// effects so existing project files stay unchanged.
+    std::string mask_path;
+    /// UI-only: the effect card is collapsed in the inspector stack. Not serialized and
+    /// ignored by equality so it never dirties undo/project comparisons.
+    bool collapsed = false;
 
-    bool operator==(const Effect&) const = default;
-    bool is_default() const { return enabled && params.empty() && mix.value == 1.0f; }
+    bool operator==(const Effect& other) const {
+        return kind == other.kind && enabled == other.enabled && params == other.params &&
+               mix == other.mix && mask_path == other.mask_path;
+    }
+    bool is_default() const {
+        return enabled && params.empty() && mix.value == 1.0f && mask_path.empty();
+    }
 };
 
 Effect default_transform();
@@ -73,6 +84,11 @@ struct Clip {
     std::optional<double> media_secs;
     Effect transform = default_transform();
     std::vector<Effect> effects;
+    /// Number of leading `effects` entries that run BEFORE the clip transform
+    /// (image -> pre-effects -> transform -> post-effects -> output). 0 keeps the legacy
+    /// order where the transform runs first (image -> transform -> effects). Clamped to
+    /// effects.size() whenever used.
+    int pre_transform_count = 0;
     json macros = json::array();
     /// Recorded virtual-mouse automation for interactive sources (browser):
     /// {"enabled": bool, "loop": bool, "events": [{"t","type","x","y","button","delta"}]}
@@ -124,7 +140,10 @@ struct Clip {
     std::array<bool, 4> channels{true, true, true, true};
 
     // --- audio (clip track) ---
-    float volume_db = 0.0f;
+    float volume_db = 0.0f;      ///< Clip volume (also scales the layer audio path)
+    /// Sample/audio-clip gain in dB. Applies only to this clip's own audio playback (and
+    /// never to the layer fader or a MIDI instrument on the same layer).
+    float sample_gain_db = 0.0f;
     float pan = 0.0f;
     /// Pitch multiplier applied by the audio time-stretcher. 1.0 locks pitch to the
     /// source, so changing speed/tempo never shifts the pitch.
@@ -157,6 +176,14 @@ struct Clip {
 
     bool operator==(const Clip&) const = default;
 };
+
+/// Number of leading clip effects that execute before the clip transform (clamped).
+inline int clipPreTransformCount(const Clip& clip) {
+    const int count = static_cast<int>(clip.effects.size());
+    return clip.pre_transform_count < 0          ? 0
+           : clip.pre_transform_count > count    ? count
+                                                 : clip.pre_transform_count;
+}
 
 /// Media file behind a clip's source settings (local_file or legacy path), or empty.
 inline std::string clipSourceMediaFile(const Clip& clip) {

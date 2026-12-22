@@ -75,6 +75,7 @@ class TrimBar;
 class LayerStrip;
 class ColumnHeader;
 class NodeEditorWindow;
+class SplashScreen;
 class MidiClipPanel;
 class AudioClipPanel;
 class DashboardPanel;
@@ -122,6 +123,15 @@ public:
     void openLayerAudioFxEditor(int fxIndex);
     void openCompositionAudioFxEditor(int fxIndex);
     void resetLayout();
+    /// View -> About RONA: opens the splash screen as an about window (stays until closed).
+    void showAboutSplash();
+    /// Global transport (Layer Control play/pause/stop): act on every active layer/clip,
+    /// not only the selected cell.
+    void globalTransportPlay();
+    void globalTransportPause();
+    void globalTransportStop();
+    void updateTransportButtons();
+    void updateTransportButtons(bool anyActive);
 
 signals:
     /// Emitted when an output window opens or closes, so the Outputs dialog refreshes.
@@ -240,7 +250,17 @@ private:
     bool previewedClip(core::Clip& out);
     /// Select the grid cell that holds `clipId`, so the inspector follows the preview.
     void selectClipById(uint64_t clipId);
-    void updateClipModulation();
+    struct ModTickState {
+        std::array<float, 8> dashboard{};
+        float crossfaderPhase = 0.5f;
+        std::array<float, 3> compFft{};
+        std::array<float, 3> extFft{};
+        std::array<float, 3> clipFft{};
+        double activeSince = -1.0;
+        const core::Clip* clip = nullptr;
+        const core::Layer* layer = nullptr;
+    };
+    void updateClipModulation(const ModTickState& state);
     /// Pushes modulated values of pinned node parameters into the live Nodes sources.
     void updateNodeParamStream();
     /// Registers every inline Website page (HTML/CSS/JS in the project) with the local
@@ -508,6 +528,8 @@ private:
     /// Virtual-input sliders of the selected clip, by modulation key. They are pushed an
     /// effective value every tick so Timeline/BPM/FFT motion is visible on the bar too.
     std::vector<std::pair<std::string, ModSlider*>> clipInputSliders_;
+    /// UI-only: Transform card collapsed in the clip effect pipeline stack.
+    bool transformStackCollapsed_ = false;
     /// Progress 0..1 of a clip on the transport, for Timeline-mode modulation.
     float clipProgressFor(uint64_t clipId, const core::ModConfig& config);
     TrimBar* clipTrimBar_ = nullptr;
@@ -523,6 +545,8 @@ private:
     QToolButton* layerTransportPlay_ = nullptr;
     QToolButton* layerTransportPause_ = nullptr;
     QToolButton* layerTransportStop_ = nullptr;
+    bool transportPaused_ = false;         ///< global transport pause (all clips + clock)
+    bool previewStoppedByTransport_ = false; ///< stop froze the preview clip too
     std::array<RotaryKnob*, 8> dashboardSliders_{};
     std::array<QLabel*, 8> dashboardLabels_{};
     QDockWidget* dashboardDock_ = nullptr;
@@ -603,7 +627,7 @@ private:
     std::unordered_map<uint64_t, double> speedChangedAt_;
     /// Clips whose native OBS source the audio engine has silenced.
     std::unordered_set<uint64_t> nativeMutedIds_;
-    std::unordered_set<uint64_t> lastOutputClipIds_;
+    std::vector<uint64_t> lastOutputClipIds_;
     /// Last balance written to a native source, so the per-tick pass does not touch OBS
     /// when the pan has not changed.
     std::unordered_map<uint64_t, float> nativePan_;
@@ -654,6 +678,9 @@ private:
     void* previewSource_ = nullptr;
     QFrame* previewFrame_ = nullptr;
     QFrame* programFrame_ = nullptr;
+    QPushButton* fullscreenHeaderButton_ = nullptr;
+    QToolButton* headerUndoButton_ = nullptr;
+    QToolButton* headerRedoButton_ = nullptr;
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
     QAction* studioAction_ = nullptr;
@@ -663,6 +690,7 @@ private:
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;
     QPointer<NodeEditorWindow> nodeEditor_;
+    QPointer<SplashScreen> aboutSplash_;
     uint64_t nodeEditorClipId_ = 0;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
