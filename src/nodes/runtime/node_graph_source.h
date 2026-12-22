@@ -18,4 +18,8 @@ void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, flo
 /// `rona_nodes` source so `MIDI In` ("midi_in") nodes stream notes without graph recompilation.
 void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip);
 
+/// Applies the live layer/clip audio gain, pan and mute to a `rona_nodes` source. When the
+/// AudioEngine mixer owns node graph rendering this replaces the OBS source fader/balance.
+void setNodeGraphAudioLevels(void* source, float gain, float pan, bool active);
+
 } // namespace rona::render

@@ -3133,6 +3133,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
 
 // --- OBS source -----------------------------------------------------------
 
+struct NodeAudioGraphSnapshot {
+    std::shared_ptr<const CompiledGraph> compiled;
+    uint64_t version = 0;
+};
+
 struct NodeGraphSource {
     obs_source_t* source = nullptr;
 
@@ -3166,6 +3171,8 @@ struct NodeGraphSource {
 
     std::mutex clipMidiMutex;
     std::shared_ptr<const core::MidiClipData> clipMidi;
+    std::atomic<const core::MidiClipData*> audioClipMidiRaw{nullptr};
+    std::vector<std::pair<std::shared_ptr<const core::MidiClipData>, uint64_t>> retiredMidi;
 
     uint64_t audioGraphVersion = 0;
     std::vector<AudioNodeState> audioStates;
@@ -3173,6 +3180,22 @@ struct NodeGraphSource {
     LiveAudioTelemetry audioTelemetry;
     std::thread audioThread;
     std::atomic<bool> audioQuit{false};
+
+    // Lock-free snapshots consumed by the 48 kHz audio thread. Old snapshots stay alive
+    // for two block boundaries after replacement via the retired lists.
+    std::shared_ptr<const NodeAudioGraphSnapshot> audioSnapshot;
+    std::atomic<const NodeAudioGraphSnapshot*> audioSnapshotRaw{nullptr};
+    std::vector<std::pair<std::shared_ptr<const NodeAudioGraphSnapshot>, uint64_t>>
+        retiredSnapshots;
+    std::atomic<uint64_t> audioBlockCount{0};
+    std::atomic<bool> audioConsumerActive{false};
+    std::atomic<float> audioGain{1.0f};
+    std::atomic<float> audioPan{0.0f};
+    std::atomic<bool> audioMixActive{true};
+    NodeGraphAudioProducer audioProducer{};
+    std::atomic<bool> audioProducerRegistered{false};
+    std::vector<float> audioScratchL;
+    std::vector<float> audioScratchR;
 
     // Graphics side (video thread).
     VisualRenderPool visualPool;
@@ -3206,6 +3229,7 @@ void sendClockControl(NodeGraphSource* data, const uint8_t* bytes, size_t length
 }
 
 void audioThreadMain(NodeGraphSource* data);
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames);
 
 void compileAndStore(NodeGraphSource* data, const std::string& text, bool force = false) {
     {
@@ -3247,8 +3271,28 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
     }
     {
         std::lock_guard<std::mutex> lock(data->graphMutex);
+        const uint64_t newVersion = data->graphVersion.load(std::memory_order_relaxed) + 1;
+        auto snapshot = std::make_shared<NodeAudioGraphSnapshot>();
+        snapshot->compiled = compiled;
+        snapshot->version = newVersion;
         data->compiled = std::move(compiled);
-        data->graphVersion.fetch_add(1);
+        if (data->audioSnapshot) {
+            data->retiredSnapshots.emplace_back(
+                std::move(data->audioSnapshot),
+                data->audioBlockCount.load(std::memory_order_relaxed));
+        }
+        data->audioSnapshot = std::move(snapshot);
+        data->audioSnapshotRaw.store(data->audioSnapshot.get(), std::memory_order_release);
+        data->graphVersion.store(newVersion, std::memory_order_release);
+        const uint64_t nowBlock = data->audioBlockCount.load(std::memory_order_relaxed);
+        const bool consumerActive = data->audioConsumerActive.load(std::memory_order_relaxed);
+        auto& retired = data->retiredSnapshots;
+        retired.erase(
+            std::remove_if(retired.begin(), retired.end(),
+                           [&](const auto& entry) {
+                               return !consumerActive || nowBlock - entry.second >= 2;
+                           }),
+            retired.end());
     }
     data->hasAudioOrMidi.store(hasAudioOrMidi);
     if (!hasAudioOrMidi) data->audioClockValid.store(false);
@@ -3293,7 +3337,18 @@ void* nodeCreate(obs_data_t* settings, obs_source_t* source) {
         }
     }
     if (!data->compiled) compileAndStore(data, std::string(), true);
-    data->audioThread = std::thread(audioThreadMain, data);
+    data->audioProducer.user = data;
+    data->audioProducer.render = +[](void* user, float* mixLeft, float* mixRight, int frames) {
+        nodeGraphAudioProducerThunk(user, mixLeft, mixRight, frames);
+    };
+    data->audioScratchL.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
+    data->audioScratchR.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
+    data->audioConsumerActive.store(true, std::memory_order_release);
+    if (render::AudioEngine::instance().registerNodeGraphAudio(&data->audioProducer)) {
+        data->audioProducerRegistered.store(true, std::memory_order_release);
+    } else {
+        data->audioThread = std::thread(audioThreadMain, data);
+    }
     return data;
 }
 
@@ -3301,7 +3356,13 @@ void nodeDestroy(void* p) {
     auto* data = static_cast<NodeGraphSource*>(p);
     if (!data) return;
     data->audioQuit.store(true);
+    if (data->audioProducerRegistered.exchange(false, std::memory_order_acq_rel)) {
+        render::AudioEngine::instance().unregisterNodeGraphAudio(&data->audioProducer);
+    }
     if (data->audioThread.joinable()) data->audioThread.join();
+    data->audioConsumerActive.store(false, std::memory_order_release);
+    data->audioSnapshotRaw.store(nullptr, std::memory_order_release);
+    data->audioClipMidiRaw.store(nullptr, std::memory_order_release);
     if (data->texture) gs_texture_destroy(data->texture);
     delete data;
 }
@@ -3438,133 +3499,142 @@ void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right
     obs_source_output_audio(data->source, &audio);
 }
 
-/// Node audio is pushed as a normal OBS audio stream rather than through audio_render: this
-/// is the path OBS monitoring (and therefore what the user hears) consumes. The thread
-/// renders one block per 512 frames and paces itself in real time, sleeping at 0% CPU
-/// whenever the clip has no audio/MIDI outputs or is disconnected from all active scenes.
+/// Renders one 512-frame block into the source-owned scratch buffers using only lock-free
+/// snapshots. Returns true when the graph produced audio on this block.
+bool renderNodeGraphScratch(NodeGraphSource* data) {
+    if (!data) return false;
+    const bool sourceLive = !data->source || obs_source_showing(data->source) ||
+                            obs_source_active(data->source);
+    if (!sourceLive || !data->hasAudioOrMidi.load(std::memory_order_relaxed)) {
+        data->audioClockValid.store(false, std::memory_order_relaxed);
+        return false;
+    }
+    const NodeAudioGraphSnapshot* snapshot =
+        data->audioSnapshotRaw.load(std::memory_order_acquire);
+    if (!snapshot || !snapshot->compiled) return false;
+    const CompiledGraph& compiled = *snapshot->compiled;
+    const size_t numNodes = compiled.graph.nodes.size();
+
+    if (data->resetAudioStates.exchange(false, std::memory_order_acq_rel)) {
+        data->audioStates.clear();
+        data->audioStates.resize(numNodes);
+        data->audioPlan.version = 0;
+        data->audioClockValid.store(false, std::memory_order_relaxed);
+    }
+
+    const double rate = data->rate.load(std::memory_order_relaxed);
+    if (!data->playing.load(std::memory_order_relaxed) || rate <= 0.0) return false;
+    if (snapshot->version != data->audioGraphVersion || data->audioStates.size() != numNodes) {
+        data->audioGraphVersion = snapshot->version;
+        data->audioStates.resize(numNodes);
+    }
+
+    const core::MidiClipData* clipMidi = data->audioClipMidiRaw.load(std::memory_order_acquire);
+    double time = data->audioTime.load(std::memory_order_relaxed);
+    if (!data->audioClockValid.load(std::memory_order_relaxed))
+        time = data->videoTime.load(std::memory_order_relaxed);
+    const double bpm = data->bpm.load(std::memory_order_relaxed);
+    renderAudioBlock(compiled, snapshot->version, data->audioStates, data->audioPlan, time, bpm,
+                     rate, 48000, data->audioScratchL, data->audioScratchR,
+                     &data->audioTelemetry, clipMidi);
+    data->audioTime.store(
+        time + static_cast<double>(kNodeGraphAudioBlockFrames) * rate / 48000.0,
+        std::memory_order_relaxed);
+    data->audioClockValid.store(true, std::memory_order_relaxed);
+    data->audioLastNs.store(static_cast<int64_t>(os_gettime_ns()), std::memory_order_relaxed);
+    return true;
+}
+
+void logNodeAudioBlockIfRequested(const std::vector<float>& left) {
+    static const bool logAudio = std::getenv("RONA_NODES_AUDIO_LOG") != nullptr;
+    if (!logAudio) return;
+    static std::atomic<int> blocks{0};
+    const int block = blocks.fetch_add(1);
+    if (block % 48 != 0) return;
+    float peak = 0.0f;
+    double sum = 0.0;
+    int crossings = 0;
+    float previous = 0.0f;
+    for (float sample : left) {
+        peak = std::max(peak, std::fabs(sample));
+        sum += static_cast<double>(sample) * sample;
+        if ((previous < 0.0f && sample >= 0.0f) || (previous > 0.0f && sample <= 0.0f))
+            ++crossings;
+        previous = sample;
+    }
+    const double rms = std::sqrt(sum / static_cast<double>(left.size()));
+    const double hz = static_cast<double>(crossings) * 48000.0 /
+                      (2.0 * static_cast<double>(left.size()));
+    std::fprintf(stderr, "rona-nodes audio block=%d peak=%.3f rms=%.3f hz~%.1f\n", block, peak,
+                 rms, hz);
+}
+
+void recordNodeAudioPerf(const std::chrono::steady_clock::time_point& start, bool produced,
+                         const std::vector<float>& left, const std::vector<float>& right) {
+    if (!produced || !perf::perf().enabled()) return;
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+            .count();
+    const double deadlineMs = static_cast<double>(kNodeGraphAudioBlockFrames) * 1000.0 / 48000.0;
+    perf::perf().record(perf::Metric::AudioNodeBlock, ms);
+    if (ms > deadlineMs) perf::perf().addAudioXrun();
+    float peak = 0.0f;
+    double sum = 0.0;
+    for (size_t i = 0; i < left.size(); ++i) {
+        peak = std::max(peak, std::max(std::fabs(left[i]), std::fabs(right[i])));
+        sum += static_cast<double>(left[i]) * left[i] +
+               static_cast<double>(right[i]) * right[i];
+    }
+    perf::perf().updateAudioLevels(
+        peak, static_cast<float>(std::sqrt(sum / (2.0 * static_cast<double>(left.size())))));
+}
+
+/// Called synchronously on the AudioEngine mixer thread: renders the node graph and adds
+/// its gain/pan-scaled output directly into the shared mix block.
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames) {
+    auto* data = static_cast<NodeGraphSource*>(user);
+    if (!data || !mixLeft || !mixRight || frames <= 0) return;
+    const int n = std::min(frames, kNodeGraphAudioBlockFrames);
+    const bool perfOn = perf::perf().enabled();
+    const auto start =
+        perfOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool produced = renderNodeGraphScratch(data);
+    recordNodeAudioPerf(start, produced, data->audioScratchL, data->audioScratchR);
+    if (produced) logNodeAudioBlockIfRequested(data->audioScratchL);
+    if (produced && data->audioMixActive.load(std::memory_order_relaxed)) {
+        const float gain = data->audioGain.load(std::memory_order_relaxed);
+        const float pan = std::clamp(data->audioPan.load(std::memory_order_relaxed), -1.0f, 1.0f);
+        const float gL = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+        const float gR = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+        for (int i = 0; i < n; ++i) {
+            mixLeft[i] += data->audioScratchL[static_cast<size_t>(i)] * gL;
+            mixRight[i] += data->audioScratchR[static_cast<size_t>(i)] * gR;
+        }
+    }
+    data->audioBlockCount.fetch_add(1, std::memory_order_release);
+}
+
+/// Fallback path used only when the AudioEngine mixer is unavailable: one paced thread per
+/// source pushes 512-frame blocks as an OBS audio stream. In normal production the mixer
+/// thread calls `nodeGraphAudioProducerThunk` directly and this thread is never started.
 void audioThreadMain(NodeGraphSource* data) {
     constexpr double kSampleRate = 48000.0;
-    std::vector<float> left(kNodeGraphAudioBlockFrames, 0.0f);
-    std::vector<float> right(kNodeGraphAudioBlockFrames, 0.0f);
     auto next = std::chrono::steady_clock::now();
     uint64_t timestamp = os_gettime_ns();
-    static const bool logAudio = std::getenv("RONA_NODES_AUDIO_LOG") != nullptr;
-    const double blockDeadlineMs =
-        static_cast<double>(kNodeGraphAudioBlockFrames) * 1000.0 / kSampleRate;
-    perf::perf().setAudioDeadlineMs(blockDeadlineMs);
 
     while (!data->audioQuit.load(std::memory_order_relaxed)) {
-        const bool sourceLive = !data->source || obs_source_showing(data->source) ||
-                                obs_source_active(data->source);
-        if (!data->hasAudioOrMidi.load(std::memory_order_relaxed) || !sourceLive) {
-            data->audioClockValid.store(false, std::memory_order_relaxed);
-            timestamp += static_cast<uint64_t>(kNodeGraphAudioBlockFrames) * 1000000000ull /
-                         static_cast<uint64_t>(kSampleRate);
-            next += std::chrono::microseconds(static_cast<long long>(kNodeGraphAudioBlockFrames) *
-                                              1000000ll / static_cast<long long>(kSampleRate));
-            const auto now = std::chrono::steady_clock::now();
-            if (next < now - std::chrono::milliseconds(200)) next = now;
-            std::this_thread::sleep_until(next);
-            continue;
-        }
-        std::shared_ptr<const CompiledGraph> compiled;
-        uint64_t version = 0;
-        {
-            std::lock_guard<std::mutex> lock(data->graphMutex);
-            compiled = data->compiled;
-            version = data->graphVersion.load(std::memory_order_relaxed);
-        }
-
-        if (data->resetAudioStates.exchange(false)) {
-            data->audioStates.clear();
-            if (compiled) data->audioStates.resize(compiled->graph.nodes.size());
-            data->audioPlan.version = 0;
-            data->audioClockValid.store(false);
-        }
-
-        const bool playing = data->playing.load() && data->rate.load() > 0.0;
-        bool produced = false;
         const bool perfOn = perf::perf().enabled();
-        std::chrono::steady_clock::time_point blockStart{};
-        if (perfOn) blockStart = std::chrono::steady_clock::now();
-        if (compiled) {
-            if (version != data->audioGraphVersion) {
-                data->audioGraphVersion = version;
-                data->audioStates.resize(compiled->graph.nodes.size());
-            }
-            if (data->audioStates.size() != compiled->graph.nodes.size())
-                data->audioStates.resize(compiled->graph.nodes.size());
-
-            if (playing) {
-                std::shared_ptr<const core::MidiClipData> clipMidiSnap;
-                {
-                    std::lock_guard<std::mutex> lock(data->clipMidiMutex);
-                    clipMidiSnap = data->clipMidi;
-                }
-                double time = data->audioTime.load();
-                if (!data->audioClockValid.load()) time = data->videoTime.load();
-                renderAudioBlock(*compiled, version, data->audioStates, data->audioPlan, time,
-                                 data->bpm.load(), data->rate.load(),
-                                 static_cast<size_t>(kSampleRate), left, right,
-                                 &data->audioTelemetry, clipMidiSnap.get());
-                data->audioTime.store(time + static_cast<double>(kNodeGraphAudioBlockFrames) *
-                                                 data->rate.load() / kSampleRate);
-                produced = true;
-            }
-        }
-
+        const auto start =
+            perfOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        bool produced = renderNodeGraphScratch(data);
         if (!produced) {
-            std::fill(left.begin(), left.end(), 0.0f);
-            std::fill(right.begin(), right.end(), 0.0f);
+            std::fill(data->audioScratchL.begin(), data->audioScratchL.end(), 0.0f);
+            std::fill(data->audioScratchR.begin(), data->audioScratchR.end(), 0.0f);
         }
-        if (perfOn && produced) {
-            const double ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - blockStart)
-                                  .count();
-            perf::perf().record(perf::Metric::AudioNodeBlock, ms);
-            if (ms > blockDeadlineMs) perf::perf().addAudioXrun();
-            float peak = 0.0f;
-            double sum = 0.0;
-            for (size_t i = 0; i < left.size(); ++i) {
-                peak = std::max(peak, std::max(std::fabs(left[i]), std::fabs(right[i])));
-                sum += static_cast<double>(left[i]) * left[i] +
-                       static_cast<double>(right[i]) * right[i];
-            }
-            const float rms =
-                static_cast<float>(std::sqrt(sum / (2.0 * static_cast<double>(left.size()))));
-            perf::perf().updateAudioLevels(peak, rms);
-        }
-
-        if (logAudio) {
-            static std::atomic<int> blocks{0};
-            const int block = blocks.fetch_add(1);
-            if (block % 48 == 0) {
-                float peak = 0.0f;
-                double sum = 0.0;
-                int crossings = 0;
-                float previous = 0.0f;
-                for (float sample : left) {
-                    peak = std::max(peak, std::fabs(sample));
-                    sum += static_cast<double>(sample) * sample;
-                    if ((previous < 0.0f && sample >= 0.0f) ||
-                        (previous > 0.0f && sample <= 0.0f))
-                        ++crossings;
-                    previous = sample;
-                }
-                const double rms = std::sqrt(sum / static_cast<double>(left.size()));
-                const double hz = static_cast<double>(crossings) * kSampleRate /
-                                  (2.0 * static_cast<double>(left.size()));
-                std::fprintf(stderr,
-                             "rona-nodes audio block=%d peak=%.3f rms=%.3f hz~%.1f\n", block,
-                             peak, rms, hz);
-            }
-        }
-
-        pushAudioBlock(data, left.data(), right.data(), timestamp);
-        if (produced) {
-            data->audioClockValid.store(true);
-            data->audioLastNs.store(static_cast<int64_t>(os_gettime_ns()));
-        }
+        recordNodeAudioPerf(start, produced, data->audioScratchL, data->audioScratchR);
+        if (produced) logNodeAudioBlockIfRequested(data->audioScratchL);
+        pushAudioBlock(data, data->audioScratchL.data(), data->audioScratchR.data(), timestamp);
+        data->audioBlockCount.fetch_add(1, std::memory_order_release);
 
         timestamp += static_cast<uint64_t>(kNodeGraphAudioBlockFrames) * 1000000000ull /
                      static_cast<uint64_t>(kSampleRate);
@@ -3772,7 +3842,32 @@ void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip) {
 
     std::lock_guard<std::mutex> lock(data->clipMidiMutex);
     if (data->clipMidi && *data->clipMidi == midiClip) return;
+    if (data->clipMidi) {
+        data->retiredMidi.emplace_back(std::move(data->clipMidi),
+                                       data->audioBlockCount.load(std::memory_order_relaxed));
+    }
     data->clipMidi = std::make_shared<core::MidiClipData>(midiClip);
+    data->audioClipMidiRaw.store(data->clipMidi.get(), std::memory_order_release);
+    const uint64_t nowBlock = data->audioBlockCount.load(std::memory_order_relaxed);
+    const bool consumerActive = data->audioConsumerActive.load(std::memory_order_relaxed);
+    auto& retired = data->retiredMidi;
+    retired.erase(std::remove_if(retired.begin(), retired.end(),
+                                 [&](const auto& entry) {
+                                     return !consumerActive || nowBlock - entry.second >= 2;
+                                 }),
+                  retired.end());
+}
+
+void setNodeGraphAudioLevels(void* source, float gain, float pan, bool active) {
+    if (!source) return;
+    auto* obsSource = static_cast<obs_source_t*>(source);
+    const char* id = obs_source_get_id(obsSource);
+    if (!id || std::strcmp(id, "rona_nodes") != 0) return;
+    auto* data = static_cast<NodeGraphSource*>(obs_obj_get_data(obsSource));
+    if (!data) return;
+    data->audioGain.store(std::max(0.0f, gain), std::memory_order_relaxed);
+    data->audioPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+    data->audioMixActive.store(active, std::memory_order_relaxed);
 }
 
 } // namespace rona::render
@@ -3785,6 +3880,7 @@ bool renderNodeGraphPreview(const core::CompiledGraph&, uint64_t, double, double
 }
 void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
+void setNodeGraphAudioLevels(void*, float, float, bool) {}
 } // namespace rona::render
 #endif
 

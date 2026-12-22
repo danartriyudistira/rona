@@ -238,6 +238,42 @@ public:
         nodeGraphWrite_ = write + static_cast<uint64_t>(frames);
         return true;
     }
+    bool registerNodeGraphAudio(NodeGraphAudioProducer* producer) {
+        if (!producer || !producer->render || !running_.load(std::memory_order_acquire)) return false;
+        std::lock_guard<std::mutex> lock(nodeProducerMutex_);
+        for (auto& slot : nodeProducers_) {
+            if (slot.load(std::memory_order_acquire) == nullptr) {
+                slot.store(producer, std::memory_order_release);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void unregisterNodeGraphAudio(NodeGraphAudioProducer* producer) {
+        if (!producer) return;
+        bool removed = false;
+        {
+            std::lock_guard<std::mutex> lock(nodeProducerMutex_);
+            for (auto& slot : nodeProducers_) {
+                if (slot.load(std::memory_order_acquire) == producer) {
+                    slot.store(nullptr, std::memory_order_release);
+                    removed = true;
+                }
+            }
+        }
+        if (!removed || !running_.load(std::memory_order_acquire)) return;
+        // Wait until the audio thread completes at least two block boundaries, so any
+        // in-flight callback that already loaded the producer pointer has returned.
+        const uint64_t startEpoch = audioEpoch_.load(std::memory_order_acquire);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        while (running_.load(std::memory_order_acquire) &&
+               audioEpoch_.load(std::memory_order_acquire) - startEpoch < 2 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     bool switchBackend(const std::string& backend) {
         if (!running_.load()) return false;
         if (backend == "obs") {
@@ -721,6 +757,7 @@ private:
                 }
             }
 
+            renderNodeGraphProducers(mixL.data(), mixR.data(), kBlockFrames);
             consumeNodeGraphAudio(mixL.data(), mixR.data(), kBlockFrames);
 
             // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
@@ -767,6 +804,7 @@ private:
             timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
             next += std::chrono::microseconds(static_cast<long long>(kBlockFrames) *
                                               1000000ll / kSampleRate);
+            audioEpoch_.fetch_add(1, std::memory_order_release);
             const auto now = std::chrono::steady_clock::now();
             if (next < now - std::chrono::milliseconds(200)) next = now; // never spiral
             std::this_thread::sleep_until(next);
@@ -1269,6 +1307,14 @@ private:
         if (!obs_source_audio_pending(bus_)) lastConsumed_.store(nowSecondsImpl());
     }
 
+    void renderNodeGraphProducers(float* left, float* right, int frames) {
+        if (!left || !right || frames <= 0) return;
+        for (auto& slot : nodeProducers_) {
+            NodeGraphAudioProducer* producer = slot.load(std::memory_order_acquire);
+            if (producer && producer->render) producer->render(producer->user, left, right, frames);
+        }
+    }
+
     void consumeNodeGraphAudio(float* left, float* right, int frames) {
         if (!left || !right || frames <= 0) return;
         std::lock_guard<std::mutex> lock(nodeGraphMutex_);
@@ -1482,6 +1528,10 @@ private:
     std::atomic<uint64_t> asioDropped_{0};
     std::atomic<uint64_t> asioUnderruns_{0};
     double asioReadPhase_ = 0.0; ///< ASIO callback thread only; fractional 48k→device-rate position
+    static constexpr size_t kMaxNodeGraphProducers = 64;
+    std::array<std::atomic<NodeGraphAudioProducer*>, kMaxNodeGraphProducers> nodeProducers_{};
+    std::mutex nodeProducerMutex_;
+    std::atomic<uint64_t> audioEpoch_{0};
     static constexpr uint64_t kNodeGraphQueueFrames = 65536;
     std::array<float, kNodeGraphQueueFrames> nodeGraphQueueL_{};
     std::array<float, kNodeGraphQueueFrames> nodeGraphQueueR_{};
@@ -1582,6 +1632,23 @@ bool AudioEngine::submitNodeGraphAudio(const float* left, const float* right, in
     (void)right;
     (void)frames;
     return false;
+#endif
+}
+
+bool AudioEngine::registerNodeGraphAudio(NodeGraphAudioProducer* producer) {
+#if defined(RONA_HAVE_OBS)
+    return engine().registerNodeGraphAudio(producer);
+#else
+    (void)producer;
+    return false;
+#endif
+}
+
+void AudioEngine::unregisterNodeGraphAudio(NodeGraphAudioProducer* producer) {
+#if defined(RONA_HAVE_OBS)
+    engine().unregisterNodeGraphAudio(producer);
+#else
+    (void)producer;
 #endif
 }
 

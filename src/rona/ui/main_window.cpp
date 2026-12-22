@@ -9734,6 +9734,8 @@ void MainWindow::enforceUiTransport() {
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
         // it here on the UI thread rather than in the render thread that creates sources.
         if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+            const bool nodeGraphSource =
+                std::strcmp(obs_source_get_id(source), "rona_nodes") == 0;
             if (entry.preview) {
                 // A preview-only clip must never be monitored: it is not part of the output.
                 if (obs_source_get_monitoring_enabled(source))
@@ -9741,6 +9743,7 @@ void MainWindow::enforceUiTransport() {
                 if (!obs_source_muted(source)) obs_source_set_muted(source, true);
                 if (obs_source_get_volume(source) > 0.0001f)
                     obs_source_set_volume(source, 0.0f);
+                if (nodeGraphSource) render::setNodeGraphAudioLevels(source, 0.0f, 0.0f, false);
             } else {
             // When the stretcher owns (or is about to own) this clip's audio, the native
             // source has to stay silent or the two paths would play on top of each other.
@@ -9760,6 +9763,7 @@ void MainWindow::enforceUiTransport() {
             } else if (stretched) {
                 if (!obs_source_muted(source)) obs_source_set_muted(source, true);
                 if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
+                if (nodeGraphSource) render::setNodeGraphAudioLevels(source, 0.0f, 0.0f, false);
                 if (nativeMutedIds_.insert(entry.clip->id).second) {
                     audioLog("native muted clip=%llu (stretcher owns)",
                              static_cast<unsigned long long>(entry.clip->id));
@@ -9789,6 +9793,8 @@ void MainWindow::enforceUiTransport() {
                     obs_source_set_balance_value(source, gain.pan);
                     lastPan = gain.pan;
                 }
+                if (nodeGraphSource)
+                    render::setNodeGraphAudioLevels(source, sampleAudio, gain.pan, true);
             }
             }
         }

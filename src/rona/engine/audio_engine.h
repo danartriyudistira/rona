@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -83,6 +84,15 @@ struct Playhead {
     bool valid = false;   ///< false when the engine has no voice for this clip
 };
 
+/// A producer rendered synchronously on the AudioEngine mixer thread. The callback must not
+/// block or allocate; it adds its stereo output into the supplied mix buffers.
+using NodeGraphAudioRenderFn = void (*)(void* user, float* mixLeft, float* mixRight, int frames);
+
+struct NodeGraphAudioProducer {
+    void* user = nullptr;
+    NodeGraphAudioRenderFn render = nullptr;
+};
+
 /// Optional, lazy audio path for clips that need time-stretching with locked pitch.
 ///
 /// One background thread mixes every stretched clip and pushes the result into a single
@@ -104,6 +114,11 @@ public:
     /// Mixes an audio Node Graph block into the same ASIO/Composition Master path.
     /// OBS remains the fallback sink when ASIO is not active.
     bool submitNodeGraphAudio(const float* left, const float* right, int frames);
+    /// Registers a Node Graph audio producer to be rendered synchronously by the mixer
+    /// thread (one audio callback, no per-source audio thread). Unregister waits for the
+    /// audio thread to pass a block boundary so the producer can be destroyed safely.
+    bool registerNodeGraphAudio(NodeGraphAudioProducer* producer);
+    void unregisterNodeGraphAudio(NodeGraphAudioProducer* producer);
     void setMasterOutputPair(int pair);
     bool asioActive() const;
     std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
