@@ -3,189 +3,370 @@
 <link href="./svgedit.css" rel="stylesheet">
 <style>
   :root {
+    /* RONA palette (same tokens as resources/dashboard/styles.css) */
+    --bg: #0c0e10;
+    --bg-deep: #0b0d0f;
+    --topbar: #12161a;
+    --panel: #14171a;
+    --panel2: #181c20;
+    --panel3: #1c2227;
+    --border: #2b3137;
+    --border-soft: #222a31;
+    --text: #d8e0e6;
+    --text-strong: #f0f4f8;
+    --muted: #8c969e;
+    --muted-dim: #6f7a83;
+    --accent: #80ffd2;
+    --accent2: #4fe6da;
+    --accent-bg: #173a32;
+    --accent-bg2: #17302b;
+    --accent-border: #3d7f6d;
+    --accent-text: #b8ffe9;
+    --input-bg: #0f1214;
+    --danger: #ff5a72;
+    --warn: #ff9f0a;
+    --ui-font: "Segoe UI", system-ui, sans-serif;
+
     --left-w: 200px;
     --right-w: 320px;
     --timeline-h: 200px;
     --label-w: 190px;
   }
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-    background: #0f1114; color: #dfe7ec; }
+    background: var(--bg); color: var(--text); font-family: var(--ui-font); }
+  *::-webkit-scrollbar { width: 9px; height: 9px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: #2a3138; border-radius: 5px;
+    border: 2px solid transparent; background-clip: padding-box; }
+  *::-webkit-scrollbar-thumb:hover { background: #3a4650;
+    border: 2px solid transparent; background-clip: padding-box; }
+
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
   #container {
     position: fixed; left: var(--left-w); top: 0;
     width: calc(100vw - var(--left-w) - var(--right-w));
     height: calc(100vh - var(--timeline-h));
+    background: var(--bg-deep);
   }
+
   .rona-btn {
     height: 28px; min-width: 32px; padding: 0 10px; border-radius: 4px;
-    border: 1px solid #2c343d; background: #171c21; color: #dfe7ec;
-    font: 12px system-ui, "Segoe UI", sans-serif; cursor: pointer;
+    border: 1px solid var(--border); background: var(--panel3); color: var(--text);
+    font: 500 12px var(--ui-font); cursor: pointer;
+    transition: border-color 0.12s, color 0.12s, background 0.12s;
   }
-  .rona-btn:hover:not(:disabled) { border-color: #80ffd2; color: #80ffd2; }
-  .rona-btn:disabled { opacity: 0.4; cursor: default; }
-  .rona-btn.primary { border-color: #3f8f7b; color: #80ffd2; background: #12201c; }
-  .rona-btn.active { border-color: #80ffd2; color: #80ffd2; background: #15231f; }
+  .rona-btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  .rona-btn:active:not(:disabled) { background: #22312d; }
+  .rona-btn:disabled { opacity: 0.45; cursor: default; }
+  .rona-btn.primary { border-color: var(--accent-border); color: var(--accent-text);
+    background: var(--accent-bg); font-weight: 600; }
+  .rona-btn.primary:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  .rona-btn.active { border-color: var(--accent); color: var(--accent);
+    background: var(--accent-bg); }
 
-  /* ---- SVGator-like left Elements panel ---- */
+  /* ---- RONA theme for the embedded SVG-Edit chrome ---- */
+  #container .svg_editor {
+    --main-bg-color: #12161a;
+    --text-color: #d8e0e6;
+    --border-color: #2b3137;
+    --canvas-bg-color: #0b0d0f;
+    --link-color: #4fe6da;
+    --ruler-color: #14171a;
+    --icon-bg-color: #12161a;
+    --icon-bg-color-hover: #1f3a33;
+    --input-color: #0f1214;
+    --orange-color: #80ffd2;
+    --top-toolbar-min-height: 48px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui-font);
+    grid-template-columns: 40px 15px 50px 1fr 0px;
+    grid-template-rows: minmax(var(--top-toolbar-min-height), auto) 15px 1fr 40px;
+  }
+  #container .svg_editor #tools_top {
+    background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    align-content: flex-start;
+  }
+  #container .svg_editor #tools_top > * { background: transparent; }
+  #container .svg_editor #main_button {
+    height: 40px;
+    padding: 0;
+    background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    box-sizing: border-box;
+  }
+  #container .svg_editor #title_panel {
+    height: 40px;
+    padding: 0 8px;
+    align-items: center;
+    box-sizing: border-box;
+  }
+  #container .svg_editor #title_panel > p {
+    color: var(--text);
+    margin: 0;
+    padding: 0;
+    font: 600 12px var(--ui-font);
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #container .svg_editor .tool_sep {
+    border-left: 1px solid var(--border);
+    margin: 11px 3px;
+    height: 26px;
+  }
+  #container .svg_editor #tools_left {
+    background: #101418;
+    border-right: 1px solid var(--border);
+    padding-top: 2px;
+  }
+  #container .svg_editor #workarea {
+    background: radial-gradient(circle at 50% 35%, #14191d, var(--bg-deep) 70%);
+    border: 1px solid var(--border);
+  }
+  #container .svg_editor #svgcanvas { background: var(--bg-deep); }
+  #container .svg_editor #canvasBackground {
+    filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.5));
+  }
+  #container .svg_editor #ruler_x,
+  #container .svg_editor #ruler_y,
+  #container .svg_editor #ruler_corner { background: var(--ruler-color); }
+  #container .svg_editor #ruler_x { border-bottom: 1px solid var(--border); }
+  #container .svg_editor #ruler_y { border-right: 1px solid var(--border); }
+  #container .svg_editor #ruler_corner {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  #container .svg_editor #ruler_x canvas,
+  #container .svg_editor #ruler_y canvas {
+    filter: invert(1) brightness(0.55) contrast(1.05);
+    opacity: 0.9;
+  }
+  #container .svg_editor #sidepanels { display: none; }
+  #container .svg_editor #tools_bottom {
+    background: var(--topbar);
+    border-top: 1px solid var(--border);
+    box-sizing: border-box;
+    padding-left: 6px;
+    color: var(--text);
+  }
+  #container .svg_editor #zoom {
+    background-color: var(--topbar);
+    color: var(--text);
+  }
+  #container .svg_editor #cur_context_panel {
+    background: rgba(12, 14, 16, 0.92);
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  #container .svg_editor input,
+  #container .svg_editor select,
+  #container .svg_editor textarea {
+    color: var(--text);
+    font-family: var(--ui-font);
+  }
+  /* Selection handles: RONA mint accents with dark outline for contrast on white artboards */
+  #container .svg_editor #selectorRubberBand {
+    fill: rgba(128, 255, 210, 0.12) !important;
+    stroke: var(--accent) !important;
+  }
+  #container .svg_editor #selectorParentGroup path[id^="selectedBox"] {
+    stroke: var(--accent2) !important;
+  }
+  #container .svg_editor #selectorParentGroup line {
+    stroke: var(--accent2) !important;
+  }
+  #container .svg_editor #selectorParentGroup circle {
+    fill: var(--accent) !important;
+    stroke: #0b1013 !important;
+    stroke-width: 1.5 !important;
+  }
+  #container .svg_editor #selectorParentGroup #selectorGrip_rotate {
+    fill: var(--warn) !important;
+  }
+  #container .svg_editor #selectorParentGroup #selectorGrip_rotateconnector {
+    stroke: var(--warn) !important;
+  }
+
+  /* ---- Left Elements panel ---- */
   #rona-elements {
     position: fixed; left: 0; top: 0; bottom: var(--timeline-h); width: var(--left-w);
-    z-index: 2500; background: #111417; border-right: 1px solid #2b3138;
+    z-index: 2500; background: var(--panel); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; box-sizing: border-box;
-    font: 11px/1.3 system-ui, "Segoe UI", sans-serif; color: #cfd8e2;
+    font: 11px/1.3 var(--ui-font); color: var(--text);
     user-select: none;
   }
   .rel-head { display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 10px; background: #151a1f; border-bottom: 1px solid #2b3138;
-    font-size: 11px; font-weight: 700; color: #f0f4f8; height: 35px; box-sizing: border-box; }
-  .rel-head span:last-child { color: #7f8b99; font-weight: 400; font-size: 10px; }
+    padding: 8px 10px; background: var(--topbar); border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; color: var(--text-strong);
+    height: 35px; box-sizing: border-box; }
+  .rel-head span:last-child { color: var(--muted); font-weight: 400; font-size: 10px; }
   #rel-search {
-    margin: 7px 8px 4px; padding: 5px 7px; border-radius: 4px; border: 1px solid #2c343d;
-    background: #0d1115; color: #e2e9ef; font: 11px system-ui, "Segoe UI", sans-serif;
+    margin: 8px 8px 4px; padding: 5px 8px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--input-bg); color: var(--text); font: 11px var(--ui-font);
     outline: none; box-sizing: border-box;
   }
-  #rel-search:focus { border-color: #80ffd2; }
+  #rel-search::placeholder { color: var(--muted-dim); }
+  #rel-search:focus { border-color: var(--accent); }
   #rel-list { flex: 1; overflow-y: auto; padding: 2px 0 8px; }
   .rel-row { display: flex; align-items: center; gap: 4px; height: 24px;
     padding-right: 6px; cursor: pointer; white-space: nowrap; }
-  .rel-row:hover { background: #171e24; }
-  .rel-row.selected { background: #15231f; color: #80ffd2; }
+  .rel-row:hover { background: #1b2228; }
+  .rel-row.selected { background: var(--accent-bg2); color: var(--accent-text);
+    box-shadow: inset 2px 0 0 var(--accent); }
   .rel-eye { flex: none; width: 18px; height: 18px; padding: 0; border: none;
-    background: transparent; color: #8a94a2; cursor: pointer; font-size: 11px; }
-  .rel-eye:hover { color: #80ffd2; }
-  .rel-row.is-hidden .rel-name { color: #5b6570; text-decoration: line-through; }
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
+  .rel-eye:hover { color: var(--accent); }
+  .rel-row.is-hidden .rel-name { color: var(--muted-dim); text-decoration: line-through; }
   .rel-name { overflow: hidden; text-overflow: ellipsis; }
-  .rel-icon { color: #7f8b99; font-size: 9px; width: 12px; text-align: center; flex: none; }
+  .rel-icon { color: var(--muted-dim); font-size: 9px; width: 12px; text-align: center; flex: none; }
+  .rel-row.selected .rel-icon { color: var(--accent); }
 
-  /* ---- Right properties / animation panel (SVGator properties panel) ---- */
+  /* ---- Right properties / animation panel ---- */
   #rona-anim-panel {
     position: fixed; top: 0; right: 0; bottom: var(--timeline-h); width: var(--right-w);
-    z-index: 2500; background: #111417; border-left: 1px solid #2b3138;
+    z-index: 2500; background: var(--panel); border-left: 1px solid var(--border);
     box-sizing: border-box; overflow-y: auto; user-select: none;
-    font: 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #cfd8e2;
+    font: 11px/1.35 var(--ui-font); color: var(--text);
+    padding-bottom: 10px;
   }
   .rap-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
-    justify-content: space-between; padding: 8px 10px; background: #151a1f;
-    border-bottom: 1px solid #2b3138; font-size: 11px; font-weight: 700; color: #f0f4f8;
-    height: 35px; box-sizing: border-box; }
-  .rap-head small { color: #80ffd2; font-weight: 600; font-size: 9px; letter-spacing: 0.06em; }
-  .rap-section { padding: 9px 10px; border-bottom: 1px solid #222a31; }
+    justify-content: space-between; padding: 8px 10px; background: var(--topbar);
+    border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700;
+    color: var(--text-strong); height: 35px; box-sizing: border-box; }
+  .rap-head small { color: var(--accent); font-weight: 600; font-size: 9px; letter-spacing: 0.08em; }
+  .rap-section { padding: 9px 10px; margin: 8px 8px 0; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel2); }
+  .rap-section[hidden] { display: none; }
   .rap-title { font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
-    color: #7f8b99; text-transform: uppercase; margin-bottom: 6px; }
-  .rap-hint { color: #8a94a2; font-size: 10px; padding: 8px 10px 0; }
-  .rap-selected { color: #80ffd2; font-size: 11px; padding: 8px 10px 0; word-break: break-word; }
+    color: var(--muted); text-transform: uppercase; margin-bottom: 7px; }
+  .rap-hint { color: var(--muted); font-size: 10px; padding: 8px 10px 0; }
+  .rap-selected { color: var(--accent); font-size: 11px; padding: 8px 10px 0; word-break: break-word; }
   .rap-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  .rap-presets .rona-btn { height: 26px; font-size: 11px; padding: 0 6px; }
-  .rap-track { display: flex; align-items: center; gap: 6px; padding: 5px 7px;
-    margin-bottom: 4px; border: 1px solid #252d35; border-radius: 4px;
-    background: #151b20; cursor: pointer; }
+  .rap-presets .rona-btn { height: 27px; font-size: 11px; padding: 0 6px; }
+  .rap-track { display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    margin-bottom: 4px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--input-bg); cursor: pointer; }
   .rap-track:hover { border-color: #4a5a68; }
-  .rap-track.active { border-color: #80ffd2; background: #15231f; }
-  .rap-track-name { flex: 1; color: #dfe7ec; overflow: hidden; text-overflow: ellipsis;
+  .rap-track.active { border-color: var(--accent); background: var(--accent-bg2);
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .rap-track-name { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
-  .rap-track-meta { color: #8a94a2; font-size: 10px; white-space: nowrap; }
+  .rap-track.active .rap-track-name { color: var(--accent-text); }
+  .rap-track-meta { color: var(--muted); font-size: 10px; white-space: nowrap; }
   .rap-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
-  .rap-row > label { width: 64px; flex: none; color: #8a94a2; }
+  .rap-row > label { width: 64px; flex: none; color: var(--muted); }
   .rap-row input[type=number], .rap-row input[type=text], .rap-row select,
   .rap-row textarea {
-    flex: 1; min-width: 0; background: #0d1115; color: #e2e9ef;
-    border: 1px solid #2c343d; border-radius: 3px; padding: 3px 5px;
-    font: 11px system-ui, "Segoe UI", sans-serif; box-sizing: border-box;
+    flex: 1; min-width: 0; background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 3px; padding: 3px 6px;
+    font: 11px var(--ui-font); box-sizing: border-box; outline: none;
   }
+  .rap-row input:focus, .rap-row select:focus, .rap-row textarea:focus,
+  .rap-kf input:focus, .rap-kf textarea:focus { border-color: var(--accent); }
   .rap-row input:disabled { opacity: 0.5; }
-  .rap-row .rap-unit { color: #8a94a2; width: 12px; flex: none; }
+  .rap-row .rap-unit { color: var(--muted); width: 12px; flex: none; }
   .rap-kf { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
     align-items: center; margin-bottom: 4px; padding: 2px; border-radius: 3px;
     border: 1px solid transparent; }
-  .rap-kf.selected { background: #14211e; border-color: #2c554b; }
+  .rap-kf.selected { background: var(--accent-bg2); border-color: var(--accent-border); }
   .rap-kf input[type=number], .rap-kf input[type=text], .rap-kf textarea {
-    width: 100%; min-width: 0; background: #0d1115; color: #e2e9ef;
-    border: 1px solid #2c343d; border-radius: 3px; padding: 3px 4px;
-    font: 10px/1.3 system-ui, "Segoe UI", sans-serif; box-sizing: border-box;
+    width: 100%; min-width: 0; background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 3px; padding: 3px 4px;
+    font: 10px/1.3 var(--ui-font); box-sizing: border-box; outline: none;
   }
   .rap-kf textarea { resize: vertical; min-height: 34px; }
   .rap-kf input:disabled { opacity: 0.55; }
-  .rap-kf-index { color: #7f8b99; text-align: right; font-variant-numeric: tabular-nums; }
-  .rap-mini-btn { height: 22px; min-width: 22px; padding: 0 4px; border-radius: 3px;
-    border: 1px solid #2c343d; background: #171c21; color: #cfd8e2; cursor: pointer;
-    font: 11px system-ui, "Segoe UI", sans-serif; }
-  .rap-mini-btn:hover:not(:disabled) { border-color: #80ffd2; color: #80ffd2; }
+  .rap-kf-index { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .rap-mini-btn { height: 22px; min-width: 22px; padding: 0 5px; border-radius: 3px;
+    border: 1px solid var(--border); background: var(--panel3); color: var(--text);
+    cursor: pointer; font: 11px var(--ui-font); }
+  .rap-mini-btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
   .rap-mini-btn:disabled { opacity: 0.35; cursor: default; }
   .rap-kf-head { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
-    color: #7f8b99; font-size: 9px; margin-bottom: 4px; }
+    color: var(--muted); font-size: 9px; margin-bottom: 4px; }
   .rap-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-  .rap-note { color: #8a94a2; font-size: 10px; margin: 4px 0 6px; }
+  .rap-note { color: var(--muted); font-size: 10px; margin: 6px 0 2px; line-height: 1.45; }
 
-  /* ---- Bottom SVGator-like multi-track timeline ---- */
+  /* ---- Bottom multi-track timeline ---- */
   #rona-timeline {
     position: fixed; left: 0; right: 0; bottom: 0; height: var(--timeline-h); z-index: 3000;
     display: flex; flex-direction: column; box-sizing: border-box;
-    background: #0f1317; border-top: 1px solid #2b3138;
-    font: 11px/1.2 system-ui, "Segoe UI", sans-serif; color: #dfe7ec;
+    background: var(--panel); border-top: 1px solid var(--border);
+    font: 11px/1.2 var(--ui-font); color: var(--text);
     user-select: none;
   }
   #rona-timeline[hidden] { display: none; }
   .rtl-bar {
     height: 38px; flex: none; display: flex; align-items: center; gap: 8px;
-    padding: 0 10px; box-sizing: border-box; background: #11161b;
-    border-bottom: 1px solid #222a31;
+    padding: 0 10px; box-sizing: border-box; background: var(--topbar);
+    border-bottom: 1px solid var(--border);
   }
-  .rtl-bar .rona-btn { height: 26px; font-size: 11px; padding: 0 8px; }
-  .rtl-bar label { display: flex; align-items: center; gap: 4px; color: #aab4c0;
+  .rtl-bar .rona-btn { height: 26px; font-size: 11px; padding: 0 9px; }
+  .rtl-bar label { display: flex; align-items: center; gap: 4px; color: var(--muted);
     white-space: nowrap; cursor: pointer; }
-  #rona-anim-time { color: #80ffd2; font-variant-numeric: tabular-nums;
-    min-width: 112px; white-space: nowrap; }
-  #rona-anim-info { color: #8a94a2; font-size: 10px; white-space: nowrap; }
+  .rtl-bar input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+  #rona-anim-time { color: var(--accent); font-variant-numeric: tabular-nums;
+    min-width: 112px; white-space: nowrap; font-weight: 600; }
+  #rona-anim-info { color: var(--muted); font-size: 10px; white-space: nowrap; }
   .rtl-spacer { flex: 1; }
-  .rtl-zoom input[type=range] { width: 78px; accent-color: #80ffd2; cursor: pointer; }
+  .rtl-zoom input[type=range] { width: 78px; accent-color: var(--accent); cursor: pointer; }
   .rtl-scroll { flex: 1; overflow: auto; position: relative; }
   .rtl-content { position: relative; min-width: 100%; width: max-content; }
   .rtl-ruler-row {
     display: flex; height: 24px; position: sticky; top: 0; z-index: 7;
-    background: #0d1115; border-bottom: 1px solid #2b3138;
+    background: var(--bg); border-bottom: 1px solid var(--border);
   }
   .rtl-corner {
     width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 8;
     display: flex; align-items: center; padding: 0 8px; box-sizing: border-box;
-    background: #11161b; border-right: 1px solid #2b3138;
-    color: #7f8b99; font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+    background: var(--panel2); border-right: 1px solid var(--border);
+    color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
     text-transform: uppercase;
   }
   .rtl-ruler { position: relative; height: 24px; flex: none; cursor: ew-resize; }
-  .rtl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid #2b333b;
-    padding-left: 3px; color: #7f8b99; font-size: 9px; line-height: 24px;
+  .rtl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border-soft);
+    padding-left: 3px; color: var(--muted-dim); font-size: 9px; line-height: 24px;
     pointer-events: none; white-space: nowrap; }
-  .rtl-tick.major { border-left-color: #46515d; color: #aab4c0; }
-  .rtl-row { display: flex; height: 26px; border-bottom: 1px solid #172026;
+  .rtl-tick.major { border-left-color: #46515d; color: var(--muted); }
+  .rtl-row { display: flex; height: 26px; border-bottom: 1px solid var(--border-soft);
     position: relative; }
-  .rtl-row.selected .rtl-label { color: #80ffd2; background: #14211e; }
+  .rtl-row.selected .rtl-label { color: var(--accent-text); background: var(--accent-bg2);
+    box-shadow: inset 2px 0 0 var(--accent); }
   .rtl-label {
     width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 4;
     display: flex; align-items: center; gap: 5px; padding: 0 6px;
-    box-sizing: border-box; background: #12171c; border-right: 1px solid #2b3138;
+    box-sizing: border-box; background: var(--panel2); border-right: 1px solid var(--border);
     overflow: hidden; white-space: nowrap; cursor: pointer; font-size: 10px;
   }
-  .rtl-label:hover { background: #171f25; }
-  .rtl-label-el { color: #b7c2cc; flex: none; max-width: 82px; overflow: hidden;
+  .rtl-label:hover { background: #1e252b; }
+  .rtl-label-el { color: var(--muted); flex: none; max-width: 82px; overflow: hidden;
     text-overflow: ellipsis; }
-  .rtl-label-track { color: #dfe7ec; overflow: hidden; text-overflow: ellipsis; }
+  .rtl-label-track { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
   .rtl-lane { position: relative; height: 26px; flex: none; cursor: crosshair; }
-  .rtl-lane:hover { background: rgba(128, 255, 210, 0.025); }
-  .rtl-segment { position: absolute; top: 12px; height: 2px; background: #3b5763;
+  .rtl-lane:hover { background: rgba(128, 255, 210, 0.03); }
+  .rtl-segment { position: absolute; top: 12px; height: 2px; background: #2f5a52;
     pointer-events: none; }
   .rtl-kf { position: absolute; top: 50%; width: 11px; height: 11px; padding: 0;
     margin-left: -5.5px; margin-top: -5.5px; transform: rotate(45deg);
-    background: #80ffd2; border: 1px solid #0b1013; border-radius: 1px;
+    background: var(--accent); border: 1px solid #0b1013; border-radius: 1px;
     z-index: 3; cursor: ew-resize; box-sizing: border-box; }
   .rtl-kf:hover { background: #ffffff; }
-  .rtl-kf.selected { background: #ffffff; border-color: #80ffd2;
+  .rtl-kf.selected { background: #ffffff; border-color: var(--accent);
     box-shadow: 0 0 0 2px rgba(128, 255, 210, 0.35); }
   .rtl-kf.disabled { background: #566a74; cursor: default; }
   .rtl-kf.disabled:hover { background: #566a74; }
   .rtl-playhead { position: absolute; top: 0; bottom: 0; width: 1px;
-    background: #ff5c8a; z-index: 5; pointer-events: none; }
+    background: var(--danger); z-index: 5; pointer-events: none; }
   .rtl-playhead::before { content: ''; position: absolute; top: 0; left: -4px;
-    border: 4.5px solid transparent; border-top-color: #ff5c8a; }
-  .rtl-empty { padding: 12px; color: #7f8b99; font: 11px system-ui, "Segoe UI", sans-serif; }
-
+    border: 4.5px solid transparent; border-top-color: var(--danger); }
+  .rtl-empty { padding: 12px; color: var(--muted); font: 11px var(--ui-font); }
 </style></head>
 <body style="margin:0">
 <div id="container"></div>
@@ -434,6 +615,94 @@ function getSelectedElement() {
   const canvas = getEditorCanvas()
   const selected = canvas?.getSelectedElements?.() || []
   return selected.find(element => element && element.nodeType === 1) || null
+}
+
+// SVG-Edit renders its toolbar controls inside nested shadow roots. The colour
+// variables cover most of the chrome; these targeted rules finish the dark RONA
+// theme for inputs, dropdowns, popup menus and the palette.
+const themedShadowRoots = new WeakSet()
+
+function injectShadowTheme(root, css) {
+  if (!root || themedShadowRoots.has(root) || !css) return
+  themedShadowRoots.add(root)
+  const style = document.createElement('style')
+  style.setAttribute('data-rona-theme', '1')
+  style.textContent = css
+  root.appendChild(style)
+}
+
+function visitShadowTheme(root, parentTag = '') {
+  if (!root) return
+  const hostTag = root.host?.tagName || ''
+  const hostId = root.host?.id || ''
+  if (hostTag === 'SE-ZOOM') {
+    injectShadowTheme(root, `
+      input { color: #d8e0e6 !important; font-family: "Segoe UI", system-ui, sans-serif !important; }
+      #down { border-radius: 0 3px 3px 0 !important; }
+      #options-container { background: #181c20 !important; border: 1px solid #2b3137 !important;
+        border-radius: 4px !important; }
+      ::slotted(*) { color: #d8e0e6 !important; font-family: "Segoe UI", system-ui, sans-serif !important; }
+      ::slotted(*:hover) { background-color: #17302b !important; color: #b8ffe9 !important; }
+    `)
+  } else if (hostTag === 'ELIX-NUMBER-SPIN-BOX') {
+    injectShadowTheme(root, `
+      :host { background-color: #0f1214 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; color: #8c969e !important; }
+    `)
+  } else if (hostTag === 'ELIX-INPUT') {
+    injectShadowTheme(root, `
+      :host { background-color: #0f1214 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; }
+    `)
+  } else if (hostTag === 'IO-0') {
+    injectShadowTheme(root, `
+      :host { background: transparent !important; border: none !important; color: #d8e0e6 !important; }
+      [part~="input"] { color: #d8e0e6 !important; background: transparent !important;
+        font-family: "Segoe UI", system-ui, sans-serif !important; caret-color: #80ffd2 !important; }
+    `)
+  } else if (hostTag === 'SS-0') {
+    injectShadowTheme(root, `
+      :host { color: #8c969e !important; }
+    `)
+  } else if (hostTag === 'ZU-0' && parentTag === 'ELIX-MENU-BUTTON') {
+    injectShadowTheme(root, `
+      #inner { border: none !important; background: transparent !important; }
+    `)
+  } else if (hostTag === 'ELIX-MENU-BUTTON') {
+    injectShadowTheme(root, `
+      [part~="frame"] { background: #181c20 !important; border: 1px solid #2b3137 !important;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45) !important; }
+      [part~="menu"] { background: #181c20 !important; color: #d8e0e6 !important; }
+    `)
+  } else if (hostTag === 'SE-SELECT') {
+    injectShadowTheme(root, `
+      select { color: #d8e0e6 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; }
+    `)
+  } else if (hostTag === 'SE-PALETTE') {
+    injectShadowTheme(root, `
+      #palette_holder { background: #181c20 !important; border: 1px solid #2b3137 !important; }
+      #palette_popup { background: #181c20 !important; border: 1px solid #2b3137 !important; }
+      .palette_expand_btn { color: #d8e0e6 !important; }
+    `)
+  } else if (hostTag === 'SE-COLORPICKER') {
+    injectShadowTheme(root, `
+      #picker { border: 1px solid #2b3137 !important; box-sizing: border-box !important; }
+      table.jPicker { background-color: #181c20 !important; color: #d8e0e6 !important;
+        border: 1px solid #2b3137 !important; }
+      table.jPicker .Title, table.jPicker td { color: #d8e0e6 !important; }
+      .jPicker .Move { background-color: #1c2227 !important; border-color: #2b3137 !important; }
+    `)
+  }
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot) visitShadowTheme(el.shadowRoot, hostTag)
+  }
+}
+
+function themeSvgeditComponents() {
+  for (const el of document.querySelectorAll('#container *')) {
+    if (el.shadowRoot) visitShadowTheme(el.shadowRoot, '')
+  }
 }
 
 function formatTime(seconds) {
@@ -1747,7 +2016,17 @@ async function loadLive() {
   lastSvg = rawSvg
   const prepared = prepareForEditor(rawSvg)
   editor.loadSvgString(prepared.editorSvg, {noAlert: true})
+  const fileName = file.split(/[\\/]/).pop() || file
+  editor.title = fileName
+  if (typeof editor.topPanel?.updateTitle === 'function') {
+    editor.topPanel.updateTitle(fileName)
+  } else {
+    const titleEl = document.querySelector('#title_panel > p')
+    if (titleEl) titleEl.textContent = fileName
+  }
+  document.title = fileName + ' \u2014 RONA SVG Editor'
   liveReady = true
+  themeSvgeditComponents()
   const loadedContent = getEditorCanvas()?.getSvgContent?.()
   if (loadedContent) {
     for (const [name, value] of Object.entries(originalRootAttrs)) {
@@ -1870,6 +2149,7 @@ window.addEventListener('blur', () => { pointerDown = false })
 window.addEventListener('keyup', () => requestPush(120), true)
 
 editor.ready(() => {
+  themeSvgeditComponents()
   if (background) {
     try {
       editor.setBackground(background)
@@ -1879,15 +2159,35 @@ editor.ready(() => {
   }
   const canvas = editor.svgCanvas || editor.canvas
   if (canvas) {
-    canvas.bind('changed', () => {
+    // svgCanvas.bind() replaces the single handler per event. Keep SVG-Edit's own
+    // handlers (selection panels, canvas updates, change tracking) and chain ours.
+    const chainCanvasEvent = (name, handler) => {
+      const previous = canvas.bind(name, function (...args) {
+        let result
+        if (typeof previous === 'function') {
+          try {
+            result = previous.apply(this, args)
+          } catch (error) {
+            console.warn('SVG-Edit "' + name + '" handler failed:', error)
+          }
+        }
+        try {
+          handler.apply(this, args)
+        } catch (error) {
+          console.warn('RONA live "' + name + '" handler failed:', error)
+        }
+        return result
+      })
+    }
+    chainCanvasEvent('changed', () => {
       requestPush(90)
       if (liveReady) {
         syncLiveAnimations()
         renderElementsList()
       }
     })
-    canvas.bind('updateCanvas', () => requestPush(90))
-    canvas.bind('selected', () => {
+    chainCanvasEvent('updateCanvas', () => requestPush(90))
+    chainCanvasEvent('selected', () => {
       if (!liveReady) return
       refreshAnimationPanel()
       renderElementsList()
