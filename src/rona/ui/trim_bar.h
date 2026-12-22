@@ -18,6 +18,8 @@ public:
     void setDuration(double seconds);
     void setRange(double in_point, double out_point);
     void setPlayhead(double seconds);
+    /// Playback start/cue marker (source seconds). Negative hides it (start follows In).
+    void setStart(double seconds);
     void setCuePoints(const std::vector<float>& cues);
     double duration() const { return duration_; }
 
@@ -28,6 +30,8 @@ public:
     std::function<void(double)> onSeek;
     std::function<void(bool)> onScrub;
     std::function<void(double)> onCueToggled;
+    /// Called while the green Start/Cue marker is dragged (seconds, clamped to In/Out).
+    std::function<void(double)> onStartChanged;
 
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -45,9 +49,10 @@ private:
     double in_ = 0.0;
     double out_ = 0.0;
     double playhead_ = 0.0;
+    double start_ = -1.0;
     std::vector<float> cues_;
 
-    enum Drag { DragNone, DragIn, DragOut, DragPlayhead };
+    enum Drag { DragNone, DragIn, DragOut, DragPlayhead, DragStart };
     Drag drag_ = DragNone;
 };
 

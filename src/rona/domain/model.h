@@ -165,6 +165,10 @@ struct Clip {
     // --- trim: seconds; negative means "media start/end" ---
     float in_point = -1.0f;
     float out_point = -1.0f;
+    /// Playback start ("cue") in source-media seconds, independent of the In/Out trim.
+    /// Negative means "start at In". The loop still runs over the whole [In, Out] window;
+    /// the start point is clamped into that window and only applies when the clip starts.
+    float cue_point = -1.0f;
     std::vector<float> cue_points;
     double playhead = 0.0;
 
@@ -236,6 +240,36 @@ inline float clipPlaybackRate(const Clip& clip, float bpm = kBpmSyncReference) {
         return std::clamp(clip.bpm_multiplier * (syncBpm / kBpmSyncReference), 0.01f, 2.0f);
     }
     return std::clamp(clip.speed, 0.01f, 2.0f);
+}
+
+/// Trim window in source-media seconds. `duration` <= 0 means "unknown": an open Out
+/// falls back to the explicit out_point (or the In when there is none).
+inline double clipTrimInSeconds(const Clip& clip, double duration = 0.0) {
+    double in = clip.in_point >= 0.0f ? static_cast<double>(clip.in_point) : 0.0;
+    if (!std::isfinite(in)) in = 0.0;
+    in = std::max(0.0, in);
+    if (duration > 0.0) in = std::clamp(in, 0.0, duration);
+    return in;
+}
+
+inline double clipTrimOutSeconds(const Clip& clip, double duration) {
+    const double in = clipTrimInSeconds(clip, duration);
+    double out = clip.out_point > 0.0f ? static_cast<double>(clip.out_point)
+                                       : (duration > 0.0 ? duration : in);
+    if (!std::isfinite(out)) out = duration > 0.0 ? duration : in;
+    if (duration > 0.0) out = std::clamp(out, 0.0, duration);
+    return std::max(in, out);
+}
+
+/// Where playback begins when the clip is triggered (or restarted): the explicit cue when
+/// set, otherwise the trim In. Always clamped into the active trim window so trimming
+/// In/Out can never leave a stale start outside the playable region.
+inline double clipPlayStartSeconds(const Clip& clip, double duration = 0.0) {
+    const double in = clipTrimInSeconds(clip, duration);
+    const double out = clipTrimOutSeconds(clip, duration);
+    double start = clip.cue_point >= 0.0f ? static_cast<double>(clip.cue_point) : in;
+    if (!std::isfinite(start)) start = in;
+    return std::clamp(start, in, std::max(in, out));
 }
 
 /// OBS media source speed_percent. A freeze (rate 0) uses 100% and is paused by the UI.

@@ -537,6 +537,7 @@ private:
     TrimBar* clipTrimBar_ = nullptr;
     QDoubleSpinBox* clipInSpin_ = nullptr;
     QDoubleSpinBox* clipOutSpin_ = nullptr;
+    QDoubleSpinBox* clipCueSpin_ = nullptr;
     QLabel* clipPlayheadLabel_ = nullptr;
     QComboBox* clipMultiplierCombo_ = nullptr;
     QSlider* clipPositionSlider_ = nullptr;
@@ -606,6 +607,8 @@ private:
         int dirSign = 1;
         bool ended = false;
         bool awaitingIn = false;
+        /// One-shot trigger seek to the clip's play start (cue, or In when unset).
+        bool needStartSeek = true;
         uint64_t generation = 0;
         int playMode = -1;
         int direction = -1;
@@ -646,6 +649,7 @@ private:
         double bias = 0.0;
         int samples = 0;
         double lastSeekAt = -10.0;
+        bool forceSeek = false;
     };
     std::unordered_map<uint64_t, VideoSync> videoSync_;
     /// Clips whose engine-reported end has already been handled (once/autopilot).

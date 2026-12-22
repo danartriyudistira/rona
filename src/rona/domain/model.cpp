@@ -288,6 +288,7 @@ void to_json(json& j, const Clip& v) {
              {"beats", v.beats},
              {"in_point", v.in_point},
              {"out_point", v.out_point},
+             {"cue_point", v.cue_point},
              {"cue_points", v.cue_points},
              {"playhead", v.playhead},
              {"midi_clip", v.midi_clip}};
@@ -378,6 +379,8 @@ void from_json(const json& j, Clip& v) {
     v.beats = value_or<float>(j, "beats", 4.0f);
     v.in_point = value_or<float>(j, "in_point", -1.0f);
     v.out_point = value_or<float>(j, "out_point", -1.0f);
+    v.cue_point = value_or<float>(j, "cue_point", -1.0f);
+    if (!std::isfinite(v.cue_point)) v.cue_point = -1.0f;
     v.cue_points = value_or<std::vector<float>>(j, "cue_points", {});
     v.playhead = value_or<double>(j, "playhead", 0.0);
     if (const auto it = j.find("midi_clip"); it != j.end() && it->is_object())

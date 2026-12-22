@@ -4182,6 +4182,10 @@ void MainWindow::buildUi() {
                                 startSec > 0.005 ? static_cast<float>(startSec) : -1.0f;
                             slot->out_point =
                                 endSec < totalSec - 0.005 ? static_cast<float>(endSec) : -1.0f;
+                            if (slot->cue_point >= 0.0f)
+                                slot->cue_point = static_cast<float>(
+                                    std::clamp(static_cast<double>(slot->cue_point), startSec,
+                                               endSec));
                         }
                     }
                     if (edit.updateSampleGain)
@@ -7119,7 +7123,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     QAction* resetPosition = menu.addAction(QStringLiteral("Reset position"));
     connect(resetPosition, &QAction::triggered, this, [this, layer, column] {
         uint64_t id = 0;
-        float inPoint = 0.0f;
+        double start = 0.0;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -7127,9 +7131,10 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
                 return;
             id = clips[column]->id;
-            inPoint = clips[column]->in_point >= 0.0f ? clips[column]->in_point : 0.0f;
+            start = core::clipPlayStartSeconds(*clips[column],
+                                               clips[column]->media_secs.value_or(0.0));
         }
-        seekClipMedia(id, inPoint);
+        seekClipMedia(id, start);
     });
     QAction* showFile = menu.addAction(QStringLiteral("Show in File Explorer"));
     showFile->setEnabled(!localFile.empty());
@@ -8714,18 +8719,27 @@ void MainWindow::updateClipTransport() {
     // updates while the user is on another panel (the duration probe above still runs).
     if (!panelVisible) return;
 
-    const double trimIn =
-        clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
-                              : 0.0;
-    const double trimOut =
-        clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
-                              : duration;
+    const double trimIn = core::clipTrimInSeconds(clip, duration);
+    const double trimOut = core::clipTrimOutSeconds(clip, duration);
+    const double playStart = core::clipPlayStartSeconds(clip, duration);
 
     if (!dragging) {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
+        clipTrimBar_->setStart(clip.cue_point >= 0.0f
+                                   ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
+                                   : -1.0);
         clipTrimBar_->setCuePoints(clip.cue_points);
 
+        if (clipCueSpin_ && !clipCueSpin_->hasFocus()) {
+            if (std::fabs(clipCueSpin_->minimum() - trimIn) > 1e-3 ||
+                std::fabs(clipCueSpin_->maximum() - trimOut) > 1e-3 ||
+                std::fabs(clipCueSpin_->value() - playStart) > 1e-3) {
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setRange(trimIn, trimOut);
+                clipCueSpin_->setValue(playStart);
+            }
+        }
         if (clipInSpin_ && !clipInSpin_->hasFocus()) {
             if (std::fabs(clipInSpin_->maximum() - duration) > 1e-3 ||
                 std::fabs(clipInSpin_->value() - trimIn) > 1e-3) {
@@ -9264,15 +9278,11 @@ void MainWindow::syncAudioEngine() {
         spec.rate = core::clipPlaybackRate(*item.clip, comp_.bpm);
         if (item.clip->transport_mode == 2) spec.rate = 0.0f; // manual: frozen frame
         if (item.clip->direction == 2 || transportPaused) spec.rate = 0.0f; // paused
-        // The transport playhead stays the master: the engine extrapolates from this
-        // observation and corrects itself on the next one.
-        spec.position = clipMediaPosition(item.clip->id);
-        if (spec.nativeClipId != 0) {
-            // A native source has no OBS media time; it follows the engine instead. The
-            // observation only matters when a voice is (re)seated, and that happens on
-            // trigger, where the clip starts at its in point.
-            spec.position = item.clip->in_point > 0.0f ? item.clip->in_point : 0.0;
-        }
+        // A voice only reads `position` when it is (re)seated: on trigger (generation bump),
+        // after a decode finishes, or on an explicit seek. That start position is the clip's
+        // cue/play start (independent from trim In/Out), clamped into the trim window.
+        spec.position = core::clipPlayStartSeconds(
+            *item.clip, item.clip->media_secs.value_or(0.0));
         // Right after a speed change OBS restarts its decoder and its media time dips.
         // Keep the engine on the position captured before the change so the audio does
         // not jump backwards and then forwards again.
@@ -9336,9 +9346,18 @@ void MainWindow::syncAudioEngine() {
                              transportPaused)
                                 ? 0.0f
                                 : 1.0f;
-                spec.position = 0.0; // cache timeline starts at the played window
                 spec.in = 0.0;
                 spec.out = playBeats * 60.0 / spec.projectBpm;
+                // Start at the cue mapped through the warp markers into cache time. With no
+                // cue this is the start of the played window (trim In), legacy behavior.
+                {
+                    const double startSource = core::clipPlayStartSeconds(
+                        *item.clip, item.clip->media_secs.value_or(0.0));
+                    const double cacheStart = core::audioWarpCacheSecondsAtSource(
+                        edit.warp_markers, spec.warpPlayStart, spec.warpPlayEnd,
+                        spec.projectBpm, startSource, 48000.0);
+                    spec.position = std::clamp(cacheStart, 0.0, spec.out);
+                }
                 spec.pitch = 1.0f; // clip pitch is baked into the warp cache
             }
         }
@@ -9374,6 +9393,7 @@ void MainWindow::syncAudioEngine() {
         hashAdd(quantize(spec.pitch, 10000.0));
         hashAdd(quantize(spec.in, 1000.0));
         hashAdd(quantize(spec.out, 1000.0));
+        hashAdd(quantize(spec.position, 1000.0));
         hashAdd(static_cast<uint64_t>(spec.avOffsetMs + 100000));
         hashAdd(static_cast<uint64_t>(spec.clockMode));
         hashAdd(static_cast<uint64_t>(spec.layerIndex + 16));
@@ -9837,11 +9857,24 @@ void MainWindow::enforceUiTransport() {
                 // moves away from that baseline.
                 VideoSync& sync = videoSync_[entry.clip->id];
                 if (sync.generation != entry.generation) {
+                    // New trigger: let syncAudioEngine seat the engine voice at the clip's
+                    // cue/play start first, then force video onto that position next tick.
                     sync = VideoSync{};
                     sync.generation = entry.generation;
+                    sync.forceSeek = true;
+                    obs_source_release(source);
+                    continue;
                 }
                 const bool seekCooledDown = (now - sync.lastSeekAt >= 0.55);
-                if (std::fabs(drift) > 1.5) {
+                if (sync.forceSeek) {
+                    sync.forceSeek = false;
+                    if (std::fabs(drift) > 0.04) {
+                        obs_source_media_set_time(
+                            source,
+                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
+                        sync.lastSeekAt = now;
+                    }
+                } else if (std::fabs(drift) > 1.5) {
                     if (seekCooledDown) {
                         obs_source_media_set_time(
                             source,
@@ -9904,6 +9937,7 @@ void MainWindow::enforceUiTransport() {
             state.dirSign = 0;
             state.ended = false;
             state.awaitingIn = false;
+            state.needStartSeek = true;
         }
         if (state.playMode != static_cast<int>(entry.clip->play_mode)) {
             state.playMode = static_cast<int>(entry.clip->play_mode);
@@ -9936,12 +9970,19 @@ void MainWindow::enforceUiTransport() {
         // stopping at ENDED (trimmed Out or In-only trims otherwise appear to stop looping).
         // Only plain untrimmed loops can skip the boundary logic entirely.
         const bool hasCustomTrim = (in > 0.015) || (out < duration - 0.04);
+        // Playback start/cue: trigger starts here, independent from the In/Out trim loop.
+        const double start =
+            std::clamp(core::clipPlayStartSeconds(*entry.clip, duration), in, out);
+        const bool hasCustomStart = std::fabs(start - in) > 0.015;
         const bool nativeLoop = entry.clip->play_mode == core::PlayMode::Loop &&
                                 entry.clip->direction == 0 &&
                                 (entry.clip->transport_mode == 0 ||
                                  entry.clip->transport_mode == 1) &&
                                 entry.clip->beat_loop == 0;
-        const bool untrimmedNativeLoop = nativeLoop && !hasCustomTrim;
+        // A custom start point has to seek on trigger, so it cannot skip the UI transport
+        // logic and let the source loop natively from 0.
+        const bool untrimmedNativeLoop = nativeLoop && !hasCustomTrim && !hasCustomStart;
+        if (untrimmedNativeLoop) state.needStartSeek = false;
         if (state.nativeLoop < 0) {
             // Seed initial state from the source's actual setting so the first UI tick after
             // trigger does NOT fire a redundant `SourceUpdate` that restarts the decoder 33ms in!
@@ -10010,6 +10051,7 @@ void MainWindow::enforceUiTransport() {
         double effOut = out;
         if (const double span = beatLoopSpan(*entry.clip); span > 0.0)
             effOut = std::clamp(in + span, in + 0.05, out);
+        const double playStart = std::clamp(start, in, std::max(in, effOut));
 
         const bool manual =
             entry.clip->direction != 0 || entry.clip->play_mode == core::PlayMode::Bounce;
@@ -10018,7 +10060,7 @@ void MainWindow::enforceUiTransport() {
             const double speed = std::clamp(
                 static_cast<double>(core::clipPlaybackRate(*entry.clip, syncBpm)), 0.0, 2.0);
             if (state.manualTime < in - 0.001 || state.manualTime > effOut + 0.001)
-                state.manualTime = entry.clip->direction == 1 ? effOut : in;
+                state.manualTime = entry.clip->direction == 1 ? effOut : playStart;
             if (state.dirSign == 0)
                 state.dirSign =
                     entry.clip->direction == 1
@@ -10087,8 +10129,26 @@ void MainWindow::enforceUiTransport() {
             continue;
         }
 
-        const double position =
+        double position =
             static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+        if (state.needStartSeek) {
+            state.needStartSeek = false;
+            state.ended = false;
+            if (std::fabs(position - playStart) > 0.04) {
+                audioLog("transport start clip=%llu pos=%.2f -> start=%.2f (in=%.2f out=%.2f)",
+                         static_cast<unsigned long long>(entry.clip->id), position, playStart,
+                         in, effOut);
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(playStart * 1000.0)));
+                state.awaitingIn = true;
+                state.lastSeekAt = now;
+                position = playStart;
+                const int after =
+                    static_cast<int>(obs_source_media_get_state(source));
+                if (after == OBS_MEDIA_STATE_ENDED || after == OBS_MEDIA_STATE_STOPPED)
+                    obs_source_media_play_pause(source, false);
+            }
+        }
         const bool seekReady = (!state.awaitingIn) || (now - state.lastSeekAt >= 0.40);
         // Seek once at the boundary; re-seeking every tick restarts decoding and looks
         // chaotic because libobs only seeks to the previous keyframe.
@@ -10227,6 +10287,14 @@ void MainWindow::scheduleTrimSnap() {
                     target.out_point =
                         static_cast<float>(std::min(duration, target.in_point + 0.05));
                 }
+                if (target.cue_point >= 0.0f) {
+                    const double outBound = target.out_point > 0.0f
+                                                ? static_cast<double>(target.out_point)
+                                                : duration;
+                    target.cue_point = static_cast<float>(std::clamp(
+                        static_cast<double>(target.cue_point),
+                        static_cast<double>(target.in_point), outBound));
+                }
                 if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
                     previewCell_->second == static_cast<size_t>(column))
                     mix_.preview.clip = target;
@@ -10238,6 +10306,13 @@ void MainWindow::scheduleTrimSnap() {
             if (clipTrimBar_) {
                 const double out = clipOutSpin_ ? clipOutSpin_->value() : duration;
                 clipTrimBar_->setRange(landed, out);
+            }
+            if (clipCueSpin_ && !clipCueSpin_->hasFocus()) {
+                const double out = clipOutSpin_ ? clipOutSpin_->value() : duration;
+                const double cue = std::clamp(clipCueSpin_->value(), landed, out);
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setRange(landed, out);
+                clipCueSpin_->setValue(cue);
             }
             if (status_)
                 setStatusNotice(
@@ -12761,12 +12836,9 @@ void MainWindow::buildMediaClipPanel(
     if (liveDuration > 0.0) duration = liveDuration;
     if (duration <= 0.0) duration = 1.0;
     double playhead = std::clamp(clipMediaPosition(clipId), 0.0, duration);
-    const double trimIn =
-        clip.in_point >= 0.0f ? std::clamp(static_cast<double>(clip.in_point), 0.0, duration)
-                              : 0.0;
-    const double trimOut =
-        clip.out_point > 0.0f ? std::clamp(static_cast<double>(clip.out_point), 0.0, duration)
-                              : duration;
+    const double trimIn = core::clipTrimInSeconds(clip, duration);
+    const double trimOut = core::clipTrimOutSeconds(clip, duration);
+    const double playStart = core::clipPlayStartSeconds(clip, duration);
 
     auto timecode = [](double seconds) {
         const int ms = static_cast<int>(std::lround(std::max(0.0, seconds) * 1000.0));
@@ -13026,6 +13098,9 @@ void MainWindow::buildMediaClipPanel(
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
     clipTrimBar_->setPlayhead(playhead);
+    clipTrimBar_->setStart(clip.cue_point >= 0.0f
+                               ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
+                               : -1.0);
     clipTrimBar_->setCuePoints(clip.cue_points);
     {
         auto beginScrub = [this, clipId] {
@@ -13067,12 +13142,40 @@ void MainWindow::buildMediaClipPanel(
                 endScrub();
         };
         clipTrimBar_->onSeek = scrubSeek;
-        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
-                                                              bool inChanged) {
+        clipTrimBar_->onStartChanged = [this, updateClipProps](double seconds) {
+            updateClipProps([seconds](core::Clip& c) {
+                c.cue_point = static_cast<float>(seconds);
+            });
+            if (clipCueSpin_) {
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setValue(seconds);
+            }
+        };
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer,
+                                        column](double in, double out, bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
+                if (c.cue_point >= 0.0f)
+                    c.cue_point = static_cast<float>(
+                        std::clamp(static_cast<double>(c.cue_point), in, out));
             });
+            double cue = -1.0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                    const auto& clips = comp_.layers[layer].clips;
+                    if (column >= 0 && column < static_cast<int>(clips.size()) &&
+                        clips[column] && clips[column]->cue_point >= 0.0f)
+                        cue = std::clamp(static_cast<double>(clips[column]->cue_point), in, out);
+                }
+            }
+            if (clipCueSpin_) {
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setRange(in, out);
+                clipCueSpin_->setValue(cue >= 0.0 ? cue : in);
+            }
+            if (clipTrimBar_) clipTrimBar_->setStart(cue);
             if (inChanged) scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, clipTrimBar = clipTrimBar_,
@@ -13103,6 +13206,125 @@ void MainWindow::buildMediaClipPanel(
     }
     transport->addWidget(clipTrimBar_);
 
+    // Playback start / cue start: independent from the In/Out trim window. The green marker
+    // on the bar above can be dragged; these controls give exact seconds and quick actions.
+    {
+        auto* cueStartRow = new QHBoxLayout();
+        cueStartRow->setSpacing(4);
+        auto* startLabel = new QLabel(QStringLiteral("Start"), clipBody_);
+        startLabel->setFixedWidth(34);
+        startLabel->setToolTip(QStringLiteral(
+            "Where playback begins when the clip is triggered. Independent from trim In/Out; "
+            "the loop still plays the whole In-to-Out region."));
+        ui::applyStoredStyle(startLabel, QStringLiteral("color:#A6FF5C;font-size:10px;"));
+        clipCueSpin_ = new QDoubleSpinBox(clipBody_);
+        clipCueSpin_->setRange(trimIn, trimOut);
+        clipCueSpin_->setDecimals(2);
+        clipCueSpin_->setSingleStep(0.05);
+        clipCueSpin_->setSuffix(QStringLiteral(" s"));
+        clipCueSpin_->setValue(playStart);
+        clipCueSpin_->setFixedWidth(88);
+        clipCueSpin_->setFixedHeight(20);
+        clipCueSpin_->setToolTip(QStringLiteral(
+            "Cue / play start in source seconds (clamped to In..Out). Drag the green marker on "
+            "the timeline or press Set to use the current playhead."));
+        ui::applyStoredStyle(clipCueSpin_, QStringLiteral(
+            "QDoubleSpinBox{background:#151518;border:1px solid #2A2A2E;color:#D8D8DC;"
+            "font-size:10px;padding:0 3px;}QDoubleSpinBox::up-button,QDoubleSpinBox::down-button{"
+            "width:10px;}"));
+        const QString cueBtnStyle =
+            QStringLiteral("QToolButton{border:1px solid #232326;border-radius:3px;"
+                           "background:#101012;color:#D8D8DC;font-size:10px;padding:2px 5px;}"
+                           "QToolButton:hover{color:#A6FF5C;border-color:#A6FF5C;}");
+        auto* setCueBtn = new QToolButton(clipBody_);
+        setCueBtn->setText(QStringLiteral("Set"));
+        setCueBtn->setToolTip(QStringLiteral("Set the play start to the current playhead"));
+        ui::applyStoredStyle(setCueBtn, cueBtnStyle);
+        auto* goCueBtn = new QToolButton(clipBody_);
+        goCueBtn->setText(QStringLiteral("Go"));
+        goCueBtn->setToolTip(QStringLiteral("Move the playhead to the play start"));
+        ui::applyStoredStyle(goCueBtn, cueBtnStyle);
+        auto* resetCueBtn = new QToolButton(clipBody_);
+        resetCueBtn->setText(QStringLiteral("In"));
+        resetCueBtn->setToolTip(QStringLiteral("Reset play start to follow trim In"));
+        ui::applyStoredStyle(resetCueBtn, cueBtnStyle);
+        cueStartRow->addWidget(startLabel);
+        cueStartRow->addWidget(clipCueSpin_);
+        cueStartRow->addWidget(setCueBtn);
+        cueStartRow->addWidget(goCueBtn);
+        cueStartRow->addWidget(resetCueBtn);
+        cueStartRow->addStretch();
+        transport->addLayout(cueStartRow);
+
+        auto currentTrim = [this, layer, column, duration](core::Clip& outClip,
+                                                         double& in, double& out) {
+            outClip = core::Clip{};
+            in = 0.0;
+            out = duration;
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+            const auto& clips = comp_.layers[layer].clips;
+            if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                return false;
+            outClip = *clips[column];
+            in = core::clipTrimInSeconds(outClip, duration);
+            out = core::clipTrimOutSeconds(outClip, duration);
+            return true;
+        };
+        QObject::connect(clipCueSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+                         this, [this, updateClipProps](double value) {
+            updateClipProps([value](core::Clip& c) {
+                c.cue_point = static_cast<float>(value);
+            });
+            if (clipTrimBar_) clipTrimBar_->setStart(value);
+        });
+        QObject::connect(setCueBtn, &QToolButton::clicked, this,
+                         [this, clipId, currentTrim, updateClipProps] {
+            core::Clip current;
+            double in = 0.0, out = 0.0;
+            if (!currentTrim(current, in, out)) return;
+            const double seconds =
+                std::clamp(clipMediaPosition(clipId), in, out);
+            updateClipProps([seconds](core::Clip& c) {
+                c.cue_point = static_cast<float>(seconds);
+            });
+            if (clipCueSpin_) {
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setValue(seconds);
+            }
+            if (clipTrimBar_) clipTrimBar_->setStart(seconds);
+            setStatusNotice(QStringLiteral("Play start set to %1 s").arg(seconds, 0, 'f', 2),
+                            1.5);
+        });
+        QObject::connect(goCueBtn, &QToolButton::clicked, this,
+                         [this, clipId, currentTrim, duration] {
+            core::Clip current;
+            double in = 0.0, out = 0.0;
+            if (!currentTrim(current, in, out)) return;
+            const double start = core::clipPlayStartSeconds(current, duration);
+            seekClipMedia(clipId, start);
+            if (clipTrimBar_) clipTrimBar_->setPlayhead(start);
+            if (clipPlayheadLabel_)
+                clipPlayheadLabel_->setText(
+                    QStringLiteral("%1").arg(start, 0, 'f', 3));
+        });
+        QObject::connect(resetCueBtn, &QToolButton::clicked, this,
+                         [this, currentTrim, updateClipProps] {
+            core::Clip current;
+            double in = 0.0, out = 0.0;
+            if (!currentTrim(current, in, out)) return;
+            updateClipProps([](core::Clip& c) { c.cue_point = -1.0f; });
+            if (clipCueSpin_) {
+                const QSignalBlocker block(clipCueSpin_);
+                clipCueSpin_->setValue(in);
+            }
+            if (clipTrimBar_) clipTrimBar_->setStart(-1.0);
+            setStatusNotice(QStringLiteral("Play start follows trim In (%1 s)")
+                                .arg(in, 0, 'f', 2),
+                            1.5);
+        });
+    }
+
     {
         auto* playbackRow = new QHBoxLayout();
         playbackRow->setSpacing(4);
@@ -13125,7 +13347,7 @@ void MainWindow::buildMediaClipPanel(
         ui::applyStoredStyle(play, playStyle + QStringLiteral("QToolButton{color:%1;}").arg(accentHex));
         auto* restart = new QToolButton(clipBody_);
         restart->setText(QStringLiteral("\u21ba"));
-        restart->setToolTip(QStringLiteral("Restart from In"));
+        restart->setToolTip(QStringLiteral("Restart from play start (cue, or In when unset)"));
         ui::applyStoredStyle(restart, playStyle);
         auto* eject = new QToolButton(clipBody_);
         eject->setText(QStringLiteral("\u23cf"));
@@ -13148,9 +13370,21 @@ void MainWindow::buildMediaClipPanel(
             setClipMediaPaused(clipId, false);
         });
         QObject::connect(restart, &QToolButton::clicked, this,
-                         [setDirection, clipId, trimIn] {
+                         [this, setDirection, clipId, layer, column, duration] {
+                             double start = 0.0;
+                             {
+                                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                                 if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                                     const auto& clips = comp_.layers[layer].clips;
+                                     if (column >= 0 &&
+                                         column < static_cast<int>(clips.size()) &&
+                                         clips[column])
+                                         start = core::clipPlayStartSeconds(*clips[column],
+                                                                            duration);
+                                 }
+                             }
                              setDirection(0);
-                             seekClipMedia(clipId, trimIn);
+                             seekClipMedia(clipId, start);
                              setClipMediaPaused(clipId, false);
                          });
         QObject::connect(eject, &QToolButton::clicked, this, [this, layer] { ejectLayer(layer); });
@@ -13257,9 +13491,12 @@ void MainWindow::buildMediaClipPanel(
             const double next =
                 std::clamp(seconds, 0.05, std::max(0.05, duration - trimIn));
             *currentDuration = std::max(0.0, next - trimIn);
-            updateClipProps([next](core::Clip& c) {
+            updateClipProps([next, trimIn](core::Clip& c) {
                 c.out_point = static_cast<float>(next);
                 c.duration = static_cast<float>(next);
+                if (c.cue_point >= 0.0f)
+                    c.cue_point = static_cast<float>(
+                        std::clamp(static_cast<double>(c.cue_point), trimIn, next));
             });
             valueLabel->setText(secondsText(*currentDuration));
             if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
@@ -14058,6 +14295,7 @@ void MainWindow::rebuildInspector() {
     clipTrimBar_ = nullptr;
     clipInSpin_ = nullptr;
     clipOutSpin_ = nullptr;
+    clipCueSpin_ = nullptr;
     clipPlayheadLabel_ = nullptr;
     clipMultiplierCombo_ = nullptr;
     clipPositionSlider_ = nullptr;
@@ -15389,6 +15627,10 @@ void MainWindow::rebuildInspector() {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
         clipTrimBar_->setPlayhead(playhead);
+        clipTrimBar_->setStart(clip.cue_point >= 0.0f
+                                   ? std::clamp(static_cast<double>(clip.cue_point), trimIn,
+                                                trimOut)
+                                   : -1.0);
         clipTrimBar_->setCuePoints(clip.cue_points);
         const uint64_t trimClipId = clip.id;
         auto beginScrub = [this, trimClipId] {
@@ -15433,11 +15675,19 @@ void MainWindow::rebuildInspector() {
                 endScrub();
         };
         clipTrimBar_->onSeek = scrubSeek;
+        clipTrimBar_->onStartChanged = [this, updateClipProps](double seconds) {
+            updateClipProps([seconds](core::Clip& c) {
+                c.cue_point = static_cast<float>(seconds);
+            });
+        };
         clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
                                                               bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
+                if (c.cue_point >= 0.0f)
+                    c.cue_point = static_cast<float>(
+                        std::clamp(static_cast<double>(c.cue_point), in, out));
             });
             if (inChanged) scheduleTrimSnap();
         };
@@ -15486,7 +15736,8 @@ void MainWindow::rebuildInspector() {
         ui::applyStoredStyle(playButton, playbackStyle);
         auto* restartButton = new QToolButton(clipBody_);
         restartButton->setText(QStringLiteral("\u21ba"));
-        restartButton->setToolTip(QStringLiteral("Restart from In"));
+        restartButton->setToolTip(
+            QStringLiteral("Restart from play start (cue, or In when unset)"));
         ui::applyStoredStyle(restartButton, playbackStyle);
 
         auto setDirection = [this, updateClipProps, trimClipId](int direction) {
@@ -15509,9 +15760,19 @@ void MainWindow::rebuildInspector() {
             setClipMediaPaused(trimClipId, false);
         });
         connect(restartButton, &QToolButton::clicked, this,
-                [setDirection, trimClipId, trimIn] {
+                [this, setDirection, trimClipId, layer, column, duration] {
+                    double start = 0.0;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                            const auto& clips = comp_.layers[layer].clips;
+                            if (column >= 0 && column < static_cast<int>(clips.size()) &&
+                                clips[column])
+                                start = core::clipPlayStartSeconds(*clips[column], duration);
+                        }
+                    }
                     setDirection(0);
-                    seekClipMedia(trimClipId, trimIn);
+                    seekClipMedia(trimClipId, start);
                     setClipMediaPaused(trimClipId, false);
                 });
         playbackRow->addWidget(reverseButton);
@@ -15697,8 +15958,11 @@ void MainWindow::rebuildInspector() {
                         const QSignalBlocker block(clipInSpin_);
                         clipInSpin_->setValue(in);
                     }
-                    updateClipProps([in](core::Clip& c) {
+                    updateClipProps([in, out](core::Clip& c) {
                         c.in_point = static_cast<float>(in);
+                        if (c.cue_point >= 0.0f)
+                            c.cue_point = static_cast<float>(
+                                std::clamp(static_cast<double>(c.cue_point), in, out));
                     });
                     if (clipTrimBar_) clipTrimBar_->setRange(in, out);
                     scheduleTrimSnap();
@@ -15711,8 +15975,11 @@ void MainWindow::rebuildInspector() {
                         const QSignalBlocker block(clipOutSpin_);
                         clipOutSpin_->setValue(out);
                     }
-                    updateClipProps([out](core::Clip& c) {
+                    updateClipProps([in, out](core::Clip& c) {
                         c.out_point = static_cast<float>(out);
+                        if (c.cue_point >= 0.0f)
+                            c.cue_point = static_cast<float>(
+                                std::clamp(static_cast<double>(c.cue_point), in, out));
                     });
                     if (clipTrimBar_) clipTrimBar_->setRange(in, out);
                 });
@@ -19644,7 +19911,7 @@ void MainWindow::syncLayerToTransport(int layer) {
             return;
         }
         clipId = slot->id;
-        inSec = slot->in_point > 0.0f ? static_cast<double>(slot->in_point) : 0.0;
+        inSec = core::clipPlayStartSeconds(*slot, slot->media_secs.value_or(0.0));
         midiLoopLen = std::max(0.25, static_cast<double>(slot->midi_clip.length_beats));
         hasMidi = !slot->midi_clip.notes.empty() || core::isPureMidiClipSource(slot->source);
         isNodes = (slot->source.value("id", std::string()) == "rona_nodes");

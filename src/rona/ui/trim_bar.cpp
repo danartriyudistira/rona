@@ -17,7 +17,9 @@ TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
     setFixedHeight(30);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setCursor(Qt::PointingHandCursor);
-    setToolTip(QStringLiteral("Drag the playhead to seek; drag In/Out to trim"));
+    setToolTip(QStringLiteral(
+        "Drag the playhead to seek; drag In/Out to trim; drag the green Start marker to "
+        "set where playback begins"));
 }
 
 void TrimBar::setDuration(double seconds) {
@@ -46,9 +48,17 @@ void TrimBar::setRange(double in_point, double out_point) {
         nextOut = std::clamp(nextOut, 0.0, duration_);
         if (nextOut <= nextIn) nextOut = std::min(duration_, nextIn + 0.05);
     }
-    if (std::fabs(in_ - nextIn) < 1e-4 && std::fabs(out_ - nextOut) < 1e-4) return;
+    double nextStart = start_;
+    if (nextStart >= 0.0) {
+        nextStart = std::clamp(nextStart, nextIn, nextOut);
+        if (nextStart - nextIn < 0.01) nextStart = -1.0;
+    }
+    if (std::fabs(in_ - nextIn) < 1e-4 && std::fabs(out_ - nextOut) < 1e-4 &&
+        std::fabs(start_ - nextStart) < 1e-4)
+        return;
     in_ = nextIn;
     out_ = nextOut;
+    start_ = nextStart;
     update();
 }
 
@@ -56,6 +66,23 @@ void TrimBar::setPlayhead(double seconds) {
     const double next = std::max(0.0, seconds);
     if (std::fabs(playhead_ - next) < 1e-3) return;
     playhead_ = next;
+    update();
+}
+
+void TrimBar::setStart(double seconds) {
+    double next = seconds;
+    if (next >= 0.0) {
+        if (duration_ > 0.0) {
+            next = std::clamp(next, in_, out_);
+        } else {
+            next = std::clamp(next, 0.0, std::max(0.0, duration_));
+        }
+        if (next - in_ < 0.01) next = -1.0; // same spot as In: no separate marker
+    } else {
+        next = -1.0;
+    }
+    if (std::fabs(start_ - next) < 1e-4) return;
+    start_ = next;
     update();
 }
 
@@ -114,6 +141,21 @@ void TrimBar::paintEvent(QPaintEvent*) {
         painter.drawPolygon(diamond);
     }
 
+    // Playback start/cue marker: a lime flag different from the trim handles and the white
+    // playhead. Dragging it changes where the clip begins without moving In/Out.
+    if (start_ >= 0.0 && std::fabs(start_ - in_) >= 0.01) {
+        const double x = xFor(start_);
+        const QColor pipe = QColor(166, 255, 92);
+        painter.setPen(QPen(pipe, 2.0, Qt::DashLine));
+        painter.drawLine(QPointF(x, track.top()), QPointF(x, track.bottom()));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(pipe);
+        QPolygonF flag;
+        flag << QPointF(x, track.top() + 3.0) << QPointF(x + 9.0, track.top() + 7.5)
+             << QPointF(x, track.top() + 12.0);
+        painter.drawPolygon(flag);
+    }
+
     // In/out handles. In = theme accent, out = magenta so the trim bounds stay readable even
     // when the playhead sits on top of them.
     const QColor accent = token("accent");
@@ -129,6 +171,7 @@ void TrimBar::paintEvent(QPaintEvent*) {
 
     // Playhead, anchored to the track (the knob sits on its top edge).
     if (playhead_ >= 0.0) {
+        // (start marker is painted before In/Out above)
         const double x = xFor(playhead_);
         painter.setPen(QPen(ui::themedColor("#F2F2F7"), 1.5));
         painter.drawLine(QPointF(x, track.top() - 1.0),
@@ -154,6 +197,10 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
         drag_ = DragOut;
         return;
     }
+    if (start_ >= 0.0 && std::fabs(x - xFor(start_)) <= 8.0) {
+        drag_ = DragStart;
+        return;
+    }
     const int cue = cueNear(x, 6.0);
     if (cue >= 0) {
         drag_ = DragPlayhead;
@@ -177,6 +224,10 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
         out_ = std::clamp(time, in_ + 0.05, duration_);
         update();
         if (onRangeChanged) onRangeChanged(in_, out_, false);
+    } else if (drag_ == DragStart) {
+        start_ = std::clamp(time, in_, out_);
+        update();
+        if (onStartChanged) onStartChanged(start_);
     } else {
         playhead_ = time;
         update();

@@ -526,6 +526,7 @@ TEST_CASE("composition round-trips through JSON") {
     clip.beats = 8.0f;
     clip.in_point = 1.5f;
     clip.out_point = 7.5f;
+    clip.cue_point = 4.25f;
     clip.cue_points = {2.0f, 5.0f};
     clip.playhead = 3.0;
     comp.layers[2].clips[5] = clip;
@@ -573,9 +574,45 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->beats == Catch::Approx(8.0f));
     REQUIRE(back.layers[2].clips[5]->in_point == Catch::Approx(1.5f));
     REQUIRE(back.layers[2].clips[5]->out_point == Catch::Approx(7.5f));
+    REQUIRE(back.layers[2].clips[5]->cue_point == Catch::Approx(4.25f));
     REQUIRE(back.layers[2].clips[5]->cue_points.size() == 2);
     REQUIRE(back.layers[2].clips[5]->cue_points[1] == Catch::Approx(5.0f));
     REQUIRE(back.layers[2].clips[5]->playhead == Catch::Approx(3.0));
+}
+
+TEST_CASE("clip play start is independent from trim In/Out") {
+    Clip clip;
+    clip.media_secs = 10.0;
+    // Legacy default: no explicit cue -> start follows trim In.
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(0.0));
+    clip.in_point = 1.5f;
+    clip.out_point = 7.5f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(1.5));
+
+    // Explicit cue inside the trim window starts there; loop bounds stay In/Out.
+    clip.cue_point = 4.25f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(4.25));
+    REQUIRE(clipTrimInSeconds(clip, 10.0) == Catch::Approx(1.5));
+    REQUIRE(clipTrimOutSeconds(clip, 10.0) == Catch::Approx(7.5));
+
+    // A stale cue outside In/Out is clamped into the playable window.
+    clip.cue_point = 0.25f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(1.5));
+    clip.cue_point = 9.0f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(7.5));
+
+    // Open Out falls back to media duration.
+    clip.out_point = -1.0f;
+    clip.cue_point = 9.0f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(9.0));
+
+    // JSON round-trip keeps the field and its default.
+    const json encoded = clip;
+    REQUIRE(encoded.at("cue_point") == Catch::Approx(9.0f));
+    const auto decoded = encoded.get<Clip>();
+    REQUIRE(decoded.cue_point == Catch::Approx(9.0f));
+    const auto legacy = json{{"id", 3}}.get<Clip>();
+    REQUIRE(legacy.cue_point == Catch::Approx(-1.0f));
 }
 
 TEST_CASE("missing optional fields fall back to defaults") {
