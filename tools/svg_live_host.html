@@ -2,16 +2,19 @@
 <html><head><meta charset="utf-8"><title>RONA Live SVG Editor</title>
 <link href="./svgedit.css" rel="stylesheet">
 <style>
-  html, body { margin: 0; padding: 0; background: #0f1114; color: #dfe7ec; }
-  #container { width: 100%; height: 100vh; }
-  #rona-timeline {
-    position: fixed; left: 0; right: 0; bottom: 0; height: 54px; z-index: 2147483000;
-    display: flex; align-items: center; gap: 8px; padding: 0 12px; box-sizing: border-box;
-    background: #111417; border-top: 1px solid #2b3138;
-    font: 12px/1.2 system-ui, "Segoe UI", sans-serif; color: #dfe7ec;
-    user-select: none;
+  :root {
+    --left-w: 200px;
+    --right-w: 320px;
+    --timeline-h: 200px;
+    --label-w: 190px;
   }
-  #rona-timeline[hidden] { display: none; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #0f1114; color: #dfe7ec; }
+  #container {
+    position: fixed; left: var(--left-w); top: 0;
+    width: calc(100vw - var(--left-w) - var(--right-w));
+    height: calc(100vh - var(--timeline-h));
+  }
   .rona-btn {
     height: 28px; min-width: 32px; padding: 0 10px; border-radius: 4px;
     border: 1px solid #2c343d; background: #171c21; color: #dfe7ec;
@@ -21,40 +24,49 @@
   .rona-btn:disabled { opacity: 0.4; cursor: default; }
   .rona-btn.primary { border-color: #3f8f7b; color: #80ffd2; background: #12201c; }
   .rona-btn.active { border-color: #80ffd2; color: #80ffd2; background: #15231f; }
-  #rona-anim-scrub { flex: 1; min-width: 110px; accent-color: #80ffd2; cursor: pointer; }
-  #rona-anim-scrub:disabled { opacity: 0.35; }
-  #rona-anim-time { min-width: 112px; text-align: right; color: #80ffd2;
-    font-variant-numeric: tabular-nums; white-space: nowrap; }
-  #rona-anim-info { color: #8a94a2; font-size: 11px; white-space: nowrap; }
-  #rona-timeline label { display: flex; align-items: center; gap: 4px; color: #aab4c0;
-    white-space: nowrap; cursor: pointer; }
-  #rona-anim-preview {
-    position: fixed; left: 0; right: 0; top: 0; bottom: 54px; z-index: 2147482000;
-    background: #07090b; display: flex; align-items: center; justify-content: center;
-    padding: 14px; box-sizing: border-box;
+
+  /* ---- SVGator-like left Elements panel ---- */
+  #rona-elements {
+    position: fixed; left: 0; top: 0; bottom: var(--timeline-h); width: var(--left-w);
+    z-index: 2500; background: #111417; border-right: 1px solid #2b3138;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    font: 11px/1.3 system-ui, "Segoe UI", sans-serif; color: #cfd8e2;
+    user-select: none;
   }
-  #rona-anim-preview[hidden] { display: none; }
-  #rona-anim-mount { width: 100%; height: 100%; display: flex; align-items: center;
-    justify-content: center; overflow: hidden; }
-  #rona-anim-mount > svg { width: 100%; height: 100%; display: block;
-    max-width: 100%; max-height: 100%; }
-  #rona-anim-badge {
-    position: absolute; left: 14px; top: 10px; padding: 3px 8px; border-radius: 4px;
-    background: rgba(10, 14, 18, 0.78); color: #80ffd2; font: 600 10px system-ui,
-    "Segoe UI", sans-serif; letter-spacing: 0.08em; pointer-events: none;
+  .rel-head { display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; background: #151a1f; border-bottom: 1px solid #2b3138;
+    font-size: 11px; font-weight: 700; color: #f0f4f8; height: 35px; box-sizing: border-box; }
+  .rel-head span:last-child { color: #7f8b99; font-weight: 400; font-size: 10px; }
+  #rel-search {
+    margin: 7px 8px 4px; padding: 5px 7px; border-radius: 4px; border: 1px solid #2c343d;
+    background: #0d1115; color: #e2e9ef; font: 11px system-ui, "Segoe UI", sans-serif;
+    outline: none; box-sizing: border-box;
   }
+  #rel-search:focus { border-color: #80ffd2; }
+  #rel-list { flex: 1; overflow-y: auto; padding: 2px 0 8px; }
+  .rel-row { display: flex; align-items: center; gap: 4px; height: 24px;
+    padding-right: 6px; cursor: pointer; white-space: nowrap; }
+  .rel-row:hover { background: #171e24; }
+  .rel-row.selected { background: #15231f; color: #80ffd2; }
+  .rel-eye { flex: none; width: 18px; height: 18px; padding: 0; border: none;
+    background: transparent; color: #8a94a2; cursor: pointer; font-size: 11px; }
+  .rel-eye:hover { color: #80ffd2; }
+  .rel-row.is-hidden .rel-name { color: #5b6570; text-decoration: line-through; }
+  .rel-name { overflow: hidden; text-overflow: ellipsis; }
+  .rel-icon { color: #7f8b99; font-size: 9px; width: 12px; text-align: center; flex: none; }
+
+  /* ---- Right properties / animation panel (SVGator properties panel) ---- */
   #rona-anim-panel {
-    position: fixed; top: 0; right: 0; bottom: 54px; width: min(340px, 92vw);
-    z-index: 2147482900; background: #111417; border-left: 1px solid #2b3138;
+    position: fixed; top: 0; right: 0; bottom: var(--timeline-h); width: var(--right-w);
+    z-index: 2500; background: #111417; border-left: 1px solid #2b3138;
     box-sizing: border-box; overflow-y: auto; user-select: none;
     font: 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #cfd8e2;
-    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
   }
-  #rona-anim-panel[hidden] { display: none; }
   .rap-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
     justify-content: space-between; padding: 8px 10px; background: #151a1f;
-    border-bottom: 1px solid #2b3138; font-size: 12px; font-weight: 700; color: #f0f4f8; }
-  .rap-head .rona-btn { height: 24px; min-width: 26px; padding: 0 7px; }
+    border-bottom: 1px solid #2b3138; font-size: 11px; font-weight: 700; color: #f0f4f8;
+    height: 35px; box-sizing: border-box; }
+  .rap-head small { color: #80ffd2; font-weight: 600; font-size: 9px; letter-spacing: 0.06em; }
   .rap-section { padding: 9px 10px; border-bottom: 1px solid #222a31; }
   .rap-title { font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
     color: #7f8b99; text-transform: uppercase; margin-bottom: 6px; }
@@ -80,8 +92,10 @@
   }
   .rap-row input:disabled { opacity: 0.5; }
   .rap-row .rap-unit { color: #8a94a2; width: 12px; flex: none; }
-  .rap-kf { display: grid; grid-template-columns: 22px 70px 1fr 24px; gap: 4px;
-    align-items: center; margin-bottom: 4px; }
+  .rap-kf { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
+    align-items: center; margin-bottom: 4px; padding: 2px; border-radius: 3px;
+    border: 1px solid transparent; }
+  .rap-kf.selected { background: #14211e; border-color: #2c554b; }
   .rap-kf input[type=number], .rap-kf input[type=text], .rap-kf textarea {
     width: 100%; min-width: 0; background: #0d1115; color: #e2e9ef;
     border: 1px solid #2c343d; border-radius: 3px; padding: 3px 4px;
@@ -95,42 +109,153 @@
     font: 11px system-ui, "Segoe UI", sans-serif; }
   .rap-mini-btn:hover:not(:disabled) { border-color: #80ffd2; color: #80ffd2; }
   .rap-mini-btn:disabled { opacity: 0.35; cursor: default; }
-  .rap-kf-head { display: grid; grid-template-columns: 22px 70px 1fr 24px; gap: 4px;
+  .rap-kf-head { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
     color: #7f8b99; font-size: 9px; margin-bottom: 4px; }
   .rap-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
   .rap-note { color: #8a94a2; font-size: 10px; margin: 4px 0 6px; }
+
+  /* ---- Bottom SVGator-like multi-track timeline ---- */
+  #rona-timeline {
+    position: fixed; left: 0; right: 0; bottom: 0; height: var(--timeline-h); z-index: 3000;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    background: #0f1317; border-top: 1px solid #2b3138;
+    font: 11px/1.2 system-ui, "Segoe UI", sans-serif; color: #dfe7ec;
+    user-select: none;
+  }
+  #rona-timeline[hidden] { display: none; }
+  .rtl-bar {
+    height: 38px; flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; box-sizing: border-box; background: #11161b;
+    border-bottom: 1px solid #222a31;
+  }
+  .rtl-bar .rona-btn { height: 26px; font-size: 11px; padding: 0 8px; }
+  .rtl-bar label { display: flex; align-items: center; gap: 4px; color: #aab4c0;
+    white-space: nowrap; cursor: pointer; }
+  #rona-anim-time { color: #80ffd2; font-variant-numeric: tabular-nums;
+    min-width: 112px; white-space: nowrap; }
+  #rona-anim-info { color: #8a94a2; font-size: 10px; white-space: nowrap; }
+  .rtl-spacer { flex: 1; }
+  .rtl-zoom input[type=range] { width: 78px; accent-color: #80ffd2; cursor: pointer; }
+  .rtl-scroll { flex: 1; overflow: auto; position: relative; }
+  .rtl-content { position: relative; min-width: 100%; width: max-content; }
+  .rtl-ruler-row {
+    display: flex; height: 24px; position: sticky; top: 0; z-index: 7;
+    background: #0d1115; border-bottom: 1px solid #2b3138;
+  }
+  .rtl-corner {
+    width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 8;
+    display: flex; align-items: center; padding: 0 8px; box-sizing: border-box;
+    background: #11161b; border-right: 1px solid #2b3138;
+    color: #7f8b99; font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .rtl-ruler { position: relative; height: 24px; flex: none; cursor: ew-resize; }
+  .rtl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid #2b333b;
+    padding-left: 3px; color: #7f8b99; font-size: 9px; line-height: 24px;
+    pointer-events: none; white-space: nowrap; }
+  .rtl-tick.major { border-left-color: #46515d; color: #aab4c0; }
+  .rtl-row { display: flex; height: 26px; border-bottom: 1px solid #172026;
+    position: relative; }
+  .rtl-row.selected .rtl-label { color: #80ffd2; background: #14211e; }
+  .rtl-label {
+    width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 4;
+    display: flex; align-items: center; gap: 5px; padding: 0 6px;
+    box-sizing: border-box; background: #12171c; border-right: 1px solid #2b3138;
+    overflow: hidden; white-space: nowrap; cursor: pointer; font-size: 10px;
+  }
+  .rtl-label:hover { background: #171f25; }
+  .rtl-label-el { color: #b7c2cc; flex: none; max-width: 82px; overflow: hidden;
+    text-overflow: ellipsis; }
+  .rtl-label-track { color: #dfe7ec; overflow: hidden; text-overflow: ellipsis; }
+  .rtl-lane { position: relative; height: 26px; flex: none; cursor: crosshair; }
+  .rtl-lane:hover { background: rgba(128, 255, 210, 0.025); }
+  .rtl-segment { position: absolute; top: 12px; height: 2px; background: #3b5763;
+    pointer-events: none; }
+  .rtl-kf { position: absolute; top: 50%; width: 11px; height: 11px; padding: 0;
+    margin-left: -5.5px; margin-top: -5.5px; transform: rotate(45deg);
+    background: #80ffd2; border: 1px solid #0b1013; border-radius: 1px;
+    z-index: 3; cursor: ew-resize; box-sizing: border-box; }
+  .rtl-kf:hover { background: #ffffff; }
+  .rtl-kf.selected { background: #ffffff; border-color: #80ffd2;
+    box-shadow: 0 0 0 2px rgba(128, 255, 210, 0.35); }
+  .rtl-kf.disabled { background: #566a74; cursor: default; }
+  .rtl-kf.disabled:hover { background: #566a74; }
+  .rtl-playhead { position: absolute; top: 0; bottom: 0; width: 1px;
+    background: #ff5c8a; z-index: 5; pointer-events: none; }
+  .rtl-playhead::before { content: ''; position: absolute; top: 0; left: -4px;
+    border: 4.5px solid transparent; border-top-color: #ff5c8a; }
+  .rtl-empty { padding: 12px; color: #7f8b99; font: 11px system-ui, "Segoe UI", sans-serif; }
+
+  /* ---- Animation preview over the centre stage only ---- */
+  #rona-anim-preview {
+    position: fixed; left: var(--left-w); right: var(--right-w); top: 0;
+    bottom: var(--timeline-h); z-index: 2000;
+    background: #07090b; display: flex; align-items: center; justify-content: center;
+    padding: 14px; box-sizing: border-box;
+  }
+  #rona-anim-preview[hidden] { display: none; }
+  #rona-anim-mount { width: 100%; height: 100%; display: flex; align-items: center;
+    justify-content: center; overflow: hidden; }
+  #rona-anim-mount > svg { width: 100%; height: 100%; display: block;
+    max-width: 100%; max-height: 100%; }
+  #rona-anim-badge {
+    position: absolute; left: 14px; top: 10px; padding: 3px 8px; border-radius: 4px;
+    background: rgba(10, 14, 18, 0.78); color: #80ffd2; font: 600 10px system-ui,
+    "Segoe UI", sans-serif; letter-spacing: 0.08em; pointer-events: none;
+  }
 </style></head>
-<body style="margin:0"><div id="container"></div>
+<body style="margin:0">
+<div id="container"></div>
+
+<div id="rona-elements">
+  <div class="rel-head"><span>Elements</span><span id="rel-count"></span></div>
+  <input id="rel-search" type="search" placeholder="Search elements..." autocomplete="off">
+  <div id="rel-list"></div>
+</div>
+
 <div id="rona-anim-preview" hidden>
   <div id="rona-anim-badge">ANIMATION PREVIEW</div>
   <div id="rona-anim-mount"></div>
 </div>
-<div id="rona-anim-panel" hidden>
-  <div class="rap-head"><span>SVG Animation</span>
-    <button type="button" id="rap-close" class="rona-btn" title="Close animation panel">&times;</button>
-  </div>
+
+<div id="rona-anim-panel">
+  <div class="rap-head"><span>Properties</span><small>ANIMATE</small></div>
   <div id="rap-selection" class="rap-hint">Select an object on the canvas.</div>
   <div class="rap-section">
     <div class="rap-title">Add animation preset</div>
     <div id="rap-presets" class="rap-presets"></div>
   </div>
   <div class="rap-section">
-    <div class="rap-title">Animations <span id="rap-count"></span></div>
+    <div class="rap-title">Animators <span id="rap-count"></span></div>
     <div id="rap-tracks"></div>
   </div>
   <div id="rap-editor" class="rap-section" hidden></div>
 </div>
+
 <div id="rona-timeline" hidden>
-  <button type="button" id="rona-anim-play" class="rona-btn primary" title="Play / pause animation">&#9654; Play</button>
-  <button type="button" id="rona-anim-restart" class="rona-btn" title="Back to start">&#8634;</button>
-  <label title="Loop the timeline"><input type="checkbox" id="rona-anim-loop" checked> Loop</label>
-  <input type="range" id="rona-anim-scrub" min="0" max="4000" step="1" value="0"
-         aria-label="Animation timeline">
-  <span id="rona-anim-time">0.00 / 0.00 s</span>
-  <span id="rona-anim-info">No animations</span>
-  <button type="button" id="rona-anim-panel-toggle" class="rona-btn" title="Open animation tracks and presets">Animations</button>
-  <button type="button" id="rona-anim-edit" class="rona-btn" title="Toggle animation preview">Preview</button>
+  <div class="rtl-bar">
+    <button type="button" id="rona-anim-play" class="rona-btn primary" title="Play / pause animation">&#9654; Play</button>
+    <button type="button" id="rona-anim-restart" class="rona-btn" title="Back to start">&#8634;</button>
+    <label title="Loop the timeline"><input type="checkbox" id="rona-anim-loop" checked> Loop</label>
+    <span id="rona-anim-time">0.00 / 0.00 s</span>
+    <span id="rona-anim-info">No animations</span>
+    <span class="rtl-spacer"></span>
+    <label title="Show tracks for all animated objects"><input type="checkbox" id="rtl-show-all" checked> All objects</label>
+    <label class="rtl-zoom" title="Timeline zoom">Zoom <input type="range" id="rtl-zoom" min="0.5" max="3" step="0.1" value="1"></label>
+    <button type="button" id="rona-anim-edit" class="rona-btn" title="Toggle animation preview">Preview</button>
+  </div>
+  <div class="rtl-scroll" id="rtl-scroll">
+    <div class="rtl-content" id="rtl-content">
+      <div class="rtl-ruler-row">
+        <div class="rtl-corner">Timeline</div>
+        <div class="rtl-ruler" id="rtl-ruler"></div>
+      </div>
+      <div id="rtl-rows"></div>
+      <div class="rtl-playhead" id="rtl-playhead"></div>
+    </div>
+  </div>
 </div>
+
 <script type="module">
 import Editor from './Editor.js'
 
@@ -142,8 +267,6 @@ const file = query.get('file') || ''
 const background = query.get('bkgd') || ''
 const apiUrl = '/api/svg?file=' + encodeURIComponent(file)
 
-// RONA persists edits to its own live file; disable SVG-Edit's first-run
-// localStorage prompt so the canvas is usable immediately.
 try {
   const url = new URL(location.href)
   if (!url.searchParams.has('storagePrompt')) {
@@ -162,8 +285,6 @@ let pushTimer = 0
 // SMIL animation preservation: SVG-Edit's sanitizer drops <animate>/<animateTransform>,
 // so we strip them from the copy given to the editor, tag their parent elements with
 // data-rona-anim="...", and merge the animation nodes back into every save.
-// The tags survive SVG-Edit's sanitizer (data-* attributes are allowed) so moving,
-// resizing, recoloring or regrouping an animated element keeps its animation attached.
 let animationStore = []
 let originalRootAttrs = {}
 let latestMergedSvg = ''
@@ -176,18 +297,26 @@ const previewMount = document.getElementById('rona-anim-mount')
 const playBtn = document.getElementById('rona-anim-play')
 const restartBtn = document.getElementById('rona-anim-restart')
 const loopCheck = document.getElementById('rona-anim-loop')
-const scrub = document.getElementById('rona-anim-scrub')
 const timeLabel = document.getElementById('rona-anim-time')
 const infoLabel = document.getElementById('rona-anim-info')
 const previewToggleBtn = document.getElementById('rona-anim-edit')
-const panelToggleBtn = document.getElementById('rona-anim-panel-toggle')
+const showAllCheck = document.getElementById('rtl-show-all')
+const zoomInput = document.getElementById('rtl-zoom')
+const rtlScroll = document.getElementById('rtl-scroll')
+const rtlContent = document.getElementById('rtl-content')
+const rtlRuler = document.getElementById('rtl-ruler')
+const rtlRows = document.getElementById('rtl-rows')
+const rtlPlayhead = document.getElementById('rtl-playhead')
 const animPanel = document.getElementById('rona-anim-panel')
-const rapClose = document.getElementById('rap-close')
 const rapSelection = document.getElementById('rap-selection')
 const rapPresets = document.getElementById('rap-presets')
 const rapCount = document.getElementById('rap-count')
 const rapTracks = document.getElementById('rap-tracks')
 const rapEditor = document.getElementById('rap-editor')
+const elementsPanel = document.getElementById('rona-elements')
+const relSearch = document.getElementById('rel-search')
+const relList = document.getElementById('rel-list')
+const relCount = document.getElementById('rel-count')
 
 const timeline = {
   duration: 0,
@@ -199,6 +328,15 @@ const timeline = {
   raf: 0,
 }
 let previewSvg = null
+let timelinePxPerSec = 100
+let timelineZoom = 1
+let selectedTrackIndex = 0
+let selectedKeyframeIndex = -1
+let showAllTracks = true
+let lastSelectionKey = null
+let lastRevealedTrackKey = ''
+let nextObjectKey = 0
+const objectKeys = new WeakMap()
 
 function parseClockValue(raw) {
   let text = (raw || '').trim()
@@ -260,7 +398,7 @@ function prepareForEditor(rawSvg) {
     if (animChildren.length) {
       const tag = 'a' + (++counter)
       element.setAttribute('data-rona-anim', tag)
-      const animations = animChildren.map(child => new XMLSerializer().serializeToString(child))
+      const animations = animChildren.map(child => serializeAnimationElement(child))
       animationStore.push({ tag, animations })
       for (const child of animChildren) element.removeChild(child)
     }
@@ -287,8 +425,9 @@ function mergeAnimations(svgString) {
     const target = targets.get(entry.tag)
     if (!target) continue
     for (const raw of entry.animations) {
+      const cleanRaw = String(raw).replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
       const wrapper = new DOMParser().parseFromString(
-        '<svg xmlns="http://www.w3.org/2000/svg">' + raw + '</svg>', 'image/svg+xml')
+        '<svg xmlns="http://www.w3.org/2000/svg">' + cleanRaw + '</svg>', 'image/svg+xml')
       const animation = wrapper.documentElement?.firstElementChild
       if (animation) target.appendChild(doc.importNode(animation, true))
     }
@@ -348,15 +487,34 @@ function formatNumber(value, decimals = 3) {
   return String(Number(value.toFixed(decimals)))
 }
 
+function getCssNumber(name, fallback) {
+  const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name))
+  return Number.isFinite(value) ? value : fallback
+}
+
+function updatePlayheadPosition() {
+  const labelW = getCssNumber('--label-w', 190)
+  if (rtlPlayhead) {
+    rtlPlayhead.style.left = (labelW + timeline.time * timelinePxPerSec) + 'px'
+  }
+}
+
 function updateTimelineUi() {
   const duration = timeline.duration
-  const maxMs = Math.max(1, Math.round(duration * 1000))
-  if (Number(scrub.max) !== maxMs) scrub.max = String(maxMs)
-  const value = Math.round(Math.max(0, Math.min(duration, timeline.time)) * 1000)
-  if (document.activeElement !== scrub || !timeline.playing) {
-    if (Number(scrub.value) !== value) scrub.value = String(value)
-  }
+  const active = duration > 0
+  playBtn.disabled = !active
+  restartBtn.disabled = !active
   timeLabel.textContent = formatTime(timeline.time) + ' / ' + formatTime(duration) + ' s'
+  const label = timeline.animationCount > 0
+    ? timeline.animationCount + ' anim \u00b7 ' + formatTime(timeline.duration) + ' s'
+    : 'No animations'
+  if (infoLabel.textContent !== label) infoLabel.textContent = label
+  const addKf = rapEditor?.querySelector('[data-role="add-kf"]')
+  if (addKf) {
+    const text = '+ Keyframe at ' + formatTime(timeline.time) + ' s'
+    if (addKf.textContent !== text) addKf.textContent = text
+  }
+  updatePlayheadPosition()
 }
 
 function updateTimelineDuration() {
@@ -375,13 +533,6 @@ function updateTimelineDuration() {
   timeline.duration = duration > 0 ? duration : 0
   timeline.animationCount = count
   if (timeline.time > timeline.duration) timeline.time = timeline.duration
-  const active = timeline.duration > 0
-  playBtn.disabled = !active
-  restartBtn.disabled = !active
-  scrub.disabled = !active
-  infoLabel.textContent = count > 0
-    ? count + ' anim \u00b7 ' + formatTime(timeline.duration) + ' s'
-    : 'No animations'
   updateTimelineUi()
 }
 
@@ -483,9 +634,12 @@ function setupTimeline() {
   pausePlayback()
   setPreviewVisible(false)
   timelineBar.hidden = false
-  container.style.height = 'calc(100vh - 54px)'
   updateTimelineDuration()
-  setTimeout(() => window.dispatchEvent(new Event('resize')), 0)
+  renderTimeline()
+  setTimeout(() => {
+    window.dispatchEvent(new Event('resize'))
+    renderTimeline()
+  }, 0)
 }
 
 // --- Animation model helpers -------------------------------------------------
@@ -548,9 +702,7 @@ function parseKeyTimes(raw, count) {
 
 function normalizeSplines(splines, count) {
   const out = []
-  for (let i = 0; i < count; i++) {
-    out.push(splines[i] || '0 0 1 1')
-  }
+  for (let i = 0; i < count; i++) out.push(splines[i] || '0 0 1 1')
   return out
 }
 
@@ -639,7 +791,8 @@ function easingKeyFor(el) {
 }
 
 function parseTransformNumbers(text) {
-  return (String(text || '').replace(/,/g, ' ').match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [])
+  return (String(text || '').replace(/,/g, ' ')
+    .match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [])
     .map(v => parseFloat(v)).filter(v => Number.isFinite(v))
 }
 
@@ -648,7 +801,8 @@ function isCommandChar(ch) {
 }
 
 function tokenizePathData(text) {
-  return String(text || '').match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || []
+  return String(text || '')
+    .match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || []
 }
 
 function interpolateValue(kind, type, aText, bText, fraction) {
@@ -831,20 +985,68 @@ function applyPreset(name) {
       createAnimationElement(spec.tag, spec.attrs)))
   }
   selectedTrackIndex = Math.max(0, entry.animations.length - 1)
+  selectedKeyframeIndex = -1
   commitAnimationChange({ refreshPanel: true })
 }
 
-// --- Animation panel ---------------------------------------------------------
-
-let selectedTrackIndex = 0
-let lastSelectionKey = null
-let nextObjectKey = 0
-const objectKeys = new WeakMap()
+// --- Selection helpers -------------------------------------------------------
 
 function selectionKey(element) {
   if (!element) return null
   if (!objectKeys.has(element)) objectKeys.set(element, ++nextObjectKey)
   return objectKeys.get(element)
+}
+
+function elementLabel(element) {
+  if (!element) return 'None'
+  const tag = element.localName || 'element'
+  const id = element.id ? '#' + element.id : ''
+  return tag + id
+}
+
+function animatedAncestor(element) {
+  const canvas = getEditorCanvas()
+  const content = canvas?.getSvgContent?.()
+  let parent = element?.parentElement || null
+  while (parent && parent !== content && parent !== document.documentElement) {
+    if (parent.hasAttribute?.('data-rona-anim')) return parent
+    parent = parent.parentElement
+  }
+  return null
+}
+
+function isElementVisible(el) {
+  const content = getEditorCanvas()?.getSvgContent?.()
+  for (let node = el; node && node !== content; node = node.parentElement) {
+    if (node.getAttribute?.('display') === 'none') return false
+  }
+  return true
+}
+
+function selectObjectAndTrack(element, tag, trackIndex, keyframeIndex = -1) {
+  const canvas = getEditorCanvas()
+  if (!canvas) return
+  const selected = canvas.getSelectedElements?.() || []
+  selectedTrackIndex = trackIndex
+  selectedKeyframeIndex = keyframeIndex
+  if (element && selected[0] !== element) {
+    canvas.selectOnly([element], true)
+  }
+  selectedTrackIndex = trackIndex
+  selectedKeyframeIndex = keyframeIndex
+  refreshAnimationPanel()
+  renderTimeline()
+  renderElementsList()
+}
+
+function selectElement(element) {
+  const canvas = getEditorCanvas()
+  if (!canvas || !element) return
+  selectedKeyframeIndex = -1
+  canvas.selectOnly([element], true)
+  refreshAnimationPanel()
+  renderTimeline()
+  renderElementsList()
 }
 
 function makeEl(tag, props, ...children) {
@@ -869,23 +1071,93 @@ function makeEl(tag, props, ...children) {
   return node
 }
 
-function elementLabel(element) {
-  if (!element) return 'None'
-  const tag = element.localName || 'element'
-  const id = element.id ? '#' + element.id : ''
-  return tag + id
+// --- Left Elements panel -----------------------------------------------------
+
+const ELEMENT_SKIP_TAGS = new Set([
+  'defs', 'clipPath', 'mask', 'pattern', 'linearGradient', 'radialGradient',
+  'filter', 'title', 'desc', 'metadata', 'style', 'script', 'symbol', 'marker',
+  'feGaussianBlur', 'feOffset', 'feBlend', 'feColorMatrix', 'feComposite',
+  'feFlood', 'feMerge', 'feMergeNode', 'feMorphology', 'feDropShadow',
+  'feTurbulence', 'feDisplacementMap', 'feComponentTransfer', 'feFuncR',
+  'feFuncG', 'feFuncB', 'feFuncA', 'feConvolveMatrix', 'feDiffuseLighting',
+  'feSpecularLighting', 'feTile', 'feImage', 'fePointLight', 'feSpotLight',
+  'feDistantLight',
+])
+
+const relElementIds = new WeakMap()
+let nextRelElementId = 0
+
+function relElementId(el) {
+  if (!relElementIds.has(el)) relElementIds.set(el, ++nextRelElementId)
+  return relElementIds.get(el)
 }
 
-function animatedAncestor(element) {
-  const canvas = getEditorCanvas()
-  const content = canvas?.getSvgContent?.()
-  let parent = element?.parentElement || null
-  while (parent && parent !== content && parent !== document.documentElement) {
-    if (parent.hasAttribute?.('data-rona-anim')) return parent
-    parent = parent.parentElement
+function collectVisualElements() {
+  const root = getEditorCanvas()?.getSvgContent?.()
+  const out = []
+  if (!root) return out
+  const walk = (el, depth) => {
+    if (!el || el.nodeType !== 1) return
+    const tag = el.localName
+    if (!tag || ELEMENT_SKIP_TAGS.has(tag)) return
+    if (el.id && el.id.startsWith('selector')) return
+    out.push({ el, depth, tag, label: elementLabel(el) })
+    for (const child of el.children) walk(child, depth + 1)
   }
-  return null
+  for (const child of root.children) walk(child, 0)
+  return out
 }
+
+function renderElementsList() {
+  if (!relList) return
+  const scrollTop = relList.scrollTop
+  const filter = (relSearch?.value || '').trim().toLowerCase()
+  const all = collectVisualElements()
+  const selected = getSelectedElement()
+  relList.innerHTML = ''
+  let shown = 0
+  for (const item of all) {
+    const text = (item.label + ' ' + item.tag).toLowerCase()
+    if (filter && !text.includes(filter)) continue
+    shown++
+    const hidden = !isElementVisible(item.el)
+    const row = makeEl('div', {
+      class: 'rel-row' + (item.el === selected ? ' selected' : '') +
+        (hidden ? ' is-hidden' : ''),
+      style: 'padding-left:' + (5 + Math.min(item.depth, 8) * 11) + 'px',
+    })
+    const eye = makeEl('button', {
+      type: 'button', class: 'rel-eye', text: hidden ? '\u25cb' : '\u25c9',
+      title: hidden ? 'Show element' : 'Hide element',
+      onclick: event => {
+        event.stopPropagation()
+        if (item.el.getAttribute('display') === 'none') item.el.removeAttribute('display')
+        else item.el.setAttribute('display', 'none')
+        requestPush(0)
+        renderElementsList()
+      },
+    })
+    const glyph = makeEl('span', {
+      class: 'rel-icon',
+      text: ['g', 'svg'].includes(item.tag) ? '\u25a3' :
+        (['path'].includes(item.tag) ? '\u25c7' : '\u25a1'),
+    })
+    const name = makeEl('span', { class: 'rel-name', text: item.label })
+    row.append(eye, glyph, name)
+    row.addEventListener('click', () => selectElement(item.el))
+    relList.append(row)
+  }
+  if (!shown) {
+    relList.append(makeEl('div', { class: 'rap-note', style: 'padding:8px 10px;',
+      text: all.length ? 'No matching elements.' : 'No editable elements.' }))
+  }
+  relCount.textContent = all.length ? String(all.length) : ''
+  relList.scrollTop = scrollTop
+}
+
+if (relSearch) relSearch.addEventListener('input', () => renderElementsList())
+
+// --- Animation panel ---------------------------------------------------------
 
 function mutateAnimation(entry, index, mutator, options = {}) {
   const anim = parseAnimationElement(entry.animations[index])
@@ -905,6 +1177,7 @@ function commitAnimationChange({ refreshPanel = true } = {}) {
   }
   updateTimelineUi()
   if (refreshPanel) refreshAnimationPanel()
+  renderTimeline()
   requestPush(0)
 }
 
@@ -916,7 +1189,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
 
   rapEditor.append(makeEl('div', { class: 'rap-title', text: 'Edit: ' + trackLabel(animEl) }))
 
-  // Duration
   const durInput = makeEl('input', {
     type: 'number', min: '0.05', step: '0.05', value: formatNumber(data.dur, 2),
     onchange: () => {
@@ -932,7 +1204,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
   rapEditor.append(makeEl('div', { class: 'rap-row' },
     makeEl('label', { text: 'Duration' }), durInput, makeEl('span', { class: 'rap-unit', text: 's' })))
 
-  // Delay
   const delayInput = makeEl('input', {
     type: 'number', min: '0', step: '0.05', value: formatNumber(data.begin, 2),
     onchange: () => {
@@ -946,7 +1217,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
   rapEditor.append(makeEl('div', { class: 'rap-row' },
     makeEl('label', { text: 'Delay' }), delayInput, makeEl('span', { class: 'rap-unit', text: 's' })))
 
-  // Loop
   const loopBox = makeEl('input', { type: 'checkbox', checked: data.repeatInfinite })
   const countInput = makeEl('input', {
     type: 'number', min: '1', step: '1', value: String(data.repeatCount),
@@ -963,7 +1233,8 @@ function buildTrackEditor(entry, index, element, animEl, data) {
     countInput.disabled = loopBox.checked
     mutateAnimation(entry, index, anim => {
       if (loopBox.checked) anim.setAttribute('repeatCount', 'indefinite')
-      else anim.setAttribute('repeatCount', String(Math.max(1, Math.round(parseFloat(countInput.value) || 1))))
+      else anim.setAttribute('repeatCount',
+        String(Math.max(1, Math.round(parseFloat(countInput.value) || 1))))
     })
   })
   rapEditor.append(makeEl('div', { class: 'rap-row' },
@@ -972,7 +1243,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
     countInput,
     makeEl('span', { class: 'rap-unit', text: '\u00d7' })))
 
-  // Easing
   const easingSelect = makeEl('select', {
     onchange: () => {
       const key = easingSelect.value
@@ -1000,11 +1270,9 @@ function buildTrackEditor(entry, index, element, animEl, data) {
     if (key === easingKey) option.selected = true
     easingSelect.append(option)
   }
-  if (easingKey === 'custom') easingSelect.disabled = false
   rapEditor.append(makeEl('div', { class: 'rap-row' },
     makeEl('label', { text: 'Easing' }), easingSelect))
 
-  // Keyframes
   rapEditor.append(makeEl('div', { class: 'rap-title', style: 'margin-top:10px;',
     text: 'Keyframes (' + data.values.length + ')' }))
   rapEditor.append(makeEl('div', { class: 'rap-kf-head' },
@@ -1027,8 +1295,7 @@ function buildTrackEditor(entry, index, element, animEl, data) {
           const next = readTrackData(anim)
           const lo = (next.keyTimes[kfIndex - 1] || 0) + 0.001
           const hi = (next.keyTimes[kfIndex + 1] ?? 1) - 0.001
-          const t = Math.max(lo, Math.min(hi, raw / next.dur))
-          next.keyTimes[kfIndex] = t
+          next.keyTimes[kfIndex] = Math.max(lo, Math.min(hi, raw / next.dur))
           writeTrackData(anim, next)
         })
       },
@@ -1044,7 +1311,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
               next.values[kfIndex] = nextText
               writeTrackData(anim, next)
             }, { refreshPanel: false })
-            requestPush(0)
           } })
       : makeEl('input', { type: 'text', value: valueText, title: 'Keyframe value',
           onchange: () => {
@@ -1059,7 +1325,6 @@ function buildTrackEditor(entry, index, element, animEl, data) {
               next.values[kfIndex] = nextText
               writeTrackData(anim, next)
             }, { refreshPanel: false })
-            requestPush(0)
           } })
     valueInput.value = valueText
     const removeBtn = makeEl('button', {
@@ -1080,15 +1345,23 @@ function buildTrackEditor(entry, index, element, animEl, data) {
         })
       },
     })
-    return makeEl('div', { class: 'rap-kf' },
+    const row = makeEl('div', {
+      class: 'rap-kf' + (kfIndex === selectedKeyframeIndex ? ' selected' : ''),
+      onpointerdown: event => {
+        if (event.target.matches?.('input, textarea, button')) return
+        selectedKeyframeIndex = kfIndex
+        refreshAnimationPanel()
+        renderTimeline()
+      },
+    },
       makeEl('span', { class: 'rap-kf-index', text: String(kfIndex + 1) }),
       timeInput, valueInput, removeBtn)
+    return row
   })
   for (const row of kfRows) rapEditor.append(row)
 
-  // Add keyframe at playhead
   const addKfBtn = makeEl('button', {
-    type: 'button', class: 'rona-btn',
+    type: 'button', class: 'rona-btn', 'data-role': 'add-kf',
     text: '+ Keyframe at ' + formatTime(timeline.time) + ' s',
     title: 'Insert an interpolated keyframe at the timeline playhead',
     onclick: () => {
@@ -1111,6 +1384,7 @@ function buildTrackEditor(entry, index, element, animEl, data) {
           next.splines.splice(seg, 1, spline, spline)
         }
         writeTrackData(anim, next)
+        selectedKeyframeIndex = seg + 1
       })
     },
   })
@@ -1124,7 +1398,9 @@ function buildTrackEditor(entry, index, element, animEl, data) {
         animationStore = animationStore.filter(item => item !== entry)
       }
       selectedTrackIndex = 0
+      selectedKeyframeIndex = -1
       commitAnimationChange({ refreshPanel: true })
+      renderElementsList()
     },
   })
   rapEditor.append(makeEl('div', { class: 'rap-actions' }, addKfBtn, removeAnimBtn))
@@ -1148,10 +1424,11 @@ function refreshAnimationPanel() {
   if (key !== lastSelectionKey) {
     lastSelectionKey = key
     selectedTrackIndex = 0
+    selectedKeyframeIndex = -1
   }
   const presetButtons = [...rapPresets.querySelectorAll('button')]
   if (!element) {
-    rapSelection.textContent = 'Select an object on the canvas.'
+    rapSelection.textContent = 'Select an object on the canvas or in Elements.'
     rapSelection.classList.add('rap-hint')
     rapSelection.classList.remove('rap-selected')
     rapCount.textContent = ''
@@ -1173,10 +1450,7 @@ function refreshAnimationPanel() {
     rapSelection.append(' ', makeEl('button', {
       type: 'button', class: 'rap-mini-btn', text: 'Edit parent animation',
       title: 'Select the animated parent group',
-      onclick: () => {
-        getEditorCanvas()?.selectOnly?.([parentAnim], true)
-        refreshAnimationPanel()
-      },
+      onclick: () => selectElement(parentAnim),
     }))
   }
   for (const button of presetButtons) button.disabled = false
@@ -1184,7 +1458,7 @@ function refreshAnimationPanel() {
   rapTracks.innerHTML = ''
   if (!animations.length) {
     rapTracks.append(makeEl('div', { class: 'rap-note',
-      text: 'Choose a preset above, or select an object that already has SMIL animation.' }))
+      text: 'Choose a preset above or select an animated object.' }))
     rapEditor.hidden = true
     rapEditor.innerHTML = ''
     return
@@ -1199,7 +1473,9 @@ function refreshAnimationPanel() {
       class: 'rap-track' + (index === selectedTrackIndex ? ' active' : ''),
       onclick: () => {
         selectedTrackIndex = index
+        selectedKeyframeIndex = -1
         refreshAnimationPanel()
+        renderTimeline()
       },
     },
       makeEl('span', { class: 'rap-track-name', text: trackLabel(anim) }),
@@ -1216,14 +1492,271 @@ function refreshAnimationPanel() {
   }
 }
 
-function setAnimationPanelVisible(visible) {
-  animPanel.hidden = !visible
-  panelToggleBtn.classList.toggle('active', visible)
-  if (visible) refreshAnimationPanel()
+// --- SVGator-like multi-track timeline ---------------------------------------
+
+function getTimelineRows() {
+  const content = getEditorCanvas()?.getSvgContent?.()
+  const selected = getSelectedElement()
+  const selectedTag = selected?.getAttribute('data-rona-anim') || ''
+  const rows = []
+  for (const entry of animationStore) {
+    if (!showAllTracks && entry.tag !== selectedTag) continue
+    const element = content?.querySelector?.('[data-rona-anim="' + entry.tag + '"]') || null
+    entry.animations.forEach((raw, animIndex) => {
+      const anim = parseAnimationElement(raw)
+      if (!anim) return
+      rows.push({
+        entry, element, tag: entry.tag, animIndex, animEl: anim,
+        data: readTrackData(anim),
+      })
+    })
+  }
+  return rows
 }
 
-panelToggleBtn.addEventListener('click', () => setAnimationPanelVisible(animPanel.hidden))
-rapClose.addEventListener('click', () => setAnimationPanelVisible(false))
+function chooseTimeStep(pxPerSec) {
+  const steps = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10]
+  for (const step of steps) {
+    if (step * pxPerSec >= 58) return step
+  }
+  return steps[steps.length - 1]
+}
+
+function renderTimeline() {
+  if (!rtlRows || !rtlRuler || !rtlContent) return
+  const scrollLeft = rtlScroll?.scrollLeft || 0
+  const scrollTop = rtlScroll?.scrollTop || 0
+  const labelW = getCssNumber('--label-w', 190)
+  const duration = Math.max(timeline.duration, 0.25)
+  const viewport = Math.max(200, rtlScroll?.clientWidth || Math.max(400, window.innerWidth - 540))
+  const laneViewport = Math.max(120, viewport - labelW)
+  const fitPx = laneViewport / duration
+  const pxPerSec = Math.max(16, fitPx * timelineZoom)
+  timelinePxPerSec = pxPerSec
+  const laneWidth = Math.max(laneViewport, duration * pxPerSec + 18)
+  rtlContent.style.width = (labelW + laneWidth) + 'px'
+  rtlRuler.style.width = laneWidth + 'px'
+  rtlRuler.innerHTML = ''
+
+  const step = chooseTimeStep(pxPerSec)
+  const subStep = step / 5
+  if (timeline.duration > 0) {
+    for (let t = 0; t <= timeline.duration + 1e-6; t += subStep) {
+      const rounded = Math.round(t / subStep) * subStep
+      const major = Math.abs(rounded / step - Math.round(rounded / step)) < 1e-4
+      const tick = makeEl('div', {
+        class: 'rtl-tick' + (major ? ' major' : ''),
+        style: 'left:' + (rounded * pxPerSec) + 'px',
+        text: major ? (Number(rounded.toFixed(2)) + 's') : '',
+      })
+      rtlRuler.append(tick)
+    }
+  }
+
+  const selected = getSelectedElement()
+  const selectedTag = selected?.getAttribute('data-rona-anim') || ''
+  const rows = getTimelineRows()
+  rtlRows.innerHTML = ''
+  if (!rows.length) {
+    rtlRows.append(makeEl('div', { class: 'rtl-empty',
+      text: timeline.duration > 0
+        ? 'No tracks in this view. Select an animated object or enable All objects.'
+        : 'No animation tracks yet. Select an object and add a preset from Properties.' }))
+  }
+  for (const rowData of rows) {
+    const { entry, element, tag, animIndex, animEl, data } = rowData
+    const trackSelected = tag === selectedTag && animIndex === selectedTrackIndex
+    const row = makeEl('div', {
+      class: 'rtl-row' + (trackSelected ? ' selected' : ''),
+      'data-tag': tag,
+      'data-anim-index': String(animIndex),
+    })
+    const labelEl = element ? elementLabel(element) : 'object'
+    const label = makeEl('div', {
+      class: 'rtl-label',
+      title: labelEl + ' \u00b7 ' + trackLabel(animEl),
+      onclick: () => selectObjectAndTrack(element, tag, animIndex, -1),
+    },
+      makeEl('span', { class: 'rtl-label-el', text: labelEl }),
+      makeEl('span', { class: 'rtl-label-track', text: trackLabel(animEl) }))
+    const lane = makeEl('div', { class: 'rtl-lane', style: 'width:' + laneWidth + 'px' })
+    lane.addEventListener('pointerdown', event => {
+      if (event.target.closest?.('.rtl-kf')) return
+      beginScrubDrag(event, lane)
+    })
+
+    const kfTimes = data.keyTimes.map(kt => data.begin + kt * data.dur)
+    const segments = []
+    for (let i = 0; i < kfTimes.length - 1; i++) {
+      const left = Math.max(0, kfTimes[i])
+      const right = Math.min(timeline.duration || kfTimes[i + 1], kfTimes[i + 1])
+      if (right < 0) continue
+      const seg = makeEl('div', {
+        class: 'rtl-segment',
+        style: 'left:' + (left * pxPerSec) + 'px;width:' +
+          Math.max(0, (right - left) * pxPerSec) + 'px',
+      })
+      lane.append(seg)
+      segments.push(seg)
+    }
+    const diamondEls = []
+    kfTimes.forEach((absTime, kfIndex) => {
+      const interior = kfIndex > 0 && kfIndex < kfTimes.length - 1
+      const isSelected = trackSelected && kfIndex === selectedKeyframeIndex
+      const diamond = makeEl('button', {
+        type: 'button',
+        class: 'rtl-kf' + (isSelected ? ' selected' : '') + (interior ? '' : ' disabled'),
+        'data-kf-index': String(kfIndex),
+        style: 'left:' + (absTime * pxPerSec) + 'px',
+        title: 'Keyframe ' + (kfIndex + 1) + ' \u00b7 ' + formatTime(absTime) +
+          ' s' + (interior ? ' (drag to move)' : ''),
+      })
+      if (interior) {
+        diamond.addEventListener('pointerdown', event => {
+          event.stopPropagation()
+          event.preventDefault()
+          beginKeyframeDrag(event, rowData, kfIndex, pxPerSec)
+        })
+      } else {
+        diamond.addEventListener('pointerdown', event => {
+          event.stopPropagation()
+          selectObjectAndTrack(element, tag, animIndex, kfIndex)
+        })
+      }
+      lane.append(diamond)
+      diamondEls.push(diamond)
+    })
+    row.append(label, lane)
+    rtlRows.append(row)
+  }
+  updatePlayheadPosition()
+  if (rtlScroll) {
+    rtlScroll.scrollLeft = scrollLeft
+    rtlScroll.scrollTop = scrollTop
+  }
+  revealSelectedTrackRow(selectedTag)
+}
+
+function revealSelectedTrackRow(selectedTag) {
+  if (!rtlScroll || !rtlRows) return
+  const row = rtlRows.querySelector('.rtl-row.selected')
+  if (!row || !selectedTag) return
+  const key = selectedTag + ':' + (row.getAttribute('data-anim-index') || '0')
+  if (key === lastRevealedTrackKey) return
+  lastRevealedTrackKey = key
+  const scrollRect = rtlScroll.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  const rulerH = rtlRuler?.getBoundingClientRect().height || 24
+  const topBound = scrollRect.top + rulerH
+  if (rowRect.bottom > scrollRect.bottom) {
+    rtlScroll.scrollTop += rowRect.bottom - scrollRect.bottom + 4
+  } else if (rowRect.top < topBound) {
+    rtlScroll.scrollTop -= topBound - rowRect.top + 4
+  }
+}
+
+function timeFromLanePointer(event, lane) {
+  const rect = lane.getBoundingClientRect()
+  return Math.max(0, Math.min(timeline.duration, (event.clientX - rect.left) / timelinePxPerSec))
+}
+
+function beginScrubDrag(event, lane) {
+  if (!(timeline.duration > 0)) return
+  event.preventDefault()
+  pausePlayback()
+  if (!timeline.preview) setPreviewVisible(true)
+  seekTimeline(timeFromLanePointer(event, lane))
+  const move = ev => seekTimeline(timeFromLanePointer(ev, lane))
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+function beginKeyframeDrag(event, rowData, kfIndex, pxPerSec) {
+  const { element, tag, animIndex } = rowData
+  selectObjectAndTrack(element, tag, animIndex, kfIndex)
+  // Selecting another element may have rebuilt the timeline; re-find the fresh DOM nodes
+  // so the drag updates what the user actually sees.
+  const freshRow = rtlRows.querySelector(
+    '.rtl-row[data-tag="' + tag + '"][data-anim-index="' + animIndex + '"]')
+  const freshLane = freshRow?.querySelector('.rtl-lane')
+  const freshDiamond = freshLane?.querySelector('.rtl-kf[data-kf-index="' + kfIndex + '"]')
+  const freshEntry = getStoreEntryByTag(tag)
+  const freshAnim = freshEntry ? parseAnimationElement(freshEntry.animations[animIndex]) : null
+  if (!freshLane || !freshDiamond || !freshEntry || !freshAnim) return
+  const segments = [...freshLane.querySelectorAll('.rtl-segment')]
+  const diamondEls = [...freshLane.querySelectorAll('.rtl-kf')]
+  const data = readTrackData(freshAnim)
+  if (kfIndex <= 0 || kfIndex >= data.values.length - 1) return
+  const startX = event.clientX
+  const startT = data.keyTimes[kfIndex]
+  const lo = (data.keyTimes[kfIndex - 1] ?? 0) + 0.001
+  const hi = (data.keyTimes[kfIndex + 1] ?? 1) - 0.001
+  const dur = data.dur
+  const begin = data.begin
+  const setDiamondPositions = () => {
+    const times = data.keyTimes.map(kt => begin + kt * dur)
+    diamondEls.forEach((el, i) => { el.style.left = (times[i] * pxPerSec) + 'px' })
+    times.forEach((t, i) => {
+      if (i >= segments.length) return
+      const segment = segments[i]
+      const left = Math.max(0, t)
+      const right = Math.min(timeline.duration || times[i + 1], times[i + 1])
+      segment.style.left = (left * pxPerSec) + 'px'
+      segment.style.width = Math.max(0, (right - left) * pxPerSec) + 'px'
+    })
+  }
+  const move = ev => {
+    const deltaSeconds = (ev.clientX - startX) / pxPerSec
+    const nextT = Math.max(lo, Math.min(hi, startT + deltaSeconds / dur))
+    data.keyTimes[kfIndex] = nextT
+    writeTrackData(freshAnim, data)
+    freshEntry.animations[animIndex] = serializeAnimationElement(freshAnim)
+    setDiamondPositions()
+  }
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+    commitAnimationChange({ refreshPanel: true })
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+function beginRulerScrub(event) {
+  if (!(timeline.duration > 0)) return
+  event.preventDefault()
+  const ruler = rtlRuler
+  pausePlayback()
+  if (!timeline.preview) setPreviewVisible(true)
+  const seekFromEvent = ev => {
+    const rect = ruler.getBoundingClientRect()
+    const t = Math.max(0, Math.min(timeline.duration,
+      (ev.clientX - rect.left) / timelinePxPerSec))
+    seekTimeline(t)
+  }
+  seekFromEvent(event)
+  const move = ev => seekFromEvent(ev)
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+rtlRuler.addEventListener('pointerdown', beginRulerScrub)
+zoomInput.addEventListener('input', () => {
+  timelineZoom = Math.max(0.5, Math.min(3, parseFloat(zoomInput.value) || 1))
+  renderTimeline()
+})
+showAllCheck.addEventListener('change', () => {
+  showAllTracks = showAllCheck.checked
+  renderTimeline()
+})
 
 // --- Transport events --------------------------------------------------------
 
@@ -1238,20 +1771,17 @@ restartBtn.addEventListener('click', () => {
 previewToggleBtn.addEventListener('click', () => {
   setPreviewVisible(!timeline.preview)
 })
-scrub.addEventListener('input', () => {
-  if (!(timeline.duration > 0)) return
-  pausePlayback()
-  if (!timeline.preview) setPreviewVisible(true)
-  seekTimeline(parseFloat(scrub.value) / 1000)
-})
 loopCheck.addEventListener('change', () => {
   if (loopCheck.checked && timeline.time >= timeline.duration) seekTimeline(0)
 })
-for (const element of [timelineBar, previewPane, animPanel]) {
+for (const element of [timelineBar, previewPane, animPanel, elementsPanel]) {
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'keyup']) {
     element.addEventListener(type, event => event.stopPropagation())
   }
 }
+window.addEventListener('resize', () => {
+  if (!timelineBar.hidden) renderTimeline()
+})
 
 // --- Live load / save --------------------------------------------------------
 
@@ -1264,9 +1794,6 @@ async function loadLive() {
   const prepared = prepareForEditor(rawSvg)
   editor.loadSvgString(prepared.editorSvg, {noAlert: true})
   liveReady = true
-  // SVG-Edit's sanitizer strips some root attributes (notably fill="none" on <svg>);
-  // put the original values back on the live editor DOM so the canvas preview matches
-  // the animation's base appearance and stays consistent with the saved output.
   const loadedContent = getEditorCanvas()?.getSvgContent?.()
   if (loadedContent) {
     for (const [name, value] of Object.entries(originalRootAttrs)) {
@@ -1279,19 +1806,16 @@ async function loadLive() {
   refreshLatestMergedFromEditor()
   const canvas = getEditorCanvas()
   if (canvas && liveReady) {
-    // Start from the merged serialization of the loaded document so opening the editor
-    // does not immediately rewrite the file (and so animated elements are included).
     try {
       const raw = snapshotCanvas(canvas)
       if (raw != null) lastSvg = mergeAnimations(raw)
     } catch (_) {}
   }
   refreshAnimationPanel()
+  renderElementsList()
+  renderTimeline()
 }
 
-// Serialize a cleaned clone of #svgcontent without touching the live canvas.
-// Used while SVG-Edit is in an active editing mode whose canvas state must not
-// be cleared (getSvgString() calls pathActions.clear()).
 function snapshotContent(canvas) {
   const content = typeof canvas.getSvgContent === 'function' ? canvas.getSvgContent() : null
   if (!content) return null
@@ -1322,10 +1846,7 @@ function snapshotContent(canvas) {
 
 function snapshotCanvas(canvas) {
   const mode = typeof canvas.getMode === 'function' ? canvas.getMode() : ''
-  // While the pen/path tool is active the path is only a preview; it becomes a
-  // real element once finished, and getSvgString() would discard it.
   if (mode === 'path') return null
-  // In node-edit or text-edit mode getSvgString() exits the mode via clear().
   if (mode === 'pathedit' || mode === 'textedit') return snapshotContent(canvas)
   return canvas.getSvgString()
 }
@@ -1380,7 +1901,6 @@ window.addEventListener('pointerdown', () => { pointerDown = true }, true)
 window.addEventListener('pointerup', () => {
   pointerDown = false
   requestPush(90)
-  if (!animPanel.hidden) setTimeout(refreshAnimationPanel, 0)
 }, true)
 window.addEventListener('pointercancel', () => {
   pointerDown = false
@@ -1401,13 +1921,19 @@ editor.ready(() => {
   if (canvas) {
     canvas.bind('changed', () => {
       requestPush(90)
-      if (!animPanel.hidden) refreshAnimationPanel()
+      if (liveReady) {
+        renderElementsList()
+      }
     })
     canvas.bind('updateCanvas', () => requestPush(90))
-    canvas.bind('selected', () => refreshAnimationPanel())
+    canvas.bind('selected', () => {
+      if (!liveReady) return
+      refreshAnimationPanel()
+      renderElementsList()
+      renderTimeline()
+    })
   }
   document.addEventListener('modeChange', () => requestPush(90))
-  // Fallback for edits that only emit DOM changes (node drag, typing, ...).
   setInterval(() => { if (pending) pushLive() }, 300)
   loadLive().catch(() => {})
 })
