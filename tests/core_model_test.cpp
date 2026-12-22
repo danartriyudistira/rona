@@ -297,13 +297,38 @@ TEST_CASE("modulation modes evaluate deterministically") {
     REQUIRE(envelopeValue(config, 0.25) == Catch::Approx(0.0f));
     REQUIRE(envelopeValue(config, -1.0) == Catch::Approx(0.0f));
 
-    // FFT uses the selected band and gain.
+    // FFT uses the selected band and gain, and sweeps the modulation range directly so a
+    // slice at base=1.0 (e.g. opacity 100%) still moves with the audio.
     config.mode = ModMode::CompositionFft;
     config.band = 1;
     config.gain = 2.0f;
     config.polarity = ModPolarity::Unipolar;
+    config.base = 1.0f;
+    config.modMin = 0.0f;
+    config.modMax = 1.0f;
+    config.depth = 1.0f;
     context.compositionFft = {0.1f, 0.2f, 0.3f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.4f));
+    config.mode = ModMode::ClipFft;
+    config.band = 2;
+    config.gain = 1.0f;
+    context.clipFft = {0.5f, 0.6f, 0.7f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.7f));
+    // Bipolar FFT centres the modulation range around its midpoint.
+    config.polarity = ModPolarity::Bipolar;
+    context.clipFft = {0.0f, 1.0f, 0.5f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    context.clipFft = {0.0f, 1.0f, 1.0f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+    context.clipFft = {0.0f, 1.0f, 0.0f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.0f));
+    config.polarity = ModPolarity::Unipolar;
+    context.compositionFft = {0.3f, 0.2f, 0.1f};
+    config.mode = ModMode::ExternalFft;
+    config.band = 0;
+    context.externalFft = {0.9f, 0.0f, 0.0f};
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.9f));
+    config.base = 0.5f;
 
     // Clip Position and CrossFader Phase follow their 0..1 progress window.
     config.mode = ModMode::ClipPosition;
@@ -429,7 +454,8 @@ TEST_CASE("modulation config round-trips through JSON") {
     const auto evaluated = evaluateEffectChain({fxBack}, ctx);
     REQUIRE(evaluated.size() == 1);
     REQUIRE(evaluated[0].params.at("intensity").value > 0.5f);
-    REQUIRE(evaluated[0].mix.value == Catch::Approx(0.8f));
+    // FFT sweeps the modulation range directly: band Low at 0.6 -> mix 0.6 regardless of base.
+    REQUIRE(evaluated[0].mix.value == Catch::Approx(0.6f));
 }
 
 TEST_CASE("autopilot picks the expected column") {

@@ -384,10 +384,13 @@ float evaluateModulation(const ModConfig& config, const ModContext& context) {
         return clampRange(mapped, config.min, config.max);
     }
 
-    if (config.mode == ModMode::Timeline || config.mode == ModMode::BpmSync) {
-        // Timeline and BPM Sync sweep the modulation range itself (handles modMin..modMax)
-        // from 0..100%, independent of the base handle, so they visibly cycle across the
-        // slider even when the base sits at the top or bottom. Bipolar centres the sweep.
+    if (config.mode == ModMode::Timeline || config.mode == ModMode::BpmSync ||
+        config.mode == ModMode::ExternalFft || config.mode == ModMode::CompositionFft ||
+        config.mode == ModMode::ClipFft) {
+        // Timeline, BPM Sync and the 0..1 FFT sources sweep the modulation range itself
+        // (handles modMin..modMax), independent of the base handle, so they visibly move
+        // across the slider even when the base sits at the top or bottom. Bipolar centres
+        // the sweep around the midpoint.
         const float low = std::min(config.modMin, config.modMax);
         const float high = std::max(config.modMin, config.modMax);
         const float span = high - low;
