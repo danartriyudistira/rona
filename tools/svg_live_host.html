@@ -17,10 +17,13 @@
     border: 1px solid #2c343d; background: #171c21; color: #dfe7ec;
     font: 12px system-ui, "Segoe UI", sans-serif; cursor: pointer;
   }
-  .rona-btn:hover { border-color: #80ffd2; color: #80ffd2; }
+  .rona-btn:hover:not(:disabled) { border-color: #80ffd2; color: #80ffd2; }
+  .rona-btn:disabled { opacity: 0.4; cursor: default; }
   .rona-btn.primary { border-color: #3f8f7b; color: #80ffd2; background: #12201c; }
-  #rona-anim-scrub { flex: 1; min-width: 120px; accent-color: #80ffd2; cursor: pointer; }
-  #rona-anim-time { min-width: 120px; text-align: right; color: #80ffd2;
+  .rona-btn.active { border-color: #80ffd2; color: #80ffd2; background: #15231f; }
+  #rona-anim-scrub { flex: 1; min-width: 110px; accent-color: #80ffd2; cursor: pointer; }
+  #rona-anim-scrub:disabled { opacity: 0.35; }
+  #rona-anim-time { min-width: 112px; text-align: right; color: #80ffd2;
     font-variant-numeric: tabular-nums; white-space: nowrap; }
   #rona-anim-info { color: #8a94a2; font-size: 11px; white-space: nowrap; }
   #rona-timeline label { display: flex; align-items: center; gap: 4px; color: #aab4c0;
@@ -40,11 +43,82 @@
     background: rgba(10, 14, 18, 0.78); color: #80ffd2; font: 600 10px system-ui,
     "Segoe UI", sans-serif; letter-spacing: 0.08em; pointer-events: none;
   }
+  #rona-anim-panel {
+    position: fixed; top: 0; right: 0; bottom: 54px; width: min(340px, 92vw);
+    z-index: 2147482900; background: #111417; border-left: 1px solid #2b3138;
+    box-sizing: border-box; overflow-y: auto; user-select: none;
+    font: 11px/1.35 system-ui, "Segoe UI", sans-serif; color: #cfd8e2;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  }
+  #rona-anim-panel[hidden] { display: none; }
+  .rap-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
+    justify-content: space-between; padding: 8px 10px; background: #151a1f;
+    border-bottom: 1px solid #2b3138; font-size: 12px; font-weight: 700; color: #f0f4f8; }
+  .rap-head .rona-btn { height: 24px; min-width: 26px; padding: 0 7px; }
+  .rap-section { padding: 9px 10px; border-bottom: 1px solid #222a31; }
+  .rap-title { font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+    color: #7f8b99; text-transform: uppercase; margin-bottom: 6px; }
+  .rap-hint { color: #8a94a2; font-size: 10px; padding: 8px 10px 0; }
+  .rap-selected { color: #80ffd2; font-size: 11px; padding: 8px 10px 0; word-break: break-word; }
+  .rap-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .rap-presets .rona-btn { height: 26px; font-size: 11px; padding: 0 6px; }
+  .rap-track { display: flex; align-items: center; gap: 6px; padding: 5px 7px;
+    margin-bottom: 4px; border: 1px solid #252d35; border-radius: 4px;
+    background: #151b20; cursor: pointer; }
+  .rap-track:hover { border-color: #4a5a68; }
+  .rap-track.active { border-color: #80ffd2; background: #15231f; }
+  .rap-track-name { flex: 1; color: #dfe7ec; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  .rap-track-meta { color: #8a94a2; font-size: 10px; white-space: nowrap; }
+  .rap-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .rap-row > label { width: 64px; flex: none; color: #8a94a2; }
+  .rap-row input[type=number], .rap-row input[type=text], .rap-row select,
+  .rap-row textarea {
+    flex: 1; min-width: 0; background: #0d1115; color: #e2e9ef;
+    border: 1px solid #2c343d; border-radius: 3px; padding: 3px 5px;
+    font: 11px system-ui, "Segoe UI", sans-serif; box-sizing: border-box;
+  }
+  .rap-row input:disabled { opacity: 0.5; }
+  .rap-row .rap-unit { color: #8a94a2; width: 12px; flex: none; }
+  .rap-kf { display: grid; grid-template-columns: 22px 70px 1fr 24px; gap: 4px;
+    align-items: center; margin-bottom: 4px; }
+  .rap-kf input[type=number], .rap-kf input[type=text], .rap-kf textarea {
+    width: 100%; min-width: 0; background: #0d1115; color: #e2e9ef;
+    border: 1px solid #2c343d; border-radius: 3px; padding: 3px 4px;
+    font: 10px/1.3 system-ui, "Segoe UI", sans-serif; box-sizing: border-box;
+  }
+  .rap-kf textarea { resize: vertical; min-height: 34px; }
+  .rap-kf input:disabled { opacity: 0.55; }
+  .rap-kf-index { color: #7f8b99; text-align: right; font-variant-numeric: tabular-nums; }
+  .rap-mini-btn { height: 22px; min-width: 22px; padding: 0 4px; border-radius: 3px;
+    border: 1px solid #2c343d; background: #171c21; color: #cfd8e2; cursor: pointer;
+    font: 11px system-ui, "Segoe UI", sans-serif; }
+  .rap-mini-btn:hover:not(:disabled) { border-color: #80ffd2; color: #80ffd2; }
+  .rap-mini-btn:disabled { opacity: 0.35; cursor: default; }
+  .rap-kf-head { display: grid; grid-template-columns: 22px 70px 1fr 24px; gap: 4px;
+    color: #7f8b99; font-size: 9px; margin-bottom: 4px; }
+  .rap-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .rap-note { color: #8a94a2; font-size: 10px; margin: 4px 0 6px; }
 </style></head>
 <body style="margin:0"><div id="container"></div>
 <div id="rona-anim-preview" hidden>
   <div id="rona-anim-badge">ANIMATION PREVIEW</div>
   <div id="rona-anim-mount"></div>
+</div>
+<div id="rona-anim-panel" hidden>
+  <div class="rap-head"><span>SVG Animation</span>
+    <button type="button" id="rap-close" class="rona-btn" title="Close animation panel">&times;</button>
+  </div>
+  <div id="rap-selection" class="rap-hint">Select an object on the canvas.</div>
+  <div class="rap-section">
+    <div class="rap-title">Add animation preset</div>
+    <div id="rap-presets" class="rap-presets"></div>
+  </div>
+  <div class="rap-section">
+    <div class="rap-title">Animations <span id="rap-count"></span></div>
+    <div id="rap-tracks"></div>
+  </div>
+  <div id="rap-editor" class="rap-section" hidden></div>
 </div>
 <div id="rona-timeline" hidden>
   <button type="button" id="rona-anim-play" class="rona-btn primary" title="Play / pause animation">&#9654; Play</button>
@@ -53,7 +127,8 @@
   <input type="range" id="rona-anim-scrub" min="0" max="4000" step="1" value="0"
          aria-label="Animation timeline">
   <span id="rona-anim-time">0.00 / 0.00 s</span>
-  <span id="rona-anim-info"></span>
+  <span id="rona-anim-info">No animations</span>
+  <button type="button" id="rona-anim-panel-toggle" class="rona-btn" title="Open animation tracks and presets">Animations</button>
   <button type="button" id="rona-anim-edit" class="rona-btn" title="Toggle animation preview">Preview</button>
 </div>
 <script type="module">
@@ -86,12 +161,13 @@ let pushTimer = 0
 
 // SMIL animation preservation: SVG-Edit's sanitizer drops <animate>/<animateTransform>,
 // so we strip them from the copy given to the editor, tag their parent elements with
-// data-rona-anim="...", and merge the original animation nodes back into every save.
+// data-rona-anim="...", and merge the animation nodes back into every save.
 // The tags survive SVG-Edit's sanitizer (data-* attributes are allowed) so moving,
 // resizing, recoloring or regrouping an animated element keeps its animation attached.
 let animationStore = []
 let originalRootAttrs = {}
 let latestMergedSvg = ''
+let nextAnimTag = 0
 
 const container = document.getElementById('container')
 const timelineBar = document.getElementById('rona-timeline')
@@ -104,6 +180,14 @@ const scrub = document.getElementById('rona-anim-scrub')
 const timeLabel = document.getElementById('rona-anim-time')
 const infoLabel = document.getElementById('rona-anim-info')
 const previewToggleBtn = document.getElementById('rona-anim-edit')
+const panelToggleBtn = document.getElementById('rona-anim-panel-toggle')
+const animPanel = document.getElementById('rona-anim-panel')
+const rapClose = document.getElementById('rap-close')
+const rapSelection = document.getElementById('rap-selection')
+const rapPresets = document.getElementById('rap-presets')
+const rapCount = document.getElementById('rap-count')
+const rapTracks = document.getElementById('rap-tracks')
+const rapEditor = document.getElementById('rap-editor')
 
 const timeline = {
   duration: 0,
@@ -130,23 +214,29 @@ function parseClockValue(raw) {
   return Number.isFinite(value) ? value * scale : 0
 }
 
+function computeDurationFromElement(anim) {
+  const dur = parseClockValue(anim.getAttribute('dur'))
+  if (!(dur > 0)) return null
+  const begin = parseClockValue(anim.getAttribute('begin'))
+  let total = dur
+  const repeat = (anim.getAttribute('repeatCount') || '').trim()
+  if (repeat && repeat !== 'indefinite') {
+    const n = parseFloat(repeat)
+    if (Number.isFinite(n) && n > 0) total = dur * n
+  }
+  return { begin, dur, end: begin + total }
+}
+
 function computeTimelineInfo(doc) {
   let duration = 0
   let count = 0
   const animations = doc.querySelectorAll(
     'animate, animateTransform, animateMotion, animateColor, set')
   for (const anim of animations) {
-    const dur = parseClockValue(anim.getAttribute('dur'))
-    if (!(dur > 0)) continue
+    const info = computeDurationFromElement(anim)
+    if (!info) continue
     count++
-    const begin = parseClockValue(anim.getAttribute('begin'))
-    let total = dur
-    const repeat = (anim.getAttribute('repeatCount') || '').trim()
-    if (repeat && repeat !== 'indefinite') {
-      const n = parseFloat(repeat)
-      if (Number.isFinite(n) && n > 0) total = dur * n
-    }
-    duration = Math.max(duration, begin + total)
+    duration = Math.max(duration, info.end)
   }
   return { duration, count }
 }
@@ -154,6 +244,7 @@ function computeTimelineInfo(doc) {
 function prepareForEditor(rawSvg) {
   animationStore = []
   originalRootAttrs = {}
+  nextAnimTag = 0
   const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml')
   if (doc.querySelector('parsererror') || !doc.documentElement) {
     return { editorSvg: rawSvg, duration: 0, count: 0 }
@@ -176,6 +267,7 @@ function prepareForEditor(rawSvg) {
     for (const child of [...element.children]) walk(child)
   }
   if (editableDoc.documentElement) walk(editableDoc.documentElement)
+  nextAnimTag = counter
   return {
     editorSvg: new XMLSerializer().serializeToString(editableDoc),
     duration: info.duration,
@@ -228,6 +320,12 @@ function getEditorCanvas() {
   return editor.svgCanvas || editor.canvas
 }
 
+function getSelectedElement() {
+  const canvas = getEditorCanvas()
+  const selected = canvas?.getSelectedElements?.() || []
+  return selected.find(element => element && element.nodeType === 1) || null
+}
+
 function refreshLatestMergedFromEditor() {
   const canvas = getEditorCanvas()
   if (!canvas) return
@@ -245,6 +343,11 @@ function formatTime(seconds) {
   return Number(seconds || 0).toFixed(2)
 }
 
+function formatNumber(value, decimals = 3) {
+  if (!Number.isFinite(value)) return '0'
+  return String(Number(value.toFixed(decimals)))
+}
+
 function updateTimelineUi() {
   const duration = timeline.duration
   const maxMs = Math.max(1, Math.round(duration * 1000))
@@ -254,6 +357,32 @@ function updateTimelineUi() {
     if (Number(scrub.value) !== value) scrub.value = String(value)
   }
   timeLabel.textContent = formatTime(timeline.time) + ' / ' + formatTime(duration) + ' s'
+}
+
+function updateTimelineDuration() {
+  let duration = 0
+  let count = 0
+  for (const entry of animationStore) {
+    for (const raw of entry.animations) {
+      const anim = parseAnimationElement(raw)
+      if (!anim) continue
+      const info = computeDurationFromElement(anim)
+      if (!info) continue
+      count++
+      duration = Math.max(duration, info.end)
+    }
+  }
+  timeline.duration = duration > 0 ? duration : 0
+  timeline.animationCount = count
+  if (timeline.time > timeline.duration) timeline.time = timeline.duration
+  const active = timeline.duration > 0
+  playBtn.disabled = !active
+  restartBtn.disabled = !active
+  scrub.disabled = !active
+  infoLabel.textContent = count > 0
+    ? count + ' anim \u00b7 ' + formatTime(timeline.duration) + ' s'
+    : 'No animations'
+  updateTimelineUi()
 }
 
 function applyPreviewTime() {
@@ -333,6 +462,7 @@ function setPreviewVisible(visible) {
       timeline.preview = true
       previewPane.hidden = false
       previewToggleBtn.textContent = 'Edit SVG'
+      previewToggleBtn.classList.add('active')
       mountPreview()
     } else {
       applyPreviewTime()
@@ -341,31 +471,761 @@ function setPreviewVisible(visible) {
     timeline.preview = false
     previewPane.hidden = true
     previewToggleBtn.textContent = 'Preview'
+    previewToggleBtn.classList.remove('active')
     pausePlayback()
     previewMount.innerHTML = ''
     previewSvg = null
   }
 }
 
-function setupTimeline(duration, count) {
-  timeline.duration = duration > 0 ? duration : 0
-  timeline.animationCount = count || 0
+function setupTimeline() {
   timeline.time = 0
   pausePlayback()
   setPreviewVisible(false)
-  if (timeline.duration > 0) {
-    timelineBar.hidden = false
-    container.style.height = 'calc(100vh - 54px)'
-    infoLabel.textContent = timeline.animationCount + ' anim \u00b7 ' +
-      formatTime(timeline.duration) + ' s'
-    updateTimelineUi()
-    setTimeout(() => window.dispatchEvent(new Event('resize')), 0)
-  } else {
-    timelineBar.hidden = true
-    container.style.height = '100vh'
-    updateTimelineUi()
+  timelineBar.hidden = false
+  container.style.height = 'calc(100vh - 54px)'
+  updateTimelineDuration()
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 0)
+}
+
+// --- Animation model helpers -------------------------------------------------
+
+function parseAnimationElement(raw) {
+  const wrapper = new DOMParser().parseFromString(
+    '<svg xmlns="http://www.w3.org/2000/svg">' + raw + '</svg>', 'image/svg+xml')
+  if (wrapper.querySelector('parsererror')) return null
+  const el = wrapper.documentElement?.firstElementChild
+  return el && el.namespaceURI === 'http://www.w3.org/2000/svg' ? el : null
+}
+
+function serializeAnimationElement(el) {
+  return new XMLSerializer().serializeToString(el)
+    .replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+}
+
+function createAnimationElement(tag, attrs) {
+  const doc = new DOMParser().parseFromString(
+    '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'image/svg+xml')
+  const el = doc.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value))
+  return el
+}
+
+function getStoreEntryByTag(tag) {
+  return animationStore.find(entry => entry.tag === tag) || null
+}
+
+function ensureStoreEntryForElement(element) {
+  let tag = element.getAttribute('data-rona-anim')
+  let entry = tag ? getStoreEntryByTag(tag) : null
+  if (entry) return entry
+  tag = 'a' + (++nextAnimTag)
+  element.setAttribute('data-rona-anim', tag)
+  entry = { tag, animations: [] }
+  animationStore.push(entry)
+  return entry
+}
+
+function splitValues(raw) {
+  return (raw || '').split(';').map(part => part.trim()).filter(part => part.length > 0)
+}
+
+function parseKeyTimes(raw, count) {
+  const parsed = []
+  for (const part of (raw || '').split(/[;\s]+/)) {
+    if (!part) continue
+    const value = parseFloat(part)
+    if (Number.isFinite(value)) parsed.push(value)
+  }
+  if (parsed.length !== count) {
+    return Array.from({ length: count }, (_, i) => count > 1 ? i / (count - 1) : 0)
+  }
+  for (let i = 1; i < parsed.length; i++) {
+    parsed[i] = Math.max(parsed[i], parsed[i - 1])
+  }
+  return parsed
+}
+
+function normalizeSplines(splines, count) {
+  const out = []
+  for (let i = 0; i < count; i++) {
+    out.push(splines[i] || '0 0 1 1')
+  }
+  return out
+}
+
+function readTrackData(el) {
+  const dur = Math.max(0.001, parseClockValue(el.getAttribute('dur')) || timeline.duration || 1)
+  const values = splitValues(el.getAttribute('values'))
+  const valueCount = Math.max(1, values.length)
+  const keyTimes = parseKeyTimes(el.getAttribute('keyTimes'), valueCount)
+  let splines = (el.getAttribute('keySplines') || '').split(';')
+    .map(part => part.trim()).filter(Boolean)
+  splines = normalizeSplines(splines, Math.max(0, valueCount - 1))
+  const calcMode = (el.getAttribute('calcMode') || 'linear').toLowerCase()
+  return {
+    dur,
+    begin: parseClockValue(el.getAttribute('begin')),
+    values: values.length ? values : [el.getAttribute('from') || el.getAttribute('to') || ''],
+    keyTimes,
+    splines,
+    calcMode,
+    repeatInfinite: (el.getAttribute('repeatCount') || '').trim() === 'indefinite',
+    repeatCount: (() => {
+      const raw = (el.getAttribute('repeatCount') || '').trim()
+      if (!raw || raw === 'indefinite') return 1
+      const n = parseFloat(raw)
+      return Number.isFinite(n) && n > 0 ? n : 1
+    })(),
   }
 }
+
+function writeTrackData(el, data) {
+  el.setAttribute('values', data.values.join('; '))
+  el.setAttribute('keyTimes', data.keyTimes.map(t => formatNumber(t, 5)).join('; '))
+  el.setAttribute('dur', formatNumber(data.dur) + 's')
+  if (data.calcMode === 'spline') {
+    el.setAttribute('calcMode', 'spline')
+    el.setAttribute('keySplines',
+      normalizeSplines(data.splines, Math.max(0, data.values.length - 1)).join('; '))
+  } else {
+    el.setAttribute('calcMode', data.calcMode === 'discrete' ? 'discrete' : 'linear')
+    el.removeAttribute('keySplines')
+  }
+}
+
+function trackKind(el) {
+  const name = el.localName
+  if (name === 'animateTransform') {
+    return { kind: 'transform', type: (el.getAttribute('type') || 'translate').trim() }
+  }
+  if (name === 'animate') {
+    const attribute = (el.getAttribute('attributeName') || '').trim()
+    if (attribute === 'd') return { kind: 'path', type: 'd' }
+    return { kind: 'numeric', type: attribute || 'value' }
+  }
+  return { kind: 'other', type: name }
+}
+
+function trackLabel(el) {
+  const { kind, type } = trackKind(el)
+  if (kind === 'transform') return 'Transform \u00b7 ' + type
+  if (kind === 'path') return 'Path morph (d)'
+  if (kind === 'numeric') return 'Animate \u00b7 ' + type
+  return type || 'animation'
+}
+
+const EASING_PRESETS = {
+  linear: null,
+  easeInOut: '0.42 0 0.58 1',
+  easeOut: '0 0 0.58 1',
+  easeIn: '0.42 0 1 1',
+}
+
+function easingKeyFor(el) {
+  if ((el.getAttribute('calcMode') || 'linear').toLowerCase() !== 'spline') return 'linear'
+  const splines = (el.getAttribute('keySplines') || '').split(';')
+    .map(part => part.trim()).filter(Boolean)
+  if (!splines.length) return 'linear'
+  const canonical = splines.map(part => part.split(/[\s,]+/).filter(Boolean)
+    .map(v => formatNumber(parseFloat(v), 3)).join(' '))
+  if (canonical.every(part => part === '0 0 1 1')) return 'linear'
+  for (const [key, value] of Object.entries(EASING_PRESETS)) {
+    if (!value) continue
+    const norm = value.split(/\s+/).map(v => formatNumber(parseFloat(v), 3)).join(' ')
+    if (canonical.every(part => part === norm)) return key
+  }
+  return 'custom'
+}
+
+function parseTransformNumbers(text) {
+  return (String(text || '').replace(/,/g, ' ').match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [])
+    .map(v => parseFloat(v)).filter(v => Number.isFinite(v))
+}
+
+function isCommandChar(ch) {
+  return 'MmLlHhVvCcSsQqTtAaZz'.includes(ch)
+}
+
+function tokenizePathData(text) {
+  return String(text || '').match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || []
+}
+
+function interpolateValue(kind, type, aText, bText, fraction) {
+  const f = Math.max(0, Math.min(1, fraction))
+  if (kind === 'path') {
+    const a = tokenizePathData(aText)
+    const b = tokenizePathData(bText)
+    if (!a.length || a.length !== b.length) return aText
+    const out = []
+    for (let i = 0; i < a.length; i++) {
+      if (isCommandChar(a[i][0]) || isCommandChar(b[i][0])) {
+        if (a[i] !== b[i]) return aText
+        out.push(a[i])
+      } else {
+        const av = parseFloat(a[i])
+        const bv = parseFloat(b[i])
+        if (!Number.isFinite(av) || !Number.isFinite(bv)) return aText
+        out.push(formatNumber(av + (bv - av) * f, 3))
+      }
+    }
+    return out.join(' ')
+  }
+  const a = parseTransformNumbers(aText)
+  const b = parseTransformNumbers(bText)
+  if (!a.length || a.length !== b.length) return aText
+  return a.map((value, i) => formatNumber(value + (b[i] - value) * f, 3)).join(' ')
+}
+
+// --- Presets -----------------------------------------------------------------
+
+function elementCenter(el) {
+  try {
+    const bb = el.getBBox()
+    if (bb && Number.isFinite(bb.x) && Number.isFinite(bb.y) &&
+        Number.isFinite(bb.width) && Number.isFinite(bb.height)) {
+      return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }
+    }
+  } catch (_) {}
+  const viewBox = getEditorCanvas()?.getSvgContent?.()?.getAttribute('viewBox') || ''
+  const nums = viewBox.trim().split(/[\s,]+/).map(Number).filter(Number.isFinite)
+  if (nums.length >= 4) return { x: nums[0] + nums[2] / 2, y: nums[1] + nums[3] / 2 }
+  return { x: 250, y: 250 }
+}
+
+function transformPreset(type, values, keyTimes, dur, easingSpline) {
+  const attrs = {
+    attributeName: 'transform',
+    type,
+    values: values.join('; '),
+    keyTimes: keyTimes.map(t => formatNumber(t, 5)).join('; '),
+    dur: formatNumber(dur) + 's',
+    begin: '0s',
+    repeatCount: 'indefinite',
+    fill: 'freeze',
+    calcMode: easingSpline ? 'spline' : 'linear',
+  }
+  if (easingSpline) {
+    attrs.keySplines = Array(Math.max(1, values.length - 1)).fill(easingSpline).join('; ')
+  }
+  return { tag: 'animateTransform', attrs }
+}
+
+function opacityPreset(values, keyTimes, dur, easingSpline) {
+  const attrs = {
+    attributeName: 'opacity',
+    values: values.join('; '),
+    keyTimes: keyTimes.map(t => formatNumber(t, 5)).join('; '),
+    dur: formatNumber(dur) + 's',
+    begin: '0s',
+    repeatCount: 'indefinite',
+    fill: 'freeze',
+    calcMode: easingSpline ? 'spline' : 'linear',
+  }
+  if (easingSpline) {
+    attrs.keySplines = Array(Math.max(1, values.length - 1)).fill(easingSpline).join('; ')
+  }
+  return { tag: 'animate', attrs }
+}
+
+const PRESETS = {
+  float: {
+    label: 'Float',
+    tip: 'Gerak naik-turun lembut',
+    build(el) {
+      return [transformPreset('translate', ['0 0', '0 -14', '0 0'], [0, 0.5, 1], 2.0,
+        '0.42 0 0.58 1')]
+    },
+  },
+  pulse: {
+    label: 'Pulse',
+    tip: 'Membesar-mengecil berdenyut',
+    build(el) {
+      return [transformPreset('scale', ['1 1', '1.08 1.08', '1 1'], [0, 0.5, 1], 1.4,
+        '0.42 0 0.58 1')]
+    },
+  },
+  spin: {
+    label: 'Spin',
+    tip: 'Berputar penuh mengelilingi pusat objek',
+    build(el) {
+      const c = elementCenter(el)
+      return [transformPreset('rotate',
+        [`0 ${formatNumber(c.x, 2)} ${formatNumber(c.y, 2)}`,
+         `360 ${formatNumber(c.x, 2)} ${formatNumber(c.y, 2)}`],
+        [0, 1], 4.0, null)]
+    },
+  },
+  wiggle: {
+    label: 'Wiggle',
+    tip: 'Goyang kiri-kanan',
+    build(el) {
+      const c = elementCenter(el)
+      const cx = formatNumber(c.x, 2)
+      const cy = formatNumber(c.y, 2)
+      return [transformPreset('rotate',
+        [`-6 ${cx} ${cy}`, `6 ${cx} ${cy}`, `-6 ${cx} ${cy}`],
+        [0, 0.5, 1], 0.8, '0.42 0 0.58 1')]
+    },
+  },
+  squash: {
+    label: 'Squash',
+    tip: 'Memantul squash & stretch',
+    build(el) {
+      return [transformPreset('scale',
+        ['1 1', '1.14 0.86', '1 1', '0.92 1.08', '1 1'],
+        [0, 0.3, 0.55, 0.8, 1], 1.2, '0.42 0 0.58 1')]
+    },
+  },
+  blink: {
+    label: 'Blink',
+    tip: 'Berkedip opacity',
+    build(el) {
+      return [opacityPreset(['1', '0.15', '1'], [0, 0.5, 1], 1.2, '0.42 0 0.58 1')]
+    },
+  },
+  fade: {
+    label: 'Fade',
+    tip: 'Fade in-out lembut',
+    build(el) {
+      return [opacityPreset(['0', '1', '0'], [0, 0.5, 1], 2.0, '0.42 0 0.58 1')]
+    },
+  },
+}
+
+function presetConflicts(existingEl, spec) {
+  if (spec.tag === 'animateTransform' && existingEl.localName === 'animateTransform') {
+    const existingType = (existingEl.getAttribute('type') || 'translate').trim()
+    return existingType === spec.attrs.type
+  }
+  if (spec.tag === 'animate' && existingEl.localName === 'animate') {
+    return (existingEl.getAttribute('attributeName') || '') === spec.attrs.attributeName
+  }
+  return false
+}
+
+function hasOtherTransformAnimation(entry, spec) {
+  return entry.animations.some(raw => {
+    const anim = parseAnimationElement(raw)
+    return anim && anim.localName === 'animateTransform' &&
+      (anim.getAttribute('type') || 'translate').trim() !== spec.attrs.type &&
+      !presetConflicts(anim, spec)
+  })
+}
+
+function applyPreset(name) {
+  const element = getSelectedElement()
+  const preset = PRESETS[name]
+  if (!element || !preset) return
+  const entry = ensureStoreEntryForElement(element)
+  const specs = preset.build(element)
+  for (const spec of specs) {
+    entry.animations = entry.animations.filter(raw => {
+      const existing = parseAnimationElement(raw)
+      return existing && !presetConflicts(existing, spec)
+    })
+    if (spec.tag === 'animateTransform' && hasOtherTransformAnimation(entry, spec)) {
+      spec.attrs.additive = 'sum'
+    }
+    entry.animations.push(serializeAnimationElement(
+      createAnimationElement(spec.tag, spec.attrs)))
+  }
+  selectedTrackIndex = Math.max(0, entry.animations.length - 1)
+  commitAnimationChange({ refreshPanel: true })
+}
+
+// --- Animation panel ---------------------------------------------------------
+
+let selectedTrackIndex = 0
+let lastSelectionKey = null
+let nextObjectKey = 0
+const objectKeys = new WeakMap()
+
+function selectionKey(element) {
+  if (!element) return null
+  if (!objectKeys.has(element)) objectKeys.set(element, ++nextObjectKey)
+  return objectKeys.get(element)
+}
+
+function makeEl(tag, props, ...children) {
+  const node = document.createElement(tag)
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue
+      if (key === 'text') node.textContent = String(value)
+      else if (key === 'class') node.className = value
+      else if (key === 'value') node.value = value
+      else if (key === 'disabled') node.disabled = !!value
+      else if (key === 'checked') node.checked = !!value
+      else if (key.startsWith('on') && typeof value === 'function') {
+        node.addEventListener(key.slice(2).toLowerCase(), value)
+      } else node.setAttribute(key, value === true ? '' : String(value))
+    }
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined) continue
+    node.append(child.nodeType ? child : document.createTextNode(String(child)))
+  }
+  return node
+}
+
+function elementLabel(element) {
+  if (!element) return 'None'
+  const tag = element.localName || 'element'
+  const id = element.id ? '#' + element.id : ''
+  return tag + id
+}
+
+function animatedAncestor(element) {
+  const canvas = getEditorCanvas()
+  const content = canvas?.getSvgContent?.()
+  let parent = element?.parentElement || null
+  while (parent && parent !== content && parent !== document.documentElement) {
+    if (parent.hasAttribute?.('data-rona-anim')) return parent
+    parent = parent.parentElement
+  }
+  return null
+}
+
+function mutateAnimation(entry, index, mutator, options = {}) {
+  const anim = parseAnimationElement(entry.animations[index])
+  if (!anim) return false
+  const result = mutator(anim)
+  if (result === false) return false
+  entry.animations[index] = serializeAnimationElement(anim)
+  commitAnimationChange({ refreshPanel: options.refreshPanel !== false })
+  return true
+}
+
+function commitAnimationChange({ refreshPanel = true } = {}) {
+  updateTimelineDuration()
+  if (timeline.preview) {
+    mountPreview()
+    applyPreviewTime()
+  }
+  updateTimelineUi()
+  if (refreshPanel) refreshAnimationPanel()
+  requestPush(0)
+}
+
+function buildTrackEditor(entry, index, element, animEl, data) {
+  rapEditor.innerHTML = ''
+  rapEditor.hidden = false
+  const kind = trackKind(animEl)
+  const easingKey = easingKeyFor(animEl)
+
+  rapEditor.append(makeEl('div', { class: 'rap-title', text: 'Edit: ' + trackLabel(animEl) }))
+
+  // Duration
+  const durInput = makeEl('input', {
+    type: 'number', min: '0.05', step: '0.05', value: formatNumber(data.dur, 2),
+    onchange: () => {
+      const value = parseFloat(durInput.value)
+      if (!Number.isFinite(value) || value < 0.05) return
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        next.dur = Math.max(0.05, value)
+        writeTrackData(anim, next)
+      })
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Duration' }), durInput, makeEl('span', { class: 'rap-unit', text: 's' })))
+
+  // Delay
+  const delayInput = makeEl('input', {
+    type: 'number', min: '0', step: '0.05', value: formatNumber(data.begin, 2),
+    onchange: () => {
+      const value = parseFloat(delayInput.value)
+      if (!Number.isFinite(value) || value < 0) return
+      mutateAnimation(entry, index, anim => {
+        anim.setAttribute('begin', formatNumber(value) + 's')
+      })
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Delay' }), delayInput, makeEl('span', { class: 'rap-unit', text: 's' })))
+
+  // Loop
+  const loopBox = makeEl('input', { type: 'checkbox', checked: data.repeatInfinite })
+  const countInput = makeEl('input', {
+    type: 'number', min: '1', step: '1', value: String(data.repeatCount),
+    disabled: data.repeatInfinite,
+    onchange: () => {
+      const value = Math.max(1, Math.round(parseFloat(countInput.value) || 1))
+      countInput.value = String(value)
+      mutateAnimation(entry, index, anim => {
+        anim.setAttribute('repeatCount', String(value))
+      })
+    },
+  })
+  loopBox.addEventListener('change', () => {
+    countInput.disabled = loopBox.checked
+    mutateAnimation(entry, index, anim => {
+      if (loopBox.checked) anim.setAttribute('repeatCount', 'indefinite')
+      else anim.setAttribute('repeatCount', String(Math.max(1, Math.round(parseFloat(countInput.value) || 1))))
+    })
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Loop' }),
+    makeEl('label', { style: 'width:auto;flex:none;color:#cfd8e2;' }, loopBox, ' Forever'),
+    countInput,
+    makeEl('span', { class: 'rap-unit', text: '\u00d7' })))
+
+  // Easing
+  const easingSelect = makeEl('select', {
+    onchange: () => {
+      const key = easingSelect.value
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        if (key === 'linear') {
+          next.calcMode = 'linear'
+        } else if (EASING_PRESETS[key]) {
+          next.calcMode = 'spline'
+          next.splines = Array(Math.max(0, next.values.length - 1)).fill(EASING_PRESETS[key])
+        } else {
+          return false
+        }
+        writeTrackData(anim, next)
+      })
+    },
+  })
+  const easingOptions = [
+    ['linear', 'Linear'], ['easeInOut', 'Ease In-Out'], ['easeOut', 'Ease Out'],
+    ['easeIn', 'Ease In'],
+  ]
+  if (easingKey === 'custom') easingOptions.push(['custom', 'Custom'])
+  for (const [key, label] of easingOptions) {
+    const option = makeEl('option', { value: key, text: label })
+    if (key === easingKey) option.selected = true
+    easingSelect.append(option)
+  }
+  if (easingKey === 'custom') easingSelect.disabled = false
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Easing' }), easingSelect))
+
+  // Keyframes
+  rapEditor.append(makeEl('div', { class: 'rap-title', style: 'margin-top:10px;',
+    text: 'Keyframes (' + data.values.length + ')' }))
+  rapEditor.append(makeEl('div', { class: 'rap-kf-head' },
+    makeEl('span', { text: '#' }), makeEl('span', { text: 'Time (s)' }),
+    makeEl('span', { text: kind.kind === 'path' ? 'Value (path d)' : 'Value' }),
+    makeEl('span', { text: '' })))
+
+  const kfRows = data.values.map((valueText, kfIndex) => {
+    const isFirst = kfIndex === 0
+    const isLast = kfIndex === data.values.length - 1
+    const timeInput = makeEl('input', {
+      type: 'number', min: '0', max: formatNumber(data.dur, 2), step: '0.01',
+      value: formatNumber(data.keyTimes[kfIndex] * data.dur, 2),
+      disabled: isFirst || isLast,
+      title: isFirst || isLast ? 'First/last keyframe is fixed at 0 / duration' : 'Keyframe time',
+      onchange: () => {
+        const raw = parseFloat(timeInput.value)
+        if (!Number.isFinite(raw)) return
+        mutateAnimation(entry, index, anim => {
+          const next = readTrackData(anim)
+          const lo = (next.keyTimes[kfIndex - 1] || 0) + 0.001
+          const hi = (next.keyTimes[kfIndex + 1] ?? 1) - 0.001
+          const t = Math.max(lo, Math.min(hi, raw / next.dur))
+          next.keyTimes[kfIndex] = t
+          writeTrackData(anim, next)
+        })
+      },
+    })
+    const isPath = kind.kind === 'path'
+    const valueInput = isPath
+      ? makeEl('textarea', { rows: '2', title: 'Keyframe value',
+          onchange: () => {
+            const nextText = valueInput.value.trim()
+            if (!nextText) { valueInput.value = valueText; return }
+            mutateAnimation(entry, index, anim => {
+              const next = readTrackData(anim)
+              next.values[kfIndex] = nextText
+              writeTrackData(anim, next)
+            }, { refreshPanel: false })
+            requestPush(0)
+          } })
+      : makeEl('input', { type: 'text', value: valueText, title: 'Keyframe value',
+          onchange: () => {
+            const nextText = valueInput.value.trim()
+            if (!nextText) { valueInput.value = valueText; return }
+            if (kind.kind === 'numeric' && !Number.isFinite(parseFloat(nextText))) {
+              valueInput.value = valueText
+              return
+            }
+            mutateAnimation(entry, index, anim => {
+              const next = readTrackData(anim)
+              next.values[kfIndex] = nextText
+              writeTrackData(anim, next)
+            }, { refreshPanel: false })
+            requestPush(0)
+          } })
+    valueInput.value = valueText
+    const removeBtn = makeEl('button', {
+      type: 'button', class: 'rap-mini-btn', text: '\u00d7',
+      title: isFirst || isLast ? 'First/last keyframe cannot be removed' : 'Remove keyframe',
+      disabled: isFirst || isLast,
+      onclick: () => {
+        mutateAnimation(entry, index, anim => {
+          const next = readTrackData(anim)
+          if (kfIndex <= 0 || kfIndex >= next.values.length - 1) return false
+          next.values.splice(kfIndex, 1)
+          next.keyTimes.splice(kfIndex, 1)
+          if (next.calcMode === 'spline') {
+            const splineIndex = Math.min(kfIndex, Math.max(0, next.splines.length - 1))
+            next.splines.splice(splineIndex, 1)
+          }
+          writeTrackData(anim, next)
+        })
+      },
+    })
+    return makeEl('div', { class: 'rap-kf' },
+      makeEl('span', { class: 'rap-kf-index', text: String(kfIndex + 1) }),
+      timeInput, valueInput, removeBtn)
+  })
+  for (const row of kfRows) rapEditor.append(row)
+
+  // Add keyframe at playhead
+  const addKfBtn = makeEl('button', {
+    type: 'button', class: 'rona-btn',
+    text: '+ Keyframe at ' + formatTime(timeline.time) + ' s',
+    title: 'Insert an interpolated keyframe at the timeline playhead',
+    onclick: () => {
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        const localTime = next.dur > 0 ? timeline.time % next.dur : 0
+        const t = Math.max(0, Math.min(1, localTime / next.dur))
+        if (next.keyTimes.some(existing => Math.abs(existing - t) < 0.01)) return false
+        let seg = 0
+        while (seg + 2 < next.keyTimes.length && t > next.keyTimes[seg + 1]) seg++
+        const t0 = next.keyTimes[seg]
+        const t1 = next.keyTimes[seg + 1] ?? 1
+        const f = t1 > t0 ? (t - t0) / (t1 - t0) : 0
+        const value = interpolateValue(kind.kind, kind.type, next.values[seg],
+          next.values[seg + 1] ?? next.values[seg], f)
+        next.keyTimes.splice(seg + 1, 0, t)
+        next.values.splice(seg + 1, 0, value)
+        if (next.calcMode === 'spline') {
+          const spline = next.splines[seg] || '0 0 1 1'
+          next.splines.splice(seg, 1, spline, spline)
+        }
+        writeTrackData(anim, next)
+      })
+    },
+  })
+  const removeAnimBtn = makeEl('button', {
+    type: 'button', class: 'rona-btn', text: 'Remove Animation',
+    title: 'Remove this animation from the selected object',
+    onclick: () => {
+      entry.animations.splice(index, 1)
+      if (!entry.animations.length) {
+        try { element.removeAttribute('data-rona-anim') } catch (_) {}
+        animationStore = animationStore.filter(item => item !== entry)
+      }
+      selectedTrackIndex = 0
+      commitAnimationChange({ refreshPanel: true })
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-actions' }, addKfBtn, removeAnimBtn))
+  rapEditor.append(makeEl('div', { class: 'rap-note',
+    text: 'Changes save automatically to the live SVG. First/last keyframes stay at 0 s and duration.' }))
+}
+
+function refreshAnimationPanel() {
+  if (!rapPresets) return
+  if (!rapPresets.children.length) {
+    for (const [name, preset] of Object.entries(PRESETS)) {
+      rapPresets.append(makeEl('button', {
+        type: 'button', class: 'rona-btn', text: preset.label, title: preset.tip,
+        'data-preset': name,
+        onclick: () => applyPreset(name),
+      }))
+    }
+  }
+  const element = getSelectedElement()
+  const key = selectionKey(element)
+  if (key !== lastSelectionKey) {
+    lastSelectionKey = key
+    selectedTrackIndex = 0
+  }
+  const presetButtons = [...rapPresets.querySelectorAll('button')]
+  if (!element) {
+    rapSelection.textContent = 'Select an object on the canvas.'
+    rapSelection.classList.add('rap-hint')
+    rapSelection.classList.remove('rap-selected')
+    rapCount.textContent = ''
+    rapTracks.innerHTML = ''
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+    for (const button of presetButtons) button.disabled = true
+    return
+  }
+  const entry = getStoreEntryByTag(element.getAttribute('data-rona-anim') || '')
+  const animations = entry ? entry.animations : []
+  const parsed = animations.map(raw => parseAnimationElement(raw))
+  const parentAnim = !animations.length ? animatedAncestor(element) : null
+  rapSelection.classList.remove('rap-hint')
+  rapSelection.classList.add('rap-selected')
+  rapSelection.textContent = 'Selected: ' + elementLabel(element) +
+    (animations.length ? '' : ' \u00b7 no animation yet')
+  if (parentAnim) {
+    rapSelection.append(' ', makeEl('button', {
+      type: 'button', class: 'rap-mini-btn', text: 'Edit parent animation',
+      title: 'Select the animated parent group',
+      onclick: () => {
+        getEditorCanvas()?.selectOnly?.([parentAnim], true)
+        refreshAnimationPanel()
+      },
+    }))
+  }
+  for (const button of presetButtons) button.disabled = false
+  rapCount.textContent = animations.length ? '(' + animations.length + ')' : ''
+  rapTracks.innerHTML = ''
+  if (!animations.length) {
+    rapTracks.append(makeEl('div', { class: 'rap-note',
+      text: 'Choose a preset above, or select an object that already has SMIL animation.' }))
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+    return
+  }
+  if (selectedTrackIndex < 0 || selectedTrackIndex >= animations.length) selectedTrackIndex = 0
+  animations.forEach((raw, index) => {
+    const anim = parsed[index]
+    if (!anim) return
+    const info = computeDurationFromElement(anim)
+    const durText = info ? formatTime(info.dur) + 's' : '?'
+    const row = makeEl('div', {
+      class: 'rap-track' + (index === selectedTrackIndex ? ' active' : ''),
+      onclick: () => {
+        selectedTrackIndex = index
+        refreshAnimationPanel()
+      },
+    },
+      makeEl('span', { class: 'rap-track-name', text: trackLabel(anim) }),
+      makeEl('span', { class: 'rap-track-meta', text: durText }))
+    rapTracks.append(row)
+  })
+  const selectedEl = parsed[selectedTrackIndex]
+  if (selectedEl) {
+    const data = readTrackData(selectedEl)
+    buildTrackEditor(entry, selectedTrackIndex, element, selectedEl, data)
+  } else {
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+  }
+}
+
+function setAnimationPanelVisible(visible) {
+  animPanel.hidden = !visible
+  panelToggleBtn.classList.toggle('active', visible)
+  if (visible) refreshAnimationPanel()
+}
+
+panelToggleBtn.addEventListener('click', () => setAnimationPanelVisible(animPanel.hidden))
+rapClose.addEventListener('click', () => setAnimationPanelVisible(false))
+
+// --- Transport events --------------------------------------------------------
 
 playBtn.addEventListener('click', () => {
   if (timeline.playing) pausePlayback()
@@ -387,11 +1247,13 @@ scrub.addEventListener('input', () => {
 loopCheck.addEventListener('change', () => {
   if (loopCheck.checked && timeline.time >= timeline.duration) seekTimeline(0)
 })
-for (const element of [timelineBar, previewPane]) {
+for (const element of [timelineBar, previewPane, animPanel]) {
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'keyup']) {
     element.addEventListener(type, event => event.stopPropagation())
   }
 }
+
+// --- Live load / save --------------------------------------------------------
 
 async function loadLive() {
   if (!file) return
@@ -413,7 +1275,7 @@ async function loadLive() {
       }
     }
   }
-  setupTimeline(prepared.duration, prepared.count)
+  setupTimeline()
   refreshLatestMergedFromEditor()
   const canvas = getEditorCanvas()
   if (canvas && liveReady) {
@@ -424,6 +1286,7 @@ async function loadLive() {
       if (raw != null) lastSvg = mergeAnimations(raw)
     } catch (_) {}
   }
+  refreshAnimationPanel()
 }
 
 // Serialize a cleaned clone of #svgcontent without touching the live canvas.
@@ -517,6 +1380,7 @@ window.addEventListener('pointerdown', () => { pointerDown = true }, true)
 window.addEventListener('pointerup', () => {
   pointerDown = false
   requestPush(90)
+  if (!animPanel.hidden) setTimeout(refreshAnimationPanel, 0)
 }, true)
 window.addEventListener('pointercancel', () => {
   pointerDown = false
@@ -535,8 +1399,12 @@ editor.ready(() => {
   }
   const canvas = editor.svgCanvas || editor.canvas
   if (canvas) {
-    canvas.bind('changed', () => requestPush(90))
+    canvas.bind('changed', () => {
+      requestPush(90)
+      if (!animPanel.hidden) refreshAnimationPanel()
+    })
     canvas.bind('updateCanvas', () => requestPush(90))
+    canvas.bind('selected', () => refreshAnimationPanel())
   }
   document.addEventListener('modeChange', () => requestPush(90))
   // Fallback for edits that only emit DOM changes (node drag, typing, ...).
