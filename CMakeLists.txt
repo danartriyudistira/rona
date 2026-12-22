@@ -158,6 +158,11 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/engine/native_audio.h
     src/nodes/runtime/node_graph_source.cpp
     src/nodes/runtime/node_graph_source.h
+    src/nodes/runtime/audio_runtime.cpp
+    src/nodes/runtime/audio_runtime.h
+    src/nodes/modules/audio/instrument/bassline_generator/bassline_runtime.cpp
+    src/nodes/modules/audio/instrument/bassline_generator/bassline_runtime.h
+    src/nodes/runtime/live_audio_telemetry.h
     src/nodes/modules/visual/particles/particle_pipeline.cpp
     src/nodes/modules/visual/particles/particle_pipeline.h
     src/nodes/modules/visual/source/particle_morph.cpp

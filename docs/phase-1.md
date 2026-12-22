@@ -3719,3 +3719,23 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 - Sisa untuk tahap berikutnya: memecah branch evaluator visual/audio dan audio plan di
   `nodes/runtime/node_graph_source.cpp` per modul (mulai dari audio instrument/FX,
   sequencer/MIDI, lalu visual source/FX), serta memecah `node_editor_window.cpp`.
+
+## Phase 4: ekstraksi modul node - tahap 2 (audio runtime & bassline module) - selesai
+
+- **Audio runtime dipisah dari `node_graph_source.cpp`** ke
+  `src/nodes/runtime/audio_runtime.{h,cpp}`: tipe `AudioNodeState`, `PreparedAudioPlan`,
+  `AudioOpKind`, `MidiStageKind`, `PreparedAudioOp`, `PreparedMidiStage`, serta
+  `prepareAudioPlan()` dan `renderAudioBlock()`.
+- `LiveAudioTelemetry` dipindah ke `src/nodes/runtime/live_audio_telemetry.h` agar dipakai
+  bersama runtime visual dan audio.
+- `node_graph_source.cpp` menyusut dari ~5270 menjadi ~3670 baris dan kini fokus pada
+  visual runtime + OBS source wrapper.
+- **Bassline Generator runtime module**: logika configure MIDI stage, op preparation,
+  evaluasi pattern, trigger/render sample, dan telemetry dipindah ke
+  `src/nodes/modules/audio/instrument/bassline_generator/bassline_runtime.{h,cpp}`.
+  Audio runtime hanya memanggil fungsi modul.
+- Verifikasi: build `rona-tests` dan `rona.exe` sukses; **6040 assertions / 104 test cases
+  lulus**; runtime demo bassline (`library/nodes/audio/instrument/bassline_generator/demo.rona`)
+  menghasilkan audio nonzero setelah trigger (peak 0.067 / rms 0.024 pada log uji).
+- Tahap berikutnya: ekstrak kelompok audio instrument/FX/utility lain dari `audio_runtime.cpp`
+  ke modul masing-masing, lalu sequencer/MIDI dan visual source/FX.
