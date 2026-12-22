@@ -25,7 +25,7 @@ if(MSVC AND RONA_NATIVE_OPT)
     )
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg Xml)
 qt_standard_project_setup()
 
 option(RONA_WITH_OBS "Link libobs from the vendored OBS runtime" ON)
@@ -158,6 +158,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/engine/native_audio.h
     src/nodes/runtime/node_graph_source.cpp
     src/nodes/runtime/node_graph_source.h
+    src/nodes/runtime/svg_animation.cpp
+    src/nodes/runtime/svg_animation.h
     src/nodes/runtime/audio_runtime.cpp
     src/nodes/runtime/audio_runtime.h
     src/nodes/modules/utility/audio_utility_runtime.cpp
@@ -230,7 +232,7 @@ endif()
 target_compile_definitions(rona PRIVATE
     RONA_VERSION="${PROJECT_VERSION}"
     RONA_GIT_COMMIT="${RONA_GIT_COMMIT}")
-target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg rona-core rona-audio)
+target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
     target_link_libraries(rona PRIVATE rona-asio-sdk)

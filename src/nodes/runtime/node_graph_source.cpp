@@ -32,8 +32,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QTransform>
-#include <QSvgRenderer>
 
+#include "nodes/runtime/svg_animation.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -128,76 +128,6 @@ QImage cachedPicture(const QString& path) {
     if (cache.size() > 8) cache.clear();
     cache.emplace(key, image);
     return image;
-}
-
-QImage cachedSvg(const QString& document, int width, int height, const QString& fit) {
-    static std::mutex cacheMutex;
-    static std::unordered_map<std::string, QImage> cache;
-    if (document.isEmpty() || width <= 0 || height <= 0) return QImage();
-    const std::string key = document.toStdString() + "|" + std::to_string(width) + "x" +
-                            std::to_string(height) + "|" + fit.toStdString();
-    std::lock_guard<std::mutex> lock(cacheMutex);
-    const auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
-    QSvgRenderer renderer(document.toUtf8());
-    if (!renderer.isValid()) return QImage();
-    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::transparent);
-    QPainter painter(&image);
-    const QRectF canvas(0.0, 0.0, width, height);
-    QRectF target = canvas;
-    if (fit != QStringLiteral("stretch")) {
-        const QRectF viewBox = renderer.viewBoxF();
-        const double sourceAspect = viewBox.height() > 0.0
-                                        ? viewBox.width() / viewBox.height()
-                                        : static_cast<double>(width) / height;
-        const double canvasAspect = static_cast<double>(width) / height;
-        const bool cover = fit == QStringLiteral("cover");
-        double targetWidth = width;
-        double targetHeight = height;
-        if ((sourceAspect > canvasAspect) == cover) {
-            targetHeight = height;
-            targetWidth = height * sourceAspect;
-        } else {
-            targetWidth = width;
-            targetHeight = width / sourceAspect;
-        }
-        target = QRectF((width - targetWidth) * 0.5, (height - targetHeight) * 0.5,
-                        targetWidth, targetHeight);
-    }
-    renderer.render(&painter, target);
-    if (cache.size() > 8) cache.clear();
-    cache.emplace(key, image);
-    return image;
-}
-
-QImage cachedSvgFile(const QString& path, int width, int height, const QString& fit) {
-    struct FileCache {
-        qint64 size = -1;
-        qint64 modified = -1;
-        QString document;
-    };
-    static std::mutex fileMutex;
-    static std::unordered_map<std::string, FileCache> files;
-    const QFileInfo info(path);
-    if (!info.exists() || !info.isFile()) return QImage();
-    const std::string key = path.toStdString();
-    QString document;
-    {
-        std::lock_guard<std::mutex> lock(fileMutex);
-        FileCache& cached = files[key];
-        const qint64 size = info.size();
-        const qint64 modified = info.lastModified().toMSecsSinceEpoch();
-        if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
-            QFile file(path);
-            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
-            cached.document = QString::fromUtf8(file.readAll());
-            cached.size = size;
-            cached.modified = modified;
-        }
-        document = cached.document;
-    }
-    return cachedSvg(document, width, height, fit);
 }
 
 /// A test card never changes until its size or options do, so it is painted once and
@@ -1982,13 +1912,14 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                                                    node.data.value("svg_document", std::string()))
                                              : QString();
                 const QImage picture = path.isEmpty()
-                                           ? cachedSvg(document, width, height, fit)
+                                           ? renderSvgDocument(document, width, height, fit, time)
                                            : [&] {
-                                                 const QImage fromFile = cachedSvgFile(
-                                                     path, width, height, fit);
+                                                 const QImage fromFile = renderSvgFile(
+                                                     path, width, height, fit, time);
                                                  return fromFile.isNull()
-                                                            ? cachedSvg(document, width,
-                                                                        height, fit)
+                                                            ? renderSvgDocument(
+                                                                  document, width, height, fit,
+                                                                  time)
                                                             : fromFile;
                                              }();
                 if (!picture.isNull()) {

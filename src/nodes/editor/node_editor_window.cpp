@@ -7401,8 +7401,9 @@ void NodeEditorWindow::refreshNodePanel() {
         stateLabel->setWordWrap(true);
         paramForm_->addRow(QString(), stateLabel);
         auto* hint = new QLabel(
-            QStringLiteral("SVG content is static. Add an Animation Transform node for "
-                           "keyframed motion or opacity."),
+            QStringLiteral("SMIL animations (animateTransform / animate) play with the "
+                           "clip clock. Use an Animation Transform node for extra keyframed "
+                           "motion."),
             this);
         ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
         hint->setWordWrap(true);
