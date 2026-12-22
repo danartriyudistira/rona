@@ -186,23 +186,6 @@
     border: 4.5px solid transparent; border-top-color: #ff5c8a; }
   .rtl-empty { padding: 12px; color: #7f8b99; font: 11px system-ui, "Segoe UI", sans-serif; }
 
-  /* ---- Animation preview over the centre stage only ---- */
-  #rona-anim-preview {
-    position: fixed; left: var(--left-w); right: var(--right-w); top: 0;
-    bottom: var(--timeline-h); z-index: 2000;
-    background: #07090b; display: flex; align-items: center; justify-content: center;
-    padding: 14px; box-sizing: border-box;
-  }
-  #rona-anim-preview[hidden] { display: none; }
-  #rona-anim-mount { width: 100%; height: 100%; display: flex; align-items: center;
-    justify-content: center; overflow: hidden; }
-  #rona-anim-mount > svg { width: 100%; height: 100%; display: block;
-    max-width: 100%; max-height: 100%; }
-  #rona-anim-badge {
-    position: absolute; left: 14px; top: 10px; padding: 3px 8px; border-radius: 4px;
-    background: rgba(10, 14, 18, 0.78); color: #80ffd2; font: 600 10px system-ui,
-    "Segoe UI", sans-serif; letter-spacing: 0.08em; pointer-events: none;
-  }
 </style></head>
 <body style="margin:0">
 <div id="container"></div>
@@ -211,11 +194,6 @@
   <div class="rel-head"><span>Elements</span><span id="rel-count"></span></div>
   <input id="rel-search" type="search" placeholder="Search elements..." autocomplete="off">
   <div id="rel-list"></div>
-</div>
-
-<div id="rona-anim-preview" hidden>
-  <div id="rona-anim-badge">ANIMATION PREVIEW</div>
-  <div id="rona-anim-mount"></div>
 </div>
 
 <div id="rona-anim-panel">
@@ -242,7 +220,6 @@
     <span class="rtl-spacer"></span>
     <label title="Show tracks for all animated objects"><input type="checkbox" id="rtl-show-all" checked> All objects</label>
     <label class="rtl-zoom" title="Timeline zoom">Zoom <input type="range" id="rtl-zoom" min="0.5" max="3" step="0.1" value="1"></label>
-    <button type="button" id="rona-anim-edit" class="rona-btn" title="Toggle animation preview">Preview</button>
   </div>
   <div class="rtl-scroll" id="rtl-scroll">
     <div class="rtl-content" id="rtl-content">
@@ -287,19 +264,15 @@ let pushTimer = 0
 // data-rona-anim="...", and merge the animation nodes back into every save.
 let animationStore = []
 let originalRootAttrs = {}
-let latestMergedSvg = ''
 let nextAnimTag = 0
 
 const container = document.getElementById('container')
 const timelineBar = document.getElementById('rona-timeline')
-const previewPane = document.getElementById('rona-anim-preview')
-const previewMount = document.getElementById('rona-anim-mount')
 const playBtn = document.getElementById('rona-anim-play')
 const restartBtn = document.getElementById('rona-anim-restart')
 const loopCheck = document.getElementById('rona-anim-loop')
 const timeLabel = document.getElementById('rona-anim-time')
 const infoLabel = document.getElementById('rona-anim-info')
-const previewToggleBtn = document.getElementById('rona-anim-edit')
 const showAllCheck = document.getElementById('rtl-show-all')
 const zoomInput = document.getElementById('rtl-zoom')
 const rtlScroll = document.getElementById('rtl-scroll')
@@ -323,11 +296,9 @@ const timeline = {
   animationCount: 0,
   time: 0,
   playing: false,
-  preview: false,
   lastTs: 0,
   raf: 0,
 }
-let previewSvg = null
 let timelinePxPerSec = 100
 let timelineZoom = 1
 let selectedTrackIndex = 0
@@ -465,19 +436,6 @@ function getSelectedElement() {
   return selected.find(element => element && element.nodeType === 1) || null
 }
 
-function refreshLatestMergedFromEditor() {
-  const canvas = getEditorCanvas()
-  if (!canvas) return
-  try {
-    const raw = snapshotCanvas(canvas)
-    if (raw == null) return
-    const merged = mergeAnimations(raw)
-    if (merged) latestMergedSvg = merged
-  } catch (error) {
-    console.warn('RONA live SVG snapshot failed:', error)
-  }
-}
-
 function formatTime(seconds) {
   return Number(seconds || 0).toFixed(2)
 }
@@ -536,31 +494,55 @@ function updateTimelineDuration() {
   updateTimelineUi()
 }
 
-function applyPreviewTime() {
-  if (!previewSvg) return
-  try {
-    previewSvg.pauseAnimations()
-    previewSvg.setCurrentTime(timeline.time)
-  } catch (_) {}
+function getLiveAnimationRoot() {
+  const canvas = getEditorCanvas()
+  const content = typeof canvas?.getSvgContent === 'function' ? canvas.getSvgContent() : null
+  return content && content.namespaceURI === 'http://www.w3.org/2000/svg' ? content : null
 }
 
-function mountPreview() {
-  refreshLatestMergedFromEditor()
-  previewMount.innerHTML = ''
-  previewSvg = null
-  const source = latestMergedSvg || lastSvg
-  if (!source) return
-  const doc = new DOMParser().parseFromString(source, 'image/svg+xml')
-  if (doc.querySelector('parsererror') || !doc.documentElement) return
-  const imported = document.importNode(doc.documentElement, true)
-  previewMount.appendChild(imported)
-  previewSvg = previewMount.querySelector('svg')
-  if (previewSvg) {
-    previewSvg.style.width = '100%'
-    previewSvg.style.height = '100%'
-    previewSvg.style.display = 'block'
-    applyPreviewTime()
+function clearLiveAnimations(root, onlyTag = null) {
+  if (!root) return
+  if (onlyTag) {
+    const target = root.querySelector('[data-rona-anim="' + onlyTag + '"]')
+    if (target) target.querySelectorAll('[data-rona-live]').forEach(el => el.remove())
+    return
   }
+  root.querySelectorAll('[data-rona-live]').forEach(el => el.remove())
+}
+
+// Mirror the SMIL store into the live editor DOM so the real editing canvas shows
+// the animated objects (no separate preview surface). Injected nodes are marked
+// data-rona-live and stripped again from every saved snapshot.
+function syncLiveAnimations(entryOnly = null) {
+  const root = getLiveAnimationRoot()
+  if (!root) return
+  clearLiveAnimations(root, entryOnly?.tag || null)
+  const entries = entryOnly ? [entryOnly] : animationStore
+  for (const entry of entries) {
+    if (!entry.animations.length) continue
+    const target = root.querySelector('[data-rona-anim="' + entry.tag + '"]')
+    if (!target) continue
+    for (const raw of entry.animations) {
+      const cleanRaw = String(raw).replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+      const wrapper = new DOMParser().parseFromString(
+        '<svg xmlns="http://www.w3.org/2000/svg">' + cleanRaw + '</svg>', 'image/svg+xml')
+      const animation = wrapper.documentElement?.firstElementChild
+      if (!animation) continue
+      const node = document.importNode(animation, true)
+      node.setAttribute('data-rona-live', '1')
+      target.appendChild(node)
+    }
+  }
+  applyTimelineTimeToEditor()
+}
+
+function applyTimelineTimeToEditor() {
+  const root = getLiveAnimationRoot()
+  if (!root) return
+  try {
+    root.pauseAnimations()
+    root.setCurrentTime(timeline.time)
+  } catch (_) {}
 }
 
 function pausePlayback() {
@@ -572,15 +554,14 @@ function pausePlayback() {
 
 function seekTimeline(seconds) {
   timeline.time = Math.max(0, Math.min(timeline.duration, seconds))
-  applyPreviewTime()
+  applyTimelineTimeToEditor()
   updateTimelineUi()
 }
 
 function startPlayback() {
   if (!(timeline.duration > 0)) return
-  if (!timeline.preview) setPreviewVisible(true)
   if (timeline.time >= timeline.duration - 0.001) seekTimeline(0)
-  else applyPreviewTime()
+  else applyTimelineTimeToEditor()
   timeline.playing = true
   timeline.lastTs = performance.now()
   playBtn.innerHTML = '&#10074;&#10074; Pause'
@@ -600,39 +581,16 @@ function startPlayback() {
       }
     }
     timeline.time = next
-    applyPreviewTime()
+    applyTimelineTimeToEditor()
     updateTimelineUi()
     if (timeline.playing) timeline.raf = requestAnimationFrame(tick)
   }
   timeline.raf = requestAnimationFrame(tick)
 }
 
-function setPreviewVisible(visible) {
-  if (visible) {
-    if (!timeline.preview) {
-      timeline.preview = true
-      previewPane.hidden = false
-      previewToggleBtn.textContent = 'Edit SVG'
-      previewToggleBtn.classList.add('active')
-      mountPreview()
-    } else {
-      applyPreviewTime()
-    }
-  } else {
-    timeline.preview = false
-    previewPane.hidden = true
-    previewToggleBtn.textContent = 'Preview'
-    previewToggleBtn.classList.remove('active')
-    pausePlayback()
-    previewMount.innerHTML = ''
-    previewSvg = null
-  }
-}
-
 function setupTimeline() {
   timeline.time = 0
   pausePlayback()
-  setPreviewVisible(false)
   timelineBar.hidden = false
   updateTimelineDuration()
   renderTimeline()
@@ -978,7 +936,9 @@ function applyPreset(name) {
       const existing = parseAnimationElement(raw)
       return existing && !presetConflicts(existing, spec)
     })
-    if (spec.tag === 'animateTransform' && hasOtherTransformAnimation(entry, spec)) {
+    const baseTransform = (element.getAttribute('transform') || '').trim()
+    if (spec.tag === 'animateTransform' &&
+        (baseTransform || hasOtherTransformAnimation(entry, spec))) {
       spec.attrs.additive = 'sum'
     }
     entry.animations.push(serializeAnimationElement(
@@ -1099,7 +1059,8 @@ function collectVisualElements() {
   const walk = (el, depth) => {
     if (!el || el.nodeType !== 1) return
     const tag = el.localName
-    if (!tag || ELEMENT_SKIP_TAGS.has(tag)) return
+    if (!tag || ELEMENT_SKIP_TAGS.has(tag) || SMIL_TAGS.has(tag)) return
+    if (el.hasAttribute?.('data-rona-live')) return
     if (el.id && el.id.startsWith('selector')) return
     out.push({ el, depth, tag, label: elementLabel(el) })
     for (const child of el.children) walk(child, depth + 1)
@@ -1171,10 +1132,7 @@ function mutateAnimation(entry, index, mutator, options = {}) {
 
 function commitAnimationChange({ refreshPanel = true } = {}) {
   updateTimelineDuration()
-  if (timeline.preview) {
-    mountPreview()
-    applyPreviewTime()
-  }
+  syncLiveAnimations()
   updateTimelineUi()
   if (refreshPanel) refreshAnimationPanel()
   renderTimeline()
@@ -1664,7 +1622,6 @@ function beginScrubDrag(event, lane) {
   if (!(timeline.duration > 0)) return
   event.preventDefault()
   pausePlayback()
-  if (!timeline.preview) setPreviewVisible(true)
   seekTimeline(timeFromLanePointer(event, lane))
   const move = ev => seekTimeline(timeFromLanePointer(ev, lane))
   const up = () => {
@@ -1716,6 +1673,7 @@ function beginKeyframeDrag(event, rowData, kfIndex, pxPerSec) {
     writeTrackData(freshAnim, data)
     freshEntry.animations[animIndex] = serializeAnimationElement(freshAnim)
     setDiamondPositions()
+    syncLiveAnimations(freshEntry)
   }
   const up = () => {
     window.removeEventListener('pointermove', move, true)
@@ -1731,7 +1689,6 @@ function beginRulerScrub(event) {
   event.preventDefault()
   const ruler = rtlRuler
   pausePlayback()
-  if (!timeline.preview) setPreviewVisible(true)
   const seekFromEvent = ev => {
     const rect = ruler.getBoundingClientRect()
     const t = Math.max(0, Math.min(timeline.duration,
@@ -1768,13 +1725,10 @@ restartBtn.addEventListener('click', () => {
   seekTimeline(0)
   if (timeline.playing) timeline.lastTs = performance.now()
 })
-previewToggleBtn.addEventListener('click', () => {
-  setPreviewVisible(!timeline.preview)
-})
 loopCheck.addEventListener('change', () => {
   if (loopCheck.checked && timeline.time >= timeline.duration) seekTimeline(0)
 })
-for (const element of [timelineBar, previewPane, animPanel, elementsPanel]) {
+for (const element of [timelineBar, animPanel, elementsPanel]) {
   for (const type of ['pointerdown', 'pointerup', 'keydown', 'keyup']) {
     element.addEventListener(type, event => event.stopPropagation())
   }
@@ -1803,7 +1757,7 @@ async function loadLive() {
     }
   }
   setupTimeline()
-  refreshLatestMergedFromEditor()
+  syncLiveAnimations()
   const canvas = getEditorCanvas()
   if (canvas && liveReady) {
     try {
@@ -1827,9 +1781,10 @@ function snapshotContent(canvas) {
   if (viewBox) root.setAttribute('viewBox', viewBox)
   const clone = content.cloneNode(true)
   clone.querySelectorAll(
-    '#selectorParentGroup, #path_stretch_line, [id^="pathpointgrip"], [id^="ctrlpointgrip"], [id$="grip_container"]'
+    '#selectorParentGroup, #path_stretch_line, [id^="pathpointgrip"], [id^="ctrlpointgrip"], [id$="grip_container"], [data-rona-live]'
   ).forEach(el => el.remove())
   for (const el of [clone, ...clone.querySelectorAll('*')]) {
+    if (el.hasAttribute('data-rona-live')) el.removeAttribute('data-rona-live')
     if (el.hasAttribute('style')) {
       const kept = (el.getAttribute('style') || '').split(';')
         .map(part => part.trim())
@@ -1844,11 +1799,17 @@ function snapshotContent(canvas) {
   return new XMLSerializer().serializeToString(root)
 }
 
+function stripLiveAnimations(svgString) {
+  if (!svgString || !svgString.includes('data-rona-live')) return svgString
+  return svgString.replace(
+    /<(animate(?:Transform|Motion|Color)?|set)\b[^>]*\bdata-rona-live="1"[^>]*(?:\/>|>[\s\S]*?<\/\1>)/g, '')
+}
+
 function snapshotCanvas(canvas) {
   const mode = typeof canvas.getMode === 'function' ? canvas.getMode() : ''
   if (mode === 'path') return null
-  if (mode === 'pathedit' || mode === 'textedit') return snapshotContent(canvas)
-  return canvas.getSvgString()
+  if (mode === 'pathedit' || mode === 'textedit') return stripLiveAnimations(snapshotContent(canvas))
+  return stripLiveAnimations(canvas.getSvgString())
 }
 
 function requestPush(delay = 90) {
@@ -1880,7 +1841,6 @@ function pushLive() {
   }
   const previous = lastSvg
   lastSvg = svg
-  latestMergedSvg = svg
   pending = false
   pushing = true
   fetch(apiUrl, {method: 'POST', body: svg, headers: {'Content-Type': 'image/svg+xml'}})
@@ -1922,6 +1882,7 @@ editor.ready(() => {
     canvas.bind('changed', () => {
       requestPush(90)
       if (liveReady) {
+        syncLiveAnimations()
         renderElementsList()
       }
     })
