@@ -6897,7 +6897,13 @@ void MainWindow::tick() {
     if (prof) profAt = std::chrono::duration<double, std::milli>(
                                  std::chrono::steady_clock::now() - profStart)
                                  .count();
-    updateClipModulation(modState);
+    // Inspector modulation sliders / FFT meters only need a ~20 Hz visual refresh. The
+    // renderer evaluates modulation at full frame rate; re-walking all inspector widgets
+    // every 33 ms tick cost over 1 ms while the Clip panel was open.
+    if (time_ - lastUiModulationUpdate_ >= 0.05) {
+        lastUiModulationUpdate_ = time_;
+        updateClipModulation(modState);
+    }
     if (prof) profMod = profMs();
     updateNodeParamStream();
     if (prof) profNode = profMs();
@@ -7502,6 +7508,37 @@ void MainWindow::renameClipTo(int layer, int column, const QString& name) {
 
 
 float MainWindow::clipProgressFor(uint64_t clipId, const core::ModConfig& config) {
+    // Only ClipPosition reads ModContext::clipProgress. Other modulation modes used to
+    // trigger an OBS media-time query on every UI tick for every modulated parameter even
+    // though the result was discarded.
+    if (config.mode != core::ModMode::ClipPosition) return 0.0f;
+
+    // Prefer the audio engine's authoritative playhead: it is a cheap in-memory read and
+    // covers every stretched/native media clip without touching an OBS source mutex. The
+    // clip's cached media duration comes from the model (media_secs), not from OBS.
+    const auto head = render::AudioEngine::instance().playhead(clipId);
+    if (head.valid) {
+        double duration = 0.0;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+            duration = mix_.preview.clip->media_secs.value_or(
+                mix_.preview.clip->duration.value_or(0.0));
+        if (duration <= 0.0) {
+            for (const auto& layer : comp_.layers) {
+                for (const auto& slot : layer.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    duration = slot->media_secs.value_or(slot->duration.value_or(0.0));
+                    break;
+                }
+                if (duration > 0.0) break;
+            }
+        }
+        if (duration > 0.05) {
+            return static_cast<float>(
+                std::clamp(head.sourceSeconds / duration, 0.0, 1.0));
+        }
+    }
+
     // Media clips follow their own playhead. Everything else (HTML, image, text, generator)
     // has no duration, so Timeline mode runs over a window from the moment the clip went
     // live; without that, every Timeline slider is frozen at 0.
@@ -7794,7 +7831,8 @@ void MainWindow::updateNodeParamStream() {
             local.clipFft = targetClipFftBands;
             local.envelopeElapsed =
                 target.activeSince >= 0.0 ? time_ - target.activeSince : -1.0;
-            local.clipProgress = clipProgressFor(target.id, config);
+            if (config.mode == core::ModMode::ClipPosition)
+                local.clipProgress = clipProgressFor(target.id, config);
             float minimum = 0.0f;
             float maximum = 1.0f;
             bool haveRange = false;
@@ -8019,7 +8057,8 @@ void MainWindow::updateVirtualInput() {
                 if (it == target.clip->modulation.end()) return fallback;
                 // Timeline runs over each slider's own window, so the context is per key.
                 core::ModContext local = context;
-                local.clipProgress = clipProgressFor(target.id, it->second);
+                if (it->second.mode == core::ModMode::ClipPosition)
+                    local.clipProgress = clipProgressFor(target.id, it->second);
                 return core::evaluateModulation(it->second, local);
             };
             const int32_t px = static_cast<int32_t>(std::lround(
@@ -10028,6 +10067,51 @@ void MainWindow::enforceUiTransport() {
         const bool needNodePause =
             nodeGraphSource && (!audioCacheValid || !audioCache.nodePauseKnown ||
                                 audioCache.nodeLastPaused != clipPaused);
+
+        // Decide whether the media transport really needs to touch the OBS source this tick.
+        // The old code acquired every active source and queried state/time 30 times a second
+        // even for plain native loops that OBS already loops by itself. Each source call can
+        // block on the decoder mutex, so the steady state is now zero OBS calls between
+        // throttled probes.
+        const auto head = render::AudioEngine::instance().playhead(clip.id);
+        const bool warpVideo = core::clipVideoFollowsWarp(clip);
+        const uint64_t transportKey =
+            clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
+        VideoSync* videoSync = nullptr;
+        bool needHeadProbe = false;
+        if (head.valid && !warpVideo) {
+            VideoSync& sync = videoSync_[clip.id];
+            videoSync = &sync;
+            needHeadProbe = sync.generation != entry.generation ||
+                            now >= sync.nextProbeAt ||
+                            (sync.pausedKnown && sync.lastPaused != clipPaused);
+        }
+        TransportRuntime* transport = nullptr;
+        bool canFastSkip = false;
+        if (!head.valid && !warpVideo) {
+            transport = &transportRuntime_[transportKey];
+            const double mediaDuration = clip.media_secs.value_or(0.0);
+            const bool simpleNativeLoop =
+                clip.play_mode == core::PlayMode::Loop && clip.direction == 0 &&
+                (clip.transport_mode == 0 || clip.transport_mode == 1) &&
+                !(clip.transport_mode == 1 && clip.bpm_multiplier <= 0.0f) &&
+                clip.beat_loop == 0 && clip.in_point <= 0.015f &&
+                (clip.out_point <= 0.0f ||
+                 (mediaDuration > 0.0 &&
+                  static_cast<double>(clip.out_point) >= mediaDuration - 0.04)) &&
+                (clip.cue_point < 0.0f || clip.cue_point <= clip.in_point + 0.015f);
+            canFastSkip = transport->fastLoopReady && simpleNativeLoop &&
+                          transport->generation == entry.generation &&
+                          transport->playMode == static_cast<int>(clip.play_mode) &&
+                          transport->direction == clip.direction &&
+                          transport->transportMode == clip.transport_mode &&
+                          transport->beatLoop == clip.beat_loop &&
+                          transport->nativeLoop == 1 && transport->pausedKnown &&
+                          transport->lastPaused == clipPaused && now < transport->nextProbeAt;
+        }
+        const bool needTransport = (head.valid && !warpVideo && needHeadProbe) ||
+                                   (!head.valid && !warpVideo && !canFastSkip);
+        if (!needAudioSource && !needNodePause && !needTransport) continue;
         void* live = render::acquireSource(clip.id, entry.preview);
         if (!live) continue;
         auto* source = static_cast<obs_source_t*>(live);
@@ -10143,8 +10227,7 @@ void MainWindow::enforceUiTransport() {
             audioCache.nodePauseKnown = true;
             audioCache.nodeLastPaused = clipPaused;
         }
-        const auto head = render::AudioEngine::instance().playhead(entry.clip->id);
-        if (core::clipVideoFollowsWarp(*entry.clip)) {
+        if (warpVideo) {
             // Warped video is rendered through rona_media, which follows the engine's
             // source-time playhead per frame (external playheads). OBS media calls do not
             // apply to it; the engine clock already handles loop/pause/trim.
@@ -10152,66 +10235,79 @@ void MainWindow::enforceUiTransport() {
             continue;
         }
         if (head.valid) {
-            if (clipPaused || head.velocity == 0.0) {
-                obs_source_media_play_pause(source, true);
-            } else {
-                const int stateNow = static_cast<int>(obs_source_media_get_state(source));
-                if (stateNow == OBS_MEDIA_STATE_PAUSED ||
-                    stateNow == OBS_MEDIA_STATE_STOPPED ||
-                    stateNow == OBS_MEDIA_STATE_ENDED)
-                    obs_source_media_play_pause(source, false);
-                const double position =
-                    static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
-                const double drift = head.sourceSeconds - position;
-
-                // OBS reports the frame currently in its pipeline and the engine reports
-                // the audio it just queued, so a constant offset of a few frames is
-                // normal, not desync. Measure it once per trigger, then only correct what
-                // moves away from that baseline.
-                VideoSync& sync = videoSync_[entry.clip->id];
+            if (needHeadProbe) {
+                VideoSync& sync = *videoSync;
+                sync.nextProbeAt = now + 0.08;
                 if (sync.generation != entry.generation) {
                     // New trigger: let syncAudioEngine seat the engine voice at the clip's
                     // cue/play start first, then force video onto that position next tick.
                     sync = VideoSync{};
                     sync.generation = entry.generation;
                     sync.forceSeek = true;
+                    sync.nextProbeAt = now + 0.03;
                     obs_source_release(source);
                     continue;
                 }
-                const bool seekCooledDown = (now - sync.lastSeekAt >= 0.55);
-                if (sync.forceSeek) {
-                    sync.forceSeek = false;
-                    if (std::fabs(drift) > 0.04) {
-                        obs_source_media_set_time(
-                            source,
-                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
-                        sync.lastSeekAt = now;
-                    }
-                } else if (std::fabs(drift) > 1.5) {
-                    if (seekCooledDown) {
-                        obs_source_media_set_time(
-                            source,
-                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
-                        sync = VideoSync{};
-                        sync.generation = entry.generation;
-                        sync.lastSeekAt = now;
-                    }
-                } else if (sync.samples < 15) {
-                    if (now - sync.lastSeekAt >= 0.12) {
-                        sync.bias += drift;
-                        ++sync.samples;
-                        if (sync.samples == 15) sync.bias /= 15.0;
-                    }
+                if (clipPaused || head.velocity == 0.0) {
+                    if (!sync.pausedKnown || !sync.lastPaused)
+                        obs_source_media_play_pause(source, true);
+                    sync.pausedKnown = true;
+                    sync.lastPaused = true;
                 } else {
-                    const double error = drift - sync.bias;
-                    videoDriftMs_ = std::max(videoDriftMs_, std::fabs(error) * 1000.0);
-                    if (std::fabs(error) > 0.28 && seekCooledDown) {
-                        obs_source_media_set_time(
-                            source,
-                            static_cast<int64_t>(std::llround(head.sourceSeconds * 1000.0)));
-                        sync = VideoSync{};
-                        sync.generation = entry.generation;
-                        sync.lastSeekAt = now;
+                    const int stateNow = static_cast<int>(obs_source_media_get_state(source));
+                    if (stateNow == OBS_MEDIA_STATE_PAUSED ||
+                        stateNow == OBS_MEDIA_STATE_STOPPED ||
+                        stateNow == OBS_MEDIA_STATE_ENDED)
+                        obs_source_media_play_pause(source, false);
+                    sync.pausedKnown = true;
+                    sync.lastPaused = false;
+                    const double position =
+                        static_cast<double>(obs_source_media_get_time(source)) / 1000.0;
+                    const double drift = head.sourceSeconds - position;
+
+                    // OBS reports the frame currently in its pipeline and the engine reports
+                    // the audio it just queued, so a constant offset of a few frames is
+                    // normal, not desync. Measure it once per trigger, then only correct what
+                    // moves away from that baseline.
+                    const bool seekCooledDown = (now - sync.lastSeekAt >= 0.55);
+                    if (sync.forceSeek) {
+                        sync.forceSeek = false;
+                        if (std::fabs(drift) > 0.04) {
+                            obs_source_media_set_time(
+                                source, static_cast<int64_t>(
+                                            std::llround(head.sourceSeconds * 1000.0)));
+                            sync.lastSeekAt = now;
+                        }
+                    } else if (std::fabs(drift) > 1.5) {
+                        if (seekCooledDown) {
+                            obs_source_media_set_time(
+                                source, static_cast<int64_t>(
+                                            std::llround(head.sourceSeconds * 1000.0)));
+                            VideoSync reset;
+                            reset.generation = entry.generation;
+                            reset.lastSeekAt = now;
+                            reset.nextProbeAt = sync.nextProbeAt;
+                            sync = reset;
+                        }
+                    } else if (sync.samples < 15) {
+                        if (now - sync.lastSeekAt >= 0.12) {
+                            sync.bias += drift;
+                            ++sync.samples;
+                            if (sync.samples == 15) sync.bias /= 15.0;
+                        }
+                    } else {
+                        const double error = drift - sync.bias;
+                        videoDriftMs_ = std::max(videoDriftMs_, std::fabs(error) * 1000.0);
+                        if (std::fabs(error) > 0.28 && seekCooledDown) {
+                            obs_source_media_set_time(
+                                source, static_cast<int64_t>(
+                                            std::llround(head.sourceSeconds * 1000.0)));
+                            VideoSync reset;
+                            reset.generation = entry.generation;
+                            reset.lastSeekAt = now;
+                            reset.nextProbeAt = sync.nextProbeAt;
+                            sync = reset;
+                        }
                     }
                 }
             }
@@ -10251,6 +10347,10 @@ void MainWindow::enforceUiTransport() {
             state.ended = false;
             state.awaitingIn = false;
             state.needStartSeek = true;
+            state.fastLoopReady = false;
+            state.pausedKnown = false;
+            state.lastPaused = false;
+            state.nextProbeAt = 0.0;
         }
         if (state.playMode != static_cast<int>(entry.clip->play_mode)) {
             state.playMode = static_cast<int>(entry.clip->play_mode);
@@ -10258,6 +10358,7 @@ void MainWindow::enforceUiTransport() {
             state.dirSign = 0;
             state.ended = false;
             state.awaitingIn = false;
+            state.fastLoopReady = false;
         }
         if (state.direction != entry.clip->direction) {
             state.direction = entry.clip->direction;
@@ -10265,16 +10366,19 @@ void MainWindow::enforceUiTransport() {
             state.dirSign = 0;
             state.ended = false;
             state.awaitingIn = false;
+            state.fastLoopReady = false;
         }
         if (state.transportMode != entry.clip->transport_mode) {
             state.transportMode = entry.clip->transport_mode;
             state.ended = false;
             state.awaitingIn = false;
+            state.fastLoopReady = false;
         }
         if (state.beatLoop != entry.clip->beat_loop) {
             state.beatLoop = entry.clip->beat_loop;
             state.ended = false;
             state.awaitingIn = false;
+            state.fastLoopReady = false;
         }
 
         // Forward timeline/BPM loops keep the source's own looping enabled even when In/Out
@@ -10331,7 +10435,11 @@ void MainWindow::enforceUiTransport() {
         }
 
         if (clipPaused) {
-            obs_source_media_play_pause(source, true);
+            if (!state.pausedKnown || !state.lastPaused)
+                obs_source_media_play_pause(source, true);
+            state.pausedKnown = true;
+            state.lastPaused = true;
+            if (state.fastLoopReady) state.nextProbeAt = now + 0.5;
             state.awaitingIn = false;
             state.ended = false;
             obs_source_release(source);
@@ -10357,6 +10465,7 @@ void MainWindow::enforceUiTransport() {
         // Multiplier 0 freezes the clip at its current frame.
         if (entry.clip->transport_mode == 1 && entry.clip->bpm_multiplier <= 0.0f) {
             obs_source_media_play_pause(source, true);
+            state.fastLoopReady = false;
             obs_source_release(source);
             continue;
         }
@@ -10431,6 +10540,8 @@ void MainWindow::enforceUiTransport() {
                              mediaState == OBS_MEDIA_STATE_STOPPED)) {
             obs_source_media_play_pause(source, false);
         }
+        state.pausedKnown = true;
+        state.lastPaused = false;
 
         // When `untrimmedNativeLoop` is active, let `obs-ffmpeg`'s internal demuxer loop
         // wrap seamlessly at the packet level without ANY UI-thread seeks! Trimmed clips
@@ -10438,9 +10549,12 @@ void MainWindow::enforceUiTransport() {
         if (untrimmedNativeLoop) {
             state.awaitingIn = false;
             state.ended = false;
+            state.fastLoopReady = true;
+            state.nextProbeAt = now + 0.5;
             obs_source_release(source);
             continue;
         }
+        state.fastLoopReady = false;
 
         double position =
             static_cast<double>(obs_source_media_get_time(source)) / 1000.0;

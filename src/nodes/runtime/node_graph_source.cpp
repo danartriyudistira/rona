@@ -3277,60 +3277,78 @@ void applyParamPatch(NodeGraphSource* data, const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(data->graphMutex);
         if (data->lastParamPatch == text) return;
-        data->lastParamPatch = text;
     }
     const core::json patch = core::json::parse(text, nullptr, false);
     if (patch.is_discarded() || !patch.is_object()) return;
 
-    std::shared_ptr<const CompiledGraph> base;
-    {
-        std::lock_guard<std::mutex> lock(data->graphMutex);
-        base = data->compiled;
-    }
-    if (!base) return;
-    auto next = std::make_shared<CompiledGraph>(*base);
-    bool anyChanged = false;
-    for (auto nodeIt = patch.begin(); nodeIt != patch.end(); ++nodeIt) {
-        if (!nodeIt.value().is_object()) continue;
-        uint32_t nodeId = 0;
-        try {
-            nodeId = static_cast<uint32_t>(std::stoul(nodeIt.key()));
-        } catch (...) {
-            continue;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::shared_ptr<const CompiledGraph> base;
+        {
+            std::lock_guard<std::mutex> lock(data->graphMutex);
+            if (data->lastParamPatch == text) return;
+            base = data->compiled;
         }
-        core::NodeGraphNode* node = next->graph.findNode(nodeId);
-        if (!node) continue;
-        for (auto paramIt = nodeIt.value().begin(); paramIt != nodeIt.value().end(); ++paramIt) {
-            const core::json& value = paramIt.value();
-            if (value.is_number()) {
-                node->params[paramIt.key()] = value.get<double>();
-                anyChanged = true;
-            } else if (value.is_boolean()) {
-                node->params[paramIt.key()] = value.get<bool>();
-                anyChanged = true;
+        if (!base) return;
+        auto next = std::make_shared<CompiledGraph>(*base);
+        bool anyChanged = false;
+        for (auto nodeIt = patch.begin(); nodeIt != patch.end(); ++nodeIt) {
+            if (!nodeIt.value().is_object()) continue;
+            uint32_t nodeId = 0;
+            try {
+                nodeId = static_cast<uint32_t>(std::stoul(nodeIt.key()));
+            } catch (...) {
+                continue;
+            }
+            core::NodeGraphNode* node = next->graph.findNode(nodeId);
+            if (!node) continue;
+            for (auto paramIt = nodeIt.value().begin(); paramIt != nodeIt.value().end();
+                 ++paramIt) {
+                const core::json& value = paramIt.value();
+                if (value.is_number()) {
+                    node->params[paramIt.key()] = value.get<double>();
+                    anyChanged = true;
+                } else if (value.is_boolean()) {
+                    node->params[paramIt.key()] = value.get<bool>();
+                    anyChanged = true;
+                }
             }
         }
-    }
-    if (!anyChanged) return;
-    if (std::getenv("RONA_NODES_DEBUG")) {
-        std::fprintf(stderr, "rona-nodes param-patch nodes=%zu bytes=%zu\n", patch.size(),
-                     text.size());
-    }
-
-    const bool hasAudio = data->hasAudioOrMidi.load(std::memory_order_relaxed);
-    {
-        std::lock_guard<std::mutex> lock(data->graphMutex);
-        const uint64_t newVersion = data->graphVersion.load(std::memory_order_relaxed) + 1;
-        data->compiled = next;
-        if (hasAudio) {
-            auto snapshot = makePreparedAudioSnapshot(next, newVersion);
-            installAudioSnapshotLocked(data, std::move(snapshot));
+        if (!anyChanged) {
+            std::lock_guard<std::mutex> lock(data->graphMutex);
+            data->lastParamPatch = text;
+            return;
         }
-        data->graphVersion.store(newVersion, std::memory_order_release);
+
+        const bool hasAudio = data->hasAudioOrMidi.load(std::memory_order_relaxed);
+        bool published = false;
+        {
+            std::lock_guard<std::mutex> lock(data->graphMutex);
+            // If a full graph compile landed while this patch was being prepared, rebuild the
+            // patch from the new topology instead of replacing it with stale data.
+            if (data->compiled != base) {
+                if (attempt == 1) return;
+                continue;
+            }
+            const uint64_t newVersion = data->graphVersion.load(std::memory_order_relaxed) + 1;
+            data->compiled = next;
+            if (hasAudio) {
+                auto snapshot = makePreparedAudioSnapshot(next, newVersion);
+                installAudioSnapshotLocked(data, std::move(snapshot));
+            }
+            data->graphVersion.store(newVersion, std::memory_order_release);
+            data->lastParamPatch = text;
+            published = true;
+        }
+        if (!published) continue;
+        if (std::getenv("RONA_NODES_DEBUG")) {
+            std::fprintf(stderr, "rona-nodes param-patch nodes=%zu bytes=%zu\n", patch.size(),
+                         text.size());
+        }
+        data->staticVisual.store(core::nodeGraphIsStatic(next->graph));
+        data->frameDirty.store(true);
+        data->textureDirty.store(true);
+        return;
     }
-    data->staticVisual.store(core::nodeGraphIsStatic(next->graph));
-    data->frameDirty.store(true);
-    data->textureDirty.store(true);
 }
 
 void applySettings(NodeGraphSource* data, obs_data_t* settings) {

@@ -463,6 +463,18 @@ bool clipNeedsMediaProgress(const core::Clip& clip) {
     return false;
 }
 
+/// True when any effect parameter (including effect mix) in the chain uses Clip Position.
+bool effectsNeedClipProgress(const std::vector<core::Effect>& effects) {
+    for (const core::Effect& fx : effects) {
+        if (fx.mix.mod_config.mode == core::ModMode::ClipPosition) return true;
+        for (const auto& [key, param] : fx.params) {
+            (void)key;
+            if (param.mod_config.mode == core::ModMode::ClipPosition) return true;
+        }
+    }
+    return false;
+}
+
 bool isObsClip(const core::json& source) {
     const std::string type = sourceType(source);
     return type == "video" || type == "image" || type == "camera" || type == "obs";
@@ -1436,17 +1448,18 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
             fx.envelopeElapsed = slot.triggerTime > 0.0 ? time - slot.triggerTime : -1.0;
             const std::string id = sourceId(clip.source);
             const bool media = isMediaSource(id) && !clipVideoFollowsWarp(clip);
-            if (media) {
+            // Only the effects after the transform run here, on the canvas-sized isolated
+            // layer texture; earlier effects already ran as source filters.
+            const std::vector<core::Effect> postClip(clip.effects.begin() + pre,
+                                                     clip.effects.end());
+            if (media && (effectsNeedClipProgress(postClip) ||
+                          effectsNeedClipProgress(layer.effects))) {
                 const int64_t dur = obs_source_media_get_duration(slot.source);
                 const int64_t pos = obs_source_media_get_time(slot.source);
                 if (dur > 0)
                     fx.clipProgress = std::clamp(
                         static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
             }
-            // Only the effects after the transform run here, on the canvas-sized isolated
-            // layer texture; earlier effects already ran as source filters.
-            const std::vector<core::Effect> postClip(clip.effects.begin() + pre,
-                                                     clip.effects.end());
             chain = core::evaluateEffectChain(postClip, fx);
             const std::vector<core::Effect> layerChain =
                 core::evaluateEffectChain(layer.effects, fx);
@@ -1691,7 +1704,11 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
         auto [it, inserted] =
             ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now, wantKey});
-        if (!inserted) existing = it->second.src; // another thread created it first
+        if (!inserted) {
+            // Another thread created it first; refresh its LRU stamp and reuse it.
+            it->second.lastUsed = now;
+            existing = it->second.src;
+        }
     }
     if (existing) {
         // Never keep a duplicate decoder alive: drop the source we just created and reuse
@@ -2107,15 +2124,15 @@ void drawPreview(CompositionStub* ctx) {
         fxContext.compositionFft = view.composition_fft;
         fxContext.externalFft = view.external_fft;
         fxContext.clipFft = view.clip_fft;
-        if (media) {
+        const std::vector<core::Effect> post(view.clip->effects.begin() + previewPre,
+                                             view.clip->effects.end());
+        if (media && effectsNeedClipProgress(post)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
             if (duration > 0)
                 fxContext.clipProgress = std::clamp(
                     static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
         }
-        const std::vector<core::Effect> post(view.clip->effects.begin() + previewPre,
-                                             view.clip->effects.end());
         previewChain = core::evaluateEffectChain(post, fxContext);
     }
 
@@ -2218,13 +2235,18 @@ void drawPreview(CompositionStub* ctx) {
             obs_source_media_set_time(
                 source, static_cast<int64_t>(lastSeek.seconds * 1000.0));
     }
+    // Query the media clock outside the mix mutex so a busy decoder can never stall the UI
+    // thread waiting on takeView/takePreview.
+    const bool mediaPlaying =
+        media && obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
+    const int64_t mediaTime = media ? obs_source_media_get_time(source) : 0;
+    const int64_t mediaDuration = media ? obs_source_media_get_duration(source) : 0;
     {
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         g_mix->previewHasClip = true;
-        g_mix->previewPlaying =
-            media && obs_source_media_get_state(source) == OBS_MEDIA_STATE_PLAYING;
-        g_mix->previewTimeMs = media ? obs_source_media_get_time(source) : 0;
-        g_mix->previewDurationMs = media ? obs_source_media_get_duration(source) : 0;
+        g_mix->previewPlaying = mediaPlaying;
+        g_mix->previewTimeMs = mediaTime;
+        g_mix->previewDurationMs = mediaDuration;
     }
 
     // The preview monitor shows the clip's own look. A borrowed output source already

@@ -631,6 +631,7 @@ private:
         bool lastPaused = false;
         bool fastLoopReady = false;
         double mediaDuration = 0.0;
+        double nextProbeAt = 0.0; ///< periodic safety probe for the fast native loop
     };
     std::unordered_map<uint64_t, TransportRuntime> transportRuntime_;
     /// UI-side cache of native OBS source audio state, so steady playback does not query or
@@ -657,6 +658,7 @@ private:
     std::optional<core::Clip> clipboard_;
     std::unordered_map<int, std::vector<size_t>> autopilotBags_;
     double lastTransportTick_ = 0.0;
+    double lastUiModulationUpdate_ = -1.0;
     int trimSnapToken_ = 0;
     std::unordered_map<uint64_t, int> speedTokens_;
     /// Pending debounced video-source speed/tempo refresh for clips whose source settings lag
@@ -686,6 +688,9 @@ private:
         int samples = 0;
         double lastSeekAt = -10.0;
         bool forceSeek = false;
+        bool pausedKnown = false;
+        bool lastPaused = false;
+        double nextProbeAt = 0.0; ///< throttle OBS state/time reads to ~12 Hz
     };
     std::unordered_map<uint64_t, VideoSync> videoSync_;
     /// Clips whose engine-reported end has already been handled (once/autopilot).
