@@ -183,6 +183,7 @@ public:
             }
         }
 
+        refreshMixBlockConfig();
         running_.store(true);
         if (const char* dump = std::getenv("RONA_AUDIO_DUMP"))
             if (*dump) dump_ = std::fopen(dump, "wb");
@@ -283,6 +284,7 @@ public:
             asioRead_.store(0, std::memory_order_release);
             asioWrite_.store(0, std::memory_order_release);
             asioReadPhase_ = 0.0;
+            refreshMixBlockConfig();
             return true;
         }
         if (backend != "asio" || asioActive_.load(std::memory_order_acquire)) return false;
@@ -307,8 +309,51 @@ public:
         asioUnderruns_.store(0, std::memory_order_release);
         asioReadPhase_ = 0.0;
         asioActive_.store(true, std::memory_order_release);
+        refreshMixBlockConfig();
         return true;
     }
+
+    void refreshMixBlockConfig() {
+        if (asioActive_.load(std::memory_order_acquire)) {
+            const int hwFrames = std::max(1, asio_.bufferFrames());
+            mixBlockFrames_.store(std::clamp(hwFrames, 64, kBlockFrames),
+                                  std::memory_order_relaxed);
+            const int target = std::clamp(hwFrames + std::max(32, hwFrames / 4), 128,
+                                          static_cast<int>(kAsioQueueFrames / 2));
+            asioTargetFrames_.store(static_cast<uint64_t>(target), std::memory_order_relaxed);
+        } else {
+            mixBlockFrames_.store(kBlockFrames, std::memory_order_relaxed);
+            asioTargetFrames_.store(1024, std::memory_order_relaxed);
+        }
+        // Test/benchmark override: RONA_AUDIO_BLOCK=64|128|256|512 forces the mixer block
+        // size without requiring an ASIO device. Ignored outside the supported range.
+        if (const char* forced = std::getenv("RONA_AUDIO_BLOCK")) {
+            const int requested = std::atoi(forced);
+            if (requested >= 64 && requested <= kBlockFrames)
+                mixBlockFrames_.store(requested, std::memory_order_relaxed);
+        }
+        perf::perf().setAudioLatencyMs(estimatedOutputLatencyMs());
+    }
+
+    int mixBlockFrames() const {
+        return mixBlockFrames_.load(std::memory_order_relaxed);
+    }
+
+    double estimatedOutputLatencyMs() const {
+        const int mixFrames =
+            std::clamp(mixBlockFrames_.load(std::memory_order_relaxed), 64, kBlockFrames);
+        if (!asioActive_.load(std::memory_order_acquire))
+            return static_cast<double>(mixFrames) * 1000.0 / kSampleRate;
+        const int hwFrames = std::max(1, asio_.bufferFrames());
+        const double deviceRate = std::max(1.0, asio_.sampleRate());
+        const double deviceMs = static_cast<double>(hwFrames) * 1000.0 / deviceRate;
+        const double queueMs =
+            static_cast<double>(asioTargetFrames_.load(std::memory_order_relaxed)) * 1000.0 /
+            kSampleRate;
+        const double mixerMs = static_cast<double>(mixFrames) * 1000.0 / kSampleRate;
+        return deviceMs + queueMs + mixerMs;
+    }
+
     void setMasterOutputPair(int pair) {
         masterOutputPair_.store(std::clamp(pair, 0, 31), std::memory_order_release);
     }
@@ -359,10 +404,7 @@ public:
                 warpClips.push_back(&clip);
             }
         }
-        {
-            std::lock_guard<std::mutex> lock(sceneMutex_);
-            scene_ = scene;
-        }
+        publishScene(scene);
         // Update the wanted warp set and prune derived caches / stale requests before
         // queueing new builds, so a marker drag never accumulates old caches.
         {
@@ -449,9 +491,9 @@ public:
     void requestSeekSource(uint64_t clipId, double sourceSeconds) {
         double target = sourceSeconds;
         {
-            std::lock_guard<std::mutex> lock(sceneMutex_);
-            if (scene_) {
-                for (const AudioClipSpec& spec : scene_->clips) {
+            std::lock_guard<std::mutex> lock(scenePublishMutex_);
+            if (sceneOwner_) {
+                for (const AudioClipSpec& spec : sceneOwner_->clips) {
                     if (spec.clipId != clipId) continue;
                     if (warpActiveFor(spec)) {
                         target = core::audioWarpCacheSecondsAtSource(
@@ -732,42 +774,49 @@ private:
         std::vector<float> mixR(kBlockFrames);
         std::vector<float> voiceL(kBlockFrames);
         std::vector<float> voiceR(kBlockFrames);
+        layerClipFftScratch_.reserve(64);
         // libobs audio timestamps are on the os_gettime_ns() clock; steady_clock has a
         // different epoch, and a mismatch makes OBS discard every block (silence).
         uint64_t timestamp = os_gettime_ns();
 
         auto next = std::chrono::steady_clock::now();
-        const double blockDeadlineMs = static_cast<double>(kBlockFrames) * 1000.0 / kSampleRate;
-        perf::perf().setAudioDeadlineMs(blockDeadlineMs);
         while (running_.load()) {
+            // Follows the ASIO device buffer (64/128/256/512) so the mixer and low-latency
+            // device callback run on the same block cadence; 512 frames otherwise.
+            const int frames = std::clamp(mixBlockFrames_.load(std::memory_order_relaxed), 64,
+                                          kBlockFrames);
+            const double blockDeadlineMs =
+                static_cast<double>(frames) * 1000.0 / kSampleRate;
+            perf::perf().setAudioDeadlineMs(blockDeadlineMs);
+            perf::perf().setAudioLatencyMs(estimatedOutputLatencyMs());
             const bool perfOn = perf::perf().enabled();
             std::chrono::steady_clock::time_point blockStart{};
             if (perfOn) blockStart = std::chrono::steady_clock::now();
-            auto scene = currentScene();
+            const Scene* scene = sceneRaw_.load(std::memory_order_acquire);
             if (scene) {
-                renderScene(*scene, mixL.data(), mixR.data(), kBlockFrames, voiceL.data(),
+                renderScene(*scene, mixL.data(), mixR.data(), frames, voiceL.data(),
                             voiceR.data());
             } else {
-                std::fill(mixL.begin(), mixL.end(), 0.0f);
-                std::fill(mixR.begin(), mixR.end(), 0.0f);
+                std::fill(mixL.begin(), mixL.begin() + frames, 0.0f);
+                std::fill(mixR.begin(), mixR.begin() + frames, 0.0f);
                 directActive_.fill(false);
                 for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
-                    std::fill(directL_[pair].begin(), directL_[pair].end(), 0.0f);
-                    std::fill(directR_[pair].begin(), directR_[pair].end(), 0.0f);
+                    std::fill_n(directL_[pair].begin(), frames, 0.0f);
+                    std::fill_n(directR_[pair].begin(), frames, 0.0f);
                 }
             }
 
-            renderNodeGraphProducers(mixL.data(), mixR.data(), kBlockFrames);
-            consumeNodeGraphAudio(mixL.data(), mixR.data(), kBlockFrames);
+            renderNodeGraphProducers(mixL.data(), mixR.data(), frames);
+            consumeNodeGraphAudio(mixL.data(), mixR.data(), frames);
 
             // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
             // is audible even when no clip is playing.
             int toneFrames = testToneSamples_.load(std::memory_order_relaxed);
             if (toneFrames > 0) {
-                const int frames = std::min(toneFrames, kBlockFrames);
+                const int toneCount = std::min(toneFrames, frames);
                 double phase = testTonePhase_.load(std::memory_order_relaxed);
                 const double step = 440.0 / static_cast<double>(kSampleRate);
-                for (int i = 0; i < frames; ++i) {
+                for (int i = 0; i < toneCount; ++i) {
                     const float sample =
                         0.16f * static_cast<float>(std::sin(phase * 6.283185307179586));
                     mixL[static_cast<size_t>(i)] += sample;
@@ -776,11 +825,11 @@ private:
                     if (phase >= 1.0) phase -= 1.0;
                 }
                 testTonePhase_.store(phase, std::memory_order_relaxed);
-                testToneSamples_.fetch_sub(frames, std::memory_order_relaxed);
+                testToneSamples_.fetch_sub(toneCount, std::memory_order_relaxed);
             }
 
-                pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp,
-                          &directL_, &directR_, kMaxDirectOutputPairs);
+            pushAudio(mixL.data(), mixR.data(), frames, timestamp,
+                      &directL_, &directR_, kMaxDirectOutputPairs);
             if (perfOn) {
                 const double ms = std::chrono::duration<double, std::milli>(
                                       std::chrono::steady_clock::now() - blockStart)
@@ -789,7 +838,7 @@ private:
                 if (ms > blockDeadlineMs) perf::perf().addAudioXrun();
                 float peak = 0.0f;
                 double sum = 0.0;
-                for (int i = 0; i < kBlockFrames; ++i) {
+                for (int i = 0; i < frames; ++i) {
                     peak = std::max(peak, std::max(std::fabs(mixL[static_cast<size_t>(i)]),
                                                    std::fabs(mixR[static_cast<size_t>(i)])));
                     sum += static_cast<double>(mixL[static_cast<size_t>(i)]) *
@@ -798,11 +847,11 @@ private:
                                mixR[static_cast<size_t>(i)];
                 }
                 perf::perf().updateAudioLevels(
-                    peak, static_cast<float>(std::sqrt(sum / (2.0 * kBlockFrames))));
+                    peak, static_cast<float>(std::sqrt(sum / (2.0 * frames))));
             }
 
-            timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
-            next += std::chrono::microseconds(static_cast<long long>(kBlockFrames) *
+            timestamp += static_cast<uint64_t>(frames) * 1000000000ull / kSampleRate;
+            next += std::chrono::microseconds(static_cast<long long>(frames) *
                                               1000000ll / kSampleRate);
             audioEpoch_.fetch_add(1, std::memory_order_release);
             const auto now = std::chrono::steady_clock::now();
@@ -814,9 +863,23 @@ private:
 #endif
     }
 
-    std::shared_ptr<const Scene> currentScene() {
-        std::lock_guard<std::mutex> lock(sceneMutex_);
-        return scene_;
+    void publishScene(std::shared_ptr<const Scene> scene) {
+        const uint64_t epoch = audioEpoch_.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(scenePublishMutex_);
+        if (sceneOwner_) {
+            retiredScenes_.emplace_back(std::move(sceneOwner_), epoch);
+        }
+        sceneOwner_ = std::move(scene);
+        sceneRaw_.store(sceneOwner_.get(), std::memory_order_release);
+        const uint64_t nowEpoch = audioEpoch_.load(std::memory_order_relaxed);
+        const bool running = running_.load(std::memory_order_acquire);
+        auto& retired = retiredScenes_;
+        retired.erase(
+            std::remove_if(retired.begin(), retired.end(),
+                           [&](const auto& entry) {
+                               return !running || nowEpoch - entry.second >= 2;
+                           }),
+            retired.end());
     }
 
     void renderScene(const Scene& scene, float* mixL, float* mixR, int frames, float* voiceL,
@@ -867,7 +930,13 @@ private:
         const double blockSeconds =
             static_cast<double>(frames) / static_cast<double>(kSampleRate);
         const double now = nowSecondsImpl();
-        std::unordered_set<uint64_t> seen;
+        std::array<uint64_t, 64> seenIds{};
+        size_t seenCount = 0;
+        auto seenContains = [&](uint64_t id) {
+            for (size_t i = 0; i < seenCount; ++i)
+                if (seenIds[i] == id) return true;
+            return false;
+        };
         int active = 0;
         size_t usedStems = 0;
         std::array<LayerMediaStem, kMaxFxStemLayers> mediaStems{};
@@ -876,7 +945,7 @@ private:
 
         for (const AudioClipSpec& spec : scene.clips) {
             if (spec.path.empty() && spec.nativeClipId == 0) continue;
-            seen.insert(spec.clipId);
+            if (seenCount < seenIds.size()) seenIds[seenCount++] = spec.clipId;
             Voice* voice = ensureVoice(spec);
             if (!voice) continue;
 
@@ -1002,7 +1071,7 @@ private:
         // Voices for clips that left the scene are destroyed here, on the audio thread,
         // so no stretcher or decoder state can outlive the clip.
         for (auto it = voices_.begin(); it != voices_.end();) {
-            if (!seen.count(it->first))
+            if (!seenContains(it->first))
                 it = voices_.erase(it);
             else
                 ++it;
@@ -1030,18 +1099,18 @@ private:
         for (int b = 0; b < 3; ++b)
             compFft_[b].store(compBands[b], std::memory_order_relaxed);
         {
-            std::unordered_map<uint64_t, std::array<float, 3>> nextClipFft;
-            nextClipFft.reserve(voices_.size() + layerClipFftScratch_.size());
+            nextClipFftScratch_.clear();
+            nextClipFftScratch_.reserve(voices_.size() + layerClipFftScratch_.size());
             for (const auto& [clipId, voice] : voices_)
-                nextClipFft[clipId] = voice->fft.bands();
+                nextClipFftScratch_[clipId] = voice->fft.bands();
             for (const auto& [clipId, bands] : layerClipFftScratch_) {
-                auto& dst = nextClipFft[clipId];
+                auto& dst = nextClipFftScratch_[clipId];
                 dst[0] = std::max(dst[0], bands[0]);
                 dst[1] = std::max(dst[1], bands[1]);
                 dst[2] = std::max(dst[2], bands[2]);
             }
             std::lock_guard<std::mutex> lock(fftMutex_);
-            clipFft_.swap(nextClipFft);
+            clipFft_.swap(nextClipFftScratch_);
         }
         peak_.store(peak);
         active_.store(active);
@@ -1226,18 +1295,19 @@ private:
     }
 
     void publishPlayheads(const Scene& scene) {
-        std::unordered_map<uint64_t, const AudioClipSpec*> specs;
-        specs.reserve(scene.clips.size());
-        for (const AudioClipSpec& spec : scene.clips) specs[spec.clipId] = &spec;
-        std::unordered_map<uint64_t, Playhead> next;
-        next.reserve(voices_.size());
+        specScratch_.clear();
+        specScratch_.reserve(scene.clips.size());
+        for (const AudioClipSpec& spec : scene.clips) specScratch_[spec.clipId] = &spec;
+        playheadScratch_.clear();
+        playheadScratch_.reserve(voices_.size());
+        auto& next = playheadScratch_;
         for (const auto& [clipId, voice] : voices_) {
             Playhead head;
             head.seconds = voice->clock.position;
             head.velocity = voice->clock.velocity();
             head.valid = true;
-            const auto specIt = specs.find(clipId);
-            if (specIt != specs.end() && specIt->second && voice->warpActive &&
+            const auto specIt = specScratch_.find(clipId);
+            if (specIt != specScratch_.end() && specIt->second && voice->warpActive &&
                 warpActiveFor(*specIt->second)) {
                 head.sourceSeconds = warpSourceSecondsFor(*specIt->second, head.seconds);
             } else {
@@ -1260,17 +1330,19 @@ private:
             head.valid = true;
             next[spec.clipId] = head;
         }
-        std::lock_guard<std::mutex> lock(playheadMutex_);
-        playheads_.swap(next);
+        {
+            std::lock_guard<std::mutex> lock(playheadMutex_);
+            playheads_.swap(next);
+        }
         // Hand the same playheads to the media sources straight from the audio thread.
         // Routing them through the UI timer adds a second of jitter in the worst case,
         // and any tick that sees a stale value skips a video frame. The native media
         // source reads source-media seconds so warped video follows the warped audio map.
-        std::unordered_map<uint64_t, double> seconds;
-        seconds.reserve(next.size());
+        secondsScratch_.clear();
+        secondsScratch_.reserve(next.size());
         for (const auto& [clipId, head] : next)
-            if (head.valid) seconds[clipId] = head.sourceSeconds;
-        replaceExternalPlayheads(seconds);
+            if (head.valid) secondsScratch_[clipId] = head.sourceSeconds;
+        replaceExternalPlayheads(secondsScratch_);
     }
 
     void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp,
@@ -1344,7 +1416,10 @@ private:
         // Compensate the small independent-clock drift between the mixer thread and ASIO/WDM.
         // Without this, a queue that is initially healthy slowly fills and drops blocks even
         // though the ASIO callback itself never underruns.
-        const double queueTarget = static_cast<double>(kAsioQueueFrames) * 0.5;
+        const uint64_t targetFrames =
+            std::clamp<uint64_t>(asioTargetFrames_.load(std::memory_order_relaxed), 128,
+                                 kAsioQueueFrames / 2);
+        const double queueTarget = static_cast<double>(targetFrames);
         const double fillError = (static_cast<double>(available) - queueTarget) / queueTarget;
         const double clockCorrection = std::clamp(fillError * 0.002, -0.003, 0.003);
         const double sourceStep = nominalStep * (1.0 + clockCorrection);
@@ -1417,7 +1492,9 @@ private:
     }
 
     void publishStatus(const Scene& scene, double now) {
-        std::unordered_map<uint64_t, AudioClipStatus> next;
+        auto& next = statusScratch_;
+        next.clear();
+        next.reserve(scene.clips.size());
         for (const AudioClipSpec& spec : scene.clips) {
             const auto it = voices_.find(spec.clipId);
             AudioClipStatus status;
@@ -1488,8 +1565,10 @@ private:
     std::atomic<bool> running_{false};
     obs_source_t* bus_ = nullptr;
 
-    mutable std::mutex sceneMutex_;
-    std::shared_ptr<const Scene> scene_;
+    std::mutex scenePublishMutex_;
+    std::shared_ptr<const Scene> sceneOwner_;
+    std::atomic<const Scene*> sceneRaw_{nullptr};
+    std::vector<std::pair<std::shared_ptr<const Scene>, uint64_t>> retiredScenes_;
 
     std::unordered_map<uint64_t, std::unique_ptr<Voice>> voices_;
     double lastStatus_ = 0.0;
@@ -1508,6 +1587,11 @@ private:
     std::array<std::atomic<float>, 3> compFft_{0.0f, 0.0f, 0.0f};
     mutable std::mutex fftMutex_;
     std::unordered_map<uint64_t, std::array<float, 3>> clipFft_;
+    std::unordered_map<uint64_t, std::array<float, 3>> nextClipFftScratch_;
+    std::unordered_map<uint64_t, const AudioClipSpec*> specScratch_;
+    std::unordered_map<uint64_t, Playhead> playheadScratch_;
+    std::unordered_map<uint64_t, double> secondsScratch_;
+    std::unordered_map<uint64_t, AudioClipStatus> statusScratch_;
     std::atomic<double> offsetMs_{0.0};
     std::atomic<uint64_t> pushedTs_{0};
     mutable std::atomic<double> lastConsumed_{0.0};
@@ -1527,6 +1611,8 @@ private:
     std::atomic<uint64_t> asioWrite_{0};
     std::atomic<uint64_t> asioDropped_{0};
     std::atomic<uint64_t> asioUnderruns_{0};
+    std::atomic<int> mixBlockFrames_{kBlockFrames};
+    std::atomic<uint64_t> asioTargetFrames_{1024};
     double asioReadPhase_ = 0.0; ///< ASIO callback thread only; fractional 48k→device-rate position
     static constexpr size_t kMaxNodeGraphProducers = 64;
     std::array<std::atomic<NodeGraphAudioProducer*>, kMaxNodeGraphProducers> nodeProducers_{};
@@ -1697,6 +1783,22 @@ int AudioEngine::asioBufferFrames() const {
     return engine().asioBufferFrames();
 #else
     return 0;
+#endif
+}
+
+int AudioEngine::mixBlockFrames() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().mixBlockFrames();
+#else
+    return 512;
+#endif
+}
+
+double AudioEngine::estimatedOutputLatencyMs() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().estimatedOutputLatencyMs();
+#else
+    return 512.0 * 1000.0 / 48000.0;
 #endif
 }
 

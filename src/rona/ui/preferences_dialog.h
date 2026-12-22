@@ -25,6 +25,7 @@ public:
 
 private:
     void refreshDevices();
+    void refreshLatencyEstimate();
     void refreshSpoutStatus();
     bool apply();
 
@@ -41,6 +42,7 @@ private:
     QCheckBox* monitorInputs_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* monitoringState_ = nullptr;
+    QLabel* latencyState_ = nullptr;
 
     QTabWidget* tabs_ = nullptr;
     QWidget* appearancePage_ = nullptr;

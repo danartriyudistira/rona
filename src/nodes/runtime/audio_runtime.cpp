@@ -378,11 +378,13 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
 void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                       std::vector<AudioNodeState>& states, PreparedAudioPlan& plan,
                       double startTime, double bpm, double rate, size_t sampleRate,
-                      std::vector<float>& left, std::vector<float>& right,
+                      size_t frames, std::vector<float>& left, std::vector<float>& right,
                       LiveAudioTelemetry* telemetry,
                       const core::MidiClipData* clipMidi) {
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
+    const size_t blockFrames = std::min({frames, left.size(), right.size()});
+    if (blockFrames == 0) return;
     if (plan.version != graphVersion || states.size() != numNodes) {
         prepareAudioPlan(compiled, graphVersion, states, plan);
     }
@@ -396,7 +398,7 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
 
     // 1. Evaluate all MIDI sequencers, MIDI FX chains, and external MIDI destinations once per block.
     const double endBeat =
-        (startTime + static_cast<double>(left.size()) * rate / static_cast<double>(sampleRate)) *
+        (startTime + static_cast<double>(blockFrames) * rate / static_cast<double>(sampleRate)) *
         bpm / 60.0;
     if (bpm > 0.0 && rate > 0.0 && !left.empty()) {
         const double beatsPerSecond = bpm * rate / 60.0;
@@ -424,8 +426,8 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                             ? static_cast<double>(sev.execute_tick - startTick) / tickSpan
                             : 0.0;
                     const uint32_t sampleOff = static_cast<uint32_t>(std::clamp<int>(
-                        static_cast<int>(std::lround(rel * static_cast<double>(left.size()))), 0,
-                        static_cast<int>(left.size()) - 1));
+                        static_cast<int>(std::lround(rel * static_cast<double>(blockFrames))), 0,
+                        static_cast<int>(blockFrames) - 1));
                     state.midiBlockEvents[state.midiBlockEventCount++] =
                         core::SampleMidiEvent{sampleOff, sev};
                 }
@@ -762,7 +764,7 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
     float masterPeak = 0.0f;
     double masterSumSq = 0.0;
 
-    for (size_t i = 0; i < left.size(); ++i) {
+    for (size_t i = 0; i < blockFrames; ++i) {
         const float beat = static_cast<float>(curBeat);
         AudioBlock mix;
 
@@ -1267,15 +1269,15 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
     // visual reactivity on the OBS video thread.
     if (telemetry) {
         const size_t stride =
-            std::max<size_t>(1, left.size() / LiveAudioTelemetry::kWaveSamples);
+            std::max<size_t>(1, blockFrames / LiveAudioTelemetry::kWaveSamples);
         for (size_t w = 0; w < LiveAudioTelemetry::kWaveSamples; ++w) {
-            const size_t si = std::min(w * stride, left.size() - 1);
+            const size_t si = std::min(w * stride, blockFrames - 1);
             telemetry->waveLeft[w].store(left[si], std::memory_order_relaxed);
             telemetry->waveRight[w].store(right[si], std::memory_order_relaxed);
         }
         const float rms = left.empty()
                               ? 0.0f
-                              : static_cast<float>(std::sqrt(masterSumSq / left.size()));
+                              : static_cast<float>(std::sqrt(masterSumSq / blockFrames));
         telemetry->masterPeak.store(masterPeak, std::memory_order_relaxed);
         telemetry->masterRms.store(rms, std::memory_order_relaxed);
 

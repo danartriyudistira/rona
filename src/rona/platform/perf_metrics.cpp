@@ -126,6 +126,10 @@ void PerfMetrics::setAudioDeadlineMs(double ms) {
     audioDeadlineMs_.store(ms, std::memory_order_relaxed);
 }
 
+void PerfMetrics::setAudioLatencyMs(double ms) {
+    audioLatencyMs_.store(ms, std::memory_order_relaxed);
+}
+
 Snapshot PerfMetrics::snapshot() const {
     Snapshot out;
     if (!enabled_) return out;
@@ -159,6 +163,7 @@ Snapshot PerfMetrics::snapshot() const {
     out.audioPeak = audioPeak_.load(std::memory_order_relaxed);
     out.audioRms = audioRms_.load(std::memory_order_relaxed);
     out.audioDeadlineMs = audioDeadlineMs_.load(std::memory_order_relaxed);
+    out.audioLatencyMs = audioLatencyMs_.load(std::memory_order_relaxed);
     return out;
 }
 
@@ -178,6 +183,8 @@ void PerfMetrics::reset() {
     audioXruns_.store(0, std::memory_order_relaxed);
     audioPeak_.store(0.0f, std::memory_order_relaxed);
     audioRms_.store(0.0f, std::memory_order_relaxed);
+    audioDeadlineMs_.store(0.0, std::memory_order_relaxed);
+    audioLatencyMs_.store(0.0, std::memory_order_relaxed);
 }
 
 void PerfMetrics::logIfDue(std::FILE* out, double nowSec, double intervalSec) {
@@ -189,7 +196,7 @@ void PerfMetrics::logIfDue(std::FILE* out, double nowSec, double intervalSec) {
                  "rona-perf ui=%.2f/%.2f/%.2f frame=%.2f/%.2f/%.2f fps=%.1f drops=%llu "
                  "comp=%.2f/%.2f/%.2f prev=%.2f/%.2f/%.2f node=%.2f/%.2f/%.2f "
                  "upload=%.2f/%.2f/%.2f audio=%.2f/%.2f/%.2f nodeaudio=%.2f/%.2f/%.2f "
-                 "xrun=%llu peak=%.3f rms=%.3f",
+                 "xrun=%llu lat=%.1f peak=%.3f rms=%.3f",
                  snap.metrics[(size_t)Metric::UiTick].p50Ms,
                  snap.metrics[(size_t)Metric::UiTick].p95Ms,
                  snap.metrics[(size_t)Metric::UiTick].maxMs,
@@ -218,7 +225,7 @@ void PerfMetrics::logIfDue(std::FILE* out, double nowSec, double intervalSec) {
                  snap.metrics[(size_t)Metric::AudioNodeBlock].p50Ms,
                  snap.metrics[(size_t)Metric::AudioNodeBlock].p95Ms,
                  snap.metrics[(size_t)Metric::AudioNodeBlock].maxMs,
-                 static_cast<unsigned long long>(snap.audioXruns),
+                 static_cast<unsigned long long>(snap.audioXruns), snap.audioLatencyMs,
                  static_cast<double>(snap.audioPeak),
                  static_cast<double>(snap.audioRms));
     size_t printed = 0;
@@ -239,12 +246,12 @@ std::string PerfMetrics::hudLine(const Snapshot& snap) const {
     const Stat& frame = snap.metrics[(size_t)Metric::VideoFrameInterval];
     const double fps = frame.p50Ms > 0.0 ? 1000.0 / frame.p50Ms : 0.0;
     std::snprintf(buf, sizeof(buf),
-                  "PERF %.0f fps  comp %.1f  node %.1f  ui %.1f  aud %.1f ms  xrun %llu",
+                  "PERF %.0f fps  comp %.1f  node %.1f  ui %.1f  aud %.1f ms  xrun %llu  lat %.1f ms",
                   fps, snap.metrics[(size_t)Metric::VideoComposition].p95Ms,
                   snap.metrics[(size_t)Metric::VideoNodeRender].p95Ms,
                   snap.metrics[(size_t)Metric::UiTick].p95Ms,
                   snap.metrics[(size_t)Metric::AudioEngineBlock].p95Ms,
-                  static_cast<unsigned long long>(snap.audioXruns));
+                  static_cast<unsigned long long>(snap.audioXruns), snap.audioLatencyMs);
     return std::string(buf);
 }
 

@@ -129,6 +129,12 @@ public:
     uint64_t asioUnderruns() const;
     uint64_t asioDroppedBlocks() const;
     uint64_t asioQueueFrames() const;
+    /// Current mixer render block (64/128/256/512 frames; follows the ASIO device buffer
+    /// when ASIO is active, otherwise 512).
+    int mixBlockFrames() const;
+    /// Estimated output latency in ms (ASIO: device buffer + target queue + mixer block;
+    /// OBS/WASAPI: mixer block only, before the OS device buffer).
+    double estimatedOutputLatencyMs() const;
     uint64_t nodeGraphQueueFrames() const;
     uint64_t nodeGraphDroppedBlocks() const;
 

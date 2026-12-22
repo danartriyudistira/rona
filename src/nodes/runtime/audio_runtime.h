@@ -200,12 +200,17 @@ struct PreparedAudioPlan {
     std::vector<core::ScheduledMidiEvent> seqScratchOut;
 };
 
+/// Builds the prepared MIDI/audio plan and configures node engines on the caller's thread
+/// (publisher/UI thread). Called before a graph snapshot is handed to the audio thread.
+void prepareAudioPlan(const core::CompiledGraph& compiled, uint64_t graphVersion,
+                      std::vector<AudioNodeState>& states, PreparedAudioPlan& plan);
+
 /// Renders one 48 kHz audio block for the whole graph: first evaluates MIDI/sequencer stages,
 /// then the per-sample audio operator chain, then publishes telemetry.
 void renderAudioBlock(const core::CompiledGraph& compiled, uint64_t graphVersion,
                       std::vector<AudioNodeState>& states, PreparedAudioPlan& plan,
                       double startTime, double bpm, double rate, size_t sampleRate,
-                      std::vector<float>& left, std::vector<float>& right,
+                      size_t frames, std::vector<float>& left, std::vector<float>& right,
                       LiveAudioTelemetry* telemetry = nullptr,
                       const core::MidiClipData* clipMidi = nullptr);
 

@@ -108,3 +108,14 @@ audio_output` (membuat graph tetap dinamis) dan cabang visual `pattern(speed=0) 
   waktu `renderVisual` saja, sehingga keduanya tidak dijumlahkan langsung.
 - Spike `max` besar (mis. 621 ms) berasal dari frame pertama setelah trigger / dekode awal.
 - Baseline ini menjadi pembanding untuk Phase 1 (cache node statis + precompiled visual plan).
+
+## Phase 3 ? unified audio core & block size
+
+- `RONA_PERF=1` sekarang menampilkan `lat=<ms>` (estimasi latensi output).
+- Ukuran blok mixer: 512 frame di jalur OBS/WASAPI, mengikuti buffer ASIO (64/128/256/512)
+  saat ASIO aktif. Override uji: `RONA_AUDIO_BLOCK=64|128|256|512`.
+- Estimasi latensi ASIO = buffer perangkat + target antrean + blok mixer:
+  64 frame ~4,7 ms, 128 frame ~6-9 ms, 256 frame ~17 ms (tergantung driver).
+- Demo bassline blok 128: `xrun=0`, audio node nonzero, `lat?2,7 ms` di jalur OBS.
+- Demo AV 4 layer blok 512: peak 0,24 / rms 0,14, `xrun=0`, `lat=10,7 ms` (blok mixer OBS,
+  belum termasuk buffer perangkat WASAPI).

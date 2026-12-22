@@ -61,11 +61,15 @@ struct LayerFxRuntime {
     std::unique_ptr<core::TransientShaperEngine> transient;
 };
 
+constexpr size_t kMaxLayerVoices = 64;
+
 struct LayerVoiceRuntime {
     std::string boundKind;
     uint64_t lastParamsHash = 0;
 
-    // Built-in instruments (lazily allocated: only the 1 active kind exists)
+    // Built-in instruments. First-use engines are allocated on the UI thread in setTracks
+    // and handed over through these atomics, so trigger/render on the audio thread never
+    // allocates a synth instance.
     std::unique_ptr<core::DrumPlayerEngine> drumPlayer;
     std::unique_ptr<core::DrumSynthEngine> drumSynth;
     std::unique_ptr<core::ModelDSynthEngine> modelD;
@@ -73,6 +77,13 @@ struct LayerVoiceRuntime {
     std::unique_ptr<core::PolySynthEngine> polySynth;
     std::unique_ptr<core::KarplusStrongEngine> karplus;
     std::unique_ptr<core::MetallicResonatorEngine> metallic;
+    std::atomic<core::DrumPlayerEngine*> preDrumPlayer{nullptr};
+    std::atomic<core::DrumSynthEngine*> preDrumSynth{nullptr};
+    std::atomic<core::ModelDSynthEngine*> preModelD{nullptr};
+    std::atomic<core::WavetableSynthEngine*> preWavetable{nullptr};
+    std::atomic<core::PolySynthEngine*> prePolySynth{nullptr};
+    std::atomic<core::KarplusStrongEngine*> preKarplus{nullptr};
+    std::atomic<core::MetallicResonatorEngine*> preMetallic{nullptr};
 
     std::vector<LayerFxRuntime> fxChain;
 
@@ -111,7 +122,48 @@ struct LayerSynthEngine::Impl {
     int maxBlock = 512;
 
     std::mutex publishMutex;
-    std::shared_ptr<const PublishedTracks> published;
+    std::shared_ptr<const PublishedTracks> publishedOwner;
+    std::atomic<const PublishedTracks*> publishedRaw{nullptr};
+    std::vector<std::pair<std::shared_ptr<const PublishedTracks>, uint64_t>> retiredPublished;
+    std::atomic<uint64_t> renderBlockCount{0};
+    std::array<uint32_t, kMaxLayerVoices> uiPrewarmedKinds{};
+
+    static uint32_t instrumentKindBit(const std::string& kind) {
+        if (kind == "drum_player") return 1u << 0;
+        if (kind == "drum_synth") return 1u << 1;
+        if (kind == "model_d") return 1u << 2;
+        if (kind == "wavetable") return 1u << 3;
+        if (kind == "poly_synth") return 1u << 4;
+        if (kind == "karplus_strong") return 1u << 5;
+        if (kind == "metallic") return 1u << 6;
+        return 0u;
+    }
+
+    /// UI-thread prewarm: allocate each requested built-in instrument before its track
+    /// snapshot is published, then hand it to the audio thread through the per-voice atomic.
+    void prewarmBuiltInInstrumentsLocked(const std::vector<LayerTrackSpec>& tracks) {
+        for (const LayerTrackSpec& tr : tracks) {
+            if (tr.layerIndex >= voices.size()) continue;
+            const uint32_t bit = instrumentKindBit(tr.instrument.kind);
+            if (bit == 0 || (uiPrewarmedKinds[tr.layerIndex] & bit) != 0) continue;
+            LayerVoiceRuntime& v = voices[tr.layerIndex];
+            if (tr.instrument.kind == "drum_player")
+                v.preDrumPlayer.store(new core::DrumPlayerEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "drum_synth")
+                v.preDrumSynth.store(new core::DrumSynthEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "model_d")
+                v.preModelD.store(new core::ModelDSynthEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "wavetable")
+                v.preWavetable.store(new core::WavetableSynthEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "poly_synth")
+                v.prePolySynth.store(new core::PolySynthEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "karplus_strong")
+                v.preKarplus.store(new core::KarplusStrongEngine(), std::memory_order_release);
+            else if (tr.instrument.kind == "metallic")
+                v.preMetallic.store(new core::MetallicResonatorEngine(), std::memory_order_release);
+            uiPrewarmedKinds[tr.layerIndex] |= bit;
+        }
+    }
 
     // UI-thread VST cache keyed by slotKey + "|" + pluginPath
     std::mutex uiVstMutex;
@@ -145,8 +197,9 @@ struct LayerSynthEngine::Impl {
     static constexpr size_t kMaxPlayheadLayers = 64;
     std::array<std::atomic<double>, kMaxPlayheadLayers> uiLayerBeat{};
 
-    // Audio-thread owned state
-    std::vector<LayerVoiceRuntime> voices;
+    // Audio-thread owned state. Fixed-size array: atomics make voices non-movable, and a
+    // fixed pool is exactly what we want on the real-time path anyway.
+    std::array<LayerVoiceRuntime, kMaxLayerVoices> voices;
     std::vector<LayerFxRuntime> masterFxChain;
     uint64_t hwMidiCursor = 0;
     bool hwCursorInit = false;
@@ -166,10 +219,30 @@ struct LayerSynthEngine::Impl {
           trackR(static_cast<size_t>(maxBlock), 0.0f),
           fxOutL(static_cast<size_t>(maxBlock), 0.0f),
           fxOutR(static_cast<size_t>(maxBlock), 0.0f) {
-        sampleMidiScratch.reserve(256);
-        vstMidiScratch.reserve(256);
-        externalMidiScratch.reserve(256);
+        sampleMidiScratch.reserve(1024);
+        vstMidiScratch.reserve(1024);
+        externalMidiScratch.reserve(1024);
+        // Preallocate the voice pool off the audio thread: renderBlock() never resizes the
+        // voice pool, lazily allocates an FFT, or grows the per-voice FX vector in steady use.
+        for (LayerVoiceRuntime& voice : voices) {
+            voice.fft = std::make_unique<media::FftAnalyzer>(sampleRate);
+            voice.fxChain.reserve(8);
+        }
+        masterFxChain.reserve(8);
         for (auto& b : uiLayerBeat) b.store(0.0, std::memory_order_relaxed);
+    }
+
+    ~Impl() {
+        // Release prewarmed engines that were never consumed by the audio thread.
+        for (LayerVoiceRuntime& v : voices) {
+            delete v.preDrumPlayer.exchange(nullptr, std::memory_order_acquire);
+            delete v.preDrumSynth.exchange(nullptr, std::memory_order_acquire);
+            delete v.preModelD.exchange(nullptr, std::memory_order_acquire);
+            delete v.preWavetable.exchange(nullptr, std::memory_order_acquire);
+            delete v.prePolySynth.exchange(nullptr, std::memory_order_acquire);
+            delete v.preKarplus.exchange(nullptr, std::memory_order_acquire);
+            delete v.preMetallic.exchange(nullptr, std::memory_order_acquire);
+        }
     }
 
     static void dispatchBuiltInMidi(LayerVoiceRuntime& v, const std::string& kind,
@@ -187,13 +260,16 @@ struct LayerSynthEngine::Impl {
                                         const core::LayerInstrumentSpec& spec,
                                         uint64_t paramsHash) {
         if (v.boundKind != spec.kind) {
-            v.drumPlayer.reset();
-            v.drumSynth.reset();
-            v.modelD.reset();
-            v.wavetable.reset();
-            v.polySynth.reset();
-            v.karplus.reset();
-            v.metallic.reset();
+            // Silence the previously active engine but keep the instances alive: engine
+            // objects are prewarmed from the UI thread and never allocated/freed on the
+            // audio thread on a kind switch.
+            if (v.drumPlayer) v.drumPlayer->allNotesOff();
+            if (v.drumSynth) v.drumSynth->allNotesOff();
+            if (v.modelD) v.modelD->allNotesOff();
+            if (v.wavetable) v.wavetable->allNotesOff();
+            if (v.polySynth) v.polySynth->allNotesOff();
+            if (v.karplus) v.karplus->allNotesOff();
+            if (v.metallic) v.metallic->allNotesOff();
             v.boundKind = spec.kind;
             v.lastParamsHash = 0;
         }
@@ -205,7 +281,10 @@ struct LayerSynthEngine::Impl {
 
         if (spec.kind == "drum_player") {
             if (!v.drumPlayer) {
-                v.drumPlayer = std::make_unique<core::DrumPlayerEngine>();
+                if (auto* pre = v.preDrumPlayer.exchange(nullptr, std::memory_order_acquire))
+                    v.drumPlayer.reset(pre);
+                else
+                    v.drumPlayer = std::make_unique<core::DrumPlayerEngine>();
                 v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
                 v.lastParamsHash = paramsHash;
             } else if (needConfigure) {
@@ -214,37 +293,67 @@ struct LayerSynthEngine::Impl {
             }
         } else if (spec.kind == "drum_synth") {
             if (!v.drumSynth || needConfigure) {
-                if (!v.drumSynth) v.drumSynth = std::make_unique<core::DrumSynthEngine>();
+                if (!v.drumSynth) {
+                    if (auto* pre = v.preDrumSynth.exchange(nullptr, std::memory_order_acquire))
+                        v.drumSynth.reset(pre);
+                    else
+                        v.drumSynth = std::make_unique<core::DrumSynthEngine>();
+                }
                 v.drumSynth->configure(core::drumSynthConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "model_d") {
             if (!v.modelD || needConfigure) {
-                if (!v.modelD) v.modelD = std::make_unique<core::ModelDSynthEngine>();
+                if (!v.modelD) {
+                    if (auto* pre = v.preModelD.exchange(nullptr, std::memory_order_acquire))
+                        v.modelD.reset(pre);
+                    else
+                        v.modelD = std::make_unique<core::ModelDSynthEngine>();
+                }
                 v.modelD->configure(core::modelDSynthConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "wavetable") {
             if (!v.wavetable || needConfigure) {
-                if (!v.wavetable) v.wavetable = std::make_unique<core::WavetableSynthEngine>();
+                if (!v.wavetable) {
+                    if (auto* pre = v.preWavetable.exchange(nullptr, std::memory_order_acquire))
+                        v.wavetable.reset(pre);
+                    else
+                        v.wavetable = std::make_unique<core::WavetableSynthEngine>();
+                }
                 v.wavetable->configure(core::wavetableSynthConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "poly_synth") {
             if (!v.polySynth || needConfigure) {
-                if (!v.polySynth) v.polySynth = std::make_unique<core::PolySynthEngine>();
+                if (!v.polySynth) {
+                    if (auto* pre = v.prePolySynth.exchange(nullptr, std::memory_order_acquire))
+                        v.polySynth.reset(pre);
+                    else
+                        v.polySynth = std::make_unique<core::PolySynthEngine>();
+                }
                 v.polySynth->configure(core::polySynthConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "karplus_strong") {
             if (!v.karplus || needConfigure) {
-                if (!v.karplus) v.karplus = std::make_unique<core::KarplusStrongEngine>();
+                if (!v.karplus) {
+                    if (auto* pre = v.preKarplus.exchange(nullptr, std::memory_order_acquire))
+                        v.karplus.reset(pre);
+                    else
+                        v.karplus = std::make_unique<core::KarplusStrongEngine>();
+                }
                 v.karplus->configure(core::karplusStrongConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "metallic") {
             if (!v.metallic || needConfigure) {
-                if (!v.metallic) v.metallic = std::make_unique<core::MetallicResonatorEngine>();
+                if (!v.metallic) {
+                    if (auto* pre = v.preMetallic.exchange(nullptr, std::memory_order_acquire))
+                        v.metallic.reset(pre);
+                    else
+                        v.metallic = std::make_unique<core::MetallicResonatorEngine>();
+                }
                 v.metallic->configure(core::metallicResonatorConfigFromJson(spec.params));
                 v.lastParamsHash = paramsHash;
             }
@@ -324,8 +433,19 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     next->tracks = std::move(tracks);
     next->masterFx = std::move(masterFx);
     next->bpm = bpm > 1.0 ? bpm : 120.0;
+    const uint64_t nowBlock = impl_->renderBlockCount.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(impl_->publishMutex);
-    impl_->published = std::move(next);
+    impl_->prewarmBuiltInInstrumentsLocked(next->tracks);
+    if (impl_->publishedOwner) {
+        impl_->retiredPublished.emplace_back(std::move(impl_->publishedOwner), nowBlock);
+    }
+    impl_->publishedOwner = std::move(next);
+    impl_->publishedRaw.store(impl_->publishedOwner.get(), std::memory_order_release);
+    auto& retired = impl_->retiredPublished;
+    retired.erase(
+        std::remove_if(retired.begin(), retired.end(),
+                       [&](const auto& entry) { return nowBlock - entry.second >= 2; }),
+        retired.end());
 }
 
 void LayerSynthEngine::syncMasterBeat(double masterBeat, bool hardResync) {
@@ -411,12 +531,12 @@ int LayerSynthEngine::renderBlock(
     Impl& d = *impl_;
     if (!ioMixL || !ioMixR || frames <= 0) return 0;
     const int nFrames = std::min(frames, d.maxBlock);
+    struct BlockEpochGuard {
+        std::atomic<uint64_t>& counter;
+        ~BlockEpochGuard() { counter.fetch_add(1, std::memory_order_release); }
+    } blockEpoch{d.renderBlockCount};
 
-    std::shared_ptr<const PublishedTracks> snap;
-    {
-        std::lock_guard<std::mutex> lock(d.publishMutex);
-        snap = d.published;
-    }
+    const PublishedTracks* snap = d.publishedRaw.load(std::memory_order_acquire);
     if (!snap) return 0;
     bool hasActiveMasterFx = false;
     for (const auto& fx : snap->masterFx.audioFx) {
@@ -454,10 +574,6 @@ int LayerSynthEngine::renderBlock(
         seekEvents[seekCount++] = d.seekRing[r % Impl::kSeekRingSize];
         d.seekRead.store(r + 1, std::memory_order_release);
     }
-
-    size_t maxLayerIdx = 0;
-    for (const auto& tr : snap->tracks) maxLayerIdx = std::max(maxLayerIdx, tr.layerIndex);
-    if (d.voices.size() <= maxLayerIdx) d.voices.resize(maxLayerIdx + 1);
 
     const double bpm = snap->bpm;
     const double srDouble = static_cast<double>(d.sampleRate);
@@ -500,6 +616,7 @@ int LayerSynthEngine::renderBlock(
     int activeTracks = 0;
 
     for (const LayerTrackSpec& tr : snap->tracks) {
+        if (tr.layerIndex >= d.voices.size()) continue;
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash);
 

@@ -3779,3 +3779,64 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 - Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; smoke rc 0;
   demo AV: composition p50 40 -> 22-24 ms, node render p50 5,6 -> 3,3 ms, p95 22 -> 14-16 ms;
   uji cache graph dinamis: renderVisual p50 0,01 ms setelah frame pertama.
+
+## Phase 3: unified audio callback (bagian 1) - node graph audio on mixer thread - selesai
+
+- `AudioEngine` kini memiliki registry lock-free (`NodeGraphAudioProducer`, maks. 64)
+  yang dirender langsung di thread mixer 48 kHz setelah scene/mixer block dan sebelum
+  push ke OBS/ASIO. Tidak ada lagi audio thread per `rona_nodes` saat engine berjalan;
+  thread fallback hanya dibuat bila AudioEngine belum/tidak tersedia.
+- `unregisterNodeGraphAudio()` menunggu dua batas blok audio (grace period) sebelum
+  source dihancurkan, sehingga pointer producer aman dilepas tanpa lock di audio thread.
+- `NodeGraphSource` mempublikasikan snapshot graph (`NodeAudioGraphSnapshot` berisi
+  compiled graph + versi) dan `MidiClipData` lewat atomic raw pointer; snapshot lama
+  disimpan di daftar retired dan dibebaskan setelah dua blok audio. Audio callback tidak
+  lagi mengambil `graphMutex`/`clipMidiMutex` dan tidak menyalin `shared_ptr`.
+- Scratch buffer audio per source dialokasikan sekali (512 frame) dan dipakai ulang.
+- Gain/pan/mute node graph kini diterapkan di mixer (`setNodeGraphAudioLevels` dari
+  `enforceUiTransport`), sehingga audio node mengikuti layer/clip gain, pan, bus,
+  crossfader, dan master sama seperti sumber lain. Preview clip tetap senyap.
+- Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; smoke rc 0;
+  demo bassline: audio node nonzero (peak blok ~0,17, `rona-perf` peak mixer 0,008 / rms
+  0,005), `xrun=0`, `nodeaudio` p50 0,17 ms; log `RONA_NODES_AUDIO_LOG` tetap berjalan.
+- Sisa Phase 3: voice pooling/zero-allocation penuh (preprepare `AudioNodeState` dan
+  `PreparedAudioPlan` di luar audio thread, hilangkan lock `publishMutex` di
+  `LayerSynthEngine`), dukungan block 64/128/256 untuk ASIO/WASAPI, dan meter latensi.
+
+## Phase 3: unified audio callback, voice pool, low-latency block size - selesai
+
+- **Graph audio siap di luar audio thread**: `NodeAudioGraphSnapshot` membawa `compiled`,
+  `states` (`AudioNodeState`) dan `PreparedAudioPlan` yang sudah dibangun lewat
+  `prepareAudioPlan()` di thread publisher/UI. Restart/stop/seek membangun snapshot baru di
+  luar audio thread; audio callback hanya swap pointer lewat atomic, tanpa resize/alloc/
+  prepare plan di hot path. `renderAudioBlock()` kini menerima jumlah frame eksplisit
+  sehingga mendukung blok 64/128/256/512.
+- **Lock-free publish**:
+  - `LayerSynthEngine` tidak lagi memakai `publishMutex` di `renderBlock()`; snapshot
+    `PublishedTracks` dipublikasikan lewat atomic raw pointer + retired list 2 blok.
+  - `AudioEngine` scene snapshot juga lock-free (atomic raw pointer + grace 2 blok), jadi
+    mixer tidak lagi mengunci `sceneMutex_` tiap blok.
+  - Playhead/status/FFT/seek scratch map di mixer memakai ulang kapasitas (tanpa alokasi
+    map baru tiap blok); `seen` clip memakai array tetap.
+- **Voice pool & prewarm**:
+  - `LayerSynthEngine` memesan 64 `LayerVoiceRuntime` + `FftAnalyzer` sejak konstruksi,
+    reserve FX chain; tidak ada resize vector voice di audio thread.
+  - Engine instrumen built-in (`drum_player`, `drum_synth`, `model_d`, `wavetable`,
+    `poly_synth`, `karplus_strong`, `metallic`) di-prewarm di UI thread pada `setTracks()`
+    dan diserahkan lewat atomic per-voice; pindah jenis instrumen memanggil `allNotesOff()`
+    tanpa reset/dealloc di audio thread.
+  - Node graph audio scratch per source tetap dialokasikan sekali (512 frame) dan dipakai
+    ulang untuk blok lebih kecil; MIDI event dalam blok sudah sample-offset.
+- **Block size & latency**:
+  - Mixer mengikuti buffer ASIO aktif (64/128/256/512 frame, clamp 512 untuk driver lebih
+    besar); fallback OBS/WASAPI tetap 512 frame.
+  - Target antrean ASIO menyesuaikan buffer perangkat (bukan tetap 4096 frame), sehingga
+    latensi ASIO 128 frame ~6 ms estimasi (device + queue + mixer block) dan 64 frame ~4 ms.
+  - API baru `AudioEngine::mixBlockFrames()`, `AudioEngine::estimatedOutputLatencyMs()`;
+    label "Estimated latency" di Preferences > Audio; field `lat=` di log `RONA_PERF`;
+    `mixBlockFrames` / `estimatedLatencyMs` di MCP `audio.status`.
+  - Test hook: `RONA_AUDIO_BLOCK=64|128|256|512` memaksa ukuran blok mixer tanpa hardware
+    ASIO.
+- Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; `RONA_SMOKE=1` rc 0;
+  demo AV 4 layer peak audio 0,24 / rms 0,14, xrun 0; bassline demo pada blok 128/256:
+  audio nonzero, xrun 0, `lat=` terbaca (2,7 ms untuk 128 blok di jalur OBS).

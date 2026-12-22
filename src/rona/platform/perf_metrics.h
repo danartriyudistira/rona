@@ -50,6 +50,7 @@ struct Snapshot {
     float audioPeak = 0.0f;
     float audioRms = 0.0f;
     double audioDeadlineMs = 0.0;
+    double audioLatencyMs = 0.0;
 };
 
 class PerfMetrics {
@@ -66,6 +67,7 @@ public:
     void addAudioXrun(uint64_t count = 1);
     void updateAudioLevels(float peak, float rms);
     void setAudioDeadlineMs(double ms);
+    void setAudioLatencyMs(double ms);
 
     Snapshot snapshot() const;
     void reset();
@@ -107,6 +109,7 @@ private:
     std::atomic<float> audioPeak_{0.0f};
     std::atomic<float> audioRms_{0.0f};
     std::atomic<double> audioDeadlineMs_{0.0};
+    std::atomic<double> audioLatencyMs_{0.0};
     double lastLogTime_ = -1.0;
 };
 

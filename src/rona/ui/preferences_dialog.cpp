@@ -138,6 +138,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     for (const int frames : {64, 128, 256, 512, 1024})
         asioBufferFrames_->addItem(QString::number(frames) + QStringLiteral(" samples"), frames);
     form->addRow(QStringLiteral("Buffer size"), asioBufferFrames_);
+    latencyState_ = new QLabel(audioPage);
+    latencyState_->setWordWrap(true);
+    ui::applyStoredStyle(latencyState_, QStringLiteral("color:#8E8E93;font-size:10px;"));
+    form->addRow(QStringLiteral("Estimated latency"), latencyState_);
+    connect(backendBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshLatencyEstimate(); });
+    connect(asioBufferFrames_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshLatencyEstimate(); });
+    connect(asioSampleRate_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshLatencyEstimate(); });
 
     auto* asioInputLabel = new QLabel(QStringLiteral("Input Configuration"), audioPage);
     ui::applyStoredStyle(asioInputLabel, QStringLiteral("font-weight:600;color:#E8FFF8;"));
@@ -476,6 +486,31 @@ void PreferencesDialog::refreshDevices() {
     asioBufferFrames_->setEnabled(asio);
     asioInputList_->setEnabled(asio && !asioInputs.empty());
     asioOutputList_->setEnabled(asio && !asioOutputs.empty());
+    refreshLatencyEstimate();
+}
+
+void PreferencesDialog::refreshLatencyEstimate() {
+    if (!latencyState_) return;
+    const bool asio = backendBox_->currentData().toString() == QStringLiteral("asio");
+    if (asio) {
+        const int frames = std::max(1, asioBufferFrames_->currentData().toInt());
+        const int rate = std::max(8000, asioSampleRate_->currentData().toInt());
+        const int mixFrames = std::clamp(frames, 64, 512);
+        const int target = std::clamp(frames + std::max(32, frames / 4), 128, 2048);
+        const double deviceMs = static_cast<double>(frames) * 1000.0 / static_cast<double>(rate);
+        const double queueMs = static_cast<double>(target) * 1000.0 / 48000.0;
+        const double mixerMs = static_cast<double>(mixFrames) * 1000.0 / 48000.0;
+        const double total = deviceMs + queueMs + mixerMs;
+        latencyState_->setText(
+            QStringLiteral("ASIO estimate: device %1 ms + queue %2 ms + mixer %3 ms = ~%4 ms")
+                .arg(deviceMs, 0, 'f', 1)
+                .arg(queueMs, 0, 'f', 1)
+                .arg(mixerMs, 0, 'f', 1)
+                .arg(total, 0, 'f', 1));
+    } else {
+        latencyState_->setText(QStringLiteral(
+            "OBS/WASAPI: mixer block 512 frames = ~10.7 ms (+ OS device buffering)"));
+    }
 }
 
 void PreferencesDialog::refreshSpoutStatus() {
