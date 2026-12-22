@@ -46,6 +46,7 @@
 #include "nodes/modules/audio/shared/syntetika_modules.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/midi_output.h"
+#include "rona/platform/perf_metrics.h"
 #include "nodes/modules/visual/particles/particle_pipeline.h"
 #include "nodes/modules/visual/source/particle_morph.h"
 #include "nodes/modules/visual/source/hypercube.h"
@@ -1116,8 +1117,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
         };
 
         static const bool logTiming = std::getenv("RONA_NODES_DEBUG") != nullptr;
-        const auto nodeStart = logTiming ? std::chrono::steady_clock::now()
-                                         : std::chrono::steady_clock::time_point{};
+        perf::NodeScopedTimer nodePerf(node.type.c_str(), perf::perf().enabled(), logTiming);
 
         if (node.type == "points_generator") {
             ParticleState st;
@@ -2984,12 +2984,6 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
 
         pool.nodeOutputs[index] = producedPtr ? producedPtr : &pool.emptyImage;
         lastVisualPtr = pool.nodeOutputs[index];
-        if (logTiming) {
-            const double ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - nodeStart)
-                                  .count();
-            if (ms >= 1.5) std::fprintf(stderr, "nodes: %s %.1f ms\n", node.type.c_str(), ms);
-        }
     }
     const QImage* chosen = foundOutput ? resultPtr : lastVisualPtr;
     const QImage* finalImage = (chosen && !chosen->isNull()) ? chosen : &pool.emptyImage;
@@ -3292,10 +3286,14 @@ void nodeRender(void* p, gs_effect_t*) {
             clipXform.anchorX = data->clipAnchorX.load(std::memory_order_relaxed);
             clipXform.anchorY = data->clipAnchorY.load(std::memory_order_relaxed);
 
-            const QImage& frameRef =
-                renderVisual(*compiled, version, time, beat, targetW, targetH, data->noiseTile,
-                             data->visualPool, clipXform, &data->audioTelemetry, telemetryActive);
-            data->lastFramePtr = &frameRef;
+            const QImage* framePtr = nullptr;
+            {
+                perf::ScopedTimer renderTimer(perf::Metric::VideoNodeRender);
+                framePtr = &renderVisual(*compiled, version, time, beat, targetW, targetH,
+                                         data->noiseTile, data->visualPool, clipXform,
+                                         &data->audioTelemetry, telemetryActive);
+            }
+            data->lastFramePtr = framePtr;
             data->visualTime = time;
             data->textureDirty.store(true, std::memory_order_relaxed);
         }
@@ -3315,6 +3313,7 @@ void nodeRender(void* p, gs_effect_t*) {
     }
     if (!data->texture) return;
     if (data->textureDirty.load(std::memory_order_relaxed)) {
+        perf::ScopedTimer uploadTimer(perf::Metric::VideoTextureUpload);
         gs_texture_set_image(data->texture, frame.constBits(), frame.bytesPerLine(), false);
         data->textureDirty.store(false, std::memory_order_relaxed);
     }
@@ -3354,6 +3353,9 @@ void audioThreadMain(NodeGraphSource* data) {
     auto next = std::chrono::steady_clock::now();
     uint64_t timestamp = os_gettime_ns();
     static const bool logAudio = std::getenv("RONA_NODES_AUDIO_LOG") != nullptr;
+    const double blockDeadlineMs =
+        static_cast<double>(kNodeGraphAudioBlockFrames) * 1000.0 / kSampleRate;
+    perf::perf().setAudioDeadlineMs(blockDeadlineMs);
 
     while (!data->audioQuit.load(std::memory_order_relaxed)) {
         const bool sourceLive = !data->source || obs_source_showing(data->source) ||
@@ -3386,6 +3388,9 @@ void audioThreadMain(NodeGraphSource* data) {
 
         const bool playing = data->playing.load() && data->rate.load() > 0.0;
         bool produced = false;
+        const bool perfOn = perf::perf().enabled();
+        std::chrono::steady_clock::time_point blockStart{};
+        if (perfOn) blockStart = std::chrono::steady_clock::now();
         if (compiled) {
             if (version != data->audioGraphVersion) {
                 data->audioGraphVersion = version;
@@ -3415,6 +3420,23 @@ void audioThreadMain(NodeGraphSource* data) {
         if (!produced) {
             std::fill(left.begin(), left.end(), 0.0f);
             std::fill(right.begin(), right.end(), 0.0f);
+        }
+        if (perfOn && produced) {
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - blockStart)
+                                  .count();
+            perf::perf().record(perf::Metric::AudioNodeBlock, ms);
+            if (ms > blockDeadlineMs) perf::perf().addAudioXrun();
+            float peak = 0.0f;
+            double sum = 0.0;
+            for (size_t i = 0; i < left.size(); ++i) {
+                peak = std::max(peak, std::max(std::fabs(left[i]), std::fabs(right[i])));
+                sum += static_cast<double>(left[i]) * left[i] +
+                       static_cast<double>(right[i]) * right[i];
+            }
+            const float rms =
+                static_cast<float>(std::sqrt(sum / (2.0 * static_cast<double>(left.size()))));
+            perf::perf().updateAudioLevels(peak, rms);
         }
 
         if (logAudio) {

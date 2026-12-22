@@ -571,6 +571,7 @@ private:
     double nextDashboardUiRefresh_ = 0.0;
     bool dashboardUiDirty_ = false;
     QLabel* fpsLabel_ = nullptr;
+    QLabel* perfLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;
     QLabel* outputRes_ = nullptr;

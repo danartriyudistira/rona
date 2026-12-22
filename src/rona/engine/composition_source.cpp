@@ -2,6 +2,7 @@
 
 #if defined(RONA_HAVE_OBS)
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include "rona/engine/media_source.h"
 #include "rona/engine/mix_state.h"
 #include "nodes/runtime/node_graph_source.h"
+#include "rona/platform/perf_metrics.h"
 #include "rona/platform/spout_sender.h"
 #endif
 
@@ -268,6 +270,8 @@ struct CompositionStub {
     /// Composition size. Transforms are stored in these units.
     float compW = 1280.0f;
     float compH = 720.0f;
+    /// Timestamp of the last freshly composed canvas frame, for perf frame pacing telemetry.
+    std::chrono::steady_clock::time_point lastPerfCanvas{};
 };
 
 std::string executableDir() {
@@ -2017,6 +2021,7 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
 
+    perf::ScopedTimer previewTimer(perf::Metric::VideoPreview);
     obs_source_t* borrowed = acquireOutputSource(*view.clip, ctx->time);
     obs_source_t* source = borrowed ? borrowed : sourceForClip(ctx, *view.clip, ctx->time);
     if (!source) {
@@ -2280,6 +2285,19 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     const uint64_t frame = obs_get_video_frame_time();
     if (ctx->canvasFrameValid && ctx->canvasFrame == frame && ctx->canvasOutput)
         return ctx->canvasOutput;
+
+    if (perf::perf().enabled()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (ctx->lastPerfCanvas.time_since_epoch().count() != 0) {
+            const double deltaMs =
+                std::chrono::duration<double, std::milli>(now - ctx->lastPerfCanvas).count();
+            perf::perf().record(perf::Metric::VideoFrameInterval, deltaMs);
+            const double fps = (std::max)(1.0, static_cast<double>(obs_get_active_fps()));
+            if (deltaMs > 1500.0 / fps) perf::perf().addFrameDrop();
+        }
+        ctx->lastPerfCanvas = now;
+    }
+    perf::ScopedTimer compositionTimer(perf::Metric::VideoComposition);
 
     const MixView view = takeView(*mix);
     const bool transportPaused = view.transport_paused;

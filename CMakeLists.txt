@@ -257,6 +257,7 @@ add_library(rona-core STATIC
     src/extensions/effect/effect_catalog.cpp
     src/extensions/source/source_catalog.cpp
     src/extensions/source/source_size.cpp
+    src/rona/platform/perf_metrics.cpp
     src/rona/domain/types.cpp
     src/rona/domain/model.cpp
     src/rona/domain/dashboard.cpp

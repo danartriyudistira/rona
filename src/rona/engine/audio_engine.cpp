@@ -24,6 +24,7 @@
 #include "media/audio_warp.h"
 #include "rona/platform/preferences.h"
 #include "rona/platform/asio_backend.h"
+#include "rona/platform/perf_metrics.h"
 #include "rona/engine/native_audio.h"
 #include "rona/engine/media_source.h"
 
@@ -700,7 +701,12 @@ private:
         uint64_t timestamp = os_gettime_ns();
 
         auto next = std::chrono::steady_clock::now();
+        const double blockDeadlineMs = static_cast<double>(kBlockFrames) * 1000.0 / kSampleRate;
+        perf::perf().setAudioDeadlineMs(blockDeadlineMs);
         while (running_.load()) {
+            const bool perfOn = perf::perf().enabled();
+            std::chrono::steady_clock::time_point blockStart{};
+            if (perfOn) blockStart = std::chrono::steady_clock::now();
             auto scene = currentScene();
             if (scene) {
                 renderScene(*scene, mixL.data(), mixR.data(), kBlockFrames, voiceL.data(),
@@ -738,6 +744,25 @@ private:
 
                 pushAudio(mixL.data(), mixR.data(), kBlockFrames, timestamp,
                           &directL_, &directR_, kMaxDirectOutputPairs);
+            if (perfOn) {
+                const double ms = std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - blockStart)
+                                      .count();
+                perf::perf().record(perf::Metric::AudioEngineBlock, ms);
+                if (ms > blockDeadlineMs) perf::perf().addAudioXrun();
+                float peak = 0.0f;
+                double sum = 0.0;
+                for (int i = 0; i < kBlockFrames; ++i) {
+                    peak = std::max(peak, std::max(std::fabs(mixL[static_cast<size_t>(i)]),
+                                                   std::fabs(mixR[static_cast<size_t>(i)])));
+                    sum += static_cast<double>(mixL[static_cast<size_t>(i)]) *
+                               mixL[static_cast<size_t>(i)] +
+                           static_cast<double>(mixR[static_cast<size_t>(i)]) *
+                               mixR[static_cast<size_t>(i)];
+                }
+                perf::perf().updateAudioLevels(
+                    peak, static_cast<float>(std::sqrt(sum / (2.0 * kBlockFrames))));
+            }
 
             timestamp += static_cast<uint64_t>(kBlockFrames) * 1000000000ull / kSampleRate;
             next += std::chrono::microseconds(static_cast<long long>(kBlockFrames) *

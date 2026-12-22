@@ -111,6 +111,7 @@
 #include "extensions/source/source_size.h"
 #include "extensions/effect/effect_catalog.h"
 #include "rona/platform/preferences.h"
+#include "rona/platform/perf_metrics.h"
 #include "rona/engine/composition_source.h"
 #include "rona/engine/audio_engine.h"
 #include "rona/engine/html_server.h"
@@ -4290,6 +4291,12 @@ void MainWindow::buildUi() {
     fpsLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ui::applyStoredStyle(fpsLabel_, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(fpsLabel_);
+    if (perf::perf().hudEnabled()) {
+        perfLabel_ = new QLabel(QStringLiteral("PERF -"), this);
+        perfLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        ui::applyStoredStyle(perfLabel_, QStringLiteral("color:#6E6E73;font-size:10px;"));
+        statusBar()->addPermanentWidget(perfLabel_);
+    }
 
     // --- preview/output sources ---
 #if defined(RONA_HAVE_OBS)
@@ -6477,6 +6484,9 @@ void MainWindow::refreshGrid() {
     updateEdgeIndicators();
 }
 void MainWindow::tick() {
+    const bool perfTick = perf::perf().enabled();
+    const auto perfTickStart =
+        perfTick ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool prof = std::getenv("RONA_PROF") != nullptr;
     const auto profStart = std::chrono::steady_clock::now();
     double profAt = 0.0;
@@ -6667,7 +6677,11 @@ void MainWindow::tick() {
             monitorFps_->setText(
                 QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 1));
 #endif
+        if (perfLabel_)
+            perfLabel_->setText(QString::fromStdString(
+                perf::perf().hudLine(perf::perf().snapshot())));
     }
+    perf::perf().logIfDue(stderr, now);
 
     if (changed || gotThumbs) refreshGrid();
     // Keep the Layer Control transport indicators truthful when playback is launched from
@@ -6866,6 +6880,12 @@ void MainWindow::tick() {
 
     syncResolumeLink();
 
+    if (perfTick) {
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - perfTickStart)
+                              .count();
+        perf::perf().record(perf::Metric::UiTick, ms);
+    }
     if (prof) {
         static double acc[9] = {};
         static int profFrames = 0;
