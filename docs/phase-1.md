@@ -3751,3 +3751,31 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
   audio analyze, gain/pan output) dipertahankan.
 - Verifikasi: build `rona-tests` dan `rona.exe` sukses; **6040 assertions / 104 test cases
   lulus**.
+
+## Phase 0: perf metrics & baseline - selesai
+
+- Modul baru `src/rona/platform/perf_metrics.{h,cpp}` (opt-in lewat `RONA_PERF=1` /
+  `RONA_PERF_LOG=1` / `RONA_PERF_HUD=1`): ring buffer lock-free untuk waktu frame, render
+  composition/preview, node render, upload tekstur, blok audio engine/node, UI tick, xrun,
+  peak/RMS, plus statistik p50/p95/max per tipe node visual.
+- Hook di `node_graph_source.cpp` (renderVisual, upload, audio node thread), `audio_engine.cpp`
+  (blok mixer), `composition_source.cpp` (frame interval, frame drop, composition/preview),
+  dan `main_window.cpp` (UI tick + HUD status bar opsional).
+- Baseline awal dicatat di `docs/performance-baseline.md` (sparks-particles & demo AV 4 layer).
+
+## Phase 1: render-once + per-node static cache + precompiled visual plan - selesai
+
+- `nodeIsDirectlyTimeDependent()` di `nodes/core/node_graph.{h,cpp}` memecah klasifikasi
+  node statis/dinamis per node; `nodeGraphIsStatic()` memakai helper yang sama.
+- `VisualRenderPool` menyimpan `VisualPlanStep` yang dibangun sekali per `graphVersion`,
+  ukuran, dan mode preview: spec node, bypass, skip, pointer input map, serta flag
+  `cacheable` hasil propagasi dependency temporal lewat semua kabel (termasuk modulasi
+  float dari node audio).
+- Node visual statis yang seluruh inputnya statis dirender sekali lalu dipakai ulang dari
+  slot image miliknya; cache diinvalidasi saat graph/ukuran/preview berubah dan dimatikan
+  saat clip transform vector-final non-identity.
+- Lambda `inputImagePtr`/`inputWiredImagePtr`/`inputParticlePtr`/`evalParam` memakai pointer
+  input hasil precompile (tanpa lookup map per panggilan).
+- Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; smoke rc 0;
+  demo AV: composition p50 40 -> 22-24 ms, node render p50 5,6 -> 3,3 ms, p95 22 -> 14-16 ms;
+  uji cache graph dinamis: renderVisual p50 0,01 ms setelah frame pertama.

@@ -552,63 +552,64 @@ bool paramIsStaticSpeed(const json& params, const char* key) {
 
 } // namespace
 
+bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
+    const json& params = node.params;
+    if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
+        node.type == "audio_noise" || node.type == "midi_in" ||
+        node.type == "timer" || node.type == "math_op" ||
+        node.type == "bassline_generator" ||
+        node.type == "points_generator" || node.type == "particle_simulate" ||
+        node.type == "orbit_camera" || node.type == "particle_render" ||
+        node.type == "midi_layer" || node.type == "midi_clip" ||
+        node.type == "sequencer" ||
+        node.type == "drum_sequencer" || node.type == "drum_player" ||
+        node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
+        node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||
+        node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
+        node.type == "pumper" || node.type == "metallic" || node.type == "wavetable" ||
+        node.type == "transient_shaper" || node.type == "audio_analyze" ||
+        node.type == "bouncing_balls" || node.type == "chorder" ||
+        node.type == "arpeggiator" || node.type == "note_echo" ||
+        node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
+        return true;
+    }
+    if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
+        node.type == "testcard" || node.type == "image" || node.type == "blend" ||
+        node.type == "transform" || node.type == "color_map" ||
+        node.type == "drop_shadow" || node.type == "output" ||
+        node.type == "frame") {
+        return false;
+    }
+    if (node.type == "animation_transform") {
+        if (node.data.is_object()) {
+            const auto animIt = node.data.find("animation");
+            if (animIt != node.data.end() && nodeAnimationActive(nodeAnimationFromJson(*animIt)))
+                return true;
+        }
+        return false;
+    }
+    if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {
+        return !paramIsStaticSpeed(params, "speed");
+    }
+    if (node.type == "text") {
+        const auto it = params.find("motion");
+        const std::string motion =
+            it != params.end() && it->is_string() ? it->get<std::string>() : "none";
+        return motion != "none";
+    }
+    if (node.type == "hypercube") {
+        if (!paramIsStaticSpeed(params, "speed")) return true;
+        const auto it = params.find("bpm_sync");
+        if (it != params.end() && it->is_boolean() && it->get<bool>()) return true;
+        return false;
+    }
+    // strobe, particle morph and anything unknown are time dependent.
+    return true;
+}
+
 bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
-        const json& params = node.params;
-        if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
-            node.type == "audio_noise" || node.type == "midi_in" ||
-            node.type == "timer" || node.type == "math_op" ||
-            node.type == "bassline_generator" ||
-            node.type == "points_generator" || node.type == "particle_simulate" ||
-            node.type == "orbit_camera" || node.type == "particle_render" ||
-            node.type == "midi_layer" || node.type == "midi_clip" ||
-            node.type == "sequencer" ||
-            node.type == "drum_sequencer" || node.type == "drum_player" ||
-            node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
-            node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||
-            node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
-            node.type == "pumper" || node.type == "metallic" || node.type == "wavetable" ||
-            node.type == "transient_shaper" || node.type == "audio_analyze" ||
-            node.type == "bouncing_balls" || node.type == "chorder" ||
-            node.type == "arpeggiator" || node.type == "note_echo" ||
-            node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
-            return false;
-        }
-        if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
-            node.type == "testcard" || node.type == "image" || node.type == "blend" ||
-            node.type == "transform" || node.type == "color_map" ||
-            node.type == "drop_shadow" || node.type == "output" ||
-            node.type == "frame") {
-            continue;
-        }
-        if (node.type == "animation_transform") {
-            if (node.data.is_object()) {
-                const auto animIt = node.data.find("animation");
-                if (animIt != node.data.end() &&
-                    nodeAnimationActive(nodeAnimationFromJson(*animIt)))
-                    return false;
-            }
-            continue;
-        }
-        if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {
-            if (!paramIsStaticSpeed(params, "speed")) return false;
-            continue;
-        }
-        if (node.type == "text") {
-            const auto it = params.find("motion");
-            const std::string motion =
-                it != params.end() && it->is_string() ? it->get<std::string>() : "none";
-            if (motion != "none") return false;
-            continue;
-        }
-        if (node.type == "hypercube") {
-            if (!paramIsStaticSpeed(params, "speed")) return false;
-            const auto it = params.find("bpm_sync");
-            if (it != params.end() && it->is_boolean() && it->get<bool>()) return false;
-            continue;
-        }
-        // strobe, particle morph and anything unknown are time dependent.
-        return false;
+        if (nodeIsDirectlyTimeDependent(node)) return false;
     }
     return true;
 }

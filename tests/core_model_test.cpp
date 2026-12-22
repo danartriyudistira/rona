@@ -1747,6 +1747,68 @@ TEST_CASE("drop_shadow effect and node are registered") {
     REQUIRE(nodeGraphIsStatic(graph));
 }
 
+TEST_CASE("node temporal dependency classification drives per-node caching") {
+    auto nodeOf = [](const char* type) {
+        NodeGraphNode node;
+        node.id = 1;
+        node.type = type;
+        if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+        return node;
+    };
+
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("solid")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("blend")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("transform")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("drop_shadow")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("output")));
+
+    NodeGraphNode pattern = nodeOf("pattern");
+    REQUIRE(pattern.params.contains("speed"));
+    pattern.params["speed"] = 0.0f;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(pattern));
+    pattern.params["speed"] = 0.5f;
+    REQUIRE(nodeIsDirectlyTimeDependent(pattern));
+
+    NodeGraphNode noise = nodeOf("noise");
+    noise.params["speed"] = 0.0f;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(noise));
+    noise.params["speed"] = 0.2f;
+    REQUIRE(nodeIsDirectlyTimeDependent(noise));
+
+    NodeGraphNode text = nodeOf("text");
+    text.params["motion"] = "none";
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(text));
+    text.params["motion"] = "wave";
+    REQUIRE(nodeIsDirectlyTimeDependent(text));
+
+    NodeGraphNode cube = nodeOf("hypercube");
+    cube.params["speed"] = 0.0f;
+    cube.params["bpm_sync"] = false;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(cube));
+    cube.params["bpm_sync"] = true;
+    REQUIRE(nodeIsDirectlyTimeDependent(cube));
+    cube.params["bpm_sync"] = false;
+    cube.params["speed"] = 0.4f;
+    REQUIRE(nodeIsDirectlyTimeDependent(cube));
+
+    // Audio-domain nodes are never visual-cacheable, and active keyframes invalidate.
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("strobe")));
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("lfo")));
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("timer")));
+    NodeGraphNode animated = nodeOf("animation_transform");
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(animated));
+    animated.data = json::object();
+    json animation = json::object();
+    animation["duration"] = 2.0;
+    animation["loop"] = true;
+    animation["tracks"] = json::object();
+    animation["tracks"]["x"] = json::array(
+        {{{"time", 0.0}, {"value", 0.0}, {"easing", "linear"}},
+         {{"time", 1.0}, {"value", 100.0}, {"easing", "linear"}}});
+    animated.data["animation"] = animation;
+    REQUIRE(nodeIsDirectlyTimeDependent(animated));
+}
+
 TEST_CASE("clip effects before the transform round-trip and stay clamped") {
     Clip clip;
     clip.effects.push_back(makeEffect(*findEffectSpec("mask")));

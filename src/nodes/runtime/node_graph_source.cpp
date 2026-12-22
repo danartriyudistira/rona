@@ -480,6 +480,18 @@ void renderDropShadowNode(const QImage& src, QImage& output, QImage& scratchH, Q
     }
 }
 
+/// One precompiled visual evaluation step. Built once per `graphVersion`/size/preview mode
+/// so the per-frame loop never re-resolves node specs, bypass flags, input maps or static
+/// cache eligibility.
+struct VisualPlanStep {
+    size_t index = 0;
+    const NodeTypeSpec* spec = nullptr;
+    const std::unordered_map<std::string, size_t>* inputs = nullptr;
+    uint8_t bypassed = 0;
+    uint8_t skip = 0;
+    uint8_t cacheable = 0;
+};
+
 /// Persistent frame-buffer and plan pool owned by the OBS video thread on `NodeGraphSource`.
 /// Keeps `QImage` reference counts strictly at 1 via raw `const QImage*` output pointers,
 /// eliminating ~1.3–2.0 GB/s of full-HD `QImage` allocation/page-fault churn at 60 FPS.
@@ -487,10 +499,15 @@ struct VisualRenderPool {
     uint64_t planVersion = 0;
     int poolWidth = 0;
     int poolHeight = 0;
+    uint8_t planPreviewAll = 0xFF;
 
     QImage emptyImage;
     std::vector<const NodeTypeSpec*> nodeSpecs;
     std::vector<uint8_t> skipVisualNode;
+    std::vector<uint8_t> nodeCacheable;
+    std::vector<uint8_t> nodeCacheValid;
+    std::vector<uint8_t> nodeCacheExternal;
+    std::vector<VisualPlanStep> planSteps;
     std::vector<VisualFallbackModulator> fallbackMods;
 
     std::vector<QImage> slotImages;
@@ -512,7 +529,9 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
                        int height, VisualRenderPool& pool, bool previewAll = false) {
     const NodeGraph& graph = compiled.graph;
     const size_t n = graph.nodes.size();
+    const uint8_t previewBit = previewAll ? 1 : 0;
 
+    bool invalidate = false;
     if (pool.poolWidth != width || pool.poolHeight != height) {
         pool.poolWidth = width;
         pool.poolHeight = height;
@@ -520,9 +539,16 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         pool.emptyImage.fill(Qt::transparent);
         pool.slotImages.clear();
         pool.externalImages.clear();
+        invalidate = true;
     }
-    if (pool.slotImages.size() != n) pool.slotImages.resize(n);
-    if (pool.externalImages.size() != n) pool.externalImages.resize(n);
+    if (pool.slotImages.size() != n) {
+        pool.slotImages.resize(n);
+        invalidate = true;
+    }
+    if (pool.externalImages.size() != n) {
+        pool.externalImages.resize(n);
+        invalidate = true;
+    }
     if (pool.subGrids.size() != n) pool.subGrids.resize(n);
     pool.nodeOutputs.assign(n, nullptr);
     pool.floatOutputs.assign(n, 0.0f);
@@ -535,12 +561,22 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         st.camera = OrbitCameraState{};
     }
 
-    if (pool.planVersion == graphVersion && pool.nodeSpecs.size() == n) {
-        return;
+    if (pool.planVersion != graphVersion || pool.nodeSpecs.size() != n ||
+        pool.planPreviewAll != previewBit) {
+        invalidate = true;
     }
+    if (invalidate) {
+        pool.nodeCacheValid.assign(n, 0);
+        pool.nodeCacheExternal.assign(n, 0);
+    }
+    if (!invalidate) return;
+
     pool.planVersion = graphVersion;
+    pool.planPreviewAll = previewBit;
     pool.nodeSpecs.assign(n, nullptr);
     pool.skipVisualNode.assign(n, 0);
+    pool.nodeCacheable.assign(n, 0);
+    pool.planSteps.clear();
     pool.fallbackMods.clear();
     pool.fallbackMods.resize(n);
 
@@ -678,6 +714,50 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
             }
         }
     }
+
+    // 3. Propagate temporal dependency through every cable (including float modulation
+    //    cables from audio-domain nodes) and precompile the visual step list. A static
+    //    generator/effect whose inputs are all static becomes cacheable for this plan.
+    std::vector<uint8_t> dynamic(n, 0);
+    for (size_t idx : compiled.order) {
+        if (idx >= n) continue;
+        const core::NodeGraphNode& node = graph.nodes[idx];
+        const NodeTypeSpec* spec = pool.nodeSpecs[idx];
+        bool dep = core::nodeIsDirectlyTimeDependent(node);
+        if (spec && spec->domain == core::NodeDomain::Audio) dep = true;
+        const auto inIt = compiled.inputs.find(idx);
+        if (inIt != compiled.inputs.end()) {
+            for (const auto& kv : inIt->second) {
+                if (kv.second < n && dynamic[kv.second]) {
+                    dep = true;
+                    break;
+                }
+            }
+        }
+        dynamic[idx] = dep ? 1 : 0;
+        const bool bypassed = core::compiledNodeBypassed(compiled, idx);
+        pool.nodeCacheable[idx] =
+            (spec && spec->domain == core::NodeDomain::Visual && !dep && !bypassed &&
+             !pool.skipVisualNode[idx] && node.type != "output" && node.type != "frame")
+                ? 1
+                : 0;
+    }
+
+    pool.planSteps.reserve(compiled.order.size());
+    for (size_t idx : compiled.order) {
+        if (idx >= n) continue;
+        const core::NodeGraphNode& node = graph.nodes[idx];
+        if (node.type == "frame") continue;
+        VisualPlanStep step;
+        step.index = idx;
+        step.spec = pool.nodeSpecs[idx];
+        step.bypassed = core::compiledNodeBypassed(compiled, idx) ? 1 : 0;
+        step.skip = pool.skipVisualNode[idx];
+        step.cacheable = pool.nodeCacheable[idx];
+        const auto inIt = compiled.inputs.find(idx);
+        step.inputs = inIt != compiled.inputs.end() ? &inIt->second : nullptr;
+        pool.planSteps.push_back(step);
+    }
 }
 
 const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion, double time,
@@ -699,6 +779,14 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
         pool.pureVectorFinal != 0 && std::fabs(clipTransform.anchorX) < 1e-4f &&
         std::fabs(clipTransform.anchorY) < 1e-4f;
     const ClipVectorTransform clipXform = vectorFinal ? clipTransform : ClipVectorTransform{};
+    // Vector-final graphs bake the clip transform into the shape/pattern paint, so their
+    // pixels depend on the clip transform. Cache only while that transform is identity.
+    const bool clipIdentity =
+        std::fabs(clipTransform.posXNorm) < 1e-5f && std::fabs(clipTransform.posYNorm) < 1e-5f &&
+        std::fabs(clipTransform.scaleX - 1.0f) < 1e-5f &&
+        std::fabs(clipTransform.scaleY - 1.0f) < 1e-5f &&
+        std::fabs(clipTransform.rotationDeg) < 1e-4f;
+    const bool nodeCacheAllowed = !(vectorFinal && !clipIdentity);
     const bool useLiveAudio =
         telemetryActive && telemetry != nullptr &&
         telemetry->version.load(std::memory_order_relaxed) == graphVersion;
@@ -707,11 +795,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
     const QImage* lastVisualPtr = nullptr;
     bool foundOutput = false;
 
-    for (size_t index : compiled.order) {
+    for (const VisualPlanStep& step : pool.planSteps) {
+        const size_t index = step.index;
         if (index >= numNodes) continue;
         const core::NodeGraphNode& node = graph.nodes[index];
-        if (node.type == "frame") continue;
-        if (core::compiledNodeBypassed(compiled, index)) {
+        if (step.bypassed) {
             // Bypassed cables are already rewired through this node at compile time; the
             // node itself produces nothing (a bypassed Output yields an empty frame).
             pool.nodeOutputs[index] = &pool.emptyImage;
@@ -730,7 +818,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             }
             continue;
         }
-        const NodeTypeSpec* spec = pool.nodeSpecs[index];
+        const NodeTypeSpec* spec = step.spec;
         if (!spec) continue;
         const core::json& params = node.params;
 
@@ -910,44 +998,47 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             continue;
         }
         if (spec->domain != core::NodeDomain::Visual) continue;
-        if (pool.skipVisualNode[index]) continue;
+        if (step.skip) continue;
+        if (step.cacheable && nodeCacheAllowed && pool.nodeCacheValid[index]) {
+            const QImage* cached = pool.nodeCacheExternal[index] ? &pool.externalImages[index]
+                                                                  : &pool.slotImages[index];
+            if (cached && !cached->isNull()) {
+                pool.nodeOutputs[index] = cached;
+                lastVisualPtr = cached;
+                continue;
+            }
+        }
 
         auto inputImagePtr = [&](const char* port) -> const QImage* {
-            const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return &pool.emptyImage;
-            const auto cableIt = nodeIt->second.find(port);
-            if (cableIt == nodeIt->second.end() || cableIt->second >= numNodes)
+            if (!step.inputs) return &pool.emptyImage;
+            const auto cableIt = step.inputs->find(port);
+            if (cableIt == step.inputs->end() || cableIt->second >= numNodes)
                 return &pool.emptyImage;
             const QImage* ptr = pool.nodeOutputs[cableIt->second];
             return (ptr && !ptr->isNull()) ? ptr : &pool.emptyImage;
         };
 
         auto inputWiredImagePtr = [&](const char* port) -> const QImage* {
-            const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return nullptr;
-            const auto cableIt = nodeIt->second.find(port);
-            if (cableIt == nodeIt->second.end() || cableIt->second >= numNodes)
-                return nullptr;
+            if (!step.inputs) return nullptr;
+            const auto cableIt = step.inputs->find(port);
+            if (cableIt == step.inputs->end() || cableIt->second >= numNodes) return nullptr;
             const QImage* ptr = pool.nodeOutputs[cableIt->second];
             return (ptr && !ptr->isNull() && ptr != &pool.emptyImage) ? ptr : nullptr;
         };
 
         auto inputParticlePtr = [&](const char* port) -> const ParticleState* {
-            const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return nullptr;
-            const auto cableIt = nodeIt->second.find(port);
-            if (cableIt == nodeIt->second.end() || cableIt->second >= numNodes)
-                return nullptr;
+            if (!step.inputs) return nullptr;
+            const auto cableIt = step.inputs->find(port);
+            if (cableIt == step.inputs->end() || cableIt->second >= numNodes) return nullptr;
             const ParticleState& st = pool.particleStates[cableIt->second];
             return st.valid ? &st : nullptr;
         };
 
         auto evalParam = [&](const char* key, float fallback) -> float {
             float base = paramFloat(params, key, fallback);
-            const auto nodeIt = compiled.inputs.find(index);
-            if (nodeIt == compiled.inputs.end()) return base;
-            const auto cableIt = nodeIt->second.find(key);
-            if (cableIt == nodeIt->second.end() || cableIt->second >= numNodes) return base;
+            if (!step.inputs) return base;
+            const auto cableIt = step.inputs->find(key);
+            if (cableIt == step.inputs->end() || cableIt->second >= numNodes) return base;
             if (!pool.hasFloatOutput[cableIt->second]) return base;
             const float modVal = pool.floatOutputs[cableIt->second];
             float low = 0.0f;
@@ -2984,6 +3075,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
 
         pool.nodeOutputs[index] = producedPtr ? producedPtr : &pool.emptyImage;
         lastVisualPtr = pool.nodeOutputs[index];
+        if (step.cacheable && nodeCacheAllowed && producedPtr) {
+            pool.nodeCacheValid[index] = 1;
+            pool.nodeCacheExternal[index] =
+                (producedPtr == &pool.externalImages[index]) ? 1 : 0;
+        }
     }
     const QImage* chosen = foundOutput ? resultPtr : lastVisualPtr;
     const QImage* finalImage = (chosen && !chosen->isNull()) ? chosen : &pool.emptyImage;

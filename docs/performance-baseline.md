@@ -57,6 +57,51 @@ Tiga layer Node + satu layer video, dengan clip audio.
   `transform` 2,6 / 5,4 / 7,9; `strobe` 0,04 / 2,3 / 3,8.
 - Audio: xrun 0, peak ~0,107, RMS ~0,053.
 
+## Hasil sesudah Phase 1 (per-node static cache + precompiled visual plan)
+
+Perubahan: `VisualRenderPool` sekarang menyimpan `VisualPlanStep` (spec, bypass, skip,
+input map, flag cacheable) yang dibangun sekali per `graphVersion`/ukuran/mode preview.
+Node visual yang deterministik dan seluruh inputnya statis (termasuk tidak ada kabel
+modulasi dari node audio/LFO) dirender sekali lalu dipakai ulang; cache diinvalidasi saat
+graph berubah, ukuran berubah, mode preview berubah, atau (khusus graph vector-final) clip
+transform tidak identity. Lookup `compiled.inputs` di lambda render juga memakai pointer
+input yang sudah diprecompile.
+
+### `rona-complete-av-demo.rona` (4 layer, 1920x1080)
+
+| Metrik | Sebelum (p50/p95) | Sesudah (p50/p95) |
+|---|---|---|
+| Composition render | 40 / 64-70 | 22-24 / 43-45 |
+| Node render | 5,6 / 22,2 | 3,1-3,6 / 14-16,5 |
+| Texture upload | 4,9 / 11,1 | 3,2-3,7 / 6,3-6,8 |
+| UI tick | 0,50 / 6,2 | 0,26-0,30 / 3,4-3,6 |
+| Audio engine block | 2,0 / 3,8-4,0 | 1,4-2,1 / 2,7-3,5 |
+| Per node `blend` | 7,1 / 13,7 | 4,5-4,7 / 8,8-9,5 |
+| Per node `pattern` | 6,1 / 11,0 | 3,7-4,6 / 6,0-7,4 |
+
+Frame interval di mesin uji tetap ~67 ms (15 fps efektif) pada jendela ukur ini; waktu
+render per frame turun jelas dan xrun tetap 0.
+
+### Uji cache graph dinamis + cabang visual statis
+
+Project uji sementara: satu layer dengan audio `drum_sequencer -> drum_player ->
+audio_output` (membuat graph tetap dinamis) dan cabang visual `pattern(speed=0) -> blend
+(dengan shape) -> transform -> output` tanpa kabel modulasi.
+
+- `renderVisual` p50 0,01 ms, p95 0,02 ms, max 23 ms (hanya frame pertama).
+- `pattern`, `blend`, `transform` masing-masing hanya tercatat sekali (~9,1 / 6,7 / 4,0 ms);
+  frame berikutnya tidak menjalankan ulang node tersebut.
+- Upload tekstur tetap berjalan tiap frame karena frame output masih disajikan; audio node
+  thread tetap aktif tanpa xrun.
+
+## Verifikasi
+
+- `rona-tests`: 6060 assertion / 105 test case lulus (termasuk test klasifikasi dependency
+  temporal node).
+- `RONA_SMOKE=1`: rc 0, `rona: obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- `RONA_OPEN_NODES=1` dengan preview Node Editor terbuka: aplikasi tetap hidup, cache preview
+  bekerja (node render ~0,03 ms setelah frame pertama), tanpa error.
+
 ## Catatan
 
 - Angka `comp` mencakup render scene OBS (termasuk source node) dan upload; `node` adalah

@@ -187,6 +187,11 @@ NodeGraph createNodeInstrumentGraph();
 /// when those are missing or unconnected. Returns true when the graph changed.
 bool ensureMidiLayerNode(NodeGraph& graph);
 
+/// True when this node's own output can change over time (dynamic generator, audio/MIDI
+/// modulation, active keyframes, or an unknown node type). Used both for whole-graph
+/// static detection and for per-node visual cache invalidation.
+bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node);
+
 /// True when the graph's picture cannot change over time (static generators and effects
 /// only). Used by the renderer to keep one frame instead of re-rasterising it every tick.
 bool nodeGraphIsStatic(const NodeGraph& graph);
