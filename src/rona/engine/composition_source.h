@@ -26,6 +26,11 @@ void clearProxies();
 /// being the active clip of any output layer, so audio cannot outlive a clip switch.
 void silenceClip(uint64_t clipId);
 
+/// Queues `silenceClip` for the OBS video thread. Safe to call from the UI thread: it only
+/// appends to a small list under the mix mutex, so it can never block on an OBS source
+/// mutex or decoder restart.
+void queueSilenceClip(uint64_t clipId);
+
 /// Which frame a monitor shows: the live composition, the taken program, or an isolated view
 /// of the clip being edited (Live mode preview).
 enum class CanvasKind { Composition = 0, Program = 1, Selection = 2 };

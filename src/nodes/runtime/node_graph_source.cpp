@@ -3079,6 +3079,7 @@ struct NodeGraphSource {
     std::mutex graphMutex;
     std::shared_ptr<const CompiledGraph> compiled;
     std::string graphText;
+    std::string lastParamPatch; ///< guarded by graphMutex; skips identical patch updates
     std::atomic<int> width{kDefaultWidth};
     std::atomic<int> height{kDefaultHeight};
     std::atomic<double> bpm{120.0};
@@ -3217,6 +3218,7 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
         std::lock_guard<std::mutex> lock(data->graphMutex);
         if (!force && !text.empty() && text == data->graphText) return;
         data->graphText = text;
+        data->lastParamPatch.clear();
     }
 
     NodeGraph graph;
@@ -3266,9 +3268,76 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
     data->loggedError.store(0);
 }
 
+/// Applies a lightweight parameter-only update from the clip panel's modulation stream.
+/// Avoids reparsing/recompiling the whole graph JSON at 30 Hz: the topology is unchanged,
+/// only exposed node parameter values moved. A fresh CompiledGraph keeps render/audio
+/// snapshots immutable while they are in flight.
+void applyParamPatch(NodeGraphSource* data, const std::string& text) {
+    if (!data || text.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(data->graphMutex);
+        if (data->lastParamPatch == text) return;
+        data->lastParamPatch = text;
+    }
+    const core::json patch = core::json::parse(text, nullptr, false);
+    if (patch.is_discarded() || !patch.is_object()) return;
+
+    std::shared_ptr<const CompiledGraph> base;
+    {
+        std::lock_guard<std::mutex> lock(data->graphMutex);
+        base = data->compiled;
+    }
+    if (!base) return;
+    auto next = std::make_shared<CompiledGraph>(*base);
+    bool anyChanged = false;
+    for (auto nodeIt = patch.begin(); nodeIt != patch.end(); ++nodeIt) {
+        if (!nodeIt.value().is_object()) continue;
+        uint32_t nodeId = 0;
+        try {
+            nodeId = static_cast<uint32_t>(std::stoul(nodeIt.key()));
+        } catch (...) {
+            continue;
+        }
+        core::NodeGraphNode* node = next->graph.findNode(nodeId);
+        if (!node) continue;
+        for (auto paramIt = nodeIt.value().begin(); paramIt != nodeIt.value().end(); ++paramIt) {
+            const core::json& value = paramIt.value();
+            if (value.is_number()) {
+                node->params[paramIt.key()] = value.get<double>();
+                anyChanged = true;
+            } else if (value.is_boolean()) {
+                node->params[paramIt.key()] = value.get<bool>();
+                anyChanged = true;
+            }
+        }
+    }
+    if (!anyChanged) return;
+    if (std::getenv("RONA_NODES_DEBUG")) {
+        std::fprintf(stderr, "rona-nodes param-patch nodes=%zu bytes=%zu\n", patch.size(),
+                     text.size());
+    }
+
+    const bool hasAudio = data->hasAudioOrMidi.load(std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(data->graphMutex);
+        const uint64_t newVersion = data->graphVersion.load(std::memory_order_relaxed) + 1;
+        data->compiled = next;
+        if (hasAudio) {
+            auto snapshot = makePreparedAudioSnapshot(next, newVersion);
+            installAudioSnapshotLocked(data, std::move(snapshot));
+        }
+        data->graphVersion.store(newVersion, std::memory_order_release);
+    }
+    data->staticVisual.store(core::nodeGraphIsStatic(next->graph));
+    data->frameDirty.store(true);
+    data->textureDirty.store(true);
+}
+
 void applySettings(NodeGraphSource* data, obs_data_t* settings) {
     const char* graph = obs_data_get_string(settings, "graph");
-    compileAndStore(data, graph ? graph : std::string());
+    const char* patch = obs_data_get_string(settings, "param_patch");
+    if (patch && patch[0]) applyParamPatch(data, patch);
+    else compileAndStore(data, graph ? graph : std::string());
 
     int width = static_cast<int>(obs_data_get_int(settings, "width"));
     int height = static_cast<int>(obs_data_get_int(settings, "height"));

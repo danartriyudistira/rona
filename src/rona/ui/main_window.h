@@ -211,6 +211,10 @@ private:
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
     void setPreview(int layer, int column);
+    /// Updates the preview/selection state. Caller must hold mix_.mutex.
+    void setPreviewStateLocked(int layer, int column);
+    /// Coalesces expensive inspector rebuilds triggered by rapid cell/clip switching.
+    void scheduleInspectorRebuild();
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
     /// Live output: the program shows the live composition. Studio can stay on at the
@@ -406,6 +410,7 @@ private:
     QString statusNotice_;
     double statusNoticeUntil_ = 0.0;
     QTimer* timer_ = nullptr;
+    QTimer* inspectorRebuildTimer_ = nullptr;
     QElapsedTimer elapsed_;
     double time_ = 0.0;
     double lastTick_ = 0.0;
@@ -557,6 +562,11 @@ private:
     QAction* dashboardPerformanceAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;
     std::unordered_map<uint64_t, float> dashboardValues_;
+    struct NodeParamGraphCache {
+        std::string raw;
+        rona::core::NodeGraph graph;
+    };
+    std::unordered_map<uint64_t, NodeParamGraphCache> nodeParamGraphCache_;
     std::vector<int> lastLayerColumn_;
     uint64_t dashboardMidiCursor_ = 0;
     bool dashboardMidiCursorReady_ = false;
@@ -595,6 +605,7 @@ private:
     std::vector<LayerStrip*> strips_;
     int selectedLayer_ = -1;
     int selectedColumn_ = -1;
+    int inspectorLayerPanel_ = -2;
     QPushButton* applyTransformButton_ = nullptr;
     QPushButton* previewFitButton_ = nullptr;
     QLabel* previewInfo_ = nullptr;
@@ -616,8 +627,33 @@ private:
         int beatLoop = -1;
         int speedPercent = 100;
         int nativeLoop = -1;
+        bool pausedKnown = false;
+        bool lastPaused = false;
+        bool fastLoopReady = false;
+        double mediaDuration = 0.0;
     };
     std::unordered_map<uint64_t, TransportRuntime> transportRuntime_;
+    /// UI-side cache of native OBS source audio state, so steady playback does not query or
+    /// write every OBS source 30 times a second (each call locks the decoder/source mutex).
+    struct NativeAudioCache {
+        uint64_t generation = 0;
+        bool preview = false;
+        bool initialized = false;
+        bool audioCapable = false;
+        bool nodeGraph = false;
+        bool muted = false;
+        bool monitoring = false;
+        bool manageVolume = false;
+        float volume = 0.0f;
+        float pan = 0.0f;
+        bool manageNode = false;
+        float nodeGain = 0.0f;
+        float nodePan = 0.0f;
+        bool nodeAudible = false;
+        bool nodePauseKnown = false;
+        bool nodeLastPaused = false;
+    };
+    std::unordered_map<uint64_t, NativeAudioCache> nativeAudioCache_;
     std::optional<core::Clip> clipboard_;
     std::unordered_map<int, std::vector<size_t>> autopilotBags_;
     double lastTransportTick_ = 0.0;

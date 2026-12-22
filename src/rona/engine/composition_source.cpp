@@ -60,6 +60,17 @@ struct NativeFftProbe {
 std::unordered_map<obs_source_t*, std::shared_ptr<NativeFftProbe>> g_fftProbes;
 std::mutex g_fftProbesMutex;
 
+/// Mutes clips that left the output, on the OBS video thread instead of the UI thread.
+void drainPendingSilenceClips(MixState* mix) {
+    if (!mix) return;
+    std::vector<uint64_t> ids;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        ids.swap(mix->pendingSilenceClips);
+    }
+    for (uint64_t id : ids) silenceClip(id);
+}
+
 void onNativeAudioCapture(void* param, obs_source_t* source, const struct audio_data* data,
                           bool muted) {
     auto* probe = static_cast<NativeFftProbe*>(param);
@@ -112,6 +123,7 @@ void detachNativeFftProbe(obs_source_t* source) {
 }
 
 struct CompositionStub {
+    obs_source_t* self = nullptr; ///< owning OBS source; used for safe cross-thread lifetime refs
     uint32_t width = 1280;
     uint32_t height = 720;
     double time = 0.0;
@@ -438,6 +450,17 @@ std::string sourceId(const core::json& source) {
         if (it != source.end() && it->is_string()) return it->get<std::string>();
     }
     return {};
+}
+
+/// True only when some modulation needs the media playhead progress each frame. Querying
+/// obs_source_media_get_time/duration for every media layer every frame is costly and
+/// unnecessary for clips without Clip Position modulation.
+bool clipNeedsMediaProgress(const core::Clip& clip) {
+    for (const auto& [key, cfg] : clip.modulation) {
+        (void)key;
+        if (cfg.mode == core::ModMode::ClipPosition) return true;
+    }
+    return false;
 }
 
 bool isObsClip(const core::json& source) {
@@ -1662,11 +1685,21 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     obs_source_t* source =
         createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
                          (media || nativeMedia) ? speedPercent : -1, &clip);
-    if (source) {
-        attachNativeFftProbe(clip.id, source);
+    if (!source) return nullptr;
+    obs_source_t* existing = nullptr;
+    {
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
-        ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now, wantKey});
+        auto [it, inserted] =
+            ctx->videos.emplace(clip.id, CompositionStub::VideoEntry{source, now, wantKey});
+        if (!inserted) existing = it->second.src; // another thread created it first
     }
+    if (existing) {
+        // Never keep a duplicate decoder alive: drop the source we just created and reuse
+        // the already-registered one. Callers borrow the map-owned pointer.
+        obs_source_release(source);
+        return existing;
+    }
+    attachNativeFftProbe(clip.id, source);
     return source;
 }
 
@@ -1726,6 +1759,19 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                 obs_source_release(source);
                 continue;
             }
+        }
+        // Parameter-only node-graph modulation patch: do not copy the source's stored
+        // settings (which include the full graph JSON) or run the OBS source-update path
+        // for every tick; NodeGraphSource applies the small patch directly.
+        if (update.id == "rona_nodes" && update.settings.is_object() &&
+            update.settings.contains("param_patch") &&
+            update.settings["param_patch"].is_string()) {
+            obs_data_t* patchData = obs_data_create();
+            applyJsonSettings(patchData, update.settings);
+            obs_source_update(source, patchData);
+            obs_data_release(patchData);
+            obs_source_release(source);
+            continue;
         }
         core::json settings = update.settings;
         if (settings.is_object()) {
@@ -1878,26 +1924,42 @@ obs_source_t* acquireOutputSource(const core::Clip& clip, double now) {
     }
 
     const std::string wantKey = effectiveSourceKey(clip);
-    std::lock_guard<std::mutex> contexts(g_contextsMutex);
-    for (CompositionStub* outCtx : g_contexts) {
-        if (outCtx->isPreview) continue;
-        {
-            std::lock_guard<std::mutex> lock(outCtx->videosMutex);
-            const auto found = outCtx->videos.find(clip.id);
-            if (found != outCtx->videos.end() && found->second.src &&
-                found->second.sourceKey == wantKey) {
-                found->second.lastUsed = now;
-                return obs_source_get_ref(found->second.src);
-            }
-        }
-        // Pre-seed into the output context on Frame 0 if already active on an output layer
-        // so Preview and Output share 1 single D3D11VA hardware decoder instead of spawning 2!
-        if (activeOnOutput) {
-            obs_source_t* created = sourceForClip(outCtx, clip, now);
-            if (created) return obs_source_get_ref(created);
+    // Snapshot the output contexts with a reference to each OBS source, then release the
+    // global contexts lock. Creating a decoder source (sourceForClip) is slow and must never
+    // run while holding g_contextsMutex, or UI calls like clipMediaDuration/acquireSource
+    // stall for hundreds of milliseconds whenever a new video clip is triggered.
+    std::vector<std::pair<CompositionStub*, obs_source_t*>> contexts;
+    {
+        std::lock_guard<std::mutex> lock(g_contextsMutex);
+        for (CompositionStub* outCtx : g_contexts) {
+            if (outCtx->isPreview || !outCtx->self) continue;
+            contexts.emplace_back(outCtx, obs_source_get_ref(outCtx->self));
         }
     }
-    return nullptr;
+
+    obs_source_t* result = nullptr;
+    for (const auto& [outCtx, ref] : contexts) {
+        (void)ref;
+        std::lock_guard<std::mutex> lock(outCtx->videosMutex);
+        const auto found = outCtx->videos.find(clip.id);
+        if (found != outCtx->videos.end() && found->second.src &&
+            found->second.sourceKey == wantKey) {
+            found->second.lastUsed = now;
+            result = obs_source_get_ref(found->second.src);
+            break;
+        }
+    }
+    if (!result && activeOnOutput && !contexts.empty()) {
+        // Pre-seed into the output context on Frame 0 if already active on an output layer
+        // so Preview and Output share 1 single D3D11VA hardware decoder instead of spawning 2!
+        obs_source_t* created = sourceForClip(contexts.front().first, clip, now);
+        if (created) result = obs_source_get_ref(created);
+    }
+    for (const auto& [outCtx, ref] : contexts) {
+        (void)outCtx;
+        if (ref) obs_source_release(ref);
+    }
+    return result;
 }
 
 /// Drops the cached OBS sources and their opacity filters. Used when a project is
@@ -1996,6 +2058,7 @@ void evictSources(CompositionStub* ctx, double now) {
 
 void drawPreview(CompositionStub* ctx) {
     if (!g_mix) return;
+    drainPendingSilenceClips(g_mix);
     if (g_mix->comp) {
         ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->width)));
         ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
@@ -2014,6 +2077,7 @@ void drawPreview(CompositionStub* ctx) {
     if (!view.clip || !isObsClip(view.clip->source)) {
         stopPreview(ctx);
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        g_mix->readyPreviewGeneration = 0;
         g_mix->previewHasClip = false;
         g_mix->previewPlaying = false;
         g_mix->previewTimeMs = 0;
@@ -2094,6 +2158,10 @@ void drawPreview(CompositionStub* ctx) {
         if (transportPaused) obs_source_media_play_pause(source, true);
     }
 
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        g_mix->readyPreviewGeneration = view.generation;
+    }
     // The transform follows the clip every frame (position/scale/rotation, optionally
     // modulated), so the preview monitor always matches the sliders and the gizmo.
     if (ctx->previewItem) {
@@ -2106,7 +2174,7 @@ void drawPreview(CompositionStub* ctx) {
         transformContext.externalFft = view.external_fft;
         transformContext.clipFft = view.clip_fft;
         transformContext.envelopeElapsed = -1.0;
-        if (media) {
+        if (media && clipNeedsMediaProgress(*view.clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
             if (duration > 0)
@@ -2173,7 +2241,7 @@ void drawPreview(CompositionStub* ctx) {
             modContext.compositionFft = view.composition_fft;
             modContext.externalFft = view.external_fft;
             modContext.clipFft = view.clip_fft;
-            if (media) {
+            if (media && mod->second.mode == core::ModMode::ClipPosition) {
                 const int64_t duration = obs_source_media_get_duration(source);
                 const int64_t position = obs_source_media_get_time(source);
                 if (duration > 0)
@@ -2278,6 +2346,7 @@ void captureRequestedThumbs(CompositionStub* ctx) {
 gs_texture_t* renderCanvas(CompositionStub* ctx) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return nullptr;
+    drainPendingSilenceClips(mix);
 
     ctx->compW = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->width)));
     ctx->compH = static_cast<float>(std::max<int>(1, static_cast<int>(mix->comp->height)));
@@ -2474,7 +2543,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 transformContext.clipFft = layer.clip_fft;
                 transformContext.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
-                if (media) {
+                if (media && clipNeedsMediaProgress(*clip)) {
                     const int64_t duration = obs_source_media_get_duration(source);
                     const int64_t position = obs_source_media_get_time(source);
                     if (duration > 0)
@@ -2519,8 +2588,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 context.clipFft = layer.clip_fft;
                 context.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
-                if (slot.source && isMediaSource(sourceId(clip->source)) &&
-                    !clipVideoFollowsWarp(*clip)) {
+                if (mod->second.mode == core::ModMode::ClipPosition && slot.source &&
+                    isMediaSource(sourceId(clip->source)) && !clipVideoFollowsWarp(*clip)) {
                     const int64_t duration = obs_source_media_get_duration(slot.source);
                     const int64_t position = obs_source_media_get_time(slot.source);
                     if (duration > 0) {
@@ -2567,6 +2636,19 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     }
 
     if (changed) reorderLayers(ctx);
+
+    // Publish which layer generations have finished opening/restarting their OBS sources.
+    // The UI's transport tick waits for this before touching OBS APIs on that source.
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        auto& ready = mix->readyLayerGenerations;
+        if (ready.size() < view.layers.size()) ready.resize(view.layers.size(), 0);
+        for (const LayerView& layer : view.layers) {
+            const auto& slot = ctx->slots[layer.index];
+            const bool sourceReady = layer.clip && slot.source && slot.item;
+            ready[layer.index] = sourceReady ? layer.generation : 0;
+        }
+    }
 
     // Compose into the canvas render target at the project resolution. The alpha is opaque
     // so the finished texture is a frame, not a layer.
@@ -2896,7 +2978,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.clipFft = layer.clip_fft;
         const bool media =
             isMediaSource(sourceId(clip->source)) && !clipVideoFollowsWarp(*clip);
-        if (media) {
+        if (media && clipNeedsMediaProgress(*clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
             if (duration > 0)
@@ -2920,6 +3002,10 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
             if (ctx->programSlots[i].item)
                 obs_sceneitem_set_order_position(ctx->programSlots[i].item, static_cast<int>(i));
         }
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        mix->readyProgramGeneration = view.generation;
     }
 
     const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
@@ -3057,24 +3143,37 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     std::array<float, 3> compositionFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> externalFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> clipFft{0.0f, 0.0f, 0.0f};
+    bool clipOnOutput = false;
+    uint64_t previewGeneration = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        previewGeneration = mix->preview.generation;
         time = mix->time;
         beat = mix->beat;
         dashboard = mix->comp->dashboard;
         crossfaderPhase = mix->comp->crossfader.position;
         compositionFft = mix->compositionFft;
         externalFft = mix->externalFft;
-        const uint64_t id = mix->transformEdit.clip_id;
-        if (id != 0) {
-            if (const auto fit = mix->clipFft.find(id); fit != mix->clipFft.end())
+        // The preview monitor shows the cued/triggered preview clip directly. Looking the
+        // clip up by scanning every layer was O(layers * clips) under the render mutex and
+        // missed preview state updates when the edit selection stayed on another cell.
+        if (mix->preview.clip) {
+            clip = *mix->preview.clip;
+            haveClip = true;
+            if (const auto fit = mix->clipFft.find(clip.id); fit != mix->clipFft.end())
                 clipFft = fit->second;
-            for (const auto& layer : mix->comp->layers) {
-                for (const auto& slot : layer.clips) {
-                    if (slot && slot->id == id) {
-                        clip = *slot;
-                        haveClip = true;
-                    }
+            const core::Composition* outComp = mix->comp;
+            const std::vector<LayerRuntime>* outLayers = &mix->layers;
+            if (mix->studioMode && mix->program.valid) {
+                outComp = &mix->program.comp;
+                outLayers = &mix->program.layers;
+            }
+            for (size_t l = 0; outComp && l < outLayers->size() && l < outComp->layers.size();
+                 ++l) {
+                const core::Clip* slot = activeClipFor(*outComp, (*outLayers)[l], l);
+                if (slot && slot->id == clip.id) {
+                    clipOnOutput = true;
+                    break;
                 }
             }
         }
@@ -3095,6 +3194,10 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
     // selected source; falling back to the composition here would make PREVIEW look like
     // PROGRAM even though the footer says "No selection".
     if (!haveClip || !source) {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+            mix->readyPreviewGeneration = 0;
+        }
         if (ctx->selectionItem) {
             obs_sceneitem_remove(ctx->selectionItem);
             ctx->selectionItem = nullptr;
@@ -3132,6 +3235,10 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         }
     }
 
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix->mutex);
+        mix->readyPreviewGeneration = previewGeneration;
+    }
     const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
     const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
     if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -3148,14 +3255,14 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         modContext.compositionFft = compositionFft;
         modContext.externalFft = externalFft;
         modContext.clipFft = clipFft;
-        if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip)) {
+        if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip) &&
+            clipNeedsMediaProgress(clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
             if (duration > 0)
                 modContext.clipProgress = std::clamp(
                     static_cast<float>(position) / static_cast<float>(duration), 0.0f, 1.0f);
         }
-        const bool clipOnOutput = clipActiveOnOutput(clip.id);
         const int pre = core::clipPreTransformCount(clip);
         // Pre-transform effects live as OBS source filters on the clip source.
         syncClipEffects(source, clip.effects.data(), static_cast<size_t>(pre));
@@ -3278,8 +3385,9 @@ void loadFallbackEffect(CompositionStub* ctx) {
 
 const char* compositionName(void*) { return "Rona Composition"; }
 
-void* compositionCreate(obs_data_t* settings, obs_source_t*) {
+void* compositionCreate(obs_data_t* settings, obs_source_t* source) {
     auto* ctx = new CompositionStub();
+    ctx->self = source;
     const long long w = obs_data_get_int(settings, "width");
     const long long h = obs_data_get_int(settings, "height");
     if (w > 0) ctx->width = static_cast<uint32_t>(w);
@@ -3522,6 +3630,12 @@ void silenceClip(uint64_t clipId) {
 #endif
 }
 
+void queueSilenceClip(uint64_t clipId) {
+    if (clipId == 0 || !g_mix) return;
+    std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+    g_mix->pendingSilenceClips.push_back(clipId);
+}
+
 bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind) {
 #if defined(RONA_HAVE_OBS)
@@ -3651,6 +3765,8 @@ void drawTransformOverlay(const core::FitRegion& region, int viewW, int viewH,
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         edit = g_mix->transformEdit;
         if (edit.clip_id == 0 || !g_mix->comp) return;
+        // The gizmo belongs to the clip actually shown in the preview monitor.
+        if (g_mix->preview.clip && g_mix->preview.clip->id != edit.clip_id) return;
         compW = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->width)));
         compH = static_cast<float>(std::max<int>(1, static_cast<int>(g_mix->comp->height)));
         for (const auto& layer : g_mix->comp->layers)

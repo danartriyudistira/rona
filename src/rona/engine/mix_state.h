@@ -161,6 +161,14 @@ struct MixState {
     std::vector<uint64_t> thumbRequests;
     /// Preview transport commands, drained by the renderer each frame.
     std::vector<PreviewCommand> previewCommands;
+    /// Renderer readiness: generation of each layer/preview clip whose OBS source has
+    /// finished opening/restarting. The UI waits for this before touching OBS source APIs
+    /// from the UI thread, so switching clips never blocks the UI on decoder startup.
+    std::vector<uint64_t> readyLayerGenerations;
+    uint64_t readyProgramGeneration = 0;
+    uint64_t readyPreviewGeneration = 0;
+    /// Clip ids that left the output and must be muted; drained on the OBS video thread.
+    std::vector<uint64_t> pendingSilenceClips;
     /// Live source settings updates, drained by the renderer each frame.
     std::vector<SourceUpdate> sourceUpdates;
     uint64_t sourceUpdateSeq = 0;

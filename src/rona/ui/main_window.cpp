@@ -1,4 +1,4 @@
-#include "rona/ui/main_window.h"
+﻿#include "rona/ui/main_window.h"
 
 #include <QActionGroup>
 #include <QBuffer>
@@ -2673,8 +2673,8 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
-    // --- Dashboard (8 Global Macro Links 1..8) — rotary knobs, top of the Composition panel ---
-    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1–8)"), compPage);
+    // --- Dashboard (8 Global Macro Links 1..8) â€” rotary knobs, top of the Composition panel ---
+    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1â€“8)"), compPage);
     compLayout->addWidget(dashSection);
     QVBoxLayout* dashBody = dashSection->body();
     auto* dashRow = new QHBoxLayout();
@@ -2684,8 +2684,8 @@ void MainWindow::buildUi() {
         knob->setRange(0, 1000);
         knob->setTitle(QStringLiteral("Link %1").arg(d + 1));
         knob->setToolTip(QStringLiteral(
-            "Global Dashboard Link %1 (0..100%%) — bind any slider via Gear → Dashboard "
-            "· drag up/down, Shift = fine, double-click = reset")
+            "Global Dashboard Link %1 (0..100%%) â€” bind any slider via Gear â†’ Dashboard "
+            "Â· drag up/down, Shift = fine, double-click = reset")
                              .arg(d + 1));
         knob->setValue(std::clamp(
             static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0,
@@ -2764,7 +2764,7 @@ void MainWindow::buildUi() {
     if (masterOutputCombo_->count() == 0) {
         masterOutputCombo_->addItem(QStringLiteral("Select ASIO outputs in Preferences"), -1);
         masterOutputCombo_->setToolTip(
-            QStringLiteral("Choose ASIO output channels in Preferences → Audio → Output Configuration"));
+            QStringLiteral("Choose ASIO output channels in Preferences â†’ Audio â†’ Output Configuration"));
         masterOutputCombo_->setEnabled(false);
     } else {
         const int savedPair = comp_.master_output_pair;
@@ -2860,7 +2860,7 @@ void MainWindow::buildUi() {
     busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
     busBody->addLayout(busGrid);
 
-    // Composition Master Audio FX chain — same controls as Layer Audio FX, but processes the
+    // Composition Master Audio FX chain â€” same controls as Layer Audio FX, but processes the
     // summed master output before the physical Master Output.
     auto* compAudioFxSection = new InspectorSection(QStringLiteral("Audio FX"), compPage);
     compLayout->addWidget(compAudioFxSection);
@@ -2876,14 +2876,14 @@ void MainWindow::buildUi() {
     compAudioFxCombo_->addItem(QStringLiteral("Beat Stutter"), QStringLiteral("stutter"));
     compAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
     compAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
-    compAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX…"), QStringLiteral("browse_vst_fx"));
+    compAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FXâ€¦"), QStringLiteral("browse_vst_fx"));
     compAudioFxCombo_->setVisible(false);
-    compAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effect…"), compPage);
+    compAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effectâ€¦"), compPage);
     compAudioFxAddBtn_->setFixedHeight(20);
     ui::applyStoredStyle(compAudioFxAddBtn_, QStringLiteral(
         "QPushButton{background:#1E1E1E;border:1px solid #3A3B3F;color:#C8C8C8;"
         "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
-    compAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST…"), compPage);
+    compAudioFxVstBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), compPage);
     compAudioFxVstBtn_->setFixedWidth(44);
     compAudioFxVstBtn_->setToolTip(QStringLiteral("Browse .vst3 or .dll Audio FX plugin"));
     compAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), compPage);
@@ -2939,7 +2939,7 @@ void MainWindow::buildUi() {
 
     auto* resEnableRow = new QHBoxLayout();
     resEnableRow->setSpacing(6);
-    resolumeEnableCheck_ = new QCheckBox(QStringLiteral("Link RONA → Resolume"), compPage);
+    resolumeEnableCheck_ = new QCheckBox(QStringLiteral("Link RONA â†’ Resolume"), compPage);
     resolumeEnableCheck_->setChecked(resPrefs.enabled);
     resolumeEnableCheck_->setToolTip(QStringLiteral(
         "RONA menjadi master: trigger clip/column, clear layer, dan BPM dikirim ke Resolume "
@@ -3344,8 +3344,8 @@ void MainWindow::buildUi() {
                 QStringLiteral("VST: %1").arg(QString::fromStdString(vp.name)),
                 QStringLiteral("vst:") + QString::fromStdString(vp.path));
         }
-        layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2…"), QStringLiteral("browse_vst"));
-        layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VST…"), layerPanel_);
+        layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2â€¦"), QStringLiteral("browse_vst"));
+        layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), layerPanel_);
         layerVstBrowseBtn_->setFixedWidth(44);
         layerVstBrowseBtn_->setToolTip(QStringLiteral("Browse .vst3 or .dll Instrument plugin"));
         layerVstGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
@@ -3406,14 +3406,14 @@ void MainWindow::buildUi() {
         layerAudioFxCombo_->addItem(QStringLiteral("Beat Stutter"), QStringLiteral("stutter"));
         layerAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
         layerAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
-        layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX…"), QStringLiteral("browse_vst_fx"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FXâ€¦"), QStringLiteral("browse_vst_fx"));
         layerAudioFxCombo_->setVisible(false);
-        layerAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effect…"), layerPanel_);
+        layerAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effectâ€¦"), layerPanel_);
         layerAudioFxAddBtn_->setFixedHeight(20);
         ui::applyStoredStyle(layerAudioFxAddBtn_, QStringLiteral(
             "QPushButton{background:#1E1E1E;border:1px solid #3A3B3F;color:#C8C8C8;"
             "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
-        layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST…"), layerPanel_);
+        layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), layerPanel_);
         layerAudioFxVstBtn_->setFixedWidth(44);
         layerAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerAudioFxGuiBtn_->setFixedWidth(38);
@@ -4123,7 +4123,6 @@ void MainWindow::buildUi() {
         } else {
             selectCell(layer, col);
             trigger(layer, col);
-            setPreview(layer, col);
         }
         refreshMidiClipPanel();
     };
@@ -4141,7 +4140,6 @@ void MainWindow::buildUi() {
         if (!alreadyActive) {
             selectCell(layer, col);
             trigger(layer, col);
-            setPreview(layer, col);
         }
         render::AudioEngine::instance().seekLayerClipBeat(static_cast<size_t>(layer), beat);
     };
@@ -4309,9 +4307,9 @@ void MainWindow::buildUi() {
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(status_, 1);
     auto* hints = new QLabel(
-        QStringLiteral("1-9 columns  ·  click triggers  ·  double-click clip to edit  ·  "
-                       "Live: edits go to output  ·  Studio: Take (Ctrl+Enter) sends preview to "
-                       "program  ·  right-click empty cell to add a source"),
+        QStringLiteral("1-9 columns  Â·  click triggers  Â·  double-click clip to edit  Â·  "
+                       "Live: edits go to output  Â·  Studio: Take (Ctrl+Enter) sends preview to "
+                       "program  Â·  right-click empty cell to add a source"),
         this);
     ui::applyStoredStyle(hints, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -4367,6 +4365,23 @@ void MainWindow::buildUi() {
     };
     wireTransform(clipPreview_);
     wireTransform(preview_);
+
+    // Lazy editor panels: only build MIDI/Audio context while their tab is actually shown.
+    if (clipDock_) {
+        connect(clipDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+            if (visible) rebuildInspector();
+        });
+    }
+    if (midiClipDock_) {
+        connect(midiClipDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+            if (visible && midiClipPanel_) refreshMidiClipPanel();
+        });
+    }
+    if (audioClipDock_) {
+        connect(audioClipDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+            if (visible && audioClipPanel_) refreshAudioClipPanel();
+        });
+    }
 
     setStudioMode(studioMode_);
 #endif
@@ -4574,6 +4589,8 @@ void MainWindow::showPanelDock(QDockWidget* dock) {
     if (!dock) return;
     dock->show();
     dock->raise();
+    if (dock == midiClipDock_ && midiClipPanel_) refreshMidiClipPanel();
+    else if (dock == audioClipDock_ && audioClipPanel_) refreshAudioClipPanel();
     if (dockHeaderTimer_) dockHeaderTimer_->start();
 }
 
@@ -5317,7 +5334,7 @@ void MainWindow::selectLayer(int layer) {
         }
         previewCell_.reset();
     }
-    rebuildInspector();
+    scheduleInspectorRebuild();
     refreshGrid();
     applyPreviewSource();
 }
@@ -5336,7 +5353,7 @@ void MainWindow::selectCell(int layer, int column) {
         selectedLayer_ = layer;
         selectedColumn_ = column;
     }
-    if (!sameSelection) rebuildInspector();
+    if (!sameSelection) scheduleInspectorRebuild();
     refreshGrid();
     (void)hasClip;
 }
@@ -5633,7 +5650,7 @@ void MainWindow::removeLayer(int layer) {
             return;
         removedName = QString::fromStdString(comp_.layers[layer].name);
         for (const auto& slot : comp_.layers[layer].clips) {
-            if (slot) render::silenceClip(slot->id);
+            if (slot) render::queueSilenceClip(slot->id);
         }
         comp_.layers.erase(comp_.layers.begin() + layer);
         if (layer < static_cast<int>(mix_.layers.size()))
@@ -5854,7 +5871,7 @@ void MainWindow::removeColumn(int column) {
             auto& clips = comp_.layers[l].clips;
             if (column < static_cast<int>(clips.size())) {
                 if (clips[column]) {
-                    render::silenceClip(clips[column]->id);
+                    render::queueSilenceClip(clips[column]->id);
                     removedIds.push_back(clips[column]->id);
                 }
                 clips.erase(clips.begin() + column);
@@ -5952,7 +5969,7 @@ void MainWindow::clearColumn(int column) {
         for (size_t l = 0; l < comp_.layers.size(); ++l) {
             auto& clips = comp_.layers[l].clips;
             if (column < static_cast<int>(clips.size()) && clips[column]) {
-                render::silenceClip(clips[column]->id);
+                render::queueSilenceClip(clips[column]->id);
                 clearedIds.push_back(clips[column]->id);
                 clips[column].reset();
             }
@@ -6212,9 +6229,11 @@ void MainWindow::rebuildGrid() {
                     const auto& clips = comp_.layers[layer].clips;
                     hasClip = c >= 0 && c < static_cast<int>(clips.size()) && clips[c];
                 }
-                selectCell(layer, c);
-                trigger(layer, c);
-                if (hasClip) setPreview(layer, c);
+                // trigger() already selects the cell and updates/restarts the preview once;
+                // calling setPreview() again bumped the preview generation twice and made
+                // the preview tear down and remount (a visible blink) on every click.
+                if (hasClip) trigger(layer, c);
+                else selectCell(layer, c);
             });
             connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
                 core::TriggerStyle style = core::TriggerStyle::Normal;
@@ -6245,6 +6264,7 @@ void MainWindow::rebuildGrid() {
                 if (style == core::TriggerStyle::Piano && activeHere) ejectLayer(layer);
             });
             connect(cell, &ClipCell::previewClicked, this, [this, layer, c] {
+                showPanelDock(clipDock_);
                 selectCell(layer, c);
                 setPreview(layer, c);
             });
@@ -6361,7 +6381,12 @@ void MainWindow::rebuildGrid() {
 
 void MainWindow::updateEdgeIndicators() {
     if (!bodyScroll_ || rowWidgets_.empty()) return;
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    std::vector<uint8_t> activeRows(rowWidgets_.size(), 0);
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (size_t layer = 0; layer < rowWidgets_.size() && layer < mix_.layers.size(); ++layer)
+            activeRows[layer] = mix_.layers[layer].active.has_value() ? 1 : 0;
+    }
 
     const QRect view = bodyScroll_->viewport()->rect();
     const int top = bodyScroll_->verticalScrollBar()->value();
@@ -6370,8 +6395,7 @@ void MainWindow::updateEdgeIndicators() {
     for (size_t layer = 0; layer < rowWidgets_.size(); ++layer) {
         QWidget* row = rowWidgets_[layer];
         if (!row) continue;
-        const bool active = layer < mix_.layers.size() && mix_.layers[layer].active.has_value();
-        if (!active) continue;
+        if (!activeRows[layer]) continue;
         const QRect geometry = row->geometry();
         if (geometry.bottom() < top)
             ++above;
@@ -6440,73 +6464,140 @@ void MainWindow::cancelQueuesLocked() {
     mix_.queuedColumn = -1;
 }
 void MainWindow::refreshGrid() {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
 
-    const int cols = static_cast<int>(comp_.columns.size());
-    bool anySolo = false;
-    for (const auto& layer : comp_.layers) anySolo = anySolo || layer.solo;
+    struct CellSnapshot {
+        bool hasClip = false;
+        bool active = false;
+        bool queued = false;
+        bool preview = false;
+        bool selected = false;
+        bool error = false;
+        bool dim = false;
+        int colorTag = 0;
+        QString name;
+        QString kind;
+        QPixmap thumb;
+    };
+    struct LayerSnapshot {
+        std::vector<CellSnapshot> cells;
+        core::Layer strip;
+        bool stripSelected = false;
+        bool stripActive = false;
+        bool stripAnySolo = false;
+        QPixmap stripThumb;
+    };
+    struct HeaderSnapshot {
+        QString name;
+        bool active = false;
+        bool queued = false;
+        bool selected = false;
+    };
 
-    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
-    if (errorColumn_.size() < comp_.layers.size()) errorColumn_.resize(comp_.layers.size());
+    int cols = 0;
+    std::vector<LayerSnapshot> layerSnapshots;
+    std::vector<HeaderSnapshot> headerSnapshots;
+    int activeColumn = -1;
+    int queuedColumn = -1;
+    // Snapshot everything the widgets need while holding mix_.mutex briefly, then release it
+    // before touching Qt widgets. The old code updated every cell/strip/style under the
+    // render mutex, stalling the 60 fps output thread for several ms per refresh.
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        cols = static_cast<int>(comp_.columns.size());
+        bool anySolo = false;
+        for (const auto& layer : comp_.layers) anySolo = anySolo || layer.solo;
 
-    for (size_t layer = 0; layer < comp_.layers.size(); ++layer) {
-        const render::LayerRuntime& rt = mix_.layers[layer];
-        for (int c = 0; c < cols; ++c) {
-            auto* cell = cells_[layer * cols + c];
-            if (!cell) continue;
+        if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+        if (errorColumn_.size() < comp_.layers.size()) errorColumn_.resize(comp_.layers.size());
 
-            const bool active =
-                render::runtimeActiveInDeck(rt, comp_.current_deck, static_cast<size_t>(c));
-            const bool queued = rt.queued == static_cast<size_t>(c);
-            const bool preview = previewCell_ && previewCell_->first == layer &&
-                                 previewCell_->second == static_cast<size_t>(c);
-            const bool error =
-                errorColumn_[layer] && *errorColumn_[layer] == static_cast<size_t>(c);
-
+        layerSnapshots.resize(comp_.layers.size());
+        for (size_t layer = 0; layer < comp_.layers.size(); ++layer) {
+            const render::LayerRuntime& rt = mix_.layers[layer];
             const auto& clips = comp_.layers[layer].clips;
-            const bool hasSlot = c < static_cast<int>(clips.size()) && clips[c];
-            const core::Clip* slot = hasSlot ? &*clips[c] : nullptr;
-            const bool selected = lastCell_ &&
-                                  lastCell_->first == static_cast<int>(layer) &&
-                                  lastCell_->second == c;
-            QString name;
-            QString kind;
-            QPixmap thumb;
-            if (slot) {
-                name = QString::fromStdString(slot->name);
-                kind = kindOf(slot->source);
-                const auto foundThumb = thumbs_.find(slot->id);
-                if (foundThumb != thumbs_.end()) thumb = foundThumb->second;
+            LayerSnapshot& ls = layerSnapshots[layer];
+            ls.cells.resize(static_cast<size_t>(cols));
+            for (int c = 0; c < cols; ++c) {
+                CellSnapshot& cs = ls.cells[static_cast<size_t>(c)];
+                cs.active = render::runtimeActiveInDeck(rt, comp_.current_deck,
+                                                        static_cast<size_t>(c));
+                cs.queued = rt.queued == static_cast<size_t>(c);
+                cs.preview = previewCell_ && previewCell_->first == layer &&
+                             previewCell_->second == static_cast<size_t>(c);
+                cs.error = errorColumn_[layer] && *errorColumn_[layer] == static_cast<size_t>(c);
+                const bool hasSlot = c < static_cast<int>(clips.size()) && clips[c];
+                cs.hasClip = hasSlot;
+                const core::Clip* slot = hasSlot ? &*clips[c] : nullptr;
+                cs.selected = lastCell_ && lastCell_->first == static_cast<int>(layer) &&
+                              lastCell_->second == c;
+                if (slot) {
+                    cs.name = QString::fromStdString(slot->name);
+                    cs.kind = kindOf(slot->source);
+                    const auto foundThumb = thumbs_.find(slot->id);
+                    if (foundThumb != thumbs_.end()) cs.thumb = foundThumb->second;
+                    cs.colorTag = slot->color;
+                }
+                cs.dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
             }
-            cell->setClip(hasSlot, name, kind, thumb);
-            cell->setState(active, queued, preview, selected, error);
-            cell->setColorTag(slot ? slot->color : 0);
 
-            const bool dim = (anySolo && !comp_.layers[layer].solo) || comp_.layers[layer].bypass;
-            cell->setDimmed(dim);
-        }
-
-        if (layer < strips_.size() && strips_[layer]) {
-            strips_[layer]->setModel(comp_.layers[layer],
-                                     selectedLayer_ == static_cast<int>(layer),
-                                     rt.active.has_value(), anySolo);
-            QPixmap layerThumb;
+            const core::Layer& src = comp_.layers[layer];
+            core::Layer& dst = ls.strip;
+            dst.name = src.name;
+            dst.master = src.master;
+            dst.volume = src.volume;
+            dst.opacity = src.opacity;
+            dst.blend = src.blend;
+            dst.bypass = src.bypass;
+            dst.solo = src.solo;
+            dst.crossfade = src.crossfade;
+            dst.color = src.color;
+            dst.transition_secs = src.transition_secs;
+            dst.transition_blend = src.transition_blend;
+            ls.stripSelected = selectedLayer_ == static_cast<int>(layer);
+            ls.stripActive = rt.active.has_value();
+            ls.stripAnySolo = anySolo;
             if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer)) {
                 const auto found = thumbs_.find(activeClip->id);
-                if (found != thumbs_.end()) layerThumb = found->second;
+                if (found != thumbs_.end()) ls.stripThumb = found->second;
             }
-            strips_[layer]->setMonitorPixmap(layerThumb);
+        }
+
+        headerSnapshots.resize(comp_.columns.size());
+        activeColumn = mix_.activeColumn;
+        queuedColumn = mix_.queuedColumn;
+        for (int c = 0; c < cols; ++c) {
+            HeaderSnapshot& hs = headerSnapshots[static_cast<size_t>(c)];
+            hs.name = QString::fromStdString(comp_.columns[static_cast<size_t>(c)].name);
+            hs.active = activeColumn == c;
+            hs.queued = queuedColumn == c;
+            hs.selected = selectedColumn_ == c;
+        }
+    }
+
+    for (size_t layer = 0; layer < layerSnapshots.size(); ++layer) {
+        const LayerSnapshot& ls = layerSnapshots[layer];
+        for (int c = 0; c < cols; ++c) {
+            auto* cell = cells_[layer * static_cast<size_t>(cols) + static_cast<size_t>(c)];
+            if (!cell) continue;
+            const CellSnapshot& cs = ls.cells[static_cast<size_t>(c)];
+            cell->setClip(cs.hasClip, cs.name, cs.kind, cs.thumb);
+            cell->setState(cs.active, cs.queued, cs.preview, cs.selected, cs.error);
+            cell->setColorTag(cs.colorTag);
+            cell->setDimmed(cs.dim);
+        }
+        if (layer < strips_.size() && strips_[layer]) {
+            strips_[layer]->setModel(ls.strip, ls.stripSelected, ls.stripActive,
+                                     ls.stripAnySolo);
+            strips_[layer]->setMonitorPixmap(ls.stripThumb);
         }
     }
 
     updateProgramLabel();
 
     for (int c = 0; c < cols; ++c) {
-        if (headers_[c]) {
-            if (c < static_cast<int>(comp_.columns.size()))
-                headers_[c]->setName(QString::fromStdString(comp_.columns[c].name));
-            headers_[c]->setState(mix_.activeColumn == c, mix_.queuedColumn == c,
-                                  selectedColumn_ == c);
+        if (headers_[static_cast<size_t>(c)]) {
+            const HeaderSnapshot& hs = headerSnapshots[static_cast<size_t>(c)];
+            headers_[static_cast<size_t>(c)]->setName(hs.name);
+            headers_[static_cast<size_t>(c)]->setState(hs.active, hs.queued, hs.selected);
         }
     }
 
@@ -6573,7 +6664,7 @@ void MainWindow::tick() {
             } else if (event.kind == render::MixEventKind::Error) {
                 if (event.layer < mix_.layers.size() && event.layer < errorColumn_.size())
                     errorColumn_[event.layer] = mix_.layers[event.layer].active;
-                render::silenceClip(event.clip_id);
+                render::queueSilenceClip(event.clip_id);
                 changed = true;
             }
         }
@@ -6644,7 +6735,7 @@ void MainWindow::tick() {
         const QString statusText =
             (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
                 ? statusNotice_
-                : (QStringLiteral("BPM %1  ·  beat %2  ·  %3 aktif  ·  %4 antre")
+                : (QStringLiteral("BPM %1  Â·  beat %2  Â·  %3 aktif  Â·  %4 antre")
                        .arg(clock_.bpm(), 0, 'f', 1)
                        .arg(clock_.beat(), 0, 'f', 1)
                        .arg(activeCount)
@@ -7080,12 +7171,12 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             }
         }
         if (isNodes) {
-            QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editor…"));
+            QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editorâ€¦"));
             connect(openNodesAct, &QAction::triggered, this,
                     [this, layer, column] { openNodeEditor(layer, column); });
         }
     }
-    QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visual…"));
+    QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visualâ€¦"));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
         showAttachVisualMenu(layer, column, globalPos);
     });
@@ -7229,37 +7320,46 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         setPreview(layer, column);
 }
 
+void MainWindow::setPreviewStateLocked(int layer, int column) {
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    const auto& clips = comp_.layers[layer].clips;
+    if (column < 0 || column >= static_cast<int>(clips.size())) return;
+    // Preview follows the triggered/selected clip without moving the edit selection
+    // (lastCell_), so live triggering never forces a Clip inspector rebuild.
+    if (!clips[column]) {
+        mix_.preview.clip.reset();
+        previewCell_.reset();
+    } else {
+        mix_.preview.clip = *clips[column];
+        mix_.preview.generation++;
+        previewCell_ =
+            std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
+    }
+}
+
 void MainWindow::setPreview(int layer, int column) {
-    bool changed = false;
-    const auto previousCell = lastCell_;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size())) return;
-        lastCell_ = std::make_pair(layer, column);
-        selectedLayer_ = layer;
-        selectedColumn_ = column;
-        if (!clips[column]) {
-            mix_.preview.clip.reset();
-            previewCell_.reset();
-        } else {
-            mix_.preview.clip = *clips[column];
-            mix_.preview.generation++;
-            previewCell_ = std::make_pair(static_cast<size_t>(layer),
-                                          static_cast<size_t>(column));
-        }
-        changed = true;
+        setPreviewStateLocked(layer, column);
     }
-    if (changed) {
-        // Retriggering the same cell does not change any inspector field; rebuilding the
-        // whole Clip panel there is what made fast retriggers feel heavy.
-        const bool sameSelection =
-            previousCell && lastCell_ && *previousCell == *lastCell_;
-        if (!sameSelection) rebuildInspector();
-        refreshGrid();
-        applyPreviewSource();
+    refreshGrid();
+    applyPreviewSource();
+}
+
+void MainWindow::scheduleInspectorRebuild() {
+    if (!inspectorRebuildTimer_) {
+        inspectorRebuildTimer_ = new QTimer(this);
+        inspectorRebuildTimer_->setSingleShot(true);
+        // Coalesce rapid clip switching: during a live performance the inspector only
+        // needs to catch up once the selection settles, never between trigger events.
+        inspectorRebuildTimer_->setInterval(160);
+        connect(inspectorRebuildTimer_, &QTimer::timeout, this,
+                [this] { rebuildInspector(); });
     }
+    inspectorRebuildTimer_->start();
 }
 
 bool MainWindow::previewClipTarget(int& layer, int& column) {
@@ -7463,6 +7563,7 @@ void MainWindow::updateClipModulation(const ModTickState& state) {
                 if (it != fx.params.end()) param = &it->second;
             }
             if (!param) continue;
+            if (param->mod_config.mode == core::ModMode::Basic) continue;
             core::ModContext local = baseCtx;
             // Only Clip Position consumes clipProgress; probing OBS media time for every
             // Basic/FFT/BPM slider was an expensive per-tick source lookup.
@@ -7497,18 +7598,15 @@ void MainWindow::updateClipModulation(const ModTickState& state) {
 
     if (clipOpacitySlider_ && clipOpacitySlider_->isVisible()) {
         const auto mod = clip.modulation.find("video/opacity");
-        core::ModContext local = context;
-        local.clipProgress =
-            (mod != clip.modulation.end() &&
-             mod->second.mode == core::ModMode::ClipPosition)
-                ? clipProgressFor(clip.id, mod->second)
-                : 0.0f;
-        if (mod != clip.modulation.end())
+        if (mod != clip.modulation.end() && mod->second.mode != core::ModMode::Basic) {
+            core::ModContext local = context;
+            local.clipProgress = mod->second.mode == core::ModMode::ClipPosition
+                                     ? clipProgressFor(clip.id, mod->second)
+                                     : 0.0f;
             clipOpacitySlider_->setBandLevels(bandsForMode(mod->second.mode, local));
-        clipOpacitySlider_->setEffective(
-            mod == clip.modulation.end()
-                ? clip.opacity
-                : core::evaluateModulationInRange(mod->second, 0.0f, 1.0f, local));
+            clipOpacitySlider_->setEffective(
+                core::evaluateModulationInRange(mod->second, 0.0f, 1.0f, local));
+        }
     }
     if (clipSpeedSlider_ && clipSpeedSlider_->isVisible()) {
         clipSpeedSlider_->setEffective(clip.speed);
@@ -7516,7 +7614,7 @@ void MainWindow::updateClipModulation(const ModTickState& state) {
     for (const auto& [key, slider] : clipInputSliders_) {
         if (!slider || !slider->isVisible()) continue;
         const auto it = clip.modulation.find(key);
-        if (it == clip.modulation.end()) continue;
+        if (it == clip.modulation.end() || it->second.mode == core::ModMode::Basic) continue;
         core::ModContext local = context;
         local.clipProgress = it->second.mode == core::ModMode::ClipPosition
                                  ? clipProgressFor(clip.id, it->second)
@@ -7586,10 +7684,12 @@ void MainWindow::updateNodeParamStream() {
 
     struct Target {
         uint64_t id = 0;
-        core::json settings;
-        core::NodeGraph graph;
+        const core::NodeGraph* graph = nullptr;
         std::vector<std::pair<std::string, core::ModConfig>> mods;
         double activeSince = -1.0;
+        int width = 1280;
+        int height = 720;
+        int speedPercent = 100;
     };
     std::vector<Target> targets;
     targets.reserve(candidates.size());
@@ -7608,23 +7708,42 @@ void MainWindow::updateNodeParamStream() {
         if (!clip.source.contains("settings") || !clip.source["settings"].is_object())
             continue;
         const core::json& settings = clip.source["settings"];
-        core::NodeGraph graph;
-        if (settings.contains("graph")) {
-            if (settings["graph"].is_object()) {
-                graph = core::NodeGraph::fromJson(settings["graph"]);
-            } else if (settings["graph"].is_string()) {
-                const core::json parsed = core::json::parse(
-                    settings["graph"].get<std::string>(), nullptr, false);
-                if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
-            }
+        if (!settings.contains("graph")) continue;
+        const core::json& storedGraph = settings["graph"];
+        std::string rawGraph;
+        if (storedGraph.is_string()) {
+            rawGraph = storedGraph.get<std::string>();
+        } else if (storedGraph.is_object()) {
+            rawGraph = storedGraph.dump();
+        } else {
+            continue;
         }
+        // Cache the parsed graph per clip: previously every 30 Hz tick reparsed the whole
+        // graph JSON, mutated it and serialized it back through OBS, forcing a full graph
+        // recompile + audio-plan rebuild on the video thread for just a few parameter values.
+        auto& cache = nodeParamGraphCache_[clip.id];
+        if (cache.raw != rawGraph) {
+            core::NodeGraph parsedGraph;
+            if (storedGraph.is_object()) {
+                parsedGraph = core::NodeGraph::fromJson(storedGraph);
+            } else {
+                const core::json parsed =
+                    core::json::parse(rawGraph, nullptr, false);
+                if (!parsed.is_discarded()) parsedGraph = core::NodeGraph::fromJson(parsed);
+            }
+            cache.graph = std::move(parsedGraph);
+            cache.raw = std::move(rawGraph);
+        }
+        const core::NodeGraph& graph = cache.graph;
         if (graph.exposed.empty()) continue;
         Target target;
         target.id = clip.id;
-        target.graph = std::move(graph);
-        target.settings = settings;
+        target.graph = &cache.graph;
         target.activeSince = candidate.activeSince;
-        for (const core::NodeGraphExposed& entry : target.graph.exposed) {
+        target.width = settings.value("width", 1280);
+        target.height = settings.value("height", 720);
+        target.speedPercent = settings.value("speed_percent", 100);
+        for (const core::NodeGraphExposed& entry : target.graph->exposed) {
             const std::string key = "param/" + std::to_string(entry.node) + ":" + entry.key;
             const auto it = clip.modulation.find(key);
             if (it == clip.modulation.end() || it->second.mode == core::ModMode::Basic)
@@ -7656,10 +7775,11 @@ void MainWindow::updateNodeParamStream() {
     context.externalFft = extFft;
 
     for (Target& target : targets) {
-        core::NodeGraph mutated = target.graph;
         std::array<float, 3> targetClipFftBands{0.0f, 0.0f, 0.0f};
         if (const auto fit = targetClipFft.find(target.id); fit != targetClipFft.end())
             targetClipFftBands = fit->second;
+        core::json patch = core::json::object();
+        bool anyPatch = false;
         for (const auto& [key, config] : target.mods) {
             const size_t colon = key.find(':');
             if (colon == std::string::npos || colon <= 6) continue;
@@ -7678,7 +7798,7 @@ void MainWindow::updateNodeParamStream() {
             float minimum = 0.0f;
             float maximum = 1.0f;
             bool haveRange = false;
-            if (const core::NodeGraphNode* node = mutated.findNode(nodeId)) {
+            if (const core::NodeGraphNode* node = target.graph->findNode(nodeId)) {
                 if (const core::NodeTypeSpec* spec = core::findNodeType(node->type)) {
                     for (const core::NodeParamSpec& param : spec->params) {
                         if (param.key == paramKey &&
@@ -7694,11 +7814,21 @@ void MainWindow::updateNodeParamStream() {
             const float value =
                 haveRange ? core::evaluateModulationInRange(config, minimum, maximum, local)
                           : core::evaluateModulation(config, local);
-            if (core::NodeGraphNode* node = mutated.findNode(nodeId))
-                node->params[paramKey] = value;
+            const std::string nodeKey = std::to_string(nodeId);
+            if (!patch.contains(nodeKey) || !patch[nodeKey].is_object())
+                patch[nodeKey] = core::json::object();
+            patch[nodeKey][paramKey] = value;
+            anyPatch = true;
         }
-        core::json settings = target.settings;
-        settings["graph"] = mutated.toJson();
+        if (!anyPatch) continue;
+        // Lightweight patch update: topology is untouched, so the source only copies its
+        // compiled graph and updates the modulated parameter values (no JSON graph parse,
+        // no full recompilation, no full graph serialization per tick).
+        core::json settings = core::json::object();
+        settings["param_patch"] = patch.dump();
+        settings["width"] = target.width;
+        settings["height"] = target.height;
+        settings["speed_percent"] = target.speedPercent;
         settings["bpm"] = comp_.bpm;
         render::SourceUpdate update;
         update.clip_id = target.id;
@@ -8173,7 +8303,7 @@ void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullsc
     output->openOn(screen, fullscreen);
     emit outputsChanged();
     const QSize size = screen->geometry().size();
-    setStatusNotice(QStringLiteral("Output %1x%2 · %3")
+    setStatusNotice(QStringLiteral("Output %1x%2 Â· %3")
                         .arg(size.width())
                         .arg(size.height())
                         .arg(QString::fromLatin1(core::fitModeName(mode))),
@@ -8255,7 +8385,7 @@ void MainWindow::showOutputsDialog() {
         auto* rowLayout = new QHBoxLayout();
         const QSize size = screen->geometry().size();
         auto* open = new QCheckBox(
-            QStringLiteral("Screen %1 · %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
+            QStringLiteral("Screen %1 Â· %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
             dialog);
         auto* mode = new QComboBox(dialog);
         mode->addItem(QStringLiteral("Fullscreen"), 0);
@@ -8704,33 +8834,73 @@ void MainWindow::updateClipTransport() {
     // every tick once that duration is known.
     if (!panelVisible && clip.media_secs.has_value() && *clip.media_secs > 0.0) return;
 
+    // Wait until the video thread has finished opening/restarting this clip's source before
+    // calling obs_source_media_* on the UI thread; otherwise decoder startup blocks the UI.
+    bool sourceBusy = false;
+    bool sourceActiveOrPreview = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto scanLayers = [&](const core::Composition& c,
+                              const std::vector<render::LayerRuntime>& lr,
+                              const std::vector<uint64_t>* ready) {
+            const size_t n = std::min(c.layers.size(), lr.size());
+            for (size_t l = 0; l < n; ++l) {
+                const core::Clip* slot = render::activeClipFor(c, lr[l], l);
+                if (!slot || slot->id != clip.id) continue;
+                sourceActiveOrPreview = true;
+                if (ready) {
+                    if (l >= ready->size() || (*ready)[l] != lr[l].generation) sourceBusy = true;
+                }
+            }
+        };
+        scanLayers(comp_, mix_.layers, &mix_.readyLayerGenerations);
+        if (mix_.studioMode && mix_.program.valid) {
+            // Program readiness is generation-scoped; treat any mismatch as busy.
+            const size_t n = std::min(mix_.program.comp.layers.size(),
+                                      mix_.program.layers.size());
+            for (size_t l = 0; l < n; ++l) {
+                const core::Clip* slot =
+                    render::activeClipFor(mix_.program.comp, mix_.program.layers[l], l);
+                if (!slot || slot->id != clip.id) continue;
+                sourceActiveOrPreview = true;
+                if (mix_.readyProgramGeneration != mix_.program.generation) sourceBusy = true;
+            }
+        }
+        if (mix_.preview.clip && mix_.preview.clip->id == clip.id) {
+            sourceActiveOrPreview = true;
+            if (mix_.readyPreviewGeneration != mix_.preview.generation) sourceBusy = true;
+        }
+    }
+    if (sourceBusy) return;
+
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
-    const double liveDuration = clipMediaDuration(clip.id);
     double playhead = 0.0;
-    if (liveDuration > 0.0) {
-        duration = liveDuration;
-        playhead = clipMediaPosition(clip.id);
-        // Remember the probed duration so an untriggered clip still shows a usable trim.
-        const bool changed = !clip.media_secs ||
-                             std::fabs(*clip.media_secs - liveDuration) > 0.05;
-        if (changed) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            const int layer = lastCell_->first;
-            const int column = lastCell_->second;
-            auto& clips = comp_.layers[layer].clips;
-            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
-                clips[column]->media_secs = liveDuration;
-                if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
-                    previewCell_->second == static_cast<size_t>(column))
-                    mix_.preview.clip = *clips[column];
+    if (const auto head = render::AudioEngine::instance().playhead(clip.id); head.valid) {
+        playhead = head.sourceSeconds;
+        if (duration <= 0.0) duration = clipMediaDuration(clip.id);
+    } else if (sourceActiveOrPreview || panelVisible) {
+        // A native (non-stretched) media source: read its clock only when its decoder is
+        // ready/idle. Probe duration once and keep it in the clip model.
+        if (duration <= 0.0) {
+            const double liveDuration = clipMediaDuration(clip.id);
+            if (liveDuration > 0.0) {
+                duration = liveDuration;
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                auto& clipSlots = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clipSlots.size()) &&
+                    clipSlots[column]) {
+                    clipSlots[column]->media_secs = liveDuration;
+                    if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+                        previewCell_->second == static_cast<size_t>(column))
+                        mix_.preview.clip = *clipSlots[column];
+                }
+                absorbUndoMetadata(clip.id, liveDuration);
+                if (clipPanelVisible() && inspectorClipId_ == clip.id)
+                    QTimer::singleShot(0, this, [this] { rebuildInspector(); });
             }
-            absorbUndoMetadata(clip.id, liveDuration);
-            // The panel was built before the media was probed; refresh it once so the
-            // Duration row and source cards show the real length.
-            if (clipPanelVisible() && inspectorClipId_ == clip.id)
-                QTimer::singleShot(0, this, [this] { rebuildInspector(); });
         }
+        if (duration > 0.0) playhead = clipMediaPosition(clip.id);
     }
     if (duration <= 0.0) return;
     // The trim/playhead widgets are only visible in the Clip panel; skip their per-tick
@@ -8851,11 +9021,11 @@ QString MainWindow::audioStatusText() {
     } else if (status.playing) {
         state = QStringLiteral("stretch %1x").arg(rate, 0, 'f', 2);
     } else if (status.pending) {
-        state = QStringLiteral("decode… (speed %1)").arg(rate, 0, 'f', 2);
+        state = QStringLiteral("decodeâ€¦ (speed %1)").arg(rate, 0, 'f', 2);
     } else {
         state = QStringLiteral("GAGAL decode, native (speed %1)").arg(rate, 0, 'f', 2);
     }
-    audioStatusCache_ = QStringLiteral("  •  audio: ") + state;
+    audioStatusCache_ = QStringLiteral("  â€¢  audio: ") + state;
     return audioStatusCache_;
 #else
     audioStatusCache_.clear();
@@ -8890,7 +9060,7 @@ void MainWindow::gateNativeAudio() {
     if (unchanged) return;
     for (uint64_t id : lastOutputClipIds_) {
         if (std::find(activeIds.begin(), activeIds.end(), id) != activeIds.end()) continue;
-        render::silenceClip(id);
+        render::queueSilenceClip(id);
         audioLog("native silenced clip=%llu", static_cast<unsigned long long>(id));
     }
     lastOutputClipIds_ = std::move(activeIds);
@@ -9704,6 +9874,7 @@ void MainWindow::enforceUiTransport() {
         int layer = -1;
         bool preview = false;
         uint64_t generation = 0;
+        bool ready = false; // render thread finished opening/restarting this source
         // Pointer into comp_/the preview clip; both stay alive for this UI-thread pass.
         const core::Clip* clip = nullptr;
     };
@@ -9718,14 +9889,18 @@ void MainWindow::enforceUiTransport() {
             const auto& rt = mix_.layers[l];
             const core::Clip* slot = render::activeClipFor(comp_, rt, l);
             if (!slot) continue;
-            entries.push_back({static_cast<int>(l), false, rt.generation, slot});
+            const bool ready = l < mix_.readyLayerGenerations.size() &&
+                               mix_.readyLayerGenerations[l] == rt.generation;
+            entries.push_back({static_cast<int>(l), false, rt.generation, ready, slot});
             outputIds.push_back(slot->id);
         }
         if (mix_.preview.clip) {
             const uint64_t previewId = mix_.preview.clip->id;
             if (std::find(outputIds.begin(), outputIds.end(), previewId) ==
                 outputIds.end())
-                entries.push_back({-1, true, mix_.preview.generation, &*mix_.preview.clip});
+                entries.push_back({-1, true, mix_.preview.generation,
+                                   mix_.readyPreviewGeneration == mix_.preview.generation,
+                                   &*mix_.preview.clip});
         }
         // Studio: the audience output comes from the program snapshot, which may hold
         // clips that are no longer in the live layer runtime. Transport enforcement
@@ -9740,7 +9915,9 @@ void MainWindow::enforceUiTransport() {
                 if (std::find(outputIds.begin(), outputIds.end(), slot->id) !=
                     outputIds.end())
                     continue;
-                entries.push_back({static_cast<int>(l), false, rt.generation, slot});
+                entries.push_back({static_cast<int>(l), false, rt.generation,
+                                   mix_.readyProgramGeneration == mix_.program.generation,
+                                   slot});
                 outputIds.push_back(slot->id);
             }
         }
@@ -9772,82 +9949,200 @@ void MainWindow::enforceUiTransport() {
 
     std::vector<std::pair<int, uint64_t>> ended;
     for (const Entry& entry : entries) {
-        void* live = render::acquireSource(entry.clip->id, entry.preview);
+        // Never touch an OBS source from the UI thread while the video thread is still
+        // opening/restarting it: obs_source_media_* blocks on the decoder mutex and froze
+        // the UI for hundreds of milliseconds on every clip switch.
+        if (!entry.ready) continue;
+        const core::Clip& clip = *entry.clip;
+        const std::string srcId = clip.source.value("id", std::string());
+        const bool nodeGraphSource = srcId == "rona_nodes";
+        const bool clipPaused = transportPaused_ || clip.direction == 2;
+        NativeAudioCache& audioCache = nativeAudioCache_[clip.id];
+        const bool audioCacheValid = audioCache.initialized &&
+                                     audioCache.generation == entry.generation &&
+                                     audioCache.preview == entry.preview;
+        bool needAudioSource = false;
+        if (!audioCacheValid) {
+            needAudioSource = true;
+        } else if (audioCache.audioCapable) {
+            bool wantMuted = false;
+            bool wantMonitoring = false;
+            bool manageVolume = false;
+            bool manageNode = false;
+            float wantVolume = 0.0f;
+            float wantPan = 0.0f;
+            float wantNodeGain = 0.0f;
+            float wantNodePan = 0.0f;
+            bool wantNodeAudible = false;
+            if (entry.preview) {
+                wantMuted = true;
+                wantMonitoring = false;
+                manageVolume = true;
+                manageNode = nodeGraphSource;
+            } else {
+                const bool audioInput = srcId == "wasapi_input_capture";
+                const bool stretched =
+                    clip.midi_clip.mute_media_audio ||
+                    render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
+                if (audioInput && !Preferences::instance().audio.monitorInputs) {
+                    wantMuted = false;
+                    wantMonitoring = false;
+                } else if (stretched) {
+                    wantMuted = true;
+                    wantMonitoring = false;
+                    manageVolume = true;
+                    wantVolume = 0.0f;
+                    manageNode = nodeGraphSource;
+                } else {
+                    wantMuted = false;
+                    wantMonitoring = true;
+                    manageVolume = true;
+                    core::LayerGain gain;
+                    gain.audio = compMaster;
+                    if (entry.layer >= 0 && entry.layer < static_cast<int>(comp_.layers.size())) {
+                        gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
+                                               compMaster, &clip, anySolo);
+                        gain = core::routeThroughAudioBus(gain, comp_.audio_buses,
+                                                          comp_.layers[entry.layer].audio_output);
+                    }
+                    wantVolume = gain.audio * core::sampleGainLinear(clip.sample_gain_db);
+                    wantPan = gain.pan;
+                    manageNode = nodeGraphSource;
+                    wantNodeGain = wantVolume;
+                    wantNodePan = wantPan;
+                    wantNodeAudible = true;
+                }
+            }
+            if (audioCache.muted != wantMuted || audioCache.monitoring != wantMonitoring)
+                needAudioSource = true;
+            if (manageVolume != audioCache.manageVolume ||
+                (manageVolume && (std::fabs(audioCache.volume - wantVolume) > 0.002f ||
+                                  std::fabs(audioCache.pan - wantPan) > 0.005f)))
+                needAudioSource = true;
+            if (manageNode != audioCache.manageNode ||
+                (manageNode && (std::fabs(audioCache.nodeGain - wantNodeGain) > 0.002f ||
+                                std::fabs(audioCache.nodePan - wantNodePan) > 0.005f ||
+                                audioCache.nodeAudible != wantNodeAudible)))
+                needAudioSource = true;
+        }
+        const bool needNodePause =
+            nodeGraphSource && (!audioCacheValid || !audioCache.nodePauseKnown ||
+                                audioCache.nodeLastPaused != clipPaused);
+        void* live = render::acquireSource(clip.id, entry.preview);
         if (!live) continue;
         auto* source = static_cast<obs_source_t*>(live);
-        const bool clipPaused = transportPaused_ || entry.clip->direction == 2;
         // WASAPI monitoring is created on the calling thread's COM apartment, so enable
         // it here on the UI thread rather than in the render thread that creates sources.
-        if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
-            const bool nodeGraphSource =
-                std::strcmp(obs_source_get_id(source), "rona_nodes") == 0;
-            if (entry.preview) {
-                // A preview-only clip must never be monitored: it is not part of the output.
-                if (obs_source_get_monitoring_enabled(source))
-                    obs_source_set_monitoring_enabled(source, false);
-                if (!obs_source_muted(source)) obs_source_set_muted(source, true);
-                if (obs_source_get_volume(source) > 0.0001f)
-                    obs_source_set_volume(source, 0.0f);
-                if (nodeGraphSource) render::setNodeGraphAudioLevels(source, 0.0f, 0.0f, false);
-            } else {
-            // When the stretcher owns (or is about to own) this clip's audio, the native
-            // source has to stay silent or the two paths would play on top of each other.
-            // Mute *and* zero the fader: mute covers the mixer, the fader covers any
-            // monitoring path that is post-fader, so no pitch-shifted copy can leak.
-            const bool audioInput = std::strcmp(obs_source_get_id(source),
-                                                "wasapi_input_capture") == 0;
-            const bool stretched =
-                entry.clip->midi_clip.mute_media_audio ||
-                render::AudioEngine::instance().nativeShouldBeMuted(entry.clip->id);
-            if (audioInput && !Preferences::instance().audio.monitorInputs) {
-                // Feedback protection: keep capturing, but do not send the mic to the
-                // speakers unless the user explicitly opted in.
-                if (obs_source_get_monitoring_enabled(source))
-                    obs_source_set_monitoring_enabled(source, false);
-                if (obs_source_muted(source)) obs_source_set_muted(source, false);
-            } else if (stretched) {
-                if (!obs_source_muted(source)) obs_source_set_muted(source, true);
-                if (obs_source_get_volume(source) > 0.0001f) obs_source_set_volume(source, 0.0f);
-                if (nodeGraphSource) render::setNodeGraphAudioLevels(source, 0.0f, 0.0f, false);
-                if (nativeMutedIds_.insert(entry.clip->id).second) {
-                    audioLog("native muted clip=%llu (stretcher owns)",
-                             static_cast<unsigned long long>(entry.clip->id));
-                }
-            } else {
-                if (obs_source_muted(source)) obs_source_set_muted(source, false);
-                if (nativeMutedIds_.erase(entry.clip->id) > 0) {
-                    audioLog("native restored clip=%llu (native playback)",
-                             static_cast<unsigned long long>(entry.clip->id));
-                }
-                if (!obs_source_get_monitoring_enabled(source))
-                    obs_source_set_monitoring_enabled(source, true);
-                core::LayerGain gain;
-                gain.audio = compMaster;
-                if (entry.layer >= 0 && entry.layer < static_cast<int>(comp_.layers.size())) {
-                    gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
-                                           compMaster, entry.clip, anySolo);
-                    gain = core::routeThroughAudioBus(gain, comp_.audio_buses,
-                                                      comp_.layers[entry.layer].audio_output);
-                }
-                const float sampleAudio =
-                    gain.audio * core::sampleGainLinear(entry.clip->sample_gain_db);
-                if (std::fabs(obs_source_get_volume(source) - sampleAudio) > 0.002f)
-                    obs_source_set_volume(source, sampleAudio);
-                float& lastPan = nativePan_[entry.clip->id];
-                if (std::fabs(lastPan - gain.pan) > 0.005f) {
-                    obs_source_set_balance_value(source, gain.pan);
-                    lastPan = gain.pan;
-                }
-                if (nodeGraphSource)
-                    render::setNodeGraphAudioLevels(source, sampleAudio, gain.pan, true);
+        if (needAudioSource) {
+            if (!audioCacheValid) {
+                const bool capable = (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) != 0;
+                audioCache = NativeAudioCache{};
+                audioCache.generation = entry.generation;
+                audioCache.preview = entry.preview;
+                audioCache.initialized = true;
+                audioCache.audioCapable = capable;
             }
+            if (!audioCache.audioCapable) {
+                // No audio track on this source; cache the fact and don't query again.
+            } else {
+                bool wantMuted = false;
+                bool wantMonitoring = false;
+                bool manageVolume = false;
+                bool manageNode = false;
+                float wantVolume = 0.0f;
+                float wantPan = 0.0f;
+                float wantNodeGain = 0.0f;
+                float wantNodePan = 0.0f;
+                bool wantNodeAudible = false;
+                if (entry.preview) {
+                    // A preview-only clip must never be monitored: it is not part of output.
+                    wantMuted = true;
+                    wantMonitoring = false;
+                    manageVolume = true;
+                    manageNode = nodeGraphSource;
+                } else {
+                    const bool audioInput = srcId == "wasapi_input_capture";
+                    const bool stretched =
+                        clip.midi_clip.mute_media_audio ||
+                        render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
+                    if (audioInput && !Preferences::instance().audio.monitorInputs) {
+                        wantMuted = false;
+                        wantMonitoring = false;
+                    } else if (stretched) {
+                        // Mute *and* zero the fader: mute covers the mixer, the fader covers
+                        // any monitoring path that is post-fader, so no pitch-shifted copy
+                        // can leak while the stretcher owns this clip.
+                        wantMuted = true;
+                        wantMonitoring = false;
+                        manageVolume = true;
+                        wantVolume = 0.0f;
+                        manageNode = nodeGraphSource;
+                    } else {
+                        wantMuted = false;
+                        wantMonitoring = true;
+                        manageVolume = true;
+                        core::LayerGain gain;
+                        gain.audio = compMaster;
+                        if (entry.layer >= 0 &&
+                            entry.layer < static_cast<int>(comp_.layers.size())) {
+                            gain = core::layerGain(comp_.layers[entry.layer], comp_.crossfader,
+                                                   compMaster, &clip, anySolo);
+                            gain = core::routeThroughAudioBus(
+                                gain, comp_.audio_buses,
+                                comp_.layers[entry.layer].audio_output);
+                        }
+                        wantVolume =
+                            gain.audio * core::sampleGainLinear(clip.sample_gain_db);
+                        wantPan = gain.pan;
+                        manageNode = nodeGraphSource;
+                        wantNodeGain = wantVolume;
+                        wantNodePan = wantPan;
+                        wantNodeAudible = true;
+                    }
+                }
+                obs_source_set_muted(source, wantMuted);
+                obs_source_set_monitoring_enabled(source, wantMonitoring);
+                if (manageVolume) {
+                    obs_source_set_volume(source, wantVolume);
+                    obs_source_set_balance_value(source, wantPan);
+                }
+                if (manageNode)
+                    render::setNodeGraphAudioLevels(source, wantNodeGain, wantNodePan,
+                                                    wantNodeAudible);
+                if (wantMuted && !audioCache.muted) {
+                    if (nativeMutedIds_.insert(clip.id).second) {
+                        audioLog("native muted clip=%llu (stretcher owns)",
+                                 static_cast<unsigned long long>(clip.id));
+                    }
+                } else if (!wantMuted && audioCache.muted) {
+                    if (nativeMutedIds_.erase(clip.id) > 0) {
+                        audioLog("native restored clip=%llu (native playback)",
+                                 static_cast<unsigned long long>(clip.id));
+                    }
+                } else if (!audioCacheValid && wantMuted) {
+                    nativeMutedIds_.insert(clip.id);
+                } else if (!audioCacheValid && !wantMuted) {
+                    nativeMutedIds_.erase(clip.id);
+                }
+                audioCache.muted = wantMuted;
+                audioCache.monitoring = wantMonitoring;
+                audioCache.manageVolume = manageVolume;
+                audioCache.volume = wantVolume;
+                audioCache.pan = wantPan;
+                audioCache.manageNode = manageNode;
+                audioCache.nodeGain = wantNodeGain;
+                audioCache.nodePan = wantNodePan;
+                audioCache.nodeAudible = wantNodeAudible;
             }
         }
         // The engine owns this clip's playhead: the video follows it, not the other way
         // round. Loop/bounce/trim/scrub are already handled by the clock, so the old
         // per-tick logic below is skipped for this clip.
-        if (entry.clip->source.value("id", std::string()) == "rona_nodes")
+        if (needNodePause) {
             obs_source_media_play_pause(source, clipPaused);
+            audioCache.nodePauseKnown = true;
+            audioCache.nodeLastPaused = clipPaused;
+        }
         const auto head = render::AudioEngine::instance().playhead(entry.clip->id);
         if (core::clipVideoFollowsWarp(*entry.clip)) {
             // Warped video is rendered through rona_media, which follows the engine's
@@ -10703,6 +10998,9 @@ void MainWindow::openProjectPath(const QString& path) {
     refreshGrid();
     lastCell_.reset();
     rebuildInspector();
+    refreshLayerPanel();
+    refreshBusPanel();
+    refreshCompositionAudioFxPanel();
     applyPreviewSource();
     syncCanvasSize();
     render::takeProgram(mix_);
@@ -10718,19 +11016,27 @@ void MainWindow::openProjectPath(const QString& path) {
             livePreview_ = false; // a trigger must go to the output for this test hook
             const bool allLayers = qEnvironmentVariableIsSet("RONA_TRIGGER_ALL");
             {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                for (size_t l = 0; l < comp_.layers.size(); ++l) {
-                    const auto& clips = comp_.layers[l].clips;
-                    for (size_t c = 0; c < clips.size(); ++c) {
-                        if (!clips[c]) continue;
-                        lastCell_ = std::make_pair(static_cast<int>(l), static_cast<int>(c));
-                        trigger(static_cast<int>(l), static_cast<int>(c));
-                        rebuildInspector();
-                        // Also cue it in the preview monitor, like clicking with Live on.
-                        setPreview(static_cast<int>(l), static_cast<int>(c));
-                        break;
+                std::vector<std::pair<int, int>> targets;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                        const auto& clips = comp_.layers[l].clips;
+                        for (size_t c = 0; c < clips.size(); ++c) {
+                            if (!clips[c]) continue;
+                            targets.emplace_back(static_cast<int>(l), static_cast<int>(c));
+                            break;
+                        }
+                        if (!targets.empty() && !allLayers) break;
                     }
-                    if (lastCell_ && !allLayers) break;
+                }
+                for (const auto& [l, c] : targets) {
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                        lastCell_ = std::make_pair(l, c);
+                        selectedLayer_ = l;
+                        selectedColumn_ = c;
+                    }
+                    trigger(l, c);
                 }
             }
             // A grid trigger lands in the preview in studio mode; take it so the hook shows a
@@ -11310,7 +11616,7 @@ void MainWindow::saveProject(bool saveAs) {
     }
 
     projectPath_ = path.toStdString();
-    setWindowTitle(QStringLiteral("Rona — %1").arg(QFileInfo(path).fileName()));
+    setWindowTitle(QStringLiteral("Rona â€” %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
 }
 
@@ -12185,7 +12491,7 @@ void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
 void MainWindow::forgetClipState(uint64_t clipId) {
     if (clipId == 0) return;
     // A removed clip must not keep its native audio running while the source is cached.
-    render::silenceClip(clipId);
+    render::queueSilenceClip(clipId);
     if (clipId == nodeEditorClipId_) closeNodeEditor();
     thumbs_.erase(clipId);
     thumbPng_.erase(clipId);
@@ -12364,9 +12670,9 @@ void MainWindow::refreshResolumeUi() {
     } else {
         text = QStringLiteral("Resolume Link: %1").arg(resolumeLink_->statusText());
         if (resolumeTriggersCheck_ && !resolumeTriggersCheck_->isChecked())
-            text += QStringLiteral(" · triggers off");
+            text += QStringLiteral(" Â· triggers off");
         if (resolumeBpmCheck_ && !resolumeBpmCheck_->isChecked())
-            text += QStringLiteral(" · BPM off");
+            text += QStringLiteral(" Â· BPM off");
     }
     resolumeStatusLabel_->setText(text);
     if (resolumeStatusLabel_->styleSheet() !=
@@ -12440,6 +12746,7 @@ void MainWindow::refreshCompositionAudioFxPanel() {
 }
 
 void MainWindow::refreshLayerPanel() {
+    inspectorLayerPanel_ = selectedLayer_;
     if (!layerPanel_ || !layerNameLabel_) return;
 
     core::Layer layer;
@@ -12850,10 +13157,12 @@ void MainWindow::buildMediaClipPanel(
 
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
-    const double liveDuration = clipMediaDuration(clipId);
-    if (liveDuration > 0.0) duration = liveDuration;
     if (duration <= 0.0) duration = 1.0;
-    double playhead = std::clamp(clipMediaPosition(clipId), 0.0, duration);
+    // Never query the OBS media source synchronously from the UI thread here: opening or
+    // restarting a decoder holds the source mutex and would freeze the inspector build.
+    double playhead = 0.0;
+    if (const auto head = render::AudioEngine::instance().playhead(clipId); head.valid)
+        playhead = std::clamp(head.sourceSeconds, 0.0, duration);
     const double trimIn = core::clipTrimInSeconds(clip, duration);
     const double trimOut = core::clipTrimOutSeconds(clip, duration);
     const double playStart = core::clipPlayStartSeconds(clip, duration);
@@ -12896,7 +13205,6 @@ void MainWindow::buildMediaClipPanel(
         QStringLiteral("media:Transition"), QStringLiteral("media:Audio"),
         QStringLiteral("media:Video"),     QStringLiteral("media:Transform"),
         QStringLiteral("media:Advanced"),  QStringLiteral("media:Effects")};
-
     // --- top strip: clip name, still, search and panel settings -----------------
     {
         auto* strip = new QWidget(clipBody_);
@@ -13078,7 +13386,6 @@ void MainWindow::buildMediaClipPanel(
         target->addWidget(wrap);
         return {wrap, valueLabel, slider};
     };
-
     // --- transport -----------------------------------------------------------
         auto* transportSection = addSection(QStringLiteral("Transport"), false);
     auto* modeBox = new QComboBox(transportSection);
@@ -13111,7 +13418,6 @@ void MainWindow::buildMediaClipPanel(
         timeRow->addWidget(clipPlayheadLabel_);
         transport->addLayout(timeRow);
     }
-
     clipTrimBar_ = new TrimBar(clipBody_);
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
@@ -13551,7 +13857,6 @@ void MainWindow::buildMediaClipPanel(
                          });
         transport->addWidget(durationWrap);
     }
-
     // --- cue points ----------------------------------------------------------
     {
         auto* cueSection = addSection(QStringLiteral("Cue Points"), false);
@@ -13633,7 +13938,6 @@ void MainWindow::buildMediaClipPanel(
         };
         cueSection->body()->addWidget(strip);
     }
-
     // --- transition ----------------------------------------------------------
     {
         auto* section = addSection(QStringLiteral("Transition"), false);
@@ -13736,7 +14040,6 @@ void MainWindow::buildMediaClipPanel(
                          [writeDuration, current] { writeDuration(*current * 2.0); });
         body->addWidget(durationWrap);
     }
-
     // --- audio card ----------------------------------------------------------
     {
         const bool isMono = (ui::currentThemeId() == QStringLiteral("rona_monochrome"));
@@ -13780,7 +14083,6 @@ void MainWindow::buildMediaClipPanel(
                           });
                       });
     }
-
     // --- video card ----------------------------------------------------------
     if (!audioOnly) {
         const QPixmap thumb = [this, clip] {
@@ -13947,7 +14249,6 @@ void MainWindow::buildMediaClipPanel(
         blendRow->addWidget(blend, 1);
         body->addLayout(blendRow);
     }
-
     // --- transform: built into the Transform card of the unified effect pipeline below ---
     QWidget* transformContent = nullptr;
     QVBoxLayout* xform = nullptr;
@@ -14010,7 +14311,6 @@ void MainWindow::buildMediaClipPanel(
             clipInputSliders_.emplace_back(key, slider);
             return slider;
         };
-
         makeTransform(QStringLiteral("Position X"), "transform/pos_x", clip.pos_x, -200.0f,
                       200.0f, QString(),
                       [](core::Clip& c, float value) { c.pos_x = value; });
@@ -14068,7 +14368,6 @@ void MainWindow::buildMediaClipPanel(
         makeTransform(QStringLiteral("Rotation"), "transform/rotation", clip.rotation_z,
                       -180.0f, 180.0f, QStringLiteral("\u00B0"),
                       [](core::Clip& c, float value) { c.rotation_z = value; });
-
         auto* anchorLabel = new QLabel(QStringLiteral("Anchor"), clipBody_);
         ui::applyStoredStyle(anchorLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
         auto* anchorRow = new QHBoxLayout();
@@ -14120,7 +14419,6 @@ void MainWindow::buildMediaClipPanel(
         anchorLayout->addStretch();
         xform->addWidget(anchorWrap);
     }
-
     // Unified clip pipeline stack: effect cards and the Transform card share one list, so
     // effects can be dragged above or below Transform (image -> mask -> transform -> ...).
     {
@@ -14175,7 +14473,6 @@ void MainWindow::buildMediaClipPanel(
             core::clipPreTransformCount(clip),
             transformEntry.buildBody ? &transformEntry : nullptr, reorderClip, removeClipEffect);
     }
-
     // --- advanced playback: folded by default, keeps the controls the compact Resolume
     // layout does not show (play mode, beat loop, pitch, calibration, resize, flips).
     {
@@ -14289,7 +14586,6 @@ void MainWindow::buildMediaClipPanel(
         flipRow->addStretch();
         body->addLayout(flipRow);
     }
-
     //Push collapsed headers/cards tightly to the top so collapsing sections does not
     // distribute the leftover viewport height as wide empty gaps between green headers.
     clipForm_->addStretch();
@@ -14297,11 +14593,18 @@ void MainWindow::buildMediaClipPanel(
 
 
 void MainWindow::rebuildInspector() {
-    refreshLayerPanel();
-    refreshBusPanel();
-    refreshCompositionAudioFxPanel();
-    refreshMidiClipPanel();
+    if (inspectorRebuildTimer_) inspectorRebuildTimer_->stop();
+    // Only panels whose content depends on the selected layer/clip are refreshed here.
+    // The mixer bus/effect lists are selection-independent and refresh on their own edits;
+    // the MIDI/Audio editors only load/decode data while their dock is actually visible.
+    if (inspectorLayerPanel_ != selectedLayer_) refreshLayerPanel();
+    if (midiClipDock_ && midiClipDock_->isVisible()) refreshMidiClipPanel();
+    if (audioClipDock_ && audioClipDock_->isVisible()) refreshAudioClipPanel();
     if (!clipForm_ || !clipSelection_) return;
+    // Building the Clip inspector is expensive (media clips create hundreds of styled
+    // controls). Never do it while its dock/tab is hidden; the visibility hook rebuilds it
+    // lazily the moment the user opens the Clip tab.
+    if (clipDock_ && !clipDock_->isVisible()) return;
 
     while (QLayoutItem* item = clipForm_->takeAt(0)) {
         if (QWidget* widget = item->widget()) {
@@ -14372,7 +14675,6 @@ void MainWindow::rebuildInspector() {
     if (!sameInspectorClip) {
         inspectorClipId_ = clip.id;
         transformStackCollapsed_ = false;
-        showPanelDock(clipDock_);
     }
 
     auto addRow = [this](QVBoxLayout* target, const QString& label, QWidget* widget) {
@@ -14563,9 +14865,9 @@ void MainWindow::rebuildInspector() {
         const QString sourceLabel = sourceTypeLabel(clip.source);
         const QString clipName =
             clip.name.empty() ? QString() : QString::fromStdString(clip.name);
-        QString meta = QStringLiteral("Layer %1 · Column %2").arg(layer + 1).arg(column + 1);
+        QString meta = QStringLiteral("Layer %1 Â· Column %2").arg(layer + 1).arg(column + 1);
         if (!sourceLabel.isEmpty() && sourceLabel.compare(clipName, Qt::CaseInsensitive) != 0)
-            meta += QStringLiteral(" · ") + sourceLabel;
+            meta += QStringLiteral(" Â· ") + sourceLabel;
         auto* metaLabel = new QLabel(meta, summary);
         ui::applyStoredStyle(metaLabel, QStringLiteral("color:#6E6E73;font-size:10px;"));
         summaryLayout->addWidget(metaLabel);
@@ -15062,7 +15364,7 @@ void MainWindow::rebuildInspector() {
             });
         });
         auto* recordRow = new QHBoxLayout();
-        auto* recordButton = new QPushButton(QStringLiteral("Record mouse motion…"), clipBody_);
+        auto* recordButton = new QPushButton(QStringLiteral("Record mouse motionâ€¦"), clipBody_);
         recordButton->setMinimumHeight(26);
         connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
             openInteractWindow(layer, column, true);
@@ -15073,7 +15375,7 @@ void MainWindow::rebuildInspector() {
         virtualInput->addLayout(recordRow);
         addNote(virtualInput,
                 recorded > 0
-                    ? QStringLiteral("%1 gerakan terekam · %2 s")
+                    ? QStringLiteral("%1 gerakan terekam Â· %2 s")
                           .arg(recorded)
                           .arg(recordedSecs, 0, 'f', 2)
                     : QStringLiteral("Belum ada rekaman. Buka jendela interaktif lalu rekam."));
@@ -15168,7 +15470,7 @@ void MainWindow::rebuildInspector() {
         auto* pathEdit = new QLineEdit(location, pathWrap);
         pathEdit->setPlaceholderText(QStringLiteral("Website URL or .html file"));
         pathLayout->addWidget(pathEdit, 1);
-        auto* browseButton = new QPushButton(QStringLiteral("…"), pathWrap);
+        auto* browseButton = new QPushButton(QStringLiteral("â€¦"), pathWrap);
         browseButton->setFixedWidth(28);
         browseButton->setToolTip(QStringLiteral("Patch HTML file"));
         pathLayout->addWidget(browseButton);
@@ -15205,7 +15507,7 @@ void MainWindow::rebuildInspector() {
 
         // Everything else the HTML source can do lives in this popup, so the panel above
         // stays a short, ordered list.
-        auto* settingsButton = new QPushButton(QStringLiteral("Website Settings…"), clipBody_);
+        auto* settingsButton = new QPushButton(QStringLiteral("Website Settingsâ€¦"), clipBody_);
         settingsButton->setMinimumHeight(27);
         src->addWidget(settingsButton);
         connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
@@ -15859,9 +16161,9 @@ void MainWindow::rebuildInspector() {
 
         mediaLayout->addWidget(clipTrimBar_);
         auto* trimHint = new QLabel(
-            QStringLiteral("Drag the white playhead to seek · drag In/Out to trim · "
+            QStringLiteral("Drag the white playhead to seek Â· drag In/Out to trim Â· "
                            "double-click for cue\n"
-                           "In snaps to the nearest seekable keyframe (proxy ≈0.25 s)"),
+                           "In snaps to the nearest seekable keyframe (proxy â‰ˆ0.25 s)"),
             clipBody_);
         ui::applyStoredStyle(trimHint, QStringLiteral("color:#6E6E73;font-size:9px;"));
         mediaLayout->addWidget(trimHint);
@@ -16070,7 +16372,7 @@ void MainWindow::rebuildInspector() {
         transportMode->addItem(QStringLiteral("BPM"));
         transportMode->addItem(QStringLiteral("Slider / Manual"));
         transportMode->setToolTip(QStringLiteral(
-            "Timeline uses Speed. BPM follows RONA's tempo: playback rate = multiplier × "
+            "Timeline uses Speed. BPM follows RONA's tempo: playback rate = multiplier Ã— "
             "RONA BPM / 120 (pitch-locked audio), with beat loop sized in beats. "
             "Manual holds the frame for scrubbing."));
         transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
@@ -16147,7 +16449,7 @@ void MainWindow::rebuildInspector() {
             }
         }
         multiplier->setToolTip(QStringLiteral(
-            "BPM Sync multiplier. OBS media playback supports 0.01x–2x; 4x+ is "
+            "BPM Sync multiplier. OBS media playback supports 0.01xâ€“2x; 4x+ is "
             "reserved for a future custom decoder."));
         int multiplierIndex = multiplier->findData(static_cast<double>(clip.bpm_multiplier));
         if (multiplierIndex < 0) multiplierIndex = multiplier->findData(1.0);
@@ -17290,9 +17592,9 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
             box.setWindowTitle(QStringLiteral("Website"));
             box.setText(QStringLiteral("Tambahkan Website dari mana?"));
             QPushButton* fromFile =
-                box.addButton(QStringLiteral("File .html…"), QMessageBox::AcceptRole);
+                box.addButton(QStringLiteral("File .htmlâ€¦"), QMessageBox::AcceptRole);
             QPushButton* fromUrl =
-                box.addButton(QStringLiteral("URL…"), QMessageBox::ActionRole);
+                box.addButton(QStringLiteral("URLâ€¦"), QMessageBox::ActionRole);
             QPushButton* fromCode = box.addButton(
                 QStringLiteral("Kode (HTML/CSS/JS)"), QMessageBox::ActionRole);
             box.addButton(QStringLiteral("Halaman kosong"), QMessageBox::RejectRole);
@@ -17520,47 +17822,57 @@ void MainWindow::addVideosDialog() {
 }
 
 void MainWindow::trigger(int layer, int column) {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
-    if (lastLayerColumn_.size() < comp_.layers.size())
-        lastLayerColumn_.resize(comp_.layers.size(), -1);
-
-    const auto& clips = comp_.layers[layer].clips;
-    if (column < 0 || column >= static_cast<int>(clips.size())) return;
-    lastLayerColumn_[static_cast<size_t>(layer)] = column;
-
-    cancelQueuesLocked();
-    mix_.activeColumn = -1;
     bool queued = false;
+    bool hadClip = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+        if (lastLayerColumn_.size() < comp_.layers.size())
+            lastLayerColumn_.resize(comp_.layers.size(), -1);
 
-    if (!clips[column]) {
-        auto& rt = mix_.layers[layer];
-        rt.active.reset();
-        rt.active_deck = render::kNoActiveDeck;
-        rt.clip_id = 0;
-        rt.generation++;
-        rt.queued.reset();
-        rt.queuedClear = false;
-        errorColumn_[layer].reset();
-    } else if (clips[column]->beat_snap < 0 ||
-               (comp_.launch_quantise == core::LaunchQuantise::Off &&
-                clips[column]->beat_snap == 0)) {
-        applyTriggerLocked(layer, column);
-    } else {
-        queued = true;
-        auto& rt = mix_.layers[layer];
-        rt.queued = static_cast<size_t>(column);
-        rt.queued_beat = clips[column]->beat_snap > 0
-                             ? clipSnapBoundary(clock_.beat(), clips[column]->beat_snap)
-                             : core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size())) return;
+        lastLayerColumn_[static_cast<size_t>(layer)] = column;
+
+        cancelQueuesLocked();
+        mix_.activeColumn = -1;
+
+        if (!clips[column]) {
+            auto& rt = mix_.layers[layer];
+            rt.active.reset();
+            rt.active_deck = render::kNoActiveDeck;
+            rt.clip_id = 0;
+            rt.generation++;
+            rt.queued.reset();
+            rt.queuedClear = false;
+            errorColumn_[layer].reset();
+        } else if (clips[column]->beat_snap < 0 ||
+                   (comp_.launch_quantise == core::LaunchQuantise::Off &&
+                    clips[column]->beat_snap == 0)) {
+            applyTriggerLocked(layer, column);
+        } else {
+            queued = true;
+            auto& rt = mix_.layers[layer];
+            rt.queued = static_cast<size_t>(column);
+            rt.queued_beat = clips[column]->beat_snap > 0
+                                 ? clipSnapBoundary(clock_.beat(), clips[column]->beat_snap)
+                                 : core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
+        }
+
+        // A trigger is a switch: the preview follows it immediately, and Studio applies the
+        // result to the program right away. Only the separate preview hit target stays private.
+        if (clips[column]) {
+            setPreviewStateLocked(layer, column);
+            hadClip = true;
+        }
+        if (!liveMode_ && !queued) render::takeProgram(mix_);
     }
-
-    // A trigger is a switch: the preview follows it immediately, and Studio applies the
-    // result to the program right away. Only the separate preview hit target stays private.
-    if (clips[column]) setPreview(layer, column);
-    if (!liveMode_ && !queued) render::takeProgram(mix_);
+    // All widget work happens after releasing mix_.mutex. Triggering is intentionally
+    // decoupled from edit selection (lastCell_): the Clip inspector is NOT rebuilt here, so
+    // switching cells during a performance never stalls the UI/render pipeline.
     refreshGrid();
+    if (hadClip) applyPreviewSource();
     syncResolumeLink();
 }
 
@@ -17599,52 +17911,56 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
     errorColumn_[layer].reset();
 }
 void MainWindow::launchColumn(int column) {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
-    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
-    selectedColumn_ = column;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
+        if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+        selectedColumn_ = column;
 
-    if (comp_.launch_quantise == core::LaunchQuantise::Off) {
-        applyColumnLocked(column);
-        if (!liveMode_) render::takeProgram(mix_);
-    } else {
-        const double boundary =
-            core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
-        for (size_t l = 0; l < comp_.layers.size(); ++l) {
-            auto& rt = mix_.layers[l];
-            const auto& clips = comp_.layers[l].clips;
-            rt.queued.reset();
-            rt.queuedClear = false;
-            if (comp_.layers[l].ignore_column == 1) continue;
-            if (column < static_cast<int>(clips.size()) && clips[column]) {
-                if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
-                                                clips[column]->ignore_column))
-                    continue;
-                rt.queued = static_cast<size_t>(column);
-            } else {
-                rt.queuedClear = true;
+        if (comp_.launch_quantise == core::LaunchQuantise::Off) {
+            applyColumnLocked(column);
+            if (!liveMode_) render::takeProgram(mix_);
+        } else {
+            const double boundary =
+                core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
+            for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                auto& rt = mix_.layers[l];
+                const auto& clips = comp_.layers[l].clips;
+                rt.queued.reset();
+                rt.queuedClear = false;
+                if (comp_.layers[l].ignore_column == 1) continue;
+                if (column < static_cast<int>(clips.size()) && clips[column]) {
+                    if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
+                                                    clips[column]->ignore_column))
+                        continue;
+                    rt.queued = static_cast<size_t>(column);
+                } else {
+                    rt.queuedClear = true;
+                }
+                rt.queued_beat = boundary;
             }
-            rt.queued_beat = boundary;
+            mix_.queuedColumn = column;
+            mix_.queuedColumnBeat = boundary;
         }
-        mix_.queuedColumn = column;
-        mix_.queuedColumnBeat = boundary;
     }
     refreshGrid();
     syncResolumeLink();
 }
 void MainWindow::clearLayer(int layer) {
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    cancelQueuesLocked();
-    mix_.activeColumn = -1;
-    if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
-        auto& rt = mix_.layers[layer];
-        rt.active.reset();
-        rt.active_deck = render::kNoActiveDeck;
-        rt.clip_id = 0;
-        rt.generation++;
-        rt.queued.reset();
-        rt.queuedClear = false;
-        if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        cancelQueuesLocked();
+        mix_.activeColumn = -1;
+        if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
+            auto& rt = mix_.layers[layer];
+            rt.active.reset();
+            rt.active_deck = render::kNoActiveDeck;
+            rt.clip_id = 0;
+            rt.generation++;
+            rt.queued.reset();
+            rt.queuedClear = false;
+            if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+        }
     }
     refreshGrid();
     if (!liveMode_) render::takeProgram(mix_);
@@ -17684,19 +18000,21 @@ int MainWindow::firstEmptyColumn(int layer) const {
 
 void MainWindow::ejectLayer(int layer) {
     uint64_t oldClip = 0;
-    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    if (layer < 0 || layer >= static_cast<int>(mix_.layers.size())) return;
-    auto& rt = mix_.layers[layer];
-    if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer))
-        oldClip = activeClip->id;
-    if (oldClip) render::silenceClip(oldClip);
-    rt.active.reset();
-    rt.active_deck = render::kNoActiveDeck;
-    rt.clip_id = 0;
-    rt.generation++;
-    rt.queued.reset();
-    rt.queuedClear = false;
-    if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(mix_.layers.size())) return;
+        auto& rt = mix_.layers[layer];
+        if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer))
+            oldClip = activeClip->id;
+        rt.active.reset();
+        rt.active_deck = render::kNoActiveDeck;
+        rt.clip_id = 0;
+        rt.generation++;
+        rt.queued.reset();
+        rt.queuedClear = false;
+        if (layer < static_cast<int>(errorColumn_.size())) errorColumn_[layer].reset();
+    }
+    if (oldClip) render::queueSilenceClip(oldClip);
     refreshGrid();
     if (!liveMode_) render::takeProgram(mix_);
     syncResolumeLink();
@@ -17802,7 +18120,7 @@ void MainWindow::globalTransportStop() {
             if (rt.active) hadClip = true;
             if (l < comp_.layers.size()) {
                 if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, l)) {
-                    render::silenceClip(activeClip->id);
+                    render::queueSilenceClip(activeClip->id);
                     hadClip = true;
                 }
             }
@@ -18199,7 +18517,8 @@ void MainWindow::refreshMidiClipPanel() {
         pctx.drumVoices = core::defaultDrumPadVoices(false);
     }
     midiClipPanel_->setContext(pctx);
-    if (audioClipPanel_) refreshAudioClipPanel();
+    if (audioClipPanel_ && audioClipDock_ && audioClipDock_->isVisible())
+        refreshAudioClipPanel();
 }
 
 void MainWindow::refreshAudioClipPanel() {
@@ -18651,7 +18970,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
         }
     }
 
-    QAction* fileAct = menu.addAction(QStringLiteral("Attach Video / Image / HTML File…"));
+    QAction* fileAct = menu.addAction(QStringLiteral("Attach Video / Image / HTML Fileâ€¦"));
     connect(fileAct, &QAction::triggered, this, [this, layer, column] {
         const QString file = QFileDialog::getOpenFileName(
             this, QStringLiteral("Attach Visual Media to MIDI Clip"), QString(),
@@ -18665,7 +18984,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
 
     if (isNodes) {
         menu.addSeparator();
-        QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editor…"));
+        QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editorâ€¦"));
         connect(editNodesAct, &QAction::triggered, this, [this, layer, column] {
             openNodeEditor(layer, column);
         });
@@ -18718,7 +19037,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
 }
 
 // ============================================================================
-// Multi-Deck System, Dashboard Macro Links 1–8, Layer Sync & Layer Autopilot
+// Multi-Deck System, Dashboard Macro Links 1â€“8, Layer Sync & Layer Autopilot
 // ============================================================================
 
 void MainWindow::syncCurrentDeckSnapshotLocked() {
@@ -18781,7 +19100,7 @@ void MainWindow::rebuildDeckBar() {
         connect(btn, &QPushButton::clicked, this, [this, i] { switchToDeck(i); });
         connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, i](const QPoint& pos) {
             QMenu m(this);
-            QAction* ren = m.addAction(QStringLiteral("Rename Deck…"));
+            QAction* ren = m.addAction(QStringLiteral("Rename Deckâ€¦"));
             connect(ren, &QAction::triggered, this, [this, i] { renameDeck(i); });
             QAction* dup = m.addAction(QStringLiteral("Duplicate Deck"));
             connect(dup, &QAction::triggered, this, [this, i] {
@@ -19751,10 +20070,10 @@ core::json MainWindow::dashboardEditorState() {
             float minimum = 0.0f;
             float maximum = 1.0f;
             effectParamInfo(effect, key, paramLabel, minimum, maximum);
-            addTarget(base + "." + key, ownerLabel + QStringLiteral(" · ").toStdString() + paramLabel,
+            addTarget(base + "." + key, ownerLabel + QStringLiteral(" Â· ").toStdString() + paramLabel,
                       minimum, maximum, param.value);
         }
-        addTarget(base + ".__mix__", ownerLabel + QStringLiteral(" · Mix").toStdString(), 0.0f,
+        addTarget(base + ".__mix__", ownerLabel + QStringLiteral(" Â· Mix").toStdString(), 0.0f,
                   1.0f, effect.mix.value);
     };
 
@@ -19781,7 +20100,7 @@ core::json MainWindow::dashboardEditorState() {
             const std::string paramName =
                 param.name.empty() ? "Param " + std::to_string(param.id) : param.name;
             addTarget(core::dashboardVstAudioFxParamTarget(static_cast<int>(i), param.id),
-                      fxLabel + " · " + paramName, 0.0f, 1.0f,
+                      fxLabel + " Â· " + paramName, 0.0f, 1.0f,
                       std::clamp(param.value, 0.0f, 1.0f));
         }
     }
@@ -19798,13 +20117,13 @@ core::json MainWindow::dashboardEditorState() {
         const std::string layerPrefix = "L" + std::to_string(l + 1);
         const std::string layerLabel =
             (layer.name.empty() ? "Layer " + std::to_string(l + 1) : layer.name);
-        addTarget("layer." + std::to_string(l) + ".opacity", layerLabel + " · Opacity", 0.0f,
+        addTarget("layer." + std::to_string(l) + ".opacity", layerLabel + " Â· Opacity", 0.0f,
                   1.0f, layer.opacity);
-        addTarget("layer." + std::to_string(l) + ".master", layerLabel + " · Master", 0.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".master", layerLabel + " Â· Master", 0.0f, 1.0f,
                   layer.master);
-        addTarget("layer." + std::to_string(l) + ".volume", layerLabel + " · Volume", 0.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".volume", layerLabel + " Â· Volume", 0.0f, 1.0f,
                   layer.volume);
-        addTarget("layer." + std::to_string(l) + ".pan", layerLabel + " · Pan", -1.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".pan", layerLabel + " Â· Pan", -1.0f, 1.0f,
                   layer.pan);
         addEffectTargets("layer." + std::to_string(l) + ".transform",
                          layerLabel + " Transform", layer.transform);
@@ -19830,26 +20149,26 @@ core::json MainWindow::dashboardEditorState() {
             if (present) {
                 const core::Clip& clip = *layer.clips[c];
                 const std::string clipLabel = "L" + std::to_string(l + 1) + " C" +
-                                              std::to_string(c + 1) + " · " +
+                                              std::to_string(c + 1) + " Â· " +
                                               (clip.name.empty() ? "Clip" : clip.name);
                 const std::string base = "clip." + std::to_string(l) + "." +
                                          std::to_string(c);
-                addTarget(base + ".opacity", clipLabel + " · Opacity", 0.0f, 1.0f, clip.opacity);
-                addTarget(base + ".pos_x", clipLabel + " · Position X", -100.0f, 100.0f,
+                addTarget(base + ".opacity", clipLabel + " Â· Opacity", 0.0f, 1.0f, clip.opacity);
+                addTarget(base + ".pos_x", clipLabel + " Â· Position X", -100.0f, 100.0f,
                           clip.pos_x);
-                addTarget(base + ".pos_y", clipLabel + " · Position Y", -100.0f, 100.0f,
+                addTarget(base + ".pos_y", clipLabel + " Â· Position Y", -100.0f, 100.0f,
                           clip.pos_y);
-                addTarget(base + ".scale_x", clipLabel + " · Scale X", 0.0f, 400.0f,
+                addTarget(base + ".scale_x", clipLabel + " Â· Scale X", 0.0f, 400.0f,
                           clip.scale_x);
-                addTarget(base + ".scale_y", clipLabel + " · Scale Y", 0.0f, 400.0f,
+                addTarget(base + ".scale_y", clipLabel + " Â· Scale Y", 0.0f, 400.0f,
                           clip.scale_y);
-                addTarget(base + ".rotation_z", clipLabel + " · Rotation Z", -180.0f, 180.0f,
+                addTarget(base + ".rotation_z", clipLabel + " Â· Rotation Z", -180.0f, 180.0f,
                           clip.rotation_z);
-                addTarget(base + ".volume_db", clipLabel + " · Volume dB", -60.0f, 6.0f,
+                addTarget(base + ".volume_db", clipLabel + " Â· Volume dB", -60.0f, 6.0f,
                           clip.volume_db);
-                addTarget(base + ".pan", clipLabel + " · Pan", -1.0f, 1.0f, clip.pan);
-                addTarget(base + ".speed", clipLabel + " · Speed", 0.01f, 2.0f, clip.speed);
-                addTarget(base + ".pitch", clipLabel + " · Pitch", 0.25f, 4.0f, clip.pitch);
+                addTarget(base + ".pan", clipLabel + " Â· Pan", -1.0f, 1.0f, clip.pan);
+                addTarget(base + ".speed", clipLabel + " Â· Speed", 0.01f, 2.0f, clip.speed);
+                addTarget(base + ".pitch", clipLabel + " Â· Pitch", 0.25f, 4.0f, clip.pitch);
                 addEffectTargets(base + ".transform", clipLabel + " Transform",
                                  clip.transform);
                 for (size_t e = 0; e < clip.effects.size(); ++e)
