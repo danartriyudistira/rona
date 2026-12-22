@@ -49,6 +49,7 @@ const char* metricName(Metric metric) {
         case Metric::VideoTextureUpload: return "video_upload";
         case Metric::AudioEngineBlock: return "audio_engine";
         case Metric::AudioNodeBlock: return "audio_node";
+        case Metric::AudioWakeLate: return "audio_wake";
         case Metric::UiTick: return "ui_tick";
         case Metric::Count: break;
     }
@@ -196,7 +197,7 @@ void PerfMetrics::logIfDue(std::FILE* out, double nowSec, double intervalSec) {
                  "rona-perf ui=%.2f/%.2f/%.2f frame=%.2f/%.2f/%.2f fps=%.1f drops=%llu "
                  "comp=%.2f/%.2f/%.2f prev=%.2f/%.2f/%.2f node=%.2f/%.2f/%.2f "
                  "upload=%.2f/%.2f/%.2f audio=%.2f/%.2f/%.2f nodeaudio=%.2f/%.2f/%.2f "
-                 "xrun=%llu lat=%.1f peak=%.3f rms=%.3f",
+                 "wake=%.2f/%.2f/%.2f xrun=%llu lat=%.1f peak=%.3f rms=%.3f",
                  snap.metrics[(size_t)Metric::UiTick].p50Ms,
                  snap.metrics[(size_t)Metric::UiTick].p95Ms,
                  snap.metrics[(size_t)Metric::UiTick].maxMs,
@@ -225,6 +226,9 @@ void PerfMetrics::logIfDue(std::FILE* out, double nowSec, double intervalSec) {
                  snap.metrics[(size_t)Metric::AudioNodeBlock].p50Ms,
                  snap.metrics[(size_t)Metric::AudioNodeBlock].p95Ms,
                  snap.metrics[(size_t)Metric::AudioNodeBlock].maxMs,
+                 snap.metrics[(size_t)Metric::AudioWakeLate].p50Ms,
+                 snap.metrics[(size_t)Metric::AudioWakeLate].p95Ms,
+                 snap.metrics[(size_t)Metric::AudioWakeLate].maxMs,
                  static_cast<unsigned long long>(snap.audioXruns), snap.audioLatencyMs,
                  static_cast<double>(snap.audioPeak),
                  static_cast<double>(snap.audioRms));

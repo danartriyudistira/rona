@@ -22,6 +22,7 @@ enum class Metric : size_t {
     VideoTextureUpload,
     AudioEngineBlock,
     AudioNodeBlock,
+    AudioWakeLate,
     UiTick,
     Count
 };

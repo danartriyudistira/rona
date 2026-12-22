@@ -628,23 +628,48 @@ void DrumPlayerEngine::shuffleKit(uint32_t seed) {
 void DrumPlayerEngine::configure(const DrumPlayerConfig& cfg) {
     const bool seedChanged = (cfg.kit_seed != applied_kit_seed_);
     config_ = cfg;
-    const auto defCats = DrumSampleBank::instance().defaultPadCategories();
-
-    for (size_t i = 0; i < kNumDrumPlayerHits; ++i) {
-        if (config_.has_custom_pads) {
-            hits_[i].cfg = config_.pads[i];
-        } else if (hits_[i].cfg.category.empty()) {
-            hits_[i].cfg.category = defCats[i];
-            hits_[i].cfg.link_id = (i == 2 || i == 3) ? 0 : ((i == 10 || i == 11) ? 1 : -1);
+    // Only rescan the sample bank when pad sample routing actually changed. Parameter
+    // sliders (volume/pitch/pan/decay/...) call configure() every UI tick; doing 16 pad
+    // lookups (+ custom WAV file I/O) on the audio thread each time caused audible spikes.
+    bool padsChanged = false;
+    if (config_.has_custom_pads) {
+        for (size_t i = 0; i < kNumDrumPlayerHits; ++i) {
+            DrumHitRuntime& hit = hits_[i];
+            const DrumHitConfig& next = config_.pads[i];
+            if (hit.cfg.category != next.category ||
+                hit.cfg.sample_index != next.sample_index ||
+                hit.cfg.custom_path != next.custom_path) {
+                padsChanged = true;
+            }
+            hit.cfg = next;
+        }
+    } else {
+        bool needDefaults = false;
+        for (size_t i = 0; i < kNumDrumPlayerHits; ++i) {
+            if (hits_[i].cfg.category.empty()) {
+                needDefaults = true;
+                break;
+            }
+        }
+        if (needDefaults) {
+            const auto defCats = DrumSampleBank::instance().defaultPadCategories();
+            for (size_t i = 0; i < kNumDrumPlayerHits; ++i) {
+                if (hits_[i].cfg.category.empty()) {
+                    hits_[i].cfg.category = defCats[i];
+                    hits_[i].cfg.link_id =
+                        (i == 2 || i == 3) ? 0 : ((i == 10 || i == 11) ? 1 : -1);
+                    padsChanged = true;
+                }
+            }
         }
     }
 
     if (seedChanged && !config_.has_custom_pads) {
         applied_kit_seed_ = config_.kit_seed;
-        shuffleKit(static_cast<uint32_t>( std::max(0, config_.kit_seed)));
+        shuffleKit(static_cast<uint32_t>(std::max(0, config_.kit_seed)));
     } else {
         applied_kit_seed_ = config_.kit_seed;
-        syncPadSamples();
+        if (padsChanged) syncPadSamples();
     }
 }
 

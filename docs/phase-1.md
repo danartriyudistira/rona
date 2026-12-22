@@ -3840,3 +3840,36 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 - Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; `RONA_SMOKE=1` rc 0;
   demo AV 4 layer peak audio 0,24 / rms 0,14, xrun 0; bassline demo pada blok 128/256:
   audio nonzero, xrun 0, `lat=` terbaca (2,7 ms untuk 128 blok di jalur OBS).
+
+## Optimasi editing slider (audio glitch saat edit) - selesai
+
+- **UI coalescing**:
+  - Slider macro instrumen di MIDI Clip panel kini hanya memperbarui model + label secara
+    langsung; `commitUndo`, `refreshLayerPanel`, `refreshMidiClipPanel`, `refreshGrid`, dan
+    `applyPreviewSource` dijalankan sekali setelah drag berhenti (timer 80 ms, token).
+  - Slider opacity/volume/master layer tidak lagi memanggil `refreshGrid()` tiap
+    `valueChanged`; cukup update model.
+- **Audio thread diamankan dari lock UI**:
+  - `publishIntents()` tidak lagi membangun/mengalokasikan merged status map di dalam
+    `statusMutex_`.
+  - `publishPlayheads()`, `clipFft`, dan `publishStatus()` memakai `try_to_lock` di audio
+    thread (skip satu blok bila UI sedang membaca), bukan menunggu UI.
+  - `consumeNodeGraphAudio()` melewati mutex saat antrean fallback kosong; `takeSeek()`
+    memakai atomic `pendingSeeks_` agar blok tanpa seek tidak mengambil `seekMutex_`.
+  - Lookup warp cache pada `ensureVoice()` memakai voice yang sudah ada sebelum menyentuh
+    `decodeMutex_`.
+- **Konfigurasi instrumen/FX dipindah ke UI thread**:
+  - `LayerSynthEngine::setTracks()` mem-parse semua config synth/FX menjadi struct POD
+    (`PreparedInstrumentConfigs`/`PreparedFxConfigs`) di published snapshot; audio thread
+    hanya memanggil `configure(struct)` saat parameter berubah.
+  - `DrumPlayerEngine::configure()` hanya memanggil `syncPadSamples()` jika routing pad
+    (category/sample_index/custom_path) berubah, bukan setiap slider parameter.
+- **Smoothing gain/pan**:
+  - Ramp linear per blok untuk master/layer/pan di `LayerSynthEngine`, volume/pan/master
+    media voice di `AudioEngine`, dan gain/pan node graph audio, menghilangkan zipper noise
+    saat slider digerakkan.
+- **Instrumentasi**:
+  - `RONA_PERF=1` menambah metrik `wake=p50/p95/max` untuk keterlambatan bangun thread
+    audio (mendeteksi starvasi CPU/UI meski durasi render blok `audio` terlihat kecil).
+- Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; `RONA_SMOKE=1` rc 0;
+  demo AV tetap berjalan dengan `xrun=0`, `wake p95 ~1.9 ms`.

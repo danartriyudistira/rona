@@ -94,6 +94,10 @@ struct LayerVoiceRuntime {
     bool wasPlaying = false;
     std::array<uint8_t, 128> clipHeldNotes{};
     int silentBlocks = 100;
+    // Audio-thread only: block-ramped layer/master/pan gain (smooths slider zipper noise).
+    float rampGainL = 1.0f;
+    float rampGainR = 1.0f;
+    bool rampInit = false;
 
     // Negative-offset External MIDI Out lookahead cursor (per layer).
     bool externalMidiLookaheadValid = false;
@@ -109,11 +113,46 @@ struct LayerVoiceRuntime {
     std::unique_ptr<media::FftAnalyzer> fft;
 };
 
+struct PreparedInstrumentConfigs {
+    core::DrumPlayerConfig drumPlayer{};
+    core::DrumSynthConfig drumSynth{};
+    core::ModelDSynthConfig modelD{};
+    core::WavetableSynthConfig wavetable{};
+    core::PolySynthConfig polySynth{};
+    core::KarplusStrongConfig karplus{};
+    core::MetallicResonatorConfig metallic{};
+};
+
+struct PreparedFxConfigs {
+    core::FreeverbConfig reverb{};
+    core::MultitapDelayConfig delay{};
+    core::PumperConfig pumper{};
+    core::StutterConfig stutter{};
+    core::LiveGranulatorConfig granulator{};
+    core::TransientShaperConfig transient{};
+};
+
 struct PublishedTracks {
     std::vector<LayerTrackSpec> tracks;
     CompositionAudioFxChain masterFx;
     double bpm = 120.0;
+    // Parsed on the UI/publisher thread in setTracks so renderBlock never parses JSON on
+    // the audio thread when a slider changes a synth/FX parameter.
+    std::vector<PreparedInstrumentConfigs> preparedInstruments;
+    std::vector<std::vector<PreparedFxConfigs>> preparedFx;
+    std::vector<PreparedFxConfigs> preparedMasterFx;
 };
+
+const PreparedFxConfigs& preparedFxFor(const core::LayerAudioFxSpec& spec,
+                                       PreparedFxConfigs& scratch) {
+    if (spec.kind == "reverb") scratch.reverb = core::freeverbConfigFromJson(spec.params);
+    else if (spec.kind == "multitap_delay") scratch.delay = core::multitapDelayConfigFromJson(spec.params);
+    else if (spec.kind == "pumper") scratch.pumper = core::pumperConfigFromJson(spec.params);
+    else if (spec.kind == "stutter") scratch.stutter = core::stutterConfigFromJson(spec.params);
+    else if (spec.kind == "granulator") scratch.granulator = core::liveGranulatorConfigFromJson(spec.params);
+    else if (spec.kind == "transient_shaper") scratch.transient = core::transientShaperConfigFromJson(spec.params);
+    return scratch;
+}
 
 } // namespace
 
@@ -258,7 +297,8 @@ struct LayerSynthEngine::Impl {
 
     static void ensureBuiltInInstrument(LayerVoiceRuntime& v,
                                         const core::LayerInstrumentSpec& spec,
-                                        uint64_t paramsHash) {
+                                        uint64_t paramsHash,
+                                        const PreparedInstrumentConfigs& cfg) {
         if (v.boundKind != spec.kind) {
             // Silence the previously active engine but keep the instances alive: engine
             // objects are prewarmed from the UI thread and never allocated/freed on the
@@ -285,10 +325,10 @@ struct LayerSynthEngine::Impl {
                     v.drumPlayer.reset(pre);
                 else
                     v.drumPlayer = std::make_unique<core::DrumPlayerEngine>();
-                v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
+                v.drumPlayer->configure(cfg.drumPlayer);
                 v.lastParamsHash = paramsHash;
             } else if (needConfigure) {
-                v.drumPlayer->configure(core::drumPlayerConfigFromJson(spec.params, core::json::object()));
+                v.drumPlayer->configure(cfg.drumPlayer);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "drum_synth") {
@@ -299,7 +339,7 @@ struct LayerSynthEngine::Impl {
                     else
                         v.drumSynth = std::make_unique<core::DrumSynthEngine>();
                 }
-                v.drumSynth->configure(core::drumSynthConfigFromJson(spec.params));
+                v.drumSynth->configure(cfg.drumSynth);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "model_d") {
@@ -310,7 +350,7 @@ struct LayerSynthEngine::Impl {
                     else
                         v.modelD = std::make_unique<core::ModelDSynthEngine>();
                 }
-                v.modelD->configure(core::modelDSynthConfigFromJson(spec.params));
+                v.modelD->configure(cfg.modelD);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "wavetable") {
@@ -321,7 +361,7 @@ struct LayerSynthEngine::Impl {
                     else
                         v.wavetable = std::make_unique<core::WavetableSynthEngine>();
                 }
-                v.wavetable->configure(core::wavetableSynthConfigFromJson(spec.params));
+                v.wavetable->configure(cfg.wavetable);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "poly_synth") {
@@ -332,7 +372,7 @@ struct LayerSynthEngine::Impl {
                     else
                         v.polySynth = std::make_unique<core::PolySynthEngine>();
                 }
-                v.polySynth->configure(core::polySynthConfigFromJson(spec.params));
+                v.polySynth->configure(cfg.polySynth);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "karplus_strong") {
@@ -343,7 +383,7 @@ struct LayerSynthEngine::Impl {
                     else
                         v.karplus = std::make_unique<core::KarplusStrongEngine>();
                 }
-                v.karplus->configure(core::karplusStrongConfigFromJson(spec.params));
+                v.karplus->configure(cfg.karplus);
                 v.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "metallic") {
@@ -354,14 +394,14 @@ struct LayerSynthEngine::Impl {
                     else
                         v.metallic = std::make_unique<core::MetallicResonatorEngine>();
                 }
-                v.metallic->configure(core::metallicResonatorConfigFromJson(spec.params));
+                v.metallic->configure(cfg.metallic);
                 v.lastParamsHash = paramsHash;
             }
         }
     }
 
     static void ensureBuiltInFx(LayerFxRuntime& fx, const core::LayerAudioFxSpec& spec,
-                                uint64_t paramsHash) {
+                                uint64_t paramsHash, const PreparedFxConfigs& cfg) {
         if (fx.boundKind != spec.kind) {
             fx = LayerFxRuntime{};
             fx.boundKind = spec.kind;
@@ -370,37 +410,37 @@ struct LayerSynthEngine::Impl {
         if (spec.kind == "reverb") {
             if (!fx.reverb || changed) {
                 if (!fx.reverb) fx.reverb = std::make_unique<core::FreeverbEngine>();
-                fx.reverb->configure(core::freeverbConfigFromJson(spec.params));
+                fx.reverb->configure(cfg.reverb);
                 fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "multitap_delay") {
             if (!fx.delay || changed) {
                 if (!fx.delay) fx.delay = std::make_unique<core::MultitapDelayEngine>();
-                fx.delay->configure(core::multitapDelayConfigFromJson(spec.params));
+                fx.delay->configure(cfg.delay);
                 fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "pumper") {
             if (!fx.pumper || changed) {
                 if (!fx.pumper) fx.pumper = std::make_unique<core::PumperEngine>();
-                fx.pumper->configure(core::pumperConfigFromJson(spec.params));
+                fx.pumper->configure(cfg.pumper);
                 fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "stutter") {
             if (!fx.stutter || changed) {
                 if (!fx.stutter) fx.stutter = std::make_unique<core::StutterEngine>();
-                fx.stutter->configure(core::stutterConfigFromJson(spec.params));
+                fx.stutter->configure(cfg.stutter);
                 fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "granulator") {
             if (!fx.granulator || changed) {
                 if (!fx.granulator) fx.granulator = std::make_unique<core::LiveGranulatorEngine>();
-                fx.granulator->configure(core::liveGranulatorConfigFromJson(spec.params));
+                fx.granulator->configure(cfg.granulator);
                 fx.lastParamsHash = paramsHash;
             }
         } else if (spec.kind == "transient_shaper") {
             if (!fx.transient || changed) {
                 if (!fx.transient) fx.transient = std::make_unique<core::TransientShaperEngine>();
-                fx.transient->configure(core::transientShaperConfigFromJson(spec.params));
+                fx.transient->configure(cfg.transient);
                 fx.lastParamsHash = paramsHash;
             }
         }
@@ -433,6 +473,36 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     next->tracks = std::move(tracks);
     next->masterFx = std::move(masterFx);
     next->bpm = bpm > 1.0 ? bpm : 120.0;
+    // Parse instrument/FX configs on this (UI/publisher) thread. The audio thread only
+    // copies the already-built POD configs into the engines when parameters change.
+    next->preparedInstruments.resize(next->tracks.size());
+    next->preparedFx.resize(next->tracks.size());
+    for (size_t t = 0; t < next->tracks.size(); ++t) {
+        const LayerTrackSpec& tr = next->tracks[t];
+        const core::LayerInstrumentSpec& spec = tr.instrument;
+        PreparedInstrumentConfigs& pi = next->preparedInstruments[t];
+        if (spec.kind == "drum_player")
+            pi.drumPlayer = core::drumPlayerConfigFromJson(spec.params, core::json::object());
+        else if (spec.kind == "drum_synth")
+            pi.drumSynth = core::drumSynthConfigFromJson(spec.params);
+        else if (spec.kind == "model_d")
+            pi.modelD = core::modelDSynthConfigFromJson(spec.params);
+        else if (spec.kind == "wavetable")
+            pi.wavetable = core::wavetableSynthConfigFromJson(spec.params);
+        else if (spec.kind == "poly_synth")
+            pi.polySynth = core::polySynthConfigFromJson(spec.params);
+        else if (spec.kind == "karplus_strong")
+            pi.karplus = core::karplusStrongConfigFromJson(spec.params);
+        else if (spec.kind == "metallic")
+            pi.metallic = core::metallicResonatorConfigFromJson(spec.params);
+        auto& pfx = next->preparedFx[t];
+        pfx.resize(tr.audioFx.size());
+        for (size_t f = 0; f < tr.audioFx.size(); ++f)
+            preparedFxFor(tr.audioFx[f], pfx[f]);
+    }
+    next->preparedMasterFx.resize(next->masterFx.audioFx.size());
+    for (size_t f = 0; f < next->masterFx.audioFx.size(); ++f)
+        preparedFxFor(next->masterFx.audioFx[f], next->preparedMasterFx[f]);
     const uint64_t nowBlock = impl_->renderBlockCount.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(impl_->publishMutex);
     impl_->prewarmBuiltInInstrumentsLocked(next->tracks);
@@ -615,10 +685,12 @@ int LayerSynthEngine::renderBlock(
 
     int activeTracks = 0;
 
-    for (const LayerTrackSpec& tr : snap->tracks) {
+    for (size_t trackIndex = 0; trackIndex < snap->tracks.size(); ++trackIndex) {
+        const LayerTrackSpec& tr = snap->tracks[trackIndex];
         if (tr.layerIndex >= d.voices.size()) continue;
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
-        Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash);
+        Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash,
+                                       snap->preparedInstruments[trackIndex]);
 
         const LayerMediaStem* mediaStem = nullptr;
         for (size_t ms = 0; ms < mediaStemCount; ++ms) {
@@ -1070,7 +1142,8 @@ int LayerSynthEngine::renderBlock(
             } else {
                 LayerFxRuntime& fxRt = voice.fxChain[f];
                 const uint64_t fxHash = f < tr.fxParamsHashes.size() ? tr.fxParamsHashes[f] : 0;
-                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash);
+                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash,
+                                       snap->preparedFx[trackIndex][f]);
                 for (int i = 0; i < nFrames; ++i) {
                     const size_t idx = static_cast<size_t>(i);
                     const float curBeat = static_cast<float>(blockStartBeat + i * beatsPerFrame);
@@ -1097,14 +1170,27 @@ int LayerSynthEngine::renderBlock(
         // 7. Apply Layer Gain, Pan, Master, and Accumulate + FFT (`instTrim` was applied pre-FX)
         const float totalGain = std::max(0.0f, tr.volume * masterGain);
         const float pan = std::clamp(tr.pan, -1.0f, 1.0f);
-        const float gL = totalGain * (pan > 0.0f ? 1.0f - pan : 1.0f);
-        const float gR = totalGain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+        const float targetGL = totalGain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+        const float targetGR = totalGain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+        if (!voice.rampInit) {
+            voice.rampGainL = targetGL;
+            voice.rampGainR = targetGR;
+            voice.rampInit = true;
+        }
+        const float stepL = (targetGL - voice.rampGainL) / static_cast<float>(nFrames);
+        const float stepR = (targetGR - voice.rampGainR) / static_cast<float>(nFrames);
+        float curL = voice.rampGainL;
+        float curR = voice.rampGainR;
 
         float trackPeak = 0.0f;
         for (int i = 0; i < nFrames; ++i) {
             const size_t idx = static_cast<size_t>(i);
             const float sL = d.trackL[idx];
             const float sR = d.trackR[idx];
+            const float gL = curL;
+            const float gR = curR;
+            curL += stepL;
+            curR += stepR;
             trackPeak = std::max(trackPeak, std::max(std::fabs(sL), std::fabs(sR)));
             if (tr.directOutputPair >= 0 &&
                 static_cast<size_t>(tr.directOutputPair) < directStemCount && directStems &&
@@ -1117,6 +1203,8 @@ int LayerSynthEngine::renderBlock(
                 ioMixR[idx] += sR * gR;
             }
         }
+        voice.rampGainL = targetGL;
+        voice.rampGainR = targetGR;
 
         if (trackPeak < 1e-5f) {
             ++voice.silentBlocks;
@@ -1158,7 +1246,7 @@ int LayerSynthEngine::renderBlock(
                 LayerFxRuntime& fxRt = d.masterFxChain[f];
                 const uint64_t fxHash =
                     f < snap->masterFx.fxParamsHashes.size() ? snap->masterFx.fxParamsHashes[f] : 0;
-                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash);
+                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash, snap->preparedMasterFx[f]);
                 for (int i = 0; i < nFrames; ++i) {
                     const size_t idx = static_cast<size_t>(i);
                     const float curBeat = static_cast<float>(masterStartBeat + i * beatsPerFrame);

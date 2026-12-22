@@ -429,6 +429,8 @@ private:
     AudioClipPanel* audioClipPanel_ = nullptr;
     std::string midiDrumVoicesCacheKey_;
     std::vector<core::DrumPadVoice> midiDrumVoicesCache_;
+    /// Coalesces expensive panel/grid/undo refreshes while an instrument slider is dragged.
+    uint64_t instrumentUiRefreshToken_ = 0;
     uint64_t pendingNodeMidiClipId_ = 0;
     std::optional<core::MidiClipData> pendingNodeMidiData_;
     QDockWidget* groupDock_ = nullptr;

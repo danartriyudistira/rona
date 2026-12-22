@@ -3192,6 +3192,10 @@ struct NodeGraphSource {
     std::atomic<float> audioGain{1.0f};
     std::atomic<float> audioPan{0.0f};
     std::atomic<bool> audioMixActive{true};
+    // Audio-thread only: block-ramped gain/pan to remove zipper steps while dragging sliders.
+    float audioRampGainL = 1.0f;
+    float audioRampGainR = 1.0f;
+    bool audioRampInit = false;
     NodeGraphAudioProducer audioProducer{};
     std::atomic<bool> audioProducerRegistered{false};
     std::vector<float> audioScratchL;
@@ -3630,12 +3634,28 @@ void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, in
     if (produced && data->audioMixActive.load(std::memory_order_relaxed)) {
         const float gain = data->audioGain.load(std::memory_order_relaxed);
         const float pan = std::clamp(data->audioPan.load(std::memory_order_relaxed), -1.0f, 1.0f);
-        const float gL = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
-        const float gR = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
-        for (int i = 0; i < n; ++i) {
-            mixLeft[i] += data->audioScratchL[static_cast<size_t>(i)] * gL;
-            mixRight[i] += data->audioScratchR[static_cast<size_t>(i)] * gR;
+        const float targetL = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+        const float targetR = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+        if (!data->audioRampInit) {
+            data->audioRampGainL = targetL;
+            data->audioRampGainR = targetR;
+            data->audioRampInit = true;
         }
+        const float stepL = (targetL - data->audioRampGainL) / static_cast<float>(n);
+        const float stepR = (targetR - data->audioRampGainR) / static_cast<float>(n);
+        float curL = data->audioRampGainL;
+        float curR = data->audioRampGainR;
+        for (int i = 0; i < n; ++i) {
+            mixLeft[i] += data->audioScratchL[static_cast<size_t>(i)] * curL;
+            mixRight[i] += data->audioScratchR[static_cast<size_t>(i)] * curR;
+            curL += stepL;
+            curR += stepR;
+        }
+        data->audioRampGainL = targetL;
+        data->audioRampGainR = targetR;
+    } else if (!produced) {
+        // Keep the ramp target fresh while paused; next audible block starts smoothly.
+        data->audioRampInit = false;
     }
     data->audioBlockCount.fetch_add(1, std::memory_order_release);
 }

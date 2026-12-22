@@ -77,6 +77,11 @@ struct Voice {
     float lastPeak = 0.0f;
     bool primed = false;
     media::FftAnalyzer fft{kSampleRate};
+    // Audio-thread only: block-ramped final gain (volume * master * pan) so clip/layer
+    // sliders do not produce 30 Hz zipper steps.
+    float rampGainL = 1.0f;
+    float rampGainR = 1.0f;
+    bool rampInit = false;
 };
 
 class Engine {
@@ -237,6 +242,7 @@ public:
             nodeGraphQueueR_[slot] = right[i];
         }
         nodeGraphWrite_ = write + static_cast<uint64_t>(frames);
+        nodeGraphPending_.store(true, std::memory_order_release);
         return true;
     }
     bool registerNodeGraphAudio(NodeGraphAudioProducer* producer) {
@@ -486,6 +492,7 @@ public:
     void requestSeek(uint64_t clipId, double seconds) {
         std::lock_guard<std::mutex> lock(seekMutex_);
         seeks_[clipId] = seconds;
+        pendingSeeks_.fetch_add(1, std::memory_order_release);
     }
 
     void requestSeekSource(uint64_t clipId, double sourceSeconds) {
@@ -857,6 +864,13 @@ private:
             const auto now = std::chrono::steady_clock::now();
             if (next < now - std::chrono::milliseconds(200)) next = now; // never spiral
             std::this_thread::sleep_until(next);
+            // Scheduling lateness: if the UI/OS starves this thread past the block
+            // deadline, the block render itself may still be fast (no xrun) while the
+            // device audibly drops. Record how late we woke past `next`.
+            const double wakeLateMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - next)
+                    .count();
+            perf::perf().record(perf::Metric::AudioWakeLate, std::max(0.0, wakeLateMs));
         }
 #if defined(_WIN32)
         timeEndPeriod(1);
@@ -967,12 +981,29 @@ private:
             const bool hasShape = !spec.adsr.isIdentity() || !spec.volumeEnvelope.empty() ||
                                   !spec.panEnvelope.empty();
             if (!hasShape) {
-                const float gl = baseGain * (basePan > 0.0f ? 1.0f - basePan : 1.0f);
-                const float gr = baseGain * (basePan < 0.0f ? 1.0f + basePan : 1.0f);
-                for (int i = 0; i < produced; ++i) {
-                    voiceL[i] *= gl;
-                    voiceR[i] *= gr;
+                const float targetL =
+                    baseGain * (basePan > 0.0f ? 1.0f - basePan : 1.0f);
+                const float targetR =
+                    baseGain * (basePan < 0.0f ? 1.0f + basePan : 1.0f);
+                if (!voice->rampInit) {
+                    voice->rampGainL = targetL;
+                    voice->rampGainR = targetR;
+                    voice->rampInit = true;
                 }
+                const float stepL =
+                    (targetL - voice->rampGainL) / static_cast<float>(produced);
+                const float stepR =
+                    (targetR - voice->rampGainR) / static_cast<float>(produced);
+                float curL = voice->rampGainL;
+                float curR = voice->rampGainR;
+                for (int i = 0; i < produced; ++i) {
+                    voiceL[i] *= curL;
+                    voiceR[i] *= curR;
+                    curL += stepL;
+                    curR += stepR;
+                }
+                voice->rampGainL = targetL;
+                voice->rampGainR = targetR;
             } else {
                 // Clip-local beat domain for ADSR / volume / pan envelopes. The clock
                 // position is the block start; each sample advances by velocity / 48 kHz
@@ -1109,8 +1140,10 @@ private:
                 dst[1] = std::max(dst[1], bands[1]);
                 dst[2] = std::max(dst[2], bands[2]);
             }
-            std::lock_guard<std::mutex> lock(fftMutex_);
-            clipFft_.swap(nextClipFftScratch_);
+            // Non-blocking publish: a UI clipFft() read never stalls the mixer; if the
+            // lock is busy the previous FFT frame stays valid for one more block.
+            std::unique_lock<std::mutex> lock(fftMutex_, std::try_to_lock);
+            if (lock.owns_lock()) clipFft_.swap(nextClipFftScratch_);
         }
         peak_.store(peak);
         active_.store(active);
@@ -1126,6 +1159,14 @@ private:
         const bool warp = warpActiveFor(spec);
         if (warp) {
             const uint64_t key = warpKeyOf(spec);
+            // Steady-state fast path: reuse the existing voice without touching
+            // decodeMutex_ or copying the warp cache shared_ptr every block.
+            if (it != voices_.end()) {
+                Voice* existing = it->second.get();
+                if (existing->warpActive && existing->warpKey == key &&
+                    existing->path == spec.path)
+                    return existing;
+            }
             std::shared_ptr<const media::WarpedPcm> cache;
             {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
@@ -1286,11 +1327,16 @@ private:
     }
 
     bool takeSeek(uint64_t clipId, double& seconds) {
+        if (pendingSeeks_.load(std::memory_order_acquire) == 0) return false;
         std::lock_guard<std::mutex> lock(seekMutex_);
         const auto it = seeks_.find(clipId);
-        if (it == seeks_.end()) return false;
+        if (it == seeks_.end()) {
+            pendingSeeks_.store(static_cast<int>(seeks_.size()), std::memory_order_release);
+            return false;
+        }
         seconds = it->second;
         seeks_.erase(it);
+        pendingSeeks_.store(static_cast<int>(seeks_.size()), std::memory_order_release);
         return true;
     }
 
@@ -1331,7 +1377,10 @@ private:
             next[spec.clipId] = head;
         }
         {
-            std::lock_guard<std::mutex> lock(playheadMutex_);
+            // Never block the audio thread behind a UI reader: skip this block's playhead
+            // publication if the mutex is busy (next block retries ~10 ms later).
+            std::unique_lock<std::mutex> lock(playheadMutex_, std::try_to_lock);
+            if (!lock.owns_lock()) return;
             playheads_.swap(next);
         }
         // Hand the same playheads to the media sources straight from the audio thread.
@@ -1389,6 +1438,9 @@ private:
 
     void consumeNodeGraphAudio(float* left, float* right, int frames) {
         if (!left || !right || frames <= 0) return;
+        // In the normal path node graphs render through registered producers, so this
+        // fallback queue is empty. Skip the mutex entirely instead of locking every block.
+        if (!nodeGraphPending_.load(std::memory_order_acquire)) return;
         std::lock_guard<std::mutex> lock(nodeGraphMutex_);
         const uint64_t available = nodeGraphWrite_ - nodeGraphRead_;
         const int copied = static_cast<int>(std::min<uint64_t>(available, frames));
@@ -1399,6 +1451,8 @@ private:
             right[i] += nodeGraphQueueR_[slot];
         }
         nodeGraphRead_ += static_cast<uint64_t>(copied);
+        if (nodeGraphRead_ == nodeGraphWrite_)
+            nodeGraphPending_.store(false, std::memory_order_release);
     }
 
     static void asioRenderThunk(void* user, float* const* outputs, int channels,
@@ -1519,8 +1573,8 @@ private:
             status.generation = spec.generation;
             next[spec.clipId] = status;
         }
-        std::lock_guard<std::mutex> lock(statusMutex_);
-        status_.swap(next);
+        std::unique_lock<std::mutex> lock(statusMutex_, std::try_to_lock);
+        if (lock.owns_lock()) status_.swap(next);
     }
 
     /// Publishes, right when the UI asks for a stretch, whether each clip is still
@@ -1541,10 +1595,11 @@ private:
                 intents[spec.clipId] = status;
             }
         }
+        // `intents` is already fully built outside the lock; only map lookups and the swap
+        // happen under statusMutex_, so the audio thread's publishStatus() never waits on
+        // allocations while a slider is being dragged.
         std::lock_guard<std::mutex> lock(statusMutex_);
-        std::unordered_map<uint64_t, AudioClipStatus> merged;
-        for (const auto& [clipId, intent] : intents) {
-            AudioClipStatus status = intent;
+        for (auto& [clipId, status] : intents) {
             const auto existing = status_.find(clipId);
             if (existing != status_.end()) {
                 // `ended` and `playing` are owned by the audio thread; never downgrade them
@@ -1553,9 +1608,8 @@ private:
                 status.ended = existing->second.ended;
                 status.peak = existing->second.peak;
             }
-            merged[clipId] = status;
         }
-        status_.swap(merged);
+        status_.swap(intents);
     }
 
     // --- state ------------------------------------------------------------
@@ -1577,6 +1631,7 @@ private:
     std::unordered_map<uint64_t, Playhead> playheads_;
     mutable std::mutex seekMutex_;
     std::unordered_map<uint64_t, double> seeks_;
+    std::atomic<int> pendingSeeks_{0};
 
     mutable std::mutex statusMutex_;
     std::unordered_map<uint64_t, AudioClipStatus> status_;
@@ -1624,6 +1679,7 @@ private:
     mutable std::mutex nodeGraphMutex_;
     uint64_t nodeGraphRead_ = 0;
     uint64_t nodeGraphWrite_ = 0;
+    std::atomic<bool> nodeGraphPending_{false};
     std::atomic<uint64_t> nodeGraphDropped_{0};
     std::atomic<int> testToneSamples_{0};
     std::atomic<double> testTonePhase_{0.0};

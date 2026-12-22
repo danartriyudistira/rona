@@ -3495,17 +3495,16 @@ void MainWindow::buildUi() {
                 return;
             fn(comp_.layers[selectedLayer_]);
         };
-        connect(layerOpacitySlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+        // Layer faders are live performance controls: update the model only. Rebuilding the
+        // whole clip grid on every mouse step was a major UI-thread CPU spike during drags.
+        connect(layerOpacitySlider_, &QSlider::valueChanged, this, [editLayer](int v) {
             editLayer([v](core::Layer& l) { l.opacity = static_cast<float>(v) / 100.0f; });
-            refreshGrid();
         });
-        connect(layerVolumeSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+        connect(layerVolumeSlider_, &QSlider::valueChanged, this, [editLayer](int v) {
             editLayer([v](core::Layer& l) { l.volume = static_cast<float>(v) / 100.0f; });
-            refreshGrid();
         });
-        connect(layerMasterSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
+        connect(layerMasterSlider_, &QSlider::valueChanged, this, [editLayer](int v) {
             editLayer([v](core::Layer& l) { l.master = static_cast<float>(v) / 100.0f; });
-            refreshGrid();
         });
         connect(layerPanSlider_, &QSlider::valueChanged, this, [this, editLayer](int v) {
             editLayer([v](core::Layer& l) { l.pan = static_cast<float>(v) / 100.0f; });
@@ -4074,12 +4073,20 @@ void MainWindow::buildUi() {
             if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
             comp_.layers[layer].instrument = spec;
         }
-        if (spec.kind == "node") ensureNodeInstrumentGraph(layer, column);
-        commitUndo(true);
-        refreshLayerPanel();
-        refreshMidiClipPanel();
-        refreshGrid();
-        applyPreviewSource();
+        // The model update above is cheap and must stay immediate so audio follows the
+        // slider. Undo snapshots, panel rebuilds and grid refresh are coalesced and run
+        // once the drag pauses/releases instead of on every mouse-move event.
+        const uint64_t token = ++instrumentUiRefreshToken_;
+        const std::string kind = spec.kind;
+        QTimer::singleShot(80, this, [this, token, layer, column, kind] {
+            if (token != instrumentUiRefreshToken_) return;
+            if (kind == "node") ensureNodeInstrumentGraph(layer, column);
+            commitUndo(true);
+            refreshLayerPanel();
+            refreshMidiClipPanel();
+            refreshGrid();
+            applyPreviewSource();
+        });
     };
     midiClipPanel_->onBrowseLayerVst = [this](int layer) { browseLayerVstInstrument(layer); };
     midiClipPanel_->onOpenLayerVstGui = [this](int layer) { openLayerVstGui(layer); };
