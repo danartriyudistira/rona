@@ -12,6 +12,7 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
@@ -34,6 +35,9 @@ namespace {
 
 constexpr double kMinRegionFrames = 256.0;
 constexpr int kRulerHeight = 24;
+/// Clip panel offers six numbered cue slots; the audio editor edits the same list.
+constexpr size_t kMaxClipCues = 6;
+constexpr double kCueDedupeSeconds = 0.2;
 
 QString formatSeconds(double seconds) {
     if (!(seconds >= 0.0)) seconds = 0.0;
@@ -148,6 +152,10 @@ public:
         clipLengthBeats_ = std::max(0.25, beats);
         update();
     }
+    void setCuePoints(const std::vector<float>& cues) {
+        cuePoints_ = cues;
+        update();
+    }
 
     void setRegionFrames(double startFrame, double endFrame) {
         if (!hasAudio_) return;
@@ -211,6 +219,7 @@ public:
     std::function<void(const std::vector<core::AudioEnvelopePoint>&, bool)> onEnvelopeChanged;
     std::function<void(const std::vector<core::AudioWarpMarker>&, double, double, bool)>
         onWarpEdit;
+    std::function<void(const std::vector<float>&, bool)> onCuesChanged;
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -497,6 +506,46 @@ protected:
             }
         }
 
+        // Clip cue markers (the same cue_points list as the Clip panel's Cue strip).
+        // They are stored in source seconds, so zoom/scroll follows the source timeline.
+        if (!cuePoints_.empty()) {
+            const double sr = sampleRate();
+            p.save();
+            p.setRenderHint(QPainter::Antialiasing, true);
+            QFont cueFont = font();
+            cueFont.setPixelSize(9);
+            cueFont.setBold(true);
+            p.setFont(cueFont);
+            const QColor cueColor = ui::themedColor("#FF9F0A");
+            for (size_t i = 0; i < cuePoints_.size(); ++i) {
+                const double seconds = static_cast<double>(cuePoints_[i]);
+                if (!std::isfinite(seconds) || seconds < 0.0) continue;
+                const double x = frameToX(seconds * sr);
+                if (x < -8.0 || x > static_cast<double>(w) + 8.0) continue;
+                const int xi = static_cast<int>(std::lround(x));
+                p.setPen(QPen(cueColor, 1.4, Qt::DashLine));
+                p.drawLine(xi, kRulerHeight + 1, xi, h - 1);
+                const double cy = kRulerHeight + 8.0;
+                QPolygonF diamond;
+                diamond << QPointF(xi, cy - 4.5) << QPointF(xi + 4.5, cy)
+                        << QPointF(xi, cy + 4.5) << QPointF(xi - 4.5, cy);
+                p.setPen(QPen(ui::themedColor("#0E1416"), 1.0));
+                p.setBrush(cueColor);
+                p.drawPolygon(diamond);
+                const QString label = QStringLiteral("C%1").arg(i + 1);
+                const QRectF tag(xi + 5.0, kRulerHeight + 2.0, 22.0, 12.0);
+                if (tag.right() < w) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(10, 12, 16, 170));
+                    p.drawRoundedRect(tag, 2.0, 2.0);
+                    p.setPen(cueColor);
+                    p.drawText(tag.adjusted(3.0, 0.0, 0.0, 0.0),
+                               Qt::AlignLeft | Qt::AlignVCenter, label);
+                }
+            }
+            p.restore();
+        }
+
         // Playhead line.
         if (playheadPlaying_ || playheadSeconds_ > 0.0005) {
             const double px = frameToX(playheadSeconds_ * sr);
@@ -521,6 +570,16 @@ protected:
             QWidget::mousePressEvent(event);
             return;
         }
+        // The ruler context menu is available in every editor mode. In Warp mode the
+        // focused block below keeps warp-marker deletion first; for other modes (or when
+        // warp is disabled) handle the ruler here.
+        if (event->button() == Qt::RightButton &&
+            event->position().y() <= kRulerHeight &&
+            !(mode_ == 3 && warpReady())) {
+            openCueMenu(event->position().x(), event->globalPosition().toPoint());
+            event->accept();
+            return;
+        }
         if (mode_ == 3 && warpReady()) {
             const double x = event->position().x();
             const double y = event->position().y();
@@ -533,6 +592,13 @@ protected:
                     update();
                     if (onWarpEdit)
                         onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, true);
+                    event->accept();
+                    return;
+                }
+                // Right-click on the Warp ruler opens the clip-cue menu. Interior warp
+                // marker deletion above keeps its existing behaviour.
+                if (y <= kRulerHeight + 2.0) {
+                    openCueMenu(x, event->globalPosition().toPoint());
                     event->accept();
                     return;
                 }
@@ -858,6 +924,78 @@ private:
         }
         return best;
     }
+    int hitCue(double x) const {
+        if (cuePoints_.empty() || !hasAudio_) return -1;
+        const double sr = sampleRate();
+        int best = -1;
+        double bestDist = 7.0;
+        for (size_t i = 0; i < cuePoints_.size(); ++i) {
+            const double seconds = static_cast<double>(cuePoints_[i]);
+            if (!std::isfinite(seconds) || seconds < 0.0) continue;
+            const double cx = frameToX(seconds * sr);
+            const double dist = std::fabs(x - cx);
+            if (dist <= bestDist) {
+                bestDist = dist;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+    void openCueMenu(double x, const QPoint& globalPos) {
+        const double sr = sampleRate();
+        const double total = std::max(0.0, totalFrames());
+        const double clickFrame = std::clamp(xToFrame(x), 0.0, total);
+        const double clickSeconds = clickFrame / sr;
+        const double maxSeconds = total / std::max(1.0, sr);
+        const int nearCue = hitCue(x);
+        QMenu menu(this);
+        QAction* removeAction = nullptr;
+        QAction* addAction = nullptr;
+        QAction* addPlayheadAction = nullptr;
+        if (nearCue >= 0 && nearCue < static_cast<int>(cuePoints_.size())) {
+            removeAction = menu.addAction(
+                QStringLiteral("Remove Cue %1 (%2 s)")
+                    .arg(nearCue + 1)
+                    .arg(static_cast<double>(cuePoints_[static_cast<size_t>(nearCue)]), 0, 'f',
+                         2));
+        }
+        if (cuePoints_.size() < kMaxClipCues) {
+            if (nearCue < 0) {
+                addAction = menu.addAction(
+                    QStringLiteral("Add Cue at %1 s").arg(clickSeconds, 0, 'f', 2));
+            }
+            addPlayheadAction = menu.addAction(
+                QStringLiteral("Add Cue at Playhead (%1 s)")
+                    .arg(playheadSeconds_, 0, 'f', 2));
+        } else {
+            QAction* full = menu.addAction(
+                QStringLiteral("Cue limit reached (%1)").arg(kMaxClipCues));
+            full->setEnabled(false);
+        }
+        QAction* chosen = menu.exec(globalPos);
+        auto appendCue = [this, maxSeconds](double seconds) {
+            if (cuePoints_.size() >= kMaxClipCues) return;
+            seconds = std::clamp(seconds, 0.0, maxSeconds);
+            for (float cue : cuePoints_) {
+                if (std::fabs(static_cast<double>(cue) - seconds) < kCueDedupeSeconds)
+                    return;
+            }
+            cuePoints_.push_back(static_cast<float>(seconds));
+            std::sort(cuePoints_.begin(), cuePoints_.end());
+            update();
+            if (onCuesChanged) onCuesChanged(cuePoints_, true);
+        };
+        if (chosen && chosen == removeAction && nearCue >= 0 &&
+            nearCue < static_cast<int>(cuePoints_.size())) {
+            cuePoints_.erase(cuePoints_.begin() + nearCue);
+            update();
+            if (onCuesChanged) onCuesChanged(cuePoints_, true);
+        } else if (chosen && chosen == addAction) {
+            appendCue(clickSeconds);
+        } else if (chosen && chosen == addPlayheadAction) {
+            appendCue(playheadSeconds_);
+        }
+    }
 
     double totalFrames() const { return hasAudio_ ? static_cast<double>(peaks_.frames) : 0.0; }
     double sampleRate() const { return peaks_.sampleRate > 0 ? peaks_.sampleRate : 48000.0; }
@@ -989,6 +1127,7 @@ private:
     double warpPlayEnd_ = 0.0;
     double warpBeats_ = 0.0;
     std::vector<core::AudioWarpMarker> warpMarkers_;
+    std::vector<float> cuePoints_;
     WarpDrag warpDragKind_ = WarpDrag::None;
     int warpDragIndex_ = -1;
     DragMode dragMode_ = DragMode::None;
@@ -1432,6 +1571,9 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     canvas_->onWarpEdit = [this](const std::vector<core::AudioWarpMarker>& markers,
                                  double playStart, double playEnd, bool commit) {
         onCanvasWarp(markers, playStart, playEnd, commit);
+    };
+    canvas_->onCuesChanged = [this](const std::vector<float>& cues, bool commit) {
+        onCanvasCues(cues, commit);
     };
 
     connect(envelopeTargetCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -2122,6 +2264,7 @@ void AudioClipPanel::pushEditVisuals() {
     canvas_->setEnvelopeTarget(envelopeTarget_);
     canvas_->setEnvelopePoints(envelopeForTarget());
     canvas_->setAdsr(edit.adsr);
+    canvas_->setCuePoints(ctx_.clip.cue_points);
     canvas_->setWarp(edit.warp_enabled, edit.warp_mode,
                      edit.warp_bpm > 0.0 ? edit.warp_bpm : ctx_.projectBpm, edit.warp_markers,
                      edit.warp_play_start, edit.warp_play_end, edit.warp_beats);
@@ -2172,6 +2315,39 @@ void AudioClipPanel::onCanvasEnvelope(const std::vector<core::AudioEnvelopePoint
     core::normalizeClipAudioEdit(ctx_.clip.audio_edit);
     if (canvas_) canvas_->setEnvelopePoints(envelopeForTarget());
     emitCurrentEdit(true, false, false, false, commit);
+}
+
+void AudioClipPanel::onCanvasCues(const std::vector<float>& cues, bool commit) {
+    if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
+    std::vector<float> next;
+    next.reserve(cues.size());
+    const double sr = std::max(1.0, sampleRate());
+    const double duration = peaks_.valid() ? totalFrames() / sr
+                                            : std::max(0.0, ctx_.mediaDuration);
+    for (float cue : cues) {
+        double value = static_cast<double>(cue);
+        if (!std::isfinite(value) || value < 0.0) continue;
+        if (duration > 0.0) value = std::clamp(value, 0.0, duration);
+        next.push_back(static_cast<float>(value));
+    }
+    std::sort(next.begin(), next.end());
+    std::vector<float> deduped;
+    deduped.reserve(next.size());
+    for (float cue : next) {
+        if (!deduped.empty() &&
+            std::fabs(static_cast<double>(deduped.back()) - static_cast<double>(cue)) <
+                kCueDedupeSeconds)
+            continue;
+        deduped.push_back(cue);
+    }
+    next = std::move(deduped);
+    if (next.size() > kMaxClipCues) next.resize(kMaxClipCues);
+    ctx_.clip.cue_points = next;
+    if (canvas_) canvas_->setCuePoints(next);
+    Edit edit;
+    edit.cuePoints = next;
+    edit.updateCuePoints = true;
+    if (onEdit) onEdit(ctx_.clipId, edit, commit);
 }
 
 void AudioClipPanel::applyWarpEdit(bool commitUndo) {

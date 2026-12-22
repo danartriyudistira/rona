@@ -65,6 +65,8 @@ public:
         bool updatePitch = false;
         int direction = 0;
         bool updateDirection = false;
+        std::vector<float> cuePoints;
+        bool updateCuePoints = false;
     };
 
     explicit AudioClipPanel(QWidget* parent = nullptr);
@@ -129,6 +131,7 @@ private:
     void syncEnvelopeControls();
     void pushEditVisuals();
     void onCanvasEnvelope(const std::vector<core::AudioEnvelopePoint>& points, bool commit);
+    void onCanvasCues(const std::vector<float>& cues, bool commit);
     double clipLengthBeats() const;
     std::vector<core::AudioEnvelopePoint>& envelopeForTarget();
     const std::vector<core::AudioEnvelopePoint>& envelopeForTarget() const;

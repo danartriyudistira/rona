@@ -4188,6 +4188,24 @@ void MainWindow::buildUi() {
                                                endSec));
                         }
                     }
+                    if (edit.updateCuePoints) {
+                        std::vector<float> cues;
+                        cues.reserve(edit.cuePoints.size());
+                        const double duration = slot->media_secs.value_or(0.0);
+                        for (float cue : edit.cuePoints) {
+                            double value = static_cast<double>(cue);
+                            if (!std::isfinite(value) || value < 0.0) continue;
+                            if (duration > 0.0) value = std::clamp(value, 0.0, duration);
+                            cues.push_back(static_cast<float>(value));
+                        }
+                        std::sort(cues.begin(), cues.end());
+                        cues.erase(std::unique(cues.begin(), cues.end(),
+                                               [](float a, float b) {
+                                                   return std::fabs(a - b) < 0.001f;
+                                               }),
+                                   cues.end());
+                        slot->cue_points = std::move(cues);
+                    }
                     if (edit.updateSampleGain)
                         slot->sample_gain_db =
                             std::clamp(edit.sampleGainDb, -60.0f, 12.0f);
