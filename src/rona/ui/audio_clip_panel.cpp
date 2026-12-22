@@ -114,6 +114,7 @@ public:
         mode_ = std::clamp(mode, 0, 3);
         envelopeDrag_ = -1;
         dragMode_ = DragMode::None;
+        cueDragIndex_ = -1;
         warpDragKind_ = WarpDrag::None;
         warpDragIndex_ = -1;
         setCursor(mode_ == 1 ? Qt::CrossCursor : Qt::ArrowCursor);
@@ -580,6 +581,17 @@ protected:
             event->accept();
             return;
         }
+        // Grab a cue marker/tag with the left button and drag it horizontally.
+        if (event->button() == Qt::LeftButton) {
+            const int cueHit = hitCueHandle(event->position());
+            if (cueHit >= 0) {
+                cueDragIndex_ = cueHit;
+                setCursor(Qt::SizeHorCursor);
+                update();
+                event->accept();
+                return;
+            }
+        }
         if (mode_ == 3 && warpReady()) {
             const double x = event->position().x();
             const double y = event->position().y();
@@ -728,6 +740,28 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        if (cueDragIndex_ >= 0 && cueDragIndex_ < static_cast<int>(cuePoints_.size())) {
+            const double sr = sampleRate();
+            const double total = std::max(0.0, totalFrames());
+            const double maxSeconds = total / std::max(1.0, sr);
+            double seconds = std::clamp(xToFrame(event->position().x()) / sr, 0.0, maxSeconds);
+            const size_t index = static_cast<size_t>(cueDragIndex_);
+            const double lower = index > 0 ? static_cast<double>(cuePoints_[index - 1]) : 0.0;
+            const double upper = index + 1 < cuePoints_.size()
+                                     ? static_cast<double>(cuePoints_[index + 1])
+                                     : maxSeconds;
+            if (upper - lower > 1e-6) {
+                const double gap = std::min(0.02, (upper - lower) * 0.25);
+                seconds = std::clamp(seconds, lower + gap, upper - gap);
+            } else {
+                seconds = static_cast<double>(cuePoints_[index]);
+            }
+            cuePoints_[index] = static_cast<float>(seconds);
+            update();
+            if (onCuesChanged) onCuesChanged(cuePoints_, false);
+            event->accept();
+            return;
+        }
         if (mode_ == 3 && warpReady() && warpDragKind_ != WarpDrag::None) {
             const double totalBeats = warpTotalBeats();
             if (warpDragKind_ == WarpDrag::Marker && warpDragIndex_ >= 0 &&
@@ -805,7 +839,9 @@ protected:
         }
         if (hasAudio_) {
             const double x = event->position().x();
-            if (mode_ == 0) {
+            if (hitCueHandle(event->position()) >= 0) {
+                setCursor(Qt::SizeHorCursor);
+            } else if (mode_ == 0) {
                 const bool overIn = std::fabs(x - frameToX(regionStart_)) <= 7.0;
                 const bool overOut = std::fabs(x - frameToX(regionEnd_)) <= 7.0;
                 setCursor((overIn || overOut) ? Qt::SizeHorCursor : Qt::ArrowCursor);
@@ -834,6 +870,14 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && cueDragIndex_ >= 0) {
+            cueDragIndex_ = -1;
+            setCursor(Qt::ArrowCursor);
+            update();
+            if (onCuesChanged) onCuesChanged(cuePoints_, true);
+            event->accept();
+            return;
+        }
         if (event->button() == Qt::LeftButton && mode_ == 3 &&
             warpDragKind_ != WarpDrag::None) {
             warpDragKind_ = WarpDrag::None;
@@ -937,6 +981,29 @@ private:
             if (dist <= bestDist) {
                 bestDist = dist;
                 best = static_cast<int>(i);
+            }
+        }
+        return best;
+    }
+    /// Grab area around a cue's diamond + "Cn" tag, just below the ruler. Kept out of the
+    /// waveform body so existing mode gestures (warp marker insert, envelope points) do not
+    /// fight with dragging a cue.
+    int hitCueHandle(const QPointF& pos) const {
+        if (cuePoints_.empty() || !hasAudio_) return -1;
+        if (pos.y() < kRulerHeight - 1.0 || pos.y() > kRulerHeight + 21.0) return -1;
+        const double sr = sampleRate();
+        int best = -1;
+        double bestDist = 1e9;
+        for (size_t i = 0; i < cuePoints_.size(); ++i) {
+            const double seconds = static_cast<double>(cuePoints_[i]);
+            if (!std::isfinite(seconds) || seconds < 0.0) continue;
+            const double cx = frameToX(seconds * sr);
+            if (pos.x() >= cx - 6.0 && pos.x() <= cx + 28.0) {
+                const double dist = std::fabs(pos.x() - cx);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = static_cast<int>(i);
+                }
             }
         }
         return best;
@@ -1113,6 +1180,7 @@ private:
     bool playheadPlaying_ = false;
     double zoom_ = 1.0;
     double scroll_ = 0.0;
+    int cueDragIndex_ = -1;
     int mode_ = 0;           // 0 Sample, 1 Envelope, 2 ADSR, 3 Warp
     int envelopeTarget_ = 0; // 0 Volume, 1 Pan
     int envelopeDrag_ = -1;
@@ -2336,7 +2404,7 @@ void AudioClipPanel::onCanvasCues(const std::vector<float>& cues, bool commit) {
     for (float cue : next) {
         if (!deduped.empty() &&
             std::fabs(static_cast<double>(deduped.back()) - static_cast<double>(cue)) <
-                kCueDedupeSeconds)
+                0.001)
             continue;
         deduped.push_back(cue);
     }

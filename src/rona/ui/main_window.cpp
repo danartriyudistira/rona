@@ -13169,6 +13169,20 @@ void MainWindow::buildMediaClipPanel(
                 clipCueSpin_->setValue(seconds);
             }
         };
+        clipTrimBar_->onCueMoved = [this, updateClipProps](int index, double seconds,
+                                                           bool commit) {
+            updateClipProps([index, seconds](core::Clip& c) {
+                if (index >= 0 && index < static_cast<int>(c.cue_points.size()))
+                    c.cue_points[static_cast<size_t>(index)] = static_cast<float>(seconds);
+            });
+            if (commit) {
+                QTimer::singleShot(0, this, [this] {
+                    commitUndo(true);
+                    rebuildInspector();
+                    refreshAudioClipPanel();
+                });
+            }
+        };
         clipTrimBar_->onRangeChanged = [this, updateClipProps, layer,
                                         column](double in, double out, bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
@@ -15697,6 +15711,20 @@ void MainWindow::rebuildInspector() {
             updateClipProps([seconds](core::Clip& c) {
                 c.cue_point = static_cast<float>(seconds);
             });
+        };
+        clipTrimBar_->onCueMoved = [this, updateClipProps](int index, double seconds,
+                                                           bool commit) {
+            updateClipProps([index, seconds](core::Clip& c) {
+                if (index >= 0 && index < static_cast<int>(c.cue_points.size()))
+                    c.cue_points[static_cast<size_t>(index)] = static_cast<float>(seconds);
+            });
+            if (commit) {
+                QTimer::singleShot(0, this, [this] {
+                    commitUndo(true);
+                    rebuildInspector();
+                    refreshAudioClipPanel();
+                });
+            }
         };
         clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
                                                               bool inChanged) {

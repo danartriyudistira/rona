@@ -203,8 +203,8 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
     }
     const int cue = cueNear(x, 6.0);
     if (cue >= 0) {
-        drag_ = DragPlayhead;
-        if (onScrub) onScrub(true);
+        drag_ = DragCue;
+        dragCueIndex_ = cue;
         if (onSeek) onSeek(cues_[static_cast<size_t>(cue)]);
         return;
     }
@@ -228,6 +228,25 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
         start_ = std::clamp(time, in_, out_);
         update();
         if (onStartChanged) onStartChanged(start_);
+    } else if (drag_ == DragCue) {
+        if (dragCueIndex_ >= 0 && dragCueIndex_ < static_cast<int>(cues_.size())) {
+            const size_t index = static_cast<size_t>(dragCueIndex_);
+            const double lower =
+                index > 0 ? static_cast<double>(cues_[index - 1]) : 0.0;
+            const double upper = index + 1 < cues_.size()
+                                     ? static_cast<double>(cues_[index + 1])
+                                     : duration_;
+            double next = std::clamp(time, 0.0, duration_);
+            if (upper - lower > 1e-6) {
+                const double gap = std::min(0.02, (upper - lower) * 0.25);
+                next = std::clamp(next, lower + gap, upper - gap);
+            } else {
+                next = static_cast<double>(cues_[index]);
+            }
+            cues_[index] = static_cast<float>(next);
+            update();
+            if (onCueMoved) onCueMoved(dragCueIndex_, next, false);
+        }
     } else {
         playhead_ = time;
         update();
@@ -237,8 +256,17 @@ void TrimBar::mouseMoveEvent(QMouseEvent* event) {
 
 void TrimBar::mouseReleaseEvent(QMouseEvent*) {
     const bool wasScrub = drag_ == DragPlayhead;
+    const bool wasCue = drag_ == DragCue;
+    const int cueIndex = dragCueIndex_;
+    const double cueSeconds =
+        (cueIndex >= 0 && cueIndex < static_cast<int>(cues_.size()))
+            ? static_cast<double>(cues_[static_cast<size_t>(cueIndex)])
+            : 0.0;
     drag_ = DragNone;
+    dragCueIndex_ = -1;
     if (wasScrub && onScrub) onScrub(false);
+    if (wasCue && onCueMoved && cueIndex >= 0 && cueIndex < static_cast<int>(cues_.size()))
+        onCueMoved(cueIndex, cueSeconds, true);
 }
 
 void TrimBar::mouseDoubleClickEvent(QMouseEvent* event) {

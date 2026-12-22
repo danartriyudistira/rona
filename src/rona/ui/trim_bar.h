@@ -30,6 +30,8 @@ public:
     std::function<void(double)> onSeek;
     std::function<void(bool)> onScrub;
     std::function<void(double)> onCueToggled;
+    /// Called while an orange cue marker is dragged: (index, seconds, commit).
+    std::function<void(int, double, bool)> onCueMoved;
     /// Called while the green Start/Cue marker is dragged (seconds, clamped to In/Out).
     std::function<void(double)> onStartChanged;
 
@@ -51,8 +53,9 @@ private:
     double playhead_ = 0.0;
     double start_ = -1.0;
     std::vector<float> cues_;
+    int dragCueIndex_ = -1;
 
-    enum Drag { DragNone, DragIn, DragOut, DragPlayhead, DragStart };
+    enum Drag { DragNone, DragIn, DragOut, DragPlayhead, DragStart, DragCue };
     Drag drag_ = DragNone;
 };
 
