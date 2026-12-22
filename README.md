@@ -11,7 +11,7 @@ Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
 Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
 modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
-`.syntetika` project save/load with media. Core tests: 6030 assertions in 103 cases
+`.syntetika` project save/load with media. Core tests: 6040 assertions in 104 cases
 (`scripts/test.ps1`). Next: clip inspector, effects, audio reactivity.
 
 ## Splash screen & update info

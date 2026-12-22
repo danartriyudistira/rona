@@ -3688,3 +3688,34 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 - Include path (317 include) dan CMake source list diperbarui. Build `rona-tests` dan
   `rona.exe` sukses; `rona-tests` 6030 assertions / 103 test cases tetap lulus. Staging build
   sekarang menyalin `resources/` ke `bin/64bit/resources/`.
+
+## Phase 4: ekstraksi modul node - tahap 1 - selesai
+
+- **Node catalog registry**: `src/nodes/core/node_registry.{h,cpp}` (`NodeRegistry`) menggantikan
+  `buildNodeTypes()` monolit di `node_graph.cpp`. Modul mendaftarkan `NodeTypeSpec` lewat
+  `NodeSpecRegistrar`; registry membangun katalog sekali, menerapkan kategori akhir, dan
+  dipakai oleh `nodeTypeSpecs()` / `findNodeType()`.
+- **Spec builder bersama**: helper `floatParam`, `colorParam`, `choiceParam`, `visualNode`,
+  `audioNode`, dll dipindah dari `node_graph.cpp` ke
+  `src/nodes/core/node_spec_builder.{h,cpp}`.
+- **75 spesifikasi node dipecah ke 7 file modul** sesuai kategori/folder:
+  - `nodes/modules/visual/source/visual_source_nodes.cpp` (19 node)
+  - `nodes/modules/visual/fx/visual_fx_nodes.cpp` (13 node)
+  - `nodes/modules/visual/particles/particle_nodes.cpp` (4 node)
+  - `nodes/modules/audio/instrument/audio_instrument_nodes.cpp` (10 node)
+  - `nodes/modules/audio/fx/audio_fx_nodes.cpp` (8 node)
+  - `nodes/modules/utility/utility_nodes.cpp` (8 node)
+  - `nodes/modules/midi/midi_nodes.cpp` (13 node)
+  - `node_graph.cpp` menyusut dari ~1900 menjadi ~778 baris dan kini fokus pada graph model,
+    serialisasi, validasi, bypass, dan compiler.
+- **Particle pipeline** dipindah dari `node_graph_source.cpp` ke
+  `src/nodes/modules/visual/particles/particle_pipeline.{h,cpp}` (state, generator, simulasi,
+  orbit camera, renderer partikel). Runtime tetap memanggil fungsi modul yang sama.
+- **Utility control runtime**: evaluasi `timer` dan `math_op` dipindah ke
+  `src/nodes/modules/utility/utility_control.{h,cpp}` dan diuji langsung di
+  `core_model_test`.
+- Verifikasi: build `rona-tests` dan `rona.exe` sukses; **6040 assertions / 104 test cases
+  lulus**; runtime `library/projects/sparks-particles.rona` tetap merender partikel 60 fps.
+- Sisa untuk tahap berikutnya: memecah branch evaluator visual/audio dan audio plan di
+  `nodes/runtime/node_graph_source.cpp` per modul (mulai dari audio instrument/FX,
+  sequencer/MIDI, lalu visual source/FX), serta memecah `node_editor_window.cpp`.

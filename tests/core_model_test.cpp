@@ -20,6 +20,7 @@
 #include "nodes/modules/midi/midi_file.h"
 #include "nodes/modules/midi/midi_sequencer.h"
 #include "nodes/core/node_graph.h"
+#include "nodes/modules/utility/utility_control.h"
 #include "rona/domain/playback.h"
 #include "rona/project/project.h"
 #include "rona/domain/resolume_osc.h"
@@ -2586,6 +2587,39 @@ TEST_CASE("text node carries text, font and motion parameters") {
     REQUIRE(decoded.nodes[0].params["text"].get<std::string>() == "HALO\nDUNIA");
     REQUIRE(decoded.nodes[0].params["motion"].get<std::string>() == "wave");
     REQUIRE(decoded.nodes[0].params["size"].get<float>() == Catch::Approx(96.0f));
+}
+
+TEST_CASE("utility node modules evaluate timer and math functions") {
+    using namespace rona::nodes;
+    const json timer = json{{"mode", "seconds"}, {"speed", 2.0f}, {"offset", 1.0f},
+                            {"length", 4.0f}};
+    REQUIRE(evaluateTimerValue(3.0, 6.0, timer) == Catch::Approx(7.0f));
+    json beats = timer;
+    beats["mode"] = "beats";
+    REQUIRE(evaluateTimerValue(3.0, 6.0, beats) == Catch::Approx(13.0f));
+    json pingpong = timer;
+    pingpong["mode"] = "pingpong";
+    pingpong["speed"] = 1.0f;
+    pingpong["offset"] = 0.0f;
+    REQUIRE(evaluateTimerValue(3.0, 0.0, pingpong) == Catch::Approx(3.0f));
+    REQUIRE(evaluateTimerValue(6.0, 0.0, pingpong) == Catch::Approx(2.0f));
+
+    json op = json{{"op", "multiply"}, {"a", 2.0f}, {"b", 3.0f}, {"scale", 1.0f},
+                   {"bias", 0.0f}};
+    REQUIRE(evaluateMathOp(op, false, 0.0f, false, 0.0f) == Catch::Approx(6.0f));
+    REQUIRE(evaluateMathOp(op, true, 4.0f, true, 2.5f) == Catch::Approx(10.0f));
+    op["op"] = "sin";
+    op["bias"] = 1.0f;
+    REQUIRE(evaluateMathOp(op, true, 1.5707963f, false, 0.0f) == Catch::Approx(2.0f));
+    op["op"] = "divide";
+    op["bias"] = 0.0f;
+    REQUIRE(evaluateMathOp(op, true, 5.0f, true, 0.0f) == Catch::Approx(0.0f));
+    op["op"] = "lerp";
+    op["scale"] = 0.25f;
+    REQUIRE(evaluateMathOp(op, true, 0.0f, true, 8.0f) == Catch::Approx(2.0f));
+    op["op"] = "clamp";
+    op["scale"] = 1.0f;
+    REQUIRE(evaluateMathOp(op, true, 9.0f, true, 4.0f) == Catch::Approx(4.0f));
 }
 
 TEST_CASE("node types are grouped by category with unique ids") {

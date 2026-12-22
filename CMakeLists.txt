@@ -158,6 +158,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/engine/native_audio.h
     src/nodes/runtime/node_graph_source.cpp
     src/nodes/runtime/node_graph_source.h
+    src/nodes/modules/visual/particles/particle_pipeline.cpp
+    src/nodes/modules/visual/particles/particle_pipeline.h
     src/nodes/modules/visual/source/particle_morph.cpp
     src/nodes/modules/visual/source/particle_morph.h
     src/nodes/modules/visual/source/typography.cpp
@@ -264,6 +266,16 @@ add_library(rona-core STATIC
     src/nodes/modules/audio/shared/infinite_modules.cpp
     src/nodes/modules/audio/shared/instrument_dsp.cpp
     src/nodes/core/node_graph.cpp
+    src/nodes/core/node_registry.cpp
+    src/nodes/core/node_spec_builder.cpp
+    src/nodes/modules/utility/utility_control.cpp
+    src/nodes/modules/visual/source/visual_source_nodes.cpp
+    src/nodes/modules/visual/fx/visual_fx_nodes.cpp
+    src/nodes/modules/visual/particles/particle_nodes.cpp
+    src/nodes/modules/audio/instrument/audio_instrument_nodes.cpp
+    src/nodes/modules/audio/fx/audio_fx_nodes.cpp
+    src/nodes/modules/utility/utility_nodes.cpp
+    src/nodes/modules/midi/midi_nodes.cpp
     src/rona/domain/playback.cpp
     src/rona/project/project.cpp
     src/rona/domain/transform.cpp
