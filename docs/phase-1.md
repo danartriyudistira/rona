@@ -3739,3 +3739,15 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
   menghasilkan audio nonzero setelah trigger (peak 0.067 / rms 0.024 pada log uji).
 - Tahap berikutnya: ekstrak kelompok audio instrument/FX/utility lain dari `audio_runtime.cpp`
   ke modul masing-masing, lalu sequencer/MIDI dan visual source/FX.
+
+## Phase 4: ekstraksi modul node - tahap 3 (audio utility runtime) - selesai
+
+- Runtime untuk node utility audio diekstrak dari `nodes/runtime/audio_runtime.cpp` ke
+  `src/nodes/modules/utility/audio_utility_runtime.{h,cpp}`:
+  - `prepareAudioUtilityOp()` untuk `lfo`, `envelope`, `audio_analyze`, `audio_output`
+  - `renderLfoSample()`, `renderEnvelopeSample()`, `renderAudioAnalyzeSample()`,
+    `renderAudioOutputSample()`
+- `audio_runtime.cpp` memanggil helper modul; perilaku audio (LFO wave, envelope ADSR,
+  audio analyze, gain/pan output) dipertahankan.
+- Verifikasi: build `rona-tests` dan `rona.exe` sukses; **6040 assertions / 104 test cases
+  lulus**.

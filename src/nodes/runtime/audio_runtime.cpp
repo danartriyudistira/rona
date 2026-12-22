@@ -12,6 +12,7 @@
 #include <QString>
 
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_runtime.h"
+#include "nodes/modules/utility/audio_utility_runtime.h"
 #include "nodes/modules/utility/utility_control.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/midi_output.h"
@@ -342,22 +343,11 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
             op.inPort = resolveInputIdx(index, "in");
             op.modPortA = resolveInputIdx(index, "attack_mod");
             op.modPortB = resolveInputIdx(index, "sustain_mod");
-        } else if (node.type == "audio_analyze") {
-            op.kind = AudioOpKind::AudioAnalyze;
-            AudioNodeState::ensure(state.audioAnalyze)
-                .configure(core::audioAnalyzeConfigFromJson(params));
-            op.inPort = resolveInputIdx(index, "in");
-        } else if (node.type == "lfo") {
-            op.kind = AudioOpKind::Lfo;
-            op.wave = parseWaveKind(params, "wave");
-            op.p0 = paramFloat(params, "rate", 0.5f);
-            op.p1 = paramFloat(params, "depth", 1.0f);
-        } else if (node.type == "envelope") {
-            op.kind = AudioOpKind::Envelope;
-            op.p0 = std::max(0.125f, paramFloat(params, "beats", 1.0f));
-            op.p1 = std::max(0.001f, paramFloat(params, "attack", 0.01f));
-            op.p2 = std::max(0.001f, paramFloat(params, "decay", 0.18f));
-            op.p3 = clamp(paramFloat(params, "sustain", 0.65f), 0.0f, 1.0f);
+        } else if (node.type == "audio_analyze" || node.type == "lfo" ||
+                   node.type == "envelope" || node.type == "audio_output") {
+            nodes::prepareAudioUtilityOp(
+                node.type, params,
+                [&](const char* port) { return resolveInputIdx(index, port); }, state, op);
         } else if (node.type == "oscillator") {
             op.kind = AudioOpKind::Oscillator;
             op.wave = parseWaveKind(params, "wave");
@@ -378,13 +368,6 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
             op.p0 = paramFloat(params, "gain", 1.0f);
             op.inPort = resolveInputIdx(index, "in");
             op.modPortA = resolveInputIdx(index, "gain");
-        } else if (node.type == "audio_output") {
-            op.kind = AudioOpKind::AudioOutput;
-            op.p0 = paramFloat(params, "gain", 1.0f);
-            op.p1 = paramFloat(params, "pan", 0.0f);
-            op.inPort = resolveInputIdx(index, "in");
-            op.modPortA = resolveInputIdx(index, "gain");
-            op.modPortB = resolveInputIdx(index, "pan");
         } else {
             continue;
         }
@@ -1193,40 +1176,18 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                 break;
             }
             case AudioOpKind::AudioAnalyze: {
-                const float inL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
-                const float inR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inL;
-                values[index] = state.audioAnalyze->processSample(srFloat, inL, inR);
+                values[index] =
+                    nodes::renderAudioAnalyzeSample(state, op, values, valuesRight, srFloat);
                 valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::Lfo: {
-                state.phase += static_cast<double>(op.p0) * invSampleRate;
-                state.phase -= std::floor(state.phase);
-                values[index] = waveformKind(op.wave, state.phase) * op.p1;
+                values[index] = nodes::renderLfoSample(state, op, invSampleRate);
                 valuesRight[index] = values[index];
                 break;
             }
             case AudioOpKind::Envelope: {
-                const double interval = static_cast<double>(op.p0);
-                const int trigger = static_cast<int>(std::floor(beat / interval));
-                if (trigger != state.lastTrigger) {
-                    state.lastTrigger = trigger;
-                    state.envelopeTime = 0.0;
-                }
-                state.envelopeTime += dt;
-                const float attack = op.p1;
-                const float decay = op.p2;
-                const float sustain = op.p3;
-                const double t = state.envelopeTime;
-                if (t < attack)
-                    state.envelope = static_cast<float>(t / attack);
-                else if (t < attack + decay) {
-                    const float u = static_cast<float>((t - attack) / decay);
-                    state.envelope = 1.0f + (sustain - 1.0f) * u;
-                } else {
-                    state.envelope = sustain;
-                }
-                values[index] = state.envelope;
+                values[index] = nodes::renderEnvelopeSample(state, op, dt, beat);
                 valuesRight[index] = values[index];
                 break;
             }
@@ -1277,18 +1238,11 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                 break;
             }
             case AudioOpKind::AudioOutput: {
-                const float inputL = op.inPort >= 0 ? values[static_cast<size_t>(op.inPort)] : 0.0f;
-                const float inputR = op.inPort >= 0 ? valuesRight[static_cast<size_t>(op.inPort)] : inputL;
-                const float gainMod = op.modPortA >= 0 ? values[static_cast<size_t>(op.modPortA)] : 1.0f;
-                const float panMod = op.modPortB >= 0 ? values[static_cast<size_t>(op.modPortB)] : 0.0f;
-                const float gain = op.p0 * clamp(gainMod, 0.0f, 1.0f);
-                const float pan = clamp(op.p1 + panMod, -1.0f, 1.0f);
-                const float valueL = inputL * gain;
-                const float valueR = inputR * gain;
-                mix.left += valueL * (pan > 0.0f ? 1.0f - pan : 1.0f);
-                mix.right += valueR * (pan < 0.0f ? 1.0f + pan : 1.0f);
-                values[index] = valueL;
-                valuesRight[index] = valueR;
+                float outL = 0.0f, outR = 0.0f;
+                nodes::renderAudioOutputSample(op, values, valuesRight, mix.left, mix.right, outL,
+                                               outR);
+                values[index] = outL;
+                valuesRight[index] = outR;
                 break;
             }
             }
