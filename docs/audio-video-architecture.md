@@ -35,13 +35,13 @@ UI tick 33ms  |  MainWindow::syncAudioEngine |
               +------------------------------+        +------------------+
 ```
 
-- `core::TransportClock` (`src/core/transport_clock.h`) adalah matematika murni untuk
+- `core::TransportClock` (`src/rona/domain/transport_clock.h`) adalah matematika murni untuk
   playhead: posisi, rate, arah, trim, Loop/Bounce/Random/OnceHold/OnceClear.
 - `media::PcmClip` (`src/media/audio_pcm.*`) memetakan cache PCM 48 kHz stereo float ke
   memori, sehingga stretcher bisa melompat ke mana saja tanpa memuat seluruh track.
 - `media::StretchVoice` (`src/media/audio_stretch.*`) membungkus Bungee. Rate dan pitch
   independen; rate 0 membekukan frame, rate negatif memutar balik.
-- `render::AudioEngine` (`src/render/audio_engine.*`) mencampur voice, menerapkan
+- `render::AudioEngine` (`src/rona/engine/audio_engine.*`) mencampur voice, menerapkan
   volume/pan/master, dan mendorong hasilnya ke satu source OBS.
 
 ## Kenapa Bungee

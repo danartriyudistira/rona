@@ -8,17 +8,17 @@
 #include <cstdio>
 #include <memory>
 
-#include "platform/obs_host.h"
-#include "platform/paths.h"
-#include "platform/mcp_server.h"
-#include "platform/preferences.h"
-#include "platform/spout_sender.h"
-#include "platform/update_checker.h"
-#include "render/audio_engine.h"
-#include "render/composition_source.h"
-#include "ui/main_window.h"
-#include "ui/splash_screen.h"
-#include "ui/theme.h"
+#include "rona/platform/obs_host.h"
+#include "rona/platform/paths.h"
+#include "rona/platform/mcp_server.h"
+#include "rona/platform/preferences.h"
+#include "rona/platform/spout_sender.h"
+#include "rona/platform/update_checker.h"
+#include "rona/engine/audio_engine.h"
+#include "rona/engine/composition_source.h"
+#include "rona/ui/main_window.h"
+#include "rona/ui/splash_screen.h"
+#include "rona/ui/theme.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -32,10 +32,10 @@ int main(int argc, char** argv) {
     QApplication::setApplicationVersion(rona::UpdateChecker::currentVersion());
 
     for (const QString& candidate : {
-             QApplication::applicationDirPath() + QStringLiteral("/assets/icon.ico"),
-             QApplication::applicationDirPath() + QStringLiteral("/assets/icon.png"),
-             QStringLiteral("assets/icon.ico"),
-             QStringLiteral("assets/icon.png")}) {
+             rona::Paths::resourceDir() + QStringLiteral("/branding/icon.ico"),
+             rona::Paths::resourceDir() + QStringLiteral("/branding/icon.png"),
+             QStringLiteral("resources/branding/icon.ico"),
+             QStringLiteral("resources/branding/icon.png")}) {
         if (QFile::exists(candidate)) {
             app.setWindowIcon(QIcon(candidate));
             break;

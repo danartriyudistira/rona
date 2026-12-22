@@ -1,0 +1,194 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "rona/domain/audio_edit.h"
+#include "rona/engine/layer_synth_engine.h"
+#include "rona/platform/asio_backend.h"
+
+namespace rona::render {
+
+/// One clip the audio engine has to play through the time-stretcher.
+///
+/// The transport owns the playhead: `position` is the media time observed by the UI at
+/// `observedAt`. The engine extrapolates from there, so audio keeps running between UI
+/// ticks, and corrects itself when the next observation arrives.
+struct AudioClipSpec {
+    uint64_t clipId = 0;
+    uint64_t generation = 0;
+    std::string path;        ///< media file; decoded lazily to a 48 kHz stereo cache
+    /// When non-zero, audio comes from that clip's own media source (AudioCache) instead
+    /// of a decoded file cache, so no FFmpeg subprocess is involved.
+    uint64_t nativeClipId = 0;
+    double position = 0.0;   ///< media seconds at `observedAt`
+    double observedAt = 0.0; ///< AudioEngine::nowSeconds() when `position` was read
+    double in = 0.0;
+    double out = 0.0;
+    float rate = 1.0f;       ///< media seconds per wall second, magnitude only
+    int direction = 1;       ///< +1 forward, -1 reverse
+    float pitch = 1.0f;      ///< pitch multiplier, 1 = locked
+    float volume = 1.0f;
+    float pan = 0.0f;        ///< -1 left .. +1 right
+    int avOffsetMs = 0;      ///< positive delays audio relative to the video
+    int clockMode = 0;       ///< core::ClockMode numeric value
+    int layerIndex = -1;     ///< owning layer index when routed through Layer Audio FX
+    bool routeToLayerFx = false; ///< true when this clip's audio should pass through Layer Audio FX
+    int directOutputPair = -1; ///< optional ASIO stereo pair; -1 keeps the master/bus path
+    /// Audio-editor shape evaluated in the audio thread. Beat positions are clip-local over
+    /// the played window [in, out] mapped to clipLengthBeats (0 -> 120 BPM fallback).
+    core::AudioAdsr adsr;
+    std::vector<core::AudioEnvelopePoint> volumeEnvelope;
+    std::vector<core::AudioEnvelopePoint> panEnvelope;
+    double clipLengthBeats = 0.0;
+    /// Warp playback: the engine builds a background warp cache (source markers mapped
+    /// onto the project tempo) and plays that cache through the normal voice path.
+    bool warpEnabled = false;
+    std::string warpMode = "stretch";
+    std::vector<core::AudioWarpMarker> warpMarkers;
+    double warpPlayStart = 0.0;
+    double warpPlayEnd = 0.0;
+    double warpBeats = 0.0;
+    double projectBpm = 120.0;
+    float warpPitch = 1.0f;
+};
+
+struct AudioClipStatus {
+    bool decoded = false; ///< PCM cache ready
+    bool pending = false; ///< decode queued or running
+    bool playing = false; ///< producing samples for this clip
+    bool ended = false;   ///< the clock reached the end point (once/autopilot trigger)
+    uint64_t generation = 0;
+    float peak = 0.0f;
+    std::array<float, 3> fft{0.0f, 0.0f, 0.0f}; ///< Low/Mid/High 0..1 levels
+};
+
+/// What libobs is doing with the audio the engine pushes.
+struct BusDiagnostics {
+    uint64_t pushedNs = 0; ///< timestamp of the last block we handed to libobs
+    uint64_t sourceNs = 0; ///< timestamp libobs currently reports for the bus source
+    bool pending = false;  ///< true when libobs is not consuming our blocks
+    /// Device libobs sends monitoring audio to (empty when unknown).
+    std::string device;
+};
+
+/// The engine's view of a clip's playhead: the master clock the video follows.
+struct Playhead {
+    double seconds = 0.0; ///< engine reader timeline position (warp cache timeline when warped)
+    double sourceSeconds = 0.0; ///< source-media position mapped by warp markers (for video sync)
+    double velocity = 0.0; ///< signed media seconds per wall second (0 = frozen)
+    bool valid = false;   ///< false when the engine has no voice for this clip
+};
+
+/// Optional, lazy audio path for clips that need time-stretching with locked pitch.
+///
+/// One background thread mixes every stretched clip and pushes the result into a single
+/// private libobs audio source, so OBS keeps owning the output device and monitoring.
+/// Voices (decoder handle + Bungee stretcher + playhead) exist only while a clip is
+/// actually stretched and are destroyed as soon as the clip stops being in the scene.
+class AudioEngine {
+public:
+    static AudioEngine& instance();
+
+    /// Shared monotonic clock, in seconds, for `AudioClipSpec::observedAt`.
+    static double nowSeconds();
+
+    /// Creates the libobs bus source and starts the mix thread. Safe to call twice.
+    bool start();
+    void shutdown();
+    bool running() const;
+    bool switchBackend(const std::string& backend);
+    /// Mixes an audio Node Graph block into the same ASIO/Composition Master path.
+    /// OBS remains the fallback sink when ASIO is not active.
+    bool submitNodeGraphAudio(const float* left, const float* right, int frames);
+    void setMasterOutputPair(int pair);
+    bool asioActive() const;
+    std::vector<platform::AsioChannelInfo> asioOutputChannels() const;
+    std::vector<platform::AsioChannelInfo> asioInputChannels() const;
+    double asioSampleRate() const;
+    int asioBufferFrames() const;
+    int masterOutputPair() const;
+    uint64_t asioUnderruns() const;
+    uint64_t asioDroppedBlocks() const;
+    uint64_t asioQueueFrames() const;
+    uint64_t nodeGraphQueueFrames() const;
+    uint64_t nodeGraphDroppedBlocks() const;
+
+    /// Routes OBS monitoring to a specific output device. Empty/invalid ids are ignored.
+    /// OBS resets every active monitor when the device changes, so this may click briefly.
+    bool setMonitoringDevice(const std::string& name, const std::string& id);
+    /// Short sine through the engine bus, for the Preferences "Test" button.
+    void playTestTone();
+
+    /// Enables the audible transport metronome click on the 48 kHz audio bus.
+    void setMetronomeEnabled(bool enabled);
+    bool metronomeEnabled() const;
+    void setMetronomeBpm(double bpm);
+    /// Sets the metronome / visual FFT response gain in normalized UI units (0..2).
+    void setFftGain(float gain);
+    float fftGain() const;
+
+    /// Replaces the set of stretches clips. Called from the UI thread every tick.
+    void setScene(std::vector<AudioClipSpec> clips, float master);
+
+    /// True when the engine has taken this clip's audio over, so the native source has to
+    /// stay muted (otherwise the two paths would double up).
+    bool ownsAudio(uint64_t clipId) const;
+
+    /// True while the native source must stay silent because the stretcher is about to
+    /// own the clip: decoding counts, so a rate change never leaks a pitch-shifted
+    /// passage before the stretched audio is ready.
+    bool nativeShouldBeMuted(uint64_t clipId) const;
+
+    AudioClipStatus status(uint64_t clipId) const;
+    /// Whether libobs consumes the bus audio (diagnostics for "no sound" reports).
+    BusDiagnostics busDiagnostics() const;
+    /// The OBS source the engine pushes audio into, or nullptr before start().
+    void* busSource() const;
+
+    /// Master playhead for a clip the engine owns. The UI seeks the video source to this.
+    Playhead playhead(uint64_t clipId) const;
+
+    /// Moves the engine's clock for a clip (scrub, cue jump, restart, trim change).
+    /// Thread-safe; applied by the audio thread on its next block.
+    void requestSeek(uint64_t clipId, double seconds);
+    /// Seeks using source-media seconds (UI trim/scrub clock). Warped clips convert through
+    /// the marker map to their warp-cache timeline before reaching the audio clock.
+    void requestSeekSource(uint64_t clipId, double sourceSeconds);
+    float peak() const;
+    int activeVoices() const;
+    std::array<float, 3> compositionFft() const;
+    std::array<float, 3> clipFft(uint64_t clipId) const;
+
+    /// Largest offset seen since the last call, in milliseconds, between the transport
+    /// observation and the engine playhead. It is a measurement (OBS reports media time in
+    /// frame steps), not a correction: the engine free-runs instead of yanking the read head.
+    double takeMaxOffsetMs();
+
+    /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
+    void clearCache();
+
+    /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
+    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                        CompositionAudioFxChain masterFx = {});
+    void syncLayerMasterBeat(double masterBeat, bool hardResync = false);
+    void seekLayerClipBeat(size_t layerIndex, double beat);
+    void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn,
+                             bool recordable = false);
+    size_t drainRecordedLayerMidi(RecordedLayerMidiEvent* outEvents, size_t maxEvents);
+    double layerClipBeat(size_t layerIndex) const;
+    std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
+                                                          const std::string& pluginPath,
+                                                          const std::string& initialStateB64);
+
+private:
+    AudioEngine() = default;
+    ~AudioEngine();
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator=(const AudioEngine&) = delete;
+};
+
+} // namespace rona::render

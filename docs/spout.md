@@ -48,13 +48,13 @@ Settings live in `%APPDATA%\Rona\preferences.json`:
 
 ## Implementation notes
 
-- `src/platform/spout_sender.{h,cpp}` — optional wrapper around `spoutDX`. All DirectX/Spout
+- `src/rona/platform/spout_sender.{h,cpp}` — optional wrapper around `spoutDX`. All DirectX/Spout
   calls happen on the render thread inside `send()`; the UI thread only sets the requested
   state and reads `status()`.
-- `src/render/composition_source.cpp` — `renderCanvas()` calls
+- `src/rona/engine/composition_source.cpp` — `renderCanvas()` calls
   `SpoutSender::send(texture, canvasW, canvasH)` once per rendered composition frame, right
   after the composition effect chain.
-- `src/ui/preferences_dialog.cpp` — the **Video** tab (enable, sender name, live status).
+- `src/rona/ui/preferences_dialog.cpp` — the **Video** tab (enable, sender name, live status).
 - `src/main.cpp` — applies saved video preferences at startup.
 
 The composition texture is an OBS `gs_texture_t`; `gs_texture_get_obj()` and

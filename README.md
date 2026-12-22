@@ -16,8 +16,8 @@ modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
 
 ## Splash screen & update info
 
-An interactive launch shows a splash screen (`src/ui/splash_screen.cpp`) over the
-artwork in `assets/splash.jpg`: the "RONA AV Sequencer by Syntetika" wordmark, a startup
+An interactive launch shows a splash screen (`src/rona/ui/splash_screen.cpp`) over the
+artwork in `resources/branding/splash.jpg`: the "RONA AV Sequencer by Syntetika" wordmark, a startup
 status line, and a software-update card fed live from GitHub. The splash is sized to
 30% of the screen's available work area (`min(availW*0.30/1376, availH*0.30/768)`),
 keeping the artwork's aspect ratio, and centered on that screen (e.g. 376×210 on a
@@ -63,12 +63,16 @@ Optional external SDKs:
 ## Layout
 
 ```
-src/platform   libobs host, paths, identity, commands
-src/core       model, playback, tempo, modulation, ISF, library, project (no Qt/OBS)
-src/render     rona_composition source, blend, passes, mapping, thumbnails
-src/media      ffmpeg player, HAP, DXV, images, live inputs
-src/audio      analysis, tap, recording track
-src/control    MIDI, Link, MIDI clock
-src/ui         Qt widgets
-tests/         Catch2 for core
+src/rona/          Core Rona: domain, project, engine, platform, app UI
+src/nodes/core/    Core Node: graph model, compiler, node type registry
+src/nodes/runtime/ node graph visual/audio/MIDI runtime
+src/nodes/editor/  Node Editor window/canvas UI
+src/nodes/modules/ node implementations grouped by category (visual, audio, midi)
+src/extensions/    Source catalog, effects, future plugin/template registry
+src/media/         media engine: ffmpeg, audio analysis/cache/proxy
+resources/         runtime assets: branding, dashboard, fonts, drums, shaders
+media/             demo/tutorial media assets (audio, images, midi, svg, video)
+library/           demo projects, per-node demos, templates, example plugins
+docs/              architecture notes and phase history
+tests/             Catch2 suites
 ```
