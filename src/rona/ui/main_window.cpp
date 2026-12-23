@@ -4176,34 +4176,9 @@ void MainWindow::buildUi() {
         makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
 
     audioClipPanel_ = new AudioClipPanel(this);
-    audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
-    audioClipPanel_->onTrimSnapChanged = [this](bool enabled, double beats) {
-        const double nextBeats = beats > 0.0 ? beats : 0.0;
-        const bool stateChanged = trimBpmSnap_ != enabled ||
-                                  std::fabs(trimSnapBeats_ - nextBeats) > 1e-9;
-        trimBpmSnap_ = enabled;
-        trimSnapBeats_ = nextBeats;
-        if (clipTrimBar_) {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (lastCell_) {
-                const int layer = lastCell_->first;
-                const int column = lastCell_->second;
-                if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
-                    const auto& clips = comp_.layers[layer].clips;
-                    if (column >= 0 && column < static_cast<int>(clips.size()) &&
-                        clips[column]) {
-                        clipTrimBar_->setSnapGrid(
-                            effectiveTrimSnapBeats() *
-                                core::clipBeatSeconds(*clips[column], comp_.bpm),
-                            trimBpmSnap_ && !core::audioWarpValid(clips[column]->audio_edit));
-                    }
-                }
-            }
-        }
-        // Auto snap recalculates on every zoom/scroll; only rebuild the panel when the
-        // selected mode/grid actually changed.
-        if (stateChanged && clipPanelVisible())
-            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+    audioClipPanel_->onTrimSnapChanged = [this](bool, double) {
+        // The Audio Clip editor has its own BPM Snap grid (Auto follows its visible ruler);
+        // the Clip panel TrimBar keeps its separate fixed BPM snap grid below.
     };
     audioClipPanel_->onEdit = [this](uint64_t clipId, const AudioClipPanel::Edit& edit,
                                      bool commitUndo) {
@@ -8969,15 +8944,6 @@ void MainWindow::setStatusNotice(const QString& text, double seconds) {
     if (status_) status_->setText(text);
 }
 
-double MainWindow::effectiveTrimSnapBeats() const {
-    if (trimSnapBeats_ > 1e-9) return trimSnapBeats_;
-    if (audioClipPanel_) {
-        const double visible = audioClipPanel_->visibleGridBeats();
-        if (visible > 1e-9) return visible;
-    }
-    return 1.0;
-}
-
 void MainWindow::updateClipTransport() {
     if (!clipTrimBar_ || !lastCell_) return;
     const bool dragging = clipTrimBar_->isDragging();
@@ -9077,7 +9043,7 @@ void MainWindow::updateClipTransport() {
     if (!dragging) {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
-        clipTrimBar_->setSnapGrid(effectiveTrimSnapBeats() * core::clipBeatSeconds(clip, comp_.bpm),
+        clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                                   trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
         clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                    ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
@@ -14592,7 +14558,7 @@ void MainWindow::buildMediaClipPanel(
     clipTrimBar_ = new TrimBar(clipBody_);
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
-    clipTrimBar_->setSnapGrid(effectiveTrimSnapBeats() * core::clipBeatSeconds(clip, comp_.bpm),
+    clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                               trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
     clipTrimBar_->setPlayhead(playhead);
     clipTrimBar_->setStart(clip.cue_point >= 0.0f
@@ -14739,7 +14705,6 @@ void MainWindow::buildMediaClipPanel(
             QStringLiteral("QToolButton{padding:2px 6px;font-size:10px;}"));
         auto* snapGridBox = new QComboBox(clipBody_);
         snapGridBox->setObjectName(QStringLiteral("trimBpmGrid"));
-        snapGridBox->addItem(QStringLiteral("Auto"), 0.0);
         snapGridBox->addItem(QStringLiteral("1/32 beat"), 0.03125);
         snapGridBox->addItem(QStringLiteral("1/16 beat"), 0.0625);
         snapGridBox->addItem(QStringLiteral("1/8 beat"), 0.125);
@@ -14761,9 +14726,7 @@ void MainWindow::buildMediaClipPanel(
             snapGridBox->setCurrentIndex(best);
         }
         snapGridBox->setFixedHeight(18);
-        snapGridBox->setToolTip(QStringLiteral(
-            "BPM snap grid step for trim handles and duration buttons. Auto snaps to the "
-            "grid currently visible in the Audio Clip editor ruler."));
+        snapGridBox->setToolTip(QStringLiteral("BPM snap grid step for trim handles and duration buttons"));
         ui::applyStoredStyle(snapGridBox, QStringLiteral(
             "QComboBox{background:#151518;border:1px solid #2A2A2E;color:#D8D8DC;"
             "font-size:10px;padding:0 4px;}QComboBox::drop-down{border:none;}"));
@@ -14778,25 +14741,16 @@ void MainWindow::buildMediaClipPanel(
                              snapGridBox->setEnabled(on);
                              if (clipTrimBar_)
                                  clipTrimBar_->setSnapGrid(
-                                     effectiveTrimSnapBeats() *
-                                         core::clipBeatSeconds(clip, comp_.bpm),
-                                     trimBpmSnap_ &&
-                                         !core::audioWarpValid(clip.audio_edit));
-                             if (audioClipPanel_)
-                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
+                                     trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                                     trimBpmSnap_);
                          });
         QObject::connect(snapGridBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
                          this, [this, snapGridBox, clip](int) {
                              trimSnapBeats_ = snapGridBox->currentData().toDouble();
-                             if (trimSnapBeats_ < 0.0) trimSnapBeats_ = 0.0;
                              if (clipTrimBar_)
                                  clipTrimBar_->setSnapGrid(
-                                     effectiveTrimSnapBeats() *
-                                         core::clipBeatSeconds(clip, comp_.bpm),
-                                     trimBpmSnap_ &&
-                                         !core::audioWarpValid(clip.audio_edit));
-                             if (audioClipPanel_)
-                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
+                                     trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                                     trimBpmSnap_);
                          });
     }
 
@@ -15169,11 +15123,10 @@ void MainWindow::buildMediaClipPanel(
                               pushEngineLoopRange, clipId](double seconds) {
             const double maxDur = std::max(0.05, duration - trimIn);
             double next = std::clamp(seconds, 0.05, maxDur);
-            const double snapBeats = effectiveTrimSnapBeats();
-            if (trimBpmSnap_ && snapBeats > 0.0 && beatSecondsAtBuild > 1e-6) {
+            if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6) {
                 // Keep the loop an exact number of beats: round the requested length to the
                 // nearest whole grid step from In (duration buttons step by one grid too).
-                const double gridSec = snapBeats * beatSecondsAtBuild;
+                const double gridSec = trimSnapBeats_ * beatSecondsAtBuild;
                 const double minSteps = std::max(1.0, std::ceil(0.05 / gridSec));
                 double steps = std::max(minSteps, std::round((next - trimIn) / gridSec));
                 while (steps > minSteps && trimIn + steps * gridSec > duration + 1e-9)
@@ -15196,9 +15149,8 @@ void MainWindow::buildMediaClipPanel(
             syncAudioEditTrimFromSeconds(clipId, trimIn, next);
         };
         auto durationStep = [this, beatSecondsAtBuild]() {
-            const double snapBeats = effectiveTrimSnapBeats();
-            if (trimBpmSnap_ && snapBeats > 0.0 && beatSecondsAtBuild > 1e-6)
-                return snapBeats * beatSecondsAtBuild;
+            if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6)
+                return trimSnapBeats_ * beatSecondsAtBuild;
             return 0.5;
         };
         // /2 and x2 change playback speed while leaving the trim window untouched:
