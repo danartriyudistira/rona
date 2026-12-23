@@ -108,9 +108,47 @@ Copy-Item (Join-Path $repo 'docs\user-guide.md') (Join-Path $stageDir 'docs\user
 if (Test-Path (Join-Path $repo 'docs\release-checklist.md')) {
     Copy-Item (Join-Path $repo 'docs\release-checklist.md') (Join-Path $stageDir 'docs\release-checklist.md') -Force
 }
-if (Test-Path (Join-Path $repo 'Project\Rona Demo.rona')) {
+$demoSource = Join-Path $repo 'Project\Rona Demo.rona'
+if (Test-Path $demoSource) {
     New-Item -ItemType Directory -Force -Path (Join-Path $stageDir 'Project') | Out-Null
-    Copy-Item (Join-Path $repo 'Project\Rona Demo.rona') (Join-Path $stageDir 'Project\Rona Demo.rona') -Force
+    $demoDest = Join-Path $stageDir 'Project\Rona Demo.rona'
+    $demoStaged = $false
+    # Prefer the committed demo project so local edits / converted media in the working
+    # tree never leak into a release archive; fall back to the working tree outside git.
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($gitCmd) {
+        $tempDemo = Join-Path $env:TEMP ("rona-release-demo-" + [guid]::NewGuid().ToString('N') + ".rona")
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $gitCmd.Source
+            $psi.Arguments = 'show "HEAD:Project/Rona Demo.rona"'
+            $psi.WorkingDirectory = $repo
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $outStream = [System.IO.File]::Open($tempDemo, [System.IO.FileMode]::Create)
+                try { $proc.StandardOutput.BaseStream.CopyTo($outStream) } finally { $outStream.Close() }
+                $proc.WaitForExit()
+                if ($proc.ExitCode -eq 0 -and (Test-Path $tempDemo) -and (Get-Item $tempDemo).Length -gt 0) {
+                    Copy-Item $tempDemo $demoDest -Force
+                    $demoStaged = $true
+                    Write-Host 'Staged demo project from tracked HEAD (Project/Rona Demo.rona)'
+                }
+            } finally {
+                if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }
+                $proc.Dispose()
+            }
+        } catch { }
+        finally {
+            if (Test-Path $tempDemo) { Remove-Item $tempDemo -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if (-not $demoStaged) {
+        Copy-Item $demoSource $demoDest -Force
+        Write-Host 'Staged demo project from working tree (Project/Rona Demo.rona)'
+    }
 }
 foreach ($dir in 'library', 'media') {
     $source = Join-Path $repo $dir
