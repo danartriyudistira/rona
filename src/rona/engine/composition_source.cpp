@@ -595,6 +595,15 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     if (warpVideo || engineLoopVideo) id = "rona_media";
 
     obs_data_t* settings = buildSourceSettings(source);
+    if (clip && (id == "ffmpeg_source" || id == "vlc_source" || id == "rona_media")) {
+        // Video lane is read directly from the ClipGraph media.video node for converted
+        // clips; legacy clips fall back to the source settings file.
+        const std::string videoFile = core::clipEngineVideoFile(*clip);
+        if (!videoFile.empty()) {
+            obs_data_set_bool(settings, "is_local_file", true);
+            obs_data_set_string(settings, "local_file", videoFile.c_str());
+        }
+    }
     if (!proxy.empty()) {
         obs_data_set_bool(settings, "is_local_file", true);
         obs_data_set_string(settings, "local_file", proxy.c_str());
@@ -1649,7 +1658,7 @@ std::string effectiveSourceKey(const core::Clip& clip) {
             const auto it = g_proxies.find(clip.id);
             if (it != g_proxies.end()) proxy = it->second;
         }
-        const std::string file = clipSourceMediaFile(clip);
+        const std::string file = core::clipEngineVideoFile(clip);
         return std::string("rona_media|warp|") + (proxy.empty() ? file : proxy);
     }
     const std::string id = sourceId(clip.source);
@@ -1660,6 +1669,9 @@ std::string effectiveSourceKey(const core::Clip& clip) {
 obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
     const std::string declaredId = sourceId(clip.source);
     if (declaredId.empty()) return nullptr;
+    // Audio-only split ClipGraph: do not create a video slot for the audio file.
+    if (core::clipHasSplitMediaGraph(clip) && !core::clipEngineHasVideoLane(clip))
+        return nullptr;
     const bool nativeVideo = clipUsesNativeMediaVideo(clip);
     const std::string wantKey = effectiveSourceKey(clip);
     obs_source_t* stale = nullptr;

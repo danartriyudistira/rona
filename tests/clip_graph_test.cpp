@@ -239,6 +239,8 @@ TEST_CASE("ClipGraph node parameters and legacy mirror stay in sync") {
     REQUIRE(clip.cue_points == std::vector<float>{1.5f, 2.5f});
     REQUIRE(clipGraphVideoFile(clip) == "C:/media/Beat 002.mp4");
     REQUIRE(clipGraphAudioFile(clip) == "C:/media/Beat 002.wav");
+    REQUIRE(clipEngineVideoFile(clip) == "C:/media/Beat 002.mp4");
+    REQUIRE(clipEngineHasVideoLane(clip));
     REQUIRE(clipPlaybackAudioFile(clip) == "C:/media/Beat 002.wav");
     REQUIRE(clipMuteNativeMediaAudio(clip));
     // Sync is idempotent.
@@ -405,6 +407,8 @@ TEST_CASE("ClipGraph lane edit commands add, replace, mute and remove media lane
     REQUIRE(clipGraphRemoveMediaLane(clip, false)); // video removed, audio-only remains
     REQUIRE(clipGraphVideoNode(*clip.clip_graph) == nullptr);
     REQUIRE(clipGraphAudioNode(*clip.clip_graph) != nullptr);
+    REQUIRE_FALSE(clipEngineHasVideoLane(clip));
+    REQUIRE(clipEngineVideoFile(clip).empty());
     REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/layer.wav");
     REQUIRE_FALSE(clipGraphRemoveMediaLane(clip, true));
 

@@ -1291,7 +1291,10 @@ private:
         double out = mediaSeconds;
         if (!voice.warpActive) {
             in = std::clamp(spec.in, 0.0, std::max(0.0, mediaSeconds));
-            out = spec.out > in ? spec.out : std::max(in, mediaSeconds);
+            const double maxOut = std::max(in, mediaSeconds);
+            // Clamp a trim Out that points past the audio file (e.g. a separate audio lane
+            // shorter than the video's legacy trim Out) so looping wraps at the real end.
+            out = spec.out > in ? std::min(spec.out, maxOut) : maxOut;
         }
         voice.clock.setRange(in, out);
 

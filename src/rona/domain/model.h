@@ -227,6 +227,11 @@ bool clipGraphAudioLane(const Clip& clip, float projectBpm,
 /// True when this clip's audio should be played by AudioEngine (legacy file media or
 /// split ClipGraph audio lane). Muted split audio lanes return false.
 bool clipNeedsEngineAudio(const Clip& clip);
+/// Video file the renderer should open. For split ClipGraphs this comes straight from the
+/// media.video node asset (legacy clips return their clip source file).
+std::string clipEngineVideoFile(const Clip& clip);
+/// False for audio-only split ClipGraphs so the renderer skips creating an empty video slot.
+bool clipEngineHasVideoLane(const Clip& clip);
 /// Graph editing commands used by drop targets and Clip Panel cards. They require (or
 /// auto-create via Convert) a split media_graph clip and sync the legacy mirror.
 bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath);

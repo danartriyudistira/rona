@@ -401,6 +401,16 @@ bool clipGraphAudioLane(const Clip& clip, float projectBpm,
     return false;
 }
 
+std::string clipEngineVideoFile(const Clip& clip) {
+    if (clipHasSplitMediaGraph(clip)) return clipGraphVideoFile(clip);
+    return clipSourceMediaFile(clip);
+}
+
+bool clipEngineHasVideoLane(const Clip& clip) {
+    if (clipHasSplitMediaGraph(clip)) return clipGraphHasVideoLane(clip);
+    return true;
+}
+
 bool clipNeedsEngineAudio(const Clip& clip) {
     if (clipHasSplitMediaGraph(clip)) return clipGraphHasAudioLane(clip);
     if (clipPlaybackAudioFile(clip).empty()) return false;
