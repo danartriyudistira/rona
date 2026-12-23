@@ -5025,7 +5025,7 @@ void MainWindow::showAboutSplash() {
     auto* screen = new SplashScreen(nullptr, target);
     screen->setAttribute(Qt::WA_DeleteOnClose, true);
     screen->setAboutMode(true);
-    screen->setStartupStatus(QStringLiteral("Tentang RONA AV Sequencer"));
+    screen->setStartupStatus(QStringLiteral("Tentang RONA - Live VJ Mixer"));
     // The about window keeps the live update card of the startup splash.
     auto* checker = new UpdateChecker(screen);
     QObject::connect(checker, &UpdateChecker::infoChanged, screen,

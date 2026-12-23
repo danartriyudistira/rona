@@ -1,7 +1,7 @@
 ﻿# RONA — Panduan Pengguna Singkat
 
 Panduan ini untuk pengguna yang baru pertama kali menjalankan RONA (Early Alpha).
-RONA adalah VJ mixer / AV sequencer yang menggabungkan clip grid, monitor preview &
+RONA ? Live VJ Mixer ? menggabungkan clip grid, monitor preview &
 program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 
 ## Kebutuhan sistem

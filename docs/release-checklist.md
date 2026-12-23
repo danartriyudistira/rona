@@ -1,6 +1,6 @@
 ﻿# RONA Public Release Checklist
 
-Versi: 0.1.0 (Early Alpha)
+Versi: 0.1.0 (Early Alpha) ? RONA Live VJ Mixer
 
 ## Sudah diverifikasi otomatis / lokal
 

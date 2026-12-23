@@ -1,7 +1,7 @@
 ﻿# RONA
 
-RONA (Rona AV Sequencer) is a standalone VJ mixer and AV sequencer built on **libobs**
-with a **Qt 6** interface, C++20. It combines a Resolume-style clip grid, Preview/Program
+**RONA ? Live VJ Mixer** is a standalone VJ mixer and node-based AV environment built on
+**libobs** with a **Qt 6** interface, C++20. It combines a Resolume-style clip grid, Preview/Program
 monitors, Live/Studio switching, media/audio playback, visual/audio nodes, MIDI/Dashboard
 control, and Spout/fullscreen output.
 
