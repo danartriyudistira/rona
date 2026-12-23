@@ -11,6 +11,8 @@
 #include <QTcpSocket>
 
 #include "rona/engine/audio_engine.h"
+#include "rona/platform/preferences.h"
+#include "rona/platform/spout_sender.h"
 #include "rona/ui/main_window.h"
 
 namespace rona::platform {
@@ -47,9 +49,51 @@ struct McpServer::Impl {
         return result;
     }
 
+    /// Video-sharing output state: Spout on Windows (same facade also backs Syphon on macOS).
+    QJsonObject videoStatus() const {
+        const SpoutSender::Status state = SpoutSender::instance().status();
+        QJsonObject result;
+        result["supported"] = state.supported;
+        result["enabled"] = state.enabled;
+        result["active"] = state.active;
+        result["name"] = QString::fromStdString(state.name);
+        result["width"] = state.width;
+        result["height"] = state.height;
+        result["frames"] = static_cast<qint64>(state.frames);
+        result["error"] = QString::fromStdString(state.error);
+#ifdef __APPLE__
+        result["backend"] = QStringLiteral("syphon");
+#else
+        result["backend"] = QStringLiteral("spout");
+#endif
+        return result;
+    }
+
     QJsonObject request(const QJsonObject& input) {
         const QString method = input.value("method").toString();
         if (method == QStringLiteral("audio.status")) return status();
+        if (method == QStringLiteral("video.status")) return videoStatus();
+        if (method == QStringLiteral("video.set_output")) {
+            Preferences& prefs = Preferences::instance();
+            if (!input.contains("enabled") && !input.contains("name"))
+                return QJsonObject{
+                    {"error", QStringLiteral("video.set_output needs enabled and/or name")}};
+            bool enabled = prefs.video.spoutEnabled;
+            if (input.contains("enabled")) enabled = input.value("enabled").toBool(enabled);
+            std::string name = prefs.video.spoutSenderName;
+            if (input.value("name").isString()) {
+                const QString trimmed = input.value("name").toString().trimmed();
+                if (!trimmed.isEmpty()) name = trimmed.toStdString();
+            }
+            prefs.video.spoutEnabled = enabled;
+            prefs.video.spoutSenderName = name;
+            const bool saved = prefs.save();
+            SpoutSender::instance().configure(enabled, name);
+            QJsonObject result = videoStatus();
+            result["changed"] = true;
+            result["saved"] = saved;
+            return result;
+        }
         if (method == QStringLiteral("audio.set_master_output")) {
             const int pair = std::clamp(input.value("pair").toInt(0), 0, 31);
             render::AudioEngine::instance().setMasterOutputPair(pair);

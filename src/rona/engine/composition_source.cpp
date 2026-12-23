@@ -25,6 +25,7 @@
 #include <windows.h>
 #endif
 
+#include "rona/domain/platform_sources.h"
 #include "rona/domain/model.h"
 #include "nodes/core/node_graph.h"
 #include "rona/domain/transform.h"
@@ -444,7 +445,7 @@ std::string sourceId(const core::json& source) {
     const std::string type = sourceType(source);
     if (type == "video") return "ffmpeg_source";
     if (type == "image") return "image_source";
-    if (type == "camera") return "dshow_input";
+    if (type == "camera") return platform_sources::kCamera;
     if (type == "obs") {
         const auto it = source.find("id");
         if (it != source.end() && it->is_string()) return it->get<std::string>();

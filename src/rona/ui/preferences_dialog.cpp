@@ -21,6 +21,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "rona/domain/platform_sources.h"
 #include "rona/platform/paths.h"
 #include "rona/platform/asio_backend.h"
 #include "rona/platform/preferences.h"
@@ -66,7 +67,7 @@ std::vector<AudioDevice> inputDevices() {
     std::vector<AudioDevice> devices;
 #if defined(RONA_HAVE_OBS)
     obs_source_t* probe =
-        obs_source_create_private("wasapi_input_capture", "Rona Input Devices", nullptr);
+        obs_source_create_private(platform_sources::kAudioInput, "Rona Input Devices", nullptr);
     if (!probe) return devices;
     obs_properties_t* properties = obs_source_properties(probe);
     obs_property_t* device = properties ? obs_properties_get(properties, "device_id") : nullptr;

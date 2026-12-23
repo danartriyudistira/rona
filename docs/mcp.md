@@ -33,3 +33,20 @@ Run `scripts/launch-svg-edit.ps1` to serve the built editor locally and open it 
 browser. This avoids adding Qt WebEngine/Chromium to the RONA performance build. The node `svg`
 node and the Mask effect's **Edit SVG...** button both open this editor through the live bridge
 (`scripts/launch-svg-live.ps1`), so drawings are saved live to the node/mask SVG file.
+
+## Video sharing over MCP (`video.status`, `video.set_output`)
+
+The local JSON-line control endpoint (`127.0.0.1:17890`, override with `RONA_MCP_PORT`)
+also reports and configures the video-sharing sender ? Spout on Windows, Syphon on macOS ?
+through the same `SpoutSender` facade:
+
+```json
+{"method":"video.status"}
+{"method":"video.set_output","enabled":true,"name":"Rona Output"}
+```
+
+`video.status` returns `{supported, enabled, active, name, width, height, frames, error,
+backend}` where `backend` is `"syphon"` on macOS and `"spout"` elsewhere. `video.set_output`
+accepts `enabled` and/or `name`, persists them to `preferences.json` (`video.spoutEnabled`,
+`video.spoutSenderName`), reconfigures the sender live, and returns the new status with
+`changed` and `saved`.

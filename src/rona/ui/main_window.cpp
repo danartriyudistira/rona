@@ -1,5 +1,7 @@
 ﻿#include "rona/ui/main_window.h"
 
+#include "rona/domain/platform_sources.h"
+
 #include <QActionGroup>
 #include <QBuffer>
 #include <QColor>
@@ -237,8 +239,8 @@ QString kindOf(const core::json& source) {
         }
         if (id == "rona_media") return QStringLiteral("VID");
         if (id == "image_source") return QStringLiteral("IMG");
-        if (id == "dshow_input") return QStringLiteral("CAM");
-        if (id == "wasapi_input_capture") return QStringLiteral("MIC");
+        if (platform_sources::isCamera(id)) return QStringLiteral("CAM");
+        if (platform_sources::isAudioInput(id)) return QStringLiteral("MIC");
         if (id == "browser_source") return QStringLiteral("WEB");
         if (id == "text_ft2_source_v2" || id == "text_gdiplus_v3")
             return QStringLiteral("TXT");
@@ -382,9 +384,10 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Text", "rona_text"},                   {"Color", "color_source"},
     {"Website", "browser_source"},
     {"Nodes", "rona_nodes"},
-    {"Camera", "dshow_input"},
-    {"Audio Input", "wasapi_input_capture"},
-    {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
+    {"Camera", platform_sources::kCamera},
+    {"Audio Input", platform_sources::kAudioInput},
+    {"Window Capture", "window_capture"},
+    {"Monitor Capture", platform_sources::kMonitorCapture},
     {"Game Capture", "game_capture"},
 };
 
@@ -4713,8 +4716,9 @@ void MainWindow::refreshSourceList() {
     video->setExpanded(true);
 
     QTreeWidgetItem* capture = makeSection(QStringLiteral("CAPTURE DEVICES"));
-    static const char* kCapture[] = {"dshow_input", "wasapi_input_capture", "window_capture",
-                                     "monitor_capture", "game_capture"};
+    static const char* kCapture[] = {platform_sources::kCamera, platform_sources::kAudioInput,
+                                     "window_capture", platform_sources::kMonitorCapture,
+                                     "game_capture"};
     for (const char* id : kCapture) {
         QString label = QString::fromLatin1(id);
         for (const CuratedSource& entry : kCuratedSources)
@@ -6866,7 +6870,7 @@ void MainWindow::tick() {
             }
             mix_.clipFft[slot->id] = cBands;
             const std::string sid = slot->source.value("id", std::string());
-            if (sid == "wasapi_input_capture") {
+            if (platform_sources::isAudioInput(sid)) {
                 for (int b = 0; b < 3; ++b) extBands[b] = std::max(extBands[b], cBands[b]);
             }
             for (int b = 0; b < 3; ++b) compBands[b] = std::max(compBands[b], cBands[b]);
@@ -10055,7 +10059,7 @@ void MainWindow::enforceUiTransport() {
                 manageVolume = true;
                 manageNode = nodeGraphSource;
             } else {
-                const bool audioInput = srcId == "wasapi_input_capture";
+                const bool audioInput = platform_sources::isAudioInput(srcId);
                 const bool stretched =
                     clip.midi_clip.mute_media_audio ||
                     render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
@@ -10182,7 +10186,7 @@ void MainWindow::enforceUiTransport() {
                     manageVolume = true;
                     manageNode = nodeGraphSource;
                 } else {
-                    const bool audioInput = srcId == "wasapi_input_capture";
+                    const bool audioInput = platform_sources::isAudioInput(srcId);
                     const bool stretched =
                         clip.midi_clip.mute_media_audio ||
                         render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
@@ -16171,7 +16175,7 @@ void MainWindow::rebuildInspector() {
 
             paramSection->setVisible(pinned > 0);
         }
-    } else if (sourceId == QStringLiteral("wasapi_input_capture")) {
+    } else if (platform_sources::isAudioInput(sourceId.toStdString())) {
         addText(src, QStringLiteral("Device ID"), "device_id", QString());
         const AudioPreferences& audio = Preferences::instance().audio;
         addNote(src, QStringLiteral(
@@ -16181,7 +16185,7 @@ void MainWindow::rebuildInspector() {
                         .arg(audio.inputDeviceName.empty()
                                  ? QStringLiteral("System default")
                                  : QString::fromStdString(audio.inputDeviceName)));
-    } else if (sourceId == QStringLiteral("dshow_input")) {
+    } else if (platform_sources::isCamera(sourceId.toStdString())) {
         addText(src, QStringLiteral("Device ID"), "video_device_id", QString());
         addNote(src, QStringLiteral(
                         "Camera device picker (list) comes next; paste the OBS device id here "
@@ -16191,7 +16195,7 @@ void MainWindow::rebuildInspector() {
         addNote(src, QStringLiteral(
                         "Window picker (list) comes next; paste the OBS window id here for "
                         "now."));
-    } else if (sourceId == QStringLiteral("monitor_capture")) {
+    } else if (platform_sources::isMonitorCapture(sourceId.toStdString())) {
         addInt(src, QStringLiteral("Monitor ID"), "monitor_id", 0, 0, 64);
         addBool(src, QStringLiteral("Capture cursor"), "capture_cursor", true);
     } else if (sourceId == QStringLiteral("game_capture")) {
@@ -17972,11 +17976,11 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["bpm"] = comp_.bpm;
         settings["speed_percent"] = 100;
         name = QStringLiteral("Nodes");
-    } else if (id == QStringLiteral("wasapi_input_capture")) {
+    } else if (platform_sources::isAudioInput(id.toStdString())) {
         const AudioPreferences& audio = Preferences::instance().audio;
         if (!audio.inputDeviceId.empty()) settings["device_id"] = audio.inputDeviceId;
         name = QStringLiteral("Audio Input");
-    } else if (id == QStringLiteral("monitor_capture")) {
+    } else if (platform_sources::isMonitorCapture(id.toStdString())) {
         settings["capture_cursor"] = true;
         settings["method"] = 0;
         name = QStringLiteral("Monitor");
@@ -17986,7 +17990,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     } else if (id == QStringLiteral("game_capture")) {
         settings["capture_cursor"] = true;
         name = QStringLiteral("Game");
-    } else if (id == QStringLiteral("dshow_input")) {
+    } else if (platform_sources::isCamera(id.toStdString())) {
         name = QStringLiteral("Camera");
     }
 

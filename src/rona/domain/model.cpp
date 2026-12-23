@@ -1,4 +1,5 @@
 #include "rona/domain/model.h"
+#include "rona/domain/platform_sources.h"
 
 #include <unordered_set>
 #include <utility>
@@ -52,7 +53,7 @@ void migrateSource(json& source) {
         migrated["id"] = "image_source";
         settings["file"] = path;
     } else {
-        migrated["id"] = "dshow_input";
+        migrated["id"] = platform_sources::kCamera;
     }
     migrated["settings"] = settings;
     source = std::move(migrated);

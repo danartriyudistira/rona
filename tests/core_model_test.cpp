@@ -9,6 +9,7 @@
 #include "rona/domain/gain.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "rona/domain/model.h"
+#include "rona/domain/platform_sources.h"
 #include "rona/project/code_document.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -213,7 +214,7 @@ TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
     REQUIRE(a.source.at("settings").at("local_file") == "C:/a.mov");
     REQUIRE(b.source.at("id") == "image_source");
     REQUIRE(b.source.at("settings").at("file") == "C:/b.png");
-    REQUIRE(c.source.at("id") == "dshow_input");
+    REQUIRE(c.source.at("id") == rona::platform_sources::kCamera);
 }
 TEST_CASE("modulation modes evaluate deterministically") {
     ModConfig config;
