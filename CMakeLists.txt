@@ -110,6 +110,20 @@ if(MSVC AND RONA_NATIVE_OPT)
     target_compile_options(rona-audio PRIVATE "$<$<CONFIG:Release>:/fp:fast>")
 endif()
 
+# --- Syntetika framework libraries -------------------------------------------
+# syntetika-core: headless neutral contracts (transport clock, buffers, module services).
+# syntetika-media-core: headless media deck/asset/trim/warp/tempo runtime. Neither target
+# may include RONA UI, Qt or OBS headers; RONA is a host that consumes them.
+add_library(syntetika-core INTERFACE)
+target_include_directories(syntetika-core INTERFACE src)
+target_compile_features(syntetika-core INTERFACE cxx_std_20)
+
+add_library(syntetika-media-core STATIC
+    src/syntetika/media/media_deck.cpp)
+target_include_directories(syntetika-media-core PUBLIC src)
+target_link_libraries(syntetika-media-core PUBLIC syntetika-core)
+target_compile_features(syntetika-media-core PUBLIC cxx_std_20)
+
 # --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
 set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")
 if(EXISTS "${RONA_FFMPEG_DEV}/lib/avcodec.lib")
@@ -296,10 +310,12 @@ add_library(rona-core STATIC
 )
 target_include_directories(rona-core PUBLIC src vendor vendor/miniz)
 target_compile_features(rona-core PUBLIC cxx_std_20)
+target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
 add_executable(rona-tests
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
+    tests/syntetika_media_test.cpp
     vendor/catch2/catch_amalgamated.cpp
 )
 target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
@@ -307,6 +323,10 @@ target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 
 enable_testing()
 add_test(NAME core-tests COMMAND rona-tests)
+add_test(NAME framework-boundaries
+    COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/check_framework_boundaries.cmake)
 
 if(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}")
