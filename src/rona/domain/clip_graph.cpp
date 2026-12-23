@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace rona::core {
 namespace {
@@ -330,9 +331,12 @@ bool clipGraphHasVideoLane(const Clip& clip) {
 
 bool clipGraphHasAudioLane(const Clip& clip) {
     if (!clipHasSplitMediaGraph(clip)) return false;
-    const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph);
-    if (!audio || nodeText(*audio, "asset", {}).empty()) return false;
-    return !nodeBool(*audio, "muted", false);
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        if (nodeText(node, "asset", {}).empty()) continue;
+        if (!nodeBool(node, "muted", false)) return true;
+    }
+    return false;
 }
 
 std::string clipGraphVideoFile(const Clip& clip) {
@@ -349,9 +353,12 @@ std::string clipGraphAudioFile(const Clip& clip) {
 
 std::string clipPlaybackAudioFile(const Clip& clip) {
     if (clipHasSplitMediaGraph(clip)) {
-        if (!clipGraphHasAudioLane(clip)) return {};
-        const std::string audio = clipGraphAudioFile(clip);
-        if (!audio.empty()) return audio;
+        for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+            if (node.type != kAudioNodeType) continue;
+            const std::string asset = nodeText(node, "asset", {});
+            if (asset.empty()) continue;
+            if (!nodeBool(node, "muted", false)) return asset;
+        }
         return {};
     }
     return clipSourceMediaFile(clip);
@@ -398,24 +405,130 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
     };
     if (const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph))
         addLane(*video, syntetika::media::MediaLaneKind::Video);
-    if (const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph))
-        addLane(*audio, syntetika::media::MediaLaneKind::Audio);
+    // Every media.audio node is a separate mixer lane; node order is stable in the graph.
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes)
+        if (node.type == kAudioNodeType) addLane(node, syntetika::media::MediaLaneKind::Audio);
     (void)projectBpm;
     return !out.empty();
 }
 
-bool clipGraphAudioLane(const Clip& clip, float projectBpm,
-                        syntetika::media::MediaLaneConfig& out) {
+bool clipGraphAudioLanes(const Clip& clip, float projectBpm,
+                         std::vector<ClipGraphAudioLane>& out) {
+    out.clear();
     if (!clipHasSplitMediaGraph(clip)) return false;
     std::vector<syntetika::media::MediaLaneConfig> lanes;
     if (!clipGraphToLanes(clip, projectBpm, lanes)) return false;
     for (syntetika::media::MediaLaneConfig& lane : lanes) {
         if (lane.kind != syntetika::media::MediaLaneKind::Audio) continue;
-        if (lane.muted || lane.asset.path.empty()) return false;
-        out = std::move(lane);
-        return true;
+        if (lane.muted || lane.asset.path.empty()) continue;
+        ClipGraphAudioLane entry;
+        entry.nodeId = lane.nodeId;
+        entry.lane = std::move(lane);
+        for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+            if (node.type == kAudioNodeType && node.id == entry.nodeId) {
+                entry.audioEdit = audioEditForNode(node);
+                break;
+            }
+        }
+        out.push_back(std::move(entry));
     }
-    return false;
+    return !out.empty();
+}
+
+namespace {
+void hashPlanValue(uint64_t& h, const json& value) {
+    auto mix = [&h](uint64_t v) {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    };
+    if (value.is_null()) {
+        mix(0);
+    } else if (value.is_boolean()) {
+        mix(value.get<bool>() ? 2 : 1);
+    } else if (value.is_number_integer()) {
+        mix(static_cast<uint64_t>(value.get<long long>()) ^ 0x100000001b3ULL);
+    } else if (value.is_number_unsigned()) {
+        mix(value.get<unsigned long long>() ^ 0x100000001b3ULL);
+    } else if (value.is_number_float()) {
+        const double d = value.get<double>();
+        uint64_t bits = 0;
+        std::memcpy(&bits, &d, sizeof(bits));
+        mix(bits ^ 0x9e3779b97f4a7c15ULL);
+    } else if (value.is_string()) {
+        const std::string s = value.get<std::string>();
+        uint64_t sh = 1469598103934665603ULL;
+        for (unsigned char c : s) {
+            sh ^= c;
+            sh *= 1099511628211ULL;
+        }
+        mix(sh);
+    } else if (value.is_array()) {
+        mix(0xA1);
+        for (const json& item : value) hashPlanValue(h, item);
+    } else if (value.is_object()) {
+        mix(0xA2);
+        for (auto it = value.begin(); it != value.end(); ++it) {
+            hashPlanValue(h, json(it.key()));
+            hashPlanValue(h, it.value());
+        }
+    }
+}
+} // namespace
+
+uint64_t clipGraphAudioPlanFingerprint(const Clip& clip, float projectBpm) {
+    uint64_t h = 1469598103934665603ULL;
+    auto mix = [&h](uint64_t v) {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    };
+    auto mixFloat = [&](float f) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof(bits));
+        mix(bits);
+    };
+    mixFloat(projectBpm);
+    mixFloat(clip.speed);
+    mixFloat(clip.bpm_multiplier);
+    mix(static_cast<uint64_t>(clip.transport_mode));
+    mix(static_cast<uint64_t>(clip.direction));
+    mix(static_cast<uint64_t>(clip.play_mode));
+    mixFloat(clip.in_point);
+    mixFloat(clip.out_point);
+    mixFloat(clip.cue_point);
+    mixFloat(clip.pitch);
+    mix(static_cast<uint64_t>(clip.stretch_mode));
+    mixFloat(clip.volume_db);
+    mixFloat(clip.sample_gain_db);
+    mixFloat(clip.pan);
+    mixFloat(clip.av_offset_ms);
+    if (clip.media_secs) {
+        mix(1);
+        mixFloat(static_cast<float>(*clip.media_secs));
+    } else {
+        mix(0);
+    }
+    if (!clipHasSplitMediaGraph(clip)) return h;
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        mix(0x51);
+        mix(static_cast<uint64_t>(node.id));
+        hashPlanValue(h, node.params);
+        if (node.data.is_object()) {
+            const auto edit = node.data.find("audio_edit");
+            if (edit != node.data.end()) hashPlanValue(h, *edit);
+            const auto cues = node.data.find("cue_points");
+            if (cues != node.data.end()) hashPlanValue(h, *cues);
+            const auto secs = node.data.find("media_secs");
+            if (secs != node.data.end()) hashPlanValue(h, *secs);
+        }
+    }
+    return h;
+}
+
+bool clipGraphAudioLane(const Clip& clip, float projectBpm,
+                        syntetika::media::MediaLaneConfig& out) {
+    std::vector<ClipGraphAudioLane> lanes;
+    if (!clipGraphAudioLanes(clip, projectBpm, lanes)) return false;
+    out = lanes.front().lane;
+    return true;
 }
 
 bool clipGraphAudioEdit(const Clip& clip, ClipAudioEdit& out) {
@@ -433,8 +546,54 @@ std::string clipEngineVideoFile(const Clip& clip) {
 }
 
 bool clipEngineHasVideoLane(const Clip& clip) {
-    if (clipHasSplitMediaGraph(clip)) return clipGraphHasVideoLane(clip);
+    if (clipHasSplitMediaGraph(clip)) {
+        if (clipGraphHasVideoLane(clip)) return true;
+        return clipGraphUsesNodeVisuals(clip);
+    }
     return true;
+}
+
+bool clipGraphUsesNodeVisuals(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type == kVideoNodeType || node.type == kLegacyMediaNodeType ||
+            node.type == kAudioNodeType || node.type == kClipOutputType ||
+            node.type == kLegacyOutputType || node.type == "frame")
+            continue;
+        const NodeTypeSpec* spec = findNodeType(node.type);
+        if (spec && spec->domain == NodeDomain::Visual) return true;
+    }
+    return false;
+}
+
+json clipGraphNodeVisualJson(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return json::object();
+    NodeGraph graph = clip.clip_graph->graph;
+    uint32_t outputId = 0;
+    for (NodeGraphNode& node : graph.nodes) {
+        if (node.type == kClipOutputType) {
+            node.type = kLegacyOutputType;
+            outputId = node.id;
+        } else if (node.type == kLegacyOutputType && outputId == 0) {
+            outputId = node.id;
+        }
+    }
+    if (outputId != 0) {
+        std::vector<NodeGraphCable> kept;
+        kept.reserve(graph.cables.size());
+        for (NodeGraphCable& cable : graph.cables) {
+            if (cable.to == outputId) {
+                if (cable.to_port == "audio") continue;
+                if (cable.to_port == "video" || cable.to_port == "in")
+                    cable.to_port = "in";
+                else
+                    continue;
+            }
+            kept.push_back(cable);
+        }
+        graph.cables = std::move(kept);
+    }
+    return graph.toJson();
 }
 
 bool clipNeedsEngineAudio(const Clip& clip) {

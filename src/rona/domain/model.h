@@ -221,6 +221,20 @@ bool clipMuteNativeMediaAudio(const Clip& clip);
 /// Compiles a split ClipGraph into headless Media Core lanes (shared clip transport).
 bool clipGraphToLanes(const Clip& clip, float projectBpm,
                       std::vector<syntetika::media::MediaLaneConfig>& out);
+/// One active audio lane compiled from a split ClipGraph media.audio node, including the
+/// node-owned audio editor shape (ADSR/envelopes/warp map) used by AudioEngine.
+struct ClipGraphAudioLane {
+    uint32_t nodeId = 0;
+    syntetika::media::MediaLaneConfig lane;
+    ClipAudioEdit audioEdit;
+};
+/// Compiles every active (unmuted, file-backed) media.audio node into a lane plan.
+bool clipGraphAudioLanes(const Clip& clip, float projectBpm,
+                         std::vector<ClipGraphAudioLane>& out);
+/// Cheap content fingerprint for the audio-lane compiler output: changes whenever an
+/// audio lane's asset, params, audio edit or clip fallback values change. Used to cache
+/// compiled ClipPlans per clip across ticks.
+uint64_t clipGraphAudioPlanFingerprint(const Clip& clip, float projectBpm);
 /// Returns the active (unmuted, file-backed) audio lane of a split ClipGraph, if any.
 bool clipGraphAudioLane(const Clip& clip, float projectBpm,
                         syntetika::media::MediaLaneConfig& out);
@@ -235,6 +249,13 @@ bool clipGraphAudioEdit(const Clip& clip, ClipAudioEdit& out);
 std::string clipEngineVideoFile(const Clip& clip);
 /// False for audio-only split ClipGraphs so the renderer skips creating an empty video slot.
 bool clipEngineHasVideoLane(const Clip& clip);
+/// True when a split ClipGraph contains visual effect/source nodes beyond the plain
+/// media.video -> clip_output lane, so the video lane must render through the node graph
+/// renderer instead of the direct native media source.
+bool clipGraphUsesNodeVisuals(const Clip& clip);
+/// Derived visual NodeGraph JSON for NodeGraphSource: clip_output becomes output and its
+/// video cable feeds the output texture input; the audio lane is handled by AudioEngine.
+json clipGraphNodeVisualJson(const Clip& clip);
 /// Graph editing commands used by drop targets and Clip Panel cards. They require (or
 /// auto-create via Convert) a split media_graph clip and sync the legacy mirror.
 bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath);

@@ -287,6 +287,7 @@ private:
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
     /// native source muted while the engine owns the sound.
     void syncAudioEngine();
+    void clearClipAudioPlanCache() { clipAudioPlanCache_.clear(); }
     /// Mutes native audio for clips that just left the output, so switching a layer clip
     /// cannot leave the previous clip's audio running.
     void gateNativeAudio();
@@ -697,6 +698,17 @@ private:
     /// allocate a new spec vector and wake the mixer every UI tick.
     uint64_t lastAudioSceneHash_ = 0;
     bool audioSceneHashValid_ = false;
+    /// Per-clip compiled ClipGraph audio-lane plan cache keyed by content fingerprint.
+    /// Reused across UI ticks until an audio node param/asset/audio-edit or clip fallback
+    /// changes, so steady playback does no lane compilation or allocation.
+    struct CachedClipAudioPlan {
+        bool valid = false;
+        uint64_t fingerprint = 0;
+        std::vector<core::ClipGraphAudioLane> lanes;
+    };
+    std::unordered_map<uint64_t, CachedClipAudioPlan> clipAudioPlanCache_;
+    const std::vector<core::ClipGraphAudioLane>& cachedClipAudioLanesLocked(
+        const core::Clip& clip);
     /// Worst video-vs-engine sync error since the last log line, in milliseconds.
     double videoDriftMs_ = 0.0;
     /// Per-clip baseline of the constant OBS pipeline/audio-output offset.

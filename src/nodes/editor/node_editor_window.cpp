@@ -9,6 +9,7 @@
 #include "nodes/modules/audio/shared/syntetika_modules.h"
 #include "rona/platform/midi_output.h"
 #include "nodes/runtime/node_graph_preview.h"
+#include "nodes/runtime/node_graph_source.h"
 #include "nodes/editor/node_editor_window.h"
 #include "rona/ui/svg_live_editor.h"
 
@@ -6526,6 +6527,9 @@ NodeEditorWindow::~NodeEditorWindow() {
 void NodeEditorWindow::closeEvent(QCloseEvent* event) {
     // Persist pan/zoom with the patch even when the user closes without touching a node.
     if (canvas_) canvas_->saveViewport();
+    // Preview-only media decoders must stop when the editor closes; the live output source
+    // keeps its shared feed reference alive independently.
+    render::releaseNodeGraphPreviewFeeds();
     QDialog::closeEvent(event);
 }
 
@@ -6548,7 +6552,13 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
     }
     const QPoint canvasPos = canvas_->mapFrom(this, event->position().toPoint());
     const QPointF dropAt = canvas_->graphPositionAt(canvasPos);
+    // Ctrl/Shift drop (or dropping several audio files at once) adds additional audio
+    // lanes; a plain single drop still replaces the existing lane's asset.
+    const bool addAudioLanes =
+        event->keyboardModifiers().testFlag(Qt::ControlModifier) ||
+        event->keyboardModifiers().testFlag(Qt::ShiftModifier);
     int placed = 0;
+    int audioPlaced = 0;
     uint32_t lastId = 0;
     for (const QUrl& url : event->mimeData()->urls()) {
         if (!url.isLocalFile()) continue;
@@ -6564,14 +6574,16 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
         if (!spec) continue;
 
-        // Node Editor drop replaces the existing media node of that lane instead of adding
-        // a second one that the single-lane runtime would ignore.
+        // Node Editor drop replaces the existing media node of that lane; hold Ctrl/Shift
+        // (or drop multiple audio files) to add extra media.audio mixer lanes.
         core::NodeGraphNode* existing = nullptr;
-        for (core::NodeGraphNode& candidate : canvas_->graph().nodes)
-            if (candidate.type == type.toStdString()) {
-                existing = &candidate;
-                break;
-            }
+        if (!(audio && (addAudioLanes || audioPlaced > 0))) {
+            for (core::NodeGraphNode& candidate : canvas_->graph().nodes)
+                if (candidate.type == type.toStdString()) {
+                    existing = &candidate;
+                    break;
+                }
+        }
         if (existing) {
             existing->params["asset"] = path.toStdString();
             if (audio) existing->params["muted"] = false;
@@ -6587,6 +6599,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             existing->data["view"] = true;
             lastId = existing->id;
             ++placed;
+            if (audio) ++audioPlaced;
             rememberNodeType(type);
             continue;
         }
@@ -6641,6 +6654,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         }
         lastId = id;
         ++placed;
+        if (audio) ++audioPlaced;
         rememberNodeType(type);
     }
     if (placed == 0) {

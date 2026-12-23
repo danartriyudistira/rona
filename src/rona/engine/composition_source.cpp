@@ -588,13 +588,29 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
                                const core::Clip* clip = nullptr) {
     std::string id = sourceId(source);
     if (id.empty()) return nullptr;
+    // Split ClipGraphs with visual effect/source nodes render their video lane through the
+    // node graph renderer so the full visual chain between media.video and clip_output runs.
+    const bool nodeVisuals =
+        clip && core::clipHasSplitMediaGraph(*clip) && core::clipGraphUsesNodeVisuals(*clip);
     // Warped and trimmed-Loop media clips render their picture through RONA's native decoder
     // so the video frames follow the engine's source-time playhead instead of an ffmpeg clock.
-    const bool warpVideo = clip && core::clipVideoFollowsWarp(*clip);
-    const bool engineLoopVideo = clip && core::clipUsesEngineLoopVideo(*clip);
-    if (warpVideo || engineLoopVideo) id = "rona_media";
+    const bool warpVideo = clip && !nodeVisuals && core::clipVideoFollowsWarp(*clip);
+    const bool engineLoopVideo = clip && !nodeVisuals && core::clipUsesEngineLoopVideo(*clip);
+    if (nodeVisuals) id = "rona_nodes";
+    else if (warpVideo || engineLoopVideo) id = "rona_media";
 
-    obs_data_t* settings = buildSourceSettings(source);
+    obs_data_t* settings = nodeVisuals ? obs_data_create() : buildSourceSettings(source);
+    if (nodeVisuals) {
+        const core::json visualGraph = core::clipGraphNodeVisualJson(*clip);
+        const std::string graphJson = visualGraph.dump();
+        obs_data_set_string(settings, "graph", graphJson.c_str());
+        const int width = g_mix && g_mix->comp ? static_cast<int>(g_mix->comp->width) : 1280;
+        const int height = g_mix && g_mix->comp ? static_cast<int>(g_mix->comp->height) : 720;
+        obs_data_set_int(settings, "width", width > 0 ? width : 1280);
+        obs_data_set_int(settings, "height", height > 0 ? height : 720);
+        const double bpm = g_mix && g_mix->comp ? g_mix->comp->bpm : 120.0;
+        obs_data_set_double(settings, "bpm", bpm);
+    }
     if (clip && (id == "ffmpeg_source" || id == "vlc_source" || id == "rona_media")) {
         // Video lane is read directly from the ClipGraph media.video node for converted
         // clips; legacy clips fall back to the source settings file.
@@ -1649,6 +1665,17 @@ void reorderLayers(CompositionStub* ctx) {
 /// rona_media in warp mode; toggling warp changes the key so the decoder is recreated with
 /// the right cadence wiring.
 std::string effectiveSourceKey(const core::Clip& clip) {
+    if (clipHasSplitMediaGraph(clip) && clipGraphUsesNodeVisuals(clip)) {
+        // The node-graph video source identity includes the derived visual graph, so any
+        // node/effect edit recreates the source with the new chain.
+        const std::string graph = clipGraphNodeVisualJson(clip).dump();
+        uint64_t hash = 1469598103934665603ull;
+        for (unsigned char c : graph) {
+            hash ^= c;
+            hash *= 1099511628211ull;
+        }
+        return std::string("rona_nodes|graph|") + std::to_string(hash);
+    }
     if (clipUsesNativeMediaVideo(clip)) {
         // The native video source (warped or trimmed Loop) also depends on the media/proxy file so a proxy
         // becoming ready (or a replaced local_file) recreates the decoder with the new file.
@@ -1794,6 +1821,10 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                 continue;
             }
             if (actual != "rona_media" && update.id == "rona_media") {
+                obs_source_release(source);
+                continue;
+            }
+            if (actual == "rona_nodes" && update.id != "rona_nodes") {
                 obs_source_release(source);
                 continue;
             }
