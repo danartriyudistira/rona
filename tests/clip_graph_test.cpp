@@ -1,4 +1,4 @@
-#include <catch_amalgamated.hpp>
+﻿#include <catch_amalgamated.hpp>
 
 #include <string>
 
@@ -369,8 +369,40 @@ TEST_CASE("ClipGraph lane edit commands add, replace, mute and remove media lane
     clip.clip_graph = clipGraphFromClip(clip);
     REQUIRE(clipHasSplitMediaGraph(clip));
 
-    // Replace the audio lane with a different wav asset; preserve video lane.
+    // Replace the audio lane with a different wav asset; preserve video lane and drop
+    // stale warp markers inherited from the original video/audio file.
     REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/other.wav"));
+    ClipAudioEdit laneEdit;
+    REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+    REQUIRE_FALSE(audioWarpValid(laneEdit));
+    syntetika::media::MediaLaneConfig laneAfterAsset;
+    REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+    REQUIRE_FALSE(laneAfterAsset.policy.warp_valid);
+    REQUIRE(laneAfterAsset.metadata.warpMarkers.empty());
+    {
+        // A warp map stored on the audio node itself is honoured for that lane.
+        for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+            if (node.type != "media.audio") continue;
+            ClipAudioEdit warped;
+            warped.warp_enabled = true;
+            warped.warp_markers = {AudioWarpMarker{0.0, 0.0}, AudioWarpMarker{48000.0, 2.0}};
+            normalizeClipAudioEdit(warped);
+            node.data["audio_edit"] = warped;
+        }
+        REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+        REQUIRE(audioWarpValid(laneEdit));
+        REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+        REQUIRE(laneAfterAsset.policy.warp_valid);
+        REQUIRE(laneAfterAsset.metadata.warpMarkers.size() == 2);
+        // Replacing the audio asset again clears the old lane warp map.
+        REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/replaced.wav"));
+        REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+        REQUIRE_FALSE(audioWarpValid(laneEdit));
+        REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+        REQUIRE_FALSE(laneAfterAsset.policy.warp_valid);
+        // Restore the wav used by the remaining assertions.
+        REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/other.wav"));
+    }
     REQUIRE(clipGraphVideoFile(clip) == "C:/media/Beat 001.mov");
     REQUIRE(clipGraphAudioFile(clip) == "C:/media/other.wav");
     REQUIRE(clipPlaybackAudioFile(clip) == "C:/media/other.wav");

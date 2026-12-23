@@ -240,6 +240,18 @@ void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
     }
 }
 
+ClipAudioEdit audioEditForNode(const NodeGraphNode& node) {
+    ClipAudioEdit edit;
+    if (node.data.is_object()) {
+        const auto it = node.data.find("audio_edit");
+        if (it != node.data.end() && it->is_object()) {
+            edit = it->get<ClipAudioEdit>();
+            normalizeClipAudioEdit(edit);
+        }
+    }
+    return edit;
+}
+
 syntetika::media::PlaybackPolicy policyFromNode(const NodeGraphNode& node, const Clip& clip) {
     syntetika::media::PlaybackPolicy policy;
     policy.speed = std::clamp(nodeFloat(node, "speed", clip.speed), 0.01f, 2.0f);
@@ -256,7 +268,9 @@ syntetika::media::PlaybackPolicy policyFromNode(const NodeGraphNode& node, const
     policy.cue_point = nodeFloat(node, "cue_point", clip.cue_point);
     policy.media_source = !nodeText(node, "asset", {}).empty();
     policy.audio_only = node.type == kAudioNodeType;
-    policy.warp_valid = audioWarpValid(clip.audio_edit);
+    policy.warp_valid = audioWarpValid(node.type == kAudioNodeType
+                                          ? audioEditForNode(node)
+                                          : clip.audio_edit);
     policy.pitch = std::clamp(nodeFloat(node, "pitch", clip.pitch), 0.25f, 4.0f);
     policy.stretch_mode =
         std::clamp(static_cast<int>(std::lround(nodeFloat(node, "stretch_mode", 0.0f))), 0, 2);
@@ -369,12 +383,14 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
         lane.pan = std::clamp(nodeFloat(node, "pan", clip.pan), -1.0f, 1.0f);
         lane.avOffsetMs = std::clamp(nodeFloat(node, "av_offset_ms", clip.av_offset_ms), -200.0f, 200.0f);
         if (kind == syntetika::media::MediaLaneKind::Audio) {
+            const ClipAudioEdit edit = audioEditForNode(node);
+            lane.policy.warp_valid = audioWarpValid(edit);
             lane.metadata.trimInSeconds = lane.policy.in_point >= 0.0f ? lane.policy.in_point : 0.0;
             lane.metadata.trimOutSeconds = lane.policy.out_point > 0.0f ? lane.policy.out_point : -1.0;
-            for (const AudioWarpMarker& marker : clip.audio_edit.warp_markers)
+            for (const AudioWarpMarker& marker : edit.warp_markers)
                 lane.metadata.warpMarkers.push_back(
                     syntetika::media::WarpMarker{marker.source_frame /
-                                                     std::max(1.0, clip.audio_edit.source_sample_rate),
+                                                     std::max(1.0, edit.source_sample_rate),
                                                  marker.beat});
         }
         out.push_back(std::move(lane));
@@ -399,6 +415,15 @@ bool clipGraphAudioLane(const Clip& clip, float projectBpm,
         return true;
     }
     return false;
+}
+
+bool clipGraphAudioEdit(const Clip& clip, ClipAudioEdit& out) {
+    out = ClipAudioEdit{};
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    const NodeGraphNode* node = clipGraphAudioNode(*clip.clip_graph);
+    if (!node) return false;
+    out = audioEditForNode(*node);
+    return true;
 }
 
 std::string clipEngineVideoFile(const Clip& clip) {
@@ -464,6 +489,7 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         if (!cableExists)
             graph.cables.push_back(NodeGraphCable{id, "out", outputId, portName});
     } else {
+        const std::string oldAsset = nodeText(*node, "asset", {});
         if (!node->params.is_object()) node->params = json::object();
         node->params["asset"] = assetPath;
         if (audio) node->params["muted"] = false;
@@ -474,6 +500,11 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         }
         if (!node->data.is_object()) node->data = json::object();
         node->data["source"] = sourceWithAsset(base, assetPath);
+        if (audio && oldAsset != assetPath) {
+            // New audio file: discard warp markers/shape inherited from the previous file
+            // (they would retime the replacement with the wrong beat map).
+            node->data["audio_edit"] = ClipAudioEdit{};
+        }
     }
     syncClipFromClipGraph(clip);
     return true;
@@ -584,8 +615,8 @@ void syncClipGraphFromClip(Clip& clip) {
                 fillMediaParams(*audio, clip, newAsset, true);
                 fillNodeData(*audio, clip, clip.source);
             } else {
-                // Distinct audio source: keep its asset/trim/gain and source settings;
-                // update only shared transport fields and shared payload.
+                // Distinct audio source: keep its asset/trim/gain, audio edit/cues and
+                // source settings; update only shared transport fields and source path.
                 fillSharedMediaParams(*audio, clip);
                 json base = json::object();
                 if (audio->data.is_object()) {
@@ -593,7 +624,9 @@ void syncClipGraphFromClip(Clip& clip) {
                     if (src != audio->data.end() && src->is_object()) base = *src;
                 }
                 const std::string audioAsset = nodeText(*audio, "asset", oldAudioAsset);
-                fillNodeData(*audio, clip, sourceWithAsset(base, audioAsset));
+                if (!audio->data.is_object()) audio->data = json::object();
+                audio->data["source"] = sourceWithAsset(base, audioAsset);
+                audio->data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
             }
         }
         return;

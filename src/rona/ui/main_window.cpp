@@ -9610,8 +9610,17 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
+        // Split-graph audio lanes carry their own audio editor/warp state on the node; the
+        // clip mirror's audio_edit belongs to the video/original file and must not retime a
+        // replacement audio asset with stale warp markers.
+        core::ClipAudioEdit laneAudioEdit;
+        const core::ClipAudioEdit* activeAudioEdit = &item.clip->audio_edit;
+        if (hasGraphAudioLane) {
+            core::clipGraphAudioEdit(*item.clip, laneAudioEdit);
+            activeAudioEdit = &laneAudioEdit;
+        }
         {
-            const core::ClipAudioEdit& edit = item.clip->audio_edit;
+            const core::ClipAudioEdit& edit = *activeAudioEdit;
             spec.adsr = edit.adsr;
             spec.volumeEnvelope = edit.volume_envelope;
             spec.panEnvelope = edit.pan_envelope;
@@ -9655,7 +9664,7 @@ void MainWindow::syncAudioEngine() {
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
         {
-            const core::ClipAudioEdit& edit = item.clip->audio_edit;
+            const core::ClipAudioEdit& edit = *activeAudioEdit;
             const bool warped = core::audioWarpValid(edit) && spec.nativeClipId == 0 &&
                                 !spec.path.empty();
             if (warped) {
