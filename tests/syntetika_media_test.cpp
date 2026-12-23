@@ -5,6 +5,7 @@
 #include "syntetika/media/clip_runtime.h"
 #include "syntetika/media/media_deck.h"
 #include "syntetika/media/playback_policy.h"
+#include "syntetika/media/hap_transcode.h"
 
 using namespace syntetika::media;
 
@@ -451,4 +452,59 @@ TEST_CASE("Syntetika ClipRuntime mixes multiple audio lanes with independent off
     runtime.load({videoLane, a1, a2}, 120.0f);
     REQUIRE(runtime.hasVideo());
     REQUIRE_FALSE(runtime.hasAudio());
+}
+
+TEST_CASE("HAP transcode command builder produces valid MOV HAP presets") {
+    REQUIRE(isHapVideoPath("C:/media/clip.mp4"));
+    REQUIRE(isHapVideoPath("C:/media/clip.MOV"));
+    REQUIRE_FALSE(isHapVideoPath("C:/media/clip.wav"));
+    REQUIRE_FALSE(isHapVideoPath("C:/media/clip.tar.mp3"));
+
+    REQUIRE(hapPresetName(HapPreset::HapQ) == "HAP Q");
+    REQUIRE(hapPresetFormat(HapPreset::HapQ) == "hap_q");
+    REQUIRE(hapPresetFormat(HapPreset::Hap) == "hap");
+    REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::HapQ) ==
+            "C:/media/clip_hapq.mov");
+    REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::Hap) ==
+            "C:/media/clip_hap.mov");
+
+    HapTranscodeOptions options;
+    options.inputPath = "C:/media/clip.mp4";
+    options.outputPath = "C:/media/clip_hapq.mov";
+    options.preset = HapPreset::HapQ;
+    const auto args = buildHapFfmpegArgs(options, "C:/media/clip_hapq.part.mov");
+    auto has = [&](const std::string& value) {
+        return std::find(args.begin(), args.end(), value) != args.end();
+    };
+    REQUIRE(has("-c:v"));
+    REQUIRE(has("hap"));
+    REQUIRE(has("-format"));
+    REQUIRE(has("hap_q"));
+    REQUIRE(has("-compressor"));
+    REQUIRE(has("snappy"));
+    REQUIRE(has("-pix_fmt"));
+    REQUIRE(has("rgba"));
+    REQUIRE(has("-c:a"));
+    REQUIRE(has("aac"));
+    REQUIRE(has("48000"));
+    REQUIRE(has("2"));
+    REQUIRE(has("-progress"));
+    REQUIRE(has("pipe:1"));
+    REQUIRE(has("-movflags"));
+    REQUIRE(has("+faststart"));
+    REQUIRE(has("C:/media/clip.mp4"));
+    REQUIRE(args.back() == "C:/media/clip_hapq.part.mov");
+    REQUIRE(std::find(args.begin(), args.end(), "-vf") != args.end());
+    const auto vf = std::find(args.begin(), args.end(), "-vf");
+    REQUIRE(vf != args.end());
+    REQUIRE(std::next(vf) != args.end());
+    const std::string filter = *std::next(vf);
+    REQUIRE(filter.find("min(1920,iw)") != std::string::npos);
+    REQUIRE(filter.find("min(1080,ih)") != std::string::npos);
+    REQUIRE(filter.find("format=rgba") != std::string::npos);
+    REQUIRE(filter.find("trunc(iw/4)*4") != std::string::npos);
+
+    options.preset = HapPreset::Hap;
+    const auto hapArgs = buildHapFfmpegArgs(options, "C:/media/clip_hap.part.mov");
+    REQUIRE(std::find(hapArgs.begin(), hapArgs.end(), "hap_q") == hapArgs.end());
 }

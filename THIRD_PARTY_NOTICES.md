@@ -21,7 +21,7 @@ texts are bundled in `licenses/` and are also copied into every release package.
   the component upstream pages.
 
 ### FFmpeg
-- Standalone CLI `ffmpeg.exe`: FFmpeg 9.1 essentials build by gyan.dev
+- Standalone CLI `ffmpeg.exe`: FFmpeg 9.1 full build by gyan.dev (includes libsnappy for HAP encoding)
   - License: GPL-3.0 (`licenses/GPL-3.0.txt`, build details in
     `licenses/FFmpeg-BUILD-INFO.txt`)
   - Build page: https://www.gyan.dev/ffmpeg/builds/

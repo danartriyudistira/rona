@@ -37,6 +37,8 @@ for uses outside its intended personal capacity.*
 - **Audio:** volume, pan, mute/solo layer, audio bus, mixing beberapa lane `media.audio`.
 - **Node Editor:** graph visual/audio/MIDI, preview node, undo/redo, copy/paste, palette
   (`Tab`), Convert to Node untuk clip media.
+- **Convert to HAP:** klik kanan clip video ? `Convert to HAP...` untuk mengubah ke MOV
+  HAP Q / HAP yang stabil untuk trim, warp, dan reverse.
 - **Efek:** efek shader clip/layer/composition + modulation.
 - **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
 - **Output:** monitor layar penuh, multi-output, Spout2.

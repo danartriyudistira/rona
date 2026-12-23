@@ -12,7 +12,10 @@ libswresample   7.  6.100 /  7.  6.100
 Exiting with exit code 0
 
 Corresponding source / build information:
-- FFmpeg 9.1 essentials build by gyan.dev (GPLv3 build: --enable-gpl --enable-version3).
+- FFmpeg 9.1 full build by gyan.dev (includes libsnappy for HAP encoding) (GPLv3 build: --enable-gpl --enable-version3).
   Build page: https://www.gyan.dev/ffmpeg/builds/
   Upstream source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
   RONA downloads this exact package and verifies the ffmpeg.exe SHA-256 in scripts/fetch-ffmpeg.ps1.
+
+Build variant: full (required for HAP encoder via libsnappy).
+SHA-256 (ffmpeg.exe): 3AB4A9C404504EBFF6662D6A48661DB952F88EE7FB7D5949A711CAD7A763B2CF

@@ -74,6 +74,29 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
 5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
 
+## Convert to HAP (disarankan untuk trim/warp/reverse)
+
+Untuk video yang akan sering di-trim, di-warp, di-reverse, atau diubah tempo, format paling
+stabil di RONA adalah **MOV + HAP Q** (atau **HAP** untuk file lebih kecil).
+
+1. Klik kanan cell clip video ? **Convert to HAP...**
+2. Pilih preset:
+   - **HAP Q ? Standard (Recommended):** kualitas lebih baik, file lebih besar.
+   - **HAP ? Performance:** file lebih kecil.
+3. Tentukan lokasi output `.mov` (default di folder file asli dengan suffix `_hapq` /
+   `_hap`).
+4. Klik **Convert**. Proses berjalan di background dengan progress dan tombol Cancel.
+5. Setelah selesai, clip otomatis memakai file HAP; trim, cue, warp, envelope, dan ADSR
+   tetap dipertahankan. File asli tidak dihapus.
+
+Catatan:
+- File HAP berukuran besar; gunakan SSD/NVMe dan pastikan ruang disk cukup.
+- Video > 1920?1080 di-downscale ke 1080p; audio dikonversi ke AAC 48 kHz stereo.
+- HAP Alpha belum tersedia di menu ini karena output RONA saat ini SDR 8-bit.
+- RONA tidak membuat proxy H.264 tambahan untuk file HAP (sudah intra-frame).
+- `ffmpeg.exe` yang dibundel harus build full (dengan `libsnappy`) agar encoder HAP
+  tersedia; script `scripts/fetch-ffmpeg.ps1` sudah mem-pin build tersebut.
+
 ## Output eksternal
 
 - Fullscreen output: gunakan tombol/menu output layar di monitor atau menu View.

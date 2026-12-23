@@ -24,7 +24,10 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QFontDatabase>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFrame>
+#include <QProgressDialog>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -101,6 +104,8 @@
 #include "rona/project/project.h"
 #include "rona/domain/transform.h"
 #include "media/proxy.h"
+#include "media/hap_convert.h"
+#include "syntetika/media/hap_transcode.h"
 #include "rona/platform/external_control.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/dashboard_server.h"
@@ -7107,6 +7112,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     bool canSavePreset = false;
     bool hasClipGraph = false;
     bool canConvertToNode = false;
+    bool canConvertHap = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7134,6 +7140,13 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                             (sourceId == "browser_source" && codePage);
             hasClipGraph = clips[column]->clip_graph.has_value();
             canConvertToNode = !hasClipGraph && core::clipCanConvertToNode(*clips[column]);
+            const std::string videoFile = core::clipEngineVideoFile(*clips[column]);
+            const bool mediaSource = sourceId == "ffmpeg_source" || sourceId == "vlc_source" ||
+                                     sourceId == "rona_media" ||
+                                     clips[column]->source.value("type", std::string()) == "video";
+            canConvertHap = mediaSource && !videoFile.empty() &&
+                            syntetika::media::isHapVideoPath(videoFile) &&
+                            !core::isAudioOnlyMediaFile(videoFile);
         }
     }
 
@@ -7245,6 +7258,14 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         connect(convertAct, &QAction::triggered, this, [this, layer, column] {
             convertClipToNode(layer, column);
         });
+    }
+    if (canConvertHap) {
+        QAction* hapAct = menu.addAction(QStringLiteral("Convert to HAP..."));
+        hapAct->setToolTip(QStringLiteral(
+            "Convert this video to MOV + HAP Q/HAP for stable trim, warp and reverse. "
+            "Original file is kept."));
+        connect(hapAct, &QAction::triggered, this,
+                [this, layer, column] { convertClipToHap(layer, column); });
     }
     QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visualâ€¦"));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
@@ -10991,6 +11012,9 @@ void MainWindow::scheduleTrimSnap() {
 void MainWindow::ensureProxyForClip(uint64_t clipId, const std::string& path) {
     if (clipId == 0 || path.empty()) return;
     if (isAudioFile(QString::fromStdString(path))) return;
+    // HAP is already intra-frame; a keyframe-dense H.264 proxy would only waste CPU/disk
+    // and throw away the HAP playback benefit.
+    if (media::HapConvertJob::isHapVideoFile(path)) return;
     if (status_) setStatusNotice(QStringLiteral("Building proxy for clip %1...").arg(clipId), 2.0);
     const QPointer<MainWindow> guard(this);
     const uint64_t token = proxyToken_;
@@ -12201,6 +12225,268 @@ bool MainWindow::convertClipToNode(int layer, int column) {
         QStringLiteral("Converted to node composition. Right-click the cell -> Edit Nodes."),
         3.0);
     return true;
+}
+
+void MainWindow::convertClipToHap(int layer, int column) {
+    std::string sourcePath;
+    uint64_t clipId = 0;
+    double duration = 0.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        const core::Clip& clip = *clips[column];
+        const std::string sid = clip.source.value("id", std::string());
+        const std::string type = clip.source.value("type", std::string());
+        const bool mediaSource =
+            sid == "ffmpeg_source" || sid == "vlc_source" || sid == "rona_media" ||
+            type == "video";
+        sourcePath = core::clipEngineVideoFile(clip);
+        if (!mediaSource || sourcePath.empty() ||
+            !syntetika::media::isHapVideoPath(sourcePath) ||
+            core::isAudioOnlyMediaFile(sourcePath))
+            return;
+        clipId = clip.id;
+        duration = clip.media_secs.value_or(clip.duration.value_or(0.0));
+    }
+    const QString ffmpeg = media::HapConvertJob::ffmpegExecutable();
+    if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("ffmpeg.exe tidak ditemukan di samping rona.exe."));
+        return;
+    }
+    if (media::HapConvertJob::isHapVideoFile(sourcePath)) {
+        QMessageBox::information(
+            this, QStringLiteral("Convert to HAP"),
+            QStringLiteral("File video clip ini sudah memakai codec HAP. Konversi ulang "
+                           "tetap bisa dilakukan untuk mengganti preset/ukuran."));
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Convert to HAP"));
+    dialog.setMinimumWidth(560);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout();
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(8);
+    auto* presetCombo = new QComboBox(&dialog);
+    presetCombo->addItem(QStringLiteral("HAP Q \u2014 Standard (Recommended)"),
+                         static_cast<int>(syntetika::media::HapPreset::HapQ));
+    presetCombo->addItem(QStringLiteral("HAP \u2014 Performance (smaller file)"),
+                         static_cast<int>(syntetika::media::HapPreset::Hap));
+    auto* outputEdit = new QLineEdit(&dialog);
+    auto* browse = new QPushButton(QStringLiteral("Browse..."), &dialog);
+    auto* outputRow = new QHBoxLayout();
+    outputRow->addWidget(outputEdit, 1);
+    outputRow->addWidget(browse);
+    form->addRow(QStringLiteral("Preset"), presetCombo);
+    form->addRow(QStringLiteral("Output MOV"), outputRow);
+    layout->addLayout(form);
+    auto* info = new QLabel(
+        QStringLiteral("Sumber: %1\nOriginal tidak dihapus. HAP membuat file lebih besar; "
+                       "gunakan SSD/NVMe. Resolusi > 1920\u00d71080 di-downscale ke 1080p, "
+                       "audio 48 kHz stereo AAC.")
+            .arg(QFileInfo(QString::fromStdString(sourcePath)).fileName()),
+        &dialog);
+    info->setWordWrap(true);
+    info->setStyleSheet(ui::themedCss(QStringLiteral("color:#9AA4B2;font-size:11px;")));
+    layout->addWidget(info);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Convert"));
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    auto currentPreset = [&]() {
+        return static_cast<syntetika::media::HapPreset>(
+            presetCombo->currentData().toInt());
+    };
+    QString lastDefault = QString::fromStdString(
+        syntetika::media::makeHapOutputPath(sourcePath, currentPreset()));
+    outputEdit->setText(lastDefault);
+    QPointer<QLineEdit> outputGuard(outputEdit);
+    connect(presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+            [&] {
+                if (!outputGuard) return;
+                const QString nextDefault = QString::fromStdString(
+                    syntetika::media::makeHapOutputPath(sourcePath, currentPreset()));
+                if (outputGuard->text().trimmed().isEmpty() ||
+                    outputGuard->text() == lastDefault)
+                    outputGuard->setText(nextDefault);
+                lastDefault = nextDefault;
+            });
+    connect(browse, &QPushButton::clicked, &dialog, [&] {
+        QString path = QFileDialog::getSaveFileName(
+            &dialog, QStringLiteral("Save HAP movie"), outputEdit->text(),
+            QStringLiteral("QuickTime HAP (*.mov)"));
+        if (!path.isEmpty()) outputEdit->setText(path);
+    });
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QString outputPath = outputEdit->text().trimmed();
+    if (outputPath.isEmpty()) return;
+    if (!outputPath.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive))
+        outputPath += QStringLiteral(".mov");
+    const QString inputQ = QString::fromStdString(sourcePath);
+    if (QFileInfo(outputPath).absoluteFilePath().compare(QFileInfo(inputQ).absoluteFilePath(),
+                                                        Qt::CaseInsensitive) == 0) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("Output tidak boleh sama dengan file input."));
+        return;
+    }
+    if (QFileInfo::exists(outputPath)) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Convert to HAP"),
+            QStringLiteral("File output sudah ada:\n%1\nTimpa?").arg(outputPath));
+        if (answer != QMessageBox::Yes) return;
+    }
+
+    syntetika::media::HapTranscodeOptions options;
+    options.inputPath = sourcePath;
+    options.outputPath = outputPath.toStdString();
+    options.preset = currentPreset();
+
+    auto* job = new media::HapConvertJob(options, duration, this);
+    auto* progress = new QProgressDialog(
+        QStringLiteral("Mengonversi %1 ke %2...")
+            .arg(QFileInfo(inputQ).fileName(),
+                 QString::fromStdString(syntetika::media::hapPresetName(options.preset))),
+        QStringLiteral("Cancel"), 0, 100, this);
+    progress->setWindowTitle(QStringLiteral("Convert to HAP"));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->setValue(0);
+    connect(progress, &QProgressDialog::canceled, job, [job] { job->cancel(); });
+    job->onProgress = [progress, duration, inputQ, options](double seconds,
+                                                            bool knownDuration) {
+        if (!progress) return;
+        if (!knownDuration || duration <= 0.0) {
+            progress->setRange(0, 0);
+            return;
+        }
+        if (progress->maximum() == 0) progress->setRange(0, 100);
+        const double fraction = std::clamp(seconds / duration, 0.0, 1.0);
+        progress->setValue(static_cast<int>(std::lround(fraction * 100.0)));
+        progress->setLabelText(
+            QStringLiteral("Mengonversi %1 ke %2... %3%")
+                .arg(QFileInfo(inputQ).fileName(),
+                     QString::fromStdString(syntetika::media::hapPresetName(options.preset)))
+                .arg(static_cast<int>(std::lround(fraction * 100.0))));
+    };
+    job->onFinished = [this, job, progress, layer, column, clipId](bool ok,
+                                                                   const std::string& error,
+                                                                   const std::string& output) {
+        if (progress) {
+            progress->close();
+            progress->deleteLater();
+        }
+        if (job) job->deleteLater();
+        if (ok) {
+            applyConvertedHapAsset(layer, column, clipId, output);
+            setStatusNotice(QStringLiteral("Converted to HAP: %1")
+                                .arg(QFileInfo(QString::fromStdString(output)).fileName()),
+                            5.0);
+        } else if (error == "Dibatalkan") {
+            setStatusNotice(QStringLiteral("Konversi HAP dibatalkan"), 3.0);
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                                 QString::fromStdString(error));
+        }
+    };
+    progress->show();
+    job->start();
+}
+
+void MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+                                        const std::string& newPath) {
+    if (clipId == 0 || newPath.empty()) return;
+    bool found = false;
+    bool sendUpdate = false;
+    render::SourceUpdate update;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto patchClip = [&](core::Clip& clip) -> bool {
+            if (clip.id != clipId) return false;
+            const core::json oldSource = clip.source;
+            if (clip.clip_graph && core::clipHasSplitMediaGraph(clip)) {
+                if (!core::clipGraphSetMediaAsset(clip, false, newPath)) return false;
+            } else {
+                if (!clip.source.is_object()) clip.source = core::json::object();
+                if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
+                    clip.source["settings"]["local_file"] = newPath;
+                } else {
+                    clip.source["path"] = newPath;
+                }
+                if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+            }
+            const std::string sourceType = clip.source.value("type", std::string());
+            std::string sourceId = clip.source.value("id", std::string());
+            // Legacy `type: video` clips have no `id` but are rendered through ffmpeg_source.
+            if (sourceId.empty() && sourceType == "video") sourceId = "ffmpeg_source";
+            if (!sourceId.empty() &&
+                (clip.source != oldSource || sourceId == "ffmpeg_source")) {
+                core::json settings = clip.source.contains("settings") &&
+                                              clip.source["settings"].is_object()
+                                          ? clip.source["settings"]
+                                          : core::json::object();
+                settings["local_file"] = newPath;
+                settings["bpm"] = comp_.bpm;
+                settings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
+                update.clip_id = clipId;
+                update.id = sourceId;
+                update.settings = std::move(settings);
+                sendUpdate = true;
+            }
+            if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = clip;
+            return true;
+        };
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+            auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                clips[column]->id == clipId)
+                found = patchClip(*clips[column]);
+        }
+        if (!found) {
+            for (core::Layer& lay : comp_.layers) {
+                for (auto& slot : lay.clips) {
+                    if (slot && patchClip(*slot)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+        }
+        if (!found) {
+            for (core::Deck& deck : comp_.decks) {
+                for (auto& columnSlots : deck.clips) {
+                    for (auto& slot : columnSlots) {
+                        if (slot && patchClip(*slot)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (found) break;
+            }
+        }
+    }
+    if (!found) return;
+    render::setProxy(clipId, "");
+    if (sendUpdate) render::sendSourceUpdate(mix_, std::move(update));
+    videoSync_.erase(clipId);
+    speedChangedAt_.erase(clipId);
+    speedBefore_.erase(clipId);
+    refreshGrid();
+    applyPreviewSource();
+    refreshAudioClipPanel();
+    rebuildInspector();
+    commitUndo(true);
 }
 
 bool MainWindow::editConvertedClip(int layer, int column,

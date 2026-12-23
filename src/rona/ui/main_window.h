@@ -333,6 +333,11 @@ private:
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);
+    /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg.exe and
+    /// swap the clip's video asset while preserving trim/cue/warp/audio edit state.
+    void convertClipToHap(int layer, int column);
+    void applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+                                const std::string& newPath);
     /// Applies an edit to a converted split-clip graph, syncs the legacy mirror and pushes
     /// the resulting source/media updates. Returns false when the clip is not converted.
     bool editConvertedClip(int layer, int column,
