@@ -13783,13 +13783,16 @@ void MainWindow::buildMediaClipPanel(
             QStringLiteral("QToolButton{padding:2px 6px;font-size:10px;}"));
         auto* snapGridBox = new QComboBox(clipBody_);
         snapGridBox->setObjectName(QStringLiteral("trimBpmGrid"));
+        snapGridBox->addItem(QStringLiteral("1/32 beat"), 0.03125);
+        snapGridBox->addItem(QStringLiteral("1/16 beat"), 0.0625);
+        snapGridBox->addItem(QStringLiteral("1/8 beat"), 0.125);
         snapGridBox->addItem(QStringLiteral("1/4 beat"), 0.25);
         snapGridBox->addItem(QStringLiteral("1/2 beat"), 0.5);
         snapGridBox->addItem(QStringLiteral("1 beat"), 1.0);
         snapGridBox->addItem(QStringLiteral("2 beats"), 2.0);
         snapGridBox->addItem(QStringLiteral("1 bar (4)"), 4.0);
         {
-            int best = 2;
+            int best = 0;
             double bestDiff = 1e9;
             for (int i = 0; i < snapGridBox->count(); ++i) {
                 const double diff = std::fabs(snapGridBox->itemData(i).toDouble() - trimSnapBeats_);

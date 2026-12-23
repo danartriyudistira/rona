@@ -1319,13 +1319,16 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         "the beat grid, Out snaps to whole beats from In. Hold Alt while dragging to bypass."));
     snapGridCombo_ = new QComboBox(this);
     snapGridCombo_->setObjectName(QStringLiteral("audioTrimBpmGrid"));
+    snapGridCombo_->addItem(QStringLiteral("1/32 bt"), 0.03125);
+    snapGridCombo_->addItem(QStringLiteral("1/16 bt"), 0.0625);
+    snapGridCombo_->addItem(QStringLiteral("1/8 bt"), 0.125);
     snapGridCombo_->addItem(QStringLiteral("1/4 bt"), 0.25);
     snapGridCombo_->addItem(QStringLiteral("1/2 bt"), 0.5);
     snapGridCombo_->addItem(QStringLiteral("1 beat"), 1.0);
     snapGridCombo_->addItem(QStringLiteral("2 beats"), 2.0);
     snapGridCombo_->addItem(QStringLiteral("1 bar"), 4.0);
     {
-        int best = 2;
+        int best = 0;
         double bestDiff = 1e9;
         for (int i = 0; i < snapGridCombo_->count(); ++i) {
             const double diff = std::fabs(snapGridCombo_->itemData(i).toDouble() - snapBeats_);
@@ -2097,7 +2100,7 @@ void AudioClipPanel::setTrimSnap(bool enabled, double beats) {
     }
     if (snapGridCombo_) {
         const QSignalBlocker block(snapGridCombo_);
-        int best = 2;
+        int best = 0;
         double bestDiff = 1e9;
         for (int i = 0; i < snapGridCombo_->count(); ++i) {
             const double diff = std::fabs(snapGridCombo_->itemData(i).toDouble() - snapBeats_);
