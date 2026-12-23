@@ -3889,3 +3889,9 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
   engine loops sample-accurately (`TransportClock` folds the overshoot) and the picture
   follows the same source-time playhead, so repeated loops no longer drift off-beat.
   Untrimmed native loops keep the OBS looping fast path. Warped clips keep the warp path.
+
+- The **Audio Clip Editor** tab shares the same **BPM Snap** toggle + grid selector in its
+  header (state is synced with the Clip Transport controls). With snap on, dragging the
+  waveform trim brackets (Sample mode) snaps In to the beat grid and Out to whole beats
+  from In; the Warp page's play-start/play-end brackets snap to the beat grid and whole
+  beat spans; typed In/Out values snap the same way. Hold Alt while dragging to bypass.

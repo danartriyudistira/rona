@@ -74,11 +74,16 @@ public:
 
     void setContext(const Context& ctx);
     void setPlayhead(double seconds, bool playing);
+    /// BPM snap for the audio editor: trim In/Out brackets (Sample/Warp) and the warped
+    /// loop window snap to the beat grid so loop lengths stay whole beats.
+    void setTrimSnap(bool enabled, double beats);
 
     uint64_t currentClipId() const { return ctx_.clipId; }
 
     // Wired by MainWindow. `commitUndo` is true at the end of a gesture / discrete edit.
     std::function<void(uint64_t clipId, const Edit& edit, bool commitUndo)> onEdit;
+    /// Fired when the audio editor's own BPM Snap toggle / grid selector changes.
+    std::function<void(bool enabled, double beats)> onTrimSnapChanged;
 
 private:
     struct LoadResult {
@@ -168,6 +173,11 @@ private:
     QPushButton* modeEnvelopeBtn_ = nullptr;
     QPushButton* modeAdsrBtn_ = nullptr;
     QPushButton* modeWarpBtn_ = nullptr;
+    // Shared trim snap state (kept in sync with the Clip panel Transport controls).
+    bool snapEnabled_ = true;
+    double snapBeats_ = 1.0;
+    QPushButton* snapToggleBtn_ = nullptr;
+    QComboBox* snapGridCombo_ = nullptr;
     QScrollBar* hScroll_ = nullptr;
     QStackedWidget* sidebarStack_ = nullptr;
     QDoubleSpinBox* inSpin_ = nullptr;
