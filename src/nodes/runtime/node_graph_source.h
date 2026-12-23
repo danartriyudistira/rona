@@ -22,4 +22,9 @@ void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip);
 /// AudioEngine mixer owns node graph rendering this replaces the OBS source fader/balance.
 void setNodeGraphAudioLevels(void* source, float gain, float pan, bool active);
 
+/// Drops decoded video frame feeds held by the Node Editor preview pool. Called when the
+/// editor closes so preview-only decoders stop immediately; live output sources keep their
+/// own reference through the shared feed registry.
+void releaseNodeGraphPreviewFeeds();
+
 } // namespace rona::render

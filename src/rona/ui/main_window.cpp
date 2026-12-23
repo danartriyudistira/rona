@@ -9225,6 +9225,20 @@ void MainWindow::gateNativeAudio() {
     lastOutputClipIds_ = std::move(activeIds);
 }
 
+const std::vector<core::ClipGraphAudioLane>& MainWindow::cachedClipAudioLanesLocked(
+    const core::Clip& clip) {
+    static const std::vector<core::ClipGraphAudioLane> empty;
+    if (!core::clipHasSplitMediaGraph(clip)) return empty;
+    const uint64_t fingerprint = core::clipGraphAudioPlanFingerprint(clip, comp_.bpm);
+    CachedClipAudioPlan& entry = clipAudioPlanCache_[clip.id];
+    if (!entry.valid || entry.fingerprint != fingerprint) {
+        entry.valid = true;
+        entry.fingerprint = fingerprint;
+        core::clipGraphAudioLanes(clip, comp_.bpm, entry.lanes);
+    }
+    return entry.lanes;
+}
+
 void MainWindow::syncAudioEngine() {
 #if defined(RONA_HAVE_OBS)
     auto& engine = render::AudioEngine::instance();
@@ -9247,9 +9261,11 @@ void MainWindow::syncAudioEngine() {
         int layerIndex = -1;
         bool routeToLayerFx = false;
         int directOutputPair = -1;
-        /// Compiled media.audio lane for split ClipGraphs, computed once per tick.
+        /// Compiled media.audio lanes for split ClipGraphs (cached per clip content).
         bool hasGraphAudio = false;
-        syntetika::media::MediaLaneConfig graphAudioLane;
+        const std::vector<core::ClipGraphAudioLane>* graphAudioLanes = nullptr;
+        float layerGainAudio = 1.0f;
+        float layerGainPan = 0.0f;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -9332,32 +9348,32 @@ void MainWindow::syncAudioEngine() {
                     break;
                 }
             }
+            const auto& graphAudioLanes = cachedClipAudioLanesLocked(*slot);
+            const bool hasGraphAudio = !graphAudioLanes.empty();
             if (!core::isPureMidiClipSource(slot->source) &&
                  !slot->midi_clip.mute_media_audio &&
                  (nativeMedia || engineAudio || directPair >= 0 || forceStretch ||
                   layerHasActiveFx || core::clipNeedsStretch(*slot, comp_.bpm) ||
-                  core::clipNeedsPreciseTrimLoop(*slot) ||
-                  core::clipGraphHasAudioLane(*slot) ||
+                  core::clipNeedsPreciseTrimLoop(*slot) || hasGraphAudio ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
                  // Sample gain is applied only to the clip's own audio voice, never to the
                  // layer gain that also feeds the layer's MIDI instrument track.
                  float pendingVolume =
                      gain.audio * core::sampleGainLinear(slot->sample_gain_db);
                  float pendingPan = gain.pan;
-                 syntetika::media::MediaLaneConfig audioLane;
-                 const bool hasGraphAudio = core::clipGraphAudioLane(*slot, comp_.bpm, audioLane);
                  if (hasGraphAudio) {
-                     // Split ClipGraph: apply the media.audio node's own clip gain/pan
-                     // (layer/bus/master gains from layerGain stay untouched).
+                     // Split ClipGraph: the first media.audio node feeds the diagnostic
+                     // pending volume/pan; each lane is compiled separately below.
+                     const auto& firstLane = graphAudioLanes.front();
                      const float mirrorClipGain =
                          std::pow(10.0f, std::clamp(slot->volume_db, -60.0f, 12.0f) / 20.0f);
                      const float nodeClipGain =
-                         std::pow(10.0f, std::clamp(audioLane.volumeDb, -60.0f, 12.0f) / 20.0f);
+                         std::pow(10.0f, std::clamp(firstLane.lane.volumeDb, -60.0f, 12.0f) / 20.0f);
                      pendingVolume =
                          (mirrorClipGain > 1e-6f ? gain.audio * (nodeClipGain / mirrorClipGain)
                                                  : gain.audio * nodeClipGain) *
-                         core::sampleGainLinear(audioLane.sampleGainDb);
-                     pendingPan = std::clamp(gain.pan - slot->pan + audioLane.pan, -1.0f, 1.0f);
+                         core::sampleGainLinear(firstLane.lane.sampleGainDb);
+                     pendingPan = std::clamp(gain.pan - slot->pan + firstLane.lane.pan, -1.0f, 1.0f);
                  }
                  Pending entry;
                  entry.clip = &*slot;
@@ -9368,7 +9384,9 @@ void MainWindow::syncAudioEngine() {
                  entry.routeToLayerFx = layerHasActiveFx;
                  entry.directOutputPair = directPair;
                  entry.hasGraphAudio = hasGraphAudio;
-                 entry.graphAudioLane = std::move(audioLane);
+                 entry.graphAudioLanes = hasGraphAudio ? &graphAudioLanes : nullptr;
+                 entry.layerGainAudio = gain.audio;
+                 entry.layerGainPan = gain.pan;
                  pending.push_back(std::move(entry));
             }
         }
@@ -9642,19 +9660,100 @@ void MainWindow::syncAudioEngine() {
     const double observedAt = render::AudioEngine::nowSeconds();
     const bool transportPaused = transportPaused_;
     std::vector<render::AudioClipSpec> specs;
-    specs.reserve(pending.size());
+    specs.reserve(pending.size() + 4);
+    auto buildGraphLaneSpec = [&](const Pending& item,
+                                  const core::ClipGraphAudioLane& graphLane) {
+        const core::Clip& clip = *item.clip;
+        render::AudioClipSpec spec;
+        spec.clipId = clip.id;
+        spec.voiceId = (clip.id << 32) | static_cast<uint64_t>(graphLane.nodeId);
+        if (spec.voiceId == 0) spec.voiceId = clip.id << 32 | 1ULL;
+        spec.generation = item.generation;
+        spec.path = graphLane.lane.asset.path;
+        if (spec.path.empty()) return;
+        spec.layerIndex = item.layerIndex;
+        spec.routeToLayerFx = item.routeToLayerFx;
+        spec.directOutputPair = item.directOutputPair;
+
+        const syntetika::media::PlaybackPolicy& policy = graphLane.lane.policy;
+        const double duration = clip.media_secs.value_or(0.0);
+        spec.rate = syntetika::media::playbackRate(policy, comp_.bpm);
+        if (policy.transport_mode == syntetika::media::kTransportManual) spec.rate = 0.0f;
+        if (policy.direction == 2 || transportPaused) spec.rate = 0.0f;
+        spec.position = syntetika::media::playStartSeconds(policy, duration);
+        spec.in = syntetika::media::trimInSeconds(policy, duration);
+        spec.out = policy.out_point > 0.0f ? static_cast<double>(policy.out_point) : 0.0;
+        spec.direction = policy.direction == 1 ? -1 : 1;
+        spec.pitch = policy.pitch;
+        spec.avOffsetMs = static_cast<int>(std::lround(graphLane.lane.avOffsetMs));
+        spec.clockMode = static_cast<int>(syntetika::media::clockModeFor(policy.play_mode));
+        spec.startDelaySeconds = std::max(0.0, graphLane.lane.offsetSeconds);
+
+        // Split ClipGraph: apply the media.audio node's own clip gain/pan while keeping the
+        // layer/bus/master gains from layerGain untouched.
+        const float mirrorClipGain =
+            std::pow(10.0f, std::clamp(clip.volume_db, -60.0f, 12.0f) / 20.0f);
+        const float nodeClipGain =
+            std::pow(10.0f, std::clamp(graphLane.lane.volumeDb, -60.0f, 12.0f) / 20.0f);
+        spec.volume =
+            (mirrorClipGain > 1e-6f
+                 ? item.layerGainAudio * (nodeClipGain / mirrorClipGain)
+                 : item.layerGainAudio * nodeClipGain) *
+            core::sampleGainLinear(graphLane.lane.sampleGainDb);
+        spec.pan = std::clamp(item.layerGainPan - clip.pan + graphLane.lane.pan, -1.0f, 1.0f);
+
+        const core::ClipAudioEdit& edit = graphLane.audioEdit;
+        spec.adsr = edit.adsr;
+        spec.volumeEnvelope = edit.volume_envelope;
+        spec.panEnvelope = edit.pan_envelope;
+        const double trimSeconds =
+            spec.out > 0.0 ? std::max(0.0, spec.out - spec.in)
+                           : std::max(0.0, duration - spec.in);
+        spec.clipLengthBeats = edit.clip_length_beats > 0.0
+                                   ? edit.clip_length_beats
+                                   : trimSeconds * static_cast<double>(comp_.bpm) / 60.0;
+        if (qEnvironmentVariableIsSet("RONA_AUDIO_RATE"))
+            spec.rate = qEnvironmentVariable("RONA_AUDIO_RATE").toFloat();
+
+        const bool warped = core::audioWarpValid(edit);
+        if (warped) {
+            spec.warpEnabled = true;
+            spec.warpMode = edit.warp_mode.empty() ? "stretch" : edit.warp_mode;
+            spec.warpMarkers = edit.warp_markers;
+            spec.warpPlayStart = std::max(0.0, edit.warp_play_start);
+            spec.warpPlayEnd = core::audioWarpPlayEnd(edit);
+            spec.warpBeats = edit.warp_markers.back().beat;
+            spec.projectBpm = std::clamp(static_cast<double>(comp_.bpm), 1.0, 400.0);
+            spec.warpPitch = policy.pitch;
+            const double playBeats = std::max(0.05, spec.warpPlayEnd - spec.warpPlayStart);
+            spec.clipLengthBeats = playBeats;
+            spec.rate = (policy.transport_mode == syntetika::media::kTransportManual ||
+                         policy.direction == 2 || transportPaused)
+                            ? 0.0f
+                            : 1.0f;
+            spec.in = 0.0;
+            spec.out = playBeats * 60.0 / spec.projectBpm;
+            const double startSource = syntetika::media::playStartSeconds(policy, duration);
+            const double cacheStart = core::audioWarpCacheSecondsAtSource(
+                edit.warp_markers, spec.warpPlayStart, spec.warpPlayEnd, spec.projectBpm,
+                startSource, 48000.0);
+            spec.position = std::clamp(cacheStart, 0.0, spec.out);
+            spec.pitch = 1.0f; // clip pitch is baked into the warp cache
+        }
+        specs.push_back(std::move(spec));
+    };
+
     for (const Pending& item : pending) {
+        if (item.hasGraphAudio && item.graphAudioLanes) {
+            for (const core::ClipGraphAudioLane& lane : *item.graphAudioLanes)
+                buildGraphLaneSpec(item, lane);
+            continue;
+        }
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        const syntetika::media::MediaLaneConfig& graphAudioLane = item.graphAudioLane;
-        const bool splitGraph = core::clipHasSplitMediaGraph(*item.clip);
-        const bool hasGraphAudioLane = splitGraph && item.hasGraphAudio;
-        if (splitGraph && !hasGraphAudioLane) continue; // muted or video-only split graph
-        spec.path = hasGraphAudioLane ? graphAudioLane.asset.path
-                                      : core::clipPlaybackAudioFile(*item.clip);
-        if (!splitGraph &&
-            item.clip->source.value("id", std::string()) == "rona_media" &&
+        spec.path = core::clipPlaybackAudioFile(*item.clip);
+        if (item.clip->source.value("id", std::string()) == "rona_media" &&
             !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
             // Warped clips always use the file audio cache so the warp map can be built.
@@ -9688,15 +9787,7 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
-        // Split-graph audio lanes carry their own audio editor/warp state on the node; the
-        // clip mirror's audio_edit belongs to the video/original file and must not retime a
-        // replacement audio asset with stale warp markers.
-        core::ClipAudioEdit laneAudioEdit;
         const core::ClipAudioEdit* activeAudioEdit = &item.clip->audio_edit;
-        if (hasGraphAudioLane) {
-            core::clipGraphAudioEdit(*item.clip, laneAudioEdit);
-            activeAudioEdit = &laneAudioEdit;
-        }
         {
             const core::ClipAudioEdit& edit = *activeAudioEdit;
             spec.adsr = edit.adsr;
@@ -9719,26 +9810,6 @@ void MainWindow::syncAudioEngine() {
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
         spec.clockMode = static_cast<int>(item.clip->play_mode);
-        if (hasGraphAudioLane) {
-            // Media Core lane policy is authoritative for the converted audio node:
-            // asset, trim/cue, speed/BPM rate, direction, pitch, clock mode and A/V offset.
-            const syntetika::media::PlaybackPolicy& policy = graphAudioLane.policy;
-            const double duration = item.clip->media_secs.value_or(0.0);
-            spec.rate = syntetika::media::playbackRate(policy, comp_.bpm);
-            if (policy.transport_mode == syntetika::media::kTransportManual) spec.rate = 0.0f;
-            if (policy.direction == 2 || transportPaused) spec.rate = 0.0f;
-            spec.position = syntetika::media::playStartSeconds(policy, duration);
-            spec.in = syntetika::media::trimInSeconds(policy, duration);
-            spec.out = policy.out_point > 0.0f
-                           ? static_cast<double>(policy.out_point)
-                           : 0.0;
-            spec.direction = policy.direction == 1 ? -1 : 1;
-            spec.pitch = policy.pitch;
-            spec.avOffsetMs = static_cast<int>(std::lround(graphAudioLane.avOffsetMs));
-            spec.clockMode = static_cast<int>(
-                syntetika::media::clockModeFor(policy.play_mode));
-            spec.startDelaySeconds = std::max(0.0, graphAudioLane.offsetSeconds);
-        }
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
@@ -9800,6 +9871,7 @@ void MainWindow::syncAudioEngine() {
     for (const render::AudioClipSpec& spec : specs) {
         if (engine.status(spec.clipId).pending) pendingAny = true;
         hashAdd(spec.clipId);
+        hashAdd(spec.voiceId);
         hashAdd(spec.generation);
         hashAdd(static_cast<uint64_t>(std::hash<std::string>{}(spec.path)));
         hashAdd(static_cast<uint64_t>(spec.nativeClipId));
@@ -9811,6 +9883,7 @@ void MainWindow::syncAudioEngine() {
         hashAdd(quantize(spec.in, 1000.0));
         hashAdd(quantize(spec.out, 1000.0));
         hashAdd(quantize(spec.position, 1000.0));
+        hashAdd(quantize(spec.startDelaySeconds, 1000.0));
         hashAdd(static_cast<uint64_t>(spec.avOffsetMs + 100000));
         hashAdd(static_cast<uint64_t>(spec.clockMode));
         hashAdd(static_cast<uint64_t>(spec.layerIndex + 16));

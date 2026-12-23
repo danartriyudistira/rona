@@ -510,3 +510,113 @@ TEST_CASE("Project packaging rewrites ClipGraph media assets and keeps legacy cl
     REQUIRE_FALSE(loadedLegacy.clip_graph.has_value());
     REQUIRE(fs::exists(clipSourceMediaFile(loadedLegacy)));
 }
+
+TEST_CASE("ClipGraph compiles multiple media.audio lanes into one cached plan") {
+    Clip clip = makeMediaClip();
+    clip.clip_graph = clipGraphFromClip(clip);
+    NodeGraphNode second;
+    second.id = 5;
+    second.type = "media.audio";
+    second.params = json{{"asset", "C:/media/second.wav"},
+                         {"volume_db", -6.0f},
+                         {"sample_gain_db", 1.0f},
+                         {"pan", -0.5f},
+                         {"offset_seconds", 0.75f},
+                         {"muted", false}};
+    ClipAudioEdit edit;
+    edit.adsr.attack_beats = 0.5f;
+    edit.adsr.sustain = 0.7f;
+    second.data = json{{"audio_edit", edit}, {"cue_points", json::array({1.0f})}};
+    clip.clip_graph->graph.nodes.push_back(second);
+
+    std::vector<ClipGraphAudioLane> lanes;
+    REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes));
+    REQUIRE(lanes.size() == 2);
+    REQUIRE(lanes[0].nodeId != lanes[1].nodeId);
+    const ClipGraphAudioLane* firstLane = nullptr;
+    const ClipGraphAudioLane* secondLane = nullptr;
+    for (const ClipGraphAudioLane& lane : lanes) {
+        if (lane.nodeId == 3) firstLane = &lane;
+        if (lane.nodeId == 5) secondLane = &lane;
+    }
+    REQUIRE(firstLane != nullptr);
+    REQUIRE(secondLane != nullptr);
+    REQUIRE(firstLane->lane.asset.path == "C:/media/Beat 001.mov");
+    REQUIRE(secondLane->lane.asset.path == "C:/media/second.wav");
+    REQUIRE(secondLane->lane.volumeDb == Catch::Approx(-6.0f));
+    REQUIRE(secondLane->lane.sampleGainDb == Catch::Approx(1.0f));
+    REQUIRE(secondLane->lane.pan == Catch::Approx(-0.5f));
+    REQUIRE(secondLane->lane.offsetSeconds == Catch::Approx(0.75));
+    REQUIRE(secondLane->audioEdit.adsr.attack_beats == Catch::Approx(0.5f));
+    REQUIRE(secondLane->audioEdit.adsr.sustain == Catch::Approx(0.7f));
+
+    // The first active lane remains the single-lane compatibility view.
+    syntetika::media::MediaLaneConfig single;
+    REQUIRE(clipGraphAudioLane(clip, 120.0f, single));
+    REQUIRE(single.nodeId == firstLane->nodeId);
+
+    // Plan fingerprint changes on any lane edit, and muted lanes drop out.
+    const uint64_t before = clipGraphAudioPlanFingerprint(clip, 120.0f);
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type == "media.audio" && node.id == 5) node.params["pan"] = 0.4f;
+    }
+    const uint64_t afterPan = clipGraphAudioPlanFingerprint(clip, 120.0f);
+    REQUIRE(afterPan != before);
+    REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes));
+    REQUIRE(lanes.size() == 2);
+    REQUIRE(clipGraphAudioPlanFingerprint(clip, 120.0f) == afterPan);
+
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type == "media.audio" && node.id == 5) node.params["muted"] = true;
+    }
+    REQUIRE(clipGraphAudioPlanFingerprint(clip, 120.0f) != afterPan);
+    REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes));
+    REQUIRE(lanes.size() == 1);
+    REQUIRE(lanes[0].nodeId == 3);
+}
+
+TEST_CASE("ClipGraph visual effect nodes route media.video through the node renderer") {
+    Clip clip = makeMediaClip();
+    clip.clip_graph = clipGraphFromClip(clip);
+    REQUIRE_FALSE(clipGraphUsesNodeVisuals(clip));
+
+    NodeGraphNode fx;
+    fx.id = 6;
+    fx.type = "colorize";
+    fx.params = json{{"color", "#FF2020"}, {"amount", 1.0f}, {"brightness", 1.0f}};
+    fx.data = json{{"view", true}};
+    clip.clip_graph->graph.nodes.push_back(fx);
+    for (NodeGraphCable& cable : clip.clip_graph->graph.cables) {
+        if (cable.from == 1 && cable.to == 2 && cable.to_port == "video") {
+            cable.from = 6;
+            cable.from_port = "out";
+        }
+    }
+    clip.clip_graph->graph.cables.push_back(NodeGraphCable{1, "out", 6, "in"});
+
+    REQUIRE(clipGraphUsesNodeVisuals(clip));
+    REQUIRE(clipEngineHasVideoLane(clip));
+    const json visualJson = clipGraphNodeVisualJson(clip);
+    NodeGraph visual = NodeGraph::fromJson(visualJson);
+    const NodeGraphNode* output = nullptr;
+    const NodeGraphNode* fxNode = nullptr;
+    bool audioCableRemoved = true;
+    for (const NodeGraphNode& node : visual.nodes) {
+        if (node.type == "output") output = &node;
+        if (node.id == 6 && node.type == "colorize") fxNode = &node;
+        REQUIRE(node.type != "clip_output");
+    }
+    REQUIRE(output != nullptr);
+    REQUIRE(output->id == 2);
+    REQUIRE(fxNode != nullptr);
+    bool fxFeedsOutput = false;
+    for (const NodeGraphCable& cable : visual.cables) {
+        if (cable.from == 3 && cable.to == 2) audioCableRemoved = false;
+        if (cable.from == 6 && cable.to == 2 && cable.to_port == "in") fxFeedsOutput = true;
+    }
+    REQUIRE(audioCableRemoved);
+    REQUIRE(fxFeedsOutput);
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(visual, compiled, &error));
+}

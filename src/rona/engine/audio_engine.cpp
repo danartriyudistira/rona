@@ -55,6 +55,10 @@ constexpr int kSampleRate = 48000;
 constexpr int kChannels = 2;
 constexpr int kBlockFrames = 512; ///< ~10.7 ms
 
+uint64_t voiceKeyOf(const AudioClipSpec& spec) {
+    return spec.voiceId != 0 ? spec.voiceId : spec.clipId;
+}
+
 /// One stretched clip. Every member is touched only by the audio thread.
 struct Voice {
     uint64_t clipId = 0;
@@ -968,7 +972,7 @@ private:
         const double blockSeconds =
             static_cast<double>(frames) / static_cast<double>(kSampleRate);
         const double now = nowSecondsImpl();
-        std::array<uint64_t, 64> seenIds{};
+        std::array<uint64_t, 256> seenIds{};
         size_t seenCount = 0;
         auto seenContains = [&](uint64_t id) {
             for (size_t i = 0; i < seenCount; ++i)
@@ -983,7 +987,7 @@ private:
 
         for (const AudioClipSpec& spec : scene.clips) {
             if (spec.path.empty() && spec.nativeClipId == 0) continue;
-            if (seenCount < seenIds.size()) seenIds[seenCount++] = spec.clipId;
+            if (seenCount < seenIds.size()) seenIds[seenCount++] = voiceKeyOf(spec);
             Voice* voice = ensureVoice(spec);
             if (!voice) continue;
 
@@ -1135,6 +1139,7 @@ private:
             ++active;
         }
 
+        consumeSceneSeeks(scene);
         // Voices for clips that left the scene are destroyed here, on the audio thread,
         // so no stretcher or decoder state can outlive the clip.
         for (auto it = voices_.begin(); it != voices_.end();) {
@@ -1168,8 +1173,13 @@ private:
         {
             nextClipFftScratch_.clear();
             nextClipFftScratch_.reserve(voices_.size() + layerClipFftScratch_.size());
-            for (const auto& [clipId, voice] : voices_)
-                nextClipFftScratch_[clipId] = voice->fft.bands();
+            for (const auto& [voiceKey, voice] : voices_) {
+                const auto bands = voice->fft.bands();
+                auto& dst = nextClipFftScratch_[voice->clipId];
+                dst[0] = std::max(dst[0], bands[0]);
+                dst[1] = std::max(dst[1], bands[1]);
+                dst[2] = std::max(dst[2], bands[2]);
+            }
             for (const auto& [clipId, bands] : layerClipFftScratch_) {
                 auto& dst = nextClipFftScratch_[clipId];
                 dst[0] = std::max(dst[0], bands[0]);
@@ -1191,22 +1201,23 @@ private:
     }
 
     Voice* ensureVoice(const AudioClipSpec& spec) {
-        auto it = voices_.find(spec.clipId);
+        const uint64_t key = voiceKeyOf(spec);
+        auto it = voices_.find(key);
         const bool warp = warpActiveFor(spec);
         if (warp) {
-            const uint64_t key = warpKeyOf(spec);
+            const uint64_t warpCacheKey = warpKeyOf(spec);
             // Steady-state fast path: reuse the existing voice without touching
             // decodeMutex_ or copying the warp cache shared_ptr every block.
             if (it != voices_.end()) {
                 Voice* existing = it->second.get();
-                if (existing->warpActive && existing->warpKey == key &&
+                if (existing->warpActive && existing->warpKey == warpCacheKey &&
                     existing->path == spec.path)
                     return existing;
             }
             std::shared_ptr<const media::WarpedPcm> cache;
             {
                 std::lock_guard<std::mutex> lock(decodeMutex_);
-                if (const auto found = warpCaches_.find(key); found != warpCaches_.end())
+                if (const auto found = warpCaches_.find(warpCacheKey); found != warpCaches_.end())
                     cache = found->second;
             }
             if (!cache) {
@@ -1220,7 +1231,7 @@ private:
             }
             if (it != voices_.end()) {
                 Voice* existing = it->second.get();
-                if (existing->warpActive && existing->warpKey == key &&
+                if (existing->warpActive && existing->warpKey == warpCacheKey &&
                     existing->path == spec.path)
                     return existing;
                 if (existing->warpActive && existing->path == spec.path) {
@@ -1232,7 +1243,7 @@ private:
                                            ? std::clamp(existing->clock.position, 0.0, dur)
                                            : std::clamp(spec.position, 0.0, dur);
                     existing->pcm = cache;
-                    existing->warpKey = key;
+                    existing->warpKey = warpCacheKey;
                     existing->generation = spec.generation;
                     existing->stretch = std::make_unique<media::StretchVoice>(cache);
                     existing->clock.setRange(0.0, dur);
@@ -1255,11 +1266,11 @@ private:
             voice->nativeClipId = 0;
             voice->nativeCache = nullptr;
             voice->warpActive = true;
-            voice->warpKey = key;
+            voice->warpKey = warpCacheKey;
             voice->pcm = cache;
             voice->stretch = std::make_unique<media::StretchVoice>(cache);
             Voice* raw = voice.get();
-            voices_[spec.clipId] = std::move(voice);
+            voices_[key] = std::move(voice);
             return raw;
         }
 
@@ -1305,7 +1316,7 @@ private:
         voice->pcm = pcm;
         voice->stretch = std::make_unique<media::StretchVoice>(pcm);
         Voice* raw = voice.get();
-        voices_[spec.clipId] = std::move(voice);
+        voices_[key] = std::move(voice);
         return raw;
     }
 
@@ -1335,7 +1346,7 @@ private:
         voice.clock.setRange(in, out);
 
         double seekTo = 0.0;
-        const bool seekRequested = takeSeek(voice.clipId, seekTo);
+        const bool seekRequested = peekSeek(voice.clipId, seekTo);
         const bool newTrigger = !voice.primed || voice.generation != spec.generation;
         if (newTrigger || seekRequested) {
             const double target = seekRequested ? seekTo : spec.position;
@@ -1375,7 +1386,7 @@ private:
         if (voice.clock.ended) voice.endedReported = true;
     }
 
-    bool takeSeek(uint64_t clipId, double& seconds) {
+    bool peekSeek(uint64_t clipId, double& seconds) {
         if (pendingSeeks_.load(std::memory_order_acquire) == 0) return false;
         std::lock_guard<std::mutex> lock(seekMutex_);
         const auto it = seeks_.find(clipId);
@@ -1384,37 +1395,44 @@ private:
             return false;
         }
         seconds = it->second;
-        seeks_.erase(it);
-        pendingSeeks_.store(static_cast<int>(seeks_.size()), std::memory_order_release);
         return true;
     }
 
+    /// Applies one seek request to every lane voice of the clip, then clears it.
+    void consumeSceneSeeks(const Scene& scene) {
+        if (pendingSeeks_.load(std::memory_order_acquire) == 0) return;
+        std::lock_guard<std::mutex> lock(seekMutex_);
+        for (const AudioClipSpec& spec : scene.clips) seeks_.erase(spec.clipId);
+        pendingSeeks_.store(static_cast<int>(seeks_.size()), std::memory_order_release);
+    }
+
     void publishPlayheads(const Scene& scene) {
-        specScratch_.clear();
-        specScratch_.reserve(scene.clips.size());
-        for (const AudioClipSpec& spec : scene.clips) specScratch_[spec.clipId] = &spec;
         playheadScratch_.clear();
         playheadScratch_.reserve(voices_.size());
         auto& next = playheadScratch_;
-        for (const auto& [clipId, voice] : voices_) {
+        auto addHead = [&](const AudioClipSpec& spec) {
+            if (next.find(spec.clipId) != next.end()) return;
+            const auto voiceIt = voices_.find(voiceKeyOf(spec));
+            if (voiceIt == voices_.end()) return;
+            const Voice* voice = voiceIt->second.get();
             Playhead head;
             head.seconds = voice->clock.position;
             head.velocity = voice->clock.velocity();
             head.valid = true;
-            const auto specIt = specScratch_.find(clipId);
-            if (specIt != specScratch_.end() && specIt->second && voice->warpActive &&
-                warpActiveFor(*specIt->second)) {
-                head.sourceSeconds = warpSourceSecondsFor(*specIt->second, head.seconds);
-            } else {
+            if (voice->warpActive && warpActiveFor(spec))
+                head.sourceSeconds = warpSourceSecondsFor(spec, head.seconds);
+            else
                 head.sourceSeconds = head.seconds;
-            }
-            next[clipId] = head;
-        }
+            next[spec.clipId] = head;
+        };
+        // First spec for each clip is the primary lane; it owns the clip playhead that
+        // drives video sync.
+        for (const AudioClipSpec& spec : scene.clips) addHead(spec);
         // A clip whose audio cache is not ready yet still owns the playhead: holding it
         // at the start point (velocity 0 for warped clips) keeps the video from running
         // ahead and then jumping backwards when the first audio block arrives.
         for (const AudioClipSpec& spec : scene.clips) {
-            if (voices_.count(spec.clipId)) continue;
+            if (next.find(spec.clipId) != next.end()) continue;
             const bool warp = warpActiveFor(spec);
             if (spec.nativeClipId == 0 && !warp) continue;
             Playhead head;
@@ -1599,7 +1617,7 @@ private:
         next.clear();
         next.reserve(scene.clips.size());
         for (const AudioClipSpec& spec : scene.clips) {
-            const auto it = voices_.find(spec.clipId);
+            const auto it = voices_.find(voiceKeyOf(spec));
             AudioClipStatus status;
             if (it != voices_.end()) {
                 status.decoded = it->second->pcm != nullptr;
@@ -1620,7 +1638,17 @@ private:
                 status.pending = true;
             }
             status.generation = spec.generation;
-            next[spec.clipId] = status;
+            auto [pos, inserted] = next.emplace(spec.clipId, status);
+            if (!inserted) {
+                AudioClipStatus& dst = pos->second;
+                dst.decoded = dst.decoded && status.decoded;
+                dst.pending = dst.pending || status.pending;
+                dst.playing = dst.playing || status.playing;
+                dst.ended = dst.ended && status.ended;
+                dst.peak = std::max(dst.peak, status.peak);
+                for (int b = 0; b < 3; ++b) dst.fft[b] = std::max(dst.fft[b], status.fft[b]);
+                dst.generation = std::max(dst.generation, status.generation);
+            }
         }
         std::unique_lock<std::mutex> lock(statusMutex_, std::try_to_lock);
         if (lock.owns_lock()) status_.swap(next);
@@ -1641,7 +1669,13 @@ private:
                 warpStatusLocked(spec, decoded, pending);
                 status.decoded = decoded;
                 status.pending = pending;
-                intents[spec.clipId] = status;
+                auto [pos, inserted] = intents.emplace(spec.clipId, status);
+                if (!inserted) {
+                    AudioClipStatus& dst = pos->second;
+                    dst.decoded = dst.decoded && status.decoded;
+                    dst.pending = dst.pending || status.pending;
+                    dst.generation = std::max(dst.generation, status.generation);
+                }
             }
         }
         // `intents` is already fully built outside the lock; only map lookups and the swap

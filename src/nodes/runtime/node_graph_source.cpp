@@ -298,6 +298,31 @@ public:
 };
 #endif
 
+/// One shared decoder per media asset: the live NodeGraphSource renderer and the Node
+/// Editor preview pool both hold a shared_ptr to the same feed instead of decoding the
+/// same file twice. The registry holds weak references so the decoder stops as soon as
+/// the last consumer drops it.
+std::mutex g_videoFeedRegistryMutex;
+std::unordered_map<std::string, std::weak_ptr<NodeVideoFeed>> g_videoFeedRegistry;
+
+std::shared_ptr<NodeVideoFeed> acquireNodeVideoFeed(const std::string& asset) {
+    std::lock_guard<std::mutex> lock(g_videoFeedRegistryMutex);
+    const auto it = g_videoFeedRegistry.find(asset);
+    if (it != g_videoFeedRegistry.end()) {
+        if (auto existing = it->second.lock()) return existing;
+    }
+    // Opportunistic prune of expired entries so the registry stays bounded.
+    for (auto regIt = g_videoFeedRegistry.begin(); regIt != g_videoFeedRegistry.end();) {
+        if (regIt->second.expired())
+            regIt = g_videoFeedRegistry.erase(regIt);
+        else
+            ++regIt;
+    }
+    auto feed = std::make_shared<NodeVideoFeed>(asset);
+    g_videoFeedRegistry[asset] = feed;
+    return feed;
+}
+
 QImage cachedPicture(const QString& path) {
     static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
@@ -2047,7 +2072,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const QString asset = nodeVideoAssetPath(node);
                 if (!asset.isEmpty()) {
                     auto& feed = pool.videoFeeds[asset.toStdString()];
-                    if (!feed) feed = std::make_shared<NodeVideoFeed>(asset.toStdString());
+                    if (!feed) feed = acquireNodeVideoFeed(asset.toStdString());
                     const QImage picture = feed->latest();
                     if (!picture.isNull()) {
                         const double sx = static_cast<double>(width) / picture.width();
@@ -4023,6 +4048,26 @@ const obs_source_info kNodeGraphInfo = [] {
 
 void registerNodeGraphSource() { obs_register_source(&kNodeGraphInfo); }
 
+namespace {
+struct PreviewGraphicsPool {
+    VisualRenderPool pool;
+    QImage noiseTile = makeNoiseTile(0x51ED270Bu);
+};
+PreviewGraphicsPool& sharedPreviewGraphicsPool() {
+    static PreviewGraphicsPool preview;
+    return preview;
+}
+std::mutex& sharedPreviewGraphicsPoolMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+} // namespace
+
+void releaseNodeGraphPreviewFeeds() {
+    std::lock_guard<std::mutex> lock(sharedPreviewGraphicsPoolMutex());
+    sharedPreviewGraphicsPool().pool.videoFeeds.clear();
+}
+
 bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphVersion,
                             double time, double beat, int width, int height, QImage& output,
                             std::unordered_map<uint32_t, QImage>& nodeImages) {
@@ -4047,13 +4092,8 @@ bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphV
     uint64_t planVersion = graphVersion ^ topology ^
                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
 
-    struct PreviewPool {
-        VisualRenderPool pool;
-        QImage noiseTile = makeNoiseTile(0x51ED270Bu);
-    };
-    static PreviewPool preview;
-    static std::mutex previewMutex;
-    std::lock_guard<std::mutex> lock(previewMutex);
+    std::lock_guard<std::mutex> lock(sharedPreviewGraphicsPoolMutex());
+    PreviewGraphicsPool& preview = sharedPreviewGraphicsPool();
 
     const ClipVectorTransform identity;
     const QImage& finalRef = renderVisual(compiled, planVersion, time, beat, width, height,

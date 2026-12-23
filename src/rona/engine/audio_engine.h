@@ -20,6 +20,9 @@ namespace rona::render {
 /// ticks, and corrects itself when the next observation arrives.
 struct AudioClipSpec {
     uint64_t clipId = 0;
+    /// Unique key for this lane voice. 0 means the clip has a single voice keyed by clipId;
+    /// split ClipGraphs with multiple media.audio nodes set clipId << 32 | nodeId.
+    uint64_t voiceId = 0;
     uint64_t generation = 0;
     std::string path;        ///< media file; decoded lazily to a 48 kHz stereo cache
     /// When non-zero, audio comes from that clip's own media source (AudioCache) instead

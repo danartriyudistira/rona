@@ -394,3 +394,61 @@ TEST_CASE("Syntetika ClipRuntime honours lane offset, tempo and BPM sync") {
     runtime.setProjectBpm(120.0f);
     REQUIRE(runtime.playbackRate() == Catch::Approx(1.0));
 }
+
+TEST_CASE("Syntetika ClipRuntime mixes multiple audio lanes with independent offsets") {
+    MediaLaneConfig videoLane;
+    videoLane.nodeId = 31;
+    videoLane.kind = MediaLaneKind::Video;
+    videoLane.asset.path = "video.mp4";
+    videoLane.asset.durationSeconds = 8.0;
+    videoLane.asset.hasVideo = true;
+    videoLane.policy.play_mode = PlayMode::Loop;
+
+    MediaLaneConfig a1;
+    a1.nodeId = 32;
+    a1.kind = MediaLaneKind::Audio;
+    a1.asset.path = "a1.wav";
+    a1.asset.durationSeconds = 8.0;
+    a1.asset.hasAudio = true;
+    a1.policy.in_point = 2.0f;
+    a1.policy.out_point = 6.0f;
+    a1.policy.play_mode = PlayMode::Loop;
+
+    MediaLaneConfig a2 = a1;
+    a2.nodeId = 33;
+    a2.asset.path = "a2.wav";
+    a2.offsetSeconds = 1.0;
+    a2.pan = -0.5f;
+    a2.volumeDb = -6.0f;
+
+    MediaLaneConfig a3 = a1;
+    a3.nodeId = 34;
+    a3.asset.path = "a3.wav";
+    a3.muted = true;
+
+    ClipRuntime runtime;
+    runtime.load({videoLane, a1, a2, a3}, 120.0f);
+    REQUIRE(runtime.loaded());
+    REQUIRE(runtime.laneCount() == 4);
+    REQUIRE(runtime.snapshot().laneCount == 4);
+    REQUIRE(runtime.hasAudio());
+
+    runtime.play();
+    runtime.advance(0.5);
+    REQUIRE(runtime.sourceSecondsFor(31) == Catch::Approx(0.5));
+    REQUIRE(runtime.sourceSecondsFor(32) == Catch::Approx(2.5));
+    // Second lane is still before its offset and holds at its trim In.
+    REQUIRE(runtime.sourceSecondsFor(33) == Catch::Approx(2.0));
+    REQUIRE_FALSE(runtime.laneSnapshot(33).active);
+    runtime.advance(1.0);
+    REQUIRE(runtime.sourceSecondsFor(32) == Catch::Approx(3.5));
+    REQUIRE(runtime.sourceSecondsFor(33) == Catch::Approx(2.5));
+    REQUIRE(runtime.laneSnapshot(33).active);
+
+    // Muting every audio lane leaves a silent video clip.
+    a1.muted = true;
+    a2.muted = true;
+    runtime.load({videoLane, a1, a2}, 120.0f);
+    REQUIRE(runtime.hasVideo());
+    REQUIRE_FALSE(runtime.hasAudio());
+}

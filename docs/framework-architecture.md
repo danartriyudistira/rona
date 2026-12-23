@@ -92,3 +92,21 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
   existing source adapter via the legacy mirror. Legacy clips keep the old path.
 - `.rona` packaging rewrites ClipGraph node `params.asset` and `data.source` paths just
   like legacy source settings, so converted clips stay portable in project archives.
+
+## Multi-lane audio, ClipPlan cache, node visuals and shared preview feeds
+
+- `clipGraphAudioLanes()` compiles every active (unmuted) `media.audio` node into its own
+  lane, carrying node-owned ADSR/envelope/warp edits. `AudioEngine::AudioClipSpec` gained
+  `voiceId`, so multiple voices can share one clip id (status/playhead/FFT aggregate per
+  clip, seeks apply to all lanes of the clip, offsets/delays stay per lane).
+- The audio lane plan is cached per clip in `MainWindow` keyed by
+  `clipGraphAudioPlanFingerprint()`; steady ticks reuse the cached lane vector until an
+  audio node param/asset/audio edit or a clip fallback value changes.
+- Split ClipGraphs with visual effect/source nodes between `media.video` and `clip_output`
+  are rendered through the node graph renderer (`clipGraphNodeVisualJson()` derives an
+  `output` sink and drops the audio cable); plain media graphs keep the direct native
+  media path.
+- `NodeVideoFeed` decoders are shared through a weak-reference registry between the live
+  `NodeGraphSource` and the Node Editor preview pool; closing the editor releases preview
+  feed references so preview-only decoders stop immediately.
+
