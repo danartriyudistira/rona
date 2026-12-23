@@ -27,3 +27,10 @@ if [ "$NO_OBS" = "1" ]; then CMAKE_ARGS+=(-DRONA_WITH_OBS=OFF); fi
 
 cmake "${CMAKE_ARGS[@]}"
 cmake --build "$BUILD" --target rona
+
+# Optional ffmpeg CLI beside the binary (proxy builder + audio PCM decode cache).
+FFMPEG_CLI="$ROOT/vendor/ffmpeg-macos/ffmpeg"
+if [ -x "$FFMPEG_CLI" ] && [ -d "$BUILD/bin" ]; then
+    cp -f "$FFMPEG_CLI" "$BUILD/bin/ffmpeg"
+    chmod +x "$BUILD/bin/ffmpeg"
+fi

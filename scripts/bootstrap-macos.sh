@@ -149,6 +149,22 @@ if [ ! -x "$VENDOR/ffmpeg-macos/ffmpeg" ]; then
     fi
 fi
 
+# --- FFmpeg 8.1 headers: native rona_media source (warped video) -------------
+# Linking uses the libav*.dylib OBS already ships in vendor/obs/Frameworks; only the
+# matching 8.1 headers are needed so CMake enables RONA_HAVE_FFMPEG on macOS.
+if [ ! -f "$VENDOR/ffmpeg-dev/include/libavcodec/avcodec.h" ]; then
+    fetch "https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz" ffmpeg-8.1.tar.xz
+    W="$DL/ffmpeg-8.1-x"; rm -rf "$W"; mkdir -p "$W"
+    tar -xJf "$DL/ffmpeg-8.1.tar.xz" -C "$W"
+    ( cd "$W/ffmpeg-8.1" && ./configure --disable-everything --disable-programs --disable-doc \
+        --disable-network --disable-x86asm >/dev/null 2>&1 ) || true
+    mkdir -p "$VENDOR/ffmpeg-dev/include"
+    for d in libavcodec libavformat libavutil libswscale libswresample libavfilter libavdevice; do
+        mkdir -p "$VENDOR/ffmpeg-dev/include/$d"
+        cp "$W/ffmpeg-8.1/$d"/*.h "$VENDOR/ffmpeg-dev/include/$d/" 2>/dev/null || true
+    done
+fi
+
 # --- simde headers (libobs util/sse-intrin.h needs them on arm64) ------------
 if [ ! -d "$OBS_ROOT/include/simde" ]; then
     fetch "https://github.com/simd-everywhere/simde/archive/refs/tags/v0.8.2.tar.gz" simde.tar.gz

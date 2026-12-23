@@ -24,7 +24,8 @@ Dependencies are staged under `vendor/` (git-ignored):
 | `vendor/obs/include` | libobs headers from the pinned source tag + generated `obsconfig.h` + simde (needed by `util/sse-intrin.h` on arm64) |
 | `vendor/bungee`, `eigen`, `pffft` | pitch-preserving time-stretch DSP |
 | `vendor/miniz`, `catch2`, `nlohmann` | zip, tests, JSON |
-| `vendor/ffmpeg-macos/ffmpeg` | static CLI for proxy builder + PCM decode cache (optional; `RONA_FFMPEG` overrides) |
+| `vendor/ffmpeg-macos/ffmpeg` | static CLI for proxy builder + PCM decode cache (optional; `RONA_FFMPEG` overrides); copied beside the binary by build/package scripts |
+| `vendor/ffmpeg-dev/include` | FFmpeg 8.1 headers for the native `rona_media` source (linked to OBS's `libav*.dylib`s) |
 
 ## What the port changed
 
@@ -128,9 +129,13 @@ Dependencies are staged under `vendor/` (git-ignored):
    BGRA8 frames at composition size, upright orientation, non-black pixels.
 5. **ASIO**: Windows-only; macOS uses OBS/CoreAudio monitoring. Preferences dialog still
    uses WASAPI wording; input device probe uses `coreaudio_input_capture` now.
-5. **FFmpeg dev libs** (`RONA_HAVE_FFMPEG`): not staged, so Rona's own `rona_media` source
-   is not active; clips use OBS `ffmpeg_source`. OBS's bundled `libav*.dylib` are in
-   `Frameworks/` if we want to link the native media source later.
+5. **FFmpeg / warped video** (`RONA_HAVE_FFMPEG`): enabled on macOS. FFmpeg 8.1 headers are
+   staged in `vendor/ffmpeg-dev/include` (bootstrap-macos.sh) and Rona links the
+   `libav*.dylib` OBS already ships in `vendor/obs/Frameworks`. That registers the native
+   `rona_media` source, which warped media clips require to retime the picture to the
+   warped audio playhead (without it, enabling Warp showed no video on macOS). Verified
+   with `Project/Rona Demo.rona`: warped clips play (`warp=1`, `video drift max=0ms` in
+   `audio.log`) and Syphon captures a full non-black 1920x1080 frame.
 6. **Menu/dock polish**: bundle Info.plist and icon are minimal; no `.dmg`/notarisation.
    Default audio devices/camera permissions need a real hardware check.
 7. **Screen capture / camera / mic**: source ids are wired in the picker and host, but

@@ -122,6 +122,12 @@ set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")
 if(EXISTS "${RONA_FFMPEG_DEV}/lib/avcodec.lib")
     set(RONA_HAVE_FFMPEG ON)
 endif()
+# macOS links Rona's native media source against the FFmpeg dylibs OBS already ships in
+# vendor/obs/Frameworks; only the FFmpeg 8.1 headers need to be staged in vendor/ffmpeg-dev.
+if(APPLE AND EXISTS "${RONA_FFMPEG_DEV}/include/libavcodec/avcodec.h" AND
+        EXISTS "${RONA_OBS_ROOT}/Frameworks/libavcodec.dylib")
+    set(RONA_HAVE_FFMPEG ON)
+endif()
 
 set(RONA_PLATFORM_APP_SOURCES)
 if(WIN32)
@@ -253,11 +259,21 @@ if(RONA_HAVE_SPOUT)
     target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi d3dcompiler)
 endif()
 if(RONA_HAVE_FFMPEG)
-    # Link against the import libs, but run against the libav* DLLs OBS already ships.
     target_compile_definitions(rona PRIVATE RONA_HAVE_FFMPEG=1)
     target_include_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/include")
-    target_link_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/lib")
-    target_link_libraries(rona PRIVATE avformat avcodec avutil swscale swresample)
+    if(APPLE)
+        # Direct paths to the dylibs staged next to libobs (@rpath resolves @executable_path/../Frameworks).
+        target_link_libraries(rona PRIVATE
+            "${RONA_OBS_ROOT}/Frameworks/libavformat.dylib"
+            "${RONA_OBS_ROOT}/Frameworks/libavcodec.dylib"
+            "${RONA_OBS_ROOT}/Frameworks/libavutil.dylib"
+            "${RONA_OBS_ROOT}/Frameworks/libswscale.dylib"
+            "${RONA_OBS_ROOT}/Frameworks/libswresample.dylib")
+    else()
+        # Link against the import libs, but run against the libav* DLLs OBS already ships.
+        target_link_directories(rona PRIVATE "${RONA_FFMPEG_DEV}/lib")
+        target_link_libraries(rona PRIVATE avformat avcodec avutil swscale swresample)
+    endif()
 endif()
 if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
