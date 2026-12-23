@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "nodes/core/node_spec_builder.h"
 
 namespace rona::core {
@@ -161,7 +162,7 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
     out.push_back(visualNode(
         "text", "Text", {}, {{"out", NodePortType::Texture}},
         {textParam("text", "Text", "RONA"),
-         textParam("font", "Font", "Segoe UI"),
+         textParam("font", "Font", rona::platform_sources::kDefaultUiFont),
          floatParam("size", "Size", 10.0f, 400.0f, 140.0f),
          floatParam("weight", "Weight", 100.0f, 900.0f, 700.0f),
          floatParam("tracking", "Tracking", -50.0f, 200.0f, 0.0f),

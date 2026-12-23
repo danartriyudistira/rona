@@ -40,6 +40,17 @@ QString sha7(const QString& sha) {
     return sha.left(7);
 }
 
+/// Branch the update checker follows. Windows tracks the default branch (`main`); the
+/// macOS branch is built from `macos` (merge commits land there), so comparing against
+/// `main` would always report an update even when the merge already contains it.
+QString updateBranch() {
+    QString branch = qEnvironmentVariable("RONA_UPDATE_BRANCH").trimmed();
+#if defined(RONA_UPDATE_BRANCH)
+    if (branch.isEmpty()) branch = QStringLiteral(RONA_UPDATE_BRANCH);
+#endif
+    return branch;
+}
+
 } // namespace
 
 UpdateChecker::UpdateChecker(QObject* parent) : QObject(parent) {
@@ -214,7 +225,10 @@ QNetworkReply* UpdateChecker::get(const QString& path, const QString& token) {
 }
 
 void UpdateChecker::requestLatestCommit() {
-    const QString path = QStringLiteral("/repos/%1/commits?per_page=1").arg(slug_);
+    QString path = QStringLiteral("/repos/%1/commits?per_page=1").arg(slug_);
+    if (const QString branch = updateBranch(); !branch.isEmpty()) {
+        path += QStringLiteral("&sha=") + QString::fromLatin1(QUrl::toPercentEncoding(branch));
+    }
     const QString token = effectiveToken();
     const bool hadToken = !token.isEmpty();
 
@@ -234,7 +248,9 @@ void UpdateChecker::requestLatestCommit() {
                 const QVariant statusAttribute =
                     reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
                 const int status = statusAttribute.isValid() ? statusAttribute.toInt() : 0;
-                const QByteArray body = reply->readAll();
+                // A transfer timeout/abort closes the reply's QIODevice; reading it then
+                // logs "QIODevice::read: device not open". Only read an open reply.
+                const QByteArray body = reply->isOpen() ? reply->readAll() : QByteArray();
 
                 // Transport-level failure: the Qt socket could not reach GitHub at all.
                 // Remember that and retry through curl if available.
@@ -377,12 +393,14 @@ void UpdateChecker::onResponse(int status, const QByteArray& body, bool hadToken
         const QString build = buildCommit();
         const bool buildKnown =
             !build.isEmpty() && build.compare(QStringLiteral("unknown"), Qt::CaseInsensitive) != 0;
+        const QString branch = updateBranch();
+        const QString branchLabel = branch.isEmpty() ? QStringLiteral("utama") : branch;
         if (buildKnown && !sha.startsWith(build, Qt::CaseInsensitive)) {
             info_.state = UpdateInfo::State::UpdateAvailable;
-            info_.message = QStringLiteral("Ada commit lebih baru di branch utama GitHub.");
+            info_.message = QStringLiteral("Ada commit lebih baru di branch %1 GitHub.").arg(branchLabel);
         } else {
             info_.state = UpdateInfo::State::UpToDate;
-            info_.message = QStringLiteral("Sudah sinkron dengan branch utama GitHub.");
+            info_.message = QStringLiteral("Sudah sinkron dengan branch %1 GitHub.").arg(branchLabel);
         }
         finish(info_);
         return;

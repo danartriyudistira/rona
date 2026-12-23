@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "nodes/runtime/node_graph_source.h"
 #include "nodes/runtime/node_graph_preview.h"
 #include "nodes/runtime/audio_runtime.h"
@@ -192,7 +193,7 @@ QImage testCardImage(int width, int height, const QColor& line, const QColor& ba
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(QRectF(1, 1, width - 2, height - 2));
 
-    QFont label(QStringLiteral("Segoe UI"));
+    QFont label(QString::fromLatin1(rona::platform_sources::kDefaultUiFont));
     label.setPixelSize(std::max(10, height / 34));
     label.setBold(true);
     painter.setFont(label);
@@ -1248,7 +1249,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
         } else if (node.type == "text") {
             TypographySettings type;
             type.text = paramString(params, "text", "RONA");
-            type.font = paramString(params, "font", "Segoe UI");
+            type.font = paramString(params, "font", rona::platform_sources::kDefaultUiFont);
             type.size = evalParam("size", 140.0f);
             type.weight = evalParam("weight", 700.0f);
             type.tracking = evalParam("tracking", 0.0f);

@@ -247,6 +247,12 @@ struct CompositionStub {
     gs_texture_t* canvasOutput = nullptr;
     uint64_t canvasFrame = 0;
     bool canvasFrameValid = false;
+    /// Idle fast path: the last canvas render was a plain empty composition (no active
+    /// layer clips, transitions, effects or preview). While that stays true the cached
+    /// texture is reused without GPU passes or a Syphon republish.
+    bool canvasIdleCached = false;
+    uint32_t canvasTexW = 0;
+    uint32_t canvasTexH = 0;
     /// Program (taken) canvas: a second scene built from the snapshot, so preview edits do
     /// not leak to the output. Sources are shared with the preview scene.
     obs_scene_t* programScene = nullptr;
@@ -2024,6 +2030,9 @@ void resetContext(CompositionStub* ctx) {
     ctx->programOutput = nullptr;
     ctx->canvasFrameValid = false;
     ctx->canvasOutput = nullptr;
+    ctx->canvasIdleCached = false;
+    ctx->canvasTexW = 0;
+    ctx->canvasTexH = 0;
     if (ctx->selectionItem) {
         obs_sceneitem_remove(ctx->selectionItem);
         ctx->selectionItem = nullptr;
@@ -2426,6 +2435,33 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     if (!ctx->scene) return nullptr;
 
     if (ctx->slots.size() < view.layers.size()) ctx->slots.resize(view.layers.size());
+
+    // Idle fast path: an empty composition (no active clips, no comp effects, no fading
+    // slot items) already rendered as the cached black canvas. Reuse it instead of
+    // re-clearing the render target and republishing the same texture through Syphon 60
+    // times a second. Any trigger, effect, transition or resize invalidates it naturally.
+    if (ctx->canvasIdleCached && ctx->canvasFrameValid && ctx->canvasOutput) {
+        const uint32_t wantW = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+        const uint32_t wantH = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+        bool anyContent = !view.comp_effects.empty();
+        for (const auto& layer : view.layers) {
+            if (layer.clip) {
+                anyContent = true;
+                break;
+            }
+        }
+        bool anySlot = false;
+        for (const auto& slot : ctx->slots) {
+            if (slot.item || slot.oldItem) {
+                anySlot = true;
+                break;
+            }
+        }
+        if (!anyContent && !anySlot && ctx->canvasTexW == wantW && ctx->canvasTexH == wantH) {
+            ctx->canvasFrame = frame;
+            return ctx->canvasOutput;
+        }
+    }
 
     bool changed = false;
 
@@ -2878,6 +2914,29 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     ctx->canvasOutput = texture;
     ctx->canvasFrame = frame;
     ctx->canvasFrameValid = texture != nullptr;
+    ctx->canvasTexW = canvasW;
+    ctx->canvasTexH = canvasH;
+    {
+        bool plainEmpty = texture != nullptr && view.comp_effects.empty() && !usePostFx &&
+                          !hasCustomBlend;
+        if (plainEmpty) {
+            for (const auto& layer : view.layers) {
+                if (layer.clip) {
+                    plainEmpty = false;
+                    break;
+                }
+            }
+        }
+        if (plainEmpty) {
+            for (const auto& slot : ctx->slots) {
+                if (slot.item || slot.oldItem) {
+                    plainEmpty = false;
+                    break;
+                }
+            }
+        }
+        ctx->canvasIdleCached = plainEmpty;
+    }
     if (texture)
         platform::SpoutSender::instance().send(texture, canvasW, canvasH);
     return texture;

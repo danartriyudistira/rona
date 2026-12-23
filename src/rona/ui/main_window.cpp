@@ -6779,7 +6779,10 @@ void MainWindow::tick() {
     // UI widget updates, stylesheet parsing, and zlib PNG thumbnail compression run OUTSIDE
     // `mix_.mutex` so the 60 fps D3D11 OBS video render thread is never stalled on UI work.
     if (time_ >= nextStatusUpdate_ || statusNoticeUntil_ > time_) {
-        nextStatusUpdate_ = time_ + 0.1;
+        // While nothing is playing the beat readout is the only thing changing; refresh the
+        // status bar at 2 Hz instead of 10 Hz so macOS does not re-layout the dock area for
+        // an idle composition. Active playback keeps the responsive 10 Hz update.
+        nextStatusUpdate_ = time_ + ((activeCount > 0 || queuedCount > 0) ? 0.1 : 0.5);
         const QString statusText =
             (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
                 ? statusNotice_
@@ -12611,7 +12614,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     console->setReadOnly(true);
     console->setMaximumBlockCount(400);
     console->setMaximumHeight(120);
-    QFont consoleFont(QStringLiteral("Consolas"));
+    QFont consoleFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     consoleFont.setStyleHint(QFont::Monospace);
     consoleFont.setPixelSize(11);
     console->setFont(consoleFont);
@@ -18384,7 +18387,8 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         name = QStringLiteral("Text");
     } else if (id == QStringLiteral("text_ft2_source_v2")) {
         settings["text"] = "Rona";
-        settings["font"] = core::json{{"face", "Segoe UI"}, {"size", 72}, {"flags", 0}};
+        settings["font"] =
+            core::json{{"face", platform_sources::kDefaultUiFont}, {"size", 72}, {"flags", 0}};
         settings["color1"] = static_cast<long long>(0xFFFFFFFFull);
         name = QStringLiteral("Text");
     } else if (id == QStringLiteral("color_source")) {

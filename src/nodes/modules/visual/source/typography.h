@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rona/domain/platform_sources.h"
 #include <QColor>
 #include <QImage>
 #include <QString>
@@ -11,7 +12,7 @@ namespace rona::render {
 /// glyph layout later.
 struct TypographySettings {
     QString text = QStringLiteral("RONA");
-    QString font = QStringLiteral("Segoe UI");
+    QString font = QString::fromLatin1(rona::platform_sources::kDefaultUiFont);
     float size = 140.0f;      ///< pixels at 720p, scaled with the frame
     float weight = 700.0f;    ///< 100..900
     float tracking = 0.0f;    ///< per mille of the em size

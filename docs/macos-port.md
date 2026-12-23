@@ -141,3 +141,25 @@ Dependencies are staged under `vendor/` (git-ignored):
 7. **Screen capture / camera / mic**: source ids are wired in the picker and host, but
    macOS TCC prompts and OBS property lists (`screen_capture` display uuid, camera list)
    still need UI work similar to the Windows device pickers.
+
+## macOS bugfix & performance pass (23 Dec 2026)
+
+- `theme.cpp`: QTabWidget pane referenced the unused `%9` placeholder; multi-arg
+  `QString::arg` warned ("Argument missing") on every theme apply and dumped the stylesheet.
+- `preview_display.h`: `PreviewDisplay` overrides `paintEngine()` to return null (the widget
+  is painted by libobs with `WA_PaintOnScreen`), silencing the per-expose
+  `QWidget::paintEngine: Should no longer be called` warning.
+- `update_checker.cpp`: only reads an open `QNetworkReply` (no more
+  `QIODevice::read: device not open` on timeout), and tracks the `macos` branch (compile
+  definition `RONA_UPDATE_BRANCH`) so "up to date" compares against `origin/macos`.
+- `composition_source.cpp`: idle canvas fast path reuses the cached empty black canvas when
+  no layer clip, transition slot, composition effect or size change needs rendering; no GPU
+  passes and no Syphon republish while idle (Syphon frame counter stays at 1).
+- Fonts: `platform_sources.h` defines `kDefaultUiFont` ("Helvetica Neue" on macOS),
+  `kDefaultMonoFont` ("Menlo") and `platformFontFamily()` mapping Windows-only families
+  (Segoe UI, Consolas, Cascadia, Arial/Helvetica/sans-serif) from imported projects; code
+  editor uses the system fixed font. Removes `qt.qpa.fonts` warnings and 50-60 ms alias setup.
+- `main_window.cpp`: status bar refreshes at 2 Hz instead of 10 Hz while no clip is playing,
+  avoiding repeated QMainWindow/QDockArea layout passes on macOS. Measured Release idle CPU
+  dropped from ~30% to ~11% of one core (CLI measurement), packaged app idle from ~30% to
+  ~19-24% depending on window focus.

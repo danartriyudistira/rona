@@ -264,6 +264,10 @@ endif()
 target_compile_definitions(rona PRIVATE
     RONA_VERSION="${PROJECT_VERSION}"
     RONA_GIT_COMMIT="${RONA_GIT_COMMIT}")
+if(APPLE)
+    # macOS builds live on the `macos` branch; the splash update checker compares against it.
+    target_compile_definitions(rona PRIVATE RONA_UPDATE_BRANCH="macos")
+endif()
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)

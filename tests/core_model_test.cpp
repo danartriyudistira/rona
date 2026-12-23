@@ -2748,7 +2748,7 @@ TEST_CASE("text node carries text, font and motion parameters") {
     const json defaults = defaultParams(*spec);
     REQUIRE(defaults["text"].is_string());
     REQUIRE(defaults["text"].get<std::string>() == "RONA");
-    REQUIRE(defaults["font"].get<std::string>() == "Segoe UI");
+    REQUIRE(defaults["font"].get<std::string>() == rona::platform_sources::kDefaultUiFont);
     REQUIRE(defaults["motion"].get<std::string>() == "none");
     REQUIRE(defaults["align"].get<std::string>() == "center");
     REQUIRE(defaults["size"].get<float>() == Catch::Approx(140.0f));

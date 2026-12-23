@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "nodes/modules/visual/source/typography.h"
 
 #include <QFont>
@@ -44,7 +45,8 @@ float smoothstep(float t) {
 }
 
 QFont makeFont(const TypographySettings& settings, float pixelSize) {
-    QFont font(settings.font);
+    QFont font(QString::fromStdString(
+        rona::platform_sources::platformFontFamily(settings.font.toStdString())));
     font.setPixelSize(std::max(1, static_cast<int>(std::lround(pixelSize))));
     font.setWeight(static_cast<QFont::Weight>(
         std::clamp(static_cast<int>(std::lround(settings.weight)), 1, 1000)));

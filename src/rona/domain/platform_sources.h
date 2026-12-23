@@ -27,6 +27,37 @@ inline constexpr bool kHasWindowCapture = true;
 inline constexpr bool kHasGameCapture = true;
 #endif
 
+/// Default UI / text-rendering font: Windows ships Segoe UI, macOS uses Helvetica Neue so
+/// Qt never has to populate missing-font aliases (which logs a warning and costs ~50 ms).
+#if defined(__APPLE__)
+inline constexpr const char* kDefaultUiFont = "Helvetica Neue";
+inline constexpr const char* kDefaultMonoFont = "Menlo";
+#else
+inline constexpr const char* kDefaultUiFont = "Segoe UI";
+inline constexpr const char* kDefaultMonoFont = "Consolas";
+#endif
+
+/// Maps common Windows-only font names saved in projects/templates to macOS system fonts
+/// so imported projects render text instead of making Qt populate missing-font aliases
+/// (which logs a warning and costs ~50 ms on first use). Non-Apple builds keep the name.
+inline std::string platformFontFamily(const std::string& requested) {
+#if defined(__APPLE__)
+    auto lower = requested;
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    auto has = [&](const char* part) { return lower.find(part) != std::string::npos; };
+    if (has("helvetica") || has("arial") || has("sans-serif") || has("segoe") || has("calibri") ||
+        has("tahoma") || has("verdana") || has("roboto"))
+        return kDefaultUiFont;
+    if (has("consolas") || has("cascadia") || has("courier") || has("mono"))
+        return kDefaultMonoFont;
+    return requested;
+#else
+    return requested;
+#endif
+}
+
 inline bool isCamera(const std::string& id) {
     return id == "dshow_input" || id == "macos-avcapture";
 }

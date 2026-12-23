@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
 #include "extensions/source/source_catalog.h"
 
@@ -280,7 +281,7 @@ const std::vector<SourceFamily>& sourceFamilies() {
         text.engine = "nodes";
         text.generator = "text";
         text.defaults = json{{"text", "RONA"},
-                             {"font", "Segoe UI"},
+                             {"font", rona::platform_sources::kDefaultUiFont},
                              {"size", 140.0f},
                              {"weight", 700.0f},
                              {"tracking", 0.0f},

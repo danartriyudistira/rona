@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "nodes/modules/visual/source/particle_morph.h"
 
 #include <QFont>
@@ -629,7 +630,7 @@ QImage renderParticleMorph(const ParticleMorphSettings& settings, const QImage& 
     // --- analysis overlay -------------------------------------------------
     QPainter painter(&frame);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QFont font(QStringLiteral("Consolas"));
+    QFont font(QString::fromLatin1(rona::platform_sources::kDefaultMonoFont));
     font.setPixelSize(std::max(8, height / 90));
     painter.setFont(font);
     const int lineHeight = font.pixelSize() + 2;

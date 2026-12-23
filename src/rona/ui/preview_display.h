@@ -113,6 +113,10 @@ protected:
     void hideEvent(QHideEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
+    /// libobs paints this native window itself (WA_PaintOnScreen). On macOS Qt 6 otherwise
+    /// calls QWidget::paintEngine() on every expose and logs a warning; returning null keeps
+    /// the same behaviour silently.
+    QPaintEngine* paintEngine() const override { return nullptr; }
     void mousePressEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;

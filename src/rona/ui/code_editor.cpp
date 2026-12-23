@@ -17,9 +17,9 @@ namespace rona::ui {
 namespace {
 
 QFont codeFont() {
-    QFont font(QStringLiteral("Cascadia Mono"));
-    if (!QFontDatabase::families().contains(font.family()))
-        font.setFamily(QStringLiteral("Consolas"));
+    // System fixed font: Cascadia Mono/Menlo/SF Mono depending on the platform, never a
+    // missing Windows-only family (Qt logs an alias-population warning for those).
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     font.setStyleHint(QFont::Monospace);
     font.setFixedPitch(true);
     font.setPixelSize(12);

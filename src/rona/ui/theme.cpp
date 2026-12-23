@@ -1,3 +1,4 @@
+#include "rona/domain/platform_sources.h"
 #include "rona/ui/theme.h"
 #include "rona/ui/resolume_theme.h"
 #include "rona/platform/paths.h"
@@ -352,7 +353,7 @@ QSlider::add-page:vertical { background: %8; border-radius: 4px; }
 QSlider::handle:vertical { height: 3px; margin: 0 1px; border: none; border-radius: 1px; background: %12; }
 QSlider::handle:vertical:hover { background: %13; }
 QSlider::handle:vertical:disabled { background: %7; }
-QTabWidget::pane { background: %2; border: 1px solid %4; top: -1px; }
+QTabWidget::pane { background: %9; border: 1px solid %4; top: -1px; }
 QTabBar::tab { background: %2; color: %5; padding: 5px 12px; border: 1px solid %4; border-bottom: none; }
 QTabBar::tab:selected { background: %10; color: %11; border-top: 2px solid %12; }
 QTabBar::tab:hover { background: %8; }
@@ -460,7 +461,9 @@ void setTheme(const QString& themeId) {
 }
 
 QFont brandFont(int pixelSize) {
-    QFont font(loadedBrandFamily.isEmpty() ? QStringLiteral("Segoe UI") : loadedBrandFamily);
+    QFont font(loadedBrandFamily.isEmpty()
+                   ? QString::fromLatin1(rona::platform_sources::kDefaultUiFont)
+                   : loadedBrandFamily);
     font.setPixelSize(pixelSize);
     font.setBold(loadedBrandFamily.isEmpty());
     return font;
