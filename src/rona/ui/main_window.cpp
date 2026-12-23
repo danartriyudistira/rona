@@ -6253,8 +6253,15 @@ void MainWindow::rebuildGrid() {
                 // trigger() already selects the cell and updates/restarts the preview once;
                 // calling setPreview() again bumped the preview generation twice and made
                 // the preview tear down and remount (a visible blink) on every click.
-                if (hasClip) trigger(layer, c);
-                else selectCell(layer, c);
+                if (hasClip) {
+                    trigger(layer, c);
+                } else {
+                    // Clicking an empty slot ejects the layer, matching a column trigger on
+                    // an empty cell (Resolume behaviour). trigger() clears the layer runtime,
+                    // cancels pending launches and takes the program in Studio mode.
+                    selectCell(layer, c);
+                    trigger(layer, c);
+                }
             });
             connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
                 core::TriggerStyle style = core::TriggerStyle::Normal;
