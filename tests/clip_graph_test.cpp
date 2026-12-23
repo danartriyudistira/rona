@@ -361,3 +361,57 @@ TEST_CASE("clipNeedsEngineAudio covers legacy media, split lanes and excludes no
     }
     REQUIRE_FALSE(clipNeedsEngineAudio(videoOnly));
 }
+
+TEST_CASE("ClipGraph lane edit commands add, replace, mute and remove media lanes") {
+    Clip clip = makeMediaClip();
+    clip.clip_graph = clipGraphFromClip(clip);
+    REQUIRE(clipHasSplitMediaGraph(clip));
+
+    // Replace the audio lane with a different wav asset; preserve video lane.
+    REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/other.wav"));
+    REQUIRE(clipGraphVideoFile(clip) == "C:/media/Beat 001.mov");
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipPlaybackAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipNeedsEngineAudio(clip));
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/Beat 001.mov");
+
+    // Mute toggles the audio node parameter without removing the lane.
+    REQUIRE(clipGraphSetAudioMuted(clip, true));
+    REQUIRE_FALSE(clipGraphHasAudioLane(clip));
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipGraphSetAudioMuted(clip, false));
+    REQUIRE(clipGraphHasAudioLane(clip));
+
+    // Removing audio leaves video-only silent graph.
+    REQUIRE(clipGraphRemoveMediaLane(clip, true));
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) == nullptr);
+    REQUIRE_FALSE(clipGraphHasAudioLane(clip));
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE(clipGraphHasVideoLane(clip));
+
+    // Adding audio back to a video-only graph creates and wires the lane.
+    REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/layer.wav"));
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/layer.wav");
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(clip.clip_graph->graph, compiled, &error));
+
+    // The last remaining lane is protected from removal.
+    REQUIRE(clipGraphRemoveMediaLane(clip, false)); // video removed, audio-only remains
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) == nullptr);
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/layer.wav");
+    REQUIRE_FALSE(clipGraphRemoveMediaLane(clip, true));
+
+    // Audio-only graph can add a video lane; primary mirror follows video again.
+    REQUIRE(clipGraphSetMediaAsset(clip, false, "C:/media/picture.mp4"));
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphVideoFile(clip) == "C:/media/picture.mp4");
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/picture.mp4");
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/layer.wav");
+}

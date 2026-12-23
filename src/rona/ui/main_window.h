@@ -329,6 +329,11 @@ private:
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);
+    /// Applies an edit to a converted split-clip graph, syncs the legacy mirror and pushes
+    /// the resulting source/media updates. Returns false when the clip is not converted.
+    bool editConvertedClip(int layer, int column,
+                           const std::function<void(rona::core::Clip&)>& change,
+                           bool rebuildPanel);
     /// Refreshes every converted clip's media_clip node from its legacy mirror before
     /// saving/opening the node editor. Caller holds mix_.mutex.
     void syncConvertedClipGraphsLocked();

@@ -11992,6 +11992,76 @@ bool MainWindow::convertClipToNode(int layer, int column) {
     return true;
 }
 
+bool MainWindow::editConvertedClip(int layer, int column,
+                                   const std::function<void(core::Clip&)>& change,
+                                   bool rebuildPanel) {
+    bool ok = false;
+    uint64_t clipId = 0;
+    bool pushSourceUpdate = false;
+    bool pushMediaRange = false;
+    std::string sourceUpdateId;
+    core::json sourceUpdateSettings = core::json::object();
+    core::json mediaSettings = core::json::object();
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+            return false;
+        core::Clip& clip = *clips[column];
+        if (!clip.clip_graph || !core::clipHasSplitMediaGraph(clip)) return false;
+        clipId = clip.id;
+        const core::json oldSource = clip.source;
+        change(clip);
+        core::syncClipFromClipGraph(clip);
+        if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clip.id)
+            mix_.preview.clip = clip;
+        if (clip.source != oldSource) {
+            const std::string id = clip.source.value("id", std::string());
+            if (!id.empty()) {
+                pushSourceUpdate = true;
+                sourceUpdateId = id;
+                sourceUpdateSettings = clip.source.contains("settings") &&
+                                               clip.source["settings"].is_object()
+                                           ? clip.source["settings"]
+                                           : core::json::object();
+                sourceUpdateSettings["bpm"] = comp_.bpm;
+                sourceUpdateSettings["speed_percent"] =
+                    core::clipSpeedPercent(clip, comp_.bpm);
+            }
+        }
+        if (clip.source.value("id", std::string()) == "rona_media") {
+            pushMediaRange = true;
+            mediaSettings["clip_id"] = static_cast<long long>(clip.id);
+            mediaSettings["in_point"] = static_cast<double>(clip.in_point);
+            mediaSettings["out_point"] = static_cast<double>(clip.out_point);
+            mediaSettings["play_mode"] = static_cast<int>(clip.play_mode);
+            mediaSettings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
+        }
+        ok = true;
+    }
+    if (!ok) return false;
+    if (pushSourceUpdate) {
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = sourceUpdateId;
+        update.settings = std::move(sourceUpdateSettings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    }
+    if (pushMediaRange) {
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_media";
+        update.settings = std::move(mediaSettings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    }
+    commitUndo(true);
+    refreshGrid();
+    applyPreviewSource();
+    if (rebuildPanel) rebuildInspector();
+    return true;
+}
+
 void MainWindow::syncConvertedClipGraphsLocked() {
     for (core::Layer& layer : comp_.layers)
         for (auto& slot : layer.clips)
@@ -13513,6 +13583,13 @@ void MainWindow::buildMediaClipPanel(
         settings.value("local_file", clip.source.value("path", std::string())));
     const QString fileName =
         filePath.isEmpty() ? QString::fromStdString(clip.name) : QFileInfo(filePath).fileName();
+    const bool splitGraph = clip.clip_graph && core::clipHasSplitMediaGraph(clip);
+    QString audioFileName = fileName;
+    if (splitGraph) {
+        const std::string audioAsset = core::clipGraphAudioFile(clip);
+        if (!audioAsset.empty())
+            audioFileName = QFileInfo(QString::fromStdString(audioAsset)).fileName();
+    }
 
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
@@ -14539,7 +14616,7 @@ void MainWindow::buildMediaClipPanel(
     {
         const bool isMono = (ui::currentThemeId() == QStringLiteral("rona_monochrome"));
         const QColor waveColor = isMono ? ui::themedColor("#D8D8DE") : ui::token("fader.audio").lighter(145);
-        const QPixmap wave = waveformPixmap(fileName, 58, 36, waveColor);
+        const QPixmap wave = waveformPixmap(audioFileName, 58, 36, waveColor);
         const QString audioCardBg = isMono ? QStringLiteral("#26262A")
                                            : ui::token("fader.audio").darker(230).name();
         const QString audioCardBorder = isMono ? QStringLiteral("#36363C")
@@ -14547,7 +14624,7 @@ void MainWindow::buildMediaClipPanel(
         const QString audioCardText = isMono ? QStringLiteral("#EAEAEF") : QStringLiteral("#FFD9E8");
         auto* card = new SourceCard(
             audioCardBg, audioCardBorder,
-            audioCardText, fileName,
+            audioCardText, audioFileName,
             QStringLiteral("FFMPEG Audio Decoder, 48.000kHz, Stereo"),
             QStringLiteral("%1, %2 BPM")
                 .arg(timecode(duration))
@@ -14557,22 +14634,101 @@ void MainWindow::buildMediaClipPanel(
         const auto stored = inspectorSectionOpen_.find(key);
         card->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
         card->setOnToggle([this, key](bool open) { inspectorSectionOpen_[key] = open; });
-        card->setOnClose([this, updateClipProps, clip] {
+        card->setOnClose([this, updateClipProps, clip, splitGraph, layer, column] {
+            if (splitGraph) {
+                if (editConvertedClip(
+                        layer, column,
+                        [](core::Clip& c) { core::clipGraphRemoveMediaLane(c, true); }, true)) {
+                    setStatusNotice(QStringLiteral("Audio lane removed"), 2.0);
+                }
+                return;
+            }
             updateClipProps([volume = clip.volume_db](core::Clip& c) {
                 c.volume_db = volume <= -59.0f ? 0.0f : -60.0f;
             });
             QTimer::singleShot(0, this, [this] { rebuildInspector(); });
         });
+        if (splitGraph) {
+            bool muted = false;
+            if (const core::NodeGraphNode* audioNode =
+                    core::clipGraphAudioNode(*clip.clip_graph)) {
+                muted = audioNode->params.value("muted", false);
+            }
+            auto* mute = new QToolButton(card);
+            mute->setText(QStringLiteral("M"));
+            mute->setCheckable(true);
+            mute->setChecked(!muted);
+            mute->setFixedSize(16, 16);
+            mute->setCursor(Qt::PointingHandCursor);
+            mute->setToolTip(QStringLiteral("Mute / unmute the audio lane (keeps the node)"));
+            ui::applyStoredStyle(mute, QStringLiteral(
+                "QToolButton{border:1px solid #2A2A2E;border-radius:2px;background:#151518;"
+                "color:%1;font-size:9px;font-weight:700;padding:0;}"
+                "QToolButton:checked{border-color:%1;color:%1;background:#17302B;}")
+                                      .arg(ui::token("accent").name()));
+            connect(mute, &QToolButton::toggled, this, [this, layer, column](bool on) {
+                editConvertedClip(layer, column,
+                                  [on](core::Clip& c) {
+                                      core::clipGraphSetAudioMuted(c, !on);
+                                  },
+                                  false);
+            });
+            card->addHeaderWidget(mute);
+        }
         clipForm_->addWidget(card);
         QVBoxLayout* body = card->body();
-        addCompactRow(body, QStringLiteral("Volume"), clip.volume_db, -60.0, 12.0, 1.0,
-                      QStringLiteral(" dB"), true, [updateClipProps](double value) {
+        const double audioVolumeDb =
+            splitGraph && clip.clip_graph
+                ? [&] {
+                      if (const core::NodeGraphNode* audioNode =
+                              core::clipGraphAudioNode(*clip.clip_graph))
+                          return audioNode->params.value("volume_db", clip.volume_db);
+                      return clip.volume_db;
+                  }()
+                : clip.volume_db;
+        const double audioPan =
+            splitGraph && clip.clip_graph
+                ? [&] {
+                      if (const core::NodeGraphNode* audioNode =
+                              core::clipGraphAudioNode(*clip.clip_graph))
+                          return audioNode->params.value("pan", clip.pan);
+                      return clip.pan;
+                  }()
+                : clip.pan;
+        addCompactRow(body, QStringLiteral("Volume"), audioVolumeDb, -60.0, 12.0, 1.0,
+                      QStringLiteral(" dB"), true, [this, updateClipProps, splitGraph, layer,
+                                                    column](double value) {
+                          if (splitGraph) {
+                              editConvertedClip(layer, column,
+                                                [value](core::Clip& c) {
+                                                    for (core::NodeGraphNode& node :
+                                                         c.clip_graph->graph.nodes)
+                                                        if (node.type == "media.audio")
+                                                            node.params["volume_db"] =
+                                                                static_cast<float>(value);
+                                                },
+                                                false);
+                              return;
+                          }
                           updateClipProps([value](core::Clip& c) {
                               c.volume_db = static_cast<float>(value);
                           });
                       });
-        addCompactRow(body, QStringLiteral("Pan"), clip.pan * 100.0, -100.0, 100.0, 1.0,
-                      QString(), true, [updateClipProps](double value) {
+        addCompactRow(body, QStringLiteral("Pan"), audioPan * 100.0, -100.0, 100.0, 1.0,
+                      QString(), true, [this, updateClipProps, splitGraph, layer,
+                                        column](double value) {
+                          if (splitGraph) {
+                              editConvertedClip(layer, column,
+                                                [value](core::Clip& c) {
+                                                    for (core::NodeGraphNode& node :
+                                                         c.clip_graph->graph.nodes)
+                                                        if (node.type == "media.audio")
+                                                            node.params["pan"] =
+                                                                static_cast<float>(value / 100.0);
+                                                },
+                                                false);
+                              return;
+                          }
                           updateClipProps([value](core::Clip& c) {
                               c.pan = static_cast<float>(value / 100.0);
                           });
@@ -14672,7 +14828,15 @@ void MainWindow::buildMediaClipPanel(
             setStatusNotice(QStringLiteral("Clip fit to canvas"), 2.0);
         });
         card->addHeaderWidget(fit);
-        card->setOnClose([this, updateClipProps, clip] {
+        card->setOnClose([this, updateClipProps, clip, splitGraph, layer, column] {
+            if (splitGraph) {
+                if (editConvertedClip(
+                        layer, column,
+                        [](core::Clip& c) { core::clipGraphRemoveMediaLane(c, false); }, true)) {
+                    setStatusNotice(QStringLiteral("Video lane removed"), 2.0);
+                }
+                return;
+            }
             updateClipProps([opacity = clip.opacity](core::Clip& c) {
                 c.opacity = opacity <= 0.001f ? 1.0f : 0.0f;
             });
@@ -15259,6 +15423,9 @@ void MainWindow::rebuildInspector() {
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         change(*clips[column]);
+        // Converted clips keep the media_clip/media.video/audio node parameters in sync
+        // when the simple Clip Panel edits the legacy mirror.
+        if (clips[column]->clip_graph) core::syncClipGraphFromClip(*clips[column]);
         if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
             previewCell_->second == static_cast<size_t>(column)) {
             mix_.preview.clip = *clips[column];
@@ -18261,6 +18428,45 @@ void MainWindow::syncCodePages() {
 void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     if (paths.isEmpty() || layer < 0 || column < 0) return;
     if (layer >= static_cast<int>(comp_.layers.size())) return;
+
+    // Drop onto a converted split-graph cell edits its media lanes: audio files replace
+    // the media.audio lane, video files replace the media.video lane. Dropping audio on a
+    // legacy media cell converts it first and attaches the audio as a separate lane.
+    if (paths.size() == 1 && isMediaFile(paths.front())) {
+        const QString& path = paths.front();
+        const bool audioFile = isAudioFile(path);
+        bool hasClip = false;
+        bool converted = false;
+        bool canConvert = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                    hasClip = true;
+                    converted = clips[column]->clip_graph &&
+                                core::clipHasSplitMediaGraph(*clips[column]);
+                    canConvert = core::clipCanConvertToNode(*clips[column]);
+                }
+            }
+        }
+        if (hasClip && (converted || (audioFile && canConvert))) {
+            const std::string asset = path.toStdString();
+            const bool ok = editConvertedClip(
+                layer, column,
+                [audioFile, asset](core::Clip& clip) {
+                    if (!clip.clip_graph) clip.clip_graph = core::clipGraphFromClip(clip);
+                    core::clipGraphSetMediaAsset(clip, audioFile, asset);
+                },
+                true);
+            if (ok) {
+                setStatusNotice(audioFile ? QStringLiteral("Audio lane updated")
+                                          : QStringLiteral("Video lane updated"),
+                                2.0);
+                return;
+            }
+        }
+    }
 
     int slot = column;
     bool firstFile = true;

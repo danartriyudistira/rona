@@ -410,6 +410,102 @@ bool clipNeedsEngineAudio(const Clip& clip) {
            type == "video";
 }
 
+bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath) {
+    if (assetPath.empty()) return false;
+    if (!clip.clip_graph) {
+        if (!clipCanConvertToNode(clip)) return false;
+        clip.clip_graph = clipGraphFromClip(clip);
+    }
+    if (!clipHasSplitMediaGraph(clip)) return false; // legacy media_clip wrapper untouched
+    NodeGraph& graph = clip.clip_graph->graph;
+    const char* nodeType = audio ? kAudioNodeType : kVideoNodeType;
+    const char* portName = audio ? "audio" : "video";
+    NodeGraphNode* node = nullptr;
+    for (NodeGraphNode& candidate : graph.nodes)
+        if (candidate.type == nodeType) {
+            node = &candidate;
+            break;
+        }
+    NodeGraphNode* output = nullptr;
+    for (NodeGraphNode& candidate : graph.nodes)
+        if (candidate.type == kClipOutputType) {
+            output = &candidate;
+            break;
+        }
+    if (!output) {
+        NodeGraphNode sink = makeNode(graph.nextNodeId(), kClipOutputType, 360.0f, 60.0f);
+        output = &sink;
+        graph.nodes.push_back(std::move(sink));
+        output = &graph.nodes.back();
+    }
+    if (!node) {
+        NodeGraphNode created = makeNode(graph.nextNodeId(), nodeType, 20.0f,
+                                         audio ? 160.0f : 0.0f);
+        fillMediaParams(created, clip, assetPath, audio);
+        fillNodeData(created, clip, sourceWithAsset(clip.source, assetPath));
+        const uint32_t id = created.id;
+        const uint32_t outputId = output->id;
+        graph.nodes.push_back(std::move(created));
+        node = &graph.nodes.back();
+        bool cableExists = false;
+        for (const NodeGraphCable& cable : graph.cables)
+            if (cable.from == id && cable.to == outputId && cable.to_port == portName)
+                cableExists = true;
+        if (!cableExists)
+            graph.cables.push_back(NodeGraphCable{id, "out", outputId, portName});
+    } else {
+        if (!node->params.is_object()) node->params = json::object();
+        node->params["asset"] = assetPath;
+        if (audio) node->params["muted"] = false;
+        json base = clip.source;
+        if (node->data.is_object()) {
+            const auto src = node->data.find("source");
+            if (src != node->data.end() && src->is_object()) base = *src;
+        }
+        if (!node->data.is_object()) node->data = json::object();
+        node->data["source"] = sourceWithAsset(base, assetPath);
+    }
+    syncClipFromClipGraph(clip);
+    return true;
+}
+
+bool clipGraphRemoveMediaLane(Clip& clip, bool audio) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    NodeGraph& graph = clip.clip_graph->graph;
+    const char* nodeType = audio ? kAudioNodeType : kVideoNodeType;
+    const char* otherType = audio ? kVideoNodeType : kAudioNodeType;
+    uint32_t removeId = 0;
+    bool hasOther = false;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == nodeType) removeId = node.id;
+        else if (node.type == otherType && !nodeText(node, "asset", {}).empty()) hasOther = true;
+    }
+    if (removeId == 0 || !hasOther) return false; // never remove the last remaining media lane
+    graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+                                     [removeId](const NodeGraphNode& node) {
+                                         return node.id == removeId;
+                                     }),
+                      graph.nodes.end());
+    graph.cables.erase(std::remove_if(graph.cables.begin(), graph.cables.end(),
+                                      [removeId](const NodeGraphCable& cable) {
+                                          return cable.from == removeId || cable.to == removeId;
+                                      }),
+                       graph.cables.end());
+    syncClipFromClipGraph(clip);
+    return true;
+}
+
+bool clipGraphSetAudioMuted(Clip& clip, bool muted) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        if (!node.params.is_object()) node.params = json::object();
+        node.params["muted"] = muted;
+        return true;
+    }
+    return false;
+}
+
 ClipGraph clipGraphFromClip(const Clip& clip) {
     ClipGraph out;
     out.version = 2;
