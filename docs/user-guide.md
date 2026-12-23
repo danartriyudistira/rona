@@ -75,6 +75,7 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
   loop tetap sama.
 - Trim bracket di mode Warp ikut snap ke whole beat. Mode Play (Loop, Ping-Pong, Reverse)
   tetap berlaku di dalam window loop.
+- Tombol Duration `/2` dan `x2` pada clip biasa mengubah speed (2x / 0.5x) tanpa memotong trim; pada clip Warp tombol ini nonaktif karena tempo dikunci ke BPM proyek.
 
 ## Convert to Node & Node Editor
 

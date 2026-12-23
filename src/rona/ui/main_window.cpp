@@ -15073,11 +15073,26 @@ void MainWindow::buildMediaClipPanel(
                                    QStringLiteral("Longer (one snap step when BPM snap is on)"),
                                    smallButtonStyle);
         auto* half = compactButton(durationWrap, QStringLiteral("/2"),
-                                   QStringLiteral("Halve duration"), smallButtonStyle);
+                                   warped ? QStringLiteral(
+                                                "Warp terkunci ke BPM proyek; atur loop lewat "
+                                                "Warp loop / Tempo")
+                                          : QStringLiteral(
+                                                "Halve playback duration (2x speed, trim tetap)"),
+                                   smallButtonStyle);
         half->setFixedSize(24, 16);
         auto* twice = compactButton(durationWrap, QStringLiteral("x2"),
-                                    QStringLiteral("Double duration"), smallButtonStyle);
+                                    warped ? QStringLiteral(
+                                                 "Warp terkunci ke BPM proyek; atur loop lewat "
+                                                 "Warp loop / Tempo")
+                                           : QStringLiteral(
+                                                 "Double playback duration (0.5x speed, trim "
+                                                 "tetap)"),
+                                    smallButtonStyle);
         twice->setFixedSize(24, 16);
+        if (warped) {
+            half->setEnabled(false);
+            twice->setEnabled(false);
+        }
         grid->addWidget(label, 0, 0);
         grid->addWidget(valueLabel, 0, 1);
         grid->addWidget(minus, 0, 2);
@@ -15156,6 +15171,41 @@ void MainWindow::buildMediaClipPanel(
                 return trimSnapBeats_ * beatSecondsAtBuild;
             return 0.5;
         };
+        // /2 and x2 change playback speed while leaving the trim window untouched:
+        // Timeline scales clip.speed, BPM scales clip.bpm_multiplier. rateFactor is the
+        // speed multiplier applied (2.0 halves the duration, 0.5 doubles it).
+        auto applySpeedFactor = [this, applySpeedSetting, layer, column](double rateFactor) {
+            float currentSpeed = 1.0f;
+            float currentMultiplier = 1.0f;
+            int transportMode = 0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                const core::Clip& current = *clips[column];
+                currentSpeed = current.speed;
+                currentMultiplier = current.bpm_multiplier;
+                transportMode = current.transport_mode;
+            }
+            if (transportMode == 1) {
+                const double base = currentMultiplier > 0.0f ? currentMultiplier : 1.0;
+                const double next = std::clamp(base * rateFactor, 0.0625, 2.0);
+                if (std::fabs(next - base) < 1e-6) return;
+                applySpeedSetting(currentSpeed, static_cast<float>(next), false);
+            } else {
+                const double base = static_cast<double>(currentSpeed);
+                const double next = std::clamp(base * rateFactor, 0.01, 2.0);
+                if (std::fabs(next - base) < 1e-6) return;
+                applySpeedSetting(static_cast<float>(next), currentMultiplier, true);
+            }
+            QTimer::singleShot(0, this, [this] {
+                commitUndo(true);
+                refreshGrid();
+                rebuildInspector();
+            });
+        };
         QObject::connect(minus, &QToolButton::clicked, durationWrap,
                          [applyWarpDuration, applyDuration, currentDuration, trimIn,
                           durationStep, warped] {
@@ -15173,18 +15223,14 @@ void MainWindow::buildMediaClipPanel(
                                  applyDuration(trimIn + *currentDuration + durationStep());
                          });
         QObject::connect(half, &QToolButton::clicked, durationWrap,
-                         [applyWarpDuration, applyDuration, currentDuration, trimIn, warped] {
-                             if (warped)
-                                 applyWarpDuration(std::max(1.0, *currentDuration * 0.5));
-                             else
-                                 applyDuration(trimIn + *currentDuration * 0.5);
+                         [applySpeedFactor, warped] {
+                             if (warped) return;
+                             applySpeedFactor(2.0); // halve duration -> double speed
                          });
         QObject::connect(twice, &QToolButton::clicked, durationWrap,
-                         [applyWarpDuration, applyDuration, currentDuration, trimIn, warped] {
-                             if (warped)
-                                 applyWarpDuration(*currentDuration * 2.0);
-                             else
-                                 applyDuration(trimIn + *currentDuration * 2.0);
+                         [applySpeedFactor, warped] {
+                             if (warped) return;
+                             applySpeedFactor(0.5); // double duration -> half speed
                          });
         transport->addWidget(durationWrap);
     }
