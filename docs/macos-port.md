@@ -175,3 +175,19 @@ Dependencies are staged under `vendor/` (git-ignored):
   Re-syncing every tick prevents the dock-move race that previously left a monitor black.
 - Result on Apple M1: packaged `Rona.app` idle CPU dropped from ~30% (pre-fix baseline) to
   **~9% of one core**; Syphon stops republishing idle frames (frame counter stays at 1).
+
+### Startup wake + idle audio skip (third perf pass)
+
+- `obs_host.cpp`: before `obs_reset_video` on macOS, `IOPMAssertionDeclareUserActivity`
+  wakes a sleeping display (libobs-metal's `CVDisplayLink` creation fails with -6661 while
+  the display sleeps, which previously made Rona refuse to start) and the video reset is
+  retried up to 8x120 ms. `IOKit` is linked in CMake. Verified with `pmset displaysleepnow`
+  followed by `RONA_SMOKE=1` (obs=1).
+- `audio_engine.cpp`: when the engine scene has no clips, no node-graph producers, no
+  metronome/test tone and ASIO is inactive, the mixer thread skips renderScene, FFT and
+  `obs_source_output_audio` for that block (libobs outputs silence on the bus) while still
+  advancing timestamps and keeping the bus-health timestamp fresh. Warped/stretched clips
+  and native OBS audio are unaffected (verified with `Project/Rona Demo.rona`: voices=3,
+  peak=0.21, bus pending=0, lag=8 ms).
+- Result: packaged `Rona.app` idle CPU on Apple M1 is now **~8% of one core** (baseline
+  before the passes was ~30%); Release CLI idle ~4%.

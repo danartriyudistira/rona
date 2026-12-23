@@ -305,7 +305,8 @@ if(APPLE)
         "-framework CoreFoundation"
         "-framework CoreAudio"
         "-framework AudioToolbox"
-        "-framework CoreVideo")
+        "-framework CoreVideo"
+        "-framework IOKit")
 endif()
 # Video sharing backend: Spout2 on Windows (.cpp), Syphon on macOS (.mm). The Syphon
 # framework is the one OBS ships in vendor/obs/Frameworks; headers live in vendor/syphon.

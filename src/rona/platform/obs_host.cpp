@@ -12,6 +12,10 @@
 #include <util/base.h>
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#include <chrono>
+#include <thread>
 #endif
 #endif
 
@@ -100,11 +104,34 @@ bool ObsHost::start() {
     // (Intel UHD Graphics shared DDR4 bandwidth) while keeping crisp 1080p60 layer scaling.
     ovi.scale_type = OBS_SCALE_BILINEAR;
 
+#if defined(__APPLE__)
+    // libobs-metal creates a CVDisplayLink while initialising the Metal device; that fails
+    // (-6661) while the display is asleep, which made Rona refuse to start when launched
+    // programmatically on a sleeping Mac. Declare user activity to wake the display first.
+    {
+        IOPMAssertionID wakeAssertion = 0;
+        IOPMAssertionDeclareUserActivity(CFSTR("Rona startup"), kIOPMUserActiveLocal,
+                                         &wakeAssertion);
+        if (wakeAssertion) IOPMAssertionRelease(wakeAssertion);
+    }
+    int videoResult = OBS_VIDEO_FAIL;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        videoResult = obs_reset_video(&ovi);
+        if (videoResult == OBS_VIDEO_SUCCESS) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    }
+    if (videoResult != OBS_VIDEO_SUCCESS) {
+        std::fprintf(stderr, "rona: obs_reset_video failed (Metal device unavailable)\n");
+        obs_shutdown();
+        return false;
+    }
+#else
     if (obs_reset_video(&ovi) != OBS_VIDEO_SUCCESS) {
         std::fprintf(stderr, "rona: obs_reset_video failed\n");
         obs_shutdown();
         return false;
     }
+#endif
 
     obs_audio_info oai{};
     oai.samples_per_sec = 48000;

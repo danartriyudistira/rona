@@ -801,6 +801,28 @@ private:
             std::chrono::steady_clock::time_point blockStart{};
             if (perfOn) blockStart = std::chrono::steady_clock::now();
             const Scene* scene = sceneRaw_.load(std::memory_order_acquire);
+            // Idle fast path: nothing for the engine to mix (no engine clips, node-graph
+            // producers, metronome, test tone or ASIO queue). Skip the per-block clears,
+            // mixing, FFT and obs_source_output_audio; libobs simply outputs silence on the
+            // bus. Keep the bus-health timestamp fresh if it has ever consumed audio so the
+            // native-playback fallback does not trip after a long idle period.
+            bool engineIdle = (!scene || scene->clips.empty()) &&
+                              !asioActive_.load(std::memory_order_acquire) &&
+                              !metronomeEnabled_.load(std::memory_order_relaxed) &&
+                              testToneSamples_.load(std::memory_order_relaxed) == 0 &&
+                              !nodeGraphPending_.load(std::memory_order_acquire);
+            if (engineIdle) {
+                for (const auto& slot : nodeProducers_) {
+                    if (slot.load(std::memory_order_acquire)) {
+                        engineIdle = false;
+                        break;
+                    }
+                }
+            }
+            if (engineIdle) {
+                if (lastConsumed_.load(std::memory_order_relaxed) > 0.0)
+                    lastConsumed_.store(nowSecondsImpl(), std::memory_order_relaxed);
+            } else {
             if (scene) {
                 renderScene(*scene, mixL.data(), mixR.data(), frames, voiceL.data(),
                             voiceR.data());
@@ -856,6 +878,7 @@ private:
                 }
                 perf::perf().updateAudioLevels(
                     peak, static_cast<float>(std::sqrt(sum / (2.0 * frames))));
+            }
             }
 
             timestamp += static_cast<uint64_t>(frames) * 1000000000ull / kSampleRate;
