@@ -77,6 +77,9 @@ public:
     /// BPM snap for the audio editor: trim In/Out brackets (Sample/Warp) and the warped
     /// loop window snap to the beat grid so loop lengths stay whole beats.
     void setTrimSnap(bool enabled, double beats);
+    /// Grid step (in beats) currently drawn in the audio editor for this zoom/scroll/mode.
+    /// BPM Snap "Auto" snaps to this visible grid.
+    double visibleGridBeats() const;
 
     uint64_t currentClipId() const { return ctx_.clipId; }
 
@@ -177,7 +180,7 @@ private:
     QPushButton* modeWarpBtn_ = nullptr;
     // Shared trim snap state (kept in sync with the Clip panel Transport controls).
     bool snapEnabled_ = true;
-    double snapBeats_ = 1.0;
+    double snapBeats_ = 0.0; ///< 0 = Auto: follow the grid step visible in the editor
     QPushButton* snapToggleBtn_ = nullptr;
     QComboBox* snapGridCombo_ = nullptr;
     QScrollBar* hScroll_ = nullptr;

@@ -374,6 +374,9 @@ private:
     void refreshCompositionAudioFxPanel();
     void refreshMidiClipPanel();
     void refreshAudioClipPanel();
+    /// BPM snap step in beats: explicit grid, or Auto -> the grid visible in the audio
+    /// editor ruler (falls back to 1 beat when no editor/audio is available).
+    double effectiveTrimSnapBeats() const;
     void flushPendingNodeMidiGraphUpdate();
     void createMidiClipAt(int layer, int column, const core::MidiClipData& initialData,
                           const std::string& suggestedInstrument,
@@ -583,7 +586,7 @@ private:
     /// BPM snap for the video trim bar: In snaps to the beat grid, Out snaps to a whole
     /// number of beats from In so the loop duration follows the project tempo.
     bool trimBpmSnap_ = true;
-    double trimSnapBeats_ = 1.0; ///< grid step in beats (4 = bar, 1 = beat, 0.5, 0.25)
+    double trimSnapBeats_ = 0.0; ///< grid step in beats; 0 = Auto (visible editor grid)
     QDoubleSpinBox* clipInSpin_ = nullptr;
     QDoubleSpinBox* clipOutSpin_ = nullptr;
     QDoubleSpinBox* clipCueSpin_ = nullptr;

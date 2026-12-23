@@ -111,11 +111,40 @@ public:
     }
 
     void setSnapGrid(double beatsStep, bool enabled) {
-        const double nextBeats = beatsStep > 0.0 ? beatsStep : 1.0;
+        // beatsStep <= 0 selects Auto: snap to the grid step currently visible in the ruler.
+        const double nextBeats = beatsStep > 0.0 ? beatsStep : 0.0;
         if (std::fabs(snapBeats_ - nextBeats) < 1e-9 && snapEnabled_ == enabled) return;
         snapBeats_ = nextBeats;
         snapEnabled_ = enabled;
         update();
+    }
+
+    /// Grid step (beats) used by the ruler at the current zoom/scroll/mode. Auto snap uses
+    /// exactly this value so every dragged edge lands on a visible editor grid line.
+    double gridStepBeats() const {
+        const int w = std::max(1, width());
+        const bool warpMap = (mode_ == 1 || mode_ == 2 || mode_ == 3) && warpReady();
+        double b0 = 0.0;
+        double b1 = 0.0;
+        if (warpMap) {
+            b0 = warpBeatAtSource(viewStartFrame());
+            b1 = warpBeatAtSource(viewStartFrame() + viewFrames());
+            if (b1 < b0) std::swap(b0, b1);
+        } else {
+            b0 = viewStartFrame() / sampleRate() * bpm_ / 60.0;
+            b1 = (viewStartFrame() + viewFrames()) / sampleRate() * bpm_ / 60.0;
+        }
+        const double visibleBeats = std::max(1e-6, b1 - b0);
+        static const double steps[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0,
+                                       16.0,  32.0, 64.0, 128.0, 256.0};
+        for (double candidate : steps) {
+            if (candidate * w / visibleBeats >= 42.0) return candidate;
+        }
+        return steps[sizeof(steps) / sizeof(steps[0]) - 1];
+    }
+
+    double activeSnapBeats() const {
+        return snapBeats_ > 1e-9 ? snapBeats_ : gridStepBeats();
     }
 
     void setMode(int mode) {
@@ -311,14 +340,7 @@ protected:
             b0 = viewStartFrame() / sr * bpm_ / 60.0;
             b1 = (viewStartFrame() + viewFrames()) / sr * bpm_ / 60.0;
         }
-        const double visibleBeats = std::max(1e-6, b1 - b0);
-        static const double steps[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0,
-                                       16.0,  32.0, 64.0, 128.0, 256.0};
-        double step = steps[sizeof(steps) / sizeof(steps[0]) - 1];
-        for (double candidate : steps) {
-            step = candidate;
-            if (candidate * w / visibleBeats >= 42.0) break;
-        }
+        const double step = gridStepBeats();
         const double firstBeat = std::floor(b0 / step) * step;
         QFont rulerFont = font();
         rulerFont.setPixelSize(9);
@@ -856,11 +878,12 @@ protected:
             const double total = totalFrames();
             double frame = xToFrame(event->position().x());
             const double gap = std::min(kMinRegionFrames, std::max(1.0, total));
-            const bool snap = snapEnabled_ && snapBeats_ > 1e-9 &&
+            const double snapStep = activeSnapBeats();
+            const bool snap = snapEnabled_ && snapStep > 1e-9 &&
                               !event->modifiers().testFlag(Qt::AltModifier);
             const double sr = std::max(1.0, sampleRate());
             const double gridFrames =
-                snap ? std::max(1.0, snapBeats_ * 60.0 / std::clamp(bpm_, 1.0, 400.0) * sr) : 0.0;
+                snap ? std::max(1.0, snapStep * 60.0 / std::clamp(bpm_, 1.0, 400.0) * sr) : 0.0;
             if (dragMode_ == DragMode::In) {
                 double next = std::clamp(frame, 0.0, std::max(0.0, regionEnd_ - gap));
                 if (snap && gridFrames > 0.0)
@@ -1257,7 +1280,7 @@ private:
     int warpDragIndex_ = -1;
     DragMode dragMode_ = DragMode::None;
     bool snapEnabled_ = true;
-    double snapBeats_ = 1.0;
+    double snapBeats_ = 0.0; ///< 0 = Auto: follow the visible editor grid step
     std::vector<media::AudioPeakBucket> columns_;
     bool columnsValid_ = false;
     int cachedWidth_ = -1;
@@ -1332,10 +1355,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     snapToggleBtn_->setObjectName(QStringLiteral("audioTrimBpmSnap"));
     snapToggleBtn_->setChecked(snapEnabled_);
     snapToggleBtn_->setToolTip(QStringLiteral(
-        "Snap audio trim In/Out and the warped loop window to the project BPM grid: In snaps to "
-        "the beat grid, Out snaps to whole beats from In. Hold Alt while dragging to bypass."));
+        "Snap audio trim In/Out to the project BPM grid. Auto follows the grid lines visible "
+        "in the editor ruler at the current zoom. Hold Alt while dragging to bypass."));
     snapGridCombo_ = new QComboBox(this);
     snapGridCombo_->setObjectName(QStringLiteral("audioTrimBpmGrid"));
+    snapGridCombo_->addItem(QStringLiteral("Auto"), 0.0);
     snapGridCombo_->addItem(QStringLiteral("1/32 bt"), 0.03125);
     snapGridCombo_->addItem(QStringLiteral("1/16 bt"), 0.0625);
     snapGridCombo_->addItem(QStringLiteral("1/8 bt"), 0.125);
@@ -1357,7 +1381,9 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         snapGridCombo_->setCurrentIndex(best);
     }
     snapGridCombo_->setFixedHeight(20);
-    snapGridCombo_->setToolTip(QStringLiteral("BPM snap grid step for the audio editor trim/warp loop"));
+    snapGridCombo_->setToolTip(QStringLiteral(
+        "BPM snap grid step for the audio editor trim/warp loop. Auto snaps to the grid "
+        "currently visible in the editor ruler (follows zoom and scroll)."));
     ui::applyStoredStyle(snapGridCombo_, QStringLiteral(
         "QComboBox{background:#15181C;border:1px solid #2C3138;color:#D8DEE8;"
         "border-radius:3px;padding:1px 4px;font-size:10px;}"));
@@ -1672,6 +1698,8 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         zoomOutBtn_->setEnabled(canvas_->zoomFactor() > 1.001);
         zoomInBtn_->setEnabled(canvas_->zoomFactor() < 63.99);
         zoomFitBtn_->setEnabled(canvas_->zoomFactor() > 1.001);
+        if (snapBeats_ <= 1e-9 && onTrimSnapChanged)
+            onTrimSnapChanged(snapEnabled_, snapBeats_);
     };
     connect(hScroll_, &QScrollBar::valueChanged, this, [this](int value) {
         canvas_->setScrollFraction(static_cast<double>(value) / 1000.0);
@@ -1698,9 +1726,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         const double total = totalFrames();
         double frame = std::clamp(value * sr, 0.0,
                                   std::max(0.0, regionEndFrame_ - kMinRegionFrames));
-        if (snapEnabled_ && snapBeats_ > 1e-9) {
+        const double snapStep =
+            snapBeats_ > 1e-9 ? snapBeats_ : (canvas_ ? canvas_->gridStepBeats() : 1.0);
+        if (snapEnabled_ && snapStep > 1e-9) {
             const double bpm = std::clamp(ctx_.projectBpm > 0.0 ? ctx_.projectBpm : 120.0, 1.0, 400.0);
-            const double grid = std::max(1.0, snapBeats_ * 60.0 / bpm * sr);
+            const double grid = std::max(1.0, snapStep * 60.0 / bpm * sr);
             frame = std::clamp(std::round(frame / grid) * grid, 0.0,
                                std::max(0.0, regionEndFrame_ - kMinRegionFrames));
         }
@@ -1719,9 +1749,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         double frame = std::clamp(value * sr,
                                   std::min(total, regionStartFrame_ + kMinRegionFrames),
                                   total);
-        if (snapEnabled_ && snapBeats_ > 1e-9) {
+        const double snapStep =
+            snapBeats_ > 1e-9 ? snapBeats_ : (canvas_ ? canvas_->gridStepBeats() : 1.0);
+        if (snapEnabled_ && snapStep > 1e-9) {
             const double bpm = std::clamp(ctx_.projectBpm > 0.0 ? ctx_.projectBpm : 120.0, 1.0, 400.0);
-            const double grid = std::max(1.0, snapBeats_ * 60.0 / bpm * sr);
+            const double grid = std::max(1.0, snapStep * 60.0 / bpm * sr);
             const double minSteps = std::max(1.0, std::ceil(kMinRegionFrames / grid));
             double steps = std::max(minSteps, std::round((frame - regionStartFrame_) / grid));
             while (steps > minSteps && regionStartFrame_ + steps * grid > total + 1e-6)
@@ -2140,8 +2172,17 @@ void AudioClipPanel::setContext(const Context& ctx) {
     updateInfoLabels();
 }
 
+double AudioClipPanel::visibleGridBeats() const {
+    if (canvas_) {
+        const double grid = canvas_->gridStepBeats();
+        if (grid > 1e-9) return grid;
+    }
+    return 1.0;
+}
+
 void AudioClipPanel::setTrimSnap(bool enabled, double beats) {
-    if (beats > 0.0 && std::fabs(snapBeats_ - beats) > 1e-9) snapBeats_ = beats;
+    const double nextBeats = beats > 0.0 ? beats : 0.0;
+    if (std::fabs(snapBeats_ - nextBeats) > 1e-9) snapBeats_ = nextBeats;
     snapEnabled_ = enabled;
     if (snapToggleBtn_) {
         const QSignalBlocker block(snapToggleBtn_);
