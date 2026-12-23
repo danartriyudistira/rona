@@ -9,6 +9,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <atomic>
 
 namespace rona::media {
 namespace {
@@ -52,13 +53,7 @@ QString HapConvertJob::ffmpegExecutable() {
 }
 
 bool HapConvertJob::isHapVideoFile(const std::string& path) {
-    if (path.empty()) return false;
-    QFile file(QString::fromStdString(path));
-    if (!file.open(QIODevice::ReadOnly)) return false;
-    const QByteArray head = file.read(512 * 1024);
-    for (const char* tag : {"Hap1", "Hap5", "HapY", "HapA"})
-        if (head.contains(tag)) return true;
-    return false;
+    return syntetika::media::isHapMovieFile(path);
 }
 
 bool HapConvertJob::running() const {
@@ -67,11 +62,17 @@ bool HapConvertJob::running() const {
 
 std::string HapConvertJob::temporaryPathFor(const std::string& outputPath) const {
     if (outputPath.empty()) return {};
+    static std::atomic<uint64_t> counter{0};
     const QFileInfo info(QString::fromStdString(outputPath));
     const QString dir = info.absolutePath();
     const QString base = info.completeBaseName();
     const QString suffix = info.suffix().isEmpty() ? QStringLiteral("mov") : info.suffix();
-    return QDir(dir).filePath(base + QStringLiteral(".part.") + suffix).toStdString();
+    // Unique per job so two concurrent conversions can never share/delete each other's
+    // partial file (same clip converted twice, or two sources with the same stem).
+    const QString part = base + QStringLiteral(".part.") +
+                         QString::number(QCoreApplication::applicationPid()) + QLatin1Char('.') +
+                         QString::number(counter.fetch_add(1) + 1) + QLatin1Char('.') + suffix;
+    return QDir(dir).filePath(part).toStdString();
 }
 
 void HapConvertJob::start() {

@@ -336,7 +336,9 @@ private:
     /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg.exe and
     /// swap the clip's video asset while preserving trim/cue/warp/audio edit state.
     void convertClipToHap(int layer, int column);
-    void applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+    /// Applies a finished HAP transcode to the clip. Returns false when the clip no longer
+    /// exists (deleted or replaced while ffmpeg was running).
+    bool applyConvertedHapAsset(int layer, int column, uint64_t clipId,
                                 const std::string& newPath);
     /// Applies an edit to a converted split-clip graph, syncs the legacy mirror and pushes
     /// the resulting source/media updates. Returns false when the clip is not converted.

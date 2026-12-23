@@ -26,6 +26,11 @@ struct HapTranscodeOptions {
 /// Reports a filesystem path list ending in `.mov` etc. for video media clip eligibility.
 bool isHapVideoPath(const std::string& path);
 
+/// Inspects a QuickTime/MP4 movie's sample descriptions (`moov/trak/mdia/minf/stbl/stsd`)
+/// for HAP fourccs (`Hap1`, `Hap5`, `HapY`, `HapA`, `HapM`). Walks atom headers only, so
+/// files with `moov` at the start or the end are both detected.
+bool isHapMovieFile(const std::string& path);
+
 /// Display/CLI-safe name of the preset ("HAP Q" / "HAP").
 std::string hapPresetName(HapPreset preset);
 

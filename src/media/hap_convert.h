@@ -33,8 +33,8 @@ public:
     /// Returns ffmpeg.exe path used by the job (override: RONA_FFMPEG_PATH).
     static QString ffmpegExecutable();
 
-    /// Sniffs a MOV/MP4 header for HAP sample-entry fourccs (Hap1/Hap5/HapY/HapA) so the
-    /// app can skip proxy transcoding and tell whether a clip is already HAP.
+    /// True when the QuickTime/MP4 sample description declares a HAP fourcc, so the app
+    /// can skip proxy transcoding and tell whether a clip is already HAP.
     static bool isHapVideoFile(const std::string& path);
 
 private:

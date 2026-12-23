@@ -12335,6 +12335,40 @@ void MainWindow::convertClipToHap(int layer, int column) {
                              QStringLiteral("Output tidak boleh sama dengan file input."));
         return;
     }
+    {
+        // Two sources can map to the same default name (clip.mp4 and clip.mov both produce
+        // clip_hapq.mov). Never overwrite a file another clip is playing.
+        const QString normalizedOut = QFileInfo(outputPath).absoluteFilePath();
+        bool usedByOtherClip = false;
+        QString otherName;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto checkClip = [&](const core::Clip& other) {
+            if (usedByOtherClip || other.id == clipId) return;
+            const std::string otherFile = core::clipEngineVideoFile(other);
+            if (otherFile.empty()) return;
+            const QString otherQ = QString::fromStdString(otherFile);
+            if (QFileInfo(otherQ).absoluteFilePath().compare(normalizedOut,
+                                                             Qt::CaseInsensitive) == 0) {
+                usedByOtherClip = true;
+                otherName = QString::fromStdString(other.name);
+            }
+        };
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips)
+                if (slot) checkClip(*slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& columnSlots : deck.clips)
+                for (const auto& slot : columnSlots)
+                    if (slot) checkClip(*slot);
+        if (usedByOtherClip) {
+            QMessageBox::warning(
+                this, QStringLiteral("Convert to HAP"),
+                QStringLiteral("File output ini dipakai clip lain (%1):\n%2\nPilih nama file lain.")
+                    .arg(otherName.isEmpty() ? QStringLiteral("tanpa nama") : otherName,
+                         outputPath));
+            return;
+        }
+    }
     if (QFileInfo::exists(outputPath)) {
         const auto answer = QMessageBox::question(
             this, QStringLiteral("Convert to HAP"),
@@ -12385,10 +12419,17 @@ void MainWindow::convertClipToHap(int layer, int column) {
         }
         if (job) job->deleteLater();
         if (ok) {
-            applyConvertedHapAsset(layer, column, clipId, output);
-            setStatusNotice(QStringLiteral("Converted to HAP: %1")
-                                .arg(QFileInfo(QString::fromStdString(output)).fileName()),
-                            5.0);
+            if (applyConvertedHapAsset(layer, column, clipId, output)) {
+                setStatusNotice(QStringLiteral("Converted to HAP: %1")
+                                    .arg(QFileInfo(QString::fromStdString(output)).fileName()),
+                                5.0);
+            } else {
+                QMessageBox::information(
+                    this, QStringLiteral("Convert to HAP"),
+                    QStringLiteral("File HAP berhasil dibuat:\n%1\nNamun clip sudah berubah "
+                                   "atau dihapus, jadi clip tidak diperbarui.")
+                        .arg(QString::fromStdString(output)));
+            }
         } else if (error == "Dibatalkan") {
             setStatusNotice(QStringLiteral("Konversi HAP dibatalkan"), 3.0);
         } else {
@@ -12400,9 +12441,9 @@ void MainWindow::convertClipToHap(int layer, int column) {
     job->start();
 }
 
-void MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+bool MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
                                         const std::string& newPath) {
-    if (clipId == 0 || newPath.empty()) return;
+    if (clipId == 0 || newPath.empty()) return false;
     bool found = false;
     bool sendUpdate = false;
     render::SourceUpdate update;
@@ -12428,10 +12469,20 @@ void MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
             if (sourceId.empty() && sourceType == "video") sourceId = "ffmpeg_source";
             if (!sourceId.empty() &&
                 (clip.source != oldSource || sourceId == "ffmpeg_source")) {
-                core::json settings = clip.source.contains("settings") &&
-                                              clip.source["settings"].is_object()
-                                          ? clip.source["settings"]
-                                          : core::json::object();
+                const bool hadSettings = clip.source.contains("settings") &&
+                                         clip.source["settings"].is_object();
+                core::json settings = hadSettings ? clip.source["settings"]
+                                                  : core::json::object();
+                if (!hadSettings && sourceType == "video") {
+                    // buildSourceSettings() supplies these for legacy video sources; an
+                    // update without them would flip obs-ffmpeg out of local-file mode.
+                    settings["is_local_file"] = true;
+                    settings["looping"] = true;
+                    settings["restart_on_activate"] = false;
+                    settings["close_when_inactive"] = false;
+                    settings["clear_on_media_end"] = false;
+                    settings["hw_decode"] = true;
+                }
                 settings["local_file"] = newPath;
                 settings["bpm"] = comp_.bpm;
                 settings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
@@ -12476,7 +12527,7 @@ void MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
             }
         }
     }
-    if (!found) return;
+    if (!found) return false;
     render::setProxy(clipId, "");
     if (sendUpdate) render::sendSourceUpdate(mix_, std::move(update));
     videoSync_.erase(clipId);
@@ -12487,6 +12538,7 @@ void MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
     refreshAudioClipPanel();
     rebuildInspector();
     commitUndo(true);
+    return true;
 }
 
 bool MainWindow::editConvertedClip(int layer, int column,
