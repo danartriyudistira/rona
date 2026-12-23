@@ -2840,11 +2840,11 @@ TEST_CASE("node types are grouped by category with unique ids") {
         }
     }
     REQUIRE(categories.size() == 6);
-    REQUIRE(visualSources == 24);
+    REQUIRE(visualSources == 25);
     REQUIRE(visualEffects == 13);
-    REQUIRE(audioInstruments == 10);
+    REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);
-    REQUIRE(utilities == 8);
+    REQUIRE(utilities == 9);
     REQUIRE(midi == 13);
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");

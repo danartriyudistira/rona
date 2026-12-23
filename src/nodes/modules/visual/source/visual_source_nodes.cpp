@@ -7,7 +7,57 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
                              {{"out", NodePortType::Texture}},
                              {colorParam("color", "Color", "#80FFD2")}));
 
-    // Node-backed media clip wrapper: authored by RONA's "Convert to Node" bridge.
+    // AV node-composition sources: one video lane and/or one audio lane, wired into
+    // ClipOutput and sharing the clip transport owned by the host runtime.
+    out.push_back(visualNode(
+        "media.video", "Media Video", {}, {{"out", NodePortType::Texture}},
+        {textParam("asset", "Asset", ""),
+         floatParam("in_point", "Trim In (s)", -1.0f, 600.0f, -1.0f),
+         floatParam("out_point", "Trim Out (s)", -1.0f, 600.0f, -1.0f),
+         floatParam("cue_point", "Cue (s)", -1.0f, 600.0f, -1.0f),
+         choiceParam("play_mode", "Play Mode",
+                     {"loop", "bounce", "random", "once_clear", "once_hold"}, "loop"),
+         choiceParam("direction", "Direction",
+                     {"forward", "reverse", "pause", "random_direction"}, "forward"),
+         choiceParam("transport_mode", "Transport", {"timeline", "bpm", "manual"},
+                     "timeline"),
+         floatParam("speed", "Speed", 0.01f,2.0f,1.0f),
+         floatParam("bpm_multiplier", "BPM Multiplier", 0.0f, 2.0f, 1.0f),
+         floatParam("beat_loop", "Beat Loop", 0.0f, 5.0f, 0.0f),
+         floatParam("beats", "Beats", 0.25f, 64.0f, 4.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("pitch", "Pitch", 0.25f, 4.0f, 1.0f),
+         floatParam("stretch_mode", "Stretch Mode", 0.0f, 2.0f, 0.0f),
+         floatParam("av_offset_ms", "A/V Offset (ms)", -200.0f, 200.0f, 0.0f),
+         floatParam("offset_seconds", "Lane Offset (s)", 0.0f, 600.0f, 0.0f)}));
+
+    out.push_back(audioNode(
+        "media.audio", "Media Audio", {}, {{"out", NodePortType::Audio}},
+        {textParam("asset", "Asset", ""),
+         floatParam("in_point", "Trim In (s)", -1.0f, 600.0f, -1.0f),
+         floatParam("out_point", "Trim Out (s)", -1.0f, 600.0f, -1.0f),
+         floatParam("cue_point", "Cue (s)", -1.0f, 600.0f, -1.0f),
+         choiceParam("play_mode", "Play Mode",
+                     {"loop", "bounce", "random", "once_clear", "once_hold"}, "loop"),
+         choiceParam("direction", "Direction",
+                     {"forward", "reverse", "pause", "random_direction"}, "forward"),
+         choiceParam("transport_mode", "Transport", {"timeline", "bpm", "manual"},
+                     "timeline"),
+         floatParam("speed", "Speed", 0.01f, 2.0f, 1.0f),
+         floatParam("bpm_multiplier", "BPM Multiplier", 0.0f, 2.0f, 1.0f),
+         floatParam("beat_loop", "Beat Loop", 0.0f, 5.0f, 0.0f),
+         floatParam("beats", "Beats", 0.25f, 64.0f, 4.0f),
+         floatParam("volume_db", "Volume (dB)", -60.0f, 12.0f, 0.0f),
+         floatParam("sample_gain_db", "Audio Gain (dB)", -60.0f, 24.0f, 0.0f),
+         floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f),
+         floatParam("pitch", "Pitch", 0.25f, 4.0f, 1.0f),
+         floatParam("stretch_mode", "Stretch Mode", 0.0f, 2.0f, 0.0f),
+         floatParam("av_offset_ms", "A/V Offset (ms)", -200.0f, 200.0f, 0.0f),
+         floatParam("offset_seconds", "Lane Offset (s)", 0.0f, 600.0f, 0.0f),
+         boolParam("muted", "Muted", false)}));
+
+    // Node-backed media clip wrapper: authored by RONA's "Convert to Node" bridge (legacy
+    // single-wrapper graphs stay loadable; new conversions use media.video + media.audio).
     // Trimming, loop, tempo and orientation live as node parameters; the host executes
     // the media runtime behind this node while the graph can be edited in the Node Editor.
     out.push_back(visualNode(

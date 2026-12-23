@@ -9284,7 +9284,12 @@ void MainWindow::syncAudioEngine() {
             // Native clips always get an engine voice: the engine owns the playhead, so
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
-            const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
+            const std::string sourceKeyId = slot->source.value("id", std::string());
+            const bool nativeMedia = sourceKeyId == "rona_media";
+            // Every file-backed media clip (legacy ffmpeg/vlc sources or split ClipGraph
+            // audio lanes) is voiced by AudioEngine; nativeShouldBeMuted then silences the
+            // source's own audio to avoid doubles. Muted audio lanes are excluded.
+            const bool engineAudio = core::clipNeedsEngineAudio(*slot);
             bool layerHasActiveFx = false;
             for (const auto& afx : audioComp->layers[l].audio_effects) {
                 if (afx.active()) {
@@ -9294,16 +9299,32 @@ void MainWindow::syncAudioEngine() {
             }
             if (!core::isPureMidiClipSource(slot->source) &&
                  !slot->midi_clip.mute_media_audio &&
-                 (nativeMedia || directPair >= 0 || forceStretch || layerHasActiveFx ||
-                  core::clipNeedsStretch(*slot, comp_.bpm) ||
+                 (nativeMedia || engineAudio || directPair >= 0 || forceStretch ||
+                  layerHasActiveFx || core::clipNeedsStretch(*slot, comp_.bpm) ||
                   core::clipNeedsPreciseTrimLoop(*slot) ||
+                  core::clipGraphHasAudioLane(*slot) ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
                  // Sample gain is applied only to the clip's own audio voice, never to the
                  // layer gain that also feeds the layer's MIDI instrument track.
-                 pending.push_back({&*slot, generation,
-                                    gain.audio * core::sampleGainLinear(slot->sample_gain_db),
-                                    gain.pan, static_cast<int>(l), layerHasActiveFx,
-                                    directPair});
+                 float pendingVolume =
+                     gain.audio * core::sampleGainLinear(slot->sample_gain_db);
+                 float pendingPan = gain.pan;
+                 syntetika::media::MediaLaneConfig audioLane;
+                 if (core::clipGraphAudioLane(*slot, comp_.bpm, audioLane)) {
+                     // Split ClipGraph: apply the media.audio node's own clip gain/pan
+                     // (layer/bus/master gains from layerGain stay untouched).
+                     const float mirrorClipGain =
+                         std::pow(10.0f, std::clamp(slot->volume_db, -60.0f, 12.0f) / 20.0f);
+                     const float nodeClipGain =
+                         std::pow(10.0f, std::clamp(audioLane.volumeDb, -60.0f, 12.0f) / 20.0f);
+                     pendingVolume =
+                         (mirrorClipGain > 1e-6f ? gain.audio * (nodeClipGain / mirrorClipGain)
+                                                 : gain.audio * nodeClipGain) *
+                         core::sampleGainLinear(audioLane.sampleGainDb);
+                     pendingPan = std::clamp(gain.pan - slot->pan + audioLane.pan, -1.0f, 1.0f);
+                 }
+                 pending.push_back({&*slot, generation, pendingVolume, pendingPan,
+                                    static_cast<int>(l), layerHasActiveFx, directPair});
             }
         }
         // A selected preview-only warped video clip needs the engine clock too so its
@@ -9581,8 +9602,14 @@ void MainWindow::syncAudioEngine() {
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        spec.path = clipMediaFile(*item.clip);
-        if (item.clip->source.value("id", std::string()) == "rona_media" &&
+        syntetika::media::MediaLaneConfig graphAudioLane;
+        const bool splitGraph = core::clipHasSplitMediaGraph(*item.clip);
+        const bool hasGraphAudioLane = splitGraph && core::clipGraphAudioLane(*item.clip, comp_.bpm, graphAudioLane);
+        if (splitGraph && !hasGraphAudioLane) continue; // muted or video-only split graph
+        spec.path = hasGraphAudioLane ? graphAudioLane.asset.path
+                                      : core::clipPlaybackAudioFile(*item.clip);
+        if (!splitGraph &&
+            item.clip->source.value("id", std::string()) == "rona_media" &&
             !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
             // Warped clips always use the file audio cache so the warp map can be built.
@@ -9616,8 +9643,17 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
+        // Split-graph audio lanes carry their own audio editor/warp state on the node; the
+        // clip mirror's audio_edit belongs to the video/original file and must not retime a
+        // replacement audio asset with stale warp markers.
+        core::ClipAudioEdit laneAudioEdit;
+        const core::ClipAudioEdit* activeAudioEdit = &item.clip->audio_edit;
+        if (hasGraphAudioLane) {
+            core::clipGraphAudioEdit(*item.clip, laneAudioEdit);
+            activeAudioEdit = &laneAudioEdit;
+        }
         {
-            const core::ClipAudioEdit& edit = item.clip->audio_edit;
+            const core::ClipAudioEdit& edit = *activeAudioEdit;
             spec.adsr = edit.adsr;
             spec.volumeEnvelope = edit.volume_envelope;
             spec.panEnvelope = edit.pan_envelope;
@@ -9638,11 +9674,30 @@ void MainWindow::syncAudioEngine() {
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
         spec.clockMode = static_cast<int>(item.clip->play_mode);
+        if (hasGraphAudioLane) {
+            // Media Core lane policy is authoritative for the converted audio node:
+            // asset, trim/cue, speed/BPM rate, direction, pitch, clock mode and A/V offset.
+            const syntetika::media::PlaybackPolicy& policy = graphAudioLane.policy;
+            const double duration = item.clip->media_secs.value_or(0.0);
+            spec.rate = syntetika::media::playbackRate(policy, comp_.bpm);
+            if (policy.transport_mode == syntetika::media::kTransportManual) spec.rate = 0.0f;
+            if (policy.direction == 2 || transportPaused) spec.rate = 0.0f;
+            spec.position = syntetika::media::playStartSeconds(policy, duration);
+            spec.in = syntetika::media::trimInSeconds(policy, duration);
+            spec.out = policy.out_point > 0.0f
+                           ? static_cast<double>(policy.out_point)
+                           : 0.0;
+            spec.direction = policy.direction == 1 ? -1 : 1;
+            spec.pitch = policy.pitch;
+            spec.avOffsetMs = static_cast<int>(std::lround(graphAudioLane.avOffsetMs));
+            spec.clockMode = static_cast<int>(
+                syntetika::media::clockModeFor(policy.play_mode));
+        }
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
         {
-            const core::ClipAudioEdit& edit = item.clip->audio_edit;
+            const core::ClipAudioEdit& edit = *activeAudioEdit;
             const bool warped = core::audioWarpValid(edit) && spec.nativeClipId == 0 &&
                                 !spec.path.empty();
             if (warped) {
@@ -10111,6 +10166,7 @@ void MainWindow::enforceUiTransport() {
                 const bool audioInput = platform_sources::isAudioInput(srcId);
                 const bool stretched =
                     clip.midi_clip.mute_media_audio ||
+                    core::clipMuteNativeMediaAudio(clip) ||
                     render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
                 if (audioInput && !Preferences::instance().audio.monitorInputs) {
                     wantMuted = false;
@@ -10238,6 +10294,7 @@ void MainWindow::enforceUiTransport() {
                     const bool audioInput = platform_sources::isAudioInput(srcId);
                     const bool stretched =
                         clip.midi_clip.mute_media_audio ||
+                        core::clipMuteNativeMediaAudio(clip) ||
                         render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
                     if (audioInput && !Preferences::instance().audio.monitorInputs) {
                         wantMuted = false;
@@ -11977,6 +12034,76 @@ bool MainWindow::convertClipToNode(int layer, int column) {
     return true;
 }
 
+bool MainWindow::editConvertedClip(int layer, int column,
+                                   const std::function<void(core::Clip&)>& change,
+                                   bool rebuildPanel) {
+    bool ok = false;
+    uint64_t clipId = 0;
+    bool pushSourceUpdate = false;
+    bool pushMediaRange = false;
+    std::string sourceUpdateId;
+    core::json sourceUpdateSettings = core::json::object();
+    core::json mediaSettings = core::json::object();
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+            return false;
+        core::Clip& clip = *clips[column];
+        if (!clip.clip_graph || !core::clipHasSplitMediaGraph(clip)) return false;
+        clipId = clip.id;
+        const core::json oldSource = clip.source;
+        change(clip);
+        core::syncClipFromClipGraph(clip);
+        if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clip.id)
+            mix_.preview.clip = clip;
+        if (clip.source != oldSource) {
+            const std::string id = clip.source.value("id", std::string());
+            if (!id.empty()) {
+                pushSourceUpdate = true;
+                sourceUpdateId = id;
+                sourceUpdateSettings = clip.source.contains("settings") &&
+                                               clip.source["settings"].is_object()
+                                           ? clip.source["settings"]
+                                           : core::json::object();
+                sourceUpdateSettings["bpm"] = comp_.bpm;
+                sourceUpdateSettings["speed_percent"] =
+                    core::clipSpeedPercent(clip, comp_.bpm);
+            }
+        }
+        if (clip.source.value("id", std::string()) == "rona_media") {
+            pushMediaRange = true;
+            mediaSettings["clip_id"] = static_cast<long long>(clip.id);
+            mediaSettings["in_point"] = static_cast<double>(clip.in_point);
+            mediaSettings["out_point"] = static_cast<double>(clip.out_point);
+            mediaSettings["play_mode"] = static_cast<int>(clip.play_mode);
+            mediaSettings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
+        }
+        ok = true;
+    }
+    if (!ok) return false;
+    if (pushSourceUpdate) {
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = sourceUpdateId;
+        update.settings = std::move(sourceUpdateSettings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    }
+    if (pushMediaRange) {
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_media";
+        update.settings = std::move(mediaSettings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    }
+    commitUndo(true);
+    refreshGrid();
+    applyPreviewSource();
+    if (rebuildPanel) rebuildInspector();
+    return true;
+}
+
 void MainWindow::syncConvertedClipGraphsLocked() {
     for (core::Layer& layer : comp_.layers)
         for (auto& slot : layer.clips)
@@ -12101,12 +12228,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
         if (clipGraphMode) {
             bool found = false;
             bool pushMediaRange = false;
+            bool pushSourceUpdate = false;
+            std::string sourceUpdateId;
+            core::json sourceUpdateSettings = core::json::object();
             core::json mediaSettings = core::json::object();
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                 for (core::Layer& layer : comp_.layers) {
                     for (auto& slot : layer.clips) {
                         if (!slot || slot->id != clipId || !slot->clip_graph) continue;
+                        const core::json oldSource = slot->source;
                         slot->clip_graph->graph = changed;
                         // Node Editor edits flow into the legacy mirror so the existing
                         // engine/Clip Panel stay in sync; other nodes in the graph are kept.
@@ -12114,6 +12245,22 @@ void MainWindow::openNodeEditor(int layer, int column) {
                         if (previewCell_ && mix_.preview.clip &&
                             mix_.preview.clip->id == clipId)
                             mix_.preview.clip = *slot;
+                        if (slot->source != oldSource) {
+                            const std::string id =
+                                slot->source.value("id", std::string());
+                            if (!id.empty()) {
+                                pushSourceUpdate = true;
+                                sourceUpdateId = id;
+                                sourceUpdateSettings =
+                                    slot->source.contains("settings") &&
+                                            slot->source["settings"].is_object()
+                                        ? slot->source["settings"]
+                                        : core::json::object();
+                                sourceUpdateSettings["bpm"] = comp_.bpm;
+                                sourceUpdateSettings["speed_percent"] =
+                                    core::clipSpeedPercent(*slot, comp_.bpm);
+                            }
+                        }
                         if (slot->source.value("id", std::string()) == "rona_media") {
                             pushMediaRange = true;
                             mediaSettings = core::json::object();
@@ -12137,6 +12284,13 @@ void MainWindow::openNodeEditor(int layer, int column) {
             if (!found) {
                 closeNodeEditor();
                 return;
+            }
+            if (pushSourceUpdate) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = sourceUpdateId;
+                update.settings = std::move(sourceUpdateSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
             }
             if (pushMediaRange) {
                 render::SourceUpdate update;
@@ -13471,6 +13625,13 @@ void MainWindow::buildMediaClipPanel(
         settings.value("local_file", clip.source.value("path", std::string())));
     const QString fileName =
         filePath.isEmpty() ? QString::fromStdString(clip.name) : QFileInfo(filePath).fileName();
+    const bool splitGraph = clip.clip_graph && core::clipHasSplitMediaGraph(clip);
+    QString audioFileName = fileName;
+    if (splitGraph) {
+        const std::string audioAsset = core::clipGraphAudioFile(clip);
+        if (!audioAsset.empty())
+            audioFileName = QFileInfo(QString::fromStdString(audioAsset)).fileName();
+    }
 
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
@@ -14497,7 +14658,7 @@ void MainWindow::buildMediaClipPanel(
     {
         const bool isMono = (ui::currentThemeId() == QStringLiteral("rona_monochrome"));
         const QColor waveColor = isMono ? ui::themedColor("#D8D8DE") : ui::token("fader.audio").lighter(145);
-        const QPixmap wave = waveformPixmap(fileName, 58, 36, waveColor);
+        const QPixmap wave = waveformPixmap(audioFileName, 58, 36, waveColor);
         const QString audioCardBg = isMono ? QStringLiteral("#26262A")
                                            : ui::token("fader.audio").darker(230).name();
         const QString audioCardBorder = isMono ? QStringLiteral("#36363C")
@@ -14505,7 +14666,7 @@ void MainWindow::buildMediaClipPanel(
         const QString audioCardText = isMono ? QStringLiteral("#EAEAEF") : QStringLiteral("#FFD9E8");
         auto* card = new SourceCard(
             audioCardBg, audioCardBorder,
-            audioCardText, fileName,
+            audioCardText, audioFileName,
             QStringLiteral("FFMPEG Audio Decoder, 48.000kHz, Stereo"),
             QStringLiteral("%1, %2 BPM")
                 .arg(timecode(duration))
@@ -14515,22 +14676,101 @@ void MainWindow::buildMediaClipPanel(
         const auto stored = inspectorSectionOpen_.find(key);
         card->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
         card->setOnToggle([this, key](bool open) { inspectorSectionOpen_[key] = open; });
-        card->setOnClose([this, updateClipProps, clip] {
+        card->setOnClose([this, updateClipProps, clip, splitGraph, layer, column] {
+            if (splitGraph) {
+                if (editConvertedClip(
+                        layer, column,
+                        [](core::Clip& c) { core::clipGraphRemoveMediaLane(c, true); }, true)) {
+                    setStatusNotice(QStringLiteral("Audio lane removed"), 2.0);
+                }
+                return;
+            }
             updateClipProps([volume = clip.volume_db](core::Clip& c) {
                 c.volume_db = volume <= -59.0f ? 0.0f : -60.0f;
             });
             QTimer::singleShot(0, this, [this] { rebuildInspector(); });
         });
+        if (splitGraph) {
+            bool muted = false;
+            if (const core::NodeGraphNode* audioNode =
+                    core::clipGraphAudioNode(*clip.clip_graph)) {
+                muted = audioNode->params.value("muted", false);
+            }
+            auto* mute = new QToolButton(card);
+            mute->setText(QStringLiteral("M"));
+            mute->setCheckable(true);
+            mute->setChecked(!muted);
+            mute->setFixedSize(16, 16);
+            mute->setCursor(Qt::PointingHandCursor);
+            mute->setToolTip(QStringLiteral("Mute / unmute the audio lane (keeps the node)"));
+            ui::applyStoredStyle(mute, QStringLiteral(
+                "QToolButton{border:1px solid #2A2A2E;border-radius:2px;background:#151518;"
+                "color:%1;font-size:9px;font-weight:700;padding:0;}"
+                "QToolButton:checked{border-color:%1;color:%1;background:#17302B;}")
+                                      .arg(ui::token("accent").name()));
+            connect(mute, &QToolButton::toggled, this, [this, layer, column](bool on) {
+                editConvertedClip(layer, column,
+                                  [on](core::Clip& c) {
+                                      core::clipGraphSetAudioMuted(c, !on);
+                                  },
+                                  false);
+            });
+            card->addHeaderWidget(mute);
+        }
         clipForm_->addWidget(card);
         QVBoxLayout* body = card->body();
-        addCompactRow(body, QStringLiteral("Volume"), clip.volume_db, -60.0, 12.0, 1.0,
-                      QStringLiteral(" dB"), true, [updateClipProps](double value) {
+        const double audioVolumeDb =
+            splitGraph && clip.clip_graph
+                ? [&] {
+                      if (const core::NodeGraphNode* audioNode =
+                              core::clipGraphAudioNode(*clip.clip_graph))
+                          return audioNode->params.value("volume_db", clip.volume_db);
+                      return clip.volume_db;
+                  }()
+                : clip.volume_db;
+        const double audioPan =
+            splitGraph && clip.clip_graph
+                ? [&] {
+                      if (const core::NodeGraphNode* audioNode =
+                              core::clipGraphAudioNode(*clip.clip_graph))
+                          return audioNode->params.value("pan", clip.pan);
+                      return clip.pan;
+                  }()
+                : clip.pan;
+        addCompactRow(body, QStringLiteral("Volume"), audioVolumeDb, -60.0, 12.0, 1.0,
+                      QStringLiteral(" dB"), true, [this, updateClipProps, splitGraph, layer,
+                                                    column](double value) {
+                          if (splitGraph) {
+                              editConvertedClip(layer, column,
+                                                [value](core::Clip& c) {
+                                                    for (core::NodeGraphNode& node :
+                                                         c.clip_graph->graph.nodes)
+                                                        if (node.type == "media.audio")
+                                                            node.params["volume_db"] =
+                                                                static_cast<float>(value);
+                                                },
+                                                false);
+                              return;
+                          }
                           updateClipProps([value](core::Clip& c) {
                               c.volume_db = static_cast<float>(value);
                           });
                       });
-        addCompactRow(body, QStringLiteral("Pan"), clip.pan * 100.0, -100.0, 100.0, 1.0,
-                      QString(), true, [updateClipProps](double value) {
+        addCompactRow(body, QStringLiteral("Pan"), audioPan * 100.0, -100.0, 100.0, 1.0,
+                      QString(), true, [this, updateClipProps, splitGraph, layer,
+                                        column](double value) {
+                          if (splitGraph) {
+                              editConvertedClip(layer, column,
+                                                [value](core::Clip& c) {
+                                                    for (core::NodeGraphNode& node :
+                                                         c.clip_graph->graph.nodes)
+                                                        if (node.type == "media.audio")
+                                                            node.params["pan"] =
+                                                                static_cast<float>(value / 100.0);
+                                                },
+                                                false);
+                              return;
+                          }
                           updateClipProps([value](core::Clip& c) {
                               c.pan = static_cast<float>(value / 100.0);
                           });
@@ -14630,7 +14870,15 @@ void MainWindow::buildMediaClipPanel(
             setStatusNotice(QStringLiteral("Clip fit to canvas"), 2.0);
         });
         card->addHeaderWidget(fit);
-        card->setOnClose([this, updateClipProps, clip] {
+        card->setOnClose([this, updateClipProps, clip, splitGraph, layer, column] {
+            if (splitGraph) {
+                if (editConvertedClip(
+                        layer, column,
+                        [](core::Clip& c) { core::clipGraphRemoveMediaLane(c, false); }, true)) {
+                    setStatusNotice(QStringLiteral("Video lane removed"), 2.0);
+                }
+                return;
+            }
             updateClipProps([opacity = clip.opacity](core::Clip& c) {
                 c.opacity = opacity <= 0.001f ? 1.0f : 0.0f;
             });
@@ -15217,6 +15465,9 @@ void MainWindow::rebuildInspector() {
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         change(*clips[column]);
+        // Converted clips keep the media_clip/media.video/audio node parameters in sync
+        // when the simple Clip Panel edits the legacy mirror.
+        if (clips[column]->clip_graph) core::syncClipGraphFromClip(*clips[column]);
         if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
             previewCell_->second == static_cast<size_t>(column)) {
             mix_.preview.clip = *clips[column];
@@ -18219,6 +18470,45 @@ void MainWindow::syncCodePages() {
 void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     if (paths.isEmpty() || layer < 0 || column < 0) return;
     if (layer >= static_cast<int>(comp_.layers.size())) return;
+
+    // Drop onto a converted split-graph cell edits its media lanes: audio files replace
+    // the media.audio lane, video files replace the media.video lane. Dropping audio on a
+    // legacy media cell converts it first and attaches the audio as a separate lane.
+    if (paths.size() == 1 && isMediaFile(paths.front())) {
+        const QString& path = paths.front();
+        const bool audioFile = isAudioFile(path);
+        bool hasClip = false;
+        bool converted = false;
+        bool canConvert = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                const auto& clips = comp_.layers[layer].clips;
+                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
+                    hasClip = true;
+                    converted = clips[column]->clip_graph &&
+                                core::clipHasSplitMediaGraph(*clips[column]);
+                    canConvert = core::clipCanConvertToNode(*clips[column]);
+                }
+            }
+        }
+        if (hasClip && (converted || (audioFile && canConvert))) {
+            const std::string asset = path.toStdString();
+            const bool ok = editConvertedClip(
+                layer, column,
+                [audioFile, asset](core::Clip& clip) {
+                    if (!clip.clip_graph) clip.clip_graph = core::clipGraphFromClip(clip);
+                    core::clipGraphSetMediaAsset(clip, audioFile, asset);
+                },
+                true);
+            if (ok) {
+                setStatusNotice(audioFile ? QStringLiteral("Audio lane updated")
+                                          : QStringLiteral("Video lane updated"),
+                                2.0);
+                return;
+            }
+        }
+    }
 
     int slot = column;
     bool firstFile = true;

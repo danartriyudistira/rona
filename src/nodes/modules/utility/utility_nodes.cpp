@@ -5,6 +5,11 @@ namespace rona::core {
 void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
     out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
                              {{"out", NodePortType::Texture}}));
+    // Clip-composition sink: accepts a video lane chain and an audio lane chain. The host
+    // reads these two inputs as the clip outputs (unlike the single-texture `output` above).
+    out.push_back(visualNode(
+        "clip_output", "Clip Output",
+        {{"video", NodePortType::Texture}, {"audio", NodePortType::Audio}}, {}, {}));
 
     // --- Particle / point-cloud 3D pipeline (Sparks / SwarmMotion style) -------------
     // The ports travel as Texture bundles so the compiler keeps strict type checking and

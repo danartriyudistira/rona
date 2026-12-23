@@ -1,9 +1,13 @@
-#include <catch_amalgamated.hpp>
+﻿#include <catch_amalgamated.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "nodes/core/node_graph.h"
 #include "rona/domain/model.h"
+#include "rona/project/project.h"
+#include "syntetika/media/clip_runtime.h"
 
 using namespace rona::core;
 
@@ -41,44 +45,97 @@ Clip makeMediaClip() {
     return clip;
 }
 
+const NodeGraphNode* nodeOfType(const ClipGraph& graph, const char* type) {
+    for (const NodeGraphNode& node : graph.graph.nodes)
+        if (node.type == type) return &node;
+    return nullptr;
+}
+
 } // namespace
 
-TEST_CASE("ClipGraph conversion preserves legacy clip state and compiles") {
+TEST_CASE("ClipGraph conversion produces a split AV graph and compiles") {
     Clip clip = makeMediaClip();
     REQUIRE(clipCanConvertToNode(clip));
 
     ClipGraph graph = clipGraphFromClip(clip);
-    REQUIRE(graph.version == 1);
-    REQUIRE(graph.kind == "media_clip");
-    REQUIRE(graph.graph.nodes.size() == 2);
-    const NodeGraphNode* media = clipGraphMediaNode(graph);
-    REQUIRE(media != nullptr);
-    REQUIRE(media->type == "media_clip");
-    REQUIRE(graph.graph.findNode(2) != nullptr);
-    REQUIRE(graph.graph.findNode(2)->type == "output");
-    REQUIRE(graph.graph.cables.size() == 1);
+    REQUIRE(graph.version == 2);
+    REQUIRE(graph.kind == "media_graph");
+    REQUIRE(graph.graph.nodes.size() == 3);
+    const NodeGraphNode* video = clipGraphVideoNode(graph);
+    const NodeGraphNode* audio = clipGraphAudioNode(graph);
+    const NodeGraphNode* output = clipGraphOutputNode(graph);
+    REQUIRE(video != nullptr);
+    REQUIRE(audio != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE(output->type == "clip_output");
+    REQUIRE(graph.graph.cables.size() == 2);
 
     CompiledGraph compiled;
     std::string error;
     REQUIRE(compileNodeGraph(graph.graph, compiled, &error));
-    REQUIRE(compiled.order.size() == 2);
+    REQUIRE(compiled.order.size() == 3);
 
     // Legacy mirror stays untouched on conversion.
     REQUIRE(clip.in_point == Catch::Approx(0.5f));
     REQUIRE(clip.play_mode == PlayMode::OnceClear);
     REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/Beat 001.mov");
 
-    // Every media field is mirrored into the wrapper node.
-    REQUIRE(media->params.at("asset").get<std::string>() == "C:/media/Beat 001.mov");
-    REQUIRE(media->params.at("speed").get<float>() == Catch::Approx(1.25f));
-    REQUIRE(media->params.at("bpm_multiplier").get<float>() == Catch::Approx(0.75f));
-    REQUIRE(media->params.at("play_mode").get<std::string>() == "once_clear");
-    REQUIRE(media->params.at("direction").get<std::string>() == "reverse");
-    REQUIRE(media->params.at("transport_mode").get<std::string>() == "bpm");
-    REQUIRE(media->params.at("beat_loop").get<float>() == Catch::Approx(2.0f));
-    REQUIRE(media->params.at("av_offset_ms").get<float>() == Catch::Approx(12.0f));
-    REQUIRE(media->data.at("cue_points").size() == 2);
-    REQUIRE(media->data.at("audio_edit").at("warp_enabled").get<bool>());
+    // Both lanes mirror the media state; initially they reference the same asset.
+    REQUIRE(video->params.at("asset").get<std::string>() == "C:/media/Beat 001.mov");
+    REQUIRE(audio->params.at("asset").get<std::string>() == "C:/media/Beat 001.mov");
+    REQUIRE(video->params.at("speed").get<float>() == Catch::Approx(1.25f));
+    REQUIRE(video->params.at("bpm_multiplier").get<float>() == Catch::Approx(0.75f));
+    REQUIRE(video->params.at("play_mode").get<std::string>() == "once_clear");
+    REQUIRE(video->params.at("direction").get<std::string>() == "reverse");
+    REQUIRE(video->params.at("transport_mode").get<std::string>() == "bpm");
+    REQUIRE(video->params.at("beat_loop").get<float>() == Catch::Approx(2.0f));
+    REQUIRE(video->params.at("av_offset_ms").get<float>() == Catch::Approx(12.0f));
+    REQUIRE(audio->params.at("volume_db").get<float>() == Catch::Approx(-3.0f));
+    REQUIRE(audio->data.at("cue_points").size() == 2);
+    REQUIRE(audio->data.at("audio_edit").at("warp_enabled").get<bool>());
+
+    // Graph -> Media Core lanes: one video lane + one audio lane sharing the clip clock.
+    std::vector<syntetika::media::MediaLaneConfig> lanes;
+    REQUIRE(clipGraphToLanes(clip, 120.0f, lanes) == false); // clip not converted yet
+    clip.clip_graph = graph;
+    REQUIRE(clipHasSplitMediaGraph(clip));
+    REQUIRE(clipGraphHasVideoLane(clip));
+    REQUIRE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipGraphToLanes(clip, 120.0f, lanes));
+    REQUIRE(lanes.size() == 2);
+    REQUIRE(lanes[0].kind == syntetika::media::MediaLaneKind::Video);
+    REQUIRE(lanes[0].asset.path == "C:/media/Beat 001.mov");
+    REQUIRE(lanes[0].asset.hasVideo);
+    REQUIRE(lanes[1].kind == syntetika::media::MediaLaneKind::Audio);
+    REQUIRE(lanes[1].asset.path == "C:/media/Beat 001.mov");
+    REQUIRE(lanes[1].asset.hasAudio);
+
+    syntetika::media::ClipRuntime runtime;
+    runtime.load(lanes, 120.0f);
+    REQUIRE(runtime.hasVideo());
+    REQUIRE(runtime.hasAudio());
+    REQUIRE(runtime.laneCount() == 2);
+}
+
+TEST_CASE("ClipGraph audio-only conversion creates one audio lane feeding Clip Output") {
+    Clip clip = makeMediaClip();
+    clip.source = json{{"id", "ffmpeg_source"},
+                       {"type", "obs"},
+                       {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
+    ClipGraph graph = clipGraphFromClip(clip);
+    REQUIRE(graph.kind == "media_graph");
+    REQUIRE(graph.graph.nodes.size() == 2);
+    REQUIRE(clipGraphVideoNode(graph) == nullptr);
+    REQUIRE(clipGraphAudioNode(graph) != nullptr);
+    REQUIRE(graph.graph.cables.size() == 1);
+    Clip converted = clip;
+    converted.clip_graph = graph;
+    REQUIRE_FALSE(clipGraphHasVideoLane(converted));
+    REQUIRE(clipGraphHasAudioLane(converted));
+    std::vector<syntetika::media::MediaLaneConfig> lanes;
+    REQUIRE(clipGraphToLanes(converted, 120.0f, lanes));
+    REQUIRE(lanes.size() == 1);
+    REQUIRE(lanes[0].kind == syntetika::media::MediaLaneKind::Audio);
 }
 
 TEST_CASE("ClipGraph serialization is additive and keeps legacy project compatibility") {
@@ -101,34 +158,75 @@ TEST_CASE("ClipGraph serialization is additive and keeps legacy project compatib
 
     Clip parsedConverted = convertedJson.get<Clip>();
     REQUIRE(parsedConverted.clip_graph.has_value());
-    REQUIRE(parsedConverted.clip_graph->kind == "media_clip");
-    REQUIRE(parsedConverted.clip_graph->graph.nodes.size() == 2);
+    REQUIRE(parsedConverted.clip_graph->kind == "media_graph");
+    REQUIRE(parsedConverted.clip_graph->graph.nodes.size() == 3);
     REQUIRE(parsedConverted.clip_graph->graph == legacy.clip_graph->graph);
-    REQUIRE(parsedConverted.clip_graph->graph.findNode(2) != nullptr);
-    REQUIRE(parsedConverted.clip_graph->graph.cables.size() == 1);
     REQUIRE(parsedConverted.in_point == Catch::Approx(0.5f));
     REQUIRE(parsedConverted.audio_edit == legacy.audio_edit);
+}
+
+TEST_CASE("Legacy media_clip wrapper graphs remain loadable") {
+    Clip clip = makeMediaClip();
+    ClipGraph wrapper;
+    wrapper.version = 1;
+    wrapper.kind = "media_clip";
+    NodeGraphNode media;
+    media.id = 1;
+    media.type = "media_clip";
+    if (const NodeTypeSpec* spec = findNodeType("media_clip"))
+        media.params = defaultParams(*spec);
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    wrapper.graph.nodes = {media, output};
+    wrapper.graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    clip.clip_graph = wrapper;
+
+    const NodeGraphNode* node = clipGraphMediaNode(*clip.clip_graph);
+    REQUIRE(node != nullptr);
+    REQUIRE_FALSE(clipHasSplitMediaGraph(clip));
+    REQUIRE_FALSE(clipGraphHasVideoLane(clip));
+
+    // Graphic -> clip sync works for the old wrapper using clip fallbacks for missing params.
+    clip.in_point = 0.5f;
+    clip.out_point = 2.5f;
+    clip.play_mode = PlayMode::Bounce;
+    syncClipGraphFromClip(clip);
+    node = clipGraphMediaNode(*clip.clip_graph);
+    REQUIRE(node->params.at("asset").get<std::string>() == "C:/media/Beat 001.mov");
+    REQUIRE(node->params.at("play_mode").get<std::string>() == "bounce");
+
+    // Clip -> graph edit path.
+    clip.clip_graph->graph.nodes[0].params["speed"] = 1.5f;
+    clip.clip_graph->graph.nodes[0].params["play_mode"] = "loop";
+    REQUIRE(syncClipFromClipGraph(clip));
+    REQUIRE(clip.speed == Catch::Approx(1.5f));
+    REQUIRE(clip.play_mode == PlayMode::Loop);
+    REQUIRE_FALSE(syncClipFromClipGraph(clip));
 }
 
 TEST_CASE("ClipGraph node parameters and legacy mirror stay in sync") {
     Clip clip = makeMediaClip();
     clip.clip_graph = clipGraphFromClip(clip);
 
-    // Edit the wrapper node the way the Node Editor does (graph -> clip mirror).
-    NodeGraphNode* media =
-        &clip.clip_graph->graph.nodes[0];
-    REQUIRE(media->type == "media_clip");
-    media->params["in_point"] = 1.0f;
-    media->params["out_point"] = 3.0f;
-    media->params["cue_point"] = 1.5f;
-    media->params["speed"] = 1.5f;
-    media->params["play_mode"] = "loop";
-    media->params["direction"] = "forward";
-    media->params["transport_mode"] = "timeline";
-    media->params["stretch_mode"] = 1.0f;
-    media->params["asset"] = "C:/media/Beat 002.wav";
-    media->params["beats"] = 16.0f;
-    media->data["cue_points"] = json::array({1.5, 2.5});
+    // Edit the video wrapper node the way the Node Editor does (graph -> clip mirror).
+    NodeGraphNode* video = &clip.clip_graph->graph.nodes[0];
+    REQUIRE(video->type == "media.video");
+    NodeGraphNode* audio = &clip.clip_graph->graph.nodes[1];
+    REQUIRE(audio->type == "media.audio");
+    video->params["in_point"] = 1.0f;
+    video->params["out_point"] = 3.0f;
+    video->params["cue_point"] = 1.5f;
+    video->params["speed"] = 1.5f;
+    video->params["play_mode"] = "loop";
+    video->params["direction"] = "forward";
+    video->params["transport_mode"] = "timeline";
+    video->params["stretch_mode"] = 1.0f;
+    video->params["asset"] = "C:/media/Beat 002.mp4";
+    video->params["beats"] = 16.0f;
+    video->data["cue_points"] = json::array({1.5, 2.5});
+    // Replace the audio lane with a separate wav file.
+    audio->params["asset"] = "C:/media/Beat 002.wav";
 
     REQUIRE(syncClipFromClipGraph(clip));
     REQUIRE(clip.in_point == Catch::Approx(1.0f));
@@ -140,24 +238,81 @@ TEST_CASE("ClipGraph node parameters and legacy mirror stay in sync") {
     REQUIRE(clip.transport_mode == 0);
     REQUIRE(clip.stretch_mode == 1);
     REQUIRE(clip.beats == Catch::Approx(16.0f));
-    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/Beat 002.wav");
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/Beat 002.mp4");
     REQUIRE(clip.cue_points == std::vector<float>{1.5f, 2.5f});
+    REQUIRE(clipGraphVideoFile(clip) == "C:/media/Beat 002.mp4");
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/Beat 002.wav");
+    REQUIRE(clipEngineVideoFile(clip) == "C:/media/Beat 002.mp4");
+    REQUIRE(clipEngineHasVideoLane(clip));
+    REQUIRE(clipPlaybackAudioFile(clip) == "C:/media/Beat 002.wav");
+    REQUIRE(clipMuteNativeMediaAudio(clip));
     // Sync is idempotent.
     REQUIRE_FALSE(syncClipFromClipGraph(clip));
 
-    // Edit the legacy clip mirror the way the Clip Panel does (clip -> graph).
+    // Edit the legacy clip mirror the way the Clip Panel does (clip -> graph). A distinct
+    // audio asset must survive the video source changing; a shared asset follows it.
     clip.in_point = 2.0f;
     clip.out_point = 6.0f;
     clip.play_mode = PlayMode::Bounce;
     clip.source["settings"]["local_file"] = "C:/media/Beat 003.mp4";
     syncClipGraphFromClip(clip);
-    media = &clip.clip_graph->graph.nodes[0];
-    REQUIRE(media->params.at("in_point").get<float>() == Catch::Approx(2.0f));
-    REQUIRE(media->params.at("out_point").get<float>() == Catch::Approx(6.0f));
-    REQUIRE(media->params.at("play_mode").get<std::string>() == "bounce");
-    REQUIRE(media->params.at("asset").get<std::string>() == "C:/media/Beat 003.mp4");
-    REQUIRE(media->data.at("source").at("settings").at("local_file") ==
+    video = &clip.clip_graph->graph.nodes[0];
+    audio = &clip.clip_graph->graph.nodes[1];
+    REQUIRE(video->params.at("in_point").get<float>() == Catch::Approx(2.0f));
+    REQUIRE(video->params.at("out_point").get<float>() == Catch::Approx(6.0f));
+    REQUIRE(video->params.at("play_mode").get<std::string>() == "bounce");
+    REQUIRE(video->params.at("asset").get<std::string>() == "C:/media/Beat 003.mp4");
+    REQUIRE(video->data.at("source").at("settings").at("local_file") ==
             "C:/media/Beat 003.mp4");
+    REQUIRE(audio->params.at("asset").get<std::string>() == "C:/media/Beat 002.wav");
+
+    // Audio node lane parameters are surfaced to the engine plan.
+    audio->params["volume_db"] = -6.0f;
+    audio->params["sample_gain_db"] = 1.5f;
+    audio->params["pan"] = -0.35f;
+    audio->params["pitch"] = 0.8f;
+    audio->params["speed"] = 1.25f;
+    audio->params["in_point"] = 0.75f;
+    audio->params["out_point"] = 3.25f;
+    audio->params["cue_point"] = 1.0f;
+    audio->params["play_mode"] = "loop";
+    audio->params["direction"] = "reverse";
+    audio->params["transport_mode"] = "bpm";
+    audio->params["offset_seconds"] = 0.5f;
+    audio->params["av_offset_ms"] = -25.0f;
+    syntetika::media::MediaLaneConfig lane;
+    REQUIRE(clipGraphAudioLane(clip, 120.0f, lane));
+    REQUIRE(lane.kind == syntetika::media::MediaLaneKind::Audio);
+    REQUIRE(lane.asset.path == "C:/media/Beat 002.wav");
+    REQUIRE(lane.volumeDb == Catch::Approx(-6.0f));
+    REQUIRE(lane.sampleGainDb == Catch::Approx(1.5f));
+    REQUIRE(lane.pan == Catch::Approx(-0.35f));
+    REQUIRE(lane.policy.pitch == Catch::Approx(0.8f));
+    REQUIRE(lane.policy.speed == Catch::Approx(1.25f));
+    REQUIRE(lane.policy.in_point == Catch::Approx(0.75f));
+    REQUIRE(lane.policy.out_point == Catch::Approx(3.25f));
+    REQUIRE(lane.policy.cue_point == Catch::Approx(1.0f));
+    REQUIRE(lane.policy.play_mode == syntetika::media::PlayMode::Loop);
+    REQUIRE(lane.policy.direction == 1);
+    REQUIRE(lane.policy.transport_mode == syntetika::media::kTransportBpm);
+    REQUIRE(lane.offsetSeconds == Catch::Approx(0.5));
+    REQUIRE(lane.avOffsetMs == Catch::Approx(-25.0f));
+    REQUIRE(clipNeedsEngineAudio(clip));
+
+    // Muted audio lane is excluded from the engine playback path.
+    audio->params["muted"] = true;
+    REQUIRE_FALSE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipPlaybackAudioFile(clip).empty());
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE_FALSE(clipGraphAudioLane(clip, 120.0f, lane));
+    REQUIRE(clipMuteNativeMediaAudio(clip));
+
+    // Clearing the mute and sharing the video asset again makes the audio asset follow.
+    audio->params["muted"] = false;
+    audio->params["asset"] = video->params.at("asset").get<std::string>();
+    clip.source["settings"]["local_file"] = "C:/media/Beat 004.mp4";
+    syncClipGraphFromClip(clip);
+    REQUIRE(audio->params.at("asset").get<std::string>() == "C:/media/Beat 004.mp4");
 }
 
 TEST_CASE("ClipGraph conversion is limited to media clips") {
@@ -177,4 +332,181 @@ TEST_CASE("ClipGraph conversion is limited to media clips") {
     audioOnly.source = json{{"id", "ffmpeg_source"},
                             {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
     REQUIRE(clipCanConvertToNode(audioOnly));
+}
+
+TEST_CASE("clipNeedsEngineAudio covers legacy media, split lanes and excludes non-media") {
+    Clip legacyAudio;
+    legacyAudio.source = json{{"id", "ffmpeg_source"},
+                              {"settings", json{{"local_file", "C:/media/fresh.wav"}}}};
+    REQUIRE(clipNeedsEngineAudio(legacyAudio));
+
+    Clip legacyVideo;
+    legacyVideo.source = json{{"id", "ffmpeg_source"},
+                              {"settings", json{{"local_file", "C:/media/fresh.mp4"}}}};
+    REQUIRE(clipNeedsEngineAudio(legacyVideo));
+
+    Clip nodeSource;
+    nodeSource.source = json{{"id", "rona_nodes"}, {"settings", json::object()}};
+    REQUIRE_FALSE(clipNeedsEngineAudio(nodeSource));
+
+    Clip image;
+    image.source = json{{"id", "image_source"},
+                        {"settings", json{{"local_file", "C:/media/logo.png"}}}};
+    REQUIRE_FALSE(clipNeedsEngineAudio(image));
+
+    // A video-only split graph (no media.audio node) must stay silent.
+    Clip videoOnly = makeMediaClip();
+    videoOnly.clip_graph = clipGraphFromClip(videoOnly);
+    for (auto it = videoOnly.clip_graph->graph.nodes.begin();
+         it != videoOnly.clip_graph->graph.nodes.end();) {
+        if (it->type == "media.audio")
+            it = videoOnly.clip_graph->graph.nodes.erase(it);
+        else
+            ++it;
+    }
+    REQUIRE_FALSE(clipNeedsEngineAudio(videoOnly));
+}
+
+TEST_CASE("ClipGraph lane edit commands add, replace, mute and remove media lanes") {
+    Clip clip = makeMediaClip();
+    clip.clip_graph = clipGraphFromClip(clip);
+    REQUIRE(clipHasSplitMediaGraph(clip));
+
+    // Replace the audio lane with a different wav asset; preserve video lane and drop
+    // stale warp markers inherited from the original video/audio file.
+    REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/other.wav"));
+    ClipAudioEdit laneEdit;
+    REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+    REQUIRE_FALSE(audioWarpValid(laneEdit));
+    syntetika::media::MediaLaneConfig laneAfterAsset;
+    REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+    REQUIRE_FALSE(laneAfterAsset.policy.warp_valid);
+    REQUIRE(laneAfterAsset.metadata.warpMarkers.empty());
+    {
+        // A warp map stored on the audio node itself is honoured for that lane.
+        for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+            if (node.type != "media.audio") continue;
+            ClipAudioEdit warped;
+            warped.warp_enabled = true;
+            warped.warp_markers = {AudioWarpMarker{0.0, 0.0}, AudioWarpMarker{48000.0, 2.0}};
+            normalizeClipAudioEdit(warped);
+            node.data["audio_edit"] = warped;
+        }
+        REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+        REQUIRE(audioWarpValid(laneEdit));
+        REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+        REQUIRE(laneAfterAsset.policy.warp_valid);
+        REQUIRE(laneAfterAsset.metadata.warpMarkers.size() == 2);
+        // Replacing the audio asset again clears the old lane warp map.
+        REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/replaced.wav"));
+        REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+        REQUIRE_FALSE(audioWarpValid(laneEdit));
+        REQUIRE(clipGraphAudioLane(clip, 120.0f, laneAfterAsset));
+        REQUIRE_FALSE(laneAfterAsset.policy.warp_valid);
+        // Restore the wav used by the remaining assertions.
+        REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/other.wav"));
+    }
+    REQUIRE(clipGraphVideoFile(clip) == "C:/media/Beat 001.mov");
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipPlaybackAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipNeedsEngineAudio(clip));
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/Beat 001.mov");
+
+    // Mute toggles the audio node parameter without removing the lane.
+    REQUIRE(clipGraphSetAudioMuted(clip, true));
+    REQUIRE_FALSE(clipGraphHasAudioLane(clip));
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/other.wav");
+    REQUIRE(clipGraphSetAudioMuted(clip, false));
+    REQUIRE(clipGraphHasAudioLane(clip));
+
+    // Removing audio leaves video-only silent graph.
+    REQUIRE(clipGraphRemoveMediaLane(clip, true));
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) == nullptr);
+    REQUIRE_FALSE(clipGraphHasAudioLane(clip));
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE(clipGraphHasVideoLane(clip));
+
+    // Adding audio back to a video-only graph creates and wires the lane.
+    REQUIRE(clipGraphSetMediaAsset(clip, true, "C:/media/layer.wav"));
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphHasAudioLane(clip));
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/layer.wav");
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(clip.clip_graph->graph, compiled, &error));
+
+    // The last remaining lane is protected from removal.
+    REQUIRE(clipGraphRemoveMediaLane(clip, false)); // video removed, audio-only remains
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) == nullptr);
+    REQUIRE(clipGraphAudioNode(*clip.clip_graph) != nullptr);
+    REQUIRE_FALSE(clipEngineHasVideoLane(clip));
+    REQUIRE(clipEngineVideoFile(clip).empty());
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/layer.wav");
+    REQUIRE_FALSE(clipGraphRemoveMediaLane(clip, true));
+
+    // Audio-only graph can add a video lane; primary mirror follows video again.
+    REQUIRE(clipGraphSetMediaAsset(clip, false, "C:/media/picture.mp4"));
+    REQUIRE(clipGraphVideoNode(*clip.clip_graph) != nullptr);
+    REQUIRE(clipGraphVideoFile(clip) == "C:/media/picture.mp4");
+    REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/picture.mp4");
+    REQUIRE(clipGraphAudioFile(clip) == "C:/media/layer.wav");
+}
+
+TEST_CASE("Project packaging rewrites ClipGraph media assets and keeps legacy clips legacy") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-clipgraph-package-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto write = [](const fs::path& file) {
+        std::ofstream out(file, std::ios::binary);
+        out << "media-bytes";
+    };
+    write(dir / "video.mp4");
+    write(dir / "audio.wav");
+    write(dir / "legacy.mp4");
+
+    auto comp = Composition::create_default();
+    Clip converted = makeMediaClip();
+    converted.id = 21;
+    converted.source = json{{"id", "ffmpeg_source"},
+                            {"type", "obs"},
+                            {"settings", json{{"local_file", (dir / "video.mp4").generic_string()}}}};
+    converted.clip_graph = clipGraphFromClip(converted);
+    REQUIRE(clipGraphSetMediaAsset(converted, true, (dir / "audio.wav").generic_string()));
+    comp.layers[0].clips[0] = converted;
+
+    Clip legacy = makeMediaClip();
+    legacy.id = 22;
+    legacy.source = json{{"id", "ffmpeg_source"},
+                         {"type", "obs"},
+                         {"settings", json{{"local_file", (dir / "legacy.mp4").generic_string()}}}};
+    comp.layers[0].clips[1] = legacy;
+
+    const fs::path project = dir / "clipgraph.rona";
+    REQUIRE(saveProject(project.string(), comp).ok);
+    Composition loaded;
+    REQUIRE(loadProject(project.string(), loaded).ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    REQUIRE(loaded.layers[0].clips[1].has_value());
+    const Clip& loadedConverted = *loaded.layers[0].clips[0];
+    REQUIRE(loadedConverted.clip_graph.has_value());
+    const std::string video = clipEngineVideoFile(loadedConverted);
+    const std::string audio = clipGraphAudioFile(loadedConverted);
+    REQUIRE(!video.empty());
+    REQUIRE(!audio.empty());
+    REQUIRE(fs::exists(video));
+    REQUIRE(fs::exists(audio));
+    REQUIRE(video.find("video.mp4") != std::string::npos);
+    REQUIRE(audio.find("audio.wav") != std::string::npos);
+    REQUIRE(clipEngineVideoFile(loadedConverted) !=
+            (dir / "video.mp4").generic_string());
+
+    // Unconverted clips must not gain a clip_graph key when packaged/reloaded.
+    const Clip& loadedLegacy = *loaded.layers[0].clips[1];
+    REQUIRE_FALSE(loadedLegacy.clip_graph.has_value());
+    REQUIRE(fs::exists(clipSourceMediaFile(loadedLegacy)));
 }
