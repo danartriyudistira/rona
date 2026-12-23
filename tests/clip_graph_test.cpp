@@ -261,10 +261,45 @@ TEST_CASE("ClipGraph node parameters and legacy mirror stay in sync") {
             "C:/media/Beat 003.mp4");
     REQUIRE(audio->params.at("asset").get<std::string>() == "C:/media/Beat 002.wav");
 
+    // Audio node lane parameters are surfaced to the engine plan.
+    audio->params["volume_db"] = -6.0f;
+    audio->params["sample_gain_db"] = 1.5f;
+    audio->params["pan"] = -0.35f;
+    audio->params["pitch"] = 0.8f;
+    audio->params["speed"] = 1.25f;
+    audio->params["in_point"] = 0.75f;
+    audio->params["out_point"] = 3.25f;
+    audio->params["cue_point"] = 1.0f;
+    audio->params["play_mode"] = "loop";
+    audio->params["direction"] = "reverse";
+    audio->params["transport_mode"] = "bpm";
+    audio->params["offset_seconds"] = 0.5f;
+    audio->params["av_offset_ms"] = -25.0f;
+    syntetika::media::MediaLaneConfig lane;
+    REQUIRE(clipGraphAudioLane(clip, 120.0f, lane));
+    REQUIRE(lane.kind == syntetika::media::MediaLaneKind::Audio);
+    REQUIRE(lane.asset.path == "C:/media/Beat 002.wav");
+    REQUIRE(lane.volumeDb == Catch::Approx(-6.0f));
+    REQUIRE(lane.sampleGainDb == Catch::Approx(1.5f));
+    REQUIRE(lane.pan == Catch::Approx(-0.35f));
+    REQUIRE(lane.policy.pitch == Catch::Approx(0.8f));
+    REQUIRE(lane.policy.speed == Catch::Approx(1.25f));
+    REQUIRE(lane.policy.in_point == Catch::Approx(0.75f));
+    REQUIRE(lane.policy.out_point == Catch::Approx(3.25f));
+    REQUIRE(lane.policy.cue_point == Catch::Approx(1.0f));
+    REQUIRE(lane.policy.play_mode == syntetika::media::PlayMode::Loop);
+    REQUIRE(lane.policy.direction == 1);
+    REQUIRE(lane.policy.transport_mode == syntetika::media::kTransportBpm);
+    REQUIRE(lane.offsetSeconds == Catch::Approx(0.5));
+    REQUIRE(lane.avOffsetMs == Catch::Approx(-25.0f));
+    REQUIRE(clipNeedsEngineAudio(clip));
+
     // Muted audio lane is excluded from the engine playback path.
     audio->params["muted"] = true;
     REQUIRE_FALSE(clipGraphHasAudioLane(clip));
     REQUIRE(clipPlaybackAudioFile(clip).empty());
+    REQUIRE_FALSE(clipNeedsEngineAudio(clip));
+    REQUIRE_FALSE(clipGraphAudioLane(clip, 120.0f, lane));
     REQUIRE(clipMuteNativeMediaAudio(clip));
 
     // Clearing the mute and sharing the video asset again makes the audio asset follow.
@@ -292,4 +327,37 @@ TEST_CASE("ClipGraph conversion is limited to media clips") {
     audioOnly.source = json{{"id", "ffmpeg_source"},
                             {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
     REQUIRE(clipCanConvertToNode(audioOnly));
+}
+
+TEST_CASE("clipNeedsEngineAudio covers legacy media, split lanes and excludes non-media") {
+    Clip legacyAudio;
+    legacyAudio.source = json{{"id", "ffmpeg_source"},
+                              {"settings", json{{"local_file", "C:/media/fresh.wav"}}}};
+    REQUIRE(clipNeedsEngineAudio(legacyAudio));
+
+    Clip legacyVideo;
+    legacyVideo.source = json{{"id", "ffmpeg_source"},
+                              {"settings", json{{"local_file", "C:/media/fresh.mp4"}}}};
+    REQUIRE(clipNeedsEngineAudio(legacyVideo));
+
+    Clip nodeSource;
+    nodeSource.source = json{{"id", "rona_nodes"}, {"settings", json::object()}};
+    REQUIRE_FALSE(clipNeedsEngineAudio(nodeSource));
+
+    Clip image;
+    image.source = json{{"id", "image_source"},
+                        {"settings", json{{"local_file", "C:/media/logo.png"}}}};
+    REQUIRE_FALSE(clipNeedsEngineAudio(image));
+
+    // A video-only split graph (no media.audio node) must stay silent.
+    Clip videoOnly = makeMediaClip();
+    videoOnly.clip_graph = clipGraphFromClip(videoOnly);
+    for (auto it = videoOnly.clip_graph->graph.nodes.begin();
+         it != videoOnly.clip_graph->graph.nodes.end();) {
+        if (it->type == "media.audio")
+            it = videoOnly.clip_graph->graph.nodes.erase(it);
+        else
+            ++it;
+    }
+    REQUIRE_FALSE(clipNeedsEngineAudio(videoOnly));
 }

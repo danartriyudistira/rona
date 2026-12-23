@@ -23,6 +23,10 @@ struct MediaLaneConfig {
     PlaybackPolicy policy;
     bool muted = false;
     double offsetSeconds = 0.0; ///< clip timeline position where this lane starts
+    float volumeDb = 0.0f;      ///< audio lane clip gain
+    float sampleGainDb = 0.0f;  ///< audio lane sample/voice gain
+    float pan = 0.0f;           ///< audio lane pan -1..1
+    float avOffsetMs = 0.0f;    ///< audio lane A/V calibration
 };
 
 struct LaneSnapshot {

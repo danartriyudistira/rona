@@ -364,6 +364,10 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
         lane.policy = policyFromNode(node, clip);
         lane.muted = nodeBool(node, "muted", false);
         lane.offsetSeconds = std::max(0.0, static_cast<double>(nodeFloat(node, "offset_seconds", 0.0f)));
+        lane.volumeDb = nodeFloat(node, "volume_db", clip.volume_db);
+        lane.sampleGainDb = nodeFloat(node, "sample_gain_db", clip.sample_gain_db);
+        lane.pan = std::clamp(nodeFloat(node, "pan", clip.pan), -1.0f, 1.0f);
+        lane.avOffsetMs = std::clamp(nodeFloat(node, "av_offset_ms", clip.av_offset_ms), -200.0f, 200.0f);
         if (kind == syntetika::media::MediaLaneKind::Audio) {
             lane.metadata.trimInSeconds = lane.policy.in_point >= 0.0f ? lane.policy.in_point : 0.0;
             lane.metadata.trimOutSeconds = lane.policy.out_point > 0.0f ? lane.policy.out_point : -1.0;
@@ -381,6 +385,29 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
         addLane(*audio, syntetika::media::MediaLaneKind::Audio);
     (void)projectBpm;
     return !out.empty();
+}
+
+bool clipGraphAudioLane(const Clip& clip, float projectBpm,
+                        syntetika::media::MediaLaneConfig& out) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    std::vector<syntetika::media::MediaLaneConfig> lanes;
+    if (!clipGraphToLanes(clip, projectBpm, lanes)) return false;
+    for (syntetika::media::MediaLaneConfig& lane : lanes) {
+        if (lane.kind != syntetika::media::MediaLaneKind::Audio) continue;
+        if (lane.muted || lane.asset.path.empty()) return false;
+        out = std::move(lane);
+        return true;
+    }
+    return false;
+}
+
+bool clipNeedsEngineAudio(const Clip& clip) {
+    if (clipHasSplitMediaGraph(clip)) return clipGraphHasAudioLane(clip);
+    if (clipPlaybackAudioFile(clip).empty()) return false;
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    return sid == "ffmpeg_source" || sid == "vlc_source" || sid == "rona_media" ||
+           type == "video";
 }
 
 ClipGraph clipGraphFromClip(const Clip& clip) {

@@ -9252,16 +9252,11 @@ void MainWindow::syncAudioEngine() {
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
             const std::string sourceKeyId = slot->source.value("id", std::string());
-            const std::string sourceKeyType = slot->source.value("type", std::string());
             const bool nativeMedia = sourceKeyId == "rona_media";
-            // Legacy OBS ffmpeg/vlc media sources do not reliably render their own audio
-            // in RONA's standalone host (audio-only clips were silent until converted).
-            // Route every file-backed media clip through the engine voice/decode cache;
-            // nativeShouldBeMuted then silences the source's own audio to avoid doubles.
-            const bool legacyMediaAudio =
-                (sourceKeyId == "ffmpeg_source" || sourceKeyId == "vlc_source" ||
-                 sourceKeyType == "video") &&
-                !core::clipPlaybackAudioFile(*slot).empty();
+            // Every file-backed media clip (legacy ffmpeg/vlc sources or split ClipGraph
+            // audio lanes) is voiced by AudioEngine; nativeShouldBeMuted then silences the
+            // source's own audio to avoid doubles. Muted audio lanes are excluded.
+            const bool engineAudio = core::clipNeedsEngineAudio(*slot);
             bool layerHasActiveFx = false;
             for (const auto& afx : audioComp->layers[l].audio_effects) {
                 if (afx.active()) {
@@ -9271,17 +9266,32 @@ void MainWindow::syncAudioEngine() {
             }
             if (!core::isPureMidiClipSource(slot->source) &&
                  !slot->midi_clip.mute_media_audio &&
-                 (nativeMedia || legacyMediaAudio || directPair >= 0 || forceStretch ||
+                 (nativeMedia || engineAudio || directPair >= 0 || forceStretch ||
                   layerHasActiveFx || core::clipNeedsStretch(*slot, comp_.bpm) ||
                   core::clipNeedsPreciseTrimLoop(*slot) ||
                   core::clipGraphHasAudioLane(*slot) ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
                  // Sample gain is applied only to the clip's own audio voice, never to the
                  // layer gain that also feeds the layer's MIDI instrument track.
-                 pending.push_back({&*slot, generation,
-                                    gain.audio * core::sampleGainLinear(slot->sample_gain_db),
-                                    gain.pan, static_cast<int>(l), layerHasActiveFx,
-                                    directPair});
+                 float pendingVolume =
+                     gain.audio * core::sampleGainLinear(slot->sample_gain_db);
+                 float pendingPan = gain.pan;
+                 syntetika::media::MediaLaneConfig audioLane;
+                 if (core::clipGraphAudioLane(*slot, comp_.bpm, audioLane)) {
+                     // Split ClipGraph: apply the media.audio node's own clip gain/pan
+                     // (layer/bus/master gains from layerGain stay untouched).
+                     const float mirrorClipGain =
+                         std::pow(10.0f, std::clamp(slot->volume_db, -60.0f, 12.0f) / 20.0f);
+                     const float nodeClipGain =
+                         std::pow(10.0f, std::clamp(audioLane.volumeDb, -60.0f, 12.0f) / 20.0f);
+                     pendingVolume =
+                         (mirrorClipGain > 1e-6f ? gain.audio * (nodeClipGain / mirrorClipGain)
+                                                 : gain.audio * nodeClipGain) *
+                         core::sampleGainLinear(audioLane.sampleGainDb);
+                     pendingPan = std::clamp(gain.pan - slot->pan + audioLane.pan, -1.0f, 1.0f);
+                 }
+                 pending.push_back({&*slot, generation, pendingVolume, pendingPan,
+                                    static_cast<int>(l), layerHasActiveFx, directPair});
             }
         }
         // A selected preview-only warped video clip needs the engine clock too so its
@@ -9559,8 +9569,13 @@ void MainWindow::syncAudioEngine() {
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        spec.path = core::clipPlaybackAudioFile(*item.clip);
-        if (!core::clipHasSplitMediaGraph(*item.clip) &&
+        syntetika::media::MediaLaneConfig graphAudioLane;
+        const bool splitGraph = core::clipHasSplitMediaGraph(*item.clip);
+        const bool hasGraphAudioLane = splitGraph && core::clipGraphAudioLane(*item.clip, comp_.bpm, graphAudioLane);
+        if (splitGraph && !hasGraphAudioLane) continue; // muted or video-only split graph
+        spec.path = hasGraphAudioLane ? graphAudioLane.asset.path
+                                      : core::clipPlaybackAudioFile(*item.clip);
+        if (!splitGraph &&
             item.clip->source.value("id", std::string()) == "rona_media" &&
             !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
@@ -9617,6 +9632,25 @@ void MainWindow::syncAudioEngine() {
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
         spec.clockMode = static_cast<int>(item.clip->play_mode);
+        if (hasGraphAudioLane) {
+            // Media Core lane policy is authoritative for the converted audio node:
+            // asset, trim/cue, speed/BPM rate, direction, pitch, clock mode and A/V offset.
+            const syntetika::media::PlaybackPolicy& policy = graphAudioLane.policy;
+            const double duration = item.clip->media_secs.value_or(0.0);
+            spec.rate = syntetika::media::playbackRate(policy, comp_.bpm);
+            if (policy.transport_mode == syntetika::media::kTransportManual) spec.rate = 0.0f;
+            if (policy.direction == 2 || transportPaused) spec.rate = 0.0f;
+            spec.position = syntetika::media::playStartSeconds(policy, duration);
+            spec.in = syntetika::media::trimInSeconds(policy, duration);
+            spec.out = policy.out_point > 0.0f
+                           ? static_cast<double>(policy.out_point)
+                           : 0.0;
+            spec.direction = policy.direction == 1 ? -1 : 1;
+            spec.pitch = policy.pitch;
+            spec.avOffsetMs = static_cast<int>(std::lround(graphAudioLane.avOffsetMs));
+            spec.clockMode = static_cast<int>(
+                syntetika::media::clockModeFor(policy.play_mode));
+        }
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;

@@ -221,6 +221,12 @@ bool clipMuteNativeMediaAudio(const Clip& clip);
 /// Compiles a split ClipGraph into headless Media Core lanes (shared clip transport).
 bool clipGraphToLanes(const Clip& clip, float projectBpm,
                       std::vector<syntetika::media::MediaLaneConfig>& out);
+/// Returns the active (unmuted, file-backed) audio lane of a split ClipGraph, if any.
+bool clipGraphAudioLane(const Clip& clip, float projectBpm,
+                        syntetika::media::MediaLaneConfig& out);
+/// True when this clip's audio should be played by AudioEngine (legacy file media or
+/// split ClipGraph audio lane). Muted split audio lanes return false.
+bool clipNeedsEngineAudio(const Clip& clip);
 /// Refreshes the media node params/data from the legacy clip mirror (Clip -> graph).
 void syncClipGraphFromClip(Clip& clip);
 /// Applies the primary media node params/data into the legacy clip mirror (graph -> Clip).
