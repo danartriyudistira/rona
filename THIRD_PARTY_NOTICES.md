@@ -42,6 +42,13 @@ texts are bundled in `licenses/` and are also copied into every release package.
 - License: BSD-3-Clause (`licenses/CEF-LICENSE.txt`)
 - Project: https://github.com/chromiumembedded/cef
 
+### 808 drum samples (`resources/drums/808kit/`)
+- Provenance: sourced from **Syntetika Engine**, which obtained the kit from
+  **Bespoke Synth** (BespokeSynth).
+- Bespoke Synth project: https://github.com/BespokeSynth/BespokeSynth
+- License: GPL-3.0 (`licenses/GPL-3.0.txt`), compatible with RONA's GPL-3.0 license;
+  attribution notice in `licenses/BespokeSynth-NOTICE.txt`.
+
 ### Fonts
 - Inter — SIL Open Font License 1.1 (`licenses/fonts/Inter-OFL.txt`)
 - Zen Dots — SIL Open Font License 1.1 (`licenses/fonts/ZenDots-OFL.txt`)
@@ -72,10 +79,12 @@ These are compiled into RONA or its build; their license texts are included for 
 
 ## Demo media and audio samples
 
-- `Project/Rona Demo.rona`, the media assets packaged inside it, and the 808 drum samples
-  under `resources/drums/808kit/` are included with permission of / owned by the RONA
-  project owner (confirmed for distribution with the public release). They are not
-  third-party sample packs redistributed under another license.
+- `Project/Rona Demo.rona` and the media assets packaged inside it are included with
+  permission of / owned by the RONA project owner (confirmed for distribution with the
+  public release).
+- The 808 drum samples under `resources/drums/808kit/` originate from **Syntetika Engine**,
+  which took them from **Bespoke Synth**; attribution and GPL-3.0 notice are in
+  `licenses/BespokeSynth-NOTICE.txt`.
 
 ## Privacy / network behavior
 

@@ -16,8 +16,9 @@ Versi: 0.1.0 (Early Alpha)
       trigger + output frames advance.
 - [x] Keputusan bundling: OBS runtime dan FFmpeg CLI 9.1 (GPLv3, pinned SHA-256)
       disertakan langsung bersama lisensi/notices.
-- [x] Hak aset demo & sample 808 dikonfirmasi project owner; dicatat di
-      `THIRD_PARTY_NOTICES.md`.
+- [x] Hak aset demo dikonfirmasi project owner; sample 808 diatribusikan ke
+      Syntetika Engine -> Bespoke Synth (GPL-3.0) di `THIRD_PARTY_NOTICES.md` dan
+      `licenses/BespokeSynth-NOTICE.txt`.
 - [x] Autosave/recovery, crash log, update checker publik, server lokal `127.0.0.1`.
 
 ## Verifikasi manual sebelum upload / publish
