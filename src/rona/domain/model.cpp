@@ -297,6 +297,9 @@ void to_json(json& j, const Clip& v) {
         j["pre_transform_count"] = std::clamp(
             v.pre_transform_count, 0, static_cast<int>(v.effects.size()));
     if (!(v.audio_edit == ClipAudioEdit{})) j["audio_edit"] = v.audio_edit;
+    // Additive only: legacy clips never get this key, so old project files stay byte-for-
+    // byte schema compatible and older RONA builds simply ignore it on converted clips.
+    if (v.clip_graph) j["clip_graph"] = *v.clip_graph;
 }
 
 void from_json(const json& j, Clip& v) {
@@ -388,6 +391,8 @@ void from_json(const json& j, Clip& v) {
         v.midi_clip = it->get<MidiClipData>();
     if (const auto it = j.find("audio_edit"); it != j.end() && it->is_object())
         v.audio_edit = it->get<ClipAudioEdit>();
+    if (const auto it = j.find("clip_graph"); it != j.end() && it->is_object())
+        v.clip_graph = it->get<ClipGraph>();
 }
 
 // --- Column / Deck --------------------------------------------------------

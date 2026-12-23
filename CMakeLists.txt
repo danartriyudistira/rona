@@ -276,6 +276,7 @@ add_library(rona-core STATIC
     src/rona/platform/perf_metrics.cpp
     src/rona/domain/types.cpp
     src/rona/domain/model.cpp
+    src/rona/domain/clip_graph.cpp
     src/rona/domain/dashboard.cpp
     src/rona/domain/resolume_osc.cpp
     src/rona/domain/modulation.cpp
@@ -316,6 +317,7 @@ add_executable(rona-tests
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
+    tests/clip_graph_test.cpp
     vendor/catch2/catch_amalgamated.cpp
 )
 target_link_libraries(rona-tests PRIVATE rona-core rona-audio)

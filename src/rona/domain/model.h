@@ -14,6 +14,7 @@
 
 #include "rona/domain/audio_edit.h"
 #include "rona/domain/dashboard.h"
+#include "nodes/core/node_graph.h"
 #include "nodes/modules/midi/midi_clip_data.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/types.h"
@@ -65,6 +66,18 @@ struct Effect {
 
 Effect default_transform();
 Effect default_look();
+
+/// Optional node-composition binding attached to a clip. Absent on every legacy clip, so
+/// old projects keep their exact schema and playback path. When present, the graph is the
+/// authoring source for the media wrapper node while the legacy Clip fields remain a
+/// mirror so older RONA builds and the current engine can still read the clip.
+struct ClipGraph {
+    int version = 1;
+    std::string kind = "media_clip";
+    NodeGraph graph;
+
+    bool operator==(const ClipGraph&) const = default;
+};
 
 struct Clip {
     uint64_t id = 0;
@@ -179,8 +192,21 @@ struct Clip {
     // --- Audio editor state (frame/beat region, warp markers, ADSR, clip envelopes) ---
     ClipAudioEdit audio_edit;
 
+    /// Node composition opt-in ("Convert to Node"). Nullopt = legacy clip pipeline.
+    std::optional<ClipGraph> clip_graph;
+
     bool operator==(const Clip&) const = default;
 };
+
+/// Builds the default media-wrapper graph from a legacy clip (media_clip -> output).
+ClipGraph clipGraphFromClip(const Clip& clip);
+/// Finds the media wrapper node inside a clip graph (nullptr when absent).
+const NodeGraphNode* clipGraphMediaNode(const ClipGraph& graph);
+/// Refreshes the media node params/data from the legacy clip mirror (Clip -> graph).
+void syncClipGraphFromClip(Clip& clip);
+/// Applies the media node params/data into the legacy clip mirror (graph -> Clip).
+/// Returns true when at least one field changed.
+bool syncClipFromClipGraph(Clip& clip);
 
 /// Number of leading clip effects that execute before the clip transform (clamped).
 inline int clipPreTransformCount(const Clip& clip) {
@@ -202,6 +228,17 @@ inline std::string clipSourceMediaFile(const Clip& clip) {
     if (path != clip.source.end() && path->is_string()) return path->get<std::string>();
     return {};
 }
+
+/// True when this clip can be converted into the first node-composition bridge (media
+/// clips with a file/source path). Non-media sources keep their legacy pipeline for now.
+inline bool clipCanConvertToNode(const Clip& clip) {
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
+                       sid == "rona_media" || type == "video";
+    return media && !clipSourceMediaFile(clip).empty();
+}
+
 
 /// True for containers that only carry audio, so no video decoder is required.
 inline bool isAudioOnlyMediaFile(const std::string& path) {
@@ -459,6 +496,8 @@ void to_json(json& j, const Param& v);
 void from_json(const json& j, Param& v);
 void to_json(json& j, const Effect& v);
 void from_json(const json& j, Effect& v);
+void to_json(json& j, const ClipGraph& v);
+void from_json(const json& j, ClipGraph& v);
 void to_json(json& j, const Clip& v);
 void from_json(const json& j, Clip& v);
 void to_json(json& j, const Column& v);

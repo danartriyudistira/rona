@@ -444,4 +444,7 @@ void from_json(const nlohmann::json& j, AudioAdsr& v);
 void to_json(nlohmann::json& j, const ClipAudioEdit& v);
 void from_json(const nlohmann::json& j, ClipAudioEdit& v);
 
+void to_json(nlohmann::json& j, const ClipAudioEdit& edit);
+void from_json(const nlohmann::json& j, ClipAudioEdit& edit);
+
 } // namespace rona::core

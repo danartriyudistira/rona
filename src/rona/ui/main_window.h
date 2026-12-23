@@ -326,6 +326,12 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void openNodeEditor(int layer, int column);
+    /// Converts a media clip into the optional node-composition bridge. Legacy clips are
+    /// untouched until the user explicitly chooses this. Returns false when not eligible.
+    bool convertClipToNode(int layer, int column);
+    /// Refreshes every converted clip's media_clip node from its legacy mirror before
+    /// saving/opening the node editor. Caller holds mix_.mutex.
+    void syncConvertedClipGraphsLocked();
     /// Double-click on a clip: open whatever editor that clip has.
     void openClipEditor(int layer, int column);
     void openPreferences();

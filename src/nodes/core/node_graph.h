@@ -105,6 +105,8 @@ struct NodeGraph {
     /// Editor viewport, persisted with the patch so a project reopens where it was left.
     NodeGraphView view;
 
+    bool operator==(const NodeGraph&) const = default;
+
     static NodeGraph fromJson(const json& value, std::string* error = nullptr);
     json toJson() const;
     const NodeGraphNode* findNode(uint32_t id) const;

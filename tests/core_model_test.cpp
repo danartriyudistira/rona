@@ -2838,7 +2838,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
         }
     }
     REQUIRE(categories.size() == 6);
-    REQUIRE(visualSources == 23);
+    REQUIRE(visualSources == 24);
     REQUIRE(visualEffects == 13);
     REQUIRE(audioInstruments == 10);
     REQUIRE(audioEffects == 8);
