@@ -22,6 +22,21 @@ $binDir = Join-Path $BuildDir 'bin\64bit'
 $exe = Join-Path $binDir 'rona.exe'
 if (-not (Test-Path $exe)) { throw "Build not found: $exe (build the rona target first)" }
 
+# A release build must embed the current release commit (splash update check compares it).
+$headCommit = ''
+try { $headCommit = (& git -C $repo rev-parse --short HEAD 2>$null).Trim() } catch { }
+$ninja = Join-Path $BuildDir 'build.ninja'
+if ($headCommit -and (Test-Path $ninja)) {
+    $defineLine = Select-String -Path $ninja -Pattern 'RONA_GIT_COMMIT=\\?"([0-9a-f]+)\\?"' |
+        Select-Object -First 1
+    if ($defineLine) {
+        $baked = $defineLine.Matches[0].Groups[1].Value
+        if ($baked -and $baked -ne 'unknown' -and $baked -ne $headCommit) {
+            throw "Release build embeds commit $baked but HEAD is $headCommit. Re-run cmake configure and rebuild the release build before packaging."
+        }
+    }
+}
+
 # Public builds must not statically include the proprietary Steinberg ASIO SDK unless the
 # distributor explicitly accepts that they hold a Steinberg license.
 $cache = Join-Path $BuildDir 'CMakeCache.txt'
