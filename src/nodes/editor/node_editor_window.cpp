@@ -2758,6 +2758,12 @@ private:
                     if (!media || !node.params.is_object()) continue;
                     const std::string asset = node.params.value("asset", std::string());
                     if (asset.empty()) continue;
+                    // Keep the real rendered video frame when the node graph renderer produced
+                    // one; the provider is a fallback thumbnail for video and waveform for audio.
+                    if (!audio && rendered) {
+                        const auto existing = images.find(node.id);
+                        if (existing != images.end() && !existing->second.isNull()) continue;
+                    }
                     QImage preview = mediaPreviewProvider(asset, audio);
                     if (!preview.isNull())
                         images[node.id] =

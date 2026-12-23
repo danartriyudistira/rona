@@ -17,6 +17,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <obs.h>
@@ -32,6 +33,14 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QTransform>
+
+#if defined(RONA_HAVE_FFMPEG)
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libswscale/swscale.h>
+}
+#endif
 
 #include "nodes/runtime/svg_animation.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
@@ -79,6 +88,23 @@ QString paramString(const core::json& params, const char* key, const char* fallb
                                                  : QString::fromUtf8(fallback);
 }
 
+/// Asset path for media.video/media_clip nodes: params.asset first, then data.source
+/// local_file for graphs saved before the asset param existed.
+QString nodeVideoAssetPath(const core::NodeGraphNode& node) {
+    QString asset = paramString(node.params, "asset", "");
+    if (!asset.isEmpty()) return asset;
+    if (node.data.is_object() && node.data.contains("source") &&
+        node.data["source"].is_object()) {
+        const core::json& source = node.data["source"];
+        if (source.contains("settings") && source["settings"].is_object()) {
+            const auto file = source["settings"].find("local_file");
+            if (file != source["settings"].end() && file->is_string())
+                return QString::fromStdString(file->get<std::string>());
+        }
+    }
+    return {};
+}
+
 bool paramBool(const core::json& params, const char* key, bool fallback) {
     const auto it = params.find(key);
     return it != params.end() && it->is_boolean() ? it->get<bool>() : fallback;
@@ -112,6 +138,165 @@ QImage makeNoiseTile(uint32_t seed) {
 /// Pictures for the Image node are loaded once and kept; a graph re-renders every frame
 /// and re-reading the file would stall the video thread. The key includes size and mtime,
 /// so replacing the file on disk picks it up without a restart.
+#if defined(RONA_HAVE_FFMPEG)
+/// Background video frame feed for media.video/media_clip nodes in NodeGraphSource and the
+/// Node Editor preview. Decodes sequentially at the source frame rate, looping at EOF, and
+/// publishes the latest RGBA frame; the preview/renderer just draws the latest image.
+class NodeVideoFeed {
+public:
+    explicit NodeVideoFeed(std::string path) : path_(std::move(path)) {
+        worker_ = std::thread([this] { run(); });
+    }
+    ~NodeVideoFeed() {
+        stop_.store(true, std::memory_order_release);
+        if (worker_.joinable()) worker_.join();
+    }
+    QImage latest() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return image_;
+    }
+
+private:
+    void run() {
+        AVFormatContext* format = nullptr;
+        if (avformat_open_input(&format, path_.c_str(), nullptr, nullptr) != 0) return;
+        if (avformat_find_stream_info(format, nullptr) < 0) {
+            avformat_close_input(&format);
+            return;
+        }
+        const int streamIndex =
+            av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+        if (streamIndex < 0) {
+            avformat_close_input(&format);
+            return;
+        }
+        AVStream* stream = format->streams[streamIndex];
+        const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
+        if (!codec) {
+            avformat_close_input(&format);
+            return;
+        }
+        AVCodecContext* context = avcodec_alloc_context3(codec);
+        avcodec_parameters_to_context(context, stream->codecpar);
+        context->thread_count = 1;
+        if (avcodec_open2(context, codec, nullptr) < 0) {
+            avcodec_free_context(&context);
+            avformat_close_input(&format);
+            return;
+        }
+        AVPacket* packet = av_packet_alloc();
+        AVFrame* frame = av_frame_alloc();
+        SwsContext* sws = nullptr;
+        int swsW = 0, swsH = 0, swsFmt = -1;
+        std::vector<uint8_t> rgba;
+        const AVRational tb = stream->time_base;
+        double firstPts = -1.0;
+        auto clockStart = std::chrono::steady_clock::now();
+        while (!stop_.load(std::memory_order_acquire)) {
+            bool eof = false;
+            while (!eof && !stop_.load(std::memory_order_acquire)) {
+                const int read = av_read_frame(format, packet);
+                if (read == AVERROR_EOF) {
+                    eof = true;
+                    break;
+                }
+                if (read < 0) {
+                    eof = true;
+                    break;
+                }
+                if (packet->stream_index != streamIndex) {
+                    av_packet_unref(packet);
+                    continue;
+                }
+                if (avcodec_send_packet(context, packet) == 0) {
+                    while (avcodec_receive_frame(context, frame) == 0) {
+                        const double pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE
+                                                ? frame->best_effort_timestamp
+                                                : (frame->pts != AV_NOPTS_VALUE ? frame->pts : 0)) *
+                                           av_q2d(tb);
+                        if (firstPts < 0.0) {
+                            firstPts = pts;
+                            clockStart = std::chrono::steady_clock::now();
+                        }
+                        const double target = std::max(0.0, pts - firstPts);
+                        for (;;) {
+                            const double elapsed = std::chrono::duration<double>(
+                                                       std::chrono::steady_clock::now() -
+                                                       clockStart)
+                                                       .count();
+                            if (elapsed >= target || stop_.load(std::memory_order_acquire)) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(
+                                static_cast<int>(std::min(10.0, (target - elapsed) * 1000.0))));
+                        }
+                        if (frame->width > 0 && frame->height > 0) {
+                            if (!sws || swsW != frame->width || swsH != frame->height ||
+                                swsFmt != frame->format) {
+                                if (sws) sws_freeContext(sws);
+                                sws = sws_getContext(frame->width, frame->height,
+                                                     static_cast<AVPixelFormat>(frame->format),
+                                                     frame->width, frame->height,
+                                                     AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr,
+                                                     nullptr, nullptr);
+                                swsW = frame->width;
+                                swsH = frame->height;
+                                swsFmt = frame->format;
+                            }
+                            if (sws) {
+                                const int outW = swsW;
+                                const int outH = swsH;
+                                rgba.resize(static_cast<size_t>(outW) * outH * 4);
+                                uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
+                                int dstLinesize[4] = {outW * 4, 0, 0, 0};
+                                sws_scale(sws, frame->data, frame->linesize, 0, outH, dst,
+                                          dstLinesize);
+                                QImage image(rgba.data(), outW, outH, outW * 4,
+                                             QImage::Format_RGBA8888);
+                                {
+                                    std::lock_guard<std::mutex> lock(mutex_);
+                                    image_ = image.copy();
+                                }
+                            }
+                        }
+                        av_frame_unref(frame);
+                    }
+                }
+                av_packet_unref(packet);
+            }
+            if (stop_.load(std::memory_order_acquire)) break;
+            if (eof) {
+                // Rewind and loop; sleep briefly so a broken file cannot spin.
+                if (av_seek_frame(format, streamIndex, 0, AVSEEK_FLAG_BACKWARD) < 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                } else {
+                    avcodec_flush_buffers(context);
+                }
+                firstPts = -1.0;
+                clockStart = std::chrono::steady_clock::now();
+                for (int i = 0; i < 5 && !stop_.load(std::memory_order_acquire); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+        }
+        if (sws) sws_freeContext(sws);
+        av_frame_free(&frame);
+        av_packet_free(&packet);
+        avcodec_free_context(&context);
+        avformat_close_input(&format);
+    }
+
+    std::string path_;
+    std::atomic<bool> stop_{false};
+    std::thread worker_;
+    mutable std::mutex mutex_;
+    QImage image_;
+};
+#else
+class NodeVideoFeed {
+public:
+    explicit NodeVideoFeed(std::string) {}
+    QImage latest() const { return {}; }
+};
+#endif
+
 QImage cachedPicture(const QString& path) {
     static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
@@ -452,6 +637,7 @@ struct VisualRenderPool {
     std::vector<uint8_t> hasFloatOutput;
     std::vector<QPointF> pointScratch;
     std::vector<ParticleState> particleStates;
+    std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
     uint8_t pureVectorFinal = 0;
 };
 
@@ -503,6 +689,21 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
 
     pool.planVersion = graphVersion;
     pool.planPreviewAll = previewBit;
+    // Drop decoder feeds for media assets no longer referenced by this graph.
+    if (!pool.videoFeeds.empty()) {
+        std::unordered_set<std::string> usedAssets;
+        for (const core::NodeGraphNode& node : graph.nodes) {
+            if (node.type != "media.video" && node.type != "media_clip") continue;
+            const QString asset = nodeVideoAssetPath(node);
+            if (!asset.isEmpty()) usedAssets.insert(asset.toStdString());
+        }
+        for (auto it = pool.videoFeeds.begin(); it != pool.videoFeeds.end();) {
+            if (usedAssets.count(it->first) == 0)
+                it = pool.videoFeeds.erase(it);
+            else
+                ++it;
+        }
+    }
     pool.nodeSpecs.assign(n, nullptr);
     pool.skipVisualNode.assign(n, 0);
     pool.nodeCacheable.assign(n, 0);
@@ -1840,6 +2041,24 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.setClipRect(output.rect());
                     painter.drawImage(target, picture);
                     painter.setClipping(false);
+                }
+            } else if (node.type == "media.video" || node.type == "media_clip") {
+                const QString asset = nodeVideoAssetPath(node);
+                if (!asset.isEmpty()) {
+                    auto& feed = pool.videoFeeds[asset.toStdString()];
+                    if (!feed) feed = std::make_shared<NodeVideoFeed>(asset.toStdString());
+                    const QImage picture = feed->latest();
+                    if (!picture.isNull()) {
+                        const double sx = static_cast<double>(width) / picture.width();
+                        const double sy = static_cast<double>(height) / picture.height();
+                        const double scale = std::max(sx, sy);
+                        const double w = picture.width() * scale;
+                        const double h = picture.height() * scale;
+                        const QRectF target((width - w) * 0.5, (height - h) * 0.5, w, h);
+                        painter.setClipRect(output.rect());
+                        painter.drawImage(target, picture);
+                        painter.setClipping(false);
+                    }
                 }
             } else if (node.type == "animation_transform") {
                 const QImage& input = inputImage("in");
