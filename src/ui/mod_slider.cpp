@@ -114,6 +114,23 @@ QIcon modeDotIcon(bool active) {
     return QIcon(pixmap);
 }
 
+/// Removes every widget under a layout tree. Rows in the modulation drawer are nested
+/// QHBoxLayouts whose widgets are parented to the ModSlider, so deleting only the layout
+/// items (or only top-level widgets) would leave the old controls visible on top of the
+/// new mode's controls after a rebuild.
+void clearLayoutTree(QLayout* layout) {
+    if (!layout) return;
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        } else if (QLayout* child = item->layout()) {
+            clearLayoutTree(child);
+        }
+        delete item;
+    }
+}
+
 } // namespace
 
 /// The compact slider bar: dark track, fill up to base, draggable range handles and a
@@ -1129,10 +1146,7 @@ void ModSlider::emitChange() {
 
 void ModSlider::rebuildBody() {
     bandMeter_ = nullptr;
-    while (QLayoutItem* item = body_->takeAt(0)) {
-        if (QWidget* widget = item->widget()) widget->deleteLater();
-        delete item;
-    }
+    clearLayoutTree(body_);
 
     auto addRow = [this](const QString& label, QWidget* widget) {
         auto* row = new QHBoxLayout();
@@ -1480,7 +1494,7 @@ void ModSlider::rebuildBody() {
             addRow(QStringLiteral("Learn"), learnBtn);
         } else if (config_.external == core::ExternalKind::Osc) {
             auto* address = new QLineEdit(QString::fromStdString(config_.oscAddress), this);
-            address->setToolTip(QStringLiteral("UDP OSC Port 7000 (e.g. /rona/slider)"));
+            address->setToolTip(QStringLiteral("UDP OSC Port 7001 (e.g. /rona/slider; Resolume memakai 7000)"));
             connect(address, &QLineEdit::editingFinished, this, [this, address] {
                 config_.oscAddress = address->text().toStdString();
                 emitChange();
@@ -1488,7 +1502,7 @@ void ModSlider::rebuildBody() {
             addRow(QStringLiteral("Address"), address);
 
             auto* oscLearnBtn = new QToolButton(this);
-            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7001)"));
             oscLearnBtn->setCheckable(true);
             oscLearnBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             oscLearnBtn->setStyleSheet(QStringLiteral(
@@ -1502,11 +1516,11 @@ void ModSlider::rebuildBody() {
                     [oscLearnBtn, oscTimer, oscEp](bool on) {
                         if (on) {
                             *oscEp = ExternalControlHub::instance().lastOscEpoch();
-                            oscLearnBtn->setText(QStringLiteral("Listening UDP 7000…"));
+                            oscLearnBtn->setText(QStringLiteral("Listening UDP 7001…"));
                             oscTimer->start();
                         } else {
                             oscTimer->stop();
-                            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7000)"));
+                            oscLearnBtn->setText(QStringLiteral("OSC Learn (Port 7001)"));
                         }
                     });
             connect(oscTimer, &QTimer::timeout, this,

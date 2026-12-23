@@ -268,6 +268,18 @@ void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
 #if defined(RONA_HAVE_OBS)
     auto* self = static_cast<PreviewDisplay*>(param);
     if (!self->source_) return;
+    if (self->drawSourceOnly_) {
+        auto* source = static_cast<obs_source_t*>(self->source_);
+        const int sourceW = std::max(1, static_cast<int>(obs_source_get_width(source)));
+        const int sourceH = std::max(1, static_cast<int>(obs_source_get_height(source)));
+        const core::FitRegion region = core::fitRegion(
+            static_cast<float>(sourceW), static_cast<float>(sourceH),
+            static_cast<float>(self->viewW_), static_cast<float>(self->viewH_),
+            core::FitMode::Fit);
+        if (region.valid())
+            render::drawSourceFrame(source, region, self->viewW_, self->viewH_);
+        return;
+    }
     if (self->compW_ <= 0 || self->compH_ <= 0) return;
 
     // The composition is composed at the project resolution; this callback only presents the
@@ -540,15 +552,21 @@ void PreviewDisplay::wheelEvent(QWheelEvent* event) {
         event->accept();
         return;
     }
+    int wheelY = event->angleDelta().y();
+    if (wheelY == 0) wheelY = event->pixelDelta().y();
     int32_t x = 0;
     int32_t y = 0;
     if (mapToSource(event->position().toPoint(), x, y)) {
-        obs_mouse_event obsEvent{};
-        obsEvent.modifiers = obsModifiers(event->modifiers());
-        obsEvent.x = x;
-        obsEvent.y = y;
-        obs_source_send_mouse_wheel(source, &obsEvent, 0, event->angleDelta().y());
-        if (recorder_) recorder_("wheel", x, y, 0, event->angleDelta().y());
+        if (!wheelHandler_ || !wheelHandler_(wheelY)) {
+            obs_mouse_event obsEvent{};
+            obsEvent.modifiers = obsModifiers(event->modifiers());
+            obsEvent.x = x;
+            obsEvent.y = y;
+            obs_source_send_mouse_wheel(source, &obsEvent, 0, event->angleDelta().y());
+            if (recorder_) recorder_("wheel", x, y, 0, event->angleDelta().y());
+        } else if (recorder_) {
+            recorder_("wheel", x, y, 0, event->angleDelta().y());
+        }
     }
     event->accept();
 #else

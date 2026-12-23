@@ -114,6 +114,10 @@ struct MediaSource {
     double maxGapMs = 0.0;
     double maxJumpMs = 0.0;
     double lastPublished = -1.0;
+    // Reverse playback state: the decoder always decodes forward, so backwards motion
+    // primes a short window before the target and walks the buffered queue backwards.
+    bool reverseMode = false;
+    int64_t lastTargetNs = kNoSeek;
 };
 
 int64_t toNs(int64_t pts, AVRational timeBase) {
@@ -407,7 +411,11 @@ void readSettings(MediaSource* self, obs_data_t* settings) {
     self->rate = nextRate;
     // Do NOT unconditionally clear `primed`: benign OBS settings updates must never rewind a
     // playing clip back to `inPoint`.
-    if (rangeJump) self->primed = false;
+    if (rangeJump) {
+        self->primed = false;
+        self->reverseMode = false;
+        self->lastTargetNs = kNoSeek;
+    }
 }
 
 void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
@@ -511,51 +519,117 @@ void mediaTick(void* data, float seconds) {
 
     const int64_t targetNs = static_cast<int64_t>(self->clock.position * 1e9);
 
-    // Pull every frame that is due; the newest wins so a slow frame never accumulates lag.
+    // Direction detection: small decreases mean reverse playback; a large jump is a
+    // seek/loop discontinuity and preserves the current direction. When playback turns
+    // forward again the decoder needs a fresh forward window at the new target.
+    bool switchToForward = false;
+    if (self->lastTargetNs != kNoSeek) {
+        const int64_t delta = targetNs - self->lastTargetNs;
+        constexpr int64_t kJumpLimitNs = 250000000;
+        if (delta < -1000000 && delta > -kJumpLimitNs) {
+            self->reverseMode = true;
+        } else if (delta > 1000000 && delta < kJumpLimitNs) {
+            if (self->reverseMode) switchToForward = true;
+            self->reverseMode = false;
+        }
+    }
+    self->lastTargetNs = targetNs;
+
     DecodedFrame taken;
     bool gotFrame = false;
     int64_t newest = kNoSeek;
-    {
-        std::lock_guard<std::mutex> lock(self->queueMutex);
-        if (!self->queue.empty()) newest = self->queue.back().ptsNs;
-        while (!self->queue.empty() && self->queue.front().ptsNs <= targetNs) {
-            if (gotFrame && self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
-                !taken.bgra.empty()) {
-                self->freeBgraPool.push_back(std::move(taken.bgra));
+    bool requestForwardSeek = switchToForward;
+    if (self->reverseMode) {
+        // Walk the decoded window backwards: keep the newest frame at or before target
+        // and drop buffered frames ahead of it. A short pre-roll seek refills the window
+        // once the target moves before the oldest buffered frame.
+        bool needReverseSeek = false;
+        {
+            std::lock_guard<std::mutex> lock(self->queueMutex);
+            while (!self->queue.empty() && self->queue.back().ptsNs > targetNs) {
+                if (self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                    !self->queue.back().bgra.empty())
+                    self->freeBgraPool.push_back(std::move(self->queue.back().bgra));
+                self->queue.pop_back();
             }
-            taken = std::move(self->queue.front());
-            self->queue.pop_front();
-            if (gotFrame) self->droppedFrames.fetch_add(1);
-            gotFrame = true;
+            const bool haveBuffered = !self->queue.empty();
+            const int64_t bufferedPts = haveBuffered ? self->queue.back().ptsNs : kNoSeek;
+            const bool currentPastTarget =
+                self->hasCurrent && self->current.ptsNs > targetNs;
+            const bool currentBehindTarget =
+                !self->hasCurrent || self->current.ptsNs + 2000000 < targetNs;
+            if (haveBuffered &&
+                (!self->hasCurrent || currentPastTarget || bufferedPts > self->current.ptsNs)) {
+                taken = std::move(self->queue.back());
+                self->queue.pop_back();
+                gotFrame = true;
+            } else if (currentPastTarget || (currentBehindTarget && !haveBuffered)) {
+                needReverseSeek = true;
+            }
+            if (!self->queue.empty()) newest = self->queue.back().ptsNs;
         }
-        if (gotFrame && self->hasCurrent &&
-            self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
-            !self->current.bgra.empty()) {
-            self->freeBgraPool.push_back(std::move(self->current.bgra));
+        self->queueCv.notify_all();
+        if (gotFrame) {
+            if (self->hasCurrent &&
+                self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                !self->current.bgra.empty())
+                self->freeBgraPool.push_back(std::move(self->current.bgra));
+            self->current = std::move(taken);
+            self->hasCurrent = true;
+            self->lastPtsNs = self->current.ptsNs;
+            self->presentedFrames.fetch_add(1);
         }
-    }
-    self->queueCv.notify_all();
-
-    if (gotFrame) {
-        self->current = std::move(taken);
-        self->hasCurrent = true;
-        self->lastPtsNs = self->current.ptsNs;
-        self->presentedFrames.fetch_add(1);
-    }
-
-    // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub),
-    // and never overwrite/cancel a seek that is currently in flight on the decoder thread.
-    const int64_t anchor = self->lastPtsNs != kNoSeek ? self->lastPtsNs : newest;
-    const bool farBehind = anchor != kNoSeek &&
-                           targetNs - anchor > static_cast<int64_t>(kSeekThreshold * 1e9);
-    const bool farAhead = anchor != kNoSeek &&
-                          anchor - targetNs > static_cast<int64_t>(kSeekThreshold * 1e9);
-    if ((!self->hasCurrent || farBehind || farAhead) &&
-        !self->seekInFlight.load(std::memory_order_acquire)) {
-        if (self->seekRequestNs.load() == kNoSeek) {
+        if (needReverseSeek && !self->seekInFlight.load(std::memory_order_acquire) &&
+            self->seekRequestNs.load() == kNoSeek) {
+            constexpr int64_t kReversePrerollNs = 200000000; // 0.2 s window before target
             self->seekInFlight.store(true, std::memory_order_release);
-            self->seekRequestNs.store(targetNs);
+            self->seekRequestNs.store(std::max<int64_t>(0, targetNs - kReversePrerollNs));
             self->lastPtsNs = kNoSeek;
+        }
+    } else {
+        // Pull every frame that is due; the newest wins so a slow frame never accumulates lag.
+        {
+            std::lock_guard<std::mutex> lock(self->queueMutex);
+            if (!self->queue.empty()) newest = self->queue.back().ptsNs;
+            while (!self->queue.empty() && self->queue.front().ptsNs <= targetNs) {
+                if (gotFrame && self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                    !taken.bgra.empty()) {
+                    self->freeBgraPool.push_back(std::move(taken.bgra));
+                }
+                taken = std::move(self->queue.front());
+                self->queue.pop_front();
+                if (gotFrame) self->droppedFrames.fetch_add(1);
+                gotFrame = true;
+            }
+            if (gotFrame && self->hasCurrent &&
+                self->freeBgraPool.size() < MediaSource::kMaxPooledBuffers &&
+                !self->current.bgra.empty()) {
+                self->freeBgraPool.push_back(std::move(self->current.bgra));
+            }
+        }
+        self->queueCv.notify_all();
+
+        if (gotFrame) {
+            self->current = std::move(taken);
+            self->hasCurrent = true;
+            self->lastPtsNs = self->current.ptsNs;
+            self->presentedFrames.fetch_add(1);
+        }
+
+        // Ask the decoder to jump only for real discontinuities (first frame, loop, scrub),
+        // and never overwrite/cancel a seek that is currently in flight on the decoder thread.
+        const int64_t anchor = self->lastPtsNs != kNoSeek ? self->lastPtsNs : newest;
+        const bool farBehind = anchor != kNoSeek &&
+                               targetNs - anchor > static_cast<int64_t>(kSeekThreshold * 1e9);
+        const bool farAhead = anchor != kNoSeek &&
+                              anchor - targetNs > static_cast<int64_t>(kSeekThreshold * 1e9);
+        if ((requestForwardSeek || !self->hasCurrent || farBehind || farAhead) &&
+            !self->seekInFlight.load(std::memory_order_acquire)) {
+            if (self->seekRequestNs.load() == kNoSeek) {
+                self->seekInFlight.store(true, std::memory_order_release);
+                self->seekRequestNs.store(targetNs);
+                self->lastPtsNs = kNoSeek;
+            }
         }
     }
 
@@ -595,17 +669,20 @@ void mediaRender(void* data, gs_effect_t* effect) {
     if (self->uploadedSerial != self->current.serial) {
         const uint32_t width = static_cast<uint32_t>(self->current.width);
         const uint32_t height = static_cast<uint32_t>(self->current.height);
-        const uint8_t* planes[1] = {self->current.bgra.data()};
         if (!self->texture || self->texWidth != width || self->texHeight != height) {
             if (self->texture) gs_texture_destroy(self->texture);
-            self->texture = gs_texture_create(width, height, GS_BGRA, 1, planes, 0);
+            // Dynamic upload target: gs_texture_set_image() only updates dynamic textures;
+            // an immutable create-with-data texture stays on its first frame forever.
+            self->texture =
+                gs_texture_create(width, height, GS_BGRA, 1, nullptr, GS_DYNAMIC);
             self->texWidth = width;
             self->texHeight = height;
-        } else {
-            // Re-uploading into the same texture avoids churning GPU allocations every frame.
-            gs_texture_set_image(self->texture, self->current.bgra.data(), width * 4, false);
+            self->uploadedSerial = 0;
         }
-        self->uploadedSerial = self->current.serial;
+        if (self->texture) {
+            gs_texture_set_image(self->texture, self->current.bgra.data(), width * 4, false);
+            self->uploadedSerial = self->current.serial;
+        }
     }
 
     if (self->texture) {

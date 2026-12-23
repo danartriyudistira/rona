@@ -1,5 +1,6 @@
 #include "platform/preferences.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -36,7 +37,7 @@ void Preferences::load() {
     theme = "rona_monochrome";
     audio = {};
     video = {};
-    plugins.clear();
+    resolume = {};
     version = kPreferencesVersion;
 
     std::ifstream input(filePath(), std::ios::binary);
@@ -84,17 +85,30 @@ void Preferences::load() {
             if (const std::string name = jsonString(*it, "spoutSenderName"); !name.empty())
                 video.spoutSenderName = name;
         }
-        if (const auto it = root.find("plugins"); it != root.end() && it->is_object()) {
-            for (const auto& [id, value] : it->items()) {
-                if (!value.is_object()) continue;
-                PluginPreferences state;
-                if (const auto enabled = value.find("enabled");
-                    enabled != value.end() && enabled->is_boolean())
-                    state.enabled = enabled->get<bool>();
-                state.version = jsonString(value, "version");
-                state.remindedVersion = jsonString(value, "remindedVersion");
-                plugins[id] = state;
-            }
+        if (const auto it = root.find("resolume"); it != root.end() && it->is_object()) {
+            if (const std::string savedHost = jsonString(*it, "host"); !savedHost.empty())
+                resolume.host = savedHost;
+            if (const auto port = it->find("oscPort");
+                port != it->end() && port->is_number_integer())
+                resolume.oscPort = std::clamp(port->get<int>(), 1, 65535);
+            if (const auto port = it->find("webPort");
+                port != it->end() && port->is_number_integer())
+                resolume.webPort = std::clamp(port->get<int>(), 1, 65535);
+            if (const auto layers = it->find("fallbackLayers");
+                layers != it->end() && layers->is_number_integer())
+                resolume.fallbackLayers = std::clamp(layers->get<int>(), 1, 512);
+            if (const auto cols = it->find("fallbackColumns");
+                cols != it->end() && cols->is_number_integer())
+                resolume.fallbackColumns = std::clamp(cols->get<int>(), 1, 1024);
+            auto readBool = [&](const char* key, bool& target) {
+                if (const auto flag = it->find(key); flag != it->end() && flag->is_boolean())
+                    target = flag->get<bool>();
+            };
+            readBool("linkTriggers", resolume.linkTriggers);
+            readBool("linkBpm", resolume.linkBpm);
+            readBool("clearUnused", resolume.clearUnused);
+            readBool("takeOverOnConnect", resolume.takeOverOnConnect);
+            readBool("enabled", resolume.enabled);
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "rona: preferences load failed: %s\n", error.what());
@@ -130,15 +144,18 @@ bool Preferences::save() const {
     videoJson["spoutSenderName"] =
         video.spoutSenderName.empty() ? std::string("Rona Output") : video.spoutSenderName;
     root["video"] = std::move(videoJson);
-    nlohmann::json pluginsJson = nlohmann::json::object();
-    for (const auto& [id, state] : plugins) {
-        nlohmann::json pluginJson = nlohmann::json::object();
-        pluginJson["enabled"] = state.enabled;
-        pluginJson["version"] = state.version;
-        pluginJson["remindedVersion"] = state.remindedVersion;
-        pluginsJson[id] = std::move(pluginJson);
-    }
-    root["plugins"] = std::move(pluginsJson);
+    nlohmann::json resolumeJson = nlohmann::json::object();
+    resolumeJson["host"] = resolume.host.empty() ? std::string("127.0.0.1") : resolume.host;
+    resolumeJson["oscPort"] = std::clamp(resolume.oscPort, 1, 65535);
+    resolumeJson["webPort"] = std::clamp(resolume.webPort, 1, 65535);
+    resolumeJson["fallbackLayers"] = std::clamp(resolume.fallbackLayers, 1, 512);
+    resolumeJson["fallbackColumns"] = std::clamp(resolume.fallbackColumns, 1, 1024);
+    resolumeJson["linkTriggers"] = resolume.linkTriggers;
+    resolumeJson["linkBpm"] = resolume.linkBpm;
+    resolumeJson["clearUnused"] = resolume.clearUnused;
+    resolumeJson["takeOverOnConnect"] = resolume.takeOverOnConnect;
+    resolumeJson["enabled"] = resolume.enabled;
+    root["resolume"] = std::move(resolumeJson);
 
     const fs::path temporary = path.string() + ".tmp";
     {

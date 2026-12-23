@@ -7,33 +7,26 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QProgressBar;
 class QPushButton;
 class QTabWidget;
 class QListWidget;
 class QWidget;
 
-class QNetworkReply;
-
 namespace rona::ui {
 
 /// Machine-local preferences. Audio is the first section; Appearance lets the user switch
-/// application themes (default: Resolume Arena); Plugins owns the bundled Cables Standalone flow.
+/// application themes (default: Resolume Arena); Video configures Spout output.
 class PreferencesDialog : public QDialog {
 public:
     explicit PreferencesDialog(QWidget* parent = nullptr,
                                std::function<void(const QString&)> onThemeChanged = {});
 
-    void showPluginsTab();
     void showAppearanceTab();
 
 private:
     void refreshDevices();
     void refreshSpoutStatus();
     bool apply();
-    void refreshPluginPage();
-    void setCablesEnabled(bool enabled);
-    void downloadCables();
 
     std::function<void(const QString&)> onThemeChanged_;
     QComboBox* themeBox_ = nullptr;
@@ -55,17 +48,6 @@ private:
     QCheckBox* spoutEnabled_ = nullptr;
     QLineEdit* spoutName_ = nullptr;
     QLabel* spoutStatus_ = nullptr;
-    QWidget* pluginsPage_ = nullptr;
-    QLabel* pluginTitle_ = nullptr;
-    QLabel* pluginState_ = nullptr;
-    QLabel* pluginDetail_ = nullptr;
-    QLabel* pluginError_ = nullptr;
-    QProgressBar* pluginProgress_ = nullptr;
-    QPushButton* pluginEnable_ = nullptr;
-    QPushButton* pluginDisable_ = nullptr;
-    QPushButton* pluginRemove_ = nullptr;
-    QPushButton* pluginReveal_ = nullptr;
-    QPushButton* pluginCancel_ = nullptr;
 };
 
 } // namespace rona::ui

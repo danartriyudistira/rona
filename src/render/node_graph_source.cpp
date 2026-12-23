@@ -1,4 +1,5 @@
 #include "render/node_graph_source.h"
+#include "render/node_graph_preview.h"
 #include "render/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -106,12 +107,14 @@ QImage makeNoiseTile(uint32_t seed) {
 /// and re-reading the file would stall the video thread. The key includes size and mtime,
 /// so replacing the file on disk picks it up without a restart.
 QImage cachedPicture(const QString& path) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     if (path.isEmpty()) return QImage();
     const QFileInfo info(path);
     const std::string key = path.toStdString() + "|" +
                             std::to_string(info.size()) + "|" +
                             std::to_string(info.lastModified().toMSecsSinceEpoch());
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QImage image;
@@ -122,10 +125,12 @@ QImage cachedPicture(const QString& path) {
 }
 
 QImage cachedSvg(const QString& document, int width, int height, const QString& fit) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     if (document.isEmpty() || width <= 0 || height <= 0) return QImage();
     const std::string key = document.toStdString() + "|" + std::to_string(width) + "x" +
                             std::to_string(height) + "|" + fit.toStdString();
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     QSvgRenderer renderer(document.toUtf8());
@@ -166,21 +171,27 @@ QImage cachedSvgFile(const QString& path, int width, int height, const QString& 
         qint64 modified = -1;
         QString document;
     };
+    static std::mutex fileMutex;
     static std::unordered_map<std::string, FileCache> files;
     const QFileInfo info(path);
     if (!info.exists() || !info.isFile()) return QImage();
     const std::string key = path.toStdString();
-    FileCache& cached = files[key];
-    const qint64 size = info.size();
-    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
-    if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
-        cached.document = QString::fromUtf8(file.readAll());
-        cached.size = size;
-        cached.modified = modified;
+    QString document;
+    {
+        std::lock_guard<std::mutex> lock(fileMutex);
+        FileCache& cached = files[key];
+        const qint64 size = info.size();
+        const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+        if (cached.size != size || cached.modified != modified || cached.document.isEmpty()) {
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return QImage();
+            cached.document = QString::fromUtf8(file.readAll());
+            cached.size = size;
+            cached.modified = modified;
+        }
+        document = cached.document;
     }
-    return cachedSvg(cached.document, width, height, fit);
+    return cachedSvg(document, width, height, fit);
 }
 
 /// A test card never changes until its size or options do, so it is painted once and
@@ -262,11 +273,13 @@ QImage testCardImage(int width, int height, const QColor& line, const QColor& ba
 /// Cached variant: same size and options -> same image.
 QImage cachedTestCard(int width, int height, const QColor& line, const QColor& background,
                       bool bars, bool grid, bool circles) {
+    static std::mutex cacheMutex;
     static std::unordered_map<std::string, QImage> cache;
     const std::string key = std::to_string(width) + "x" + std::to_string(height) + "/" +
                             std::to_string(line.rgba()) + "/" +
                             std::to_string(background.rgba()) + (bars ? "b" : "-") +
                             (grid ? "g" : "-") + (circles ? "c" : "-");
+    std::lock_guard<std::mutex> lock(cacheMutex);
     const auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     if (cache.size() > 8) cache.clear();
@@ -341,7 +354,7 @@ struct VisualRenderPool {
 };
 
 void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int width,
-                       int height, VisualRenderPool& pool) {
+                       int height, VisualRenderPool& pool, bool previewAll = false) {
     const NodeGraph& graph = compiled.graph;
     const size_t n = graph.nodes.size();
 
@@ -418,7 +431,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     // Detect a graph whose final image is rendered directly from vectors (shape / pattern,
     // optionally through one transform node) so the clip transform can stay crisp in vector
     // space instead of resampling a finished bitmap.
-    {
+    if (!previewAll) {
         size_t producer = static_cast<size_t>(finalIdx);
         for (int guard = 0; guard < 8; ++guard) {
             if (graph.nodes[producer].type != "output") break;
@@ -444,20 +457,23 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     }
 
     // 1. Mark only visual nodes reachable from `finalIdx` so disconnected visual branches cost 0 ms.
-    std::vector<uint8_t> reachable(n, 0);
-    std::vector<size_t> stack;
-    stack.push_back(static_cast<size_t>(finalIdx));
-    reachable[static_cast<size_t>(finalIdx)] = 1;
-    while (!stack.empty()) {
-        const size_t cur = stack.back();
-        stack.pop_back();
-        const auto inIt = compiled.inputs.find(cur);
-        if (inIt == compiled.inputs.end()) continue;
-        for (const auto& kv : inIt->second) {
-            const size_t src = kv.second;
-            if (src < n && !reachable[src]) {
-                reachable[src] = 1;
-                stack.push_back(src);
+    //    Preview rendering keeps every visual node so each editor card can show its own output.
+    std::vector<uint8_t> reachable(n, previewAll ? 1 : 0);
+    if (!previewAll) {
+        std::vector<size_t> stack;
+        stack.push_back(static_cast<size_t>(finalIdx));
+        reachable[static_cast<size_t>(finalIdx)] = 1;
+        while (!stack.empty()) {
+            const size_t cur = stack.back();
+            stack.pop_back();
+            const auto inIt = compiled.inputs.find(cur);
+            if (inIt == compiled.inputs.end()) continue;
+            for (const auto& kv : inIt->second) {
+                const size_t src = kv.second;
+                if (src < n && !reachable[src]) {
+                    reachable[src] = 1;
+                    stack.push_back(src);
+                }
             }
         }
     }
@@ -472,29 +488,31 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
 
     // 2. Skip intermediate full-frame bitmap rasterization for vector `shape` / `pattern` nodes
     // whose output ONLY feeds `transform` on port `"in"` (`transform` folds them directly in vector space).
-    for (size_t idx = 0; idx < n; ++idx) {
-        if (pool.skipVisualNode[idx] || static_cast<int>(idx) == finalIdx) continue;
-        const std::string& t = graph.nodes[idx].type;
-        if (t != "shape" && t != "pattern") continue;
+    if (!previewAll) {
+        for (size_t idx = 0; idx < n; ++idx) {
+            if (pool.skipVisualNode[idx] || static_cast<int>(idx) == finalIdx) continue;
+            const std::string& t = graph.nodes[idx].type;
+            if (t != "shape" && t != "pattern") continue;
 
-        int visualConsumers = 0;
-        bool allTransformIn = true;
-        for (size_t dst = 0; dst < n; ++dst) {
-            if (!reachable[dst] || pool.skipVisualNode[dst]) continue;
-            const NodeTypeSpec* dstSpec = pool.nodeSpecs[dst];
-            if (!dstSpec || dstSpec->domain != core::NodeDomain::Visual) continue;
-            const auto inIt = compiled.inputs.find(dst);
-            if (inIt == compiled.inputs.end()) continue;
-            for (const auto& kv : inIt->second) {
-                if (kv.second != idx) continue;
-                ++visualConsumers;
-                if (graph.nodes[dst].type != "transform" || kv.first != "in") {
-                    allTransformIn = false;
+            int visualConsumers = 0;
+            bool allTransformIn = true;
+            for (size_t dst = 0; dst < n; ++dst) {
+                if (!reachable[dst] || pool.skipVisualNode[dst]) continue;
+                const NodeTypeSpec* dstSpec = pool.nodeSpecs[dst];
+                if (!dstSpec || dstSpec->domain != core::NodeDomain::Visual) continue;
+                const auto inIt = compiled.inputs.find(dst);
+                if (inIt == compiled.inputs.end()) continue;
+                for (const auto& kv : inIt->second) {
+                    if (kv.second != idx) continue;
+                    ++visualConsumers;
+                    if (graph.nodes[dst].type != "transform" || kv.first != "in") {
+                        allTransformIn = false;
+                    }
                 }
             }
-        }
-        if (visualConsumers > 0 && allTransformIn) {
-            pool.skipVisualNode[idx] = 1;
+            if (visualConsumers > 0 && allTransformIn) {
+                pool.skipVisualNode[idx] = 1;
+            }
         }
     }
 }
@@ -503,10 +521,10 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                            double beat, int width, int height, const QImage& noiseTile,
                            VisualRenderPool& pool, const ClipVectorTransform& clipTransform = {},
                            const LiveAudioTelemetry* telemetry = nullptr,
-                           bool telemetryActive = false) {
+                           bool telemetryActive = false, bool previewAll = false) {
     if (width <= 0 || height <= 0) return pool.emptyImage;
 
-    prepareVisualPlan(compiled, graphVersion, width, height, pool);
+    prepareVisualPlan(compiled, graphVersion, width, height, pool, previewAll);
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
 
@@ -1234,8 +1252,199 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             } else if (node.type == "blend") {
                 const QImage& a = inputImage("a");
                 const QImage& b = inputImage("b");
+                const QImage* maskPtr = inputImagePtr("mask");
+                const bool hasMaskTexture = maskPtr && maskPtr != &pool.emptyImage &&
+                                            !maskPtr->isNull() && maskPtr->width() > 0;
+                const QString maskShape = paramString(params, "mask_shape", "none");
+                const bool hasShape = maskShape != QStringLiteral("none");
+                const bool maskActive = hasShape || hasMaskTexture;
+                const QString maskScope = paramString(params, "mask_scope", "output");
+                const bool maskOutput = maskActive && maskScope == QStringLiteral("output");
+                const bool maskBlend = maskActive && !maskOutput;
+
+                QImage maskTex;
+                bool maskUseAlpha = false;
+                bool maskStretch = true;
+                bool maskContain = false;
+                double maskScale = 1.0;
+                double maskOffX = 0.0;
+                double maskOffY = 0.0;
+                const uchar* maskBits = nullptr;
+                qsizetype maskBpl = 0;
+                int maskW = 0;
+                int maskH = 0;
+                if (hasMaskTexture) {
+                    maskTex = maskPtr->convertToFormat(QImage::Format_ARGB32);
+                    maskW = maskTex.width();
+                    maskH = maskTex.height();
+                    const QString channel = paramString(params, "mask_channel", "auto");
+                    if (channel == QStringLiteral("alpha")) {
+                        maskUseAlpha = true;
+                    } else if (channel == QStringLiteral("auto")) {
+                        // Real transparency (shape / PNG alpha) uses alpha; an opaque
+                        // grayscale image is read as a luminance mask.
+                        bool anyTransparent = false;
+                        const uchar* bits = maskTex.constBits();
+                        const qsizetype bpl = maskTex.bytesPerLine();
+                        for (int sy = 0; sy < maskH && !anyTransparent; ++sy) {
+                            const QRgb* line = reinterpret_cast<const QRgb*>(bits + sy * bpl);
+                            for (int sx = 0; sx < maskW; ++sx) {
+                                if (qAlpha(line[sx]) != 255) {
+                                    anyTransparent = true;
+                                    break;
+                                }
+                            }
+                        }
+                        maskUseAlpha = anyTransparent;
+                    }
+                    const QString fit = paramString(params, "mask_fit", "stretch");
+                    if (fit == QStringLiteral("cover")) {
+                        maskStretch = false;
+                        maskScale = std::max(static_cast<double>(width) / maskW,
+                                             static_cast<double>(height) / maskH);
+                        maskOffX = (width - maskW * maskScale) * 0.5;
+                        maskOffY = (height - maskH * maskScale) * 0.5;
+                    } else if (fit == QStringLiteral("contain")) {
+                        maskStretch = false;
+                        maskContain = true;
+                        maskScale = std::min(static_cast<double>(width) / maskW,
+                                             static_cast<double>(height) / maskH);
+                        maskOffX = (width - maskW * maskScale) * 0.5;
+                        maskOffY = (height - maskH * maskScale) * 0.5;
+                    }
+                    maskBits = maskTex.constBits();
+                    maskBpl = maskTex.bytesPerLine();
+                }
+
+                const double cx = width * 0.5 + evalParam("mask_x", 0.0f) / 100.0 * width;
+                const double cy = height * 0.5 + evalParam("mask_y", 0.0f) / 100.0 * height;
+                const double sizeNorm =
+                    std::clamp(static_cast<double>(evalParam("mask_size", 50.0f)), 0.0, 200.0) /
+                    100.0;
+                const double feather =
+                    std::clamp(static_cast<double>(evalParam("mask_feather", 20.0f)), 0.0, 100.0) /
+                    100.0;
+                const double angle =
+                    evalParam("mask_angle", 0.0f) * 3.14159265358979 / 180.0;
+                const bool invert = paramBool(params, "mask_invert", false);
+                const double minDim = static_cast<double>(std::min(width, height));
+                const double circleR = std::max(0.5, 0.5 * minDim * sizeNorm);
+                const double rectHalfW =
+                    std::max(0.5, 0.5 * static_cast<double>(width) * sizeNorm);
+                const double rectHalfH =
+                    std::max(0.5, 0.5 * static_cast<double>(height) * sizeNorm);
+                const double linearBand = std::max(
+                    0.5, 0.5 * static_cast<double>(std::max(width, height)) * sizeNorm *
+                             std::max(feather, 1e-4));
+                const double cosA = std::cos(angle);
+                const double sinA = std::sin(angle);
+
+                auto maskValueAt = [&](int px, int py) -> double {
+                    double m = 1.0;
+                    if (hasShape) {
+                        if (sizeNorm <= 1e-4) {
+                            m = 0.0;
+                        } else {
+                            const double fx = px + 0.5;
+                            const double fy = py + 0.5;
+                            if (maskShape == QStringLiteral("circle")) {
+                                const double dx = (fx - cx) / circleR;
+                                const double dy = (fy - cy) / circleR;
+                                const double d = 1.0 - std::sqrt(dx * dx + dy * dy);
+                                if (feather <= 1e-4) {
+                                    m = d >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t = std::clamp(d / feather, 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            } else if (maskShape == QStringLiteral("rect")) {
+                                const double dx = std::fabs(fx - cx) / rectHalfW;
+                                const double dy = std::fabs(fy - cy) / rectHalfH;
+                                const double d = 1.0 - std::max(dx, dy);
+                                if (feather <= 1e-4) {
+                                    m = d >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t = std::clamp(d / feather, 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            } else { // linear directional gradient / wipe
+                                const double proj = (fx - cx) * cosA + (fy - cy) * sinA;
+                                if (feather <= 1e-4) {
+                                    m = proj >= 0.0 ? 1.0 : 0.0;
+                                } else {
+                                    const double t =
+                                        std::clamp(0.5 + proj / (2.0 * linearBand), 0.0, 1.0);
+                                    m = t * t * (3.0 - 2.0 * t);
+                                }
+                            }
+                        }
+                    }
+                    if (hasMaskTexture) {
+                        double fx = 0.0;
+                        double fy = 0.0;
+                        bool valid = true;
+                        if (maskStretch) {
+                            fx = (px + 0.5) / width * maskW;
+                            fy = (py + 0.5) / height * maskH;
+                        } else {
+                            const double dx = (px + 0.5) - maskOffX;
+                            const double dy = (py + 0.5) - maskOffY;
+                            if (maskContain &&
+                                (dx < 0.0 || dy < 0.0 || dx >= maskW * maskScale ||
+                                 dy >= maskH * maskScale)) {
+                                valid = false;
+                            } else {
+                                fx = dx / maskScale;
+                                fy = dy / maskScale;
+                            }
+                        }
+                        double tm = 0.0;
+                        if (valid) {
+                            const int mx = std::clamp(static_cast<int>(std::floor(fx)), 0,
+                                                      maskW - 1);
+                            const int my = std::clamp(static_cast<int>(std::floor(fy)), 0,
+                                                      maskH - 1);
+                            const QRgb mp =
+                                reinterpret_cast<const QRgb*>(maskBits + my * maskBpl)[mx];
+                            if (maskUseAlpha) {
+                                tm = qAlpha(mp) / 255.0;
+                            } else {
+                                tm = (0.2126 * qRed(mp) + 0.7152 * qGreen(mp) +
+                                      0.0722 * qBlue(mp)) /
+                                     255.0;
+                            }
+                        }
+                        m *= tm;
+                    }
+                    if (invert) m = 1.0 - m;
+                    return std::clamp(m, 0.0, 1.0);
+                };
+
                 if (!a.isNull()) painter.drawImage(0, 0, a);
                 if (!b.isNull()) {
+                    const QImage* drawB = &b;
+                    QImage maskedB;
+                    if (maskBlend) {
+                        const QImage srcB =
+                            b.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                        maskedB = QImage(b.width(), b.height(),
+                                         QImage::Format_ARGB32_Premultiplied);
+                        for (int y = 0; y < maskedB.height(); ++y) {
+                            const QRgb* in =
+                                reinterpret_cast<const QRgb*>(srcB.constScanLine(y));
+                            QRgb* out = reinterpret_cast<QRgb*>(maskedB.scanLine(y));
+                            for (int x = 0; x < maskedB.width(); ++x) {
+                                const double m = maskValueAt(x, y);
+                                const QRgb px = in[x];
+                                out[x] = qRgba(
+                                    static_cast<int>(std::lround(qRed(px) * m)),
+                                    static_cast<int>(std::lround(qGreen(px) * m)),
+                                    static_cast<int>(std::lround(qBlue(px) * m)),
+                                    static_cast<int>(std::lround(qAlpha(px) * m)));
+                            }
+                        }
+                        drawB = &maskedB;
+                    }
                     const QString mode = paramString(params, "mode", "normal");
                     if (mode == QStringLiteral("add"))
                         painter.setCompositionMode(QPainter::CompositionMode_Plus);
@@ -1244,7 +1453,24 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     else if (mode == QStringLiteral("multiply"))
                         painter.setCompositionMode(QPainter::CompositionMode_Multiply);
                     painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
-                    painter.drawImage(0, 0, b);
+                    painter.drawImage(0, 0, *drawB);
+                }
+                if (maskOutput && (!a.isNull() || !b.isNull())) {
+                    // Mask the finished blend result (a + b). Outside the mask stays transparent.
+                    painter.end();
+                    for (int y = 0; y < output.height(); ++y) {
+                        QRgb* line = reinterpret_cast<QRgb*>(output.scanLine(y));
+                        for (int x = 0; x < output.width(); ++x) {
+                            const double m = maskValueAt(x, y);
+                            if (m >= 0.99999) continue;
+                            const QRgb px = line[x];
+                            line[x] = qRgba(
+                                static_cast<int>(std::lround(qRed(px) * m)),
+                                static_cast<int>(std::lround(qGreen(px) * m)),
+                                static_cast<int>(std::lround(qBlue(px) * m)),
+                                static_cast<int>(std::lround(qAlpha(px) * m)));
+                        }
+                    }
                 }
             } else if (node.type == "image") {
                 const QString path = node.data.is_object()
@@ -1268,6 +1494,66 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     painter.setClipRect(output.rect());
                     painter.drawImage(target, picture);
                     painter.setClipping(false);
+                }
+            } else if (node.type == "animation_transform") {
+                const QImage& input = inputImage("in");
+                if (!input.isNull()) {
+                    core::NodeAnimation animation;
+                    if (node.data.is_object()) {
+                        const auto animIt = node.data.find("animation");
+                        if (animIt != node.data.end() && animIt->is_object())
+                            animation = core::nodeAnimationFromJson(*animIt);
+                    }
+                    const bool animated = core::nodeAnimationActive(animation);
+                    const core::NodeAnimationValues anim =
+                        animated ? core::evaluateNodeAnimation(animation, time)
+                                 : core::NodeAnimationValues{};
+                    // Property sliders are the fallback pose. Once a property has a keyframe
+                    // track, that track overrides the slider for the property (absolute
+                    // values, not offsets) so editing keyframes matches what the sliders show.
+                    const bool keyedX = core::nodeAnimationHasTrack(animation, "x");
+                    const bool keyedY = core::nodeAnimationHasTrack(animation, "y");
+                    const bool keyedScale = core::nodeAnimationHasTrack(animation, "scale");
+                    const bool keyedRotation = core::nodeAnimationHasTrack(animation, "rotation");
+                    const bool keyedOpacity = core::nodeAnimationHasTrack(animation, "opacity");
+                    const double posX =
+                        keyedX ? anim.x : static_cast<double>(evalParam("pos_x", 0.0f));
+                    const double posY =
+                        keyedY ? anim.y : static_cast<double>(evalParam("pos_y", 0.0f));
+                    const double scalePct = std::clamp(
+                        keyedScale ? anim.scale
+                                   : static_cast<double>(evalParam("scale", 100.0f)),
+                        0.0, 800.0);
+                    const double rotation =
+                        keyedRotation
+                            ? anim.rotation
+                            : static_cast<double>(evalParam("rotation", 0.0f));
+                    const float baseOpacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
+                    const float opacity =
+                        keyedOpacity ? clamp(static_cast<float>(anim.opacity / 100.0), 0.0f,
+                                             1.0f)
+                                     : baseOpacity;
+                    const bool hasTransform =
+                        std::fabs(posX) > 1e-4 || std::fabs(posY) > 1e-4 ||
+                        std::fabs(rotation) > 1e-4 || std::fabs(scalePct - 100.0) > 1e-4;
+                    if (hasTransform) {
+                        const double tx = posX / 100.0 * width;
+                        const double ty = posY / 100.0 * height;
+                        const double sc = std::clamp(scalePct / 100.0, 0.0, 8.0);
+                        painter.save();
+                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        painter.setOpacity(opacity);
+                        painter.translate(width * 0.5 + tx, height * 0.5 + ty);
+                        if (std::fabs(rotation) > 1e-4) painter.rotate(rotation);
+                        painter.scale(sc, sc);
+                        painter.translate(-width * 0.5, -height * 0.5);
+                        painter.drawImage(0, 0, input);
+                        painter.restore();
+                    } else {
+                        painter.setOpacity(opacity);
+                        painter.drawImage(0, 0, input);
+                        painter.setOpacity(1.0);
+                    }
                 }
             } else if (node.type == "svg") {
                 const QString fit = paramString(params, "fit", "contain");
@@ -2652,9 +2938,9 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
     auto isBlockSequencer = [&](int portIdx) -> bool {
         if (portIdx < 0 || static_cast<size_t>(portIdx) >= n) return false;
         const std::string& t = graph.nodes[static_cast<size_t>(portIdx)].type;
-        return t == "midi_in" || t == "sequencer" || t == "drum_sequencer" ||
-               t == "euclidean_sequencer" || t == "m185_sequencer" || t == "bouncing_balls" ||
-               t == "chorder" || t == "arpeggiator" || t == "note_echo";
+        return t == "midi_in" || t == "midi_layer" || t == "sequencer" ||
+               t == "drum_sequencer" || t == "euclidean_sequencer" || t == "m185_sequencer" ||
+               t == "bouncing_balls" || t == "chorder" || t == "arpeggiator" || t == "note_echo";
     };
 
     std::set<std::string> seenClockDevices;
@@ -2721,12 +3007,14 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
         const core::json& params = node.params;
         AudioNodeState& state = states[index];
 
-        if (node.type == "midi_in") {
+        if (node.type == "midi_in" || node.type == "midi_layer") {
             const QString srcMode = paramString(params, "source", "clip_and_hw");
             PreparedMidiStage ms;
             ms.index = index;
             ms.kind = MidiStageKind::MidiIn;
-            ms.midiInSource = (srcMode == QStringLiteral("clip"))       ? 1
+            // `MIDI Layer` always reads the DAW MIDI Clip editor data attached to this clip.
+            ms.midiInSource = (node.type == "midi_layer") ? 1
+                              : (srcMode == QStringLiteral("clip"))       ? 1
                               : (srcMode == QStringLiteral("hardware")) ? 2
                                                                         : 0;
             ms.midiInChannel =
@@ -2788,9 +3076,10 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
                           ? WaveKind::Saw
                           : WaveKind::Sine;
             op.p0 = paramFloat(params, "gain", 0.35f);
-        } else if (node.type == "midi_in" || node.type == "drum_sequencer" ||
-                   node.type == "bouncing_balls" || node.type == "chorder" ||
-                   node.type == "arpeggiator" || node.type == "note_echo") {
+        } else if (node.type == "midi_in" || node.type == "midi_layer" ||
+                   node.type == "drum_sequencer" || node.type == "bouncing_balls" ||
+                   node.type == "chorder" || node.type == "arpeggiator" ||
+                   node.type == "note_echo") {
             op.kind = AudioOpKind::DrumSequencer;
         } else if (node.type == "euclidean_sequencer") {
             op.kind = AudioOpKind::EuclideanSequencer;
@@ -4033,7 +4322,8 @@ void compileAndStore(NodeGraphSource* data, const std::string& text, bool force 
     bool hasAudioOrMidi = false;
     for (const core::NodeGraphNode& node : graph.nodes) {
         if (node.type == "audio_output" || node.type == "midi_out" ||
-            node.type == "midi_clock_out" || node.type == "midi_in") {
+            node.type == "midi_clock_out" || node.type == "midi_in" ||
+            node.type == "midi_layer") {
             hasAudioOrMidi = true;
             break;
         }
@@ -4433,6 +4723,71 @@ const obs_source_info kNodeGraphInfo = [] {
 
 void registerNodeGraphSource() { obs_register_source(&kNodeGraphInfo); }
 
+bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphVersion,
+                            double time, double beat, int width, int height, QImage& output,
+                            std::unordered_map<uint32_t, QImage>& nodeImages) {
+    if (width <= 0 || height <= 0 || compiled.graph.nodes.empty()) return false;
+
+    // Reuse a single preview pool across frames so engine state (sequencers, noise tile) is
+    // not rebuilt on every thumbnail tick. The plan version folds the compiled graph address
+    // and a cheap topology hash into the caller's revision so two editors cannot collide.
+    uint64_t topology = 1469598103934665603ull;
+    auto mix = [&](uint64_t value) {
+        topology ^= value + 0x9E3779B97F4A7C15ull + (topology << 6) + (topology >> 2);
+    };
+    mix(compiled.graph.nodes.size());
+    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
+        mix(node.id);
+        for (unsigned char ch : node.type) mix(ch);
+    }
+    for (const core::NodeGraphCable& cable : compiled.graph.cables) {
+        mix(cable.from);
+        mix(cable.to);
+    }
+    uint64_t planVersion = graphVersion ^ topology ^
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
+
+    struct PreviewPool {
+        VisualRenderPool pool;
+        QImage noiseTile = makeNoiseTile(0x51ED270Bu);
+    };
+    static PreviewPool preview;
+    static std::mutex previewMutex;
+    std::lock_guard<std::mutex> lock(previewMutex);
+
+    const ClipVectorTransform identity;
+    const QImage& finalRef = renderVisual(compiled, planVersion, time, beat, width, height,
+                                          preview.noiseTile, preview.pool, identity, nullptr,
+                                          false, true);
+
+    auto flatten = [](const QImage& src) {
+        if (src.isNull()) return QImage();
+        QImage out(src.size(), QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::black);
+        QPainter painter(&out);
+        painter.drawImage(0, 0, src);
+        painter.end();
+        return out;
+    };
+
+    nodeImages.clear();
+    bool anyVisual = false;
+    const size_t n = compiled.graph.nodes.size();
+    for (size_t idx = 0; idx < n && idx < preview.pool.nodeOutputs.size(); ++idx) {
+        const core::NodeGraphNode& node = compiled.graph.nodes[idx];
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+        if (node.type == "frame") continue;
+        const QImage* imagePtr = preview.pool.nodeOutputs[idx];
+        if (!imagePtr || imagePtr->isNull()) continue;
+        nodeImages[node.id] = flatten(*imagePtr);
+        anyVisual = true;
+    }
+    if (!anyVisual) return false;
+    output = flatten(finalRef);
+    return true;
+}
+
 void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, float scaleX,
                                float scaleY, float rotationDeg, float anchorX, float anchorY) {
     if (!source) return;
@@ -4479,6 +4834,10 @@ void setNodeGraphClipMidi(void* source, const core::MidiClipData& midiClip) {
 #else
 namespace rona::render {
 void registerNodeGraphSource() {}
+bool renderNodeGraphPreview(const core::CompiledGraph&, uint64_t, double, double, int, int,
+                            QImage&, std::unordered_map<uint32_t, QImage>&) {
+    return false;
+}
 void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 } // namespace rona::render

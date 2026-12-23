@@ -9,7 +9,8 @@ namespace rona {
 
 /// Central lock-free / non-blocking external control hub for:
 ///  1. Hardware WinMM MIDI Control Change (`0xB0`, 16 channels × 128 CCs + 1-click MIDI CC Learn)
-///  2. Open Sound Control (OSC 1.0) UDP listener (default port 7000, `RONA_OSC_PORT` override)
+///  2. Open Sound Control (OSC 1.0) UDP listener (default port 7001, `RONA_OSC_PORT` override;
+///     7000 is left free for Resolume's OSC input on the same machine)
 ///  3. Art-Net DMX512 (`OpDmx 0x5000`) UDP listener (default port 6454, `RONA_DMX_PORT` override)
 class ExternalControlHub {
 public:

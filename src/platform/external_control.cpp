@@ -55,7 +55,9 @@ void ExternalControlHub::start() {
     if (impl_->started) return;
     impl_->started = true;
 
-    int oscPort = 7000;
+    // Default 7001 so Resolume Arena can own its standard OSC input port 7000 on the same
+    // machine. Override with RONA_OSC_PORT when a different listener port is needed.
+    int oscPort = 7001;
     if (const char* envOsc = std::getenv("RONA_OSC_PORT")) {
         const int parsed = std::atoi(envOsc);
         if (parsed > 0 && parsed < 65536) oscPort = parsed;

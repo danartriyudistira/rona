@@ -43,6 +43,13 @@ struct SeekBeatEvent {
     double beat = 0.0;
 };
 
+struct ScheduledExternalMidi {
+    double beat = 0.0;
+    uint8_t bytes[3] = {0, 0, 0};
+    uint8_t length = 3;
+    uint8_t order = 1; ///< 0 = NoteOff, 1 = NoteOn (ordering at identical beats)
+};
+
 struct LayerFxRuntime {
     std::string boundKind;
     uint64_t lastParamsHash = 0;
@@ -77,11 +84,23 @@ struct LayerVoiceRuntime {
     std::array<uint8_t, 128> clipHeldNotes{};
     int silentBlocks = 100;
 
+    // Negative-offset External MIDI Out lookahead cursor (per layer).
+    bool externalMidiLookaheadValid = false;
+    uint64_t externalMidiClipId = 0;
+    uint64_t externalMidiClipGeneration = 0;
+    uint64_t externalMidiClipRevision = 0;
+    double externalMidiSentBeat = 0.0;
+    double externalMidiLoopBeats = 0.0;
+    double externalMidiOffsetMs = 0.0;
+    double externalMidiBpm = 0.0;
+    int externalMidiOutChannel = -1;
+
     std::unique_ptr<media::FftAnalyzer> fft;
 };
 
 struct PublishedTracks {
     std::vector<LayerTrackSpec> tracks;
+    CompositionAudioFxChain masterFx;
     double bpm = 120.0;
 };
 
@@ -128,6 +147,7 @@ struct LayerSynthEngine::Impl {
 
     // Audio-thread owned state
     std::vector<LayerVoiceRuntime> voices;
+    std::vector<LayerFxRuntime> masterFxChain;
     uint64_t hwMidiCursor = 0;
     bool hwCursorInit = false;
 
@@ -137,6 +157,7 @@ struct LayerSynthEngine::Impl {
     std::vector<float> fxOutR;
     std::vector<core::SampleMidiEvent> sampleMidiScratch;
     std::vector<VstMidiNoteEvent> vstMidiScratch;
+    std::vector<ScheduledExternalMidi> externalMidiScratch;
 
     Impl(int sr, int mb)
         : sampleRate(sr > 8000 ? sr : 48000),
@@ -147,6 +168,7 @@ struct LayerSynthEngine::Impl {
           fxOutR(static_cast<size_t>(maxBlock), 0.0f) {
         sampleMidiScratch.reserve(256);
         vstMidiScratch.reserve(256);
+        externalMidiScratch.reserve(256);
         for (auto& b : uiLayerBeat) b.store(0.0, std::memory_order_relaxed);
     }
 
@@ -175,7 +197,10 @@ struct LayerSynthEngine::Impl {
             v.boundKind = spec.kind;
             v.lastParamsHash = 0;
         }
-        if (spec.kind == "none" || spec.kind == "vst" || spec.kind == "midi_out") return;
+        if (spec.kind == "none" || spec.kind == "vst" || spec.kind == "node" ||
+            spec.kind == "midi_out") {
+            return;
+        }
         const bool needConfigure = (v.lastParamsHash != paramsHash);
 
         if (spec.kind == "drum_player") {
@@ -278,7 +303,8 @@ LayerSynthEngine::LayerSynthEngine(int sampleRate, int maxBlockFrames)
 
 LayerSynthEngine::~LayerSynthEngine() = default;
 
-void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm) {
+void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                                 CompositionAudioFxChain masterFx) {
     for (LayerTrackSpec& tr : tracks) {
         if (tr.instrumentParamsHash == 0) tr.instrumentParamsHash = fnv1aJson(tr.instrument.params);
         if (tr.fxParamsHashes.size() != tr.audioFx.size()) {
@@ -288,8 +314,15 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm)
             }
         }
     }
+    // Master FX parameter edits must take effect immediately even when the chain length is
+    // unchanged, so always fingerprint the published chain.
+    masterFx.fxParamsHashes.resize(masterFx.audioFx.size());
+    for (size_t f = 0; f < masterFx.audioFx.size(); ++f) {
+        masterFx.fxParamsHashes[f] = fnv1aJson(masterFx.audioFx[f].params);
+    }
     auto next = std::make_shared<PublishedTracks>();
     next->tracks = std::move(tracks);
+    next->masterFx = std::move(masterFx);
     next->bpm = bpm > 1.0 ? bpm : 120.0;
     std::lock_guard<std::mutex> lock(impl_->publishMutex);
     impl_->published = std::move(next);
@@ -384,7 +417,15 @@ int LayerSynthEngine::renderBlock(
         std::lock_guard<std::mutex> lock(d.publishMutex);
         snap = d.published;
     }
-    if (!snap || snap->tracks.empty()) return 0;
+    if (!snap) return 0;
+    bool hasActiveMasterFx = false;
+    for (const auto& fx : snap->masterFx.audioFx) {
+        if (fx.active()) {
+            hasActiveMasterFx = true;
+            break;
+        }
+    }
+    if (snap->tracks.empty() && !hasActiveMasterFx) return 0;
 
     if (!d.hwCursorInit) {
         d.hwMidiCursor = MidiInput::instance().currentCursor();
@@ -478,11 +519,15 @@ int LayerSynthEngine::renderBlock(
             }
         }
 
-        const bool isExternalMidiOut = (tr.instrument.kind == "midi_out");
         const bool hasInst =
-            tr.instrument.active() &&
+            tr.instrument.active() && tr.instrument.kind != "node" &&
+            tr.instrument.kind != "midi_out" &&
             (tr.instrument.kind != "vst" || (tr.vstInstrument && tr.vstInstrument->valid()));
-        if (!hasInst && !(hasActiveFx && (mediaStem != nullptr || voice.silentBlocks <= 32))) {
+        const bool hasExternalMidiOut = tr.instrument.midi_out_enabled;
+        const bool nodeInstrument = tr.instrument.kind == "node" && !tr.instrument.bypass;
+        const bool hasActiveFxMedia =
+            hasActiveFx && (mediaStem != nullptr || voice.silentBlocks <= 32);
+        if (!hasInst && !hasExternalMidiOut && !nodeInstrument && !hasActiveFxMedia) {
             voice.clipHeldNotes.fill(0);
             voice.wasPlaying = false;
             voice.currentClipId = tr.activeClipId;
@@ -534,6 +579,11 @@ int LayerSynthEngine::renderBlock(
         const int clipViewMode = tr.midiClip ? tr.midiClip->view_mode : 0;
         const double loopLen =
             tr.midiClip ? std::max(0.25, static_cast<double>(tr.midiClip->length_beats)) : 4.0;
+        const std::string pitchMapKind =
+            (hasExternalMidiOut &&
+             (tr.instrument.kind == "none" || tr.instrument.kind == "node"))
+                ? std::string("midi_out")
+                : tr.instrument.kind;
 
         // Check explicit Beat Ruler scrub / seek requests for this layer
         bool hasSeek = false;
@@ -605,7 +655,7 @@ int LayerSynthEngine::renderBlock(
                     const double onBeat = base + n.start;
                     const double offBeat = onBeat + std::max(0.01, n.length);
                     const int mappedPitch = core::mapMidiClipPitchForInstrument(
-                        n.pitch, clipViewMode, tr.instrument.kind);
+                        n.pitch, clipViewMode, pitchMapKind);
 
                     if (onBeat >= b0 && onBeat < b1) {
                         const uint32_t off = static_cast<uint32_t>(
@@ -652,7 +702,7 @@ int LayerSynthEngine::renderBlock(
             const AuditionEvent& ae = audEvents[a];
             if (ae.layerIndex != tr.layerIndex) continue;
             const int mappedPitch = core::mapMidiClipPitchForInstrument(
-                ae.pitch, clipViewMode, tr.instrument.kind);
+                ae.pitch, clipViewMode, pitchMapKind);
             pushMidiEvent(0, ae.noteOn, mappedPitch, ae.velocity);
             if (ae.recordable) {
                 pushRecordedEvent(tr.layerIndex, ae.pitch, ae.velocity, ae.noteOn, blockStartBeat);
@@ -670,12 +720,12 @@ int LayerSynthEngine::renderBlock(
                 if (high == 0x90u) {
                     const bool isOn = (hm.data2 > 0);
                     const int mappedPitch = core::mapMidiClipPitchForInstrument(
-                        hm.data1, clipViewMode, tr.instrument.kind);
+                        hm.data1, clipViewMode, pitchMapKind);
                     pushMidiEvent(0, isOn, mappedPitch, hm.data2);
                     pushRecordedEvent(tr.layerIndex, hm.data1, hm.data2, isOn, blockStartBeat);
                 } else if (high == 0x80u) {
                     const int mappedPitch = core::mapMidiClipPitchForInstrument(
-                        hm.data1, clipViewMode, tr.instrument.kind);
+                        hm.data1, clipViewMode, pitchMapKind);
                     pushMidiEvent(0, false, mappedPitch, 0);
                     pushRecordedEvent(tr.layerIndex, hm.data1, 0, false, blockStartBeat);
                 }
@@ -689,16 +739,120 @@ int LayerSynthEngine::renderBlock(
             voice.silentBlocks = 0;
         }
 
-        // External WinMM Hardware / Loopback MIDI Output Track
-        if (isExternalMidiOut) {
-            if (!d.vstMidiScratch.empty()) {
-                const int outCh = (tr.instrument.midi_channel >= 1 && tr.instrument.midi_channel <= 16)
-                                      ? (tr.instrument.midi_channel - 1)
-                                      : ((clipViewMode == 1) ? 9 : 0); // Ch 10 default for Drum Grid!
-                std::string devName = tr.instrument.plugin_path;
-                if (devName.empty() || devName == "default") {
-                    const auto devs = MidiOutput::instance().devices();
-                    if (!devs.empty()) devName = devs.front();
+        // Parallel External WinMM Hardware / Loopback MIDI Output (works alongside any
+        // sound instrument: VST, built-in synth, or Node Instrument).
+        if (hasExternalMidiOut) {
+            const int explicitChannel = tr.instrument.midi_out_channel;
+            const int outCh = (explicitChannel >= 1 && explicitChannel <= 16)
+                                  ? (explicitChannel - 1)
+                                  : ((clipViewMode == 1) ? 9 : 0); // Ch 10 default for Drum Grid!
+            const float offsetMs = std::clamp(tr.instrument.midi_out_offset_ms, -200.0f, 200.0f);
+            const double offsetSec = static_cast<double>(offsetMs) / 1000.0;
+            std::string devName = tr.instrument.midi_out_device;
+            if (devName.empty() || devName == "default") {
+                const auto devs = MidiOutput::instance().devices();
+                if (!devs.empty()) devName = devs.front();
+            }
+            auto sendAllNotesOff = [&]() {
+                if (devName.empty()) return;
+                const uint8_t cc[3] = {static_cast<uint8_t>(0xB0u | (outCh & 0x0Fu)), 123, 0};
+                MidiOutput::instance().send(devName, cc, 3, 0.0);
+            };
+
+            if (offsetSec < -0.0005) {
+                // Negative offset must send notes *before* the audio block that contains them
+                // is rendered. Render a look-ahead window of clip notes so delivery can be
+                // scheduled at (noteBeat - blockStartBeat) + offsetSec without ever clamping
+                // most events to zero.
+                const bool clipReset = clipChanged || pausedOrEjected || hardResync || hasSeek;
+                const bool cursorReset =
+                    clipReset || !voice.externalMidiLookaheadValid ||
+                    voice.externalMidiClipId != tr.activeClipId ||
+                    voice.externalMidiClipGeneration != tr.clipGeneration ||
+                    voice.externalMidiClipRevision != tr.midiClipRevision ||
+                    std::fabs(voice.externalMidiLoopBeats - loopLen) > 1e-4 ||
+                    std::fabs(voice.externalMidiOffsetMs - static_cast<double>(offsetMs)) > 0.01 ||
+                    std::fabs(voice.externalMidiBpm - bpm) > 1e-4 ||
+                    voice.externalMidiOutChannel != outCh;
+                if (cursorReset && voice.externalMidiLookaheadValid) sendAllNotesOff();
+
+                const bool canPlay = tr.playing && tr.activeClipId != 0 && tr.midiClip &&
+                                     !tr.midiClip->notes.empty();
+                if (!canPlay) {
+                    if (voice.externalMidiLookaheadValid) sendAllNotesOff();
+                    voice.externalMidiLookaheadValid = false;
+                } else if (!devName.empty()) {
+                    if (cursorReset) voice.externalMidiSentBeat = blockStartBeat;
+                    const double beatsPerSecond = beatsPerFrame * srDouble;
+                    const double advanceBeats =
+                        beatsPerSecond > 1e-6 ? (-offsetSec) * beatsPerSecond : 0.0;
+                    const double windowStart = voice.externalMidiSentBeat;
+                    const double windowEnd = blockStartBeat + blockBeats + advanceBeats;
+                    if (windowEnd > windowStart && beatsPerSecond > 1e-6) {
+                        d.externalMidiScratch.clear();
+                        const long long firstPass =
+                            static_cast<long long>(std::floor(windowStart / loopLen)) - 1;
+                        const long long lastPass =
+                            static_cast<long long>(std::floor(windowEnd / loopLen)) + 1;
+                        auto pushExternal = [&](double beat, int pitch, int velocity, bool on) {
+                            ScheduledExternalMidi ev;
+                            ev.beat = beat;
+                            ev.bytes[0] = static_cast<uint8_t>((on ? 0x90u : 0x80u) |
+                                                               (outCh & 0x0Fu));
+                            ev.bytes[1] = static_cast<uint8_t>(std::clamp(pitch, 0, 127));
+                            ev.bytes[2] = static_cast<uint8_t>(
+                                on ? std::clamp(velocity, 1, 127) : 0);
+                            ev.length = 3;
+                            ev.order = on ? 1 : 0;
+                            d.externalMidiScratch.push_back(ev);
+                        };
+                        for (long long pass = firstPass; pass <= lastPass; ++pass) {
+                            const double base = static_cast<double>(pass) * loopLen;
+                            for (size_t ni = 0; ni < tr.midiClip->notes.size(); ++ni) {
+                                const core::MidiClipNote& n = tr.midiClip->notes[ni];
+                                if (n.start < 0.0 || n.start >= loopLen) continue;
+                                if (!core::midiClipNotePassesChance(n.chance, pass, ni, n.pitch))
+                                    continue;
+                                const double onBeat = base + n.start;
+                                const double offBeat = onBeat + std::max(0.01, n.length);
+                                const int mappedPitch = core::mapMidiClipPitchForInstrument(
+                                    n.pitch, clipViewMode, pitchMapKind);
+                                const int v7 = std::clamp(
+                                    static_cast<int>(std::lround(n.velocity * 127.0f)), 1, 127);
+                                if (onBeat >= windowStart && onBeat < windowEnd)
+                                    pushExternal(onBeat, mappedPitch, v7, true);
+                                if (offBeat >= windowStart && offBeat < windowEnd)
+                                    pushExternal(offBeat, mappedPitch, 0, false);
+                            }
+                        }
+                        std::stable_sort(
+                            d.externalMidiScratch.begin(), d.externalMidiScratch.end(),
+                            [](const ScheduledExternalMidi& a, const ScheduledExternalMidi& b) {
+                                if (std::fabs(a.beat - b.beat) > 1e-9) return a.beat < b.beat;
+                                if (a.order != b.order) return a.order < b.order;
+                                return a.bytes[1] < b.bytes[1];
+                            });
+                        for (const ScheduledExternalMidi& ev : d.externalMidiScratch) {
+                            const double delaySec =
+                                std::max(0.0, (ev.beat - blockStartBeat) / beatsPerSecond +
+                                                  offsetSec);
+                            MidiOutput::instance().send(devName, ev.bytes, ev.length, delaySec);
+                        }
+                        voice.externalMidiSentBeat = windowEnd;
+                    }
+                    voice.externalMidiLookaheadValid = true;
+                    voice.externalMidiClipId = tr.activeClipId;
+                    voice.externalMidiClipGeneration = tr.clipGeneration;
+                    voice.externalMidiClipRevision = tr.midiClipRevision;
+                    voice.externalMidiLoopBeats = loopLen;
+                    voice.externalMidiOffsetMs = static_cast<double>(offsetMs);
+                    voice.externalMidiBpm = bpm;
+                    voice.externalMidiOutChannel = outCh;
+                }
+            } else {
+                if (voice.externalMidiLookaheadValid) {
+                    sendAllNotesOff();
+                    voice.externalMidiLookaheadValid = false;
                 }
                 if (!devName.empty()) {
                     for (const VstMidiNoteEvent& me : d.vstMidiScratch) {
@@ -706,11 +860,17 @@ int LayerSynthEngine::renderBlock(
                             static_cast<uint8_t>((me.status & 0xF0u) | (outCh & 0x0Fu)),
                             static_cast<uint8_t>(me.data1 & 0x7Fu),
                             static_cast<uint8_t>(me.data2 & 0x7Fu)};
-                        const double delaySec = static_cast<double>(me.sampleOffset) / srDouble;
+                        const double delaySec = std::max(
+                            0.0, static_cast<double>(me.sampleOffset) / srDouble + offsetSec);
                         MidiOutput::instance().send(devName, bytes, 3, delaySec);
                     }
                 }
             }
+        }
+
+        if (!hasInst && mediaStem == nullptr) {
+            // Node Instrument / External-MIDI-only layer: no local synth block to accumulate
+            // here (Node Graph audio is mixed by its own Node source; MIDI Out already sent).
             continue;
         }
 
@@ -852,6 +1012,58 @@ int LayerSynthEngine::renderBlock(
             if (!voice.fft) voice.fft = std::make_unique<media::FftAnalyzer>(d.sampleRate);
             voice.fft->pushStereoPlanar(d.trackL.data(), d.trackR.data(), nFrames, totalGain);
             outClipFft.emplace_back(tr.activeClipId, voice.fft->bands());
+        }
+    }
+
+    // 8. Composition Master Audio FX Chain (processes the summed master mix).
+    if (!snap->masterFx.audioFx.empty()) {
+        const double masterStartBeat = d.engineMasterBeat;
+        if (d.masterFxChain.size() != snap->masterFx.audioFx.size()) {
+            d.masterFxChain.resize(snap->masterFx.audioFx.size());
+        }
+        for (size_t f = 0; f < snap->masterFx.audioFx.size(); ++f) {
+            const core::LayerAudioFxSpec& fxSpec = snap->masterFx.audioFx[f];
+            if (!fxSpec.active()) continue;
+            if (fxSpec.kind == "vst" || !fxSpec.plugin_path.empty()) {
+                if (f < snap->masterFx.vstAudioFx.size() && snap->masterFx.vstAudioFx[f] &&
+                    snap->masterFx.vstAudioFx[f]->valid()) {
+                    snap->masterFx.vstAudioFx[f]->processAudio(
+                        ioMixL, ioMixR, d.fxOutL.data(), d.fxOutR.data(), nFrames, nullptr, 0,
+                        bpm, masterStartBeat, true);
+                    const float m = std::clamp(fxSpec.mix, 0.0f, 1.0f);
+                    for (int i = 0; i < nFrames; ++i) {
+                        const size_t idx = static_cast<size_t>(i);
+                        ioMixL[idx] = ioMixL[idx] * (1.0f - m) + d.fxOutL[idx] * m;
+                        ioMixR[idx] = ioMixR[idx] * (1.0f - m) + d.fxOutR[idx] * m;
+                    }
+                }
+            } else {
+                LayerFxRuntime& fxRt = d.masterFxChain[f];
+                const uint64_t fxHash =
+                    f < snap->masterFx.fxParamsHashes.size() ? snap->masterFx.fxParamsHashes[f] : 0;
+                Impl::ensureBuiltInFx(fxRt, fxSpec, fxHash);
+                for (int i = 0; i < nFrames; ++i) {
+                    const size_t idx = static_cast<size_t>(i);
+                    const float curBeat = static_cast<float>(masterStartBeat + i * beatsPerFrame);
+                    float oL = ioMixL[idx], oR = ioMixR[idx];
+                    if (fxSpec.kind == "reverb" && fxRt.reverb)
+                        fxRt.reverb->processStereoSample(ioMixL[idx], ioMixR[idx], oL, oR);
+                    else if (fxSpec.kind == "multitap_delay" && fxRt.delay)
+                        fxRt.delay->processStereoSample(srFloat, bpm, ioMixL[idx], ioMixR[idx], oL, oR);
+                    else if (fxSpec.kind == "pumper" && fxRt.pumper)
+                        fxRt.pumper->processStereoSample(curBeat, ioMixL[idx], ioMixR[idx], oL, oR);
+                    else if (fxSpec.kind == "stutter" && fxRt.stutter)
+                        fxRt.stutter->processStereoSample(srFloat, bpm, curBeat, ioMixL[idx],
+                                                          ioMixR[idx], oL, oR);
+                    else if (fxSpec.kind == "granulator" && fxRt.granulator)
+                        fxRt.granulator->processStereoSample(srFloat, ioMixL[idx], ioMixR[idx], oL, oR);
+                    else if (fxSpec.kind == "transient_shaper" && fxRt.transient)
+                        fxRt.transient->processStereoSample(srFloat, ioMixL[idx], ioMixR[idx], oL, oR);
+                    const float m = std::clamp(fxSpec.mix, 0.0f, 1.0f);
+                    ioMixL[idx] = ioMixL[idx] * (1.0f - m) + oL * m;
+                    ioMixR[idx] = ioMixR[idx] * (1.0f - m) + oR * m;
+                }
+            }
         }
     }
 

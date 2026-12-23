@@ -7,7 +7,7 @@
 namespace rona {
 
 /// Global, machine-local settings. Project data stays in the project file; this file only
-/// holds things that belong to the installation (audio device, future MIDI/plugin paths).
+/// holds things that belong to the installation (audio device, video output, link settings).
 struct AudioPreferences {
     /// "obs" keeps the existing OBS/WASAPI monitoring path; "asio" selects the optional
     /// native Steinberg backend when a matching driver is available.
@@ -26,17 +26,24 @@ struct AudioPreferences {
     bool monitorInputs = false;
 };
 
-struct PluginPreferences {
-    bool enabled = false;
-    std::string version;
-    /// Last catalogue version the startup reminder was shown for, so it does not nag.
-    std::string remindedVersion;
-};
-
 /// Video output sharing. Spout2 is optional at build time; the preference persists either way.
 struct VideoPreferences {
     bool spoutEnabled = false;
     std::string spoutSenderName = "Rona Output";
+};
+
+/// RONA-as-master Resolume Link settings (machine-local, not stored in the project).
+struct ResolumePreferences {
+    std::string host = "127.0.0.1";
+    int oscPort = 7000;
+    int webPort = 8080;
+    int fallbackLayers = 16;
+    int fallbackColumns = 16;
+    bool linkTriggers = true;
+    bool linkBpm = true;
+    bool clearUnused = true;
+    bool takeOverOnConnect = true;
+    bool enabled = false;
 };
 
 class Preferences {
@@ -52,7 +59,7 @@ public:
     std::string theme = "rona_monochrome";
     AudioPreferences audio;
     VideoPreferences video;
-    std::map<std::string, PluginPreferences> plugins;
+    ResolumePreferences resolume;
 
     static std::string filePath();
 };

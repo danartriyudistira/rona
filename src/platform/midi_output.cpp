@@ -104,7 +104,15 @@ struct Sink {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (queue.size() >= 4096) return;
-            queue.push_back(message);
+            // Keep pending messages ordered by delivery time: layers with different
+            // offsets (and look-ahead events) share one sink, so FIFO order is not enough.
+            if (queue.empty() || queue.back().deliverAt <= message.deliverAt) {
+                queue.push_back(message);
+            } else {
+                auto it = queue.begin();
+                while (it != queue.end() && it->deliverAt <= message.deliverAt) ++it;
+                queue.insert(it, message);
+            }
         }
         cv.notify_one();
     }
@@ -158,21 +166,45 @@ struct Sink {
 #endif
 
     void run() {
+#if defined(_WIN32)
+        openIfNeeded();
+#endif
         for (;;) {
             Message message;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                cv.wait(lock, [this] { return stopping || !queue.empty(); });
-                if (stopping && queue.empty()) return;
+                for (;;) {
+                    if (stopping && queue.empty()) return;
+                    if (queue.empty()) {
+                        cv.wait(lock, [this] { return stopping || !queue.empty(); });
+                        continue;
+                    }
+                    const double wait = queue.front().deliverAt - nowSeconds();
+                    if (wait <= 0.0) break;
+                    const auto deadline =
+                        std::chrono::steady_clock::now() +
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double>(wait));
+                    cv.wait_until(lock, deadline);
+                }
                 message = queue.front();
                 queue.pop_front();
             }
 #if defined(_WIN32)
             if (!openIfNeeded()) continue;
-            const double wait = message.deliverAt - nowSeconds();
-            if (wait > 0.0005)
-                std::this_thread::sleep_for(std::chrono::microseconds(
-                    static_cast<long long>(std::min(wait, 0.020) * 1000000.0)));
+            for (;;) {
+                const double remaining = message.deliverAt - nowSeconds();
+                if (remaining <= 0.0) break;
+                if (remaining > 0.0015) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(
+                        std::min<long long>(static_cast<long long>((remaining - 0.001) * 1e6),
+                                            4000)));
+                } else if (remaining > 0.00015) {
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                } else {
+                    std::this_thread::yield();
+                }
+            }
             if (message.length > 0) {
                 DWORD packed = message.bytes[0];
                 if (message.length > 1) packed |= static_cast<DWORD>(message.bytes[1]) << 8;

@@ -7,33 +7,25 @@
 
 #include <QComboBox>
 #include <QCheckBox>
-#include <QDesktopServices>
 #include <QDialogButtonBox>
-#include <QDir>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
-#include <QPointer>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTimer>
-#include <QUrl>
 #include <QVBoxLayout>
 
 #include "core/platform_sources.h"
 #include "platform/paths.h"
 #include "platform/asio_backend.h"
-#include "platform/plugin_manager.h"
 #include "platform/preferences.h"
 #include "platform/spout_sender.h"
-#include "ui/feature_flags.h"
 #include "ui/theme.h"
 #include "render/audio_engine.h"
 
@@ -328,87 +320,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     connect(spoutTimer, &QTimer::timeout, this, [this] { refreshSpoutStatus(); });
     spoutTimer->start(500);
 
-    // --- Plugins -----------------------------------------------------------
-    if (kCablesEnabled) {
-        pluginsPage_ = new QWidget(tabs_);
-        auto* pluginsLayout = new QVBoxLayout(pluginsPage_);
-        pluginsLayout->setContentsMargins(10, 10, 10, 10);
-        pluginsLayout->setSpacing(8);
-
-        pluginTitle_ = new QLabel(QStringLiteral("Cables Standalone"), pluginsPage_);
-        pluginTitle_->setStyleSheet(
-            QStringLiteral("color:#E8FFF8;font-size:14px;font-weight:600;"));
-        pluginsLayout->addWidget(pluginTitle_);
-
-        pluginState_ = new QLabel(pluginsPage_);
-        pluginState_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
-        pluginsLayout->addWidget(pluginState_);
-
-        pluginDetail_ = new QLabel(pluginsPage_);
-        pluginDetail_->setWordWrap(true);
-        pluginDetail_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
-        pluginsLayout->addWidget(pluginDetail_);
-
-        pluginProgress_ = new QProgressBar(pluginsPage_);
-        pluginProgress_->setRange(0, 100);
-        pluginProgress_->setTextVisible(true);
-        pluginProgress_->hide();
-        pluginsLayout->addWidget(pluginProgress_);
-
-        auto* pluginButtons = new QHBoxLayout();
-        pluginButtons->setSpacing(6);
-        pluginEnable_ = new QPushButton(pluginsPage_);
-        pluginDisable_ = new QPushButton(QStringLiteral("Disable"), pluginsPage_);
-        pluginCancel_ = new QPushButton(QStringLiteral("Cancel"), pluginsPage_);
-        pluginReveal_ = new QPushButton(QStringLiteral("Reveal folder"), pluginsPage_);
-        pluginRemove_ = new QPushButton(QStringLiteral("Remove"), pluginsPage_);
-        pluginButtons->addWidget(pluginEnable_);
-        pluginButtons->addWidget(pluginDisable_);
-        pluginButtons->addWidget(pluginCancel_);
-        pluginButtons->addWidget(pluginReveal_);
-        pluginButtons->addWidget(pluginRemove_);
-        pluginButtons->addStretch();
-        pluginsLayout->addLayout(pluginButtons);
-
-        pluginError_ = new QLabel(pluginsPage_);
-        pluginError_->setWordWrap(true);
-        pluginError_->setStyleSheet(QStringLiteral("color:#FF9F0A;font-size:10px;"));
-        pluginsLayout->addWidget(pluginError_);
-
-        auto* pluginNote = new QLabel(
-            QStringLiteral("Cables diunduh dari rilis GitHub resmi cables.gl saat diaktifkan, "
-                           "lalu diekstrak otomatis ke folder plugins Rona. Tidak perlu extract "
-                           "atau installer manual. Windows SmartScreen bisa muncul saat pertama "
-                           "menjalankan cables.exe karena file belum ditandatangani."),
-            pluginsPage_);
-        pluginNote->setWordWrap(true);
-        pluginNote->setStyleSheet(QStringLiteral("color:#6E6E73;font-size:10px;"));
-        pluginsLayout->addWidget(pluginNote);
-        pluginsLayout->addStretch();
-
-        connect(pluginEnable_, &QPushButton::clicked, this, [this] { setCablesEnabled(true); });
-        connect(pluginDisable_, &QPushButton::clicked, this, [this] { setCablesEnabled(false); });
-        connect(pluginCancel_, &QPushButton::clicked, this,
-                [] { PluginManager::instance().cancelDownload(); });
-        connect(pluginReveal_, &QPushButton::clicked, this, [] {
-            QDesktopServices::openUrl(
-                QUrl::fromLocalFile(PluginManager::instance().rootDir()));
-        });
-        connect(pluginRemove_, &QPushButton::clicked, this, [this] {
-            const auto answer = QMessageBox::question(
-                this, QStringLiteral("Remove plugin"),
-                QStringLiteral("Hapus plugin Cables dari folder Rona?"));
-            if (answer != QMessageBox::Yes) return;
-            PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
-            QDir(PluginManager::instance().pluginDir(QStringLiteral("cables")))
-                .removeRecursively();
-            PluginManager::instance().setEnabled(QStringLiteral("cables"), false);
-        });
-
-        tabs_->addTab(pluginsPage_, QStringLiteral("Plugins"));
-        connect(&PluginManager::instance(), &PluginManager::pluginsChanged, this,
-                [this] { refreshPluginPage(); });
-    }
     root->addWidget(tabs_, 1);
 
     auto* dialogButtons = new QDialogButtonBox(
@@ -426,7 +337,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
             [] { render::AudioEngine::instance().playTestTone(); });
 
     refreshDevices();
-    refreshPluginPage();
     if (spoutEnabled_) {
         const auto& videoPrefs = Preferences::instance().video;
         spoutEnabled_->setChecked(videoPrefs.spoutEnabled);
@@ -739,123 +649,8 @@ bool PreferencesDialog::apply() {
     return true;
 }
 
-void PreferencesDialog::showPluginsTab() {
-    if (tabs_ && pluginsPage_) tabs_->setCurrentWidget(pluginsPage_);
-}
-
 void PreferencesDialog::showAppearanceTab() {
     if (tabs_ && appearancePage_) tabs_->setCurrentWidget(appearancePage_);
-}
-
-void PreferencesDialog::refreshPluginPage() {
-    if (!pluginsPage_) return;
-    PluginManager& manager = PluginManager::instance();
-    const PluginCatalogEntry* entry = manager.find(QStringLiteral("cables"));
-    if (!entry) return;
-
-    const bool installed = manager.isInstalled(entry->id);
-    const bool enabled = manager.isEnabled(entry->id);
-    const bool downloading = manager.downloadInProgress();
-
-    if (enabled) {
-        pluginState_->setText(
-            QStringLiteral("Enabled — %1 %2").arg(entry->name, entry->version));
-        pluginState_->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:11px;"));
-    } else if (installed) {
-        pluginState_->setText(
-            QStringLiteral("Installed — disabled (%1 %2)").arg(entry->name, entry->version));
-        pluginState_->setStyleSheet(QStringLiteral("color:#FFD166;font-size:11px;"));
-    } else {
-        pluginState_->setText(QStringLiteral("Not installed — download ~315 MB"));
-        pluginState_->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:11px;"));
-    }
-
-    const QString path = manager.executablePath(entry->id);
-    pluginDetail_->setText(
-        QStringLiteral("Publisher: %1\nLicense: %2 (%3)\nExecutable: %4")
-            .arg(entry->publisher, entry->license, entry->pageUrl,
-                 path.isEmpty() ? QStringLiteral("plugins/cables/") : path));
-
-    pluginEnable_->setVisible(!enabled);
-    pluginEnable_->setEnabled(!downloading);
-    pluginEnable_->setText(installed ? QStringLiteral("Enable")
-                                     : QStringLiteral("Download && Enable"));
-    pluginDisable_->setVisible(enabled);
-    pluginDisable_->setEnabled(!downloading);
-    pluginRemove_->setVisible(installed);
-    pluginRemove_->setEnabled(!downloading && !enabled);
-    pluginReveal_->setVisible(installed);
-    pluginCancel_->setVisible(downloading);
-    pluginProgress_->setVisible(downloading);
-}
-
-void PreferencesDialog::setCablesEnabled(bool enabled) {
-    PluginManager& manager = PluginManager::instance();
-    const QString id = QStringLiteral("cables");
-    pluginError_->clear();
-
-    if (!enabled) {
-        manager.setEnabled(id, false);
-        refreshPluginPage();
-        return;
-    }
-    if (manager.isEnabled(id)) return;
-    if (manager.isInstalled(id)) {
-        manager.setEnabled(id, true);
-        refreshPluginPage();
-        return;
-    }
-
-    QString error;
-    if (manager.installFromBundled(id, &error) && manager.isInstalled(id)) {
-        manager.setEnabled(id, true);
-        refreshPluginPage();
-        return;
-    }
-    downloadCables();
-}
-
-void PreferencesDialog::downloadCables() {
-    PluginManager& manager = PluginManager::instance();
-    const PluginCatalogEntry* entry = manager.find(QStringLiteral("cables"));
-    if (!entry || manager.downloadInProgress()) return;
-
-    pluginError_->clear();
-    pluginProgress_->setRange(0, 100);
-    pluginProgress_->setValue(0);
-    pluginProgress_->show();
-    pluginEnable_->setEnabled(false);
-    pluginDisable_->setEnabled(false);
-    pluginRemove_->setEnabled(false);
-    pluginCancel_->setVisible(true);
-
-    QPointer<PreferencesDialog> self(this);
-    const QString id = entry->id;
-    manager.downloadAndInstall(
-        id,
-        [self](qint64 received, qint64 total) {
-            if (!self) return;
-            if (total <= 0) total = 330592912;
-            const int percent =
-                static_cast<int>(std::clamp<double>(100.0 * received / total, 0.0, 100.0));
-            self->pluginProgress_->setValue(percent);
-            self->pluginState_->setText(
-                QStringLiteral("Downloading Cables… %1 / %2 MB")
-                    .arg(received / 1048576.0, 0, 'f', 1)
-                    .arg(total / 1048576.0, 0, 'f', 1));
-        },
-        [self, id](bool ok, const QString& error) {
-            if (!self) return;
-            self->pluginProgress_->hide();
-            self->pluginCancel_->setVisible(false);
-            if (!ok) {
-                self->pluginError_->setText(error);
-                self->refreshPluginPage();
-                return;
-            }
-            PluginManager::instance().setEnabled(id, true);
-            self->refreshPluginPage();
-        });
 }
 
 } // namespace rona::ui

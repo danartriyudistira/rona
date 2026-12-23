@@ -35,6 +35,11 @@ enum class CanvasKind { Composition = 0, Program = 1, Selection = 2 };
 bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind);
 
+/// Renders a single live OBS source (e.g. a browser page) fitted into `region` inside a
+/// `viewW x viewH` view. Used by the interactive window, which shows the source itself
+/// rather than a composition canvas.
+bool drawSourceFrame(void* source, const rona::core::FitRegion& region, int viewW, int viewH);
+
 /// Draws the transform gizmo for the clip being edited, on top of the frame. `region` is the
 /// canvas area returned by drawCompositionFrame; the overlay works in view pixels. With
 /// `requireSource` the gizmo is skipped when the clip has no live source (selection preview).

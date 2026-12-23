@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <set>
 
 #include "core/gain.h"
@@ -20,13 +21,18 @@
 #include "core/node_graph.h"
 #include "core/playback.h"
 #include "core/project.h"
+#include "core/resolume_osc.h"
 #include "core/source_catalog.h"
 #include "core/source_size.h"
 #include "core/effect_catalog.h"
 #include "core/transform.h"
 #include "core/tempo.h"
+#include "media/audio_analysis.h"
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
+#include "media/audio_peaks.h"
+#include "media/audio_warp.h"
+#include "render/mix_state.h"
 
 using namespace rona::core;
 
@@ -599,6 +605,29 @@ TEST_CASE("clip playback rate follows timeline speed or bpm multiplier") {
     REQUIRE(clipSpeedPercent(clip) == 200);
     clip.bpm_multiplier = 0.5f;
     REQUIRE(clipSpeedPercent(clip) == 50);
+
+    // In BPM clock mode playback follows the project BPM, with 120 BPM as the reference:
+    // multiplier 1 = native speed at 120, faster at higher BPM, slower at lower BPM.
+    clip.transport_mode = 1;
+    clip.bpm_multiplier = 1.0f;
+    REQUIRE(clipPlaybackRate(clip) == Catch::Approx(1.0f));
+    REQUIRE(clipPlaybackRate(clip, 60.0f) == Catch::Approx(0.5f));
+    REQUIRE(clipPlaybackRate(clip, 120.0f) == Catch::Approx(1.0f));
+    REQUIRE(clipPlaybackRate(clip, 150.0f) == Catch::Approx(1.25f));
+    REQUIRE(clipSpeedPercent(clip, 150.0f) == 125);
+    REQUIRE(clipPlaybackRate(clip, 300.0f) == Catch::Approx(2.0f)); // clamped to 2x
+    clip.bpm_multiplier = 0.5f;
+    REQUIRE(clipPlaybackRate(clip, 240.0f) == Catch::Approx(1.0f));
+    REQUIRE(clipPlaybackRate(clip, 60.0f) == Catch::Approx(0.25f));
+    // Changing the BPM changes whether the audio stretcher is needed for pitch lock.
+    clip.bpm_multiplier = 1.0f;
+    REQUIRE_FALSE(clipNeedsStretch(clip, 120.0f));
+    REQUIRE(clipNeedsStretch(clip, 140.0f));
+    REQUIRE(clipNeedsStretch(clip, 60.0f));
+    // Timeline mode ignores BPM entirely.
+    clip.transport_mode = 0;
+    clip.speed = 0.75f;
+    REQUIRE(clipPlaybackRate(clip, 180.0f) == Catch::Approx(0.75f));
 }
 
 TEST_CASE("null optionals load as empty") {
@@ -686,78 +715,6 @@ TEST_CASE("project packages a local html page for browser clips") {
     const std::string path = decode(url);
     REQUIRE(fs::is_regular_file(path, ec));
     REQUIRE(fs::path(path).filename() == "page with space.html");
-
-    fs::remove_all(dir, ec);
-}
-
-TEST_CASE("project packages a cables export and its patch file") {
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "rona-cables-package-test";
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir, ec);
-
-    const fs::path page = dir / "export.html";
-    const fs::path patch = dir / "patch.json";
-    {
-        std::ofstream out(page);
-        out << "<html><body>cables</body></html>";
-    }
-    {
-        std::ofstream out(patch);
-        out << "{\"ops\":[]}";
-    }
-
-    auto encode = [](const std::string& path) {
-        std::string url = "file:///";
-        for (unsigned char c : path) {
-            if (c == '\\') url += '/';
-            else if (c == ' ') url += "%20";
-            else url += static_cast<char>(c);
-        }
-        return url;
-    };
-
-    Composition comp;
-    comp.columns.push_back(Column{"Column 1"});
-    Layer layer;
-    layer.name = "Layer 1";
-    Clip clip;
-    clip.id = 1;
-    clip.name = "Cables";
-    clip.source = json{{"type", "cables"},
-                       {"id", "browser_source"},
-                       {"settings", json{{"url", encode(page.string())},
-                                         {"local_file", true},
-                                         {"cables_export", page.string()},
-                                         {"cables_patch", patch.string()},
-                                         {"width", 1280},
-                                         {"height", 720}}}};
-    layer.clips.push_back(clip);
-    comp.layers.push_back(layer);
-
-    const fs::path project = dir / "cables.rona";
-    const auto saved = saveProject(project.string(), comp);
-    REQUIRE(saved.ok);
-
-    Composition loaded;
-    const auto result = loadProject(project.string(), loaded);
-    REQUIRE(result.ok);
-    REQUIRE(loaded.layers.size() == 1);
-    REQUIRE(loaded.layers[0].clips.size() == 1);
-    REQUIRE(loaded.layers[0].clips[0].has_value());
-
-    const json& source = loaded.layers[0].clips[0]->source;
-    REQUIRE(source.value("type", std::string()) == "cables");
-    REQUIRE(source.value("id", std::string()) == "browser_source");
-    const json& settings = source["settings"];
-    const std::string url = settings.value("url", std::string());
-    REQUIRE(url.rfind("file:///", 0) == 0);
-    REQUIRE(fs::is_regular_file(fs::path(url.substr(8)), ec));
-    const std::string packagedPatch = settings.value("cables_patch", std::string());
-    REQUIRE(!packagedPatch.empty());
-    REQUIRE(fs::is_regular_file(packagedPatch, ec));
-    REQUIRE(fs::path(packagedPatch).filename() == "patch.json");
 
     fs::remove_all(dir, ec);
 }
@@ -1089,17 +1046,31 @@ TEST_CASE("audio bus routing scales volume and pan") {
     // The composition round-trips buses and repairs an out-of-range layer route.
     Composition comp;
     comp.audio_buses = buses;
+    LayerAudioFxSpec reverb;
+    reverb.kind = "reverb";
+    reverb.params = json{{"wet", 0.7}};
+    reverb.mix = 0.5f;
+    LayerAudioFxSpec vst;
+    vst.kind = "vst";
+    vst.plugin_path = "C:/Program Files/Common Files/VST3/TestFx.vst3";
+    vst.plugin_name = "Test FX";
+    vst.state_b64 = "c3RhdGU=";
+    vst.enabled = false;
+    vst.mix = 0.25f;
+    comp.audio_effects = {reverb, vst};
     comp.layers.resize(1);
     comp.layers[0].audio_output = 2;
     const json encoded = comp;
     const auto back = encoded.get<Composition>();
     REQUIRE(back.audio_buses == buses);
+    REQUIRE(back.audio_effects == comp.audio_effects);
     REQUIRE(back.layers[0].audio_output == 2);
 
     comp.layers[0].audio_output = 5;
     const auto repaired = json(comp).get<Composition>();
     REQUIRE(repaired.layers[0].audio_output == 0);
 }
+
 
 TEST_CASE("layer gain combines M, A, V, gate and crossfader") {
     Layer layer;
@@ -1195,6 +1166,376 @@ TEST_CASE("layer and clip pan are clamped to the stereo field") {
     layer.pan = 0.25f;
     clip.pan = -0.5f;
     REQUIRE(layerGain(layer, crossfader, 1.0f, &clip, false).pan == Catch::Approx(-0.25f));
+}
+
+TEST_CASE("Studio program view applies live layer performance controls") {
+    Composition live;
+    live.layers.resize(2);
+    live.layers[0].clips.resize(2);
+    live.layers[0].clips[0] = Clip{};
+    live.layers[0].clips[0]->id = 11;
+    live.layers[0].clips[0]->volume_db = 0.0f;
+    live.layers[0].clips[1] = Clip{};
+    live.layers[0].clips[1]->id = 12;
+    live.master = 1.0f;
+
+    rona::render::MixState state;
+    state.comp = &live;
+    state.layers.resize(2);
+    state.layers[0].active = 0;
+    state.layers[0].clip_id = 11;
+    state.studioMode = true;
+    rona::render::takeProgram(state);
+
+    // Layer Control faders/gates stay live performance controls in Studio: V, M, A, blend.
+    live.master = 0.8f;
+    live.layers[0].opacity = 0.5f;
+    live.layers[0].master = 0.5f;
+    live.layers[0].volume = 0.5f;
+    live.layers[0].blend = BlendMode::Add;
+
+    rona::render::ProgramView view = rona::render::takeProgramView(state);
+    REQUIRE(view.valid);
+    REQUIRE(view.layers.size() == 2);
+    REQUIRE(view.layers[0].clip.has_value());
+    REQUIRE(view.layers[0].clip->id == 11);
+    REQUIRE(view.layers[0].opacity == Catch::Approx(0.5f));
+    REQUIRE(view.layers[0].blend == BlendMode::Add);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.2f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.2f));
+
+    // Bypass and solo gate the taken program from the live layer state.
+    live.layers[0].bypass = true;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.0f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.0f));
+    live.layers[0].bypass = false;
+    live.layers[1].solo = true;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.any_solo);
+    REQUIRE(view.layers[0].video == Catch::Approx(0.0f));
+    REQUIRE(view.layers[0].audio == Catch::Approx(0.0f));
+    live.layers[1].solo = false;
+
+    // Clip selection still comes from the snapshot until the next Take.
+    state.layers[0].active = 1;
+    state.layers[0].clip_id = 12;
+    view = rona::render::takeProgramView(state);
+    REQUIRE(view.layers[0].clip.has_value());
+    REQUIRE(view.layers[0].clip->id == 11);
+}
+
+TEST_CASE("Animation Transform keyframes evaluate and round-trip") {
+    NodeAnimation anim;
+    anim.duration = 2.0;
+    anim.loop = true;
+    NodeAnimationTrack xTrack;
+    xTrack.property = "x";
+    xTrack.keys = {{0.0, 0.0, "linear"}, {1.0, 50.0, "linear"}};
+    anim.tracks.push_back(xTrack);
+    NodeAnimationTrack rotTrack;
+    rotTrack.property = "rotation";
+    rotTrack.keys = {{0.0, 0.0, "hold"}, {1.0, 90.0, "linear"}};
+    anim.tracks.push_back(rotTrack);
+    NodeAnimationTrack opacityTrack;
+    opacityTrack.property = "opacity";
+    opacityTrack.keys = {{0.0, 100.0, "easeInOut"}, {1.0, 20.0, "linear"}};
+    anim.tracks.push_back(opacityTrack);
+
+    REQUIRE(nodeAnimationActive(anim));
+    REQUIRE(nodeAnimationHasTrack(anim, "x"));
+    REQUIRE(nodeAnimationHasTrack(anim, "opacity"));
+    REQUIRE_FALSE(nodeAnimationHasTrack(anim, "y"));
+    REQUIRE_FALSE(nodeAnimationHasTrack(NodeAnimation{}, "x"));
+    REQUIRE(nodeAnimationIsProperty("scale"));
+    REQUIRE_FALSE(nodeAnimationIsProperty("fill"));
+    REQUIRE_FALSE(nodeAnimationIsProperty("color"));
+    REQUIRE(nodeAnimationDefaultValue("scale") == Catch::Approx(100.0));
+    REQUIRE(nodeAnimationDefaultValue("x") == Catch::Approx(0.0));
+
+    const NodeTypeSpec* spec = findNodeType("animation_transform");
+    REQUIRE(spec != nullptr);
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["pos_x"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["pos_y"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["scale"].get<float>() == Catch::Approx(100.0f));
+    REQUIRE(defaults["rotation"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["opacity"].get<float>() == Catch::Approx(1.0f));
+    REQUIRE(spec->inputs.size() == 6); // in + five float sliders
+    NodeGraph transformGraph;
+    NodeGraphNode flatNode;
+    flatNode.id = 1;
+    flatNode.type = "animation_transform";
+    flatNode.params = defaults;
+    transformGraph.nodes = {flatNode};
+    REQUIRE(nodeGraphIsStatic(transformGraph));
+    transformGraph.nodes[0].data = json{{"animation", nodeAnimationToJson(anim)}};
+    REQUIRE_FALSE(nodeGraphIsStatic(transformGraph));
+
+    const json encoded = nodeAnimationToJson(anim);
+    const NodeAnimation decoded = nodeAnimationFromJson(encoded);
+    REQUIRE(decoded.duration == Catch::Approx(2.0));
+    REQUIRE(decoded.loop);
+    REQUIRE(decoded.tracks.size() == 3);
+    REQUIRE(nodeAnimationToJson(decoded) == encoded);
+
+    NodeAnimationValues values = evaluateNodeAnimation(anim, 0.0);
+    REQUIRE(values.x == Catch::Approx(0.0));
+    REQUIRE(values.scale == Catch::Approx(100.0));
+    REQUIRE(values.opacity == Catch::Approx(100.0));
+
+    values = evaluateNodeAnimation(anim, 0.5);
+    REQUIRE(values.x == Catch::Approx(25.0));
+    REQUIRE(values.rotation == Catch::Approx(0.0)); // hold segment
+    REQUIRE(values.opacity < 100.0);
+    REQUIRE(values.opacity > 20.0);
+
+    values = evaluateNodeAnimation(anim, 1.5); // after last key: hold final values
+    REQUIRE(values.x == Catch::Approx(50.0));
+    REQUIRE(values.rotation == Catch::Approx(90.0));
+    REQUIRE(values.opacity == Catch::Approx(20.0));
+
+    values = evaluateNodeAnimation(anim, 2.5); // one loop wrap + 0.5
+    REQUIRE(values.x == Catch::Approx(25.0));
+
+    NodeAnimation once = anim;
+    once.loop = false;
+    values = evaluateNodeAnimation(once, 99.0);
+    REQUIRE(values.x == Catch::Approx(50.0));
+
+    NodeAnimation empty;
+    REQUIRE_FALSE(nodeAnimationActive(empty));
+    REQUIRE(nodeAnimationToJson(empty).empty());
+    values = evaluateNodeAnimation(empty, 1.0);
+    REQUIRE(values.x == Catch::Approx(0.0));
+    REQUIRE(values.scale == Catch::Approx(100.0));
+}
+
+TEST_CASE("Dashboard configuration serializes, normalizes and maps controls") {
+    DashboardConfig config;
+    REQUIRE(config.layouts.size() == 1);
+    REQUIRE(config.activeLayout() != nullptr);
+    REQUIRE(config.active_layout == 1);
+
+    DashboardLayout& layout = config.layouts.front();
+    layout.name = "Live";
+    DashboardControl rotary;
+    rotary.id = 10;
+    rotary.type = DashboardControlType::Rotary;
+    rotary.label = "Group Morph";
+    rotary.value = 0.25f;
+    rotary.hide_label = true;
+    rotary.bindings = {{"layer.0.opacity", 0.0f, 100.0f, "linear"},
+                       {"clip.0.0.pos_x", -50.0f, 50.0f, "ease_in"}};
+    rotary.midi = DashboardMidiMapping{true, "Controller A", 0, "cc", 7, false};
+    DashboardControl button;
+    button.id = 11;
+    button.type = DashboardControlType::MatrixButton;
+    button.label = "Combo";
+    button.rows = 2;
+    button.cols = 4;
+    button.cells.resize(8);
+    button.cells[0].label = "Intro";
+    button.cells[0].actions = {{0, 0, 42}, {1, 3, 77}};
+    button.cells[5].label = "Drop";
+    button.cells[5].actions = {{2, 1, 99}};
+    button.midi = DashboardMidiMapping{true, "", -1, "note", 60, false};
+    DashboardControl piano;
+    piano.id = 12;
+    piano.type = DashboardControlType::Piano;
+    piano.piano.start_note = 60;
+    piano.piano.octaves = 2;
+    piano.piano.channel = 1;
+    DashboardControl text;
+    text.id = 13;
+    text.type = DashboardControlType::Text;
+    text.text = "Scene Title";
+    text.font_size = 36.0f;
+    text.text_align = "center";
+    text.bold = true;
+    text.color = "#FFCC00";
+    layout.controls = {rotary, button, piano, text};
+    normalizeDashboardConfig(config);
+
+    const json encoded = dashboardConfigToJson(config);
+    const DashboardConfig decoded = dashboardConfigFromJson(encoded);
+    REQUIRE(decoded == config);
+    REQUIRE(dashboardConfigToJson(decoded) == encoded);
+    REQUIRE(decoded.layouts[0].controls[1].rows == 2);
+    REQUIRE(decoded.layouts[0].controls[1].cols == 4);
+    REQUIRE(decoded.layouts[0].controls[1].cells.size() == 8);
+    REQUIRE(decoded.layouts[0].controls[1].cells[0].label == "Intro");
+    REQUIRE(decoded.layouts[0].controls[1].cells[5].label == "Drop");
+    REQUIRE(decoded.layouts[0].controls[1].cells[5].actions.size() == 1);
+    REQUIRE(decoded.layouts[0].controls[0].cells.size() == 1);
+    REQUIRE(decoded.layouts[0].controls[0].cells[0].bindings.size() == 2);
+    REQUIRE(decoded.layouts[0].controls[0].hide_label);
+    const DashboardControl& textOut = decoded.layouts[0].controls[3];
+    REQUIRE(textOut.type == DashboardControlType::Text);
+    REQUIRE(textOut.text == "Scene Title");
+    REQUIRE(textOut.font_size == Catch::Approx(36.0f));
+    REQUIRE(textOut.text_align == "center");
+    REQUIRE(textOut.bold);
+    REQUIRE(textOut.color == "#FFCC00");
+
+    // Missing / broken data repairs to a valid default layout and unique ids.
+    DashboardConfig broken = dashboardConfigFromJson(json::object());
+    REQUIRE(broken.layouts.size() == 1);
+    REQUIRE(broken.active_layout == broken.layouts.front().id);
+    REQUIRE(broken.layouts.front().controls.empty());
+    json messy = encoded;
+    messy["active_layout"] = 999;
+    messy["layouts"][0]["controls"][0]["id"] = 0;
+    messy["layouts"][0]["controls"][1]["midi"]["number"] = 300;
+    messy["layouts"][0]["controls"][1]["cells"][0]["actions"][0]["layer"] = -4;
+    const DashboardConfig repaired = dashboardConfigFromJson(messy);
+    REQUIRE(repaired.active_layout == repaired.layouts.front().id);
+    REQUIRE(repaired.layouts.front().controls[0].id != 0);
+    REQUIRE(repaired.layouts.front().controls[1].midi.number == 127);
+    REQUIRE(repaired.layouts.front().controls[1].cells[0].actions[0].layer == 0);
+    REQUIRE(repaired.layouts.front().controls[0].id !=
+            repaired.layouts.front().controls[1].id);
+
+    // Legacy single-button "actions" migrate into cell 0 of a 1x1 matrix.
+    const json legacyMatrix = json{
+        {"id", 20}, {"type", "matrix_button"}, {"label", "Old"},
+        {"actions", json::array({json{{"layer", 1}, {"column", 2}, {"clip_id", 7}}})}};
+    const json legacyWrap = json{
+        {"layouts", json::array({json{{"id", 1},
+                                      {"name", "Legacy"},
+                                      {"controls", json::array({legacyMatrix})}}})},
+        {"active_layout", 1}};
+    const DashboardConfig legacyParsed = dashboardConfigFromJson(legacyWrap);
+    const DashboardControl& migratedButton = legacyParsed.layouts[0].controls[0];
+    REQUIRE(migratedButton.rows == 1);
+    REQUIRE(migratedButton.cols == 1);
+    REQUIRE(migratedButton.cells.size() == 1);
+    REQUIRE(migratedButton.cells[0].actions.size() == 1);
+    REQUIRE(migratedButton.cells[0].actions[0].column == 2);
+    // Resizing rows/cols normalizes the cell count to rows * cols.
+    DashboardConfig resized = config;
+    resized.layouts[0].controls[1].rows = 3;
+    resized.layouts[0].controls[1].cols = 3;
+    normalizeDashboardConfig(resized);
+    REQUIRE(resized.layouts[0].controls[1].cells.size() == 9);
+
+    // Rotary/Fader grids also carry per-cell value, bindings, MIDI and label.
+    DashboardConfig knobGrid;
+    DashboardControl bank;
+    bank.id = 30;
+    bank.type = DashboardControlType::Rotary;
+    bank.label = "Knob Bank";
+    bank.rows = 2;
+    bank.cols = 3;
+    bank.cells.resize(6);
+    bank.cells[0].label = "Cutoff";
+    bank.cells[0].value = 0.4f;
+    bank.cells[0].midi = DashboardMidiMapping{true, "", 0, "cc", 74, false};
+    bank.cells[0].bindings = {{"layer.0.opacity", 0.0f, 1.0f, "linear"}};
+    bank.cells[4].label = "Resonance";
+    bank.cells[4].value = 0.9f;
+    bank.cells[4].bindings = {{"clip.0.0.opacity", 0.2f, 0.8f, "ease_in"}};
+    knobGrid.layouts[0].controls.push_back(bank);
+    normalizeDashboardConfig(knobGrid);
+    const DashboardConfig knobRound = dashboardConfigFromJson(dashboardConfigToJson(knobGrid));
+    REQUIRE(knobRound == knobGrid);
+    const DashboardControl& bankOut = knobRound.layouts[0].controls[0];
+    REQUIRE(bankOut.rows == 2);
+    REQUIRE(bankOut.cols == 3);
+    REQUIRE(bankOut.cells.size() == 6);
+    REQUIRE(bankOut.cells[0].label == "Cutoff");
+    REQUIRE(bankOut.cells[0].value == Catch::Approx(0.4f));
+    REQUIRE(bankOut.cells[0].midi.number == 74);
+    REQUIRE(bankOut.cells[0].bindings.size() == 1);
+    REQUIRE(bankOut.cells[4].label == "Resonance");
+    REQUIRE(bankOut.cells[4].value == Catch::Approx(0.9f));
+    REQUIRE(bankOut.cells[4].bindings.size() == 1);
+    REQUIRE(bankOut.cells[4].bindings[0].curve == "ease_in");
+
+    // MIDI matching honors enabled, channel, kind, number and device.
+    REQUIRE(dashboardMidiMatches(rotary.midi, 0, "cc", 7, "Controller A"));
+    REQUIRE_FALSE(dashboardMidiMatches(rotary.midi, 1, "cc", 7, "Controller A"));
+    REQUIRE_FALSE(dashboardMidiMatches(rotary.midi, 0, "note", 7, "Controller A"));
+    REQUIRE_FALSE(dashboardMidiMatches(rotary.midi, 0, "cc", 8, "Controller A"));
+    REQUIRE_FALSE(dashboardMidiMatches(rotary.midi, 0, "cc", 7, "Other"));
+    REQUIRE(dashboardMidiMatches(button.midi, 5, "note", 60, "Anything"));
+
+    // Group slider per-binding range + curve mapping.
+    REQUIRE(dashboardMapBinding(rotary.bindings[0], 0.5f) == Catch::Approx(50.0f));
+    REQUIRE(dashboardMapBinding(rotary.bindings[1], 0.5f) == Catch::Approx(-25.0f));
+    REQUIRE(dashboardApplyCurve(0.5f, "ease_out") == Catch::Approx(0.75f));
+    REQUIRE(dashboardApplyCurve(2.0f, "linear") == Catch::Approx(1.0f));
+}
+
+TEST_CASE("Dashboard VST Audio FX parameter target format round-trips") {
+    const std::string target = dashboardVstAudioFxParamTarget(2, 1090519040u);
+    REQUIRE(target == "comp.audiofx.2.param.1090519040");
+    int fxIndex = -1;
+    uint32_t paramId = 0;
+    REQUIRE(parseDashboardVstAudioFxParamTarget(target, fxIndex, paramId));
+    REQUIRE(fxIndex == 2);
+    REQUIRE(paramId == 1090519040u);
+
+    REQUIRE_FALSE(parseDashboardVstAudioFxParamTarget("comp.audiofx", fxIndex, paramId));
+    REQUIRE_FALSE(parseDashboardVstAudioFxParamTarget("comp.audiofx.-1.param.4", fxIndex, paramId));
+    REQUIRE_FALSE(parseDashboardVstAudioFxParamTarget("comp.audiofx.0.param.x", fxIndex, paramId));
+    REQUIRE_FALSE(parseDashboardVstAudioFxParamTarget("comp.audiofx.0.param.4294967296", fxIndex, paramId));
+    REQUIRE_FALSE(parseDashboardVstAudioFxParamTarget("comp.audiofx.0.param.4.extra", fxIndex, paramId));
+}
+
+TEST_CASE("Composition round-trips the dashboard panel configuration") {
+    Composition comp = Composition::create_default();
+    DashboardControl control;
+    control.id = 5;
+    control.type = DashboardControlType::FaderY;
+    control.label = "Master";
+    control.bindings = {{"comp.master", 0.0f, 1.0f, "linear"}};
+    comp.dashboard_panel.layouts[0].controls.push_back(control);
+    comp.dashboard_panel.active_layout = comp.dashboard_panel.layouts[0].id;
+    normalizeDashboardConfig(comp.dashboard_panel);
+
+    json encoded;
+    to_json(encoded, comp);
+    REQUIRE(encoded.contains("dashboard_panel"));
+    Composition decoded;
+    from_json(encoded, decoded);
+    REQUIRE(decoded.dashboard_panel == comp.dashboard_panel);
+    REQUIRE(decoded.dashboard_panel.layouts[0].controls[0].label == "Master");
+}
+
+TEST_CASE("Blend node exposes a mask input and procedural mask defaults") {
+    const NodeTypeSpec* spec = findNodeType("blend");
+    REQUIRE(spec != nullptr);
+    bool hasMaskPort = false;
+    for (const NodePortSpec& port : spec->inputs)
+        if (port.name == "mask" && port.type == NodePortType::Texture) hasMaskPort = true;
+    REQUIRE(hasMaskPort);
+
+    const json defaults = defaultParams(*spec);
+    REQUIRE(defaults["mask_scope"].get<std::string>() == "output");
+    REQUIRE(defaults["mask_shape"].get<std::string>() == "none");
+    REQUIRE(defaults["mask_x"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["mask_y"].get<float>() == Catch::Approx(0.0f));
+    REQUIRE(defaults["mask_size"].get<float>() == Catch::Approx(50.0f));
+    REQUIRE(defaults["mask_feather"].get<float>() == Catch::Approx(20.0f));
+    REQUIRE(defaults["mask_invert"].get<bool>() == false);
+    REQUIRE(defaults["mask_channel"].get<std::string>() == "auto");
+    REQUIRE(defaults["mask_fit"].get<std::string>() == "stretch");
+    for (const NodeParamSpec& param : spec->params) {
+        if (param.key == "mask_channel") {
+            REQUIRE(param.choices.size() == 3);
+            REQUIRE(param.choices[0] == "auto");
+            REQUIRE(param.choices[1] == "luma");
+            REQUIRE(param.choices[2] == "alpha");
+        }
+    }
+
+    // Legacy pre-mask-scope Blend nodes migrate to the auto channel.
+    NodeGraph legacy;
+    legacy.nodes.push_back(NodeGraphNode{1, "blend", 0.0f, 382.0f, 0.0f, 0.0f,
+                                         json{{"mask_channel", "luma"}}, json::object()});
+    const NodeGraph upgraded = NodeGraph::fromJson(legacy.toJson());
+    REQUIRE(upgraded.nodes[0].params["mask_channel"].get<std::string>() == "auto");
 }
 
 TEST_CASE("clip geometry overload matches the clip-based rect") {
@@ -1680,8 +2021,10 @@ TEST_CASE("node types are grouped by category with unique ids") {
     int midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs())
         midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 12);
+    REQUIRE(midi == 13);
     REQUIRE(findNodeType("midi_in")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("midi_layer")->category == NodeCategory::Midi);
+    REQUIRE(findNodeType("midi_layer")->domain == NodeDomain::Audio);
     REQUIRE(findNodeType("drum_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("euclidean_sequencer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("m185_sequencer")->category == NodeCategory::Midi);
@@ -2843,6 +3186,69 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
         REQUIRE(decoded.layers[1].clips[1]->midi_clip == clipB.midi_clip);
     }
 
+    SECTION("Node Instrument graph + parallel External MIDI Out round-trip/legacy migration") {
+        NodeGraph instrument = createNodeInstrumentGraph();
+        REQUIRE(instrument.nodes.size() == 3);
+        REQUIRE(instrument.nodes[0].type == "midi_layer");
+        REQUIRE(instrument.nodes[1].type == "synth");
+        REQUIRE(instrument.nodes[2].type == "audio_output");
+        REQUIRE(instrument.cables.size() == 2);
+        CompiledGraph compiled;
+        REQUIRE(compileNodeGraph(instrument, compiled));
+        REQUIRE_FALSE(nodeGraphIsStatic(instrument));
+        REQUIRE_FALSE(ensureMidiLayerNode(instrument));
+
+        NodeGraph upgraded = NodeGraph::createDefault();
+        REQUIRE(ensureMidiLayerNode(upgraded));
+        int midiLayerNodes = 0;
+        for (const NodeGraphNode& node : upgraded.nodes)
+            if (node.type == "midi_layer") ++midiLayerNodes;
+        REQUIRE(midiLayerNodes == 1);
+        REQUIRE(compileNodeGraph(upgraded, compiled));
+        REQUIRE_FALSE(ensureMidiLayerNode(upgraded));
+
+        LayerInstrumentSpec parallel;
+        parallel.kind = "vst";
+        parallel.plugin_path = "C:/Program Files/Common Files/VST3/Test.vst3";
+        parallel.midi_channel = 2;
+        parallel.midi_out_enabled = true;
+        parallel.midi_out_device = "LoopBe Internal MIDI";
+        parallel.midi_out_channel = 5;
+        parallel.midi_out_offset_ms = 24.0f;
+        const json encoded = parallel;
+        const auto back = encoded.get<LayerInstrumentSpec>();
+        REQUIRE(back == parallel);
+        REQUIRE(back.midi_out_enabled);
+        REQUIRE(back.midi_out_device == "LoopBe Internal MIDI");
+        REQUIRE(back.midi_out_channel == 5);
+        REQUIRE(back.midi_out_offset_ms == Catch::Approx(24.0f));
+
+        LayerInstrumentSpec nodeInstrument;
+        nodeInstrument.kind = "node";
+        const auto nodeBack = json(nodeInstrument).get<LayerInstrumentSpec>();
+        REQUIRE(nodeBack.kind == "node");
+        REQUIRE_FALSE(nodeBack.midi_out_enabled);
+
+        const json legacy = json{{"kind", "midi_out"},
+                                 {"plugin_path", "LoopBe1"},
+                                 {"plugin_name", "MIDI Out: LoopBe1"},
+                                 {"midi_channel", 10}};
+        const auto migrated = legacy.get<LayerInstrumentSpec>();
+        REQUIRE(migrated.kind == "none");
+        REQUIRE(migrated.midi_out_enabled);
+        REQUIRE(migrated.midi_out_device == "LoopBe1");
+        REQUIRE(migrated.midi_out_channel == 10);
+        REQUIRE(migrated.midi_out_offset_ms == Catch::Approx(0.0f));
+        REQUIRE(migrated.midi_channel == 0);
+        REQUIRE(migrated.plugin_path.empty());
+
+        const json legacyAuto = json{{"kind", "midi_out"}, {"midi_channel", 0}};
+        const auto migratedAuto = legacyAuto.get<LayerInstrumentSpec>();
+        REQUIRE(migratedAuto.kind == "none");
+        REQUIRE(migratedAuto.midi_out_enabled);
+        REQUIRE(migratedAuto.midi_out_channel == 0);
+    }
+
     SECTION("Nota-style Random MIDI Part & Drum Generators are deterministic, in-scale, and de-overlapped") {
         REQUIRE(midiPartGenres().size() == 21);
 
@@ -3383,4 +3789,739 @@ TEST_CASE("SVG node documents sync from their live files") {
     }
 
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Resolume OSC encoders produce padded big-endian messages") {
+    // Resolume's tempo OSC address is /composition/tempocontroller/tempo and takes a
+    // normalised float (0..1 over the 20..500 BPM range), not raw BPM.
+    const auto tempo = encodeOscFloat("/composition/tempocontroller/tempo", 0.209375f);
+    REQUIRE(tempo.size() % 4 == 0);
+    REQUIRE(tempo.size() == 36 + 4 + 4); // 36-byte address, ",f\0\0", float
+    REQUIRE(std::string(reinterpret_cast<const char*>(tempo.data())) ==
+            "/composition/tempocontroller/tempo");
+    REQUIRE(tempo[36] == static_cast<uint8_t>(','));
+    REQUIRE(tempo[37] == static_cast<uint8_t>('f'));
+    REQUIRE(tempo[38] == 0);
+    REQUIRE(tempo[39] == 0);
+    REQUIRE(tempo[40] == 0x3E);
+    REQUIRE(tempo[41] == 0x56);
+    REQUIRE(tempo[42] == 0x66);
+    REQUIRE(tempo[43] == 0x66);
+
+    const auto clip = encodeOscFloat("/composition/layers/1/clips/2/connect", 1.0f);
+    REQUIRE(clip.size() % 4 == 0);
+    REQUIRE(clip[clip.size() - 4] == 0x3F);
+    REQUIRE(clip[clip.size() - 3] == 0x80);
+
+    const auto integer = encodeOscInt("/test", 7);
+    REQUIRE(integer.size() == 8 + 4 + 4);
+    REQUIRE(integer.back() == 7);
+
+    const auto text = encodeOscString("/test", "ab");
+    REQUIRE(text.size() % 4 == 0);
+    REQUIRE(text[text.size() - 4] == static_cast<uint8_t>('a'));
+    REQUIRE(text[text.size() - 3] == static_cast<uint8_t>('b'));
+    REQUIRE(text[text.size() - 2] == 0);
+    REQUIRE(text[text.size() - 1] == 0);
+}
+
+TEST_CASE("Switching decks keeps active clips playing until triggered in the selected deck") {
+    Composition comp = Composition::create_default();
+    comp.decks.clear();
+
+    Deck deckA;
+    deckA.name = "Deck A";
+    deckA.columns = {Column{"Column 1"}};
+    deckA.clips.resize(comp.layers.size());
+    for (auto& row : deckA.clips) row.resize(1);
+    Clip clipA;
+    clipA.id = 101;
+    clipA.name = "Deck A Clip";
+    deckA.clips[0][0] = clipA;
+
+    Deck deckB = deckA;
+    deckB.name = "Deck B";
+    Clip clipB;
+    clipB.id = 202;
+    clipB.name = "Deck B Clip";
+    deckB.clips[0][0] = clipB;
+
+    comp.decks = {deckA, deckB};
+    // The selected/visible deck is B, while layer 1 is still playing deck A's clip.
+    comp.current_deck = 1;
+    comp.columns = deckB.columns;
+    comp.layers[0].clips.resize(1);
+    comp.layers[0].clips[0] = clipB;
+
+    rona::render::MixState mix;
+    mix.comp = &comp;
+    mix.layers.assign(comp.layers.size(), rona::render::LayerRuntime{});
+    rona::render::LayerRuntime playing;
+    playing.active = 0;
+    playing.active_deck = 0;
+    playing.clip_id = clipA.id;
+    playing.generation = 7;
+    mix.layers[0] = playing;
+
+    // Row 0 of Deck B is the visible clip, but the active clip must still resolve to Deck A.
+    REQUIRE(rona::render::activeClipFor(comp, playing, 0) != nullptr);
+    REQUIRE(rona::render::activeClipFor(comp, playing, 0)->id == 101);
+    REQUIRE_FALSE(rona::render::runtimeActiveInDeck(playing, comp.current_deck, 0));
+    REQUIRE_FALSE(rona::render::runtimeActiveInCurrentDeck(playing, comp.current_deck));
+    REQUIRE(rona::render::runtimeActiveInDeck(playing, 0, 0));
+
+    const rona::render::MixView view = rona::render::takeView(mix);
+    REQUIRE(view.layers.size() == comp.layers.size());
+    REQUIRE(view.layers[0].clip.has_value());
+    REQUIRE(view.layers[0].clip->id == 101);
+
+    // Triggering the selected deck's clip replaces the active clip with Deck B's clip.
+    rona::render::LayerRuntime triggered = playing;
+    triggered.active_deck = comp.current_deck;
+    triggered.clip_id = clipB.id;
+    triggered.generation++;
+    REQUIRE(rona::render::activeClipFor(comp, triggered, 0) != nullptr);
+    REQUIRE(rona::render::activeClipFor(comp, triggered, 0)->id == 202);
+    REQUIRE(rona::render::runtimeActiveInDeck(triggered, comp.current_deck, 0));
+    mix.layers[0] = triggered;
+    const rona::render::MixView afterTrigger = rona::render::takeView(mix);
+    REQUIRE(afterTrigger.layers[0].clip.has_value());
+    REQUIRE(afterTrigger.layers[0].clip->id == 202);
+}
+
+TEST_CASE("Clip audio editor state is frame/beat based and round-trips JSON") {
+    Clip clip;
+    clip.id = 42;
+    clip.name = "Audio Editor Clip";
+    auto& edit = clip.audio_edit;
+    edit.source_sample_rate = 48000.0;
+    edit.source_frames = 96000;
+    edit.source_offset_frames = 4800.0;
+    edit.source_length_frames = 48000;
+    edit.clip_length_beats = 4.0;
+    edit.warp_enabled = true;
+    edit.warp_mode = "re-pitch";
+    edit.warp_bpm = 128.5;
+    edit.warp_beats = 4.0;
+    edit.warp_play_start = 0.5;
+    edit.warp_play_end = 3.5;
+    edit.warp_markers = {{4800.0, 0.0}, {24000.0, 2.0}, {52800.0, 4.0}};
+    edit.adsr = AudioAdsr{0.25, 0.5, 0.75, 0.6f};
+    edit.volume_envelope = {{0.0, 1.0f, 0.0f}, {4.0, 0.5f, -0.25f}};
+    edit.pan_envelope = {{0.0, 0.0f, 0.0f}, {4.0, -0.5f, 0.25f}};
+
+    const json encoded = clip;
+    REQUIRE(encoded.contains("audio_edit"));
+    const Clip decoded = encoded.get<Clip>();
+    REQUIRE(decoded.audio_edit == clip.audio_edit);
+    REQUIRE(decoded.audio_edit.warp_markers.size() == 3);
+    REQUIRE(decoded.audio_edit.warp_markers[1].source_frame == Catch::Approx(24000.0));
+    REQUIRE(decoded.audio_edit.warp_markers[1].beat == Catch::Approx(2.0));
+    REQUIRE(decoded.audio_edit.adsr.sustain == Catch::Approx(0.6f));
+    REQUIRE(decoded.audio_edit.volume_envelope[1].curve == Catch::Approx(-0.25f));
+
+    // Old projects have no audio_edit key; default clips do not emit one.
+    json legacy = encoded;
+    legacy.erase("audio_edit");
+    const Clip loadedLegacy = legacy.get<Clip>();
+    REQUIRE(loadedLegacy.audio_edit == ClipAudioEdit{});
+    const json plain = Clip{};
+    REQUIRE_FALSE(plain.contains("audio_edit"));
+
+    // Normalization sorts markers/envelope points and clamps monotonic beats.
+    ClipAudioEdit messy;
+    messy.source_offset_frames = -10.0;
+    messy.warp_markers = {{10.0, 3.0}, {0.0, 1.0}, {20.0, 2.0}};
+    messy.volume_envelope = {{4.0, 0.5f, 0.0f}, {-1.0, 1.0f, 0.0f}};
+    messy.adsr.sustain = 2.0f;
+    normalizeClipAudioEdit(messy);
+    REQUIRE(messy.source_offset_frames == Catch::Approx(0.0));
+    REQUIRE(messy.warp_markers.size() == 3);
+    REQUIRE(messy.warp_markers[0].beat == Catch::Approx(1.0));
+    REQUIRE(messy.warp_markers[1].beat == Catch::Approx(3.0));
+    REQUIRE(messy.warp_markers[2].beat == Catch::Approx(3.0));
+    REQUIRE(messy.warp_beats == Catch::Approx(3.0));
+    REQUIRE(messy.volume_envelope[0].beat == Catch::Approx(0.0));
+    REQUIRE(messy.adsr.sustain == Catch::Approx(1.0f));
+
+    // Frame/beat mapping and clip tempo derived from the marker map.
+    const std::vector<AudioWarpMarker> markers{{0.0, 0.0}, {48000.0, 4.0}};
+    REQUIRE(audioWarpSourceToBeat(markers, 24000.0) == Catch::Approx(2.0));
+    REQUIRE(audioWarpBeatToSource(markers, 1.0) == Catch::Approx(12000.0));
+    REQUIRE(audioWarpSourceToBeat(markers, -1.0) == Catch::Approx(0.0));
+    REQUIRE(audioWarpBeatToSource(markers, 99.0) == Catch::Approx(48000.0));
+    REQUIRE(audioWarpTempoBpm(markers, 48000.0) == Catch::Approx(240.0));
+    REQUIRE(audioWarpTempoBpm({}, 48000.0) == Catch::Approx(0.0));
+
+    // ADSR shape matches the engine contract.
+    const AudioAdsr adsr{1.0, 1.0, 1.0, 0.5f};
+    REQUIRE(adsr.gainAt(0.0, 4.0) == Catch::Approx(0.0));
+    REQUIRE(adsr.gainAt(0.5, 4.0) == Catch::Approx(0.5));
+    REQUIRE(adsr.gainAt(1.0, 4.0) == Catch::Approx(1.0));
+    REQUIRE(adsr.gainAt(1.5, 4.0) == Catch::Approx(0.75));
+    REQUIRE(adsr.gainAt(2.5, 4.0) == Catch::Approx(0.5));
+    REQUIRE(adsr.gainAt(3.5, 4.0) == Catch::Approx(0.25));
+    REQUIRE(adsr.gainAt(4.0, 4.0) == Catch::Approx(0.0));
+    REQUIRE(AudioAdsr{}.isIdentity());
+    REQUIRE(AudioAdsr{}.gainAt(1.0, 4.0) == Catch::Approx(1.0));
+    const AudioAdsr fitted = AudioAdsr{3.0, 3.0, 3.0, 0.4f}.fitted(4.0);
+    REQUIRE(fitted.attack_beats == Catch::Approx(3.0));
+    REQUIRE(fitted.decay_beats == Catch::Approx(1.0));
+    REQUIRE(fitted.release_beats == Catch::Approx(0.0));
+
+    // Clip envelope evaluation: hold at both ends, interpolate linearly between points,
+    // and apply the segment-start curve exponent (exp2(curve)).
+    REQUIRE(audioEnvelopeValue({}, 1.0, 0.7f) == Catch::Approx(0.7f));
+    const std::vector<AudioEnvelopePoint> linearEnv{{0.0, 0.0f, 0.0f}, {2.0, 1.0f, 0.0f}};
+    REQUIRE(audioEnvelopeValue(linearEnv, -1.0, 9.0f) == Catch::Approx(0.0f));
+    REQUIRE(audioEnvelopeValue(linearEnv, 0.0, 9.0f) == Catch::Approx(0.0f));
+    REQUIRE(audioEnvelopeValue(linearEnv, 0.5, 9.0f) == Catch::Approx(0.25f));
+    REQUIRE(audioEnvelopeValue(linearEnv, 1.0, 9.0f) == Catch::Approx(0.5f));
+    REQUIRE(audioEnvelopeValue(linearEnv, 2.0, 9.0f) == Catch::Approx(1.0f));
+    REQUIRE(audioEnvelopeValue(linearEnv, 7.0, 9.0f) == Catch::Approx(1.0f));
+    REQUIRE(audioEnvelopeValue(linearEnv, std::numeric_limits<double>::quiet_NaN(), 9.0f) ==
+            Catch::Approx(9.0f));
+    const std::vector<AudioEnvelopePoint> curvedUp{{0.0, 0.0f, 1.0f}, {2.0, 1.0f, 0.0f}};
+    REQUIRE(audioEnvelopeValue(curvedUp, 1.0, 9.0f) == Catch::Approx(0.25f));
+    const std::vector<AudioEnvelopePoint> curvedDown{{0.0, 0.0f, -1.0f}, {2.0, 1.0f, 0.0f}};
+    REQUIRE(audioEnvelopeValue(curvedDown, 1.0, 9.0f) == Catch::Approx(0.70710678f));
+    // Only the starting point's curve shapes its outgoing segment.
+    const std::vector<AudioEnvelopePoint> twoSegments{
+        {0.0, 0.0f, 0.0f}, {1.0, 1.0f, 1.0f}, {2.0, 0.0f, 0.0f}};
+    REQUIRE(audioEnvelopeValue(twoSegments, 0.5, 9.0f) == Catch::Approx(0.5f));
+    REQUIRE(audioEnvelopeValue(twoSegments, 1.5, 9.0f) == Catch::Approx(0.75f));
+    const std::vector<AudioEnvelopePoint> repeatedBeat{{0.0, 0.2f, 0.0f}, {1.0, 0.4f, 0.0f},
+                                                       {1.0, 0.8f, 0.0f}, {2.0, 1.0f, 0.0f}};
+    REQUIRE(audioEnvelopeValue(repeatedBeat, 1.0, 9.0f) == Catch::Approx(0.4f));
+    REQUIRE(audioEnvelopeValue(repeatedBeat, 1.5, 9.0f) == Catch::Approx(0.9f));
+
+    // Combined clip shape at a beat: ADSR x volume envelope, pan envelope additive to the
+    // clip/layer pan base (clamped to -1..+1).
+    REQUIRE(audioEnvelopeValue({{0.0, 0.5f, 0.0f}, {4.0, 1.0f, 0.0f}}, 1.5, 1.0f) ==
+            Catch::Approx(0.6875f));
+    REQUIRE(adsr.gainAt(1.5, 4.0) * audioEnvelopeValue({{0.0, 0.5f, 0.0f}, {4.0, 1.0f, 0.0f}},
+                                                       1.5, 1.0f) ==
+            Catch::Approx(0.515625));
+    REQUIRE(std::clamp(0.25 + static_cast<double>(audioEnvelopeValue(
+                                    {{0.0, 0.5f, 0.0f}, {4.0, -0.5f, 0.0f}}, 0.0, 0.0f)),
+                       0.0, 1.0) == Catch::Approx(0.75));
+
+    // Only clips carrying editor state are routed through the RONA audio engine; legacy
+    // untouched clips keep the native OBS playback path.
+    REQUIRE_FALSE(clipUsesAudioEditor(ClipAudioEdit{}));
+    auto usesWith = [](auto mutate) {
+        ClipAudioEdit e;
+        mutate(e);
+        return clipUsesAudioEditor(e);
+    };
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.source_frames = 48000; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.source_offset_frames = 128.0; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.source_length_frames = 24000; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.warp_enabled = true; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.warp_markers = {{0.0, 0.0}}; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.adsr.attack_beats = 0.25; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.adsr.release_beats = 0.5; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.adsr.sustain = 0.5f; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.volume_envelope = {{0.0, 0.5f, 0.0f}}; }));
+    REQUIRE(usesWith([](ClipAudioEdit& e) { e.pan_envelope = {{0.0, 0.2f, 0.0f}}; }));
+}
+
+TEST_CASE("Project archive round-trips clip audio-editor warp state and media") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-audio-edit-project-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path media = dir / "clip.wav";
+    {
+        std::ofstream file(media, std::ios::binary);
+        file << "fake wav bytes";
+    }
+    const fs::path project = dir / "audio-edit.rona";
+
+    auto comp = Composition::create_default();
+    comp.bpm = 132.0f;
+    Clip clip;
+    clip.id = 77;
+    clip.name = "Warped Loop";
+    clip.source = json{{"type", "obs"},
+                       {"id", "ffmpeg_source"},
+                       {"settings", {{"local_file", media.string()}, {"looping", true}}}};
+    clip.media_secs = 2.0;
+    clip.in_point = 0.25f;
+    clip.out_point = 1.75f;
+    clip.pitch = 1.25f;
+    auto& edit = clip.audio_edit;
+    edit.source_sample_rate = 48000.0;
+    edit.source_frames = 96000;
+    edit.source_offset_frames = 12000.0;
+    edit.source_length_frames = 72000;
+    edit.clip_length_beats = 4.0;
+    edit.warp_enabled = true;
+    edit.warp_mode = "re-pitch";
+    edit.warp_bpm = 126.0;
+    edit.warp_beats = 4.0;
+    edit.warp_play_start = 0.5;
+    edit.warp_play_end = 3.5;
+    edit.warp_markers = {{0.0, 0.0}, {12000.0, 0.5}, {48000.0, 2.0}, {96000.0, 4.0}};
+    edit.adsr = AudioAdsr{0.25, 0.5, 0.75, 0.6f};
+    edit.volume_envelope = {{0.0, 0.8f, 0.0f}, {4.0, 1.0f, 0.5f}};
+    edit.pan_envelope = {{0.0, -0.25f, 0.0f}, {4.0, 0.25f, 0.0f}};
+    comp.layers[0].clips[0] = clip;
+
+    REQUIRE(saveProject(project.string(), comp).ok);
+    Composition loaded;
+    REQUIRE(loadProject(project.string(), loaded).ok);
+    REQUIRE(loaded.bpm == Catch::Approx(132.0f));
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    const Clip& restored = *loaded.layers[0].clips[0];
+    REQUIRE(restored.id == 77);
+    REQUIRE(restored.audio_edit == edit);
+    REQUIRE(restored.audio_edit.warp_enabled);
+    REQUIRE(restored.audio_edit.warp_mode == "re-pitch");
+    REQUIRE(restored.audio_edit.warp_bpm == Catch::Approx(126.0));
+    REQUIRE(restored.audio_edit.warp_play_start == Catch::Approx(0.5));
+    REQUIRE(restored.audio_edit.warp_play_end == Catch::Approx(3.5));
+    REQUIRE(restored.audio_edit.warp_markers.size() == 4);
+    REQUIRE(restored.audio_edit.warp_markers[2].source_frame == Catch::Approx(48000.0));
+    REQUIRE(restored.audio_edit.warp_markers[2].beat == Catch::Approx(2.0));
+    REQUIRE(restored.audio_edit.adsr.sustain == Catch::Approx(0.6f));
+    REQUIRE(restored.audio_edit.volume_envelope.size() == 2);
+    REQUIRE(restored.audio_edit.pan_envelope[1].curve == Catch::Approx(0.0f));
+    REQUIRE(restored.in_point == Catch::Approx(0.25f));
+    REQUIRE(restored.out_point == Catch::Approx(1.75f));
+    REQUIRE(restored.pitch == Catch::Approx(1.25f));
+    REQUIRE(audioWarpValid(restored.audio_edit));
+    REQUIRE(audioWarpPlayLen(restored.audio_edit) == Catch::Approx(3.0));
+    // The packaged media is extracted and the source path rewritten.
+    const std::string restoredFile = restored.source.at("settings").at("local_file")
+                                         .get<std::string>();
+    REQUIRE(fs::exists(restoredFile));
+    fs::remove_all(dir, ec);
+}
+
+namespace audio_edit_test {
+
+class StereoPcm : public rona::media::PcmReader {
+public:
+    static constexpr int kRate = 48000;
+
+    explicit StereoPcm(std::vector<float> mono)
+        : left_(std::move(mono)), right_(left_) {}
+    StereoPcm(std::vector<float> left, std::vector<float> right)
+        : left_(std::move(left)), right_(std::move(right)) {}
+
+    int sampleRate() const override { return kRate; }
+    int channels() const override { return 2; }
+    int64_t frames() const override { return static_cast<int64_t>(left_.size()); }
+    void read(int channel, int64_t startFrame, int count, float* out) const override {
+        std::fill(out, out + count, 0.0f);
+        const auto& src = channel == 0 ? left_ : right_;
+        for (int i = 0; i < count; ++i) {
+            const int64_t frame = startFrame + i;
+            if (frame >= 0 && frame < static_cast<int64_t>(src.size()))
+                out[i] = src[static_cast<size_t>(frame)];
+        }
+    }
+
+private:
+    std::vector<float> left_;
+    std::vector<float> right_;
+};
+
+} // namespace audio_edit_test
+
+TEST_CASE("Audio peak and RMS cache builds blocks and answers range queries") {
+    using namespace rona::media;
+    std::vector<float> signal(1200, 0.0f);
+    for (int i = 0; i < 512; ++i) signal[static_cast<size_t>(i)] = (i % 2 == 0) ? -0.5f : 0.25f;
+    for (int i = 512; i < 1024; ++i) signal[static_cast<size_t>(i)] = 0.5f;
+    const audio_edit_test::StereoPcm pcm(std::move(signal));
+
+    const AudioPeaks peaks = buildAudioPeaks(pcm);
+    REQUIRE(peaks.valid());
+    REQUIRE(peaks.frames == 1200);
+    REQUIRE(peaks.sampleRate == 48000);
+    REQUIRE(peaks.blockCount() == 3);
+    REQUIRE(peaks.min_values[0] == Catch::Approx(-0.5f));
+    REQUIRE(peaks.max_values[0] == Catch::Approx(0.25f));
+    REQUIRE(peaks.rms_values[0] == Catch::Approx(0.3952847f));
+    REQUIRE(peaks.min_values[1] == Catch::Approx(0.5f));
+    REQUIRE(peaks.max_values[1] == Catch::Approx(0.5f));
+    REQUIRE(peaks.rms_values[1] == Catch::Approx(0.5f));
+    REQUIRE(peaks.min_values[2] == Catch::Approx(0.0f));
+    REQUIRE(peaks.max_values[2] == Catch::Approx(0.0f));
+    REQUIRE(peaks.rms_values[2] == Catch::Approx(0.0f));
+
+    // Partial range: exact edge scan around whole table blocks.
+    const AudioPeakBucket partial = audioPeakRange(pcm, peaks, 256, 768);
+    REQUIRE(partial.min_value == Catch::Approx(-0.5f));
+    REQUIRE(partial.max_value == Catch::Approx(0.5f));
+    REQUIRE(partial.rms == Catch::Approx(0.4506939f));
+    REQUIRE(partial.rms == Catch::Approx(
+        std::sqrt((256.0 * 0.15625 + 256.0 * 0.25) / 512.0)));
+
+    const auto columns = queryAudioPeaks(pcm, peaks, 0, 1024, 2);
+    REQUIRE(columns.size() == 2);
+    REQUIRE(columns[0].min_value == Catch::Approx(-0.5f));
+    REQUIRE(columns[0].max_value == Catch::Approx(0.25f));
+    REQUIRE(columns[1].min_value == Catch::Approx(0.5f));
+    REQUIRE(columns[1].max_value == Catch::Approx(0.5f));
+    REQUIRE(queryAudioPeaks(pcm, peaks, 100, 100, 2).empty());
+    REQUIRE(queryAudioPeaks(pcm, peaks, 0, 100, 0).empty());
+
+    // Stereo mid: opposite phases cancel to silence.
+    audio_edit_test::StereoPcm antiPhase(std::vector<float>(1024, 0.75f),
+                                         std::vector<float>(1024, -0.75f));
+    const AudioPeaks silent = buildAudioPeaks(antiPhase);
+    REQUIRE(silent.valid());
+    REQUIRE(silent.max_values[0] == Catch::Approx(0.0f));
+    REQUIRE(silent.rms_values[0] == Catch::Approx(0.0f));
+}
+
+TEST_CASE("Tempo and transient detection find clicks in decoded audio") {
+    using namespace rona::media;
+    std::vector<float> samples(192000, 0.0f); // 4 seconds at 48 kHz
+    const int hz = 1000;
+    const double pi = 3.14159265358979323846;
+    for (int k = 0; k < 8; ++k) {
+        const int start = 4800 + k * 24000; // every 120 BPM beat, 0.5 s
+        for (int n = 0; n < 720; ++n) {
+            samples[static_cast<size_t>(start + n)] =
+                static_cast<float>(0.9 * std::sin(2.0 * pi * hz * n / 48000.0) *
+                                   std::exp(-static_cast<double>(n) / 192.0));
+        }
+    }
+    const audio_edit_test::StereoPcm clicks(std::move(samples));
+    const double bpm = detectTempo(clicks, 0, clicks.frames(), 48000.0);
+    REQUIRE(bpm == Catch::Approx(120.0).margin(1.0));
+
+    const auto transients = detectTransients(clicks, 0, clicks.frames(), 48000.0, 256);
+    REQUIRE(transients.size() >= 7);
+    REQUIRE(transients.front() == Catch::Approx(4800.0).margin(480.0));
+    REQUIRE(transients[1] - transients[0] == Catch::Approx(24000.0).margin(480.0));
+    for (size_t i = 1; i < transients.size(); ++i)
+        REQUIRE(transients[i] > transients[i - 1]);
+    REQUIRE(detectTransients(clicks, 0, clicks.frames(), 48000.0, 3).size() == 3);
+
+    const audio_edit_test::StereoPcm silence(std::vector<float>(48000, 0.0f));
+    REQUIRE(detectTempo(silence, 0, silence.frames(), 48000.0) == Catch::Approx(0.0));
+    REQUIRE(detectTransients(silence, 0, silence.frames(), 48000.0).empty());
+    const audio_edit_test::StereoPcm constant(std::vector<float>(48000, 0.5f));
+    REQUIRE(detectTempo(constant, 0, constant.frames(), 48000.0) == Catch::Approx(0.0));
+}
+
+TEST_CASE("Audio warp helpers initialise, trim, scale tempo and pin transients") {
+    ClipAudioEdit edit;
+    REQUIRE_FALSE(audioWarpValid(edit));
+    REQUIRE_FALSE(audioWarpInitFromRange(edit, 0.0, 96000.0, 0.0, 120.0));
+    REQUIRE_FALSE(audioWarpInitFromRange(edit, 0.0, 48000.0, 48000.0, 0.0));
+    REQUIRE(audioWarpTempoMarkers(0.0, 0.0, 48000.0, 120.0).empty());
+
+    // 2 seconds at 120 BPM = 4 beats, spanning source frames [4800, 100800).
+    REQUIRE(audioWarpInitFromRange(edit, 4800.0, 100800.0, 48000.0, 120.0));
+    REQUIRE(audioWarpValid(edit));
+    REQUIRE(edit.warp_enabled);
+    REQUIRE(edit.warp_bpm == Catch::Approx(120.0));
+    REQUIRE(edit.warp_markers.size() == 2);
+    REQUIRE(edit.warp_markers[0].source_frame == Catch::Approx(4800.0));
+    REQUIRE(edit.warp_markers[0].beat == Catch::Approx(0.0));
+    REQUIRE(edit.warp_markers[1].source_frame == Catch::Approx(100800.0));
+    REQUIRE(edit.warp_markers[1].beat == Catch::Approx(4.0));
+    REQUIRE(edit.warp_beats == Catch::Approx(4.0));
+    REQUIRE(audioWarpPlayEnd(edit) == Catch::Approx(4.0));
+    REQUIRE(audioWarpPlayLen(edit) == Catch::Approx(4.0));
+    double rangeStart = 0.0;
+    double rangeEnd = 0.0;
+    REQUIRE(audioWarpPlayedSourceRange(edit, rangeStart, rangeEnd));
+    REQUIRE(rangeStart == Catch::Approx(4800.0));
+    REQUIRE(rangeEnd == Catch::Approx(100800.0));
+
+    // Trim the played window to beats [1, 3) -> source frames [28800, 76800).
+    edit.warp_play_start = 1.0;
+    edit.warp_play_end = 3.0;
+    normalizeClipAudioEdit(edit);
+    REQUIRE(audioWarpPlayEnd(edit) == Catch::Approx(3.0));
+    REQUIRE(audioWarpPlayLen(edit) == Catch::Approx(2.0));
+    REQUIRE(audioWarpPlayedSourceRange(edit, rangeStart, rangeEnd));
+    REQUIRE(rangeStart == Catch::Approx(28800.0));
+    REQUIRE(rangeEnd == Catch::Approx(76800.0));
+
+    // Halve the clip tempo: beats and window scale so the same audio stays anchored.
+    REQUIRE(audioWarpSetBpm(edit, 60.0));
+    REQUIRE(edit.warp_bpm == Catch::Approx(60.0));
+    REQUIRE(edit.warp_markers[1].beat == Catch::Approx(2.0));
+    REQUIRE(edit.warp_beats == Catch::Approx(2.0));
+    REQUIRE(edit.warp_play_start == Catch::Approx(0.5));
+    REQUIRE(edit.warp_play_end == Catch::Approx(1.5));
+    REQUIRE(audioWarpPlayLen(edit) == Catch::Approx(1.0));
+    REQUIRE(edit.warp_markers[0].source_frame == Catch::Approx(4800.0));
+
+    // Invalid warp states are rejected.
+    ClipAudioEdit broken;
+    broken.warp_enabled = true;
+    broken.warp_markers = {{100.0, 0.0}};
+    REQUIRE_FALSE(audioWarpValid(broken));
+    broken.warp_markers = {{100.0, 0.0}, {50.0, 1.0}};
+    REQUIRE_FALSE(audioWarpValid(broken));
+
+    // Pin detected transients onto a 1/16 grid using the anchor map.
+    const std::vector<AudioWarpMarker> base{{0.0, 0.0}, {96000.0, 4.0}};
+    const auto pinned = audioWarpPinTransients(
+        base, {96000.0, 47500.0, 24000.0, 47000.0, 1000.0, 100.0});
+    REQUIRE(pinned.size() == 4);
+    REQUIRE(pinned[0].source_frame == Catch::Approx(0.0));
+    REQUIRE(pinned[0].beat == Catch::Approx(0.0));
+    REQUIRE(pinned[1].source_frame == Catch::Approx(24000.0));
+    REQUIRE(pinned[1].beat == Catch::Approx(1.0));
+    REQUIRE(pinned[2].source_frame == Catch::Approx(47000.0));
+    REQUIRE(pinned[2].beat == Catch::Approx(2.0));
+    REQUIRE(pinned[3].source_frame == Catch::Approx(96000.0));
+    REQUIRE(pinned[3].beat == Catch::Approx(4.0));
+
+    // Cap interior markers at maxMarkers - 2.
+    std::vector<double> many;
+    for (int i = 1; i < 20; ++i) many.push_back(static_cast<double>(i) * 4000.0);
+    const auto capped = audioWarpPinTransients(base, many, 0.25, 6);
+    REQUIRE(capped.size() == 6);
+    REQUIRE(capped.back().source_frame == Catch::Approx(96000.0));
+    REQUIRE(audioWarpPinTransients({base.front()}, {24000.0}).size() == 1);
+}
+
+TEST_CASE("Warp maps cache time back to source seconds for video retiming") {
+    const std::vector<AudioWarpMarker> markers{{0.0, 0.0}, {96000.0, 2.0}};
+    // 2 beats @120 BPM = 1 s cache: cache time t maps to source 2t seconds.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.0) == Catch::Approx(0.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.25) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 0.5) == Catch::Approx(1.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 1.0) == Catch::Approx(2.0));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 120.0, 1.5) == Catch::Approx(2.0));
+    // Played window [0.5, 1.5] beats: half a second of cache from source 0.5 s to 1.5 s.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.5, 1.5, 120.0, 0.0) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.5, 1.5, 120.0, 0.5) == Catch::Approx(1.5));
+    // At 60 BPM one cache second advances one beat -> 1 s of source here.
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 60.0, 0.5) == Catch::Approx(0.5));
+    // Piecewise markers {0->beat0, 48000->beat1, 96000->beat4} @120 BPM.
+    const std::vector<AudioWarpMarker> piecewise{{0.0, 0.0}, {48000.0, 1.0}, {96000.0, 4.0}};
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 0.25) == Catch::Approx(0.5));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 0.5) == Catch::Approx(1.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 1.0) ==
+            Catch::Approx(64000.0 / 48000.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 1.5) ==
+            Catch::Approx(80000.0 / 48000.0));
+    REQUIRE(audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, 2.0) == Catch::Approx(2.0));
+    // Degenerate inputs fall back to the cache position.
+    REQUIRE(audioWarpSourceSecondsAt({}, 0.0, 0.0, 120.0, 0.75) == Catch::Approx(0.75));
+    REQUIRE(audioWarpSourceSecondsAt(markers, 0.0, 0.0, 0.0, 0.75) == Catch::Approx(0.75));
+
+    // Inverse mapping (UI scrub source seconds -> engine cache timeline seconds).
+    for (double cacheSeconds : {0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0}) {
+        const double src = audioWarpSourceSecondsAt(piecewise, 0.0, 0.0, 120.0, cacheSeconds);
+        REQUIRE(audioWarpCacheSecondsAtSource(piecewise, 0.0, 0.0, 120.0, src) ==
+                Catch::Approx(cacheSeconds));
+    }
+    // Played window [0.5,1.5] beats at 120 BPM is 0.5 s of cache.
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 0.5) ==
+            Catch::Approx(0.0));
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 1.5) ==
+            Catch::Approx(0.5));
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 0.0) ==
+            Catch::Approx(0.0)); // clamped before window start
+    REQUIRE(audioWarpCacheSecondsAtSource(markers, 0.5, 1.5, 120.0, 9.0) ==
+            Catch::Approx(0.5)); // clamped after window end
+
+    // Only media/video clips with a valid warp map switch video to the native decoder.
+    Clip clip;
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "obs"}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    ClipAudioEdit edit;
+    REQUIRE(audioWarpInitFromRange(edit, 0.0, 96000.0, 48000.0, 120.0));
+    clip.audio_edit = edit;
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "rona_media"}, {"type", "obs"}};
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "video"}};
+    REQUIRE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "image_source"}, {"type", "image"}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.source = json{{"id", "ffmpeg_source"}, {"type", "obs"}};
+    clip.audio_edit.warp_enabled = false;
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.audio_edit.warp_enabled = true;
+    clip.audio_edit.warp_markers = {{100.0, 0.0}};
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+
+    // Audio-only containers stay on the normal media source (audio still warps).
+    clip.audio_edit = edit;
+    clip.source = json{{"id", "ffmpeg_source"},
+                       {"type", "obs"},
+                       {"settings", {{"local_file", "track.WAV"}}}};
+    REQUIRE(isAudioOnlyMediaFile("track.WAV"));
+    REQUIRE(isAudioOnlyMediaFile("song.mp3"));
+    REQUIRE_FALSE(isAudioOnlyMediaFile("clip.MP4"));
+    REQUIRE_FALSE(clipVideoFollowsWarp(clip));
+    clip.source["settings"]["local_file"] = "clip.mp4";
+    REQUIRE(clipVideoFollowsWarp(clip));
+}
+
+namespace audio_edit_test {
+
+std::vector<float> sineFrames(int frames, double hz, float amplitude = 0.5f,
+                              int sampleRate = 48000) {
+    std::vector<float> out(static_cast<size_t>(frames), 0.0f);
+    const double pi = 3.14159265358979323846;
+    for (int i = 0; i < frames; ++i)
+        out[static_cast<size_t>(i)] =
+            static_cast<float>(amplitude * std::sin(2.0 * pi * hz * i / sampleRate));
+    return out;
+}
+
+double toneFrequency(const std::vector<float>& mono, int begin, int end, int sampleRate = 48000) {
+    begin = std::max(0, std::min(begin, static_cast<int>(mono.size())));
+    end = std::max(begin, std::min(end, static_cast<int>(mono.size())));
+    int crossings = 0;
+    float previous = 0.0f;
+    bool have = false;
+    for (int i = begin; i < end; ++i) {
+        const float v = mono[static_cast<size_t>(i)];
+        if (v == 0.0f) continue;
+        if (have && ((v > 0.0f) != (previous > 0.0f))) ++crossings;
+        previous = v;
+        have = true;
+    }
+    const double seconds = static_cast<double>(end - begin) / sampleRate;
+    return seconds > 0.0 ? crossings / (2.0 * seconds) : 0.0;
+}
+
+} // namespace audio_edit_test
+
+TEST_CASE("Warp cache renderer maps markers, windows and warp modes") {
+    using namespace rona::media;
+    const double pi = 3.14159265358979323846;
+
+    // 1 s 440 Hz source mapped onto 2 beats @120 BPM = 1 s output: speed 1.
+    auto tone = std::make_shared<audio_edit_test::StereoPcm>(
+        audio_edit_test::sineFrames(48000, 440.0));
+    WarpRenderParams params;
+    params.path = "tone.wav";
+    params.markers = {{0.0, 0.0}, {48000.0, 2.0}};
+    params.bpm = 120.0;
+    params.outputSampleRate = 48000;
+    REQUIRE(warpParamsValid(params));
+    REQUIRE(warpPlayEndEffective(params) == Catch::Approx(2.0));
+
+    std::string error;
+    auto cache = renderWarpCache(tone, params, &error);
+    REQUIRE(cache != nullptr);
+    REQUIRE(cache->sampleRate() == 48000);
+    REQUIRE(cache->frames() == 48000);
+    REQUIRE(cache->seconds() == Catch::Approx(1.0));
+    const double freqOne = audio_edit_test::toneFrequency(cache->left(), 8000, 40000);
+    REQUIRE(freqOne == Catch::Approx(440.0).margin(15.0));
+    double energy = 0.0;
+    for (int i = 8000; i < 40000; ++i) energy += cache->left()[static_cast<size_t>(i)] *
+                                                        cache->left()[static_cast<size_t>(i)];
+    const double rms = std::sqrt(energy / 32000.0);
+    REQUIRE(rms == Catch::Approx(0.5 / std::sqrt(2.0)).margin(0.08));
+    // Stereo reader: both channels match, out-of-range reads silence.
+    REQUIRE(cache->right()[20000] == Catch::Approx(cache->left()[20000]));
+    std::vector<float> edge(8, 1.0f);
+    cache->read(0, -4, 8, edge.data());
+    REQUIRE(edge[0] == 0.0f);
+    REQUIRE(edge[3] == 0.0f);
+    REQUIRE(edge[4] == Catch::Approx(cache->left()[0]));
+
+    // Half speed: 1 s source over 4 beats @120 = 2 s output.
+    WarpRenderParams slow = params;
+    slow.markers = {{0.0, 0.0}, {48000.0, 4.0}};
+    auto stretched = renderWarpCache(tone, slow, &error);
+    REQUIRE(stretched != nullptr);
+    REQUIRE(stretched->frames() == 96000);
+    REQUIRE(audio_edit_test::toneFrequency(stretched->left(), 16000, 80000) ==
+            Catch::Approx(440.0).margin(20.0));
+
+    // Re-pitch: pitch rides speed (half speed -> ~220 Hz).
+    WarpRenderParams repitch = slow;
+    repitch.mode = "re-pitch";
+    auto varispeed = renderWarpCache(tone, repitch, &error);
+    REQUIRE(varispeed != nullptr);
+    REQUIRE(varispeed->frames() == 96000);
+    const double freqVar = audio_edit_test::toneFrequency(varispeed->left(), 16000, 80000);
+    REQUIRE(freqVar == Catch::Approx(220.0).margin(15.0));
+
+    // Played window [1, 3) beats on a 2 s source (440 Hz then 880 Hz).
+    std::vector<float> twoTones = audio_edit_test::sineFrames(48000, 440.0);
+    const auto second = audio_edit_test::sineFrames(48000, 880.0);
+    twoTones.insert(twoTones.end(), second.begin(), second.end());
+    auto source2s = std::make_shared<audio_edit_test::StereoPcm>(std::move(twoTones));
+    WarpRenderParams window;
+    window.path = "two.wav";
+    window.markers = {{0.0, 0.0}, {96000.0, 4.0}};
+    window.bpm = 120.0;
+    window.playStart = 1.0;
+    window.playEnd = 3.0;
+    auto trimmed = renderWarpCache(source2s, window, &error);
+    REQUIRE(trimmed != nullptr);
+    REQUIRE(trimmed->frames() == 48000); // 2 beats @120 = 1 s
+    REQUIRE(audio_edit_test::toneFrequency(trimmed->left(), 6000, 20000) ==
+            Catch::Approx(440.0).margin(20.0));
+    REQUIRE(audio_edit_test::toneFrequency(trimmed->left(), 28000, 42000) ==
+            Catch::Approx(880.0).margin(30.0));
+
+    // Marker segments with different stretch ratios: a burst at source frame 48000
+    // anchored to beat 1 lands at output 0.5 s when it spans 2 beats originally.
+    std::vector<float> burstFrames(96000, 0.0f);
+    for (int i = 0; i < 960; ++i) {
+        const double env = std::exp(-static_cast<double>(i) / 240.0);
+        burstFrames[static_cast<size_t>(48000 + i)] =
+            static_cast<float>(0.9 * std::sin(2.0 * pi * 1000.0 * i / 48000.0) * env);
+    }
+    auto sourceBurst = std::make_shared<audio_edit_test::StereoPcm>(burstFrames);
+    WarpRenderParams piecewise;
+    piecewise.path = "burst.wav";
+    piecewise.markers = {{0.0, 0.0}, {48000.0, 1.0}, {96000.0, 4.0}};
+    piecewise.bpm = 120.0;
+    auto warped = renderWarpCache(sourceBurst, piecewise, &error);
+    REQUIRE(warped != nullptr);
+    REQUIRE(warped->frames() == 96000); // 4 beats @120 = 2 s
+    auto peakBetween = [&](int begin, int end) {
+        float peak = 0.0f;
+        for (int i = std::max(0, begin); i < std::min(end, static_cast<int>(warped->frames())); ++i)
+            peak = std::max(peak, std::fabs(warped->left()[static_cast<size_t>(i)]));
+        return peak;
+    };
+    REQUIRE(peakBetween(0, 12000) < 0.05f);
+    REQUIRE(peakBetween(24000 - 3600, 24000 + 7200) > 0.15f);
+    REQUIRE(peakBetween(48000, 90000) < 0.05f);
+    bool allFinite = true;
+    for (float sample : warped->left()) allFinite = allFinite && std::isfinite(sample);
+    REQUIRE(allFinite);
+
+    // Cache identity is stable and sensitive to every render input.
+    REQUIRE(warpCacheKey(params) == warpCacheKey(params));
+    WarpRenderParams other = params;
+    other.bpm = 121.0;
+    REQUIRE(warpCacheKey(params) != warpCacheKey(other));
+    other = params;
+    other.mode = "re-pitch";
+    REQUIRE(warpCacheKey(params) != warpCacheKey(other));
+    other = params;
+    other.markers[1].beat = 2.5;
+    REQUIRE(warpCacheKey(params) != warpCacheKey(other));
+    other = params;
+    other.playStart = 0.25;
+    REQUIRE(warpCacheKey(params) != warpCacheKey(other));
+
+    // Degenerate inputs are rejected with a message.
+    WarpRenderParams bad = params;
+    bad.bpm = 0.0;
+    error.clear();
+    REQUIRE(renderWarpCache(tone, bad, &error) == nullptr);
+    REQUIRE_FALSE(error.empty());
+    bad = params;
+    bad.markers = {{0.0, 0.0}, {48000.0, 0.0}};
+    error.clear();
+    REQUIRE(renderWarpCache(tone, bad, &error) == nullptr);
+    REQUIRE_FALSE(error.empty());
+    REQUIRE(renderWarpCache(nullptr, params, nullptr) == nullptr);
 }

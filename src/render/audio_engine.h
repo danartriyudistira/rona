@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audio_edit.h"
 #include "render/layer_synth_engine.h"
 #include "platform/asio_backend.h"
 
@@ -37,6 +38,22 @@ struct AudioClipSpec {
     int layerIndex = -1;     ///< owning layer index when routed through Layer Audio FX
     bool routeToLayerFx = false; ///< true when this clip's audio should pass through Layer Audio FX
     int directOutputPair = -1; ///< optional ASIO stereo pair; -1 keeps the master/bus path
+    /// Audio-editor shape evaluated in the audio thread. Beat positions are clip-local over
+    /// the played window [in, out] mapped to clipLengthBeats (0 -> 120 BPM fallback).
+    core::AudioAdsr adsr;
+    std::vector<core::AudioEnvelopePoint> volumeEnvelope;
+    std::vector<core::AudioEnvelopePoint> panEnvelope;
+    double clipLengthBeats = 0.0;
+    /// Warp playback: the engine builds a background warp cache (source markers mapped
+    /// onto the project tempo) and plays that cache through the normal voice path.
+    bool warpEnabled = false;
+    std::string warpMode = "stretch";
+    std::vector<core::AudioWarpMarker> warpMarkers;
+    double warpPlayStart = 0.0;
+    double warpPlayEnd = 0.0;
+    double warpBeats = 0.0;
+    double projectBpm = 120.0;
+    float warpPitch = 1.0f;
 };
 
 struct AudioClipStatus {
@@ -60,7 +77,8 @@ struct BusDiagnostics {
 
 /// The engine's view of a clip's playhead: the master clock the video follows.
 struct Playhead {
-    double seconds = 0.0; ///< media position the engine is reading right now
+    double seconds = 0.0; ///< engine reader timeline position (warp cache timeline when warped)
+    double sourceSeconds = 0.0; ///< source-media position mapped by warp markers (for video sync)
     double velocity = 0.0; ///< signed media seconds per wall second (0 = frozen)
     bool valid = false;   ///< false when the engine has no voice for this clip
 };
@@ -137,6 +155,9 @@ public:
     /// Moves the engine's clock for a clip (scrub, cue jump, restart, trim change).
     /// Thread-safe; applied by the audio thread on its next block.
     void requestSeek(uint64_t clipId, double seconds);
+    /// Seeks using source-media seconds (UI trim/scrub clock). Warped clips convert through
+    /// the marker map to their warp-cache timeline before reaching the audio clock.
+    void requestSeekSource(uint64_t clipId, double sourceSeconds);
     float peak() const;
     int activeVoices() const;
     std::array<float, 3> compositionFft() const;
@@ -151,7 +172,8 @@ public:
     void clearCache();
 
     /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
-    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm);
+    void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm,
+                        CompositionAudioFxChain masterFx = {});
     void syncLayerMasterBeat(double masterBeat, bool hardResync = false);
     void seekLayerClipBeat(size_t layerIndex, double beat);
     void triggerAuditionNote(size_t layerIndex, int pitch, float velocity, bool noteOn,

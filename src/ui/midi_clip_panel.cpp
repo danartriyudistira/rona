@@ -24,6 +24,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTextEdit>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -113,12 +114,27 @@ public:
         update();
     }
 
+    QRect playheadStrip(double beat) const {
+        if (width() <= 0 || height() <= 0) return QRect();
+        const int keyW = keyColumnWidth();
+        const int gridW = std::max(40, width() - keyW);
+        const double loopBeats = std::max(1.0, static_cast<double>(shownData_.length_beats));
+        const double vis = std::max(0.125, visibleBeats());
+        const double wrapped = std::fmod(std::max(0.0, beat), loopBeats);
+        const int px = keyW + static_cast<int>(std::lround(((wrapped - scrollBeat_) / vis) * gridW));
+        if (px < keyW - 10 || px > width() + 10) return QRect();
+        return QRect(px - 10, 0, 20, height()).intersected(rect());
+    }
+
     void setPlayhead(double beat, bool playing) {
         if (!playing && !playheadActive_) return;
         if (playing && playheadActive_ && std::fabs(playheadBeat_ - beat) < 0.012) return;
+        QRect dirty;
+        if (playheadActive_) dirty = dirty.united(playheadStrip(playheadBeat_));
+        dirty = dirty.united(playheadStrip(beat));
         playheadBeat_ = beat;
         playheadActive_ = playing;
-        update();
+        if (!dirty.isEmpty()) update(dirty);
     }
 
     double playheadBeat() const { return playheadBeat_; }
@@ -144,8 +160,9 @@ public:
     std::function<void(double beat)> onSeekBeatRequested;
 
 protected:
-    void paintEvent(QPaintEvent*) override {
+    void paintEvent(QPaintEvent* event) override {
         QPainter p(this);
+        const QRect dirtyRect = event ? event->rect() : rect();
         p.setRenderHint(QPainter::Antialiasing, false);
         p.fillRect(rect(), QColor("#0F1114"));
 
@@ -220,6 +237,7 @@ protected:
         for (int b = firstBeatInt; b <= lastBeatInt; ++b) {
             const int x = beatToX(static_cast<double>(b));
             if (x < gridLeft - 2 || x > width() + 2) continue;
+            if (x < dirtyRect.left() - 2 || x > dirtyRect.right() + 2) continue;
             const bool isBar = (b % 4 == 0);
             p.setPen(isBar ? QColor("#4E5868") : QColor("#292E36"));
             p.drawLine(x, isBar ? 5 : 12, x, kRulerH - 1);
@@ -312,6 +330,7 @@ protected:
                 const double beat = s * stepBeats;
                 const int x = beatToX(beat);
                 if (x <= gridLeft || x >= width()) continue;
+                if (x < dirtyRect.left() - 2 || x > dirtyRect.right() + 2) continue;
                 const bool isBar = std::fabs(std::fmod(beat, 4.0)) < 1e-4;
                 const bool isBeat = std::fabs(std::fmod(beat, 1.0)) < 1e-4;
                 p.setPen(isBar ? QColor("#3A4350") : isBeat ? QColor("#262C36") : QColor("#1A1E24"));
@@ -343,12 +362,13 @@ protected:
             const core::MidiClipNote& n = shownData_.notes[i];
             if (n.start + n.length < scrollBeat_ - 0.1 || n.start > viewEndBeat + 0.1) continue;
 
-            const bool sel = selection_.count(i) > 0;
-            const bool ghost = (i < ghostMask_.size() && ghostMask_[i]);
-
             const int x0 = beatToX(n.start);
             const int x1 = beatToX(n.start + n.length);
+            if (x1 < dirtyRect.left() - 8 || x0 > dirtyRect.right() + 8) continue;
             const int nw = std::max(isDrum ? 8 : 5, x1 - x0 - 1);
+
+            const bool sel = selection_.count(i) > 0;
+            const bool ghost = (i < ghostMask_.size() && ghostMask_[i]);
 
             // Stalk in bottom lane (Velocity or Chance)
             const float laneVal =
@@ -1231,51 +1251,67 @@ private:
 
     void rebuildPitchRows() {
         rows_.clear();
+        pitchToRow_.fill(-1);
         if (shownData_.view_mode == 1) {
-            std::unordered_set<int> seen;
+            std::array<bool, 128> seen{};
             for (auto it = drumVoices_.rbegin(); it != drumVoices_.rend(); ++it) {
-                if (seen.insert(it->note).second) rows_.push_back(it->note);
+                if (it->note < 0 || it->note >= 128 || seen[static_cast<size_t>(it->note)]) continue;
+                seen[static_cast<size_t>(it->note)] = true;
+                rows_.push_back(it->note);
             }
             for (const auto& n : shownData_.notes) {
-                if (seen.insert(n.pitch).second) rows_.push_back(n.pitch);
+                if (n.pitch < 0 || n.pitch >= 128 || seen[static_cast<size_t>(n.pitch)]) continue;
+                seen[static_cast<size_t>(n.pitch)] = true;
+                rows_.push_back(n.pitch);
             }
             rowH_ = std::clamp(rowH_, 15, 24);
-            return;
-        }
-        for (int pt = 108; pt >= 21; --pt) {
+        } else {
+            std::array<bool, 128> occupied{};
             if (shownData_.fold_scale && shownData_.scale_enabled) {
-                if (!core::isPitchInMidiClipScale(pt, shownData_.scale_root,
-                                                  shownData_.scale_mode)) {
-                    bool occupied = false;
-                    for (const auto& n : shownData_.notes) {
-                        if (n.pitch == pt) {
-                            occupied = true;
-                            break;
-                        }
-                    }
-                    if (!occupied) continue;
+                for (const auto& n : shownData_.notes) {
+                    if (n.pitch >= 0 && n.pitch < 128)
+                        occupied[static_cast<size_t>(n.pitch)] = true;
                 }
             }
-            rows_.push_back(pt);
+            for (int pt = 108; pt >= 21; --pt) {
+                if (shownData_.fold_scale && shownData_.scale_enabled) {
+                    if (!core::isPitchInMidiClipScale(pt, shownData_.scale_root,
+                                                      shownData_.scale_mode) &&
+                        !occupied[static_cast<size_t>(pt)]) {
+                        continue;
+                    }
+                }
+                rows_.push_back(pt);
+            }
+            if (rows_.empty()) rows_.push_back(60);
         }
-        if (rows_.empty()) rows_.push_back(60);
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            const int pitch = rows_[static_cast<size_t>(i)];
+            if (pitch >= 0 && pitch < 128) pitchToRow_[static_cast<size_t>(pitch)] = i;
+        }
+    }
+
+    static uint64_t ghostNoteKey(const core::MidiClipNote& n) {
+        uint64_t h = 14695981039346656037ULL;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ULL;
+        };
+        mix(static_cast<uint64_t>(n.pitch & 0x7F));
+        mix(static_cast<uint64_t>(std::llround(static_cast<double>(n.start) * 1000.0)));
+        mix(static_cast<uint64_t>(std::llround(static_cast<double>(n.length) * 1000.0)));
+        mix(static_cast<uint64_t>(std::llround(static_cast<double>(n.velocity) / 0.02)));
+        return h;
     }
 
     void computeGhostMask() {
         ghostMask_.assign(shownData_.notes.size(), false);
         if (!previewActive_) return;
+        std::unordered_set<uint64_t> baseKeys;
+        baseKeys.reserve(baseData_.notes.size() * 2 + 1);
+        for (const auto& orig : baseData_.notes) baseKeys.insert(ghostNoteKey(orig));
         for (size_t i = 0; i < shownData_.notes.size(); ++i) {
-            const auto& n = shownData_.notes[i];
-            bool existed = false;
-            for (const auto& orig : baseData_.notes) {
-                if (orig.pitch == n.pitch && std::fabs(orig.start - n.start) < 1e-3 &&
-                    std::fabs(orig.length - n.length) < 1e-3 &&
-                    std::fabs(orig.velocity - n.velocity) < 0.02f) {
-                    existed = true;
-                    break;
-                }
-            }
-            ghostMask_[i] = !existed;
+            ghostMask_[i] = baseKeys.count(ghostNoteKey(shownData_.notes[i])) == 0;
         }
     }
 
@@ -1295,10 +1331,8 @@ private:
     }
 
     int rowIndexOfPitch(int pitch) const {
-        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
-            if (rows_[static_cast<size_t>(i)] == pitch) return i;
-        }
-        return -1;
+        if (pitch < 0 || pitch >= 128) return -1;
+        return pitchToRow_[static_cast<size_t>(pitch)];
     }
 
     int pitchAtY(int y) const {
@@ -1446,6 +1480,7 @@ private:
     double clipboardSpanBeats_ = 1.0;
     std::vector<core::DrumPadVoice> drumVoices_;
     std::vector<int> rows_;
+    std::array<int, 128> pitchToRow_{};
     std::vector<bool> ghostMask_;
     std::unordered_set<size_t> selection_;
 
@@ -1522,7 +1557,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     instCombo_ = new QComboBox(this);
     instCombo_->setMinimumWidth(142);
     instCombo_->setToolTip(QStringLiteral(
-        "Layer / Track Instrument (Built-in Synth, VST3/VST2, or External MIDI Out)"));
+        "Layer / Track Sound Instrument (Built-in Synth, VST3/VST2, Node Instrument, or None)"));
     rebuildInstrumentCombo();
     topBar->addWidget(instCombo_);
 
@@ -1531,9 +1566,39 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     for (int ch = 1; ch <= 16; ++ch) {
         midiChanCombo_->addItem(QStringLiteral("Ch %1").arg(ch), ch);
     }
-    midiChanCombo_->setToolTip(QStringLiteral("MIDI Input / External MIDI Output Channel"));
+    midiChanCombo_->setToolTip(QStringLiteral("Hardware MIDI Input Channel for the Instrument"));
     midiChanCombo_->setVisible(false);
     topBar->addWidget(midiChanCombo_);
+
+    midiOutCombo_ = new QComboBox(this);
+    midiOutCombo_->setMinimumWidth(118);
+    midiOutCombo_->setToolTip(QStringLiteral(
+        "External MIDI Out (parallel): send MIDI Clip notes to hardware/loopback while the "
+        "selected instrument still plays"));
+    rebuildMidiOutCombo();
+    topBar->addWidget(midiOutCombo_);
+
+    midiOutChanCombo_ = new QComboBox(this);
+    midiOutChanCombo_->addItem(QStringLiteral("Auto"), 0);
+    for (int ch = 1; ch <= 16; ++ch) {
+        midiOutChanCombo_->addItem(QStringLiteral("Ch %1").arg(ch), ch);
+    }
+    midiOutChanCombo_->setFixedWidth(58);
+    midiOutChanCombo_->setToolTip(QStringLiteral(
+        "External MIDI Out channel (Auto = Ch 1, or Ch 10 on Drum Grid)"));
+    midiOutChanCombo_->setVisible(false);
+    topBar->addWidget(midiOutChanCombo_);
+
+    midiOutOffsetSpin_ = new QSpinBox(this);
+    midiOutOffsetSpin_->setRange(-200, 200);
+    midiOutOffsetSpin_->setSingleStep(1);
+    midiOutOffsetSpin_->setSuffix(QStringLiteral(" ms"));
+    midiOutOffsetSpin_->setFixedWidth(68);
+    midiOutOffsetSpin_->setToolTip(QStringLiteral(
+        "MIDI Out timing offset: positive delays external MIDI to match RONA audio output "
+        "(use if external sounds early); negative sends earlier (use if external sounds late)"));
+    midiOutOffsetSpin_->setVisible(false);
+    topBar->addWidget(midiOutOffsetSpin_);
 
     vstBrowseBtn_ = new QPushButton(QStringLiteral("VST…"), this);
     vstBrowseBtn_->setToolTip(QStringLiteral("Load a .vst3 or .dll VST Instrument onto this Layer"));
@@ -1565,6 +1630,14 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("Insert and connect a MIDI In module inside this clip's Node Graph"));
     routeNodeBtn_->setVisible(false);
     topBar->addWidget(routeNodeBtn_);
+
+    nodeEditorBtn_ = new QPushButton(QStringLiteral("Node Editor"), this);
+    nodeEditorBtn_->setStyleSheet(
+        QStringLiteral("background:#24203A;color:#D2B8FF;border:1px solid #5A4A8A;font-weight:600;"));
+    nodeEditorBtn_->setToolTip(QStringLiteral(
+        "Open this clip's Node Graph instrument editor (Node Instrument)"));
+    nodeEditorBtn_->setVisible(false);
+    topBar->addWidget(nodeEditorBtn_);
 
     drawModeBtn_ = new QPushButton(QStringLiteral("Draw"), this);
     drawModeBtn_->setCheckable(true);
@@ -1712,7 +1785,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
             if (!ctx_.layerInstrument.params.is_object())
                 ctx_.layerInstrument.params = core::json::object();
             ctx_.layerInstrument.params[b.key] = realVal;
-            onLayerInstrumentChanged(ctx_.layerIndex, ctx_.layerInstrument);
+            onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, ctx_.layerInstrument);
         });
     }
     macroBar_->setVisible(false);
@@ -1929,6 +2002,11 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         if (ctx_.hasClip && ctx_.clipId != 0 && onConnectNodeMidiIn)
             onConnectNodeMidiIn(ctx_.clipId);
     });
+    connect(nodeEditorBtn_, &QPushButton::clicked, this, [this] {
+        if (ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0 &&
+            onOpenNodeEditor)
+            onOpenNodeEditor(ctx_.layerIndex, ctx_.columnIndex);
+    });
     connect(visualMenuBtn_, &QPushButton::clicked, this, [this] {
         if (ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0 && onOpenVisualMenu) {
             onOpenVisualMenu(ctx_.layerIndex, ctx_.columnIndex,
@@ -1949,12 +2027,6 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
             spec.plugin_path = token.mid(4).toStdString();
             spec.plugin_name = instCombo_->itemText(index).toStdString();
             spec.state_b64.clear();
-        } else if (token.startsWith(QStringLiteral("midi_out:"))) {
-            spec.kind = "midi_out";
-            spec.plugin_path = token.mid(9).toStdString();
-            spec.plugin_name = instCombo_->itemText(index).toStdString();
-            spec.state_b64.clear();
-            if (spec.midi_channel <= 0) spec.midi_channel = (ctx_.midi.view_mode == 1) ? 10 : 1;
         } else {
             spec.kind = token.toStdString();
             spec.plugin_path.clear();
@@ -1962,13 +2034,41 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
             spec.state_b64.clear();
         }
         spec.bypass = false;
-        onLayerInstrumentChanged(ctx_.layerIndex, spec);
+        onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, spec);
     });
     connect(midiChanCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
         core::LayerInstrumentSpec spec = ctx_.layerInstrument;
         spec.midi_channel = midiChanCombo_->itemData(index).toInt();
-        onLayerInstrumentChanged(ctx_.layerIndex, spec);
+        onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, spec);
+    });
+    connect(midiOutCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+        const QString token = midiOutCombo_->itemData(index).toString();
+        core::LayerInstrumentSpec spec = ctx_.layerInstrument;
+        if (token == QStringLiteral("off")) {
+            spec.midi_out_enabled = false;
+        } else {
+            spec.midi_out_enabled = true;
+            spec.midi_out_device =
+                token == QStringLiteral("__default__") ? std::string("default")
+                                                       : token.toStdString();
+        }
+        onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, spec);
+    });
+    connect(midiOutChanCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+        core::LayerInstrumentSpec spec = ctx_.layerInstrument;
+        spec.midi_out_channel = std::clamp(midiOutChanCombo_->itemData(index).toInt(), 0, 16);
+        onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, spec);
+    });
+    connect(midiOutOffsetSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
+        if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+        const float offset = static_cast<float>(std::clamp(value, -200, 200));
+        if (std::fabs(ctx_.layerInstrument.midi_out_offset_ms - offset) < 0.001f) return;
+        core::LayerInstrumentSpec spec = ctx_.layerInstrument;
+        spec.midi_out_offset_ms = offset;
+        onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, spec);
     });
 
     connect(vstBrowseBtn_, &QPushButton::clicked, this, [this] {
@@ -2026,13 +2126,13 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         if (syncingUi_ || !ctx_.hasClip) return;
         core::MidiClipData next = ctx_.midi;
         next.grid_division = gridCombo_->itemData(idx).toInt();
-        commitDirectEdit(next, false);
+        commitDirectEdit(next, true);
     });
     connect(keyCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
         if (syncingUi_ || !ctx_.hasClip) return;
         core::MidiClipData next = ctx_.midi;
         next.scale_root = keyCombo_->itemData(idx).toInt();
-        commitDirectEdit(next, false);
+        commitDirectEdit(next, true);
         if (previewActive_) runToolPreview();
     });
     connect(scaleCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
@@ -2041,14 +2141,14 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         const int sc = scaleCombo_->itemData(idx).toInt();
         next.scale_enabled = (sc >= 0);
         if (sc >= 0) next.scale_mode = sc;
-        commitDirectEdit(next, false);
+        commitDirectEdit(next, true);
         if (previewActive_) runToolPreview();
     });
     connect(foldCheck_, &QCheckBox::toggled, this, [this](bool on) {
         if (syncingUi_ || !ctx_.hasClip) return;
         core::MidiClipData next = ctx_.midi;
         next.fold_scale = on;
-        commitDirectEdit(next, false);
+        commitDirectEdit(next, true);
     });
     connect(muteMediaCheck_, &QCheckBox::toggled, this, [this](bool on) {
         if (syncingUi_ || !ctx_.hasClip) return;
@@ -2346,17 +2446,8 @@ void MidiClipPanel::rebuildInstrumentCombo() {
     instCombo_->addItem(QStringLiteral("Poly / Acid Synth"), QStringLiteral("poly_synth"));
     instCombo_->addItem(QStringLiteral("Karplus-Strong Pluck"), QStringLiteral("karplus_strong"));
     instCombo_->addItem(QStringLiteral("Metallic Gamelan"), QStringLiteral("metallic"));
-
-    const auto midiDevs = MidiOutput::instance().devices();
-    if (midiDevs.empty()) {
-        instCombo_->addItem(QStringLiteral("External MIDI Out (Default)"),
-                            QStringLiteral("midi_out:default"));
-    } else {
-        for (const std::string& md : midiDevs) {
-            instCombo_->addItem(QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(md)),
-                                QStringLiteral("midi_out:") + QString::fromStdString(md));
-        }
-    }
+    instCombo_->addItem(QStringLiteral("Node Instrument (MIDI Layer -> Node Graph)"),
+                        QStringLiteral("node"));
 
     const auto vstList = VstHostManager::instance().availablePlugins(false);
     for (const auto& vp : vstList) {
@@ -2368,18 +2459,43 @@ void MidiClipPanel::rebuildInstrumentCombo() {
                         QStringLiteral("browse_vst"));
 }
 
+void MidiClipPanel::rebuildMidiOutCombo() {
+    const QSignalBlocker block(midiOutCombo_);
+    midiOutCombo_->clear();
+    midiOutCombo_->addItem(QStringLiteral("MIDI Out: Off"), QStringLiteral("off"));
+    midiOutCombo_->addItem(QStringLiteral("MIDI Out: Default"), QStringLiteral("__default__"));
+    for (const std::string& md : MidiOutput::instance().devices()) {
+        midiOutCombo_->addItem(QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(md)),
+                               QString::fromStdString(md));
+    }
+}
+
 void MidiClipPanel::setContext(const Context& nextCtx) {
     const bool clipChanged = (ctx_.clipId != nextCtx.clipId || ctx_.hasClip != nextCtx.hasClip);
+    const bool midiChanged = (ctx_.midi != nextCtx.midi);
+    const bool instrumentChanged = (ctx_.layerInstrument != nextCtx.layerInstrument);
+    const bool drumChanged = (ctx_.drumVoices != nextCtx.drumVoices);
+    const bool playingChanged = (ctx_.isPlaying != nextCtx.isPlaying);
+    const bool metaChanged =
+        ctx_.layerIndex != nextCtx.layerIndex || ctx_.columnIndex != nextCtx.columnIndex ||
+        ctx_.layerName != nextCtx.layerName || ctx_.clipName != nextCtx.clipName ||
+        ctx_.visualLabel != nextCtx.visualLabel ||
+        ctx_.isPureMidiClip != nextCtx.isPureMidiClip ||
+        ctx_.isNodeGraphClip != nextCtx.isNodeGraphClip ||
+        ctx_.nodeGraphHasMidiIn != nextCtx.nodeGraphHasMidiIn;
     if (clipChanged && previewActive_) {
         cancelPreview(true);
     }
     ctx_ = nextCtx;
-    syncControlsFromData();
-    syncMacroStrip();
-    canvas_->setClipState(ctx_.hasClip, ctx_.midi, previewActive_ ? &previewData_ : nullptr,
-                          ctx_.drumVoices);
-    if (clipChanged && ctx_.hasClip) {
-        canvas_->centerOnNotes();
+    if (clipChanged || midiChanged || instrumentChanged || playingChanged || metaChanged)
+        syncControlsFromData();
+    if (clipChanged || instrumentChanged || metaChanged) syncMacroStrip();
+    if (clipChanged || midiChanged || drumChanged || instrumentChanged) {
+        canvas_->setClipState(ctx_.hasClip, ctx_.midi,
+                              previewActive_ ? &previewData_ : nullptr, ctx_.drumVoices);
+        if (clipChanged && ctx_.hasClip) {
+            canvas_->centerOnNotes();
+        }
     }
 }
 
@@ -2526,7 +2642,7 @@ void MidiClipPanel::syncControlsFromData() {
         playStopBtn_->setText(ctx_.isPlaying ? QStringLiteral("■") : QStringLiteral("▶"));
     }
 
-    // Sync Layer Instrument Combo + MIDI Channel Combo
+    // Sync Layer Instrument Combo + MIDI Input/Output Controls
     {
         const QSignalBlocker b(instCombo_);
         if (ctx_.layerInstrument.kind == "vst" && !ctx_.layerInstrument.plugin_path.empty()) {
@@ -2542,18 +2658,6 @@ void MidiClipPanel::syncControlsFromData() {
                 idx = instCombo_->count() - 2;
             }
             instCombo_->setCurrentIndex(std::max(0, idx));
-        } else if (ctx_.layerInstrument.kind == "midi_out") {
-            const std::string dev =
-                ctx_.layerInstrument.plugin_path.empty() ? "default" : ctx_.layerInstrument.plugin_path;
-            const QString token = QStringLiteral("midi_out:") + QString::fromStdString(dev);
-            int idx = instCombo_->findData(token);
-            if (idx < 0) {
-                instCombo_->insertItem(instCombo_->count() - 1,
-                                       QStringLiteral("MIDI Out: %1").arg(QString::fromStdString(dev)),
-                                       token);
-                idx = instCombo_->count() - 2;
-            }
-            instCombo_->setCurrentIndex(std::max(0, idx));
         } else {
             const QString kindStr =
                 ctx_.layerInstrument.kind.empty()
@@ -2563,17 +2667,49 @@ void MidiClipPanel::syncControlsFromData() {
             instCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
         }
     }
-    const bool showChan =
-        (ctx_.layerInstrument.kind == "midi_out" || ctx_.layerInstrument.kind == "vst");
+    const bool showChan = (ctx_.layerInstrument.kind == "vst");
     midiChanCombo_->setVisible(showChan);
     if (showChan) {
         const QSignalBlocker cb(midiChanCombo_);
         const int cIdx = midiChanCombo_->findData(ctx_.layerInstrument.midi_channel);
         midiChanCombo_->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
     }
+    {
+        const QSignalBlocker b(midiOutCombo_);
+        QString token = QStringLiteral("off");
+        if (ctx_.layerInstrument.midi_out_enabled) {
+            const std::string dev = ctx_.layerInstrument.midi_out_device;
+            if (dev.empty() || dev == "default") {
+                token = QStringLiteral("__default__");
+            } else {
+                token = QString::fromStdString(dev);
+                if (midiOutCombo_->findData(token) < 0)
+                    midiOutCombo_->addItem(
+                        QStringLiteral("MIDI Out: %1").arg(token), token);
+            }
+        }
+        const int idx = midiOutCombo_->findData(token);
+        midiOutCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    {
+        const QSignalBlocker b(midiOutChanCombo_);
+        const int cIdx = midiOutChanCombo_->findData(
+            std::clamp(ctx_.layerInstrument.midi_out_channel, 0, 16));
+        midiOutChanCombo_->setCurrentIndex(cIdx >= 0 ? cIdx : 0);
+        midiOutChanCombo_->setVisible(ctx_.layerInstrument.midi_out_enabled);
+        midiOutChanCombo_->setEnabled(ctx_.layerInstrument.midi_out_enabled);
+    }
+    {
+        const QSignalBlocker b(midiOutOffsetSpin_);
+        midiOutOffsetSpin_->setValue(std::clamp(
+            static_cast<int>(std::lround(ctx_.layerInstrument.midi_out_offset_ms)), -200, 200));
+        midiOutOffsetSpin_->setVisible(ctx_.layerInstrument.midi_out_enabled);
+        midiOutOffsetSpin_->setEnabled(ctx_.layerInstrument.midi_out_enabled);
+    }
 
     vstGuiBtn_->setVisible(ctx_.layerInstrument.kind == "vst" &&
                            !ctx_.layerInstrument.plugin_path.empty());
+    nodeEditorBtn_->setVisible(ctx_.hasClip && ctx_.isNodeGraphClip);
     createClipBtn_->setVisible(!ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0);
     visualMenuBtn_->setVisible(ctx_.hasClip);
     if (ctx_.hasClip) {
@@ -2649,11 +2785,16 @@ void MidiClipPanel::syncControlsFromData() {
 }
 
 void MidiClipPanel::commitDirectEdit(const core::MidiClipData& edited, bool pushUndo) {
-    ctx_.midi = edited;
-    syncControlsFromData();
-    canvas_->setClipState(ctx_.hasClip, ctx_.midi, nullptr, ctx_.drumVoices);
+    if (pushUndo) {
+        ctx_.midi = edited;
+        syncControlsFromData();
+        canvas_->setClipState(ctx_.hasClip, ctx_.midi, nullptr, ctx_.drumVoices);
+    }
+    // For live drags (pushUndo=false) the canvas already displays the working copy and the
+    // model is updated through onCommitMidiClip. Skip the expensive full control/canvas
+    // refresh per mouse move; the release commit (pushUndo=true) performs one sync.
     if (ctx_.clipId != 0 && onCommitMidiClip) {
-        onCommitMidiClip(ctx_.clipId, ctx_.midi, pushUndo);
+        onCommitMidiClip(ctx_.clipId, pushUndo ? ctx_.midi : edited, pushUndo);
     }
 }
 

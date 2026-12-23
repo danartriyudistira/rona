@@ -69,6 +69,8 @@ std::vector<MidiClipNote> generateMidiPart(double lengthBeats, int beatsPerBar,
 struct DrumPadVoice {
     int note = 36;
     std::string name;
+
+    bool operator==(const DrumPadVoice&) const = default;
 };
 
 enum class DrumVoiceRole : uint8_t {

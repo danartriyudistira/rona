@@ -19,6 +19,7 @@ class QEvent;
 class QLabel;
 class QPushButton;
 class QSlider;
+class QSpinBox;
 
 namespace rona::ui {
 
@@ -86,11 +87,12 @@ public:
         onCommitMidiClip;
     std::function<void(uint64_t clipId, const core::MidiClipData* livePreviewOrNull)>
         onLivePreviewChanged;
-    std::function<void(int layer, const core::LayerInstrumentSpec& spec)>
+    std::function<void(int layer, int column, const core::LayerInstrumentSpec& spec)>
         onLayerInstrumentChanged;
     std::function<void(int layer)> onBrowseLayerVst;
     std::function<void(int layer)> onOpenLayerVstGui;
     std::function<void(uint64_t clipId)> onConnectNodeMidiIn;
+    std::function<void(int layer, int column)> onOpenNodeEditor;
     std::function<void(int layer, int col, const QPoint& globalPos)> onOpenVisualMenu;
     std::function<void(int layer, int pitch, float velocity, bool noteOn)> onAuditionNote;
     std::function<void(int layer, int pitch, float velocity, bool noteOn)> onComputerMidiNote;
@@ -112,6 +114,7 @@ private:
     };
 
     void rebuildInstrumentCombo();
+    void rebuildMidiOutCombo();
     void syncControlsFromData();
     void syncMacroStrip();
     void commitDirectEdit(const core::MidiClipData& edited, bool pushUndo);
@@ -152,11 +155,15 @@ private:
     QPushButton* compKeysBtn_ = nullptr;
     QComboBox* instCombo_ = nullptr;
     QComboBox* midiChanCombo_ = nullptr;
+    QComboBox* midiOutCombo_ = nullptr;
+    QComboBox* midiOutChanCombo_ = nullptr;
+    QSpinBox* midiOutOffsetSpin_ = nullptr;
     QPushButton* vstBrowseBtn_ = nullptr;
     QPushButton* vstGuiBtn_ = nullptr;
     QPushButton* createClipBtn_ = nullptr;
     QPushButton* visualMenuBtn_ = nullptr;
     QPushButton* routeNodeBtn_ = nullptr;
+    QPushButton* nodeEditorBtn_ = nullptr;
     QPushButton* drawModeBtn_ = nullptr;
     QPushButton* pianoModeBtn_ = nullptr;
     QPushButton* drumModeBtn_ = nullptr;

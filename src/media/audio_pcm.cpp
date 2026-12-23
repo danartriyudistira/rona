@@ -76,9 +76,10 @@ bool runFfmpeg(const std::string& ffmpeg, const std::string& source,
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr,
-                        &startup, &process))
+    // CREATE_NO_WINDOW only: BELOW_NORMAL_PRIORITY_CLASS makes ffmpeg (notably on recent
+    // Windows power-throttled laptops) stall with almost no CPU, leaving decode/proxy stuck.
+    if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &startup, &process))
         return false;
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD exitCode = 1;

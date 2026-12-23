@@ -1,6 +1,9 @@
 #include "core/node_graph.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <queue>
 #include <sstream>
@@ -129,11 +132,30 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
          floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f)}));
     out.push_back(visualNode(
+        "animation_transform", "Animation Transform", {{"in", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {floatParam("pos_x", "Position X", -100.0f, 100.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -100.0f, 100.0f, 0.0f),
+         floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
+         floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(visualNode(
         "blend", "Blend",
-        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture}},
+        {{"a", NodePortType::Texture}, {"b", NodePortType::Texture},
+         {"mask", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
         {choiceParam("mode", "Mode", {"normal", "add", "screen", "multiply"}, "normal"),
-         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f)}));
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         choiceParam("mask_scope", "Mask Scope", {"output", "blend"}, "output"),
+         choiceParam("mask_shape", "Mask Shape", {"none", "circle", "rect", "linear"}, "none"),
+         floatParam("mask_x", "Mask X", -100.0f, 100.0f, 0.0f),
+         floatParam("mask_y", "Mask Y", -100.0f, 100.0f, 0.0f),
+         floatParam("mask_size", "Mask Size", 0.0f, 200.0f, 50.0f),
+         floatParam("mask_feather", "Mask Feather", 0.0f, 100.0f, 20.0f),
+         floatParam("mask_angle", "Mask Angle", 0.0f, 360.0f, 0.0f),
+         boolParam("mask_invert", "Invert Mask", false),
+         choiceParam("mask_channel", "Mask Channel", {"auto", "luma", "alpha"}, "auto"),
+         choiceParam("mask_fit", "Mask Fit", {"stretch", "cover", "contain"}, "stretch")}));
     out.push_back(visualNode(
         "bright_contrast", "Bright.Contrast", {{"in", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
@@ -656,6 +678,14 @@ std::vector<NodeTypeSpec> buildNodeTypes() {
          floatParam("vel_gain", "Velocity Scale", 0.1f, 2.0f, 1.0f)}));
     out.back().category = NodeCategory::Midi;
     out.push_back(audioNode(
+        "midi_layer", "MIDI Layer", {},
+        {{"midi", NodePortType::Midi},
+         {"env", NodePortType::Float},
+         {"pitch", NodePortType::Float}},
+        {floatParam("transpose", "Transpose (st)", -24.0f, 24.0f, 0.0f),
+         floatParam("vel_gain", "Velocity Scale", 0.1f, 2.0f, 1.0f)}));
+    out.back().category = NodeCategory::Midi;
+    out.push_back(audioNode(
         "midi_clip", "Midi Clip", {},
         {{"midi", NodePortType::Midi}, {"audio", NodePortType::Audio}},
         {floatParam("length_beats", "Length (beats)", 1.0f, 64.0f, 4.0f),
@@ -1043,6 +1073,16 @@ NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
                 node.params = *params;
             else
                 node.params = json::object();
+            // Pre-scope Blend mask projects stored the old default channel "luma" and had no
+            // mask_scope key; upgrade them to the new "auto" default so shape alpha masks
+            // work immediately. New projects include mask_scope and keep explicit choices.
+            if (node.type == "blend" && node.params.is_object() &&
+                node.params.find("mask_scope") == node.params.end()) {
+                const auto channel = node.params.find("mask_channel");
+                if (channel != node.params.end() && channel->is_string() &&
+                    channel->get<std::string>() == "luma")
+                    node.params["mask_channel"] = "auto";
+            }
             if (const auto data = item.find("data"); data != item.end() && data->is_object())
                 node.data = *data;
             else
@@ -1182,6 +1222,95 @@ NodeGraph NodeGraph::createDefault() {
     return graph;
 }
 
+namespace {
+
+NodeGraphNode makeDefaultNode(uint32_t id, const char* type, float x, float y) {
+    NodeGraphNode node;
+    node.id = id;
+    node.type = type;
+    node.x = x;
+    node.y = y;
+    if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+    return node;
+}
+
+bool isMidiConsumerType(const std::string& type) {
+    return type == "synth" || type == "drum_synth" || type == "drum_player" ||
+           type == "model_d" || type == "wavetable" || type == "karplus_strong" ||
+           type == "metallic" || type == "chorder" || type == "arpeggiator" ||
+           type == "note_echo";
+}
+
+} // namespace
+
+NodeGraph createNodeInstrumentGraph() {
+    NodeGraph graph;
+    graph.nodes = {makeDefaultNode(1, "midi_layer", 60.0f, 60.0f),
+                   makeDefaultNode(2, "synth", 330.0f, 60.0f),
+                   makeDefaultNode(3, "audio_output", 600.0f, 60.0f)};
+    graph.cables = {NodeGraphCable{1, "midi", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    return graph;
+}
+
+bool ensureMidiLayerNode(NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == "midi_layer") return false;
+    }
+    float leftX = 60.0f;
+    if (!graph.nodes.empty()) {
+        float minX = graph.nodes.front().x;
+        for (const NodeGraphNode& node : graph.nodes) minX = std::min(minX, node.x);
+        leftX = std::max(20.0f, minX - 280.0f);
+    }
+    const uint32_t midiLayerId = graph.nextNodeId();
+    NodeGraphNode midiLayer = makeDefaultNode(midiLayerId, "midi_layer", leftX, 60.0f);
+
+    auto hasInputCable = [&](uint32_t nodeId, const std::string& port) {
+        return std::any_of(graph.cables.begin(), graph.cables.end(),
+                           [&](const NodeGraphCable& c) {
+                               return c.to == nodeId && c.to_port == port;
+                           });
+    };
+
+    uint32_t unconnectedConsumer = 0;
+    uint32_t anyConsumer = 0;
+    uint32_t audioOutputId = 0;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (isMidiConsumerType(node.type)) {
+            if (anyConsumer == 0) anyConsumer = node.id;
+            if (unconnectedConsumer == 0 && !hasInputCable(node.id, "in"))
+                unconnectedConsumer = node.id;
+        }
+        if (node.type == "audio_output" && audioOutputId == 0) audioOutputId = node.id;
+    }
+
+    graph.nodes.push_back(midiLayer);
+    uint32_t targetConsumer = unconnectedConsumer != 0 ? unconnectedConsumer : anyConsumer;
+    if (targetConsumer != 0) {
+        if (!hasInputCable(targetConsumer, "in"))
+            graph.cables.push_back(
+                NodeGraphCable{midiLayerId, "midi", targetConsumer, "in"});
+        if (audioOutputId == 0) {
+            const uint32_t outId = graph.nextNodeId();
+            float maxX = leftX;
+            for (const NodeGraphNode& node : graph.nodes) maxX = std::max(maxX, node.x);
+            graph.nodes.push_back(
+                makeDefaultNode(outId, "audio_output", maxX + 280.0f, 60.0f));
+            graph.cables.push_back(NodeGraphCable{targetConsumer, "out", outId, "in"});
+        }
+    } else {
+        const float synthX = leftX + 280.0f;
+        const uint32_t synthId = graph.nextNodeId();
+        graph.nodes.push_back(makeDefaultNode(synthId, "synth", synthX, 60.0f));
+        const uint32_t outId = graph.nextNodeId();
+        graph.nodes.push_back(
+            makeDefaultNode(outId, "audio_output", synthX + 280.0f, 60.0f));
+        graph.cables.push_back(NodeGraphCable{midiLayerId, "midi", synthId, "in"});
+        graph.cables.push_back(NodeGraphCable{synthId, "out", outId, "in"});
+    }
+    return true;
+}
+
 bool syncSvgDocumentsFromFiles(json& graphJson) {
     json parsed;
     json* graph = &graphJson;
@@ -1229,6 +1358,162 @@ bool syncSvgDocumentsFromFiles(json& graphJson) {
 
 namespace {
 
+bool isNodeAnimationProperty(const std::string& key) {
+    return key == "x" || key == "y" || key == "scale" || key == "rotation" ||
+           key == "opacity";
+}
+
+double nodeEasing(double u, const std::string& easing) {
+    u = std::clamp(u, 0.0, 1.0);
+    std::string kind;
+    kind.reserve(easing.size());
+    for (char c : easing) {
+        if (c == '_' || c == '-' || c == ' ') continue;
+        kind.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (kind == "linear") return u;
+    if (kind == "easing" || kind == "easein") return u * u * u;
+    if (kind == "easeout") {
+        const double inv = 1.0 - u;
+        return 1.0 - inv * inv * inv;
+    }
+    if (kind == "hold" || kind == "step" || kind == "stepped") return 0.0;
+    // "ease", "easeinout", and unknown names use a smooth cubic in-out.
+    return u < 0.5 ? 4.0 * u * u * u : 1.0 - std::pow(-2.0 * u + 2.0, 3.0) * 0.5;
+}
+
+std::string nodeEasingName(const json& keyframe, const NodeKeyframe& out) {
+    for (const char* field : {"e", "easing"}) {
+        const auto it = keyframe.find(field);
+        if (it != keyframe.end() && it->is_string()) return it->get<std::string>();
+    }
+    return out.easing;
+}
+
+} // namespace
+
+bool nodeAnimationIsProperty(const std::string& property) {
+    return isNodeAnimationProperty(property);
+}
+
+double nodeAnimationDefaultValue(const std::string& property) {
+    if (property == "scale") return 100.0;
+    if (property == "opacity") return 100.0;
+    return 0.0;
+}
+
+bool nodeAnimationActive(const NodeAnimation& animation) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (!track.keys.empty()) return true;
+    return false;
+}
+
+bool nodeAnimationHasTrack(const NodeAnimation& animation, const std::string& property) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (track.property == property && !track.keys.empty()) return true;
+    return false;
+}
+
+NodeAnimation nodeAnimationFromJson(const json& value) {
+    NodeAnimation animation;
+    if (!value.is_object()) return animation;
+    if (const auto it = value.find("duration"); it != value.end() && it->is_number())
+        animation.duration = std::clamp(it->get<double>(), 0.05, 600.0);
+    if (const auto it = value.find("loop"); it != value.end() && it->is_boolean())
+        animation.loop = it->get<bool>();
+    const auto tracksIt = value.find("tracks");
+    if (tracksIt == value.end() || !tracksIt->is_object()) return animation;
+    for (auto it = tracksIt->begin(); it != tracksIt->end(); ++it) {
+        const std::string property = it.key();
+        if (!isNodeAnimationProperty(property) || !it.value().is_array()) continue;
+        NodeAnimationTrack track;
+        track.property = property;
+        for (const json& item : it.value()) {
+            if (!item.is_object()) continue;
+            NodeKeyframe key;
+            if (const auto t = item.find("t"); t != item.end() && t->is_number())
+                key.time = t->get<double>();
+            else if (const auto t2 = item.find("time"); t2 != item.end() && t2->is_number())
+                key.time = t2->get<double>();
+            key.time = std::max(0.0, key.time);
+            if (const auto v = item.find("v"); v != item.end() && v->is_number())
+                key.value = v->get<double>();
+            else if (const auto v2 = item.find("value"); v2 != item.end() && v2->is_number())
+                key.value = v2->get<double>();
+            key.easing = nodeEasingName(item, key);
+            track.keys.push_back(std::move(key));
+        }
+        if (track.keys.empty()) continue;
+        std::stable_sort(track.keys.begin(), track.keys.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        animation.tracks.push_back(std::move(track));
+    }
+    return animation;
+}
+
+json nodeAnimationToJson(const NodeAnimation& animation) {
+    json tracks = json::object();
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        std::vector<NodeKeyframe> sorted = track.keys;
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        json keys = json::array();
+        for (const NodeKeyframe& key : sorted)
+            keys.push_back(json{{"t", key.time}, {"v", key.value}, {"e", key.easing}});
+        tracks[track.property] = std::move(keys);
+    }
+    if (tracks.empty()) return json::object();
+    return json{{"duration", std::clamp(animation.duration, 0.05, 600.0)},
+                {"loop", animation.loop},
+                {"tracks", std::move(tracks)}};
+}
+
+NodeAnimationValues evaluateNodeAnimation(const NodeAnimation& animation, double time) {
+    NodeAnimationValues values;
+    if (!nodeAnimationActive(animation)) return values;
+    const double duration = animation.duration > 0.001 ? animation.duration : 2.0;
+    double t = time;
+    if (animation.loop) {
+        t = std::fmod(t, duration);
+        if (t < 0.0) t += duration;
+    } else {
+        t = std::clamp(t, 0.0, duration);
+    }
+
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        // Keys are normally sorted, but tolerate unsorted edits while a keyframe is dragged.
+        const NodeKeyframe* prev = nullptr;
+        const NodeKeyframe* next = nullptr;
+        const NodeKeyframe* earliest = &track.keys.front();
+        for (const NodeKeyframe& key : track.keys) {
+            if (key.time < earliest->time) earliest = &key;
+            if (key.time <= t && (!prev || key.time >= prev->time)) prev = &key;
+            if (key.time > t && (!next || key.time < next->time)) next = &key;
+        }
+        const NodeKeyframe* from = prev ? prev : earliest;
+        double numeric = from ? from->value : 0.0;
+        if (from && next && next->time > from->time) {
+            const double eased =
+                nodeEasing((t - from->time) / (next->time - from->time), from->easing);
+            numeric = from->value + (next->value - from->value) * eased;
+        }
+        if (track.property == "x") values.x = numeric;
+        else if (track.property == "y") values.y = numeric;
+        else if (track.property == "scale") values.scale = numeric;
+        else if (track.property == "rotation") values.rotation = numeric;
+        else if (track.property == "opacity") values.opacity = numeric;
+    }
+    return values;
+}
+
+namespace {
+
 bool paramIsStaticSpeed(const json& params, const char* key) {
     const auto it = params.find(key);
     return it == params.end() || !it->is_number() || it->get<float>() <= 0.0001f;
@@ -1240,7 +1525,8 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
     for (const NodeGraphNode& node : graph.nodes) {
         const json& params = node.params;
         if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
-            node.type == "audio_noise" || node.type == "midi_in" || node.type == "midi_clip" ||
+            node.type == "audio_noise" || node.type == "midi_in" ||
+            node.type == "midi_layer" || node.type == "midi_clip" ||
             node.type == "sequencer" ||
             node.type == "drum_sequencer" || node.type == "drum_player" ||
             node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
@@ -1257,6 +1543,15 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
             node.type == "testcard" || node.type == "image" || node.type == "blend" ||
             node.type == "transform" || node.type == "color_map" || node.type == "output" ||
             node.type == "frame") {
+            continue;
+        }
+        if (node.type == "animation_transform") {
+            if (node.data.is_object()) {
+                const auto animIt = node.data.find("animation");
+                if (animIt != node.data.end() &&
+                    nodeAnimationActive(nodeAnimationFromJson(*animIt)))
+                    return false;
+            }
             continue;
         }
         if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {

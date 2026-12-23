@@ -104,6 +104,9 @@ add_library(rona-audio STATIC
     src/media/audio_stretch.cpp
     src/media/audio_cache.cpp
     src/media/audio_fft.cpp
+    src/media/audio_peaks.cpp
+    src/media/audio_analysis.cpp
+    src/media/audio_warp.cpp
 )
 target_include_directories(rona-audio PUBLIC src)
 target_link_libraries(rona-audio PUBLIC rona-bungee rona-pffft)
@@ -131,14 +134,16 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/platform/paths.cpp
     src/platform/preferences.cpp
     src/platform/preferences.h
-    src/platform/plugin_manager.cpp
-    src/platform/plugin_manager.h
     src/platform/midi_output.cpp
     src/platform/midi_output.h
     src/platform/midi_input.cpp
     src/platform/midi_input.h
     src/platform/external_control.cpp
     src/platform/external_control.h
+    src/platform/dashboard_server.cpp
+    src/platform/dashboard_server.h
+    src/platform/resolume_link.cpp
+    src/platform/resolume_link.h
     src/platform/asio_backend.cpp
     src/platform/asio_backend.h
     src/platform/mcp_server.cpp
@@ -169,10 +174,14 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/render/hypercube.cpp
     src/render/hypercube.h
     src/media/proxy.cpp
+    src/ui/audio_clip_panel.cpp
+    src/ui/audio_clip_panel.h
     src/ui/clip_cell.cpp
     src/ui/code_editor.cpp
     src/ui/code_editor.h
     src/ui/column_header.cpp
+    src/ui/dashboard_panel.cpp
+    src/ui/dashboard_panel.h
     src/ui/icon_button.cpp
     src/ui/layer_strip.cpp
     src/ui/mini_fader.cpp
@@ -255,6 +264,8 @@ add_library(rona-core STATIC
     src/core/source_size.cpp
     src/core/types.cpp
     src/core/model.cpp
+    src/core/dashboard.cpp
+    src/core/resolume_osc.cpp
     src/core/modulation.cpp
     src/core/midi_clip_tools.cpp
     src/core/midi_file.cpp
@@ -326,13 +337,6 @@ elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
                 "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
         COMMENT "Copying Rona assets next to rona.exe")
 
-    if(EXISTS "${CMAKE_SOURCE_DIR}/installer/plugins")
-        add_custom_command(TARGET rona POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    "${CMAKE_SOURCE_DIR}/installer/plugins"
-                    "$<TARGET_FILE_DIR:rona>/plugins"
-            COMMENT "Staging bundled plugin cache next to rona.exe")
-    endif()
     if(EXISTS "${CMAKE_SOURCE_DIR}/vendor/ffmpeg/ffmpeg.exe")
         add_custom_command(TARGET rona POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -352,8 +356,8 @@ elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
         message(WARNING "vendor/obs/qt missing; run scripts/bootstrap-obs.ps1")
     endif()
 
-    # OBS's Qt runtime ships platform/image plugins but not the TLS backend. Rona's
-    # plugin downloader needs it, so deploy Schannel (system TLS, no OpenSSL DLLs).
+    # OBS's Qt runtime ships platform/image plugins but not the TLS backend. Deploy
+    # Schannel (system TLS, no OpenSSL DLLs) for Qt HTTPS networking.
     if(WIN32)
         get_target_property(_rona_qmake Qt6::qmake IMPORTED_LOCATION)
         if(_rona_qmake)
