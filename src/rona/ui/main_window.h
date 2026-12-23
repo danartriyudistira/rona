@@ -555,6 +555,8 @@ private:
     /// number of beats from In so the loop duration follows the project tempo.
     bool trimBpmSnap_ = true;
     double trimSnapBeats_ = 1.0; ///< grid step in beats (4 = bar, 1 = beat, 0.5, 0.25)
+    /// Monitor swap chains are paused while the composition is the cached idle black frame.
+    bool displaysPaused_ = false;
     QDoubleSpinBox* clipInSpin_ = nullptr;
     QDoubleSpinBox* clipOutSpin_ = nullptr;
     QDoubleSpinBox* clipCueSpin_ = nullptr;

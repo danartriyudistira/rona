@@ -6684,6 +6684,8 @@ void MainWindow::tick() {
     int activeCount = 0;
     int queuedCount = 0;
     bool triggeredNow = false;
+    bool previewActive = false;
+    bool keepDisplaysAwake = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -6774,6 +6776,8 @@ void MainWindow::tick() {
         }
 
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+        previewActive = mix_.preview.clip.has_value();
+        keepDisplaysAwake = mix_.studioMode && mix_.program.valid;
     }
 
     // UI widget updates, stylesheet parsing, and zlib PNG thumbnail compression run OUTSIDE
@@ -6860,6 +6864,24 @@ void MainWindow::tick() {
     // the transport button itself). `activeCount` was computed under the tick lock above,
     // so avoid taking mix_.mutex a second time just to recount layers.
     updateTransportButtons(activeCount > 0);
+#if defined(RONA_HAVE_OBS)
+    {
+        // Pause the libobs monitor swap chains while the composition canvas is the cached
+        // empty black frame: no GPU presents, no CoreAnimation commits on macOS. Any active
+        // or queued clip, preview selection or Studio program resumes them on the next tick.
+        const bool visualActive =
+            activeCount > 0 || queuedCount > 0 || previewActive || keepDisplaysAwake ||
+            !render::compositionCanvasIdle();
+        const bool wantPaused = !visualActive;
+        if (wantPaused != displaysPaused_) {
+            displaysPaused_ = wantPaused;
+            for (PreviewDisplay* display : {clipPreview_, preview_})
+                if (display) display->setDisplayPaused(wantPaused);
+            for (OutputWindow* output : outputs_)
+                if (output && output->display()) output->display()->setDisplayPaused(wantPaused);
+        }
+    }
+#endif
     if (gotThumbs && clipPanelVisible() && lastCell_) {
         // The cards and the top strip show a still; pick up the capture once it exists.
         QTimer::singleShot(60, this, [this] {

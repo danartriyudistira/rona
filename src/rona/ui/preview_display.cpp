@@ -86,8 +86,15 @@ void PreviewDisplay::showEvent(QShowEvent* event) {
     if (display_) {
         obs_display_resize(display_, static_cast<uint32_t>(viewW_),
                            static_cast<uint32_t>(viewH_));
-        obs_display_set_enabled(display_, true);
+        obs_display_set_enabled(display_, !displayPaused_);
     }
+#endif
+}
+
+void PreviewDisplay::setDisplayPaused(bool paused) {
+    displayPaused_ = paused;
+#if defined(RONA_HAVE_OBS)
+    if (display_) obs_display_set_enabled(display_, !paused);
 #endif
 }
 
@@ -250,7 +257,7 @@ void PreviewDisplay::restartDisplay() {
     if (display_) {
         obs_display_resize(display_, static_cast<uint32_t>(viewW_),
                            static_cast<uint32_t>(viewH_));
-        obs_display_set_enabled(display_, true);
+        obs_display_set_enabled(display_, !displayPaused_);
     }
 #endif
 }

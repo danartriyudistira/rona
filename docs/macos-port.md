@@ -163,3 +163,15 @@ Dependencies are staged under `vendor/` (git-ignored):
   avoiding repeated QMainWindow/QDockArea layout passes on macOS. Measured Release idle CPU
   dropped from ~30% to ~11% of one core (CLI measurement), packaged app idle from ~30% to
   ~19-24% depending on window focus.
+
+### Idle monitor pause (second perf pass)
+
+- `compositionCanvasIdle()` in `composition_source.{h,cpp}` reports when the composition
+  canvas is the cached empty black frame.
+- `MainWindow::tick()` keeps every monitor `PreviewDisplay` (preview, composition and
+  output windows) awake while a clip is active/queued, a preview clip is selected, Studio
+  program is valid, or the canvas is not idle; otherwise it calls
+  `PreviewDisplay::setDisplayPaused(true)` which disables the libobs display swap chain.
+  Re-syncing every tick prevents the dock-move race that previously left a monitor black.
+- Result on Apple M1: packaged `Rona.app` idle CPU dropped from ~30% (pre-fix baseline) to
+  **~9% of one core**; Syphon stops republishing idle frames (frame counter stays at 1).

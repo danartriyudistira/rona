@@ -90,6 +90,11 @@ public:
     /// Recreate the libobs swap chain after a layout change moved the widget. A stale
     /// display keeps its old window size and renders clipped/offset frames.
     void restartDisplay();
+    /// Pause/resume presenting the libobs swap chain while the composition is idle.
+    /// MainWindow re-syncs this state every UI tick (active clips, preview selection or
+    /// Studio program), so a dock move can never leave an active monitor black.
+    void setDisplayPaused(bool paused);
+    bool displayPaused() const { return displayPaused_; }
 
     /// Called when the fit mode changes (the header label follows it).
     using FitModeCallback = std::function<void()>;
@@ -140,6 +145,7 @@ private:
     void sendKey(QKeyEvent* event, bool up);
 
     obs_display* display_ = nullptr;
+    bool displayPaused_ = false;
     void* source_ = nullptr;
     void* interaction_ = nullptr;
     bool interactionFitted_ = true;

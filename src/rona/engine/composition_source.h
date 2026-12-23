@@ -39,6 +39,9 @@ enum class CanvasKind { Composition = 0, Program = 1, Selection = 2 };
 /// `region` inside a `viewW x viewH` view. Returns false when there is nothing to show.
 bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind);
+/// True while the composition canvas is the cached empty black frame (nothing active).
+/// Monitors use it to pause their swap chains and CoreAnimation commits while idle.
+bool compositionCanvasIdle();
 
 /// Renders a single live OBS source (e.g. a browser page) fitted into `region` inside a
 /// `viewW x viewH` view. Used by the interactive window, which shows the source itself

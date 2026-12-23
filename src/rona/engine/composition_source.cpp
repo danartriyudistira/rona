@@ -3725,6 +3725,11 @@ void queueSilenceClip(uint64_t clipId) {
     g_mix->pendingSilenceClips.push_back(clipId);
 }
 
+bool compositionCanvasIdle() {
+    CompositionStub* ctx = primaryContext();
+    return ctx && ctx->canvasFrameValid && ctx->canvasIdleCached && ctx->canvasOutput != nullptr;
+}
+
 bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind) {
 #if defined(RONA_HAVE_OBS)
