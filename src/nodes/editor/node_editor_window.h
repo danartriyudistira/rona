@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <QDialog>
+#include <QImage>
 #include <QPointF>
 
 #include "nodes/core/node_graph.h"
@@ -36,6 +37,10 @@ public:
     using OutputChangeCallback = std::function<void(int width, int height, const QString& format)>;
     void setOnChanged(ChangeCallback callback);
     void setOnOutputChanged(OutputChangeCallback callback);
+    /// Optional preview provider for media.video/media.audio/media_clip node cards.
+    /// Arguments: asset path, audio lane flag. Returns an image scaled by the editor.
+    using MediaPreviewProvider = std::function<QImage(const std::string&, bool)>;
+    void setMediaPreviewProvider(MediaPreviewProvider provider);
     /// Visual output resolution/format shown in the editor (persisted into the clip's
     /// `rona_nodes` source settings as `width`, `height` and `output_format`).
     void setOutputConfig(int width, int height, const QString& format = QString());
@@ -103,6 +108,7 @@ private:
     QDialog* animationDialog_ = nullptr;
     ChangeCallback onChanged_;
     OutputChangeCallback onOutputChanged_;
+    MediaPreviewProvider mediaPreviewProvider_;
 
     std::deque<core::NodeGraph> undoStack_;
     std::deque<core::NodeGraph> redoStack_;

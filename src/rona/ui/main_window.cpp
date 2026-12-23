@@ -12159,6 +12159,28 @@ void MainWindow::openNodeEditor(int layer, int column) {
     editor->setAttribute(Qt::WA_DeleteOnClose);
     nodeEditor_ = editor;
     nodeEditorClipId_ = clipId;
+    editor->setMediaPreviewProvider([this, clipId](const std::string& asset, bool audio) {
+        if (asset.empty()) return QImage();
+        if (audio) {
+            const QString name = QFileInfo(QString::fromStdString(asset)).fileName();
+            const QColor waveColor = ui::themedColor("#D8D8DE");
+            return waveformPixmap(name, 160, 90, waveColor).toImage();
+        }
+        const auto thumb = thumbs_.find(clipId);
+        if (thumb != thumbs_.end() && !thumb->second.isNull())
+            return thumb->second.toImage();
+        QImage fallback(160, 90, QImage::Format_ARGB32_Premultiplied);
+        fallback.fill(ui::themedColor("#101314"));
+        QPainter painter(&fallback);
+        painter.setPen(ui::themedColor("#8A9097"));
+        QFont font = painter.font();
+        font.setPixelSize(10);
+        painter.setFont(font);
+        painter.drawText(fallback.rect().adjusted(6, 6, -6, -6),
+                         Qt::AlignCenter | Qt::TextWordWrap,
+                         QFileInfo(QString::fromStdString(asset)).fileName());
+        return fallback;
+    });
     if (!clipGraphMode) {
         editor->setOnOutputChanged(
             [this, clipId](int width, int height, const QString& format) {

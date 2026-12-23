@@ -153,6 +153,7 @@ void fillNodeData(NodeGraphNode& node, const Clip& clip, const json& source) {
     node.data["cue_points"] = clip.cue_points;
     node.data["audio_edit"] = clip.audio_edit;
     node.data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
+    node.data["view"] = true; // show the media preview card in the Node Editor by default
 }
 
 void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {

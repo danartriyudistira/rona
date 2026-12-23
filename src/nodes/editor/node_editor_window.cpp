@@ -820,6 +820,12 @@ public:
     }
     int errorCount() const { return static_cast<int>(nodeErrors_.size()); }
     int previewCount() const { return static_cast<int>(nodeThumbs_.size()); }
+    void setMediaPreviewProvider(std::function<QImage(const std::string&, bool)> provider) {
+        mediaPreviewProvider = std::move(provider);
+        ++cardCacheRev_;
+        previewsDirty_ = true;
+        tickPreviews();
+    }
     void refreshPreviewsNow() {
         ++cardCacheRev_;
         previewsDirty_ = true;
@@ -2741,9 +2747,25 @@ private:
             constexpr int kPreviewH = 90;
             QImage finalOutput;
             std::unordered_map<uint32_t, QImage> images;
-            if (render::renderNodeGraphPreview(cachedCompiled_, cardCacheRev_, previewPhase_,
-                                               previewPhase_ * 2.0, kPreviewW, kPreviewH,
-                                               finalOutput, images)) {
+            const bool rendered = render::renderNodeGraphPreview(
+                cachedCompiled_, cardCacheRev_, previewPhase_, previewPhase_ * 2.0, kPreviewW,
+                kPreviewH, finalOutput, images);
+            if (mediaPreviewProvider) {
+                for (const core::NodeGraphNode& node : cachedCompiled_.graph.nodes) {
+                    const bool audio = node.type == "media.audio";
+                    const bool media = audio || node.type == "media.video" ||
+                                       node.type == "media_clip";
+                    if (!media || !node.params.is_object()) continue;
+                    const std::string asset = node.params.value("asset", std::string());
+                    if (asset.empty()) continue;
+                    QImage preview = mediaPreviewProvider(asset, audio);
+                    if (!preview.isNull())
+                        images[node.id] =
+                            preview.scaled(kPreviewW, kPreviewH, Qt::KeepAspectRatioByExpanding,
+                                           Qt::SmoothTransformation);
+                }
+            }
+            if (rendered) {
                 nodeThumbs_.swap(images);
                 previewsDirty_ = false;
                 update();
@@ -4217,7 +4239,10 @@ private:
                     painter.setBrush(Qt::NoBrush);
                     painter.drawRect(frameRect);
                     const auto thumbIt = nodeThumbs_.find(node.id);
-                    if (!bypass && spec->domain == core::NodeDomain::Visual &&
+                    const bool mediaPreview = node.type == "media.audio" ||
+                                              node.type == "media.video" ||
+                                              node.type == "media_clip";
+                    if (!bypass && (spec->domain == core::NodeDomain::Visual || mediaPreview) &&
                         thumbIt != nodeThumbs_.end() && !thumbIt->second.isNull()) {
                         painter.drawImage(viewRect, thumbIt->second);
                     } else {
@@ -4408,6 +4433,7 @@ private:
     core::CompiledGraph cachedCompiled_;
     std::unordered_map<uint32_t, CachedNodeCard> cardCache_;
     std::unordered_map<uint32_t, QImage> nodeThumbs_;
+    std::function<QImage(const std::string&, bool)> mediaPreviewProvider;
     std::unordered_map<QString, QImage> imageFileCache_;
     std::unordered_map<uint32_t, QString> nodeErrors_;
     std::unordered_set<size_t> invalidCables_;
@@ -6315,6 +6341,11 @@ void NodeEditorWindow::setOnOutputChanged(OutputChangeCallback callback) {
     onOutputChanged_ = std::move(callback);
 }
 
+void NodeEditorWindow::setMediaPreviewProvider(MediaPreviewProvider provider) {
+    mediaPreviewProvider_ = std::move(provider);
+    if (canvas_) canvas_->setMediaPreviewProvider(mediaPreviewProvider_);
+}
+
 void NodeEditorWindow::setOutputConfig(int width, int height, const QString& format) {
     syncOutputControls(width, height, format);
 }
@@ -6527,6 +6558,33 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
         if (!spec) continue;
 
+        // Node Editor drop replaces the existing media node of that lane instead of adding
+        // a second one that the single-lane runtime would ignore.
+        core::NodeGraphNode* existing = nullptr;
+        for (core::NodeGraphNode& candidate : canvas_->graph().nodes)
+            if (candidate.type == type.toStdString()) {
+                existing = &candidate;
+                break;
+            }
+        if (existing) {
+            existing->params["asset"] = path.toStdString();
+            if (audio) existing->params["muted"] = false;
+            if (!existing->data.is_object()) existing->data = core::json::object();
+            existing->data["source"] = core::json{
+                {"type", "obs"},
+                {"id", "ffmpeg_source"},
+                {"settings", core::json{{"is_local_file", true},
+                                        {"local_file", path.toStdString()},
+                                        {"looping", true},
+                                        {"clear_on_media_end", false}}}};
+            if (audio) existing->data["audio_edit"] = core::json::object();
+            existing->data["view"] = true;
+            lastId = existing->id;
+            ++placed;
+            rememberNodeType(type);
+            continue;
+        }
+
         core::NodeGraphNode node;
         node.id = canvas_->graph().nextNodeId();
         node.type = type.toStdString();
@@ -6543,7 +6601,8 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
                                             core::json{{"is_local_file", true},
                                                        {"local_file", path.toStdString()},
                                                        {"looping", true},
-                                                       {"clear_on_media_end", false}}}}}};
+                                                       {"clear_on_media_end", false}}}}},
+                                {"view", true}};
         const uint32_t id = node.id;
         canvas_->graph().nodes.push_back(std::move(node));
 
