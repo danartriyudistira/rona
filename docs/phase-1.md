@@ -3877,7 +3877,7 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
 
 ## Video trim BPM snap & tight loop repeats
 
-- Clip → Transport now has a **BPM Snap** toggle + grid selector (`1/4`, `1/2`, `1 beat`,
+- Clip → Transport now has a **BPM Snap** toggle + grid selector (`1/32`, `1/16`, `1/8`, `1/4`, `1/2`, `1 beat`,
   `2 beats`, `1 bar`). With snap on (default), dragging **In** snaps to the beat grid and
   dragging **Out** snaps to a whole number of beats measured from In, so the loop duration
   is always an exact number of beats at the current project BPM (hold Alt to bypass).
