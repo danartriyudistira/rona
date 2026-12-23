@@ -1,0 +1,779 @@
+#include "nodes/core/node_graph.h"
+#include "nodes/core/node_registry.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <queue>
+#include <sstream>
+#include <unordered_set>
+
+namespace rona::core {
+namespace {
+
+
+float jsonFloat(const json& object, const char* key, float fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number()) return fallback;
+    return it->get<float>();
+}
+
+std::string jsonString(const json& object, const char* key, const std::string& fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_string()) return fallback;
+    return it->get<std::string>();
+}
+
+uint32_t jsonUInt(const json& object, const char* key, uint32_t fallback) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer()) return fallback;
+    const long long value = it->get<long long>();
+    return value > 0 ? static_cast<uint32_t>(value) : fallback;
+}
+
+} // namespace
+
+const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
+    return NodeRegistry::instance().specs();
+}
+
+const NodeTypeSpec* findNodeType(const std::string& type) {
+    return NodeRegistry::instance().find(type);
+}
+
+const char* nodeCategoryLabel(NodeCategory category) {
+    switch (category) {
+        case NodeCategory::VisualSource: return "VIS";
+        case NodeCategory::VisualEffect: return "VFX";
+        case NodeCategory::AudioInstrument: return "INST";
+        case NodeCategory::AudioEffect: return "AFX";
+        case NodeCategory::Utility: return "UTIL";
+        case NodeCategory::Midi: return "MIDI";
+    }
+    return "VIS";
+}
+
+json defaultParams(const NodeTypeSpec& spec) {
+    json params = json::object();
+    for (const NodeParamSpec& param : spec.params) {
+        switch (param.type) {
+            case NodeParamSpec::Type::Float: params[param.key] = param.default_value; break;
+            case NodeParamSpec::Type::Color:
+            case NodeParamSpec::Type::Choice: params[param.key] = param.default_text; break;
+            case NodeParamSpec::Type::Bool: params[param.key] = param.default_bool; break;
+            case NodeParamSpec::Type::Text: params[param.key] = param.default_text; break;
+        }
+    }
+    return params;
+}
+
+NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
+    NodeGraph graph;
+    if (error) error->clear();
+    if (!value.is_object()) {
+        if (error) *error = "graph must be an object";
+        return graph;
+    }
+    if (const auto it = value.find("version"); it != value.end() && it->is_number_integer())
+        graph.version = it->get<int>();
+    if (const auto it = value.find("nodes"); it != value.end() && it->is_array()) {
+        for (const json& item : *it) {
+            if (!item.is_object()) continue;
+            NodeGraphNode node;
+            node.id = jsonUInt(item, "id", 0);
+            node.type = jsonString(item, "type", std::string());
+            // Projects saved while the node was called "typography" keep working.
+            if (node.type == "typography") node.type = "text";
+            if (node.type == "drumsequencer") node.type = "drum_sequencer";
+            if (node.type == "drumplayer") node.type = "drum_player";
+            if (node.type == "euclideansequencer") node.type = "euclidean_sequencer";
+            if (node.type == "m185sequencer") node.type = "m185_sequencer";
+            if (node.type == "karplusstrong") node.type = "karplus_strong";
+            if (node.type == "modeld") node.type = "model_d";
+            if (node.type == "livegranulator") node.type = "granulator";
+            if (node.type == "freeverb") node.type = "reverb";
+            if (node.type == "multitapdelay") node.type = "multitap_delay";
+            node.x = jsonFloat(item, "x", 0.0f);
+            node.y = jsonFloat(item, "y", 0.0f);
+            node.width = jsonFloat(item, "width", 0.0f);
+            node.height = jsonFloat(item, "height", 0.0f);
+            if (const auto params = item.find("params");
+                params != item.end() && params->is_object())
+                node.params = *params;
+            else
+                node.params = json::object();
+            // Pre-scope Blend mask projects stored the old default channel "luma" and had no
+            // mask_scope key; upgrade them to the new "auto" default so shape alpha masks
+            // work immediately. New projects include mask_scope and keep explicit choices.
+            if (node.type == "blend" && node.params.is_object() &&
+                node.params.find("mask_scope") == node.params.end()) {
+                const auto channel = node.params.find("mask_channel");
+                if (channel != node.params.end() && channel->is_string() &&
+                    channel->get<std::string>() == "luma")
+                    node.params["mask_channel"] = "auto";
+            }
+            if (const auto data = item.find("data"); data != item.end() && data->is_object())
+                node.data = *data;
+            else
+                node.data = json::object();
+            if (const NodeTypeSpec* spec = findNodeType(node.type)) {
+                const json defaults = defaultParams(*spec);
+                for (const NodeParamSpec& param : spec->params) {
+                    if (!node.params.contains(param.key) && defaults.contains(param.key))
+                        node.params[param.key] = defaults[param.key];
+                }
+            }
+            if (node.id != 0 && !node.type.empty()) graph.nodes.push_back(std::move(node));
+        }
+    }
+    if (const auto items = value.find("exposed"); items != value.end() && items->is_array()) {
+        for (const json& item : *items) {
+            if (!item.is_object()) continue;
+            NodeGraphExposed entry;
+            entry.node = jsonUInt(item, "node", 0);
+            entry.key = jsonString(item, "key", std::string());
+            if (entry.node == 0 || entry.key.empty()) continue;
+            // Drop references to nodes or parameters that no longer exist.
+            const NodeGraphNode* node = graph.findNode(entry.node);
+            if (!node) continue;
+            const NodeTypeSpec* spec = findNodeType(node->type);
+            bool known = false;
+            if (spec)
+                for (const NodeParamSpec& param : spec->params)
+                    if (param.key == entry.key) known = true;
+            if (!known) continue;
+            graph.exposed.push_back(std::move(entry));
+        }
+    }
+    if (const auto view = value.find("view"); view != value.end() && view->is_object()) {
+        graph.view.pan_x = jsonFloat(*view, "pan_x", 0.0f);
+        graph.view.pan_y = jsonFloat(*view, "pan_y", 0.0f);
+        graph.view.zoom = std::clamp(jsonFloat(*view, "zoom", 1.0f), 0.25f, 2.5f);
+    }
+    if (const auto it = value.find("cables"); it != value.end() && it->is_array()) {
+        for (const json& item : *it) {
+            if (!item.is_object()) continue;
+            NodeGraphCable cable;
+            cable.from = jsonUInt(item, "from", 0);
+            cable.from_port = jsonString(item, "from_port", std::string());
+            cable.to = jsonUInt(item, "to", 0);
+            cable.to_port = jsonString(item, "to_port", std::string());
+            if (cable.from != 0 && cable.to != 0) graph.cables.push_back(std::move(cable));
+        }
+    }
+    return graph;
+}
+
+bool NodeGraph::isExposed(uint32_t node, const std::string& key) const {
+    for (const NodeGraphExposed& entry : exposed)
+        if (entry.node == node && entry.key == key) return true;
+    return false;
+}
+
+void NodeGraph::setExposed(uint32_t node, const std::string& key, bool expose) {
+    if (node == 0 || key.empty()) return;
+    if (expose) {
+        if (!isExposed(node, key)) exposed.push_back(NodeGraphExposed{node, key});
+        return;
+    }
+    exposed.erase(std::remove_if(exposed.begin(), exposed.end(),
+                                 [&](const NodeGraphExposed& entry) {
+                                     return entry.node == node && entry.key == key;
+                                 }),
+                  exposed.end());
+}
+
+json NodeGraph::toJson() const {
+    json nodesJson = json::array();
+    for (const NodeGraphNode& node : nodes) {
+        nodesJson.push_back(json{{"id", node.id},
+                                 {"type", node.type},
+                                 {"x", node.x},
+                                 {"y", node.y},
+                                 {"width", node.width},
+                                 {"height", node.height},
+                                 {"params", node.params},
+                                 {"data", node.data}});
+    }
+    json cablesJson = json::array();
+    for (const NodeGraphCable& cable : cables) {
+        cablesJson.push_back(json{{"from", cable.from},
+                                  {"from_port", cable.from_port},
+                                  {"to", cable.to},
+                                  {"to_port", cable.to_port}});
+    }
+    json exposedJson = json::array();
+    for (const NodeGraphExposed& entry : exposed)
+        exposedJson.push_back(json{{"node", entry.node}, {"key", entry.key}});
+    json viewJson = json{{"pan_x", view.pan_x},
+                         {"pan_y", view.pan_y},
+                         {"zoom", view.zoom}};
+    return json{{"version", version},
+                {"nodes", nodesJson},
+                {"cables", cablesJson},
+                {"exposed", std::move(exposedJson)},
+                {"view", std::move(viewJson)}};
+}
+
+const NodeGraphNode* NodeGraph::findNode(uint32_t id) const {
+    for (const NodeGraphNode& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
+NodeGraphNode* NodeGraph::findNode(uint32_t id) {
+    for (NodeGraphNode& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
+uint32_t NodeGraph::nextNodeId() const {
+    uint32_t maxId = 0;
+    for (const NodeGraphNode& node : nodes) maxId = std::max(maxId, node.id);
+    return maxId + 1;
+}
+
+NodeGraph NodeGraph::createDefault() {
+    NodeGraph graph;
+    NodeGraphNode solid;
+    solid.id = 1;
+    solid.type = "solid";
+    solid.x = 80.0f;
+    solid.y = 80.0f;
+    solid.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    output.x = 400.0f;
+    output.y = 120.0f;
+    graph.nodes = {solid, output};
+    graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    return graph;
+}
+
+namespace {
+
+NodeGraphNode makeDefaultNode(uint32_t id, const char* type, float x, float y) {
+    NodeGraphNode node;
+    node.id = id;
+    node.type = type;
+    node.x = x;
+    node.y = y;
+    if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+    return node;
+}
+
+bool isMidiConsumerType(const std::string& type) {
+    return type == "synth" || type == "drum_synth" || type == "drum_player" ||
+           type == "model_d" || type == "wavetable" || type == "karplus_strong" ||
+           type == "metallic" || type == "chorder" || type == "arpeggiator" ||
+           type == "note_echo";
+}
+
+} // namespace
+
+NodeGraph createNodeInstrumentGraph() {
+    NodeGraph graph;
+    graph.nodes = {makeDefaultNode(1, "midi_layer", 60.0f, 60.0f),
+                   makeDefaultNode(2, "synth", 330.0f, 60.0f),
+                   makeDefaultNode(3, "audio_output", 600.0f, 60.0f)};
+    graph.cables = {NodeGraphCable{1, "midi", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    return graph;
+}
+
+bool ensureMidiLayerNode(NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == "midi_layer") return false;
+    }
+    float leftX = 60.0f;
+    if (!graph.nodes.empty()) {
+        float minX = graph.nodes.front().x;
+        for (const NodeGraphNode& node : graph.nodes) minX = std::min(minX, node.x);
+        leftX = std::max(20.0f, minX - 280.0f);
+    }
+    const uint32_t midiLayerId = graph.nextNodeId();
+    NodeGraphNode midiLayer = makeDefaultNode(midiLayerId, "midi_layer", leftX, 60.0f);
+
+    auto hasInputCable = [&](uint32_t nodeId, const std::string& port) {
+        return std::any_of(graph.cables.begin(), graph.cables.end(),
+                           [&](const NodeGraphCable& c) {
+                               return c.to == nodeId && c.to_port == port;
+                           });
+    };
+
+    uint32_t unconnectedConsumer = 0;
+    uint32_t anyConsumer = 0;
+    uint32_t audioOutputId = 0;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (isMidiConsumerType(node.type)) {
+            if (anyConsumer == 0) anyConsumer = node.id;
+            if (unconnectedConsumer == 0 && !hasInputCable(node.id, "in"))
+                unconnectedConsumer = node.id;
+        }
+        if (node.type == "audio_output" && audioOutputId == 0) audioOutputId = node.id;
+    }
+
+    graph.nodes.push_back(midiLayer);
+    uint32_t targetConsumer = unconnectedConsumer != 0 ? unconnectedConsumer : anyConsumer;
+    if (targetConsumer != 0) {
+        if (!hasInputCable(targetConsumer, "in"))
+            graph.cables.push_back(
+                NodeGraphCable{midiLayerId, "midi", targetConsumer, "in"});
+        if (audioOutputId == 0) {
+            const uint32_t outId = graph.nextNodeId();
+            float maxX = leftX;
+            for (const NodeGraphNode& node : graph.nodes) maxX = std::max(maxX, node.x);
+            graph.nodes.push_back(
+                makeDefaultNode(outId, "audio_output", maxX + 280.0f, 60.0f));
+            graph.cables.push_back(NodeGraphCable{targetConsumer, "out", outId, "in"});
+        }
+    } else {
+        const float synthX = leftX + 280.0f;
+        const uint32_t synthId = graph.nextNodeId();
+        graph.nodes.push_back(makeDefaultNode(synthId, "synth", synthX, 60.0f));
+        const uint32_t outId = graph.nextNodeId();
+        graph.nodes.push_back(
+            makeDefaultNode(outId, "audio_output", synthX + 280.0f, 60.0f));
+        graph.cables.push_back(NodeGraphCable{midiLayerId, "midi", synthId, "in"});
+        graph.cables.push_back(NodeGraphCable{synthId, "out", outId, "in"});
+    }
+    return true;
+}
+
+bool syncSvgDocumentsFromFiles(json& graphJson) {
+    json parsed;
+    json* graph = &graphJson;
+    const bool serialized = graphJson.is_string();
+    if (serialized) {
+        parsed = json::parse(graphJson.get<std::string>(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) return false;
+        graph = &parsed;
+    }
+    if (!graph->is_object()) return false;
+    auto nodesIt = graph->find("nodes");
+    if (nodesIt == graph->end() || !nodesIt->is_array()) return false;
+
+    bool changed = false;
+    for (json& node : *nodesIt) {
+        if (!node.is_object()) continue;
+        const auto typeIt = node.find("type");
+        if (typeIt == node.end() || !typeIt->is_string() ||
+            typeIt->get<std::string>() != "svg")
+            continue;
+        auto dataIt = node.find("data");
+        if (dataIt == node.end() || !dataIt->is_object()) continue;
+        const auto pathIt = dataIt->find("svg_path");
+        if (pathIt == dataIt->end() || !pathIt->is_string()) continue;
+        const std::string path = pathIt->get<std::string>();
+        if (path.empty()) continue;
+
+        std::ifstream file(path, std::ios::binary);
+        if (!file) continue;
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        const std::string document = buffer.str();
+        if (document.empty() || document.find("<svg") == std::string::npos) continue;
+
+        const auto currentIt = dataIt->find("svg_document");
+        if (currentIt != dataIt->end() && currentIt->is_string() &&
+            currentIt->get<std::string>() == document)
+            continue;
+        (*dataIt)["svg_document"] = document;
+        changed = true;
+    }
+    if (changed && serialized) graphJson = graph->dump();
+    return changed;
+}
+
+namespace {
+
+bool isNodeAnimationProperty(const std::string& key) {
+    return key == "x" || key == "y" || key == "scale" || key == "rotation" ||
+           key == "opacity";
+}
+
+double nodeEasing(double u, const std::string& easing) {
+    u = std::clamp(u, 0.0, 1.0);
+    std::string kind;
+    kind.reserve(easing.size());
+    for (char c : easing) {
+        if (c == '_' || c == '-' || c == ' ') continue;
+        kind.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (kind == "linear") return u;
+    if (kind == "easing" || kind == "easein") return u * u * u;
+    if (kind == "easeout") {
+        const double inv = 1.0 - u;
+        return 1.0 - inv * inv * inv;
+    }
+    if (kind == "hold" || kind == "step" || kind == "stepped") return 0.0;
+    // "ease", "easeinout", and unknown names use a smooth cubic in-out.
+    return u < 0.5 ? 4.0 * u * u * u : 1.0 - std::pow(-2.0 * u + 2.0, 3.0) * 0.5;
+}
+
+std::string nodeEasingName(const json& keyframe, const NodeKeyframe& out) {
+    for (const char* field : {"e", "easing"}) {
+        const auto it = keyframe.find(field);
+        if (it != keyframe.end() && it->is_string()) return it->get<std::string>();
+    }
+    return out.easing;
+}
+
+} // namespace
+
+bool nodeAnimationIsProperty(const std::string& property) {
+    return isNodeAnimationProperty(property);
+}
+
+double nodeAnimationDefaultValue(const std::string& property) {
+    if (property == "scale") return 100.0;
+    if (property == "opacity") return 100.0;
+    return 0.0;
+}
+
+bool nodeAnimationActive(const NodeAnimation& animation) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (!track.keys.empty()) return true;
+    return false;
+}
+
+bool nodeAnimationHasTrack(const NodeAnimation& animation, const std::string& property) {
+    for (const NodeAnimationTrack& track : animation.tracks)
+        if (track.property == property && !track.keys.empty()) return true;
+    return false;
+}
+
+NodeAnimation nodeAnimationFromJson(const json& value) {
+    NodeAnimation animation;
+    if (!value.is_object()) return animation;
+    if (const auto it = value.find("duration"); it != value.end() && it->is_number())
+        animation.duration = std::clamp(it->get<double>(), 0.05, 600.0);
+    if (const auto it = value.find("loop"); it != value.end() && it->is_boolean())
+        animation.loop = it->get<bool>();
+    const auto tracksIt = value.find("tracks");
+    if (tracksIt == value.end() || !tracksIt->is_object()) return animation;
+    for (auto it = tracksIt->begin(); it != tracksIt->end(); ++it) {
+        const std::string property = it.key();
+        if (!isNodeAnimationProperty(property) || !it.value().is_array()) continue;
+        NodeAnimationTrack track;
+        track.property = property;
+        for (const json& item : it.value()) {
+            if (!item.is_object()) continue;
+            NodeKeyframe key;
+            if (const auto t = item.find("t"); t != item.end() && t->is_number())
+                key.time = t->get<double>();
+            else if (const auto t2 = item.find("time"); t2 != item.end() && t2->is_number())
+                key.time = t2->get<double>();
+            key.time = std::max(0.0, key.time);
+            if (const auto v = item.find("v"); v != item.end() && v->is_number())
+                key.value = v->get<double>();
+            else if (const auto v2 = item.find("value"); v2 != item.end() && v2->is_number())
+                key.value = v2->get<double>();
+            key.easing = nodeEasingName(item, key);
+            track.keys.push_back(std::move(key));
+        }
+        if (track.keys.empty()) continue;
+        std::stable_sort(track.keys.begin(), track.keys.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        animation.tracks.push_back(std::move(track));
+    }
+    return animation;
+}
+
+json nodeAnimationToJson(const NodeAnimation& animation) {
+    json tracks = json::object();
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        std::vector<NodeKeyframe> sorted = track.keys;
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const NodeKeyframe& a, const NodeKeyframe& b) {
+                             return a.time < b.time;
+                         });
+        json keys = json::array();
+        for (const NodeKeyframe& key : sorted)
+            keys.push_back(json{{"t", key.time}, {"v", key.value}, {"e", key.easing}});
+        tracks[track.property] = std::move(keys);
+    }
+    if (tracks.empty()) return json::object();
+    return json{{"duration", std::clamp(animation.duration, 0.05, 600.0)},
+                {"loop", animation.loop},
+                {"tracks", std::move(tracks)}};
+}
+
+NodeAnimationValues evaluateNodeAnimation(const NodeAnimation& animation, double time) {
+    NodeAnimationValues values;
+    if (!nodeAnimationActive(animation)) return values;
+    const double duration = animation.duration > 0.001 ? animation.duration : 2.0;
+    double t = time;
+    if (animation.loop) {
+        t = std::fmod(t, duration);
+        if (t < 0.0) t += duration;
+    } else {
+        t = std::clamp(t, 0.0, duration);
+    }
+
+    for (const NodeAnimationTrack& track : animation.tracks) {
+        if (!isNodeAnimationProperty(track.property) || track.keys.empty()) continue;
+        // Keys are normally sorted, but tolerate unsorted edits while a keyframe is dragged.
+        const NodeKeyframe* prev = nullptr;
+        const NodeKeyframe* next = nullptr;
+        const NodeKeyframe* earliest = &track.keys.front();
+        for (const NodeKeyframe& key : track.keys) {
+            if (key.time < earliest->time) earliest = &key;
+            if (key.time <= t && (!prev || key.time >= prev->time)) prev = &key;
+            if (key.time > t && (!next || key.time < next->time)) next = &key;
+        }
+        const NodeKeyframe* from = prev ? prev : earliest;
+        double numeric = from ? from->value : 0.0;
+        if (from && next && next->time > from->time) {
+            const double eased =
+                nodeEasing((t - from->time) / (next->time - from->time), from->easing);
+            numeric = from->value + (next->value - from->value) * eased;
+        }
+        if (track.property == "x") values.x = numeric;
+        else if (track.property == "y") values.y = numeric;
+        else if (track.property == "scale") values.scale = numeric;
+        else if (track.property == "rotation") values.rotation = numeric;
+        else if (track.property == "opacity") values.opacity = numeric;
+    }
+    return values;
+}
+
+namespace {
+
+bool paramIsStaticSpeed(const json& params, const char* key) {
+    const auto it = params.find(key);
+    return it == params.end() || !it->is_number() || it->get<float>() <= 0.0001f;
+}
+
+} // namespace
+
+bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
+    const json& params = node.params;
+    if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
+        node.type == "audio_noise" || node.type == "midi_in" ||
+        node.type == "timer" || node.type == "math_op" ||
+        node.type == "bassline_generator" ||
+        node.type == "points_generator" || node.type == "particle_simulate" ||
+        node.type == "orbit_camera" || node.type == "particle_render" ||
+        node.type == "midi_layer" || node.type == "midi_clip" ||
+        node.type == "sequencer" ||
+        node.type == "drum_sequencer" || node.type == "drum_player" ||
+        node.type == "euclidean_sequencer" || node.type == "m185_sequencer" ||
+        node.type == "karplus_strong" || node.type == "model_d" || node.type == "granulator" ||
+        node.type == "stutter" || node.type == "reverb" || node.type == "multitap_delay" ||
+        node.type == "pumper" || node.type == "metallic" || node.type == "wavetable" ||
+        node.type == "transient_shaper" || node.type == "audio_analyze" ||
+        node.type == "bouncing_balls" || node.type == "chorder" ||
+        node.type == "arpeggiator" || node.type == "note_echo" ||
+        node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
+        return true;
+    }
+    if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
+        node.type == "testcard" || node.type == "image" || node.type == "blend" ||
+        node.type == "transform" || node.type == "color_map" ||
+        node.type == "drop_shadow" || node.type == "output" ||
+        node.type == "frame") {
+        return false;
+    }
+    if (node.type == "animation_transform") {
+        if (node.data.is_object()) {
+            const auto animIt = node.data.find("animation");
+            if (animIt != node.data.end() && nodeAnimationActive(nodeAnimationFromJson(*animIt)))
+                return true;
+        }
+        return false;
+    }
+    if (node.type == "checker" || node.type == "pattern" || node.type == "noise") {
+        return !paramIsStaticSpeed(params, "speed");
+    }
+    if (node.type == "text") {
+        const auto it = params.find("motion");
+        const std::string motion =
+            it != params.end() && it->is_string() ? it->get<std::string>() : "none";
+        return motion != "none";
+    }
+    if (node.type == "hypercube") {
+        if (!paramIsStaticSpeed(params, "speed")) return true;
+        const auto it = params.find("bpm_sync");
+        if (it != params.end() && it->is_boolean() && it->get<bool>()) return true;
+        return false;
+    }
+    // strobe, particle morph and anything unknown are time dependent.
+    return true;
+}
+
+bool nodeGraphIsStatic(const NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (nodeIsDirectlyTimeDependent(node)) return false;
+    }
+    return true;
+}
+
+bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error) {
+    if (error) error->clear();
+    out = CompiledGraph{};
+    out.graph = graph;
+
+    std::unordered_set<uint32_t> ids;
+    for (size_t i = 0; i < graph.nodes.size(); ++i) {
+        const NodeGraphNode& node = graph.nodes[i];
+        if (node.id == 0) {
+            if (error) *error = "node id 0";
+            return false;
+        }
+        if (!ids.insert(node.id).second) {
+            if (error) *error = "duplicate node id " + std::to_string(node.id);
+            return false;
+        }
+        if (!findNodeType(node.type)) {
+            if (error) *error = "unknown node type " + node.type;
+            return false;
+        }
+        out.index_by_id[node.id] = i;
+    }
+
+    struct RawCable {
+        size_t from = 0;
+        std::string from_port;
+        size_t to = 0;
+        std::string to_port;
+    };
+    std::unordered_set<std::string> occupiedInputs;
+    std::vector<RawCable> rawCables;
+    rawCables.reserve(graph.cables.size());
+    for (const NodeGraphCable& cable : graph.cables) {
+        const auto fromIt = out.index_by_id.find(cable.from);
+        const auto toIt = out.index_by_id.find(cable.to);
+        if (fromIt == out.index_by_id.end() || toIt == out.index_by_id.end()) {
+            if (error) *error = "cable references a missing node";
+            return false;
+        }
+        const NodeGraphNode& fromNode = graph.nodes[fromIt->second];
+        const NodeGraphNode& toNode = graph.nodes[toIt->second];
+        const NodeTypeSpec* fromSpec = findNodeType(fromNode.type);
+        const NodeTypeSpec* toSpec = findNodeType(toNode.type);
+        const NodePortSpec* fromPort = nullptr;
+        for (const NodePortSpec& port : fromSpec->outputs)
+            if (port.name == cable.from_port) fromPort = &port;
+        const NodePortSpec* toPort = nullptr;
+        for (const NodePortSpec& port : toSpec->inputs)
+            if (port.name == cable.to_port) toPort = &port;
+        if (!fromPort || !toPort) {
+            if (error) *error = "cable references a missing port";
+            return false;
+        }
+        if (fromPort->type != toPort->type) {
+            if (error) *error = "cable type mismatch";
+            return false;
+        }
+        const std::string inputKey =
+            std::to_string(cable.to) + "/" + cable.to_port;
+        if (!occupiedInputs.insert(inputKey).second) {
+            if (error) *error = "input already connected: " + inputKey;
+            return false;
+        }
+        rawCables.push_back({fromIt->second, cable.from_port, toIt->second, cable.to_port});
+    }
+
+    const size_t nodeCount = graph.nodes.size();
+    out.bypassed.assign(nodeCount, 0);
+    for (size_t i = 0; i < nodeCount; ++i) {
+        const NodeGraphNode& node = graph.nodes[i];
+        if (node.type != "frame" && node.data.is_object() &&
+            node.data.value("bypass", false))
+            out.bypassed[i] = 1;
+    }
+    auto portKey = [](uint32_t nodeId, const std::string& port) {
+        std::string key = std::to_string(nodeId);
+        key.push_back('\x1f');
+        key += port;
+        return key;
+    };
+    std::unordered_map<std::string, std::pair<size_t, std::string>> incoming;
+    incoming.reserve(rawCables.size());
+    for (const RawCable& cable : rawCables) {
+        incoming[portKey(graph.nodes[cable.to].id, cable.to_port)] = {cable.from, cable.from_port};
+    }
+    auto resolveSource = [&](size_t source, std::string sourcePort) -> std::optional<size_t> {
+        for (size_t guard = 0; guard <= nodeCount; ++guard) {
+            if (source >= nodeCount) return std::nullopt;
+            if (!out.bypassed[source]) return source;
+            const NodeGraphNode& node = graph.nodes[source];
+            if (node.type == "output") return std::nullopt; // bypassed sink = empty
+            const NodeTypeSpec* spec = findNodeType(node.type);
+            if (!spec) return std::nullopt;
+            NodePortType outputType = NodePortType::Float;
+            bool outputFound = false;
+            for (const NodePortSpec& p : spec->outputs) {
+                if (p.name == sourcePort) {
+                    outputType = p.type;
+                    outputFound = true;
+                    break;
+                }
+            }
+            if (!outputFound) return std::nullopt;
+            std::string inputName;
+            for (const NodePortSpec& p : spec->inputs) {
+                if (p.name == "in" && p.type == outputType) {
+                    inputName = p.name;
+                    break;
+                }
+            }
+            if (inputName.empty()) {
+                for (const NodePortSpec& p : spec->inputs) {
+                    if (p.name == "a" && p.type == outputType) {
+                        inputName = p.name;
+                        break;
+                    }
+                }
+            }
+            if (inputName.empty()) {
+                for (const NodePortSpec& p : spec->inputs) {
+                    if (p.type == outputType) {
+                        inputName = p.name;
+                        break;
+                    }
+                }
+            }
+            if (inputName.empty()) return std::nullopt; // bypassed generator = empty
+            const auto it = incoming.find(portKey(node.id, inputName));
+            if (it == incoming.end()) return std::nullopt;
+            source = it->second.first;
+            sourcePort = it->second.second;
+        }
+        return std::nullopt;
+    };
+
+    std::vector<int> indegree(nodeCount, 0);
+    std::vector<std::vector<size_t>> edges(nodeCount);
+    for (const RawCable& cable : rawCables) {
+        const std::optional<size_t> source = resolveSource(cable.from, cable.from_port);
+        if (!source) continue;
+        out.inputs[cable.to][cable.to_port] = *source;
+        edges[*source].push_back(cable.to);
+        ++indegree[cable.to];
+    }
+
+    std::queue<size_t> ready;
+    for (size_t i = 0; i < indegree.size(); ++i)
+        if (indegree[i] == 0) ready.push(i);
+    while (!ready.empty()) {
+        const size_t index = ready.front();
+        ready.pop();
+        out.order.push_back(index);
+        for (size_t next : edges[index])
+            if (--indegree[next] == 0) ready.push(next);
+    }
+    if (out.order.size() != graph.nodes.size()) {
+        if (error) *error = "graph contains a cycle";
+        return false;
+    }
+    return true;
+}
+
+} // namespace rona::core

@@ -1,38 +1,41 @@
 #include <catch_amalgamated.hpp>
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <set>
 
-#include "core/gain.h"
-#include "core/model.h"
-#include "core/platform_sources.h"
-#include "core/code_document.h"
-#include "core/drum_player.h"
-#include "core/drum_sequencer.h"
-#include "core/infinite_modules.h"
-#include "core/instrument_dsp.h"
-#include "core/midi_clip_tools.h"
-#include "core/midi_fx.h"
-#include "core/syntetika_modules.h"
-#include "core/midi_file.h"
-#include "core/midi_sequencer.h"
-#include "core/node_graph.h"
-#include "core/playback.h"
-#include "core/project.h"
-#include "core/resolume_osc.h"
-#include "core/source_catalog.h"
-#include "core/source_size.h"
-#include "core/effect_catalog.h"
-#include "core/transform.h"
-#include "core/tempo.h"
+#include "rona/domain/gain.h"
+#include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
+#include "rona/domain/model.h"
+#include "rona/domain/platform_sources.h"
+#include "rona/project/code_document.h"
+#include "nodes/modules/audio/instrument/drum_player/drum_player.h"
+#include "nodes/modules/audio/sequencer/drum_sequencer.h"
+#include "nodes/modules/audio/shared/infinite_modules.h"
+#include "nodes/modules/audio/shared/instrument_dsp.h"
+#include "nodes/modules/midi/midi_clip_tools.h"
+#include "nodes/modules/midi/midi_fx.h"
+#include "nodes/modules/audio/shared/syntetika_modules.h"
+#include "nodes/modules/midi/midi_file.h"
+#include "nodes/modules/midi/midi_sequencer.h"
+#include "nodes/core/node_graph.h"
+#include "nodes/modules/utility/utility_control.h"
+#include "rona/domain/playback.h"
+#include "rona/project/project.h"
+#include "rona/domain/resolume_osc.h"
+#include "extensions/source/source_catalog.h"
+#include "extensions/source/source_size.h"
+#include "extensions/effect/effect_catalog.h"
+#include "rona/domain/transform.h"
+#include "rona/domain/tempo.h"
 #include "media/audio_analysis.h"
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
 #include "media/audio_peaks.h"
 #include "media/audio_warp.h"
-#include "render/mix_state.h"
+#include "rona/engine/mix_state.h"
 
 using namespace rona::core;
 
@@ -295,13 +298,38 @@ TEST_CASE("modulation modes evaluate deterministically") {
     REQUIRE(envelopeValue(config, 0.25) == Catch::Approx(0.0f));
     REQUIRE(envelopeValue(config, -1.0) == Catch::Approx(0.0f));
 
-    // FFT uses the selected band and gain.
+    // FFT uses the selected band and gain, and sweeps the modulation range directly so a
+    // slice at base=1.0 (e.g. opacity 100%) still moves with the audio.
     config.mode = ModMode::CompositionFft;
     config.band = 1;
     config.gain = 2.0f;
     config.polarity = ModPolarity::Unipolar;
+    config.base = 1.0f;
+    config.modMin = 0.0f;
+    config.modMax = 1.0f;
+    config.depth = 1.0f;
     context.compositionFft = {0.1f, 0.2f, 0.3f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.4f));
+    config.mode = ModMode::ClipFft;
+    config.band = 2;
+    config.gain = 1.0f;
+    context.clipFft = {0.5f, 0.6f, 0.7f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.7f));
+    // Bipolar FFT centres the modulation range around its midpoint.
+    config.polarity = ModPolarity::Bipolar;
+    context.clipFft = {0.0f, 1.0f, 0.5f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.5f));
+    context.clipFft = {0.0f, 1.0f, 1.0f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(1.0f));
+    context.clipFft = {0.0f, 1.0f, 0.0f};
+    REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.0f));
+    config.polarity = ModPolarity::Unipolar;
+    context.compositionFft = {0.3f, 0.2f, 0.1f};
+    config.mode = ModMode::ExternalFft;
+    config.band = 0;
+    context.externalFft = {0.9f, 0.0f, 0.0f};
     REQUIRE(evaluateModulation(config, context) == Catch::Approx(0.9f));
+    config.base = 0.5f;
 
     // Clip Position and CrossFader Phase follow their 0..1 progress window.
     config.mode = ModMode::ClipPosition;
@@ -427,7 +455,8 @@ TEST_CASE("modulation config round-trips through JSON") {
     const auto evaluated = evaluateEffectChain({fxBack}, ctx);
     REQUIRE(evaluated.size() == 1);
     REQUIRE(evaluated[0].params.at("intensity").value > 0.5f);
-    REQUIRE(evaluated[0].mix.value == Catch::Approx(0.8f));
+    // FFT sweeps the modulation range directly: band Low at 0.6 -> mix 0.6 regardless of base.
+    REQUIRE(evaluated[0].mix.value == Catch::Approx(0.6f));
 }
 
 TEST_CASE("autopilot picks the expected column") {
@@ -512,6 +541,7 @@ TEST_CASE("composition round-trips through JSON") {
     clip.flip_h = true;
     clip.channels[0] = false;
     clip.volume_db = -6.0f;
+    clip.sample_gain_db = -9.0f;
     clip.pan = 0.5f;
     clip.pitch = 1.5f;
     clip.stretch_mode = 2;
@@ -523,6 +553,7 @@ TEST_CASE("composition round-trips through JSON") {
     clip.beats = 8.0f;
     clip.in_point = 1.5f;
     clip.out_point = 7.5f;
+    clip.cue_point = 4.25f;
     clip.cue_points = {2.0f, 5.0f};
     clip.playhead = 3.0;
     comp.layers[2].clips[5] = clip;
@@ -551,6 +582,7 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->flip_h);
     REQUIRE_FALSE(back.layers[2].clips[5]->channels[0]);
     REQUIRE(back.layers[2].clips[5]->volume_db == Catch::Approx(-6.0f));
+    REQUIRE(back.layers[2].clips[5]->sample_gain_db == Catch::Approx(-9.0f));
     REQUIRE(back.layers[2].clips[5]->pitch == Catch::Approx(1.5f));
     REQUIRE(back.layers[2].clips[5]->stretch_mode == 2);
     REQUIRE(back.layers[2].clips[5]->av_offset_ms == Catch::Approx(-35.0f));
@@ -569,9 +601,45 @@ TEST_CASE("composition round-trips through JSON") {
     REQUIRE(back.layers[2].clips[5]->beats == Catch::Approx(8.0f));
     REQUIRE(back.layers[2].clips[5]->in_point == Catch::Approx(1.5f));
     REQUIRE(back.layers[2].clips[5]->out_point == Catch::Approx(7.5f));
+    REQUIRE(back.layers[2].clips[5]->cue_point == Catch::Approx(4.25f));
     REQUIRE(back.layers[2].clips[5]->cue_points.size() == 2);
     REQUIRE(back.layers[2].clips[5]->cue_points[1] == Catch::Approx(5.0f));
     REQUIRE(back.layers[2].clips[5]->playhead == Catch::Approx(3.0));
+}
+
+TEST_CASE("clip play start is independent from trim In/Out") {
+    Clip clip;
+    clip.media_secs = 10.0;
+    // Legacy default: no explicit cue -> start follows trim In.
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(0.0));
+    clip.in_point = 1.5f;
+    clip.out_point = 7.5f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(1.5));
+
+    // Explicit cue inside the trim window starts there; loop bounds stay In/Out.
+    clip.cue_point = 4.25f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(4.25));
+    REQUIRE(clipTrimInSeconds(clip, 10.0) == Catch::Approx(1.5));
+    REQUIRE(clipTrimOutSeconds(clip, 10.0) == Catch::Approx(7.5));
+
+    // A stale cue outside In/Out is clamped into the playable window.
+    clip.cue_point = 0.25f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(1.5));
+    clip.cue_point = 9.0f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(7.5));
+
+    // Open Out falls back to media duration.
+    clip.out_point = -1.0f;
+    clip.cue_point = 9.0f;
+    REQUIRE(clipPlayStartSeconds(clip, 10.0) == Catch::Approx(9.0));
+
+    // JSON round-trip keeps the field and its default.
+    const json encoded = clip;
+    REQUIRE(encoded.at("cue_point") == Catch::Approx(9.0f));
+    const auto decoded = encoded.get<Clip>();
+    REQUIRE(decoded.cue_point == Catch::Approx(9.0f));
+    const auto legacy = json{{"id", 3}}.get<Clip>();
+    REQUIRE(legacy.cue_point == Catch::Approx(-1.0f));
 }
 
 TEST_CASE("missing optional fields fall back to defaults") {
@@ -1128,6 +1196,15 @@ TEST_CASE("layer gain combines M, A, V, gate and crossfader") {
     REQUIRE(gain.audio == Catch::Approx(0.501187f));
     clip.volume_db = 0.0f;
 
+    // Sample gain is independent: it must not alter layerGain (layer/MIDI instrument volume).
+    clip.sample_gain_db = -12.0f;
+    gain = layerGain(layer, crossfader, 1.0f, &clip, false);
+    REQUIRE(gain.video == Catch::Approx(1.0f));
+    REQUIRE(gain.audio == Catch::Approx(1.0f));
+    REQUIRE(sampleGainLinear(clip.sample_gain_db) == Catch::Approx(0.251188f));
+    clip.sample_gain_db = 0.0f;
+    REQUIRE(sampleGainLinear(clip.sample_gain_db) == Catch::Approx(1.0f));
+
     // Crossfader endpoints silence the opposite side; None ignores the position.
     layer.crossfade = CrossfadeSide::A;
     crossfader.position = 1.0f;
@@ -1641,6 +1718,199 @@ TEST_CASE("effect instances start from defaults or a preset and round-trip") {
     REQUIRE_FALSE(back.effects[1].enabled);
 }
 
+TEST_CASE("mask effect keeps its mask file through serialization") {
+    const EffectSpec* mask = findEffectSpec("mask");
+    REQUIRE(mask != nullptr);
+    REQUIRE(mask->category == "Mask");
+    REQUIRE(mask->params.size() == 8);
+
+    Effect svg = makeEffect(*mask, "svg_image");
+    REQUIRE(svg.params.at("shape").value == 0.0f);
+    svg.mask_path = "C:/masks/star.svg";
+    const json encoded = svg;
+    REQUIRE(encoded["mask_path"] == "C:/masks/star.svg");
+    const Effect back = encoded.get<Effect>();
+    REQUIRE(back == svg);
+    REQUIRE(back.mask_path == "C:/masks/star.svg");
+
+    // Effects without a mask file keep the old JSON shape (no empty mask_path key).
+    Effect circle = makeEffect(*mask, "circle");
+    REQUIRE(circle.params.at("shape").value == 1.0f);
+    REQUIRE(circle.params.at("feather").value == 20.0f);
+    const json plainJson = circle;
+    REQUIRE_FALSE(plainJson.contains("mask_path"));
+    const Effect plainBack = plainJson.get<Effect>();
+    REQUIRE(plainBack.mask_path.empty());
+
+    // The invert preset flips the default circle without replacing its shape.
+    const Effect inverted = makeEffect(*mask, "invert");
+    REQUIRE(inverted.params.at("shape").value == 1.0f);
+    REQUIRE(inverted.params.at("invert").value == 1.0f);
+}
+
+TEST_CASE("effect collapsed is UI-only state") {
+    const EffectSpec* blur = findEffectSpec("blur");
+    REQUIRE(blur != nullptr);
+    const Effect a = makeEffect(*blur);
+    Effect b = a;
+    b.collapsed = true;
+    // Collapsing a card comes from the inspector UI: it must not affect equality or
+    // serialization, so undo/project comparisons ignore it.
+    REQUIRE(a == b);
+    REQUIRE(json(a) == json(b));
+    REQUIRE_FALSE(json(b).contains("collapsed"));
+    REQUIRE_FALSE(json(b).get<Effect>().collapsed);
+    REQUIRE(a.is_default() == b.is_default());
+}
+
+TEST_CASE("drop_shadow effect and node are registered") {
+    const EffectSpec* shadow = findEffectSpec("drop_shadow");
+    REQUIRE(shadow != nullptr);
+    REQUIRE(shadow->label == "Drop Shadow");
+    REQUIRE(shadow->category == "Stylize");
+    REQUIRE(shadow->params.size() == 7);
+    const Effect soft = makeEffect(*shadow, "soft_black");
+    REQUIRE(soft.params.at("offset_x").value == 3.0f);
+    REQUIRE(soft.params.at("opacity").value == 0.65f);
+    const Effect glow = makeEffect(*shadow, "neon_cyan");
+    REQUIRE(glow.params.at("red").value == Catch::Approx(0.20f));
+    REQUIRE(glow.params.at("blue").value == 1.0f);
+    const Effect hard = makeEffect(*shadow, "hard_offset");
+    REQUIRE(hard.params.at("blur").value == 0.0f);
+
+    const NodeTypeSpec* node = findNodeType("drop_shadow");
+    REQUIRE(node != nullptr);
+    REQUIRE(node->domain == NodeDomain::Visual);
+    REQUIRE(node->category == NodeCategory::VisualEffect);
+    REQUIRE(node->inputs.size() >= 1);
+    REQUIRE(node->inputs[0].name == "in");
+    REQUIRE(node->inputs[0].type == NodePortType::Texture);
+    REQUIRE(node->outputs.size() == 1);
+    REQUIRE(node->outputs[0].type == NodePortType::Texture);
+    REQUIRE(node->params.size() == 7);
+    // Float params are also exposed as modulation inputs on visual nodes.
+    bool hasBlurInput = false;
+    for (const NodePortSpec& port : node->inputs)
+        if (port.name == "blur" && port.type == NodePortType::Float) hasBlurInput = true;
+    REQUIRE(hasBlurInput);
+
+    NodeGraph graph;
+    auto add = [&](uint32_t id, const char* type) {
+        NodeGraphNode n;
+        n.id = id;
+        n.type = type;
+        if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
+        graph.nodes.push_back(n);
+    };
+    add(1, "solid");
+    add(2, "drop_shadow");
+    add(3, "output");
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    CompiledGraph compiled;
+    std::string err;
+    REQUIRE(compileNodeGraph(graph, compiled, &err));
+    REQUIRE(err.empty());
+    REQUIRE(nodeGraphIsStatic(graph));
+}
+
+TEST_CASE("node temporal dependency classification drives per-node caching") {
+    auto nodeOf = [](const char* type) {
+        NodeGraphNode node;
+        node.id = 1;
+        node.type = type;
+        if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+        return node;
+    };
+
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("solid")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("blend")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("transform")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("drop_shadow")));
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(nodeOf("output")));
+
+    NodeGraphNode pattern = nodeOf("pattern");
+    REQUIRE(pattern.params.contains("speed"));
+    pattern.params["speed"] = 0.0f;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(pattern));
+    pattern.params["speed"] = 0.5f;
+    REQUIRE(nodeIsDirectlyTimeDependent(pattern));
+
+    NodeGraphNode noise = nodeOf("noise");
+    noise.params["speed"] = 0.0f;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(noise));
+    noise.params["speed"] = 0.2f;
+    REQUIRE(nodeIsDirectlyTimeDependent(noise));
+
+    NodeGraphNode text = nodeOf("text");
+    text.params["motion"] = "none";
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(text));
+    text.params["motion"] = "wave";
+    REQUIRE(nodeIsDirectlyTimeDependent(text));
+
+    NodeGraphNode cube = nodeOf("hypercube");
+    cube.params["speed"] = 0.0f;
+    cube.params["bpm_sync"] = false;
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(cube));
+    cube.params["bpm_sync"] = true;
+    REQUIRE(nodeIsDirectlyTimeDependent(cube));
+    cube.params["bpm_sync"] = false;
+    cube.params["speed"] = 0.4f;
+    REQUIRE(nodeIsDirectlyTimeDependent(cube));
+
+    // Audio-domain nodes are never visual-cacheable, and active keyframes invalidate.
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("strobe")));
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("lfo")));
+    REQUIRE(nodeIsDirectlyTimeDependent(nodeOf("timer")));
+    NodeGraphNode animated = nodeOf("animation_transform");
+    REQUIRE_FALSE(nodeIsDirectlyTimeDependent(animated));
+    animated.data = json::object();
+    json animation = json::object();
+    animation["duration"] = 2.0;
+    animation["loop"] = true;
+    animation["tracks"] = json::object();
+    animation["tracks"]["x"] = json::array(
+        {{{"time", 0.0}, {"value", 0.0}, {"easing", "linear"}},
+         {{"time", 1.0}, {"value", 100.0}, {"easing", "linear"}}});
+    animated.data["animation"] = animation;
+    REQUIRE(nodeIsDirectlyTimeDependent(animated));
+}
+
+TEST_CASE("clip effects before the transform round-trip and stay clamped") {
+    Clip clip;
+    clip.effects.push_back(makeEffect(*findEffectSpec("mask")));
+    clip.effects.push_back(makeEffect(*findEffectSpec("drop_shadow")));
+    // Legacy default: transform runs first, effects after it.
+    REQUIRE(clip.pre_transform_count == 0);
+    REQUIRE(clipPreTransformCount(clip) == 0);
+    const json plain = clip;
+    REQUIRE_FALSE(plain.contains("pre_transform_count"));
+
+    clip.pre_transform_count = 1;
+    REQUIRE(clipPreTransformCount(clip) == 1);
+    const json encoded = clip;
+    REQUIRE(encoded["pre_transform_count"] == 1);
+    const Clip decoded = encoded.get<Clip>();
+    REQUIRE(decoded.pre_transform_count == 1);
+    REQUIRE(decoded.effects.size() == 2);
+    REQUIRE(decoded.effects[0].kind == "mask");
+    REQUIRE(decoded.effects[1].kind == "drop_shadow");
+
+    // Out-of-range values are clamped both in the helper and on load.
+    json tooLarge = encoded;
+    tooLarge["pre_transform_count"] = 99;
+    REQUIRE(tooLarge.get<Clip>().pre_transform_count == 2);
+    Clip over = clip;
+    over.pre_transform_count = 99;
+    REQUIRE(clipPreTransformCount(over) == 2);
+    over.pre_transform_count = -3;
+    REQUIRE(clipPreTransformCount(over) == 0);
+    // Without effects there is nothing to put in front of the transform.
+    Clip noEffects;
+    noEffects.pre_transform_count = 3;
+    REQUIRE(clipPreTransformCount(noEffects) == 0);
+    REQUIRE_FALSE(json(noEffects).contains("pre_transform_count"));
+}
+
 TEST_CASE("internal sources follow the composition resolution") {
     const char* following[] = {"rona_nodes", "rona_text", "browser_source", "color_source"};
     for (const char* id : following) REQUIRE(sourceFollowsCanvas(id));
@@ -1676,7 +1946,7 @@ TEST_CASE("source families describe valid, unique node generators") {
         REQUIRE(!family.name.empty());
         const NodeTypeSpec* spec = findNodeType(family.generator);
         REQUIRE(spec != nullptr);
-        REQUIRE(spec->domain == NodeDomain::Visual);
+        REQUIRE((spec->domain == NodeDomain::Visual || spec->domain == NodeDomain::Audio));
 
         // Every preset key must exist on the generator, otherwise the slider/renderer
         // silently ignores it. This catches typos in the catalogue.
@@ -1713,6 +1983,382 @@ TEST_CASE("source family settings build a wired generator graph") {
     REQUIRE(familyClipName(*lines, "") == "Lines");
 }
 
+TEST_CASE("particle Spark starter templates build complete wired graphs") {
+    const SourceFamily* particles = findSourceFamily("particle_sparks");
+    REQUIRE(particles != nullptr);
+    REQUIRE(particles->name == "Particle 3D");
+    REQUIRE(particles->presets.size() == 5);
+
+    auto typeOf = [](const NodeGraph& graph, uint32_t id) -> std::string {
+        const NodeGraphNode* node = graph.findNode(id);
+        return node ? node->type : std::string();
+    };
+    auto hasCable = [](const NodeGraph& graph, uint32_t from, const char* fromPort,
+                       uint32_t to, const char* toPort) {
+        for (const NodeGraphCable& cable : graph.cables) {
+            if (cable.from == from && cable.from_port == fromPort && cable.to == to &&
+                cable.to_port == toPort)
+                return true;
+        }
+        return false;
+    };
+
+    for (const char* presetId : {"sparks-gold", "galaxy-swarm", "ember-vortex",
+                                 "pulsing-sparks", "texture-pointcloud"}) {
+        const json settings = familySettings(*particles, presetId, 120.0, 1280, 720);
+        REQUIRE(settings.value("width", 0) == 1280);
+        REQUIRE(settings.value("height", 0) == 720);
+        REQUIRE(settings.contains("graph"));
+        const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+        REQUIRE(typeOf(graph, 1) == "points_generator");
+        REQUIRE(typeOf(graph, 2) == "particle_simulate");
+        REQUIRE(typeOf(graph, 3) == "orbit_camera");
+        REQUIRE(typeOf(graph, 4) == "particle_render");
+        REQUIRE(typeOf(graph, 5) == "output");
+        REQUIRE(hasCable(graph, 1, "out", 2, "in"));
+        REQUIRE(hasCable(graph, 2, "out", 3, "in"));
+        REQUIRE(hasCable(graph, 3, "out", 4, "in"));
+        REQUIRE(hasCable(graph, 4, "out", 5, "in"));
+        CompiledGraph compiled;
+        std::string error;
+        REQUIRE(compileNodeGraph(graph, compiled, &error));
+        REQUIRE(error.empty());
+    }
+
+    const NodeGraph galaxy =
+        NodeGraph::fromJson(familySettings(*particles, "galaxy-swarm", 120.0, 1280, 720)["graph"]);
+    REQUIRE(galaxy.nodes.size() == 6);
+    REQUIRE(typeOf(galaxy, 6) == "gradient");
+    REQUIRE(hasCable(galaxy, 6, "out", 4, "gradient"));
+
+    const NodeGraph vortex =
+        NodeGraph::fromJson(familySettings(*particles, "ember-vortex", 120.0, 1280, 720)["graph"]);
+    REQUIRE(vortex.findNode(1) != nullptr);
+    REQUIRE(vortex.findNode(1)->params.value("shape", std::string()) == "helix");
+
+    const NodeGraph pulsing =
+        NodeGraph::fromJson(familySettings(*particles, "pulsing-sparks", 120.0, 1280, 720)["graph"]);
+    REQUIRE(pulsing.nodes.size() == 7);
+    REQUIRE(typeOf(pulsing, 6) == "timer");
+    REQUIRE(typeOf(pulsing, 7) == "math_op");
+    REQUIRE(hasCable(pulsing, 6, "out", 7, "a"));
+    REQUIRE(hasCable(pulsing, 7, "out", 4, "opacity"));
+
+    const NodeGraph cloud = NodeGraph::fromJson(
+        familySettings(*particles, "texture-pointcloud", 120.0, 1280, 720)["graph"]);
+    REQUIRE(cloud.nodes.size() == 6);
+    REQUIRE(typeOf(cloud, 6) == "pattern");
+    REQUIRE(cloud.findNode(1) != nullptr);
+    REQUIRE(cloud.findNode(1)->params.value("shape", std::string()) == "texture");
+    REQUIRE(hasCable(cloud, 6, "out", 1, "texture"));
+    REQUIRE(familyClipName(*particles, "sparks-gold") == "Sparks Gold");
+}
+
+TEST_CASE("bassline generator is genre-aware and renders every kick-bass style") {
+    const NodeTypeSpec* spec = findNodeType("bassline_generator");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Audio);
+    REQUIRE(spec->label == "Bassline Generator");
+    auto hasOutput = [&](const char* name, NodePortType type) {
+        for (const NodePortSpec& port : spec->outputs)
+            if (port.name == name && port.type == type) return true;
+        return false;
+    };
+    REQUIRE(hasOutput("audio", NodePortType::Audio));
+    REQUIRE(hasOutput("midi", NodePortType::Midi));
+    REQUIRE(hasOutput("mod", NodePortType::Float));
+
+    auto makeNode = [](uint32_t id, const std::string& type, const json& params) {
+        NodeGraphNode node;
+        node.id = id;
+        node.type = type;
+        if (const NodeTypeSpec* s = findNodeType(type)) node.params = defaultParams(*s);
+        for (auto it = params.begin(); it != params.end(); ++it) node.params[it.key()] = it.value();
+        return node;
+    };
+    const json defaults = defaultParams(*spec);
+    NodeGraph direct;
+    direct.nodes = {makeNode(1, "bassline_generator", json::object()),
+                    makeNode(2, "audio_output", json::object())};
+    direct.cables = {NodeGraphCable{1, "audio", 2, "in"}};
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(direct, compiled, &error));
+    REQUIRE_FALSE(nodeGraphIsStatic(direct));
+
+    // MIDI output drives an external synth too.
+    NodeGraph midiChain;
+    midiChain.nodes = {makeNode(1, "bassline_generator", json::object()),
+                       makeNode(2, "synth", json::object()),
+                       makeNode(3, "audio_output", json::object())};
+    midiChain.cables = {NodeGraphCable{1, "midi", 2, "in"},
+                        NodeGraphCable{2, "out", 3, "in"}};
+    CompiledGraph midiCompiled;
+    REQUIRE(compileNodeGraph(midiChain, midiCompiled, &error));
+
+    struct GenreCase {
+        const char* id;
+        float minPeak;
+    };
+    const GenreCase genres[] = {
+        {"tech_house", 0.01f}, {"techno", 0.01f},  {"melodic_techno", 0.01f},
+        {"dubstep", 0.01f},    {"drum_and_bass", 0.01f}, {"trance", 0.01f},
+        {"afro_house", 0.01f}, {"hard_dance", 0.01f},
+    };
+    for (const GenreCase& gc : genres) {
+        json params = defaults;
+        params["genre"] = gc.id;
+        params["seed"] = 7.0f;
+        params["density"] = 0.6f;
+        params["variation"] = 0.25f;
+        const BasslineConfig cfg = basslineConfigFromJson(params);
+        REQUIRE(std::string(basslineGenreId(cfg.genre)) == gc.id);
+        BasslineGeneratorEngine engine;
+        engine.configure(cfg);
+        REQUIRE(engine.loopBeats() == Catch::Approx(4.0));
+        REQUIRE(!engine.notes().empty());
+        REQUIRE(engine.basePitchHz() > 20.0f);
+        REQUIRE(engine.kickFundamentalHz() > 20.0f);
+        const auto& notes = engine.notes();
+        for (size_t i = 0; i < notes.size(); ++i) {
+            REQUIRE(notes[i].start >= 0.0);
+            REQUIRE(notes[i].start < engine.loopBeats());
+            REQUIRE(notes[i].length > 0.0);
+            REQUIRE(notes[i].pitch >= 12);
+            REQUIRE(notes[i].pitch <= 84);
+            REQUIRE(notes[i].velocity > 0.0f);
+            if (i > 0) {
+                REQUIRE(notes[i - 1].start <= notes[i].start);
+                REQUIRE(notes[i - 1].start + notes[i - 1].length <= notes[i].start + 1e-6);
+            }
+        }
+
+        std::vector<ScheduledMidiEvent> events;
+        float modOut = 0.0f;
+        engine.evaluateTickRange(0, 4 * 960, 960, events, modOut);
+        REQUIRE(events.size() >= 2);
+        int onCount = 0, offCount = 0;
+        for (size_t i = 0; i < events.size(); ++i) {
+            REQUIRE(events[i].execute_tick < 4 * 960);
+            if (i > 0) REQUIRE(events[i - 1].execute_tick <= events[i].execute_tick);
+            if (events[i].type == ScheduledMidiEvent::Type::NoteOn) ++onCount;
+            if (events[i].type == ScheduledMidiEvent::Type::NoteOff) ++offCount;
+        }
+        REQUIRE(onCount >= 1);
+        REQUIRE(offCount >= 1);
+        REQUIRE(modOut > 0.0f);
+
+        // Simulate two seconds of blocks at 48 kHz / 120 BPM through the built-in voice.
+        BasslineGeneratorEngine audio;
+        audio.configure(cfg);
+        constexpr double sr = 48000.0;
+        constexpr double bpm = 120.0;
+        constexpr int blockFrames = 512;
+        double time = 0.0;
+        double beat = 0.0;
+        float peak = 0.0f;
+        bool allFinite = true;
+        for (int block = 0; block < 190; ++block) {
+            const double startBeat = time * bpm / 60.0;
+            const double endTime = time + static_cast<double>(blockFrames) / sr;
+            const double endBeat = endTime * bpm / 60.0;
+            const uint64_t startTick =
+                static_cast<uint64_t>(std::llround(startBeat * 960.0));
+            const uint64_t endTick = static_cast<uint64_t>(std::llround(endBeat * 960.0));
+            std::vector<ScheduledMidiEvent> blockEvents;
+            float blockMod = 0.0f;
+            audio.evaluateTickRange(startTick, endTick, 960, blockEvents, blockMod);
+            struct OffsetEvent {
+                int offset = 0;
+                ScheduledMidiEvent ev;
+            };
+            std::vector<OffsetEvent> scheduled;
+            for (const ScheduledMidiEvent& ev : blockEvents) {
+                const double evBeat = static_cast<double>(ev.execute_tick) / 960.0;
+                const int off = std::clamp(
+                    static_cast<int>(std::lround((evBeat - startBeat) * 60.0 / bpm * sr)),
+                    0, blockFrames - 1);
+                scheduled.push_back({off, ev});
+            }
+            std::stable_sort(scheduled.begin(), scheduled.end(),
+                             [](const OffsetEvent& a, const OffsetEvent& b) {
+                                 return a.offset < b.offset;
+                             });
+            size_t cursor = 0;
+            for (int i = 0; i < blockFrames; ++i) {
+                while (cursor < scheduled.size() && scheduled[cursor].offset <= i) {
+                    audio.triggerEvent(scheduled[cursor].ev);
+                    ++cursor;
+                }
+                const float sample = audio.renderSample(
+                    static_cast<float>(sr), static_cast<float>(beat));
+                if (!std::isfinite(sample)) allFinite = false;
+                peak = std::max(peak, std::fabs(sample));
+                beat += bpm / 60.0 / sr;
+            }
+            time = endTime;
+        }
+        REQUIRE(allFinite);
+        REQUIRE(peak > gc.minPeak);
+        REQUIRE(audio.lastEnvelope() >= 0.0f);
+        REQUIRE(audio.lastEnvelope() <= 1.0f);
+    }
+
+    // Sidechain follows the genre kick grid and can be disabled.
+    json techParams = defaults;
+    techParams["genre"] = "tech_house";
+    techParams["sidechain"] = 1.0f;
+    BasslineGeneratorEngine duck;
+    duck.configure(basslineConfigFromJson(techParams));
+    REQUIRE(duck.duckGainAtBeat(0.0) < 0.45f);
+    REQUIRE(duck.duckGainAtBeat(1.5) > 0.85f);
+    techParams["sidechain"] = 0.0f;
+    duck.configure(basslineConfigFromJson(techParams));
+    REQUIRE(duck.duckGainAtBeat(0.0) == Catch::Approx(1.0));
+    REQUIRE(duck.duckGainAtBeat(1.5) == Catch::Approx(1.0));
+}
+
+TEST_CASE("MIDI clip bassline style library enriches the random part generator") {
+    const auto& styles = midiBassStyles();
+    REQUIRE(styles.size() == 8);
+    std::set<std::string> styleIds;
+    for (const MidiGenreInfo& style : styles) {
+        REQUIRE(style.id[0] != '\0');
+        REQUIRE(style.name[0] != '\0');
+        REQUIRE(styleIds.insert(style.id).second);
+    }
+
+    auto signature = [](const std::vector<MidiClipNote>& notes) {
+        std::vector<std::string> out;
+        for (const MidiClipNote& n : notes) {
+            char buf[96]{};
+            std::snprintf(buf, sizeof(buf), "%.4f/%.4f/%d/%.3f", n.start, n.length, n.pitch,
+                          n.velocity);
+            out.emplace_back(buf);
+        }
+        return out;
+    };
+
+    for (const MidiGenreInfo& style : styles) {
+        MidiPartGenOptions opts;
+        opts.part = MidiPartKind::Bassline;
+        opts.bass_style = style.id;
+        opts.root = 9;
+        opts.scale_index = 1; // Natural Minor
+        opts.density = 0.6;
+        opts.variation = 0.3;
+        const std::vector<MidiClipNote> notes = generateMidiPart(8.0, 4, opts, 12345u);
+        REQUIRE(!notes.empty());
+        bool secondBar = false;
+        for (size_t i = 0; i < notes.size(); ++i) {
+            const MidiClipNote& n = notes[i];
+            REQUIRE(n.start >= 0.0);
+            REQUIRE(n.start < 8.0);
+            REQUIRE(n.length > 0.0);
+            REQUIRE(n.pitch >= 0);
+            REQUIRE(n.pitch <= 127);
+            REQUIRE(n.velocity > 0.0f);
+            REQUIRE(n.velocity <= 1.0f);
+            REQUIRE(isPitchInMidiClipScale(n.pitch, opts.root, opts.scale_index));
+            if (n.start >= 4.0) secondBar = true;
+            if (i > 0) {
+                REQUIRE(notes[i - 1].start <= n.start);
+                REQUIRE(notes[i - 1].start + notes[i - 1].length <= n.start + 1e-6);
+            }
+        }
+        REQUIRE(secondBar);
+    }
+
+    // Seeds vary the phrase; Reroll in the MIDI editor produces new basslines per style.
+    MidiPartGenOptions seedOpts;
+    seedOpts.part = MidiPartKind::Bassline;
+    seedOpts.bass_style = "tech_house";
+    seedOpts.root = 0;
+    seedOpts.density = 0.6;
+    seedOpts.variation = 0.3;
+    const auto seedA = signature(generateMidiPart(4.0, 4, seedOpts, 11u));
+    const auto seedB = signature(generateMidiPart(4.0, 4, seedOpts, 97u));
+    REQUIRE(seedA != seedB);
+
+    // Octave option transposes the whole bassline by 12 semitones.
+    MidiPartGenOptions octBase = seedOpts;
+    octBase.bass_style = "trance";
+    const auto notes0 = generateMidiPart(4.0, 4, octBase, 7u);
+    MidiPartGenOptions octUp = octBase;
+    octUp.octave = 1;
+    const auto notesUp = generateMidiPart(4.0, 4, octUp, 7u);
+    REQUIRE(notes0.size() == notesUp.size());
+    for (size_t i = 0; i < notes0.size(); ++i) {
+        REQUIRE(notesUp[i].pitch == std::clamp(notes0[i].pitch + 12, 0, 127));
+    }
+
+    // Every MIDI Clip scale (including Lydian/Mixolydian/Harmonic Minor) stays in key.
+    for (int scaleIndex = 0; scaleIndex < 10; ++scaleIndex) {
+        MidiPartGenOptions scaleOpts = seedOpts;
+        scaleOpts.scale_index = scaleIndex;
+        scaleOpts.root = 2;
+        const auto notes = generateMidiPart(4.0, 4, scaleOpts, 5u);
+        REQUIRE(!notes.empty());
+        for (const MidiClipNote& n : notes) {
+            INFO("scale " << scaleIndex << " pitch " << n.pitch);
+            REQUIRE(isPitchInMidiClipScale(n.pitch, 2, scaleIndex));
+        }
+    }
+
+    // Long clips repeat the 4-bar pattern; legacy empty style still uses Genre A/B.
+    MidiPartGenOptions longOpts = seedOpts;
+    longOpts.bass_style = "drum_and_bass";
+    const auto longNotes = generateMidiPart(20.0, 4, longOpts, 21u);
+    bool afterSixteen = false;
+    for (const MidiClipNote& n : longNotes)
+        if (n.start >= 16.0) afterSixteen = true;
+    REQUIRE(afterSixteen);
+    MidiPartGenOptions legacy = seedOpts;
+    legacy.bass_style.clear();
+    legacy.genre_a = "techno";
+    REQUIRE(!generateMidiPart(4.0, 4, legacy, 5u).empty());
+}
+
+TEST_CASE("bassline generator templates cover all eight tutorial genres") {
+    const SourceFamily* bass = findSourceFamily("bassline_generator");
+    REQUIRE(bass != nullptr);
+    REQUIRE(bass->name == "Bassline Generator");
+    REQUIRE(bass->presets.size() == 8);
+    auto typeOf = [](const NodeGraph& graph, uint32_t id) -> std::string {
+        const NodeGraphNode* node = graph.findNode(id);
+        return node ? node->type : std::string();
+    };
+    auto hasCable = [](const NodeGraph& graph, uint32_t from, const char* fromPort,
+                       uint32_t to, const char* toPort) {
+        for (const NodeGraphCable& cable : graph.cables) {
+            if (cable.from == from && cable.from_port == fromPort && cable.to == to &&
+                cable.to_port == toPort)
+                return true;
+        }
+        return false;
+    };
+    for (const char* presetId : {"tech_house", "techno", "melodic_techno", "dubstep",
+                                 "drum_and_bass", "trance", "afro_house", "hard_dance"}) {
+        const json settings = familySettings(*bass, presetId, 120.0, 1280, 720);
+        REQUIRE(settings.contains("graph"));
+        const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+        REQUIRE(typeOf(graph, 1) == "bassline_generator");
+        REQUIRE(typeOf(graph, 2) == "audio_output");
+        REQUIRE(typeOf(graph, 3) == "audio_ribbon");
+        REQUIRE(typeOf(graph, 4) == "output");
+        REQUIRE(graph.findNode(1) != nullptr);
+        REQUIRE(graph.findNode(1)->params.value("genre", std::string()) == presetId);
+        REQUIRE(hasCable(graph, 1, "audio", 2, "in"));
+        REQUIRE(hasCable(graph, 1, "audio", 3, "audio"));
+        REQUIRE(hasCable(graph, 3, "out", 4, "in"));
+        CompiledGraph compiled;
+        std::string error;
+        REQUIRE(compileNodeGraph(graph, compiled, &error));
+        REQUIRE(error.empty());
+        REQUIRE_FALSE(nodeGraphIsStatic(graph));
+    }
+}
+
 TEST_CASE("user presets round-trip node graphs and inline pages") {
     const std::filesystem::path dir =
         std::filesystem::temp_directory_path() / "rona-source-catalog-test";
@@ -1725,12 +2371,14 @@ TEST_CASE("user presets round-trip node graphs and inline pages") {
                             {"type", "obs"},
                             {"settings", familySettings(*findSourceFamily("lines"), "neon-up",
                                                         120.0, 1280, 720)}};
+    nodesClip.source["settings"]["output_format"] = "16:9";
     UserSourcePreset captured;
     std::string error;
     REQUIRE(captureUserPreset(nodesClip, captured, &error));
     REQUIRE(captured.engine == "nodes");
     REQUIRE(captured.key.size() == 16);
     REQUIRE(captured.source["settings"].contains("graph"));
+    REQUIRE(captured.source["settings"]["output_format"] == "16:9");
 
     captured.name = "My Neon Lines";
     REQUIRE(saveUserPreset(dir.string(), captured, &error));
@@ -1905,6 +2553,82 @@ TEST_CASE("static graphs are detected for frame caching") {
     REQUIRE_FALSE(nodeGraphIsStatic(graphWith("strobe", defaultParams(*findNodeType("strobe")))));
 }
 
+TEST_CASE("particle pipeline and control nodes compile as typed graphs") {
+    const NodeTypeSpec* pointsSpec = findNodeType("points_generator");
+    const NodeTypeSpec* simSpec = findNodeType("particle_simulate");
+    const NodeTypeSpec* camSpec = findNodeType("orbit_camera");
+    const NodeTypeSpec* renderSpec = findNodeType("particle_render");
+    const NodeTypeSpec* timerSpec = findNodeType("timer");
+    const NodeTypeSpec* mathSpec = findNodeType("math_op");
+    REQUIRE(pointsSpec != nullptr);
+    REQUIRE(simSpec != nullptr);
+    REQUIRE(camSpec != nullptr);
+    REQUIRE(renderSpec != nullptr);
+    REQUIRE(timerSpec != nullptr);
+    REQUIRE(mathSpec != nullptr);
+    REQUIRE(timerSpec->outputs.size() == 1);
+    REQUIRE(timerSpec->outputs[0].type == NodePortType::Float);
+    REQUIRE(mathSpec->outputs.size() == 1);
+    REQUIRE(mathSpec->outputs[0].type == NodePortType::Float);
+
+    auto makeNode = [](uint32_t id, const std::string& type, float x, float y) {
+        NodeGraphNode node;
+        node.id = id;
+        node.type = type;
+        node.x = x;
+        node.y = y;
+        if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+        return node;
+    };
+
+    NodeGraph graph;
+    graph.nodes = {makeNode(1, "points_generator", 0, 0),
+                   makeNode(2, "particle_simulate", 220, 0),
+                   makeNode(3, "orbit_camera", 440, 0),
+                   makeNode(4, "particle_render", 660, 0),
+                   makeNode(5, "output", 900, 0)};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 3, "in"},
+                    NodeGraphCable{3, "out", 4, "in"}, NodeGraphCable{4, "out", 5, "in"}};
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE(compiled.order.size() == 5);
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
+
+    // Orbit Camera also works as a side camera wired to Particle Render's `camera` port.
+    NodeGraph sideCam;
+    sideCam.nodes = {makeNode(1, "points_generator", 0, 0),
+                     makeNode(2, "particle_simulate", 220, 0),
+                     makeNode(3, "orbit_camera", 220, 180),
+                     makeNode(4, "particle_render", 520, 0),
+                     makeNode(5, "output", 760, 0)};
+    sideCam.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 4, "in"},
+                      NodeGraphCable{3, "out", 4, "camera"}, NodeGraphCable{4, "out", 5, "in"}};
+    CompiledGraph sideCompiled;
+    REQUIRE(compileNodeGraph(sideCam, sideCompiled, &error));
+
+    // Timer -> Math/Vector -> particle parameter modulation stays Float-typed.
+    NodeGraph control;
+    control.nodes = {makeNode(1, "timer", 0, 0), makeNode(2, "math_op", 200, 0),
+                     makeNode(3, "points_generator", 400, 0),
+                     makeNode(4, "particle_render", 620, 0),
+                     makeNode(5, "output", 860, 0)};
+    control.cables = {NodeGraphCable{1, "out", 2, "a"}, NodeGraphCable{2, "out", 3, "radius"},
+                      NodeGraphCable{3, "out", 4, "in"}, NodeGraphCable{4, "out", 5, "in"}};
+    CompiledGraph controlCompiled;
+    REQUIRE(compileNodeGraph(control, controlCompiled, &error));
+    REQUIRE_FALSE(nodeGraphIsStatic(control));
+
+    // Texture ports still reject mismatched Float wiring.
+    NodeGraph wrongType;
+    wrongType.nodes = {makeNode(1, "timer", 0, 0), makeNode(2, "particle_render", 200, 0),
+                       makeNode(3, "output", 440, 0)};
+    wrongType.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    CompiledGraph rejected;
+    REQUIRE_FALSE(compileNodeGraph(wrongType, rejected, &error));
+}
+
 TEST_CASE("exposed node parameters round-trip and prune stale entries") {
     NodeGraph graph;
     NodeGraphNode text;
@@ -1945,7 +2669,7 @@ TEST_CASE("text node carries text, font and motion parameters") {
     const NodeTypeSpec* spec = findNodeType("text");
     REQUIRE(spec != nullptr);
     REQUIRE(spec->domain == NodeDomain::Visual);
-    REQUIRE(spec->category == NodeCategory::Visual);
+    REQUIRE(spec->category == NodeCategory::VisualSource);
     REQUIRE(spec->label == "Text");
     for (const NodePortSpec& port : spec->inputs)
         REQUIRE(port.type == NodePortType::Float);
@@ -1993,35 +2717,113 @@ TEST_CASE("text node carries text, font and motion parameters") {
     REQUIRE(decoded.nodes[0].params["size"].get<float>() == Catch::Approx(96.0f));
 }
 
+TEST_CASE("utility node modules evaluate timer and math functions") {
+    using namespace rona::nodes;
+    const json timer = json{{"mode", "seconds"}, {"speed", 2.0f}, {"offset", 1.0f},
+                            {"length", 4.0f}};
+    REQUIRE(evaluateTimerValue(3.0, 6.0, timer) == Catch::Approx(7.0f));
+    json beats = timer;
+    beats["mode"] = "beats";
+    REQUIRE(evaluateTimerValue(3.0, 6.0, beats) == Catch::Approx(13.0f));
+    json pingpong = timer;
+    pingpong["mode"] = "pingpong";
+    pingpong["speed"] = 1.0f;
+    pingpong["offset"] = 0.0f;
+    REQUIRE(evaluateTimerValue(3.0, 0.0, pingpong) == Catch::Approx(3.0f));
+    REQUIRE(evaluateTimerValue(6.0, 0.0, pingpong) == Catch::Approx(2.0f));
+
+    json op = json{{"op", "multiply"}, {"a", 2.0f}, {"b", 3.0f}, {"scale", 1.0f},
+                   {"bias", 0.0f}};
+    REQUIRE(evaluateMathOp(op, false, 0.0f, false, 0.0f) == Catch::Approx(6.0f));
+    REQUIRE(evaluateMathOp(op, true, 4.0f, true, 2.5f) == Catch::Approx(10.0f));
+    op["op"] = "sin";
+    op["bias"] = 1.0f;
+    REQUIRE(evaluateMathOp(op, true, 1.5707963f, false, 0.0f) == Catch::Approx(2.0f));
+    op["op"] = "divide";
+    op["bias"] = 0.0f;
+    REQUIRE(evaluateMathOp(op, true, 5.0f, true, 0.0f) == Catch::Approx(0.0f));
+    op["op"] = "lerp";
+    op["scale"] = 0.25f;
+    REQUIRE(evaluateMathOp(op, true, 0.0f, true, 8.0f) == Catch::Approx(2.0f));
+    op["op"] = "clamp";
+    op["scale"] = 1.0f;
+    REQUIRE(evaluateMathOp(op, true, 9.0f, true, 4.0f) == Catch::Approx(4.0f));
+}
+
 TEST_CASE("node types are grouped by category with unique ids") {
     std::set<std::string> ids;
     std::set<NodeCategory> categories;
+    int visualSources = 0, visualEffects = 0, audioInstruments = 0, audioEffects = 0;
+    int utilities = 0, midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
         REQUIRE(ids.insert(spec.type).second);
-        if (spec.domain == NodeDomain::Visual)
-            REQUIRE(spec.category == NodeCategory::Visual);
-        else
-            REQUIRE((spec.category == NodeCategory::Audio ||
+        if (spec.domain == NodeDomain::Visual) {
+            REQUIRE((spec.category == NodeCategory::VisualSource ||
+                     spec.category == NodeCategory::VisualEffect ||
+                     spec.category == NodeCategory::Utility));
+        } else {
+            REQUIRE((spec.category == NodeCategory::AudioInstrument ||
+                     spec.category == NodeCategory::AudioEffect ||
+                     spec.category == NodeCategory::Utility ||
                      spec.category == NodeCategory::Midi));
+        }
         categories.insert(spec.category);
+        switch (spec.category) {
+        case NodeCategory::VisualSource: ++visualSources; break;
+        case NodeCategory::VisualEffect: ++visualEffects; break;
+        case NodeCategory::AudioInstrument: ++audioInstruments; break;
+        case NodeCategory::AudioEffect: ++audioEffects; break;
+        case NodeCategory::Utility: ++utilities; break;
+        case NodeCategory::Midi: ++midi; break;
+        }
     }
-    REQUIRE(categories.size() == 3);
+    REQUIRE(categories.size() == 6);
+    REQUIRE(visualSources == 23);
+    REQUIRE(visualEffects == 13);
+    REQUIRE(audioInstruments == 10);
+    REQUIRE(audioEffects == 8);
+    REQUIRE(utilities == 8);
+    REQUIRE(midi == 13);
 
-    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Visual)) == "VIS");
-    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Audio)) == "AUD");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualEffect)) == "VFX");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioInstrument)) == "INST");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioEffect)) == "AFX");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Utility)) == "UTIL");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Midi)) == "MIDI");
 
     // The audio noise node used to share the visual one's id, so it could never resolve.
     REQUIRE(findNodeType("noise") != nullptr);
     REQUIRE(findNodeType("noise")->domain == NodeDomain::Visual);
+    REQUIRE(findNodeType("noise")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("audio_noise") != nullptr);
     REQUIRE(findNodeType("audio_noise")->domain == NodeDomain::Audio);
-    REQUIRE(findNodeType("audio_noise")->category == NodeCategory::Audio);
+    REQUIRE(findNodeType("audio_noise")->category == NodeCategory::AudioInstrument);
 
-    int midi = 0;
-    for (const NodeTypeSpec& spec : nodeTypeSpecs())
-        midi += spec.category == NodeCategory::Midi ? 1 : 0;
-    REQUIRE(midi == 13);
+    // Visual sources vs visual FX, and audio instruments vs audio FX / utility.
+    REQUIRE(findNodeType("solid")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("pattern")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("particle_morph")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("particle_render")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("transform")->category == NodeCategory::VisualEffect);
+    REQUIRE(findNodeType("blend")->category == NodeCategory::VisualEffect);
+    REQUIRE(findNodeType("color_map")->category == NodeCategory::VisualEffect);
+    for (const char* t : {"oscillator", "synth", "drum_synth", "drum_player",
+                          "bassline_generator", "karplus_strong", "model_d", "metallic",
+                          "wavetable"}) {
+        INFO("audio instrument " << t);
+        REQUIRE(findNodeType(t)->category == NodeCategory::AudioInstrument);
+    }
+    for (const char* t : {"filter", "gain", "granulator", "stutter", "reverb",
+                          "multitap_delay", "pumper", "transient_shaper"}) {
+        INFO("audio effect " << t);
+        REQUIRE(findNodeType(t)->category == NodeCategory::AudioEffect);
+    }
+    for (const char* t : {"timer", "math_op", "envelope", "lfo", "audio_output",
+                          "audio_analyze", "output", "frame"}) {
+        INFO("utility " << t);
+        REQUIRE(findNodeType(t)->category == NodeCategory::Utility);
+    }
     REQUIRE(findNodeType("midi_in")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_layer")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_layer")->domain == NodeDomain::Audio);
@@ -2036,8 +2838,6 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clock_out")->category == NodeCategory::Midi);
-    REQUIRE(findNodeType("output")->category == NodeCategory::Visual);
-    REQUIRE(findNodeType("particle_morph")->category == NodeCategory::Visual);
 }
 
 TEST_CASE("image node feeds pictures into the graph") {
@@ -2665,7 +3465,7 @@ TEST_CASE("Syntetika-Studio DrumSequencer and DrumPlayer modules load 808kit WAV
 
         const NodeTypeSpec* playerSpec = findNodeType("drum_player");
         REQUIRE(playerSpec != nullptr);
-        REQUIRE(playerSpec->category == NodeCategory::Audio);
+        REQUIRE(playerSpec->category == NodeCategory::AudioInstrument);
         REQUIRE(playerSpec->inputs.size() == 4);
         REQUIRE(playerSpec->outputs.size() == 2);
     }
@@ -2956,7 +3756,8 @@ TEST_CASE("Infinite deduplicated upgrade: 10-genre A/B/C DrumSequencer grooves +
             const NodeTypeSpec* spec = findNodeType(vType);
             REQUIRE(spec != nullptr);
             REQUIRE(spec->domain == NodeDomain::Visual);
-            REQUIRE(spec->category == NodeCategory::Visual);
+            REQUIRE((spec->category == NodeCategory::VisualSource ||
+                     spec->category == NodeCategory::VisualEffect));
         }
 
         // Build a complete graph chaining Parametric 3D + LSystem + Metaballs -> Switcher -> Kaleidoscope -> Trails -> ColorMap -> Output
@@ -4524,4 +5325,98 @@ TEST_CASE("Warp cache renderer maps markers, windows and warp modes") {
     REQUIRE(renderWarpCache(tone, bad, &error) == nullptr);
     REQUIRE_FALSE(error.empty());
     REQUIRE(renderWarpCache(nullptr, params, nullptr) == nullptr);
+}
+
+TEST_CASE("Remove Background effect spec, presets, and A/V round-trip") {
+    const EffectSpec* spec = findEffectSpec("remove_bg");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->label == "Remove Background");
+    REQUIRE(spec->category == "Key");
+    REQUIRE(spec->params.size() <= 8);
+
+    Effect autoBg = makeEffect(*spec, "auto_backdrop");
+    REQUIRE(autoBg.params.at("auto").value == Catch::Approx(1.0f));
+    REQUIRE(autoBg.params.at("tolerance").value == Catch::Approx(0.30f));
+    REQUIRE(autoBg.params.at("shadow").value == Catch::Approx(0.0f));
+
+    Effect green = makeEffect(*spec, "green_screen");
+    REQUIRE(green.params.at("auto").value == Catch::Approx(0.0f));
+    REQUIRE(green.params.at("hue").value == Catch::Approx(120.0f));
+    REQUIRE(green.params.at("spill").value == Catch::Approx(0.75f));
+
+    Effect dark = makeEffect(*spec, "dark_studio");
+    REQUIRE(dark.params.at("shadow").value == Catch::Approx(0.08f));
+
+    Clip clip;
+    clip.effects = {green, dark};
+    const json encoded = clip;
+    const Clip restored = encoded.get<Clip>();
+    REQUIRE(restored.effects.size() == 2);
+    REQUIRE(restored.effects[0].kind == "remove_bg");
+    REQUIRE(restored.effects[0].params.at("hue").value == Catch::Approx(120.0f));
+    REQUIRE(restored.effects[1].params.at("shadow").value == Catch::Approx(0.08f));
+
+    ModContext ctx;
+    const auto evaluated = evaluateEffectChain(restored.effects, ctx);
+    REQUIRE(evaluated.size() == 2);
+    REQUIRE(evaluated[0].params.at("spill").value == Catch::Approx(0.75f));
+}
+
+TEST_CASE("global transport pause propagates to mix, program and preview views") {
+    Composition comp = Composition::create_default();
+    rona::render::MixState state;
+    state.comp = &comp;
+    REQUIRE_FALSE(rona::render::takeView(state).transport_paused);
+    REQUIRE_FALSE(rona::render::takePreview(state).transport_paused);
+
+    state.transportPaused = true;
+    // Pausing the transport is a runtime flag: it must not rewrite clip direction.
+    REQUIRE(rona::render::takeView(state).transport_paused);
+    REQUIRE(rona::render::takePreview(state).transport_paused);
+    rona::render::takeProgram(state);
+    REQUIRE(rona::render::takeProgramView(state).transport_paused);
+
+    state.transportPaused = false;
+    REQUIRE_FALSE(rona::render::takeView(state).transport_paused);
+    REQUIRE_FALSE(rona::render::takeProgramView(state).transport_paused);
+    REQUIRE_FALSE(rona::render::takePreview(state).transport_paused);
+}
+
+TEST_CASE("bypassed nodes rewire pass-through and mute generators") {
+    auto makeNode = [](uint32_t id, const std::string& type) {
+        NodeGraphNode node;
+        node.id = id;
+        node.type = type;
+        return node;
+    };
+    NodeGraph graph;
+    graph.nodes = {makeNode(1, "pattern"), makeNode(2, "transform"), makeNode(3, "output")};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 3, "in"}};
+    CompiledGraph compiled;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.bypassed.size() == 3);
+    REQUIRE(compiled.inputs[2]["in"] == 1);
+
+    // Bypassed effect/transform passes its upstream Texture straight through to Output.
+    graph.nodes[1].data = json::object();
+    graph.nodes[1].data["bypass"] = true;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.bypassed[1] == 1);
+    REQUIRE(compiled.inputs[2]["in"] == 0);
+
+    // Bypassed generator has no matching Texture input, so the downstream input is muted.
+    graph.nodes[0].data = json::object();
+    graph.nodes[0].data["bypass"] = true;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.bypassed[0] == 1);
+    REQUIRE(compiled.inputs[2].find("in") == compiled.inputs[2].end());
+
+    // A bypassed Output is flagged; the renderer turns that into an empty frame.
+    graph.nodes[0].data["bypass"] = false;
+    graph.nodes[1].data["bypass"] = false;
+    graph.nodes[2].data = json::object();
+    graph.nodes[2].data["bypass"] = true;
+    REQUIRE(compileNodeGraph(graph, compiled));
+    REQUIRE(compiled.bypassed[2] == 1);
+    REQUIRE(compiled.inputs[2]["in"] == 1);
 }

@@ -1,40 +1,79 @@
 # Struktur project
 
-Semua yang dihasilkan Rona tinggal **di dalam folder project**, supaya mudah diarsipkan
-dan tidak ada yang "hilang" di folder lain.
+Semua kode, resource runtime, media demo, dan library contoh tinggal di dalam folder project.
 
-```
-RONA\
-├─ src\            kode aplikasi (core, media, render, platform, ui)
-├─ tests\          unit test Catch2
-├─ docs\           dokumen arsitektur dan catatan fase
-├─ scripts\        bootstrap + build + test
-├─ shaders\        effect ISF & shader
-├─ assets\         ikon/aset UI
-├─ vendor\         dependensi pihak ketiga (di-fetch, tidak di-commit)
-├─ build\          hasil build (tidak di-commit)
-├─ cache\          cache runtime: proxy, audio PCM, log (tidak di-commit)
-├─ artifacts\      media uji / rekaman (tidak di-commit)
-├─ CMakeLists.txt
-└─ run-rona.cmd    launcher dev
+```text
+RONA/
+|-- src/
+|   |-- main.cpp, rona.rc
+|   |-- rona/                      # Core Rona
+|   |   |-- domain/                # model, types, transport, playback, modulation, transform
+|   |   |-- project/               # project .rona I/O, code document
+|   |   |-- engine/                # composition source, audio engine, media source, mix state
+|   |   |-- platform/              # OBS host, paths, preferences, MIDI, VST, Spout, MCP, update
+|   |   `-- ui/                    # app shell, panels, docks, dialogs, theme, preview/output
+|   |-- nodes/                     # Core Node + modul node
+|   |   |-- core/                  # graph model, compiler, registry, port/type system
+|   |   |-- runtime/               # node_graph_source, preview runtime, audio plan
+|   |   |-- editor/                # NodeEditorWindow, canvas, palette, inspector
+|   |   `-- modules/               # modul node per kategori
+|   |       |-- visual/source/     # generator/source visual & helper render
+|   |       |-- visual/fx/         # (target) effect visual
+|   |       |-- visual/particles/  # (target) particle pipeline
+|   |       |-- audio/instrument/  # bassline_generator, drum_player
+|   |       |-- audio/sequencer/   # drum_sequencer
+|   |       |-- audio/shared/      # shared DSP engines (Model D, wavetable, dll)
+|   |       `-- midi/              # midi_clip_tools, midi_sequencer, midi_fx, midi_file
+|   |-- extensions/                # Source, Effect & Plugin
+|   |   |-- source/                # source_catalog, source_size, user presets
+|   |   |-- effect/                # effect_catalog, effect_filter
+|   |   |-- plugin/                # reserved: .ronasource/.ronaplugin registry
+|   |   `-- templates/             # reserved: template registry
+|   `-- media/                     # media engine: decode, FFT, cache, proxy
+|-- resources/                     # aset runtime wajib (di-copy ke build/installer)
+|   |-- branding/                  # icon.ico, icon.png, splash.jpg, rona-logo.jpg
+|   |-- dashboard/                 # index.html, app.js, styles.css
+|   |-- fonts/                     # Inter, ZenDots, licenses, specimens (untracked)
+|   |-- drums/                     # 808kit + drums.json
+|   `-- shaders/isf/               # DM-UVGrid.effect
+|-- media/                         # aset demo/tutorial/library (tidak wajib dibundel)
+|   |-- audio/, images/, fonts/, midi/, svg/, video/, documents/
+|   `-- */library/nodes|projects/  # pengelompokan aset per demo
+|-- library/                       # library contoh
+|   |-- projects/                  # .rona demo projects (dulu examples/)
+|   |-- nodes/                     # demo per node: README.md, preview.png, demo.rona
+|   |-- templates/                 # reserved .ronasource starter
+|   `-- plugins/                   # reserved contoh .ronaplugin
+|-- docs/                          # arsitektur & catatan fase
+|-- scripts/                       # bootstrap + build + test
+|-- tests/                         # unit test Catch2
+|-- tools/                         # utility Python/HTML pendukung
+|-- vendor/                        # dependensi pihak ketiga (ignored)
+|-- build/ cache/ artifacts/       # output lokal (ignored)
+|-- CMakeLists.txt
+|-- README.md
+`-- run-rona.cmd
 ```
 
 ## Yang perlu diarsipkan vs tidak
 
 | Folder | Isi | Arsip? |
 |---|---|---|
-| `src`, `tests`, `docs`, `scripts`, `shaders`, `assets`, `CMakeLists.txt` | sumber | **ya** |
-| `vendor/` | OBS runtime + header, Qt, FFmpeg runtime, **FFmpeg dev files** (`ffmpeg-dev/`), Bungee/Eigen/PFFFT, Catch2 | tidak (bisa di-fetch ulang) |
-| `build/` | exe + runtime hasil staging (~680 MB) | tidak (regenerable) |
-| `cache/` | proxy MP4, hasil decode audio, `logs/audio.log` | tidak |
+| `src`, `resources`, `media`, `library`, `tests`, `docs`, `scripts`, `tools`, `CMakeLists.txt` | sumber + aset | **ya** |
+| `vendor/` | OBS runtime + header, Qt, FFmpeg, Bungee/Eigen/PFFFT, Catch2 | tidak (bisa di-fetch ulang) |
+| `build/` | exe + runtime hasil staging | tidak |
+| `cache/` | proxy MP4, hasil decode audio, log | tidak |
 | `artifacts/` | media uji dan rekaman | tidak |
 
-`.gitignore` sudah menutup `build/`, `cache/`, `artifacts/`, dan `vendor/`.
-Arsip sumber yang bersih:
+`.gitignore` menutup `build/`, `cache/`, `artifacts/`, `vendor/`, dan `resources/fonts/specimens/`.
 
-```powershell
-git archive --format=zip -o rona-src.zip HEAD
-```
+## Resource runtime vs media demo
+
+- `resources/` wajib ada di samping `rona.exe` (`<exe>/resources/...`). CMake menyalin folder
+  ini otomatis saat build. `RONA_RESOURCES_DIR` bisa menimpa lokasi untuk test/dev.
+- `media/` tidak disalin ke build; dipakai oleh file di `library/` dan docs.
+- `library/projects/` berisi proyek `.rona` siap buka; `library/nodes/` disiapkan untuk demo
+  per node beserta dokumentasi/tutorial.
 
 ## Menjalankan
 
@@ -45,26 +84,22 @@ git archive --format=zip -o rona-src.zip HEAD
 .\scripts\test.ps1                  # unit test
 ```
 
-`run-rona.cmd` mengeset `RONA_CACHE_DIR=<project>\cache`, jadi proxy, cache audio, dan
-`logs/audio.log` masuk ke folder project. Tanpa launcher itu, aplikasi memakai lokasi
-standar Windows (`%LOCALAPPDATA%\Rona\Cache`) seperti aplikasi pada umumnya.
-
-Variabel lingkungan yang dipakai:
+Variabel lingkungan utama:
 
 | Variabel | Arti |
 |---|---|
-| `RONA_BUILD_DIR` | override folder build (default `<project>\build`) |
-| `RONA_CACHE_DIR` | override folder cache runtime (dipakai `run-rona.cmd`) |
-| `RONA_AUDIO_LOG` | (opsional) salin log audio ke stderr juga |
+| `RONA_BUILD_DIR` | override folder build |
+| `RONA_CACHE_DIR` | override folder cache runtime |
+| `RONA_RESOURCES_DIR` | override folder resource runtime |
+| `RONA_PRESETS_DIR` | override folder preset source user |
+| `RONA_AUDIO_LOG` | salin log audio ke stderr juga |
 
 ## Mengembalikan dependensi
 
-Kalau folder `vendor/` hilang (mis. setelah clone baru):
-
 ```powershell
-.\scripts\bootstrap-obs.ps1     # libobs headers, lib, staging runtime
-.\scripts\bootstrap-qt.ps1      # Qt 6 msvc
-.\scripts\fetch-ffmpeg.ps1      # ffmpeg.exe untuk proxy + decode audio
-.\scripts\bootstrap-audio.ps1   # Bungee + Eigen + PFFFT (time-stretch)
-.\scripts\bootstrap-ffmpeg-dev.ps1  # FFmpeg 8.1 headers + import libs (custom media source)
+.\scripts\bootstrap-obs.ps1
+.\scripts\bootstrap-qt.ps1
+.\scripts\fetch-ffmpeg.ps1
+.\scripts\bootstrap-audio.ps1
+.\scripts\bootstrap-ffmpeg-dev.ps1
 ```

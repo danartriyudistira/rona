@@ -1,16 +1,430 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>RONA Live SVG Editor</title>
-<link href="./svgedit.css" rel="stylesheet"></head>
-<body style="margin:0"><div id="container" style="width:100%;height:100vh"></div>
+<link href="./svgedit.css" rel="stylesheet">
+<style>
+  :root {
+    /* RONA palette (same tokens as resources/dashboard/styles.css) */
+    --bg: #0c0e10;
+    --bg-deep: #0b0d0f;
+    --topbar: #12161a;
+    --panel: #14171a;
+    --panel2: #181c20;
+    --panel3: #1c2227;
+    --border: #2b3137;
+    --border-soft: #222a31;
+    --text: #d8e0e6;
+    --text-strong: #f0f4f8;
+    --muted: #8c969e;
+    --muted-dim: #6f7a83;
+    --accent: #80ffd2;
+    --accent2: #4fe6da;
+    --accent-bg: #173a32;
+    --accent-bg2: #17302b;
+    --accent-border: #3d7f6d;
+    --accent-text: #b8ffe9;
+    --input-bg: #0f1214;
+    --danger: #ff5a72;
+    --warn: #ff9f0a;
+    --ui-font: "Segoe UI", system-ui, sans-serif;
+
+    --left-w: 200px;
+    --right-w: 320px;
+    --timeline-h: 200px;
+    --label-w: 190px;
+  }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text); font-family: var(--ui-font); }
+  *::-webkit-scrollbar { width: 9px; height: 9px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: #2a3138; border-radius: 5px;
+    border: 2px solid transparent; background-clip: padding-box; }
+  *::-webkit-scrollbar-thumb:hover { background: #3a4650;
+    border: 2px solid transparent; background-clip: padding-box; }
+
+  button:focus-visible, input:focus-visible, select:focus-visible,
+  textarea:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+  #container {
+    position: fixed; left: var(--left-w); top: 0;
+    width: calc(100vw - var(--left-w) - var(--right-w));
+    height: calc(100vh - var(--timeline-h));
+    background: var(--bg-deep);
+  }
+
+  .rona-btn {
+    height: 28px; min-width: 32px; padding: 0 10px; border-radius: 4px;
+    border: 1px solid var(--border); background: var(--panel3); color: var(--text);
+    font: 500 12px var(--ui-font); cursor: pointer;
+    transition: border-color 0.12s, color 0.12s, background 0.12s;
+  }
+  .rona-btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  .rona-btn:active:not(:disabled) { background: #22312d; }
+  .rona-btn:disabled { opacity: 0.45; cursor: default; }
+  .rona-btn.primary { border-color: var(--accent-border); color: var(--accent-text);
+    background: var(--accent-bg); font-weight: 600; }
+  .rona-btn.primary:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  .rona-btn.active { border-color: var(--accent); color: var(--accent);
+    background: var(--accent-bg); }
+
+  /* ---- RONA theme for the embedded SVG-Edit chrome ---- */
+  #container .svg_editor {
+    --main-bg-color: #12161a;
+    --text-color: #d8e0e6;
+    --border-color: #2b3137;
+    --canvas-bg-color: #0b0d0f;
+    --link-color: #4fe6da;
+    --ruler-color: #14171a;
+    --icon-bg-color: #12161a;
+    --icon-bg-color-hover: #1f3a33;
+    --input-color: #0f1214;
+    --orange-color: #80ffd2;
+    --top-toolbar-min-height: 48px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--ui-font);
+    grid-template-columns: 40px 15px 50px 1fr 0px;
+    grid-template-rows: minmax(var(--top-toolbar-min-height), auto) 15px 1fr 40px;
+  }
+  #container .svg_editor #tools_top {
+    background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    align-content: flex-start;
+  }
+  #container .svg_editor #tools_top > * { background: transparent; }
+  #container .svg_editor #main_button {
+    height: 40px;
+    padding: 0;
+    background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    box-sizing: border-box;
+  }
+  #container .svg_editor #title_panel {
+    height: 40px;
+    padding: 0 8px;
+    align-items: center;
+    box-sizing: border-box;
+  }
+  #container .svg_editor #title_panel > p {
+    color: var(--text);
+    margin: 0;
+    padding: 0;
+    font: 600 12px var(--ui-font);
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #container .svg_editor .tool_sep {
+    border-left: 1px solid var(--border);
+    margin: 11px 3px;
+    height: 26px;
+  }
+  #container .svg_editor #tools_left {
+    background: #101418;
+    border-right: 1px solid var(--border);
+    padding-top: 2px;
+  }
+  #container .svg_editor #workarea {
+    background: radial-gradient(circle at 50% 35%, #14191d, var(--bg-deep) 70%);
+    border: 1px solid var(--border);
+  }
+  #container .svg_editor #svgcanvas { background: var(--bg-deep); }
+  #container .svg_editor #canvasBackground {
+    filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.5));
+  }
+  #container .svg_editor #ruler_x,
+  #container .svg_editor #ruler_y,
+  #container .svg_editor #ruler_corner { background: var(--ruler-color); }
+  #container .svg_editor #ruler_x { border-bottom: 1px solid var(--border); }
+  #container .svg_editor #ruler_y { border-right: 1px solid var(--border); }
+  #container .svg_editor #ruler_corner {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  #container .svg_editor #ruler_x canvas,
+  #container .svg_editor #ruler_y canvas {
+    filter: invert(1) brightness(0.55) contrast(1.05);
+    opacity: 0.9;
+  }
+  #container .svg_editor #sidepanels { display: none; }
+  #container .svg_editor #tools_bottom {
+    background: var(--topbar);
+    border-top: 1px solid var(--border);
+    box-sizing: border-box;
+    padding-left: 6px;
+    color: var(--text);
+  }
+  #container .svg_editor #zoom {
+    background-color: var(--topbar);
+    color: var(--text);
+  }
+  #container .svg_editor #cur_context_panel {
+    background: rgba(12, 14, 16, 0.92);
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  #container .svg_editor input,
+  #container .svg_editor select,
+  #container .svg_editor textarea {
+    color: var(--text);
+    font-family: var(--ui-font);
+  }
+  /* Selection handles: RONA mint accents with dark outline for contrast on white artboards */
+  #container .svg_editor #selectorRubberBand {
+    fill: rgba(128, 255, 210, 0.12) !important;
+    stroke: var(--accent) !important;
+  }
+  #container .svg_editor #selectorParentGroup path[id^="selectedBox"] {
+    stroke: var(--accent2) !important;
+  }
+  #container .svg_editor #selectorParentGroup line {
+    stroke: var(--accent2) !important;
+  }
+  #container .svg_editor #selectorParentGroup circle {
+    fill: var(--accent) !important;
+    stroke: #0b1013 !important;
+    stroke-width: 1.5 !important;
+  }
+  #container .svg_editor #selectorParentGroup #selectorGrip_rotate {
+    fill: var(--warn) !important;
+  }
+  #container .svg_editor #selectorParentGroup #selectorGrip_rotateconnector {
+    stroke: var(--warn) !important;
+  }
+
+  /* ---- Left Elements panel ---- */
+  #rona-elements {
+    position: fixed; left: 0; top: 0; bottom: var(--timeline-h); width: var(--left-w);
+    z-index: 2500; background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; box-sizing: border-box;
+    font: 11px/1.3 var(--ui-font); color: var(--text);
+    user-select: none;
+  }
+  .rel-head { display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; background: var(--topbar); border-bottom: 1px solid var(--border);
+    font-size: 11px; font-weight: 700; color: var(--text-strong);
+    height: 35px; box-sizing: border-box; }
+  .rel-head span:last-child { color: var(--muted); font-weight: 400; font-size: 10px; }
+  #rel-search {
+    margin: 8px 8px 4px; padding: 5px 8px; border-radius: 4px; border: 1px solid var(--border);
+    background: var(--input-bg); color: var(--text); font: 11px var(--ui-font);
+    outline: none; box-sizing: border-box;
+  }
+  #rel-search::placeholder { color: var(--muted-dim); }
+  #rel-search:focus { border-color: var(--accent); }
+  #rel-list { flex: 1; overflow-y: auto; padding: 2px 0 8px; }
+  .rel-row { display: flex; align-items: center; gap: 4px; height: 24px;
+    padding-right: 6px; cursor: pointer; white-space: nowrap; }
+  .rel-row:hover { background: #1b2228; }
+  .rel-row.selected { background: var(--accent-bg2); color: var(--accent-text);
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .rel-eye { flex: none; width: 18px; height: 18px; padding: 0; border: none;
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 11px; }
+  .rel-eye:hover { color: var(--accent); }
+  .rel-row.is-hidden .rel-name { color: var(--muted-dim); text-decoration: line-through; }
+  .rel-name { overflow: hidden; text-overflow: ellipsis; }
+  .rel-icon { color: var(--muted-dim); font-size: 9px; width: 12px; text-align: center; flex: none; }
+  .rel-row.selected .rel-icon { color: var(--accent); }
+
+  /* ---- Right properties / animation panel ---- */
+  #rona-anim-panel {
+    position: fixed; top: 0; right: 0; bottom: var(--timeline-h); width: var(--right-w);
+    z-index: 2500; background: var(--panel); border-left: 1px solid var(--border);
+    box-sizing: border-box; overflow-y: auto; user-select: none;
+    font: 11px/1.35 var(--ui-font); color: var(--text);
+    padding-bottom: 10px;
+  }
+  .rap-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center;
+    justify-content: space-between; padding: 8px 10px; background: var(--topbar);
+    border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 700;
+    color: var(--text-strong); height: 35px; box-sizing: border-box; }
+  .rap-head small { color: var(--accent); font-weight: 600; font-size: 9px; letter-spacing: 0.08em; }
+  .rap-section { padding: 9px 10px; margin: 8px 8px 0; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel2); }
+  .rap-section[hidden] { display: none; }
+  .rap-title { font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+    color: var(--muted); text-transform: uppercase; margin-bottom: 7px; }
+  .rap-hint { color: var(--muted); font-size: 10px; padding: 8px 10px 0; }
+  .rap-selected { color: var(--accent); font-size: 11px; padding: 8px 10px 0; word-break: break-word; }
+  .rap-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .rap-presets .rona-btn { height: 27px; font-size: 11px; padding: 0 6px; }
+  .rap-track { display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    margin-bottom: 4px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--input-bg); cursor: pointer; }
+  .rap-track:hover { border-color: #4a5a68; }
+  .rap-track.active { border-color: var(--accent); background: var(--accent-bg2);
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .rap-track-name { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  .rap-track.active .rap-track-name { color: var(--accent-text); }
+  .rap-track-meta { color: var(--muted); font-size: 10px; white-space: nowrap; }
+  .rap-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .rap-row > label { width: 64px; flex: none; color: var(--muted); }
+  .rap-row input[type=number], .rap-row input[type=text], .rap-row select,
+  .rap-row textarea {
+    flex: 1; min-width: 0; background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 3px; padding: 3px 6px;
+    font: 11px var(--ui-font); box-sizing: border-box; outline: none;
+  }
+  .rap-row input:focus, .rap-row select:focus, .rap-row textarea:focus,
+  .rap-kf input:focus, .rap-kf textarea:focus { border-color: var(--accent); }
+  .rap-row input:disabled { opacity: 0.5; }
+  .rap-row .rap-unit { color: var(--muted); width: 12px; flex: none; }
+  .rap-kf { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
+    align-items: center; margin-bottom: 4px; padding: 2px; border-radius: 3px;
+    border: 1px solid transparent; }
+  .rap-kf.selected { background: var(--accent-bg2); border-color: var(--accent-border); }
+  .rap-kf input[type=number], .rap-kf input[type=text], .rap-kf textarea {
+    width: 100%; min-width: 0; background: var(--input-bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 3px; padding: 3px 4px;
+    font: 10px/1.3 var(--ui-font); box-sizing: border-box; outline: none;
+  }
+  .rap-kf textarea { resize: vertical; min-height: 34px; }
+  .rap-kf input:disabled { opacity: 0.55; }
+  .rap-kf-index { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .rap-mini-btn { height: 22px; min-width: 22px; padding: 0 5px; border-radius: 3px;
+    border: 1px solid var(--border); background: var(--panel3); color: var(--text);
+    cursor: pointer; font: 11px var(--ui-font); }
+  .rap-mini-btn:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  .rap-mini-btn:disabled { opacity: 0.35; cursor: default; }
+  .rap-kf-head { display: grid; grid-template-columns: 22px 66px 1fr 24px; gap: 4px;
+    color: var(--muted); font-size: 9px; margin-bottom: 4px; }
+  .rap-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .rap-note { color: var(--muted); font-size: 10px; margin: 6px 0 2px; line-height: 1.45; }
+
+  /* ---- Bottom multi-track timeline ---- */
+  #rona-timeline {
+    position: fixed; left: 0; right: 0; bottom: 0; height: var(--timeline-h); z-index: 3000;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    background: var(--panel); border-top: 1px solid var(--border);
+    font: 11px/1.2 var(--ui-font); color: var(--text);
+    user-select: none;
+  }
+  #rona-timeline[hidden] { display: none; }
+  .rtl-bar {
+    height: 38px; flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; box-sizing: border-box; background: var(--topbar);
+    border-bottom: 1px solid var(--border);
+  }
+  .rtl-bar .rona-btn { height: 26px; font-size: 11px; padding: 0 9px; }
+  .rtl-bar label { display: flex; align-items: center; gap: 4px; color: var(--muted);
+    white-space: nowrap; cursor: pointer; }
+  .rtl-bar input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+  #rona-anim-time { color: var(--accent); font-variant-numeric: tabular-nums;
+    min-width: 112px; white-space: nowrap; font-weight: 600; }
+  #rona-anim-info { color: var(--muted); font-size: 10px; white-space: nowrap; }
+  .rtl-spacer { flex: 1; }
+  .rtl-zoom input[type=range] { width: 78px; accent-color: var(--accent); cursor: pointer; }
+  .rtl-scroll { flex: 1; overflow: auto; position: relative; }
+  .rtl-content { position: relative; min-width: 100%; width: max-content; }
+  .rtl-ruler-row {
+    display: flex; height: 24px; position: sticky; top: 0; z-index: 7;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+  }
+  .rtl-corner {
+    width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 8;
+    display: flex; align-items: center; padding: 0 8px; box-sizing: border-box;
+    background: var(--panel2); border-right: 1px solid var(--border);
+    color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .rtl-ruler { position: relative; height: 24px; flex: none; cursor: ew-resize; }
+  .rtl-tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border-soft);
+    padding-left: 3px; color: var(--muted-dim); font-size: 9px; line-height: 24px;
+    pointer-events: none; white-space: nowrap; }
+  .rtl-tick.major { border-left-color: #46515d; color: var(--muted); }
+  .rtl-row { display: flex; height: 26px; border-bottom: 1px solid var(--border-soft);
+    position: relative; }
+  .rtl-row.selected .rtl-label { color: var(--accent-text); background: var(--accent-bg2);
+    box-shadow: inset 2px 0 0 var(--accent); }
+  .rtl-label {
+    width: var(--label-w); flex: none; position: sticky; left: 0; z-index: 4;
+    display: flex; align-items: center; gap: 5px; padding: 0 6px;
+    box-sizing: border-box; background: var(--panel2); border-right: 1px solid var(--border);
+    overflow: hidden; white-space: nowrap; cursor: pointer; font-size: 10px;
+  }
+  .rtl-label:hover { background: #1e252b; }
+  .rtl-label-el { color: var(--muted); flex: none; max-width: 82px; overflow: hidden;
+    text-overflow: ellipsis; }
+  .rtl-label-track { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+  .rtl-lane { position: relative; height: 26px; flex: none; cursor: crosshair; }
+  .rtl-lane:hover { background: rgba(128, 255, 210, 0.03); }
+  .rtl-segment { position: absolute; top: 12px; height: 2px; background: #2f5a52;
+    pointer-events: none; }
+  .rtl-kf { position: absolute; top: 50%; width: 11px; height: 11px; padding: 0;
+    margin-left: -5.5px; margin-top: -5.5px; transform: rotate(45deg);
+    background: var(--accent); border: 1px solid #0b1013; border-radius: 1px;
+    z-index: 3; cursor: ew-resize; box-sizing: border-box; }
+  .rtl-kf:hover { background: #ffffff; }
+  .rtl-kf.selected { background: #ffffff; border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(128, 255, 210, 0.35); }
+  .rtl-kf.disabled { background: #566a74; cursor: default; }
+  .rtl-kf.disabled:hover { background: #566a74; }
+  .rtl-playhead { position: absolute; top: 0; bottom: 0; width: 1px;
+    background: var(--danger); z-index: 5; pointer-events: none; }
+  .rtl-playhead::before { content: ''; position: absolute; top: 0; left: -4px;
+    border: 4.5px solid transparent; border-top-color: var(--danger); }
+  .rtl-empty { padding: 12px; color: var(--muted); font: 11px var(--ui-font); }
+</style></head>
+<body style="margin:0">
+<div id="container"></div>
+
+<div id="rona-elements">
+  <div class="rel-head"><span>Elements</span><span id="rel-count"></span></div>
+  <input id="rel-search" type="search" placeholder="Search elements..." autocomplete="off">
+  <div id="rel-list"></div>
+</div>
+
+<div id="rona-anim-panel">
+  <div class="rap-head"><span>Properties</span><small>ANIMATE</small></div>
+  <div id="rap-selection" class="rap-hint">Select an object on the canvas.</div>
+  <div class="rap-section">
+    <div class="rap-title">Add animation preset</div>
+    <div id="rap-presets" class="rap-presets"></div>
+  </div>
+  <div class="rap-section">
+    <div class="rap-title">Animators <span id="rap-count"></span></div>
+    <div id="rap-tracks"></div>
+  </div>
+  <div id="rap-editor" class="rap-section" hidden></div>
+</div>
+
+<div id="rona-timeline" hidden>
+  <div class="rtl-bar">
+    <button type="button" id="rona-anim-play" class="rona-btn primary" title="Play / pause animation">&#9654; Play</button>
+    <button type="button" id="rona-anim-restart" class="rona-btn" title="Back to start">&#8634;</button>
+    <label title="Loop the timeline"><input type="checkbox" id="rona-anim-loop" checked> Loop</label>
+    <span id="rona-anim-time">0.00 / 0.00 s</span>
+    <span id="rona-anim-info">No animations</span>
+    <span class="rtl-spacer"></span>
+    <label title="Show tracks for all animated objects"><input type="checkbox" id="rtl-show-all" checked> All objects</label>
+    <label class="rtl-zoom" title="Timeline zoom">Zoom <input type="range" id="rtl-zoom" min="0.5" max="3" step="0.1" value="1"></label>
+  </div>
+  <div class="rtl-scroll" id="rtl-scroll">
+    <div class="rtl-content" id="rtl-content">
+      <div class="rtl-ruler-row">
+        <div class="rtl-corner">Timeline</div>
+        <div class="rtl-ruler" id="rtl-ruler"></div>
+      </div>
+      <div id="rtl-rows"></div>
+      <div class="rtl-playhead" id="rtl-playhead"></div>
+    </div>
+  </div>
+</div>
+
 <script type="module">
 import Editor from './Editor.js'
 
+const SMIL_TAGS = new Set(['animate', 'animateTransform', 'animateMotion', 'animateColor', 'set'])
 const query = new URLSearchParams(location.search)
 const file = query.get('file') || ''
+// Optional editor-only canvas backdrop (for example "chessboard" for SVG mask editing, where
+// white shapes sit on a transparent document). It is never part of the saved SVG.
+const background = query.get('bkgd') || ''
 const apiUrl = '/api/svg?file=' + encodeURIComponent(file)
 
-// RONA persists edits to its own live file; disable SVG-Edit's first-run
-// localStorage prompt so the canvas is usable immediately.
 try {
   const url = new URL(location.href)
   if (!url.searchParams.has('storagePrompt')) {
@@ -26,6 +440,162 @@ let pushing = false
 let pending = false
 let pushTimer = 0
 
+// SMIL animation preservation: SVG-Edit's sanitizer drops <animate>/<animateTransform>,
+// so we strip them from the copy given to the editor, tag their parent elements with
+// data-rona-anim="...", and merge the animation nodes back into every save.
+let animationStore = []
+let originalRootAttrs = {}
+let nextAnimTag = 0
+
+const container = document.getElementById('container')
+const timelineBar = document.getElementById('rona-timeline')
+const playBtn = document.getElementById('rona-anim-play')
+const restartBtn = document.getElementById('rona-anim-restart')
+const loopCheck = document.getElementById('rona-anim-loop')
+const timeLabel = document.getElementById('rona-anim-time')
+const infoLabel = document.getElementById('rona-anim-info')
+const showAllCheck = document.getElementById('rtl-show-all')
+const zoomInput = document.getElementById('rtl-zoom')
+const rtlScroll = document.getElementById('rtl-scroll')
+const rtlContent = document.getElementById('rtl-content')
+const rtlRuler = document.getElementById('rtl-ruler')
+const rtlRows = document.getElementById('rtl-rows')
+const rtlPlayhead = document.getElementById('rtl-playhead')
+const animPanel = document.getElementById('rona-anim-panel')
+const rapSelection = document.getElementById('rap-selection')
+const rapPresets = document.getElementById('rap-presets')
+const rapCount = document.getElementById('rap-count')
+const rapTracks = document.getElementById('rap-tracks')
+const rapEditor = document.getElementById('rap-editor')
+const elementsPanel = document.getElementById('rona-elements')
+const relSearch = document.getElementById('rel-search')
+const relList = document.getElementById('rel-list')
+const relCount = document.getElementById('rel-count')
+
+const timeline = {
+  duration: 0,
+  animationCount: 0,
+  time: 0,
+  playing: false,
+  lastTs: 0,
+  raf: 0,
+}
+let timelinePxPerSec = 100
+let timelineZoom = 1
+let selectedTrackIndex = 0
+let selectedKeyframeIndex = -1
+let showAllTracks = true
+let lastSelectionKey = null
+let lastRevealedTrackKey = ''
+let nextObjectKey = 0
+const objectKeys = new WeakMap()
+
+function parseClockValue(raw) {
+  let text = (raw || '').trim()
+  if (!text || text === 'indefinite') return 0
+  const sep = text.indexOf(';')
+  if (sep >= 0) text = text.slice(0, sep).trim()
+  let scale = 1
+  if (/ms$/i.test(text)) { scale = 0.001; text = text.slice(0, -2) }
+  else if (/min$/i.test(text)) { scale = 60; text = text.slice(0, -3) }
+  else if (/h$/i.test(text)) { scale = 3600; text = text.slice(0, -1) }
+  else if (/s$/i.test(text)) { text = text.slice(0, -1) }
+  const value = parseFloat(text.trim())
+  return Number.isFinite(value) ? value * scale : 0
+}
+
+function computeDurationFromElement(anim) {
+  const dur = parseClockValue(anim.getAttribute('dur'))
+  if (!(dur > 0)) return null
+  const begin = parseClockValue(anim.getAttribute('begin'))
+  let total = dur
+  const repeat = (anim.getAttribute('repeatCount') || '').trim()
+  if (repeat && repeat !== 'indefinite') {
+    const n = parseFloat(repeat)
+    if (Number.isFinite(n) && n > 0) total = dur * n
+  }
+  return { begin, dur, end: begin + total }
+}
+
+function computeTimelineInfo(doc) {
+  let duration = 0
+  let count = 0
+  const animations = doc.querySelectorAll(
+    'animate, animateTransform, animateMotion, animateColor, set')
+  for (const anim of animations) {
+    const info = computeDurationFromElement(anim)
+    if (!info) continue
+    count++
+    duration = Math.max(duration, info.end)
+  }
+  return { duration, count }
+}
+
+function prepareForEditor(rawSvg) {
+  animationStore = []
+  originalRootAttrs = {}
+  nextAnimTag = 0
+  const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml')
+  if (doc.querySelector('parsererror') || !doc.documentElement) {
+    return { editorSvg: rawSvg, duration: 0, count: 0 }
+  }
+  const info = computeTimelineInfo(doc)
+  for (const attr of doc.documentElement.attributes) {
+    if (!/^xmlns/i.test(attr.name)) originalRootAttrs[attr.name] = attr.value
+  }
+  const editableDoc = doc.cloneNode(true)
+  let counter = 0
+  function walk(element) {
+    const animChildren = [...element.children].filter(child => SMIL_TAGS.has(child.localName))
+    if (animChildren.length) {
+      const tag = 'a' + (++counter)
+      element.setAttribute('data-rona-anim', tag)
+      const animations = animChildren.map(child => serializeAnimationElement(child))
+      animationStore.push({ tag, animations })
+      for (const child of animChildren) element.removeChild(child)
+    }
+    for (const child of [...element.children]) walk(child)
+  }
+  if (editableDoc.documentElement) walk(editableDoc.documentElement)
+  nextAnimTag = counter
+  return {
+    editorSvg: new XMLSerializer().serializeToString(editableDoc),
+    duration: info.duration,
+    count: info.count,
+  }
+}
+
+function mergeAnimations(svgString) {
+  if (!animationStore.length) return svgString
+  const doc = new DOMParser().parseFromString(svgString, 'image/svg+xml')
+  if (doc.querySelector('parsererror') || !doc.documentElement) return svgString
+  const targets = new Map()
+  for (const element of doc.querySelectorAll('[data-rona-anim]')) {
+    targets.set(element.getAttribute('data-rona-anim'), element)
+  }
+  for (const entry of animationStore) {
+    const target = targets.get(entry.tag)
+    if (!target) continue
+    for (const raw of entry.animations) {
+      const cleanRaw = String(raw).replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+      const wrapper = new DOMParser().parseFromString(
+        '<svg xmlns="http://www.w3.org/2000/svg">' + cleanRaw + '</svg>', 'image/svg+xml')
+      const animation = wrapper.documentElement?.firstElementChild
+      if (animation) target.appendChild(doc.importNode(animation, true))
+    }
+  }
+  for (const element of doc.querySelectorAll('[data-rona-anim]')) {
+    element.removeAttribute('data-rona-anim')
+  }
+  const root = doc.documentElement
+  for (const [name, value] of Object.entries(originalRootAttrs)) {
+    if (!root.hasAttribute(name)) {
+      try { root.setAttribute(name, value) } catch (_) {}
+    }
+  }
+  return new XMLSerializer().serializeToString(doc)
+}
+
 const editor = new Editor(document.getElementById('container'))
 editor.setConfig({
   allowInitialUserOverride: true,
@@ -37,18 +607,1448 @@ editor.setConfig({
 })
 editor.init()
 
+function getEditorCanvas() {
+  return editor.svgCanvas || editor.canvas
+}
+
+function getSelectedElement() {
+  const canvas = getEditorCanvas()
+  const selected = canvas?.getSelectedElements?.() || []
+  return selected.find(element => element && element.nodeType === 1) || null
+}
+
+// SVG-Edit renders its toolbar controls inside nested shadow roots. The colour
+// variables cover most of the chrome; these targeted rules finish the dark RONA
+// theme for inputs, dropdowns, popup menus and the palette.
+const themedShadowRoots = new WeakSet()
+
+function injectShadowTheme(root, css) {
+  if (!root || themedShadowRoots.has(root) || !css) return
+  themedShadowRoots.add(root)
+  const style = document.createElement('style')
+  style.setAttribute('data-rona-theme', '1')
+  style.textContent = css
+  root.appendChild(style)
+}
+
+function visitShadowTheme(root, parentTag = '') {
+  if (!root) return
+  const hostTag = root.host?.tagName || ''
+  const hostId = root.host?.id || ''
+  if (hostTag === 'SE-ZOOM') {
+    injectShadowTheme(root, `
+      input { color: #d8e0e6 !important; font-family: "Segoe UI", system-ui, sans-serif !important; }
+      #down { border-radius: 0 3px 3px 0 !important; }
+      #options-container { background: #181c20 !important; border: 1px solid #2b3137 !important;
+        border-radius: 4px !important; }
+      ::slotted(*) { color: #d8e0e6 !important; font-family: "Segoe UI", system-ui, sans-serif !important; }
+      ::slotted(*:hover) { background-color: #17302b !important; color: #b8ffe9 !important; }
+    `)
+  } else if (hostTag === 'ELIX-NUMBER-SPIN-BOX') {
+    injectShadowTheme(root, `
+      :host { background-color: #0f1214 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; color: #8c969e !important; }
+    `)
+  } else if (hostTag === 'ELIX-INPUT') {
+    injectShadowTheme(root, `
+      :host { background-color: #0f1214 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; }
+    `)
+  } else if (hostTag === 'IO-0') {
+    injectShadowTheme(root, `
+      :host { background: transparent !important; border: none !important; color: #d8e0e6 !important; }
+      [part~="input"] { color: #d8e0e6 !important; background: transparent !important;
+        font-family: "Segoe UI", system-ui, sans-serif !important; caret-color: #80ffd2 !important; }
+    `)
+  } else if (hostTag === 'SS-0') {
+    injectShadowTheme(root, `
+      :host { color: #8c969e !important; }
+    `)
+  } else if (hostTag === 'ZU-0' && parentTag === 'ELIX-MENU-BUTTON') {
+    injectShadowTheme(root, `
+      #inner { border: none !important; background: transparent !important; }
+    `)
+  } else if (hostTag === 'ELIX-MENU-BUTTON') {
+    injectShadowTheme(root, `
+      [part~="frame"] { background: #181c20 !important; border: 1px solid #2b3137 !important;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45) !important; }
+      [part~="menu"] { background: #181c20 !important; color: #d8e0e6 !important; }
+    `)
+  } else if (hostTag === 'SE-SELECT') {
+    injectShadowTheme(root, `
+      select { color: #d8e0e6 !important; border: 1px solid #2b3137 !important;
+        border-radius: 3px !important; }
+    `)
+  } else if (hostTag === 'SE-PALETTE') {
+    injectShadowTheme(root, `
+      #palette_holder { background: #181c20 !important; border: 1px solid #2b3137 !important; }
+      #palette_popup { background: #181c20 !important; border: 1px solid #2b3137 !important; }
+      .palette_expand_btn { color: #d8e0e6 !important; }
+    `)
+  } else if (hostTag === 'SE-COLORPICKER') {
+    injectShadowTheme(root, `
+      #picker { border: 1px solid #2b3137 !important; box-sizing: border-box !important; }
+      table.jPicker { background-color: #181c20 !important; color: #d8e0e6 !important;
+        border: 1px solid #2b3137 !important; }
+      table.jPicker .Title, table.jPicker td { color: #d8e0e6 !important; }
+      .jPicker .Move { background-color: #1c2227 !important; border-color: #2b3137 !important; }
+    `)
+  }
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot) visitShadowTheme(el.shadowRoot, hostTag)
+  }
+}
+
+function themeSvgeditComponents() {
+  for (const el of document.querySelectorAll('#container *')) {
+    if (el.shadowRoot) visitShadowTheme(el.shadowRoot, '')
+  }
+}
+
+function formatTime(seconds) {
+  return Number(seconds || 0).toFixed(2)
+}
+
+function formatNumber(value, decimals = 3) {
+  if (!Number.isFinite(value)) return '0'
+  return String(Number(value.toFixed(decimals)))
+}
+
+function getCssNumber(name, fallback) {
+  const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name))
+  return Number.isFinite(value) ? value : fallback
+}
+
+function updatePlayheadPosition() {
+  const labelW = getCssNumber('--label-w', 190)
+  if (rtlPlayhead) {
+    rtlPlayhead.style.left = (labelW + timeline.time * timelinePxPerSec) + 'px'
+  }
+}
+
+function updateTimelineUi() {
+  const duration = timeline.duration
+  const active = duration > 0
+  playBtn.disabled = !active
+  restartBtn.disabled = !active
+  timeLabel.textContent = formatTime(timeline.time) + ' / ' + formatTime(duration) + ' s'
+  const label = timeline.animationCount > 0
+    ? timeline.animationCount + ' anim \u00b7 ' + formatTime(timeline.duration) + ' s'
+    : 'No animations'
+  if (infoLabel.textContent !== label) infoLabel.textContent = label
+  const addKf = rapEditor?.querySelector('[data-role="add-kf"]')
+  if (addKf) {
+    const text = '+ Keyframe at ' + formatTime(timeline.time) + ' s'
+    if (addKf.textContent !== text) addKf.textContent = text
+  }
+  updatePlayheadPosition()
+}
+
+function updateTimelineDuration() {
+  let duration = 0
+  let count = 0
+  for (const entry of animationStore) {
+    for (const raw of entry.animations) {
+      const anim = parseAnimationElement(raw)
+      if (!anim) continue
+      const info = computeDurationFromElement(anim)
+      if (!info) continue
+      count++
+      duration = Math.max(duration, info.end)
+    }
+  }
+  timeline.duration = duration > 0 ? duration : 0
+  timeline.animationCount = count
+  if (timeline.time > timeline.duration) timeline.time = timeline.duration
+  updateTimelineUi()
+}
+
+function getLiveAnimationRoot() {
+  const canvas = getEditorCanvas()
+  const content = typeof canvas?.getSvgContent === 'function' ? canvas.getSvgContent() : null
+  return content && content.namespaceURI === 'http://www.w3.org/2000/svg' ? content : null
+}
+
+function clearLiveAnimations(root, onlyTag = null) {
+  if (!root) return
+  if (onlyTag) {
+    const target = root.querySelector('[data-rona-anim="' + onlyTag + '"]')
+    if (target) target.querySelectorAll('[data-rona-live]').forEach(el => el.remove())
+    return
+  }
+  root.querySelectorAll('[data-rona-live]').forEach(el => el.remove())
+}
+
+// Mirror the SMIL store into the live editor DOM so the real editing canvas shows
+// the animated objects (no separate preview surface). Injected nodes are marked
+// data-rona-live and stripped again from every saved snapshot.
+function syncLiveAnimations(entryOnly = null) {
+  const root = getLiveAnimationRoot()
+  if (!root) return
+  clearLiveAnimations(root, entryOnly?.tag || null)
+  const entries = entryOnly ? [entryOnly] : animationStore
+  for (const entry of entries) {
+    if (!entry.animations.length) continue
+    const target = root.querySelector('[data-rona-anim="' + entry.tag + '"]')
+    if (!target) continue
+    for (const raw of entry.animations) {
+      const cleanRaw = String(raw).replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+      const wrapper = new DOMParser().parseFromString(
+        '<svg xmlns="http://www.w3.org/2000/svg">' + cleanRaw + '</svg>', 'image/svg+xml')
+      const animation = wrapper.documentElement?.firstElementChild
+      if (!animation) continue
+      const node = document.importNode(animation, true)
+      node.setAttribute('data-rona-live', '1')
+      target.appendChild(node)
+    }
+  }
+  applyTimelineTimeToEditor()
+}
+
+function applyTimelineTimeToEditor() {
+  const root = getLiveAnimationRoot()
+  if (!root) return
+  try {
+    root.pauseAnimations()
+    root.setCurrentTime(timeline.time)
+  } catch (_) {}
+}
+
+function pausePlayback() {
+  timeline.playing = false
+  if (timeline.raf) cancelAnimationFrame(timeline.raf)
+  timeline.raf = 0
+  playBtn.innerHTML = '&#9654; Play'
+}
+
+function seekTimeline(seconds) {
+  timeline.time = Math.max(0, Math.min(timeline.duration, seconds))
+  applyTimelineTimeToEditor()
+  updateTimelineUi()
+}
+
+function startPlayback() {
+  if (!(timeline.duration > 0)) return
+  if (timeline.time >= timeline.duration - 0.001) seekTimeline(0)
+  else applyTimelineTimeToEditor()
+  timeline.playing = true
+  timeline.lastTs = performance.now()
+  playBtn.innerHTML = '&#10074;&#10074; Pause'
+  if (timeline.raf) cancelAnimationFrame(timeline.raf)
+  const tick = now => {
+    if (!timeline.playing) return
+    const dt = Math.min(0.1, Math.max(0, (now - timeline.lastTs) / 1000))
+    timeline.lastTs = now
+    let next = timeline.time + dt
+    if (next >= timeline.duration) {
+      if (loopCheck.checked) {
+        next = timeline.duration > 0 ? next % timeline.duration : 0
+      } else {
+        next = timeline.duration
+        timeline.playing = false
+        playBtn.innerHTML = '&#9654; Play'
+      }
+    }
+    timeline.time = next
+    applyTimelineTimeToEditor()
+    updateTimelineUi()
+    if (timeline.playing) timeline.raf = requestAnimationFrame(tick)
+  }
+  timeline.raf = requestAnimationFrame(tick)
+}
+
+function setupTimeline() {
+  timeline.time = 0
+  pausePlayback()
+  timelineBar.hidden = false
+  updateTimelineDuration()
+  renderTimeline()
+  setTimeout(() => {
+    window.dispatchEvent(new Event('resize'))
+    renderTimeline()
+  }, 0)
+}
+
+// --- Animation model helpers -------------------------------------------------
+
+function parseAnimationElement(raw) {
+  const wrapper = new DOMParser().parseFromString(
+    '<svg xmlns="http://www.w3.org/2000/svg">' + raw + '</svg>', 'image/svg+xml')
+  if (wrapper.querySelector('parsererror')) return null
+  const el = wrapper.documentElement?.firstElementChild
+  return el && el.namespaceURI === 'http://www.w3.org/2000/svg' ? el : null
+}
+
+function serializeAnimationElement(el) {
+  return new XMLSerializer().serializeToString(el)
+    .replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '')
+}
+
+function createAnimationElement(tag, attrs) {
+  const doc = new DOMParser().parseFromString(
+    '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'image/svg+xml')
+  const el = doc.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value))
+  return el
+}
+
+function getStoreEntryByTag(tag) {
+  return animationStore.find(entry => entry.tag === tag) || null
+}
+
+function ensureStoreEntryForElement(element) {
+  let tag = element.getAttribute('data-rona-anim')
+  let entry = tag ? getStoreEntryByTag(tag) : null
+  if (entry) return entry
+  tag = 'a' + (++nextAnimTag)
+  element.setAttribute('data-rona-anim', tag)
+  entry = { tag, animations: [] }
+  animationStore.push(entry)
+  return entry
+}
+
+function splitValues(raw) {
+  return (raw || '').split(';').map(part => part.trim()).filter(part => part.length > 0)
+}
+
+function parseKeyTimes(raw, count) {
+  const parsed = []
+  for (const part of (raw || '').split(/[;\s]+/)) {
+    if (!part) continue
+    const value = parseFloat(part)
+    if (Number.isFinite(value)) parsed.push(value)
+  }
+  if (parsed.length !== count) {
+    return Array.from({ length: count }, (_, i) => count > 1 ? i / (count - 1) : 0)
+  }
+  for (let i = 1; i < parsed.length; i++) {
+    parsed[i] = Math.max(parsed[i], parsed[i - 1])
+  }
+  return parsed
+}
+
+function normalizeSplines(splines, count) {
+  const out = []
+  for (let i = 0; i < count; i++) out.push(splines[i] || '0 0 1 1')
+  return out
+}
+
+function readTrackData(el) {
+  const dur = Math.max(0.001, parseClockValue(el.getAttribute('dur')) || timeline.duration || 1)
+  const values = splitValues(el.getAttribute('values'))
+  const valueCount = Math.max(1, values.length)
+  const keyTimes = parseKeyTimes(el.getAttribute('keyTimes'), valueCount)
+  let splines = (el.getAttribute('keySplines') || '').split(';')
+    .map(part => part.trim()).filter(Boolean)
+  splines = normalizeSplines(splines, Math.max(0, valueCount - 1))
+  const calcMode = (el.getAttribute('calcMode') || 'linear').toLowerCase()
+  return {
+    dur,
+    begin: parseClockValue(el.getAttribute('begin')),
+    values: values.length ? values : [el.getAttribute('from') || el.getAttribute('to') || ''],
+    keyTimes,
+    splines,
+    calcMode,
+    repeatInfinite: (el.getAttribute('repeatCount') || '').trim() === 'indefinite',
+    repeatCount: (() => {
+      const raw = (el.getAttribute('repeatCount') || '').trim()
+      if (!raw || raw === 'indefinite') return 1
+      const n = parseFloat(raw)
+      return Number.isFinite(n) && n > 0 ? n : 1
+    })(),
+  }
+}
+
+function writeTrackData(el, data) {
+  el.setAttribute('values', data.values.join('; '))
+  el.setAttribute('keyTimes', data.keyTimes.map(t => formatNumber(t, 5)).join('; '))
+  el.setAttribute('dur', formatNumber(data.dur) + 's')
+  if (data.calcMode === 'spline') {
+    el.setAttribute('calcMode', 'spline')
+    el.setAttribute('keySplines',
+      normalizeSplines(data.splines, Math.max(0, data.values.length - 1)).join('; '))
+  } else {
+    el.setAttribute('calcMode', data.calcMode === 'discrete' ? 'discrete' : 'linear')
+    el.removeAttribute('keySplines')
+  }
+}
+
+function trackKind(el) {
+  const name = el.localName
+  if (name === 'animateTransform') {
+    return { kind: 'transform', type: (el.getAttribute('type') || 'translate').trim() }
+  }
+  if (name === 'animate') {
+    const attribute = (el.getAttribute('attributeName') || '').trim()
+    if (attribute === 'd') return { kind: 'path', type: 'd' }
+    return { kind: 'numeric', type: attribute || 'value' }
+  }
+  return { kind: 'other', type: name }
+}
+
+function trackLabel(el) {
+  const { kind, type } = trackKind(el)
+  if (kind === 'transform') return 'Transform \u00b7 ' + type
+  if (kind === 'path') return 'Path morph (d)'
+  if (kind === 'numeric') return 'Animate \u00b7 ' + type
+  return type || 'animation'
+}
+
+const EASING_PRESETS = {
+  linear: null,
+  easeInOut: '0.42 0 0.58 1',
+  easeOut: '0 0 0.58 1',
+  easeIn: '0.42 0 1 1',
+}
+
+function easingKeyFor(el) {
+  if ((el.getAttribute('calcMode') || 'linear').toLowerCase() !== 'spline') return 'linear'
+  const splines = (el.getAttribute('keySplines') || '').split(';')
+    .map(part => part.trim()).filter(Boolean)
+  if (!splines.length) return 'linear'
+  const canonical = splines.map(part => part.split(/[\s,]+/).filter(Boolean)
+    .map(v => formatNumber(parseFloat(v), 3)).join(' '))
+  if (canonical.every(part => part === '0 0 1 1')) return 'linear'
+  for (const [key, value] of Object.entries(EASING_PRESETS)) {
+    if (!value) continue
+    const norm = value.split(/\s+/).map(v => formatNumber(parseFloat(v), 3)).join(' ')
+    if (canonical.every(part => part === norm)) return key
+  }
+  return 'custom'
+}
+
+function parseTransformNumbers(text) {
+  return (String(text || '').replace(/,/g, ' ')
+    .match(/[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [])
+    .map(v => parseFloat(v)).filter(v => Number.isFinite(v))
+}
+
+function isCommandChar(ch) {
+  return 'MmLlHhVvCcSsQqTtAaZz'.includes(ch)
+}
+
+function tokenizePathData(text) {
+  return String(text || '')
+    .match(/[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || []
+}
+
+function interpolateValue(kind, type, aText, bText, fraction) {
+  const f = Math.max(0, Math.min(1, fraction))
+  if (kind === 'path') {
+    const a = tokenizePathData(aText)
+    const b = tokenizePathData(bText)
+    if (!a.length || a.length !== b.length) return aText
+    const out = []
+    for (let i = 0; i < a.length; i++) {
+      if (isCommandChar(a[i][0]) || isCommandChar(b[i][0])) {
+        if (a[i] !== b[i]) return aText
+        out.push(a[i])
+      } else {
+        const av = parseFloat(a[i])
+        const bv = parseFloat(b[i])
+        if (!Number.isFinite(av) || !Number.isFinite(bv)) return aText
+        out.push(formatNumber(av + (bv - av) * f, 3))
+      }
+    }
+    return out.join(' ')
+  }
+  const a = parseTransformNumbers(aText)
+  const b = parseTransformNumbers(bText)
+  if (!a.length || a.length !== b.length) return aText
+  return a.map((value, i) => formatNumber(value + (b[i] - value) * f, 3)).join(' ')
+}
+
+// --- Presets -----------------------------------------------------------------
+
+function elementCenter(el) {
+  try {
+    const bb = el.getBBox()
+    if (bb && Number.isFinite(bb.x) && Number.isFinite(bb.y) &&
+        Number.isFinite(bb.width) && Number.isFinite(bb.height)) {
+      return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }
+    }
+  } catch (_) {}
+  const viewBox = getEditorCanvas()?.getSvgContent?.()?.getAttribute('viewBox') || ''
+  const nums = viewBox.trim().split(/[\s,]+/).map(Number).filter(Number.isFinite)
+  if (nums.length >= 4) return { x: nums[0] + nums[2] / 2, y: nums[1] + nums[3] / 2 }
+  return { x: 250, y: 250 }
+}
+
+function transformPreset(type, values, keyTimes, dur, easingSpline) {
+  const attrs = {
+    attributeName: 'transform',
+    type,
+    values: values.join('; '),
+    keyTimes: keyTimes.map(t => formatNumber(t, 5)).join('; '),
+    dur: formatNumber(dur) + 's',
+    begin: '0s',
+    repeatCount: 'indefinite',
+    fill: 'freeze',
+    calcMode: easingSpline ? 'spline' : 'linear',
+  }
+  if (easingSpline) {
+    attrs.keySplines = Array(Math.max(1, values.length - 1)).fill(easingSpline).join('; ')
+  }
+  return { tag: 'animateTransform', attrs }
+}
+
+function opacityPreset(values, keyTimes, dur, easingSpline) {
+  const attrs = {
+    attributeName: 'opacity',
+    values: values.join('; '),
+    keyTimes: keyTimes.map(t => formatNumber(t, 5)).join('; '),
+    dur: formatNumber(dur) + 's',
+    begin: '0s',
+    repeatCount: 'indefinite',
+    fill: 'freeze',
+    calcMode: easingSpline ? 'spline' : 'linear',
+  }
+  if (easingSpline) {
+    attrs.keySplines = Array(Math.max(1, values.length - 1)).fill(easingSpline).join('; ')
+  }
+  return { tag: 'animate', attrs }
+}
+
+const PRESETS = {
+  float: {
+    label: 'Float',
+    tip: 'Gerak naik-turun lembut',
+    build(el) {
+      return [transformPreset('translate', ['0 0', '0 -14', '0 0'], [0, 0.5, 1], 2.0,
+        '0.42 0 0.58 1')]
+    },
+  },
+  pulse: {
+    label: 'Pulse',
+    tip: 'Membesar-mengecil berdenyut',
+    build(el) {
+      return [transformPreset('scale', ['1 1', '1.08 1.08', '1 1'], [0, 0.5, 1], 1.4,
+        '0.42 0 0.58 1')]
+    },
+  },
+  spin: {
+    label: 'Spin',
+    tip: 'Berputar penuh mengelilingi pusat objek',
+    build(el) {
+      const c = elementCenter(el)
+      return [transformPreset('rotate',
+        [`0 ${formatNumber(c.x, 2)} ${formatNumber(c.y, 2)}`,
+         `360 ${formatNumber(c.x, 2)} ${formatNumber(c.y, 2)}`],
+        [0, 1], 4.0, null)]
+    },
+  },
+  wiggle: {
+    label: 'Wiggle',
+    tip: 'Goyang kiri-kanan',
+    build(el) {
+      const c = elementCenter(el)
+      const cx = formatNumber(c.x, 2)
+      const cy = formatNumber(c.y, 2)
+      return [transformPreset('rotate',
+        [`-6 ${cx} ${cy}`, `6 ${cx} ${cy}`, `-6 ${cx} ${cy}`],
+        [0, 0.5, 1], 0.8, '0.42 0 0.58 1')]
+    },
+  },
+  squash: {
+    label: 'Squash',
+    tip: 'Memantul squash & stretch',
+    build(el) {
+      return [transformPreset('scale',
+        ['1 1', '1.14 0.86', '1 1', '0.92 1.08', '1 1'],
+        [0, 0.3, 0.55, 0.8, 1], 1.2, '0.42 0 0.58 1')]
+    },
+  },
+  blink: {
+    label: 'Blink',
+    tip: 'Berkedip opacity',
+    build(el) {
+      return [opacityPreset(['1', '0.15', '1'], [0, 0.5, 1], 1.2, '0.42 0 0.58 1')]
+    },
+  },
+  fade: {
+    label: 'Fade',
+    tip: 'Fade in-out lembut',
+    build(el) {
+      return [opacityPreset(['0', '1', '0'], [0, 0.5, 1], 2.0, '0.42 0 0.58 1')]
+    },
+  },
+}
+
+function presetConflicts(existingEl, spec) {
+  if (spec.tag === 'animateTransform' && existingEl.localName === 'animateTransform') {
+    const existingType = (existingEl.getAttribute('type') || 'translate').trim()
+    return existingType === spec.attrs.type
+  }
+  if (spec.tag === 'animate' && existingEl.localName === 'animate') {
+    return (existingEl.getAttribute('attributeName') || '') === spec.attrs.attributeName
+  }
+  return false
+}
+
+function hasOtherTransformAnimation(entry, spec) {
+  return entry.animations.some(raw => {
+    const anim = parseAnimationElement(raw)
+    return anim && anim.localName === 'animateTransform' &&
+      (anim.getAttribute('type') || 'translate').trim() !== spec.attrs.type &&
+      !presetConflicts(anim, spec)
+  })
+}
+
+function applyPreset(name) {
+  const element = getSelectedElement()
+  const preset = PRESETS[name]
+  if (!element || !preset) return
+  const entry = ensureStoreEntryForElement(element)
+  const specs = preset.build(element)
+  for (const spec of specs) {
+    entry.animations = entry.animations.filter(raw => {
+      const existing = parseAnimationElement(raw)
+      return existing && !presetConflicts(existing, spec)
+    })
+    const baseTransform = (element.getAttribute('transform') || '').trim()
+    if (spec.tag === 'animateTransform' &&
+        (baseTransform || hasOtherTransformAnimation(entry, spec))) {
+      spec.attrs.additive = 'sum'
+    }
+    entry.animations.push(serializeAnimationElement(
+      createAnimationElement(spec.tag, spec.attrs)))
+  }
+  selectedTrackIndex = Math.max(0, entry.animations.length - 1)
+  selectedKeyframeIndex = -1
+  commitAnimationChange({ refreshPanel: true })
+}
+
+// --- Selection helpers -------------------------------------------------------
+
+function selectionKey(element) {
+  if (!element) return null
+  if (!objectKeys.has(element)) objectKeys.set(element, ++nextObjectKey)
+  return objectKeys.get(element)
+}
+
+function elementLabel(element) {
+  if (!element) return 'None'
+  const tag = element.localName || 'element'
+  const id = element.id ? '#' + element.id : ''
+  return tag + id
+}
+
+function animatedAncestor(element) {
+  const canvas = getEditorCanvas()
+  const content = canvas?.getSvgContent?.()
+  let parent = element?.parentElement || null
+  while (parent && parent !== content && parent !== document.documentElement) {
+    if (parent.hasAttribute?.('data-rona-anim')) return parent
+    parent = parent.parentElement
+  }
+  return null
+}
+
+function isElementVisible(el) {
+  const content = getEditorCanvas()?.getSvgContent?.()
+  for (let node = el; node && node !== content; node = node.parentElement) {
+    if (node.getAttribute?.('display') === 'none') return false
+  }
+  return true
+}
+
+function selectObjectAndTrack(element, tag, trackIndex, keyframeIndex = -1) {
+  const canvas = getEditorCanvas()
+  if (!canvas) return
+  const selected = canvas.getSelectedElements?.() || []
+  selectedTrackIndex = trackIndex
+  selectedKeyframeIndex = keyframeIndex
+  if (element && selected[0] !== element) {
+    canvas.selectOnly([element], true)
+  }
+  selectedTrackIndex = trackIndex
+  selectedKeyframeIndex = keyframeIndex
+  refreshAnimationPanel()
+  renderTimeline()
+  renderElementsList()
+}
+
+function selectElement(element) {
+  const canvas = getEditorCanvas()
+  if (!canvas || !element) return
+  selectedKeyframeIndex = -1
+  canvas.selectOnly([element], true)
+  refreshAnimationPanel()
+  renderTimeline()
+  renderElementsList()
+}
+
+function makeEl(tag, props, ...children) {
+  const node = document.createElement(tag)
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue
+      if (key === 'text') node.textContent = String(value)
+      else if (key === 'class') node.className = value
+      else if (key === 'value') node.value = value
+      else if (key === 'disabled') node.disabled = !!value
+      else if (key === 'checked') node.checked = !!value
+      else if (key.startsWith('on') && typeof value === 'function') {
+        node.addEventListener(key.slice(2).toLowerCase(), value)
+      } else node.setAttribute(key, value === true ? '' : String(value))
+    }
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined) continue
+    node.append(child.nodeType ? child : document.createTextNode(String(child)))
+  }
+  return node
+}
+
+// --- Left Elements panel -----------------------------------------------------
+
+const ELEMENT_SKIP_TAGS = new Set([
+  'defs', 'clipPath', 'mask', 'pattern', 'linearGradient', 'radialGradient',
+  'filter', 'title', 'desc', 'metadata', 'style', 'script', 'symbol', 'marker',
+  'feGaussianBlur', 'feOffset', 'feBlend', 'feColorMatrix', 'feComposite',
+  'feFlood', 'feMerge', 'feMergeNode', 'feMorphology', 'feDropShadow',
+  'feTurbulence', 'feDisplacementMap', 'feComponentTransfer', 'feFuncR',
+  'feFuncG', 'feFuncB', 'feFuncA', 'feConvolveMatrix', 'feDiffuseLighting',
+  'feSpecularLighting', 'feTile', 'feImage', 'fePointLight', 'feSpotLight',
+  'feDistantLight',
+])
+
+const relElementIds = new WeakMap()
+let nextRelElementId = 0
+
+function relElementId(el) {
+  if (!relElementIds.has(el)) relElementIds.set(el, ++nextRelElementId)
+  return relElementIds.get(el)
+}
+
+function collectVisualElements() {
+  const root = getEditorCanvas()?.getSvgContent?.()
+  const out = []
+  if (!root) return out
+  const walk = (el, depth) => {
+    if (!el || el.nodeType !== 1) return
+    const tag = el.localName
+    if (!tag || ELEMENT_SKIP_TAGS.has(tag) || SMIL_TAGS.has(tag)) return
+    if (el.hasAttribute?.('data-rona-live')) return
+    if (el.id && el.id.startsWith('selector')) return
+    out.push({ el, depth, tag, label: elementLabel(el) })
+    for (const child of el.children) walk(child, depth + 1)
+  }
+  for (const child of root.children) walk(child, 0)
+  return out
+}
+
+function renderElementsList() {
+  if (!relList) return
+  const scrollTop = relList.scrollTop
+  const filter = (relSearch?.value || '').trim().toLowerCase()
+  const all = collectVisualElements()
+  const selected = getSelectedElement()
+  relList.innerHTML = ''
+  let shown = 0
+  for (const item of all) {
+    const text = (item.label + ' ' + item.tag).toLowerCase()
+    if (filter && !text.includes(filter)) continue
+    shown++
+    const hidden = !isElementVisible(item.el)
+    const row = makeEl('div', {
+      class: 'rel-row' + (item.el === selected ? ' selected' : '') +
+        (hidden ? ' is-hidden' : ''),
+      style: 'padding-left:' + (5 + Math.min(item.depth, 8) * 11) + 'px',
+    })
+    const eye = makeEl('button', {
+      type: 'button', class: 'rel-eye', text: hidden ? '\u25cb' : '\u25c9',
+      title: hidden ? 'Show element' : 'Hide element',
+      onclick: event => {
+        event.stopPropagation()
+        if (item.el.getAttribute('display') === 'none') item.el.removeAttribute('display')
+        else item.el.setAttribute('display', 'none')
+        requestPush(0)
+        renderElementsList()
+      },
+    })
+    const glyph = makeEl('span', {
+      class: 'rel-icon',
+      text: ['g', 'svg'].includes(item.tag) ? '\u25a3' :
+        (['path'].includes(item.tag) ? '\u25c7' : '\u25a1'),
+    })
+    const name = makeEl('span', { class: 'rel-name', text: item.label })
+    row.append(eye, glyph, name)
+    row.addEventListener('click', () => selectElement(item.el))
+    relList.append(row)
+  }
+  if (!shown) {
+    relList.append(makeEl('div', { class: 'rap-note', style: 'padding:8px 10px;',
+      text: all.length ? 'No matching elements.' : 'No editable elements.' }))
+  }
+  relCount.textContent = all.length ? String(all.length) : ''
+  relList.scrollTop = scrollTop
+}
+
+if (relSearch) relSearch.addEventListener('input', () => renderElementsList())
+
+// --- Animation panel ---------------------------------------------------------
+
+function mutateAnimation(entry, index, mutator, options = {}) {
+  const anim = parseAnimationElement(entry.animations[index])
+  if (!anim) return false
+  const result = mutator(anim)
+  if (result === false) return false
+  entry.animations[index] = serializeAnimationElement(anim)
+  commitAnimationChange({ refreshPanel: options.refreshPanel !== false })
+  return true
+}
+
+function commitAnimationChange({ refreshPanel = true } = {}) {
+  updateTimelineDuration()
+  syncLiveAnimations()
+  updateTimelineUi()
+  if (refreshPanel) refreshAnimationPanel()
+  renderTimeline()
+  requestPush(0)
+}
+
+function buildTrackEditor(entry, index, element, animEl, data) {
+  rapEditor.innerHTML = ''
+  rapEditor.hidden = false
+  const kind = trackKind(animEl)
+  const easingKey = easingKeyFor(animEl)
+
+  rapEditor.append(makeEl('div', { class: 'rap-title', text: 'Edit: ' + trackLabel(animEl) }))
+
+  const durInput = makeEl('input', {
+    type: 'number', min: '0.05', step: '0.05', value: formatNumber(data.dur, 2),
+    onchange: () => {
+      const value = parseFloat(durInput.value)
+      if (!Number.isFinite(value) || value < 0.05) return
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        next.dur = Math.max(0.05, value)
+        writeTrackData(anim, next)
+      })
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Duration' }), durInput, makeEl('span', { class: 'rap-unit', text: 's' })))
+
+  const delayInput = makeEl('input', {
+    type: 'number', min: '0', step: '0.05', value: formatNumber(data.begin, 2),
+    onchange: () => {
+      const value = parseFloat(delayInput.value)
+      if (!Number.isFinite(value) || value < 0) return
+      mutateAnimation(entry, index, anim => {
+        anim.setAttribute('begin', formatNumber(value) + 's')
+      })
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Delay' }), delayInput, makeEl('span', { class: 'rap-unit', text: 's' })))
+
+  const loopBox = makeEl('input', { type: 'checkbox', checked: data.repeatInfinite })
+  const countInput = makeEl('input', {
+    type: 'number', min: '1', step: '1', value: String(data.repeatCount),
+    disabled: data.repeatInfinite,
+    onchange: () => {
+      const value = Math.max(1, Math.round(parseFloat(countInput.value) || 1))
+      countInput.value = String(value)
+      mutateAnimation(entry, index, anim => {
+        anim.setAttribute('repeatCount', String(value))
+      })
+    },
+  })
+  loopBox.addEventListener('change', () => {
+    countInput.disabled = loopBox.checked
+    mutateAnimation(entry, index, anim => {
+      if (loopBox.checked) anim.setAttribute('repeatCount', 'indefinite')
+      else anim.setAttribute('repeatCount',
+        String(Math.max(1, Math.round(parseFloat(countInput.value) || 1))))
+    })
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Loop' }),
+    makeEl('label', { style: 'width:auto;flex:none;color:#cfd8e2;' }, loopBox, ' Forever'),
+    countInput,
+    makeEl('span', { class: 'rap-unit', text: '\u00d7' })))
+
+  const easingSelect = makeEl('select', {
+    onchange: () => {
+      const key = easingSelect.value
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        if (key === 'linear') {
+          next.calcMode = 'linear'
+        } else if (EASING_PRESETS[key]) {
+          next.calcMode = 'spline'
+          next.splines = Array(Math.max(0, next.values.length - 1)).fill(EASING_PRESETS[key])
+        } else {
+          return false
+        }
+        writeTrackData(anim, next)
+      })
+    },
+  })
+  const easingOptions = [
+    ['linear', 'Linear'], ['easeInOut', 'Ease In-Out'], ['easeOut', 'Ease Out'],
+    ['easeIn', 'Ease In'],
+  ]
+  if (easingKey === 'custom') easingOptions.push(['custom', 'Custom'])
+  for (const [key, label] of easingOptions) {
+    const option = makeEl('option', { value: key, text: label })
+    if (key === easingKey) option.selected = true
+    easingSelect.append(option)
+  }
+  rapEditor.append(makeEl('div', { class: 'rap-row' },
+    makeEl('label', { text: 'Easing' }), easingSelect))
+
+  rapEditor.append(makeEl('div', { class: 'rap-title', style: 'margin-top:10px;',
+    text: 'Keyframes (' + data.values.length + ')' }))
+  rapEditor.append(makeEl('div', { class: 'rap-kf-head' },
+    makeEl('span', { text: '#' }), makeEl('span', { text: 'Time (s)' }),
+    makeEl('span', { text: kind.kind === 'path' ? 'Value (path d)' : 'Value' }),
+    makeEl('span', { text: '' })))
+
+  const kfRows = data.values.map((valueText, kfIndex) => {
+    const isFirst = kfIndex === 0
+    const isLast = kfIndex === data.values.length - 1
+    const timeInput = makeEl('input', {
+      type: 'number', min: '0', max: formatNumber(data.dur, 2), step: '0.01',
+      value: formatNumber(data.keyTimes[kfIndex] * data.dur, 2),
+      disabled: isFirst || isLast,
+      title: isFirst || isLast ? 'First/last keyframe is fixed at 0 / duration' : 'Keyframe time',
+      onchange: () => {
+        const raw = parseFloat(timeInput.value)
+        if (!Number.isFinite(raw)) return
+        mutateAnimation(entry, index, anim => {
+          const next = readTrackData(anim)
+          const lo = (next.keyTimes[kfIndex - 1] || 0) + 0.001
+          const hi = (next.keyTimes[kfIndex + 1] ?? 1) - 0.001
+          next.keyTimes[kfIndex] = Math.max(lo, Math.min(hi, raw / next.dur))
+          writeTrackData(anim, next)
+        })
+      },
+    })
+    const isPath = kind.kind === 'path'
+    const valueInput = isPath
+      ? makeEl('textarea', { rows: '2', title: 'Keyframe value',
+          onchange: () => {
+            const nextText = valueInput.value.trim()
+            if (!nextText) { valueInput.value = valueText; return }
+            mutateAnimation(entry, index, anim => {
+              const next = readTrackData(anim)
+              next.values[kfIndex] = nextText
+              writeTrackData(anim, next)
+            }, { refreshPanel: false })
+          } })
+      : makeEl('input', { type: 'text', value: valueText, title: 'Keyframe value',
+          onchange: () => {
+            const nextText = valueInput.value.trim()
+            if (!nextText) { valueInput.value = valueText; return }
+            if (kind.kind === 'numeric' && !Number.isFinite(parseFloat(nextText))) {
+              valueInput.value = valueText
+              return
+            }
+            mutateAnimation(entry, index, anim => {
+              const next = readTrackData(anim)
+              next.values[kfIndex] = nextText
+              writeTrackData(anim, next)
+            }, { refreshPanel: false })
+          } })
+    valueInput.value = valueText
+    const removeBtn = makeEl('button', {
+      type: 'button', class: 'rap-mini-btn', text: '\u00d7',
+      title: isFirst || isLast ? 'First/last keyframe cannot be removed' : 'Remove keyframe',
+      disabled: isFirst || isLast,
+      onclick: () => {
+        mutateAnimation(entry, index, anim => {
+          const next = readTrackData(anim)
+          if (kfIndex <= 0 || kfIndex >= next.values.length - 1) return false
+          next.values.splice(kfIndex, 1)
+          next.keyTimes.splice(kfIndex, 1)
+          if (next.calcMode === 'spline') {
+            const splineIndex = Math.min(kfIndex, Math.max(0, next.splines.length - 1))
+            next.splines.splice(splineIndex, 1)
+          }
+          writeTrackData(anim, next)
+        })
+      },
+    })
+    const row = makeEl('div', {
+      class: 'rap-kf' + (kfIndex === selectedKeyframeIndex ? ' selected' : ''),
+      onpointerdown: event => {
+        if (event.target.matches?.('input, textarea, button')) return
+        selectedKeyframeIndex = kfIndex
+        refreshAnimationPanel()
+        renderTimeline()
+      },
+    },
+      makeEl('span', { class: 'rap-kf-index', text: String(kfIndex + 1) }),
+      timeInput, valueInput, removeBtn)
+    return row
+  })
+  for (const row of kfRows) rapEditor.append(row)
+
+  const addKfBtn = makeEl('button', {
+    type: 'button', class: 'rona-btn', 'data-role': 'add-kf',
+    text: '+ Keyframe at ' + formatTime(timeline.time) + ' s',
+    title: 'Insert an interpolated keyframe at the timeline playhead',
+    onclick: () => {
+      mutateAnimation(entry, index, anim => {
+        const next = readTrackData(anim)
+        const localTime = next.dur > 0 ? timeline.time % next.dur : 0
+        const t = Math.max(0, Math.min(1, localTime / next.dur))
+        if (next.keyTimes.some(existing => Math.abs(existing - t) < 0.01)) return false
+        let seg = 0
+        while (seg + 2 < next.keyTimes.length && t > next.keyTimes[seg + 1]) seg++
+        const t0 = next.keyTimes[seg]
+        const t1 = next.keyTimes[seg + 1] ?? 1
+        const f = t1 > t0 ? (t - t0) / (t1 - t0) : 0
+        const value = interpolateValue(kind.kind, kind.type, next.values[seg],
+          next.values[seg + 1] ?? next.values[seg], f)
+        next.keyTimes.splice(seg + 1, 0, t)
+        next.values.splice(seg + 1, 0, value)
+        if (next.calcMode === 'spline') {
+          const spline = next.splines[seg] || '0 0 1 1'
+          next.splines.splice(seg, 1, spline, spline)
+        }
+        writeTrackData(anim, next)
+        selectedKeyframeIndex = seg + 1
+      })
+    },
+  })
+  const removeAnimBtn = makeEl('button', {
+    type: 'button', class: 'rona-btn', text: 'Remove Animation',
+    title: 'Remove this animation from the selected object',
+    onclick: () => {
+      entry.animations.splice(index, 1)
+      if (!entry.animations.length) {
+        try { element.removeAttribute('data-rona-anim') } catch (_) {}
+        animationStore = animationStore.filter(item => item !== entry)
+      }
+      selectedTrackIndex = 0
+      selectedKeyframeIndex = -1
+      commitAnimationChange({ refreshPanel: true })
+      renderElementsList()
+    },
+  })
+  rapEditor.append(makeEl('div', { class: 'rap-actions' }, addKfBtn, removeAnimBtn))
+  rapEditor.append(makeEl('div', { class: 'rap-note',
+    text: 'Changes save automatically to the live SVG. First/last keyframes stay at 0 s and duration.' }))
+}
+
+function refreshAnimationPanel() {
+  if (!rapPresets) return
+  if (!rapPresets.children.length) {
+    for (const [name, preset] of Object.entries(PRESETS)) {
+      rapPresets.append(makeEl('button', {
+        type: 'button', class: 'rona-btn', text: preset.label, title: preset.tip,
+        'data-preset': name,
+        onclick: () => applyPreset(name),
+      }))
+    }
+  }
+  const element = getSelectedElement()
+  const key = selectionKey(element)
+  if (key !== lastSelectionKey) {
+    lastSelectionKey = key
+    selectedTrackIndex = 0
+    selectedKeyframeIndex = -1
+  }
+  const presetButtons = [...rapPresets.querySelectorAll('button')]
+  if (!element) {
+    rapSelection.textContent = 'Select an object on the canvas or in Elements.'
+    rapSelection.classList.add('rap-hint')
+    rapSelection.classList.remove('rap-selected')
+    rapCount.textContent = ''
+    rapTracks.innerHTML = ''
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+    for (const button of presetButtons) button.disabled = true
+    return
+  }
+  const entry = getStoreEntryByTag(element.getAttribute('data-rona-anim') || '')
+  const animations = entry ? entry.animations : []
+  const parsed = animations.map(raw => parseAnimationElement(raw))
+  const parentAnim = !animations.length ? animatedAncestor(element) : null
+  rapSelection.classList.remove('rap-hint')
+  rapSelection.classList.add('rap-selected')
+  rapSelection.textContent = 'Selected: ' + elementLabel(element) +
+    (animations.length ? '' : ' \u00b7 no animation yet')
+  if (parentAnim) {
+    rapSelection.append(' ', makeEl('button', {
+      type: 'button', class: 'rap-mini-btn', text: 'Edit parent animation',
+      title: 'Select the animated parent group',
+      onclick: () => selectElement(parentAnim),
+    }))
+  }
+  for (const button of presetButtons) button.disabled = false
+  rapCount.textContent = animations.length ? '(' + animations.length + ')' : ''
+  rapTracks.innerHTML = ''
+  if (!animations.length) {
+    rapTracks.append(makeEl('div', { class: 'rap-note',
+      text: 'Choose a preset above or select an animated object.' }))
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+    return
+  }
+  if (selectedTrackIndex < 0 || selectedTrackIndex >= animations.length) selectedTrackIndex = 0
+  animations.forEach((raw, index) => {
+    const anim = parsed[index]
+    if (!anim) return
+    const info = computeDurationFromElement(anim)
+    const durText = info ? formatTime(info.dur) + 's' : '?'
+    const row = makeEl('div', {
+      class: 'rap-track' + (index === selectedTrackIndex ? ' active' : ''),
+      onclick: () => {
+        selectedTrackIndex = index
+        selectedKeyframeIndex = -1
+        refreshAnimationPanel()
+        renderTimeline()
+      },
+    },
+      makeEl('span', { class: 'rap-track-name', text: trackLabel(anim) }),
+      makeEl('span', { class: 'rap-track-meta', text: durText }))
+    rapTracks.append(row)
+  })
+  const selectedEl = parsed[selectedTrackIndex]
+  if (selectedEl) {
+    const data = readTrackData(selectedEl)
+    buildTrackEditor(entry, selectedTrackIndex, element, selectedEl, data)
+  } else {
+    rapEditor.hidden = true
+    rapEditor.innerHTML = ''
+  }
+}
+
+// --- SVGator-like multi-track timeline ---------------------------------------
+
+function getTimelineRows() {
+  const content = getEditorCanvas()?.getSvgContent?.()
+  const selected = getSelectedElement()
+  const selectedTag = selected?.getAttribute('data-rona-anim') || ''
+  const rows = []
+  for (const entry of animationStore) {
+    if (!showAllTracks && entry.tag !== selectedTag) continue
+    const element = content?.querySelector?.('[data-rona-anim="' + entry.tag + '"]') || null
+    entry.animations.forEach((raw, animIndex) => {
+      const anim = parseAnimationElement(raw)
+      if (!anim) return
+      rows.push({
+        entry, element, tag: entry.tag, animIndex, animEl: anim,
+        data: readTrackData(anim),
+      })
+    })
+  }
+  return rows
+}
+
+function chooseTimeStep(pxPerSec) {
+  const steps = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10]
+  for (const step of steps) {
+    if (step * pxPerSec >= 58) return step
+  }
+  return steps[steps.length - 1]
+}
+
+function renderTimeline() {
+  if (!rtlRows || !rtlRuler || !rtlContent) return
+  const scrollLeft = rtlScroll?.scrollLeft || 0
+  const scrollTop = rtlScroll?.scrollTop || 0
+  const labelW = getCssNumber('--label-w', 190)
+  const duration = Math.max(timeline.duration, 0.25)
+  const viewport = Math.max(200, rtlScroll?.clientWidth || Math.max(400, window.innerWidth - 540))
+  const laneViewport = Math.max(120, viewport - labelW)
+  const fitPx = laneViewport / duration
+  const pxPerSec = Math.max(16, fitPx * timelineZoom)
+  timelinePxPerSec = pxPerSec
+  const laneWidth = Math.max(laneViewport, duration * pxPerSec + 18)
+  rtlContent.style.width = (labelW + laneWidth) + 'px'
+  rtlRuler.style.width = laneWidth + 'px'
+  rtlRuler.innerHTML = ''
+
+  const step = chooseTimeStep(pxPerSec)
+  const subStep = step / 5
+  if (timeline.duration > 0) {
+    for (let t = 0; t <= timeline.duration + 1e-6; t += subStep) {
+      const rounded = Math.round(t / subStep) * subStep
+      const major = Math.abs(rounded / step - Math.round(rounded / step)) < 1e-4
+      const tick = makeEl('div', {
+        class: 'rtl-tick' + (major ? ' major' : ''),
+        style: 'left:' + (rounded * pxPerSec) + 'px',
+        text: major ? (Number(rounded.toFixed(2)) + 's') : '',
+      })
+      rtlRuler.append(tick)
+    }
+  }
+
+  const selected = getSelectedElement()
+  const selectedTag = selected?.getAttribute('data-rona-anim') || ''
+  const rows = getTimelineRows()
+  rtlRows.innerHTML = ''
+  if (!rows.length) {
+    rtlRows.append(makeEl('div', { class: 'rtl-empty',
+      text: timeline.duration > 0
+        ? 'No tracks in this view. Select an animated object or enable All objects.'
+        : 'No animation tracks yet. Select an object and add a preset from Properties.' }))
+  }
+  for (const rowData of rows) {
+    const { entry, element, tag, animIndex, animEl, data } = rowData
+    const trackSelected = tag === selectedTag && animIndex === selectedTrackIndex
+    const row = makeEl('div', {
+      class: 'rtl-row' + (trackSelected ? ' selected' : ''),
+      'data-tag': tag,
+      'data-anim-index': String(animIndex),
+    })
+    const labelEl = element ? elementLabel(element) : 'object'
+    const label = makeEl('div', {
+      class: 'rtl-label',
+      title: labelEl + ' \u00b7 ' + trackLabel(animEl),
+      onclick: () => selectObjectAndTrack(element, tag, animIndex, -1),
+    },
+      makeEl('span', { class: 'rtl-label-el', text: labelEl }),
+      makeEl('span', { class: 'rtl-label-track', text: trackLabel(animEl) }))
+    const lane = makeEl('div', { class: 'rtl-lane', style: 'width:' + laneWidth + 'px' })
+    lane.addEventListener('pointerdown', event => {
+      if (event.target.closest?.('.rtl-kf')) return
+      beginScrubDrag(event, lane)
+    })
+
+    const kfTimes = data.keyTimes.map(kt => data.begin + kt * data.dur)
+    const segments = []
+    for (let i = 0; i < kfTimes.length - 1; i++) {
+      const left = Math.max(0, kfTimes[i])
+      const right = Math.min(timeline.duration || kfTimes[i + 1], kfTimes[i + 1])
+      if (right < 0) continue
+      const seg = makeEl('div', {
+        class: 'rtl-segment',
+        style: 'left:' + (left * pxPerSec) + 'px;width:' +
+          Math.max(0, (right - left) * pxPerSec) + 'px',
+      })
+      lane.append(seg)
+      segments.push(seg)
+    }
+    const diamondEls = []
+    kfTimes.forEach((absTime, kfIndex) => {
+      const interior = kfIndex > 0 && kfIndex < kfTimes.length - 1
+      const isSelected = trackSelected && kfIndex === selectedKeyframeIndex
+      const diamond = makeEl('button', {
+        type: 'button',
+        class: 'rtl-kf' + (isSelected ? ' selected' : '') + (interior ? '' : ' disabled'),
+        'data-kf-index': String(kfIndex),
+        style: 'left:' + (absTime * pxPerSec) + 'px',
+        title: 'Keyframe ' + (kfIndex + 1) + ' \u00b7 ' + formatTime(absTime) +
+          ' s' + (interior ? ' (drag to move)' : ''),
+      })
+      if (interior) {
+        diamond.addEventListener('pointerdown', event => {
+          event.stopPropagation()
+          event.preventDefault()
+          beginKeyframeDrag(event, rowData, kfIndex, pxPerSec)
+        })
+      } else {
+        diamond.addEventListener('pointerdown', event => {
+          event.stopPropagation()
+          selectObjectAndTrack(element, tag, animIndex, kfIndex)
+        })
+      }
+      lane.append(diamond)
+      diamondEls.push(diamond)
+    })
+    row.append(label, lane)
+    rtlRows.append(row)
+  }
+  updatePlayheadPosition()
+  if (rtlScroll) {
+    rtlScroll.scrollLeft = scrollLeft
+    rtlScroll.scrollTop = scrollTop
+  }
+  revealSelectedTrackRow(selectedTag)
+}
+
+function revealSelectedTrackRow(selectedTag) {
+  if (!rtlScroll || !rtlRows) return
+  const row = rtlRows.querySelector('.rtl-row.selected')
+  if (!row || !selectedTag) return
+  const key = selectedTag + ':' + (row.getAttribute('data-anim-index') || '0')
+  if (key === lastRevealedTrackKey) return
+  lastRevealedTrackKey = key
+  const scrollRect = rtlScroll.getBoundingClientRect()
+  const rowRect = row.getBoundingClientRect()
+  const rulerH = rtlRuler?.getBoundingClientRect().height || 24
+  const topBound = scrollRect.top + rulerH
+  if (rowRect.bottom > scrollRect.bottom) {
+    rtlScroll.scrollTop += rowRect.bottom - scrollRect.bottom + 4
+  } else if (rowRect.top < topBound) {
+    rtlScroll.scrollTop -= topBound - rowRect.top + 4
+  }
+}
+
+function timeFromLanePointer(event, lane) {
+  const rect = lane.getBoundingClientRect()
+  return Math.max(0, Math.min(timeline.duration, (event.clientX - rect.left) / timelinePxPerSec))
+}
+
+function beginScrubDrag(event, lane) {
+  if (!(timeline.duration > 0)) return
+  event.preventDefault()
+  pausePlayback()
+  seekTimeline(timeFromLanePointer(event, lane))
+  const move = ev => seekTimeline(timeFromLanePointer(ev, lane))
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+function beginKeyframeDrag(event, rowData, kfIndex, pxPerSec) {
+  const { element, tag, animIndex } = rowData
+  selectObjectAndTrack(element, tag, animIndex, kfIndex)
+  // Selecting another element may have rebuilt the timeline; re-find the fresh DOM nodes
+  // so the drag updates what the user actually sees.
+  const freshRow = rtlRows.querySelector(
+    '.rtl-row[data-tag="' + tag + '"][data-anim-index="' + animIndex + '"]')
+  const freshLane = freshRow?.querySelector('.rtl-lane')
+  const freshDiamond = freshLane?.querySelector('.rtl-kf[data-kf-index="' + kfIndex + '"]')
+  const freshEntry = getStoreEntryByTag(tag)
+  const freshAnim = freshEntry ? parseAnimationElement(freshEntry.animations[animIndex]) : null
+  if (!freshLane || !freshDiamond || !freshEntry || !freshAnim) return
+  const segments = [...freshLane.querySelectorAll('.rtl-segment')]
+  const diamondEls = [...freshLane.querySelectorAll('.rtl-kf')]
+  const data = readTrackData(freshAnim)
+  if (kfIndex <= 0 || kfIndex >= data.values.length - 1) return
+  const startX = event.clientX
+  const startT = data.keyTimes[kfIndex]
+  const lo = (data.keyTimes[kfIndex - 1] ?? 0) + 0.001
+  const hi = (data.keyTimes[kfIndex + 1] ?? 1) - 0.001
+  const dur = data.dur
+  const begin = data.begin
+  const setDiamondPositions = () => {
+    const times = data.keyTimes.map(kt => begin + kt * dur)
+    diamondEls.forEach((el, i) => { el.style.left = (times[i] * pxPerSec) + 'px' })
+    times.forEach((t, i) => {
+      if (i >= segments.length) return
+      const segment = segments[i]
+      const left = Math.max(0, t)
+      const right = Math.min(timeline.duration || times[i + 1], times[i + 1])
+      segment.style.left = (left * pxPerSec) + 'px'
+      segment.style.width = Math.max(0, (right - left) * pxPerSec) + 'px'
+    })
+  }
+  const move = ev => {
+    const deltaSeconds = (ev.clientX - startX) / pxPerSec
+    const nextT = Math.max(lo, Math.min(hi, startT + deltaSeconds / dur))
+    data.keyTimes[kfIndex] = nextT
+    writeTrackData(freshAnim, data)
+    freshEntry.animations[animIndex] = serializeAnimationElement(freshAnim)
+    setDiamondPositions()
+    syncLiveAnimations(freshEntry)
+  }
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+    commitAnimationChange({ refreshPanel: true })
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+function beginRulerScrub(event) {
+  if (!(timeline.duration > 0)) return
+  event.preventDefault()
+  const ruler = rtlRuler
+  pausePlayback()
+  const seekFromEvent = ev => {
+    const rect = ruler.getBoundingClientRect()
+    const t = Math.max(0, Math.min(timeline.duration,
+      (ev.clientX - rect.left) / timelinePxPerSec))
+    seekTimeline(t)
+  }
+  seekFromEvent(event)
+  const move = ev => seekFromEvent(ev)
+  const up = () => {
+    window.removeEventListener('pointermove', move, true)
+    window.removeEventListener('pointerup', up, true)
+  }
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', up, true)
+}
+
+rtlRuler.addEventListener('pointerdown', beginRulerScrub)
+zoomInput.addEventListener('input', () => {
+  timelineZoom = Math.max(0.5, Math.min(3, parseFloat(zoomInput.value) || 1))
+  renderTimeline()
+})
+showAllCheck.addEventListener('change', () => {
+  showAllTracks = showAllCheck.checked
+  renderTimeline()
+})
+
+// --- Transport events --------------------------------------------------------
+
+playBtn.addEventListener('click', () => {
+  if (timeline.playing) pausePlayback()
+  else startPlayback()
+})
+restartBtn.addEventListener('click', () => {
+  seekTimeline(0)
+  if (timeline.playing) timeline.lastTs = performance.now()
+})
+loopCheck.addEventListener('change', () => {
+  if (loopCheck.checked && timeline.time >= timeline.duration) seekTimeline(0)
+})
+for (const element of [timelineBar, animPanel, elementsPanel]) {
+  for (const type of ['pointerdown', 'pointerup', 'keydown', 'keyup']) {
+    element.addEventListener(type, event => event.stopPropagation())
+  }
+}
+window.addEventListener('resize', () => {
+  if (!timelineBar.hidden) renderTimeline()
+})
+
+// --- Live load / save --------------------------------------------------------
+
 async function loadLive() {
   if (!file) return
   const response = await fetch(apiUrl)
   if (!response.ok) return
-  lastSvg = await response.text()
-  editor.loadSvgString(lastSvg, {noAlert: true})
+  const rawSvg = await response.text()
+  lastSvg = rawSvg
+  const prepared = prepareForEditor(rawSvg)
+  editor.loadSvgString(prepared.editorSvg, {noAlert: true})
+  const fileName = file.split(/[\\/]/).pop() || file
+  editor.title = fileName
+  if (typeof editor.topPanel?.updateTitle === 'function') {
+    editor.topPanel.updateTitle(fileName)
+  } else {
+    const titleEl = document.querySelector('#title_panel > p')
+    if (titleEl) titleEl.textContent = fileName
+  }
+  document.title = fileName + ' \u2014 RONA SVG Editor'
   liveReady = true
+  themeSvgeditComponents()
+  const loadedContent = getEditorCanvas()?.getSvgContent?.()
+  if (loadedContent) {
+    for (const [name, value] of Object.entries(originalRootAttrs)) {
+      if (!loadedContent.hasAttribute(name)) {
+        try { loadedContent.setAttribute(name, value) } catch (_) {}
+      }
+    }
+  }
+  setupTimeline()
+  syncLiveAnimations()
+  const canvas = getEditorCanvas()
+  if (canvas && liveReady) {
+    try {
+      const raw = snapshotCanvas(canvas)
+      if (raw != null) lastSvg = mergeAnimations(raw)
+    } catch (_) {}
+  }
+  refreshAnimationPanel()
+  renderElementsList()
+  renderTimeline()
 }
 
-// Serialize a cleaned clone of #svgcontent without touching the live canvas.
-// Used while SVG-Edit is in an active editing mode whose canvas state must not
-// be cleared (getSvgString() calls pathActions.clear()).
 function snapshotContent(canvas) {
   const content = typeof canvas.getSvgContent === 'function' ? canvas.getSvgContent() : null
   if (!content) return null
@@ -60,9 +2060,10 @@ function snapshotContent(canvas) {
   if (viewBox) root.setAttribute('viewBox', viewBox)
   const clone = content.cloneNode(true)
   clone.querySelectorAll(
-    '#selectorParentGroup, #path_stretch_line, [id^="pathpointgrip"], [id^="ctrlpointgrip"], [id$="grip_container"]'
+    '#selectorParentGroup, #path_stretch_line, [id^="pathpointgrip"], [id^="ctrlpointgrip"], [id$="grip_container"], [data-rona-live]'
   ).forEach(el => el.remove())
   for (const el of [clone, ...clone.querySelectorAll('*')]) {
+    if (el.hasAttribute('data-rona-live')) el.removeAttribute('data-rona-live')
     if (el.hasAttribute('style')) {
       const kept = (el.getAttribute('style') || '').split(';')
         .map(part => part.trim())
@@ -77,14 +2078,17 @@ function snapshotContent(canvas) {
   return new XMLSerializer().serializeToString(root)
 }
 
+function stripLiveAnimations(svgString) {
+  if (!svgString || !svgString.includes('data-rona-live')) return svgString
+  return svgString.replace(
+    /<(animate(?:Transform|Motion|Color)?|set)\b[^>]*\bdata-rona-live="1"[^>]*(?:\/>|>[\s\S]*?<\/\1>)/g, '')
+}
+
 function snapshotCanvas(canvas) {
   const mode = typeof canvas.getMode === 'function' ? canvas.getMode() : ''
-  // While the pen/path tool is active the path is only a preview; it becomes a
-  // real element once finished, and getSvgString() would discard it.
   if (mode === 'path') return null
-  // In node-edit or text-edit mode getSvgString() exits the mode via clear().
-  if (mode === 'pathedit' || mode === 'textedit') return snapshotContent(canvas)
-  return canvas.getSvgString()
+  if (mode === 'pathedit' || mode === 'textedit') return stripLiveAnimations(snapshotContent(canvas))
+  return stripLiveAnimations(canvas.getSvgString())
 }
 
 function requestPush(delay = 90) {
@@ -103,7 +2107,8 @@ function pushLive() {
   if (!canvas || pointerDown) return
   let svg = null
   try {
-    svg = snapshotCanvas(canvas)
+    const raw = snapshotCanvas(canvas)
+    if (raw != null) svg = mergeAnimations(raw)
   } catch (error) {
     console.warn('RONA live SVG snapshot failed:', error)
     return
@@ -144,13 +2149,52 @@ window.addEventListener('blur', () => { pointerDown = false })
 window.addEventListener('keyup', () => requestPush(120), true)
 
 editor.ready(() => {
+  themeSvgeditComponents()
+  if (background) {
+    try {
+      editor.setBackground(background)
+    } catch (error) {
+      console.warn('RONA live SVG background override failed:', error)
+    }
+  }
   const canvas = editor.svgCanvas || editor.canvas
   if (canvas) {
-    canvas.bind('changed', () => requestPush(90))
-    canvas.bind('updateCanvas', () => requestPush(90))
+    // svgCanvas.bind() replaces the single handler per event. Keep SVG-Edit's own
+    // handlers (selection panels, canvas updates, change tracking) and chain ours.
+    const chainCanvasEvent = (name, handler) => {
+      const previous = canvas.bind(name, function (...args) {
+        let result
+        if (typeof previous === 'function') {
+          try {
+            result = previous.apply(this, args)
+          } catch (error) {
+            console.warn('SVG-Edit "' + name + '" handler failed:', error)
+          }
+        }
+        try {
+          handler.apply(this, args)
+        } catch (error) {
+          console.warn('RONA live "' + name + '" handler failed:', error)
+        }
+        return result
+      })
+    }
+    chainCanvasEvent('changed', () => {
+      requestPush(90)
+      if (liveReady) {
+        syncLiveAnimations()
+        renderElementsList()
+      }
+    })
+    chainCanvasEvent('updateCanvas', () => requestPush(90))
+    chainCanvasEvent('selected', () => {
+      if (!liveReady) return
+      refreshAnimationPanel()
+      renderElementsList()
+      renderTimeline()
+    })
   }
   document.addEventListener('modeChange', () => requestPush(90))
-  // Fallback for edits that only emit DOM changes (node drag, typing, ...).
   setInterval(() => { if (pending) pushLive() }, 300)
   loadLive().catch(() => {})
 })

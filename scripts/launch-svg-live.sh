@@ -3,11 +3,13 @@
 # plus the Rona live bridge (tools/svg_live_server.py) and opens the live editor in the
 # default browser. Rona spawns this from the "Edit SVG" node button.
 #
-# Usage: scripts/launch-svg-live.sh --file /path/node-1.svg [--port 18400] [--no-browser]
+# Usage: scripts/launch-svg-live.sh --file /path/node-1.svg [--port 18400]
+#                                    [--background chessboard] [--no-browser]
 set -uo pipefail
 
 PORT=18400
 FILE=""
+BACKGROUND=""
 NO_BROWSER=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -15,12 +17,14 @@ while [ $# -gt 0 ]; do
         --file=*) FILE="${1#*=}"; shift ;;
         --port) PORT="${2:-18400}"; shift 2 ;;
         --port=*) PORT="${1#*=}"; shift ;;
+        --background) BACKGROUND="${2:-}"; shift 2 ;;
+        --background=*) BACKGROUND="${1#*=}"; shift ;;
         --no-browser) NO_BROWSER=1; shift ;;
         *) shift ;;
     esac
 done
 if [ -z "$FILE" ]; then
-    echo "usage: $0 --file <svg> [--port 18400] [--no-browser]" >&2
+    echo "usage: $0 --file <svg> [--port 18400] [--background <name>] [--no-browser]" >&2
     exit 2
 fi
 
@@ -90,6 +94,10 @@ fi
 
 ENCODED="$("$PYTHON" -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$FILE")"
 URL="http://127.0.0.1:$PORT/rona-live.html?file=$ENCODED"
+if [ -n "$BACKGROUND" ]; then
+    ENCODED_BG="$("$PYTHON" -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$BACKGROUND")"
+    URL="$URL&bkgd=$ENCODED_BG"
+fi
 note "opening $URL"
 if [ "$NO_BROWSER" != "1" ]; then
     open "$URL"

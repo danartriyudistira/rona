@@ -95,7 +95,7 @@ Dependencies are staged under `vendor/` (git-ignored):
   persisted to preferences) across platforms; on macOS `backend` is `"syphon"`. Verified:
   enabling/renaming opens a new Syphon server on the next composition frame, disabling lets
   it retire from the Syphon directory.
-- `examples/svg-live.rona` — two Nodes clips with SVG nodes (Circle, Bars) to exercise
+- `library/projects/svg-live.rona` — two Nodes clips with SVG nodes (Circle, Bars) to exercise
   `QSvgRenderer`, `fit: contain`, and the live SVG-Edit bridge on both platforms.
 
 ## Known gaps / next work on macOS

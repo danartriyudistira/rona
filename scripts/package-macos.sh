@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Rona and assembles a self-contained dist/Rona.app bundle:
-#   Contents/MacOS/rona        the executable (+ assets/ and shaders/ beside it)
+#   Contents/MacOS/rona        the executable (+ resources/ beside it)
 #   Contents/Frameworks        OBS frameworks (libobs, libobs-metal, FFmpeg) + deployed Qt frameworks
 #   Contents/PlugIns           OBS plugin bundles + Qt platform plugins
 #   Contents/Resources         Rona.icns
@@ -23,8 +23,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/PlugIns
 
 cp "$ROOT/installer/macos/Rona.Info.plist" "$APP/Contents/Info.plist"
 cp "$BUILD/bin/rona" "$APP/Contents/MacOS/rona"
-cp -R "$BUILD/bin/assets" "$APP/Contents/MacOS/assets"
-cp -R "$BUILD/bin/shaders" "$APP/Contents/MacOS/shaders"
+cp -R "$BUILD/bin/resources" "$APP/Contents/MacOS/resources"
 
 # Node editor helpers: live SVG-Edit bridge launcher (Python stdlib server + host page).
 mkdir -p "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/tools"
@@ -40,10 +39,10 @@ if [ -d "$BUILD/PlugIns" ]; then
     cp -R "$BUILD/PlugIns/." "$APP/Contents/PlugIns/"
 fi
 
-# App icon from assets/icon.png (256x256 source; upscale-free iconset).
+# App icon from resources/branding/icon.png (256x256 source; upscale-free iconset).
 ICONSET="$BUILD/Rona.iconset"
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
-SRC_ICON="$ROOT/assets/icon.png"
+SRC_ICON="$ROOT/resources/branding/icon.png"
 if [ -f "$SRC_ICON" ]; then
     for size in 16 32 128 256; do
         sips -z "$size" "$size" "$SRC_ICON" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null

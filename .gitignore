@@ -33,3 +33,6 @@ rtmp-services/
 
 # macOS Finder metadata
 .DS_Store
+
+# Untracked font specimen artwork (kept local by request)
+resources/fonts/specimens/

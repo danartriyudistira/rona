@@ -11,8 +11,36 @@ Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
 Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
 modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
-`.syntetika` project save/load with media. Core tests: 67 assertions in 11 cases
+`.syntetika` project save/load with media. Core tests: 6040 assertions in 104 cases
 (`scripts/test.ps1`). Next: clip inspector, effects, audio reactivity.
+
+## Splash screen & update info
+
+An interactive launch shows a splash screen (`src/rona/ui/splash_screen.cpp`) over the
+artwork in `resources/branding/splash.jpg`: the "RONA AV Sequencer by Syntetika" wordmark, a startup
+status line, and a software-update card fed live from GitHub. The splash is sized to
+30% of the screen's available work area (`min(availW*0.30/1376, availH*0.30/768)`),
+keeping the artwork's aspect ratio, and centered on that screen (e.g. 376×210 on a
+1920×1040 work area). While the app is running, **View → About RONA...** reopens the
+same 30% splash in About mode: it shows the live update card with a static footer
+marker, stays open without auto-fading, and closes on click or Esc (clicking the
+repository button still opens GitHub).
+
+`platform::UpdateChecker` reads the latest commit on `main` from
+`https://github.com/danartriyudistira/rona` (there are no tagged releases yet) and
+compares it with the `RONA_GIT_COMMIT` hash baked in at configure time; the splash shows
+"Sudah versi terbaru" or "Update tersedia" (with the commit subject and date).
+
+- Token: `RONA_GITHUB_TOKEN` (or `GH_TOKEN` / `GITHUB_TOKEN`). Without one the checker
+  tries `gh auth token`; the repository is private, so anonymous requests get 404 and the
+  card reports that update info is unavailable.
+- Transport: Qt Network first, then the system `curl.exe` if the Qt socket cannot reach
+  GitHub (IPv6 timeouts on some networks).
+- Overrides: `RONA_NO_SPLASH=1` skips the splash for scripted launches;
+  `RONA_SPLASH_MIN_MS` / `RONA_SPLASH_MAX_MS` tune its timing; `RONA_UPDATE_REPO`,
+  `RONA_UPDATE_API_BASE`, `RONA_UPDATE_NO_GH`, `RONA_UPDATE_NO_CURL` exist for tests.
+- `RONA_SPLASH_CAPTURE=<png>` (with `RONA_SPLASH_CAPTURE_DELAY_MS`) renders the real
+  splash and its live update state to a PNG and exits, for visual checks.
 
 ## Build
 
@@ -47,12 +75,16 @@ See `docs/macos-port.md`. Short version:
 ## Layout
 
 ```
-src/platform   libobs host, paths, identity, commands
-src/core       model, playback, tempo, modulation, ISF, library, project (no Qt/OBS)
-src/render     rona_composition source, blend, passes, mapping, thumbnails
-src/media      ffmpeg player, HAP, DXV, images, live inputs
-src/audio      analysis, tap, recording track
-src/control    MIDI, Link, MIDI clock
-src/ui         Qt widgets
-tests/         Catch2 for core
+src/rona/          Core Rona: domain, project, engine, platform, app UI
+src/nodes/core/    Core Node: graph model, compiler, node type registry
+src/nodes/runtime/ node graph visual/audio/MIDI runtime
+src/nodes/editor/  Node Editor window/canvas UI
+src/nodes/modules/ node implementations grouped by category (visual, audio, midi)
+src/extensions/    Source catalog, effects, future plugin/template registry
+src/media/         media engine: ffmpeg, audio analysis/cache/proxy
+resources/         runtime assets: branding, dashboard, fonts, drums, shaders
+media/             demo/tutorial media assets (audio, images, midi, svg, video)
+library/           demo projects, per-node demos, templates, example plugins
+docs/              architecture notes and phase history
+tests/             Catch2 suites
 ```

@@ -1,0 +1,99 @@
+#include "nodes/core/node_spec_builder.h"
+
+namespace rona::core {
+
+void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
+    out.push_back(visualNode("output", "Output", {{"in", NodePortType::Texture}},
+                             {{"out", NodePortType::Texture}}));
+
+    // --- Particle / point-cloud 3D pipeline (Sparks / SwarmMotion style) -------------
+    // The ports travel as Texture bundles so the compiler keeps strict type checking and
+    // bypass rewiring, while the renderer carries a `ParticleState` payload internally.
+
+    out.push_back(audioNode(
+        "timer", "Timer", {}, {{"out", NodePortType::Float}},
+        {choiceParam("mode", "Mode", {"seconds", "beats", "pingpong"}, "seconds"),
+         floatParam("speed", "Speed", -20.0f, 20.0f, 1.0f),
+         floatParam("offset", "Offset", -1000.0f, 1000.0f, 0.0f),
+         floatParam("length", "Loop Length (s)", 0.1f, 120.0f, 4.0f)}));
+
+    out.push_back(audioNode(
+        "math_op", "Math / Vector",
+        {{"a", NodePortType::Float}, {"b", NodePortType::Float}},
+        {{"out", NodePortType::Float}},
+        {choiceParam("op", "Operation",
+                     {"add", "subtract", "multiply", "divide", "pow", "min", "max", "sin",
+                      "cos", "abs", "fract", "floor", "sqrt", "negate"},
+                     "add"),
+         floatParam("a", "A", -1000.0f, 1000.0f, 0.0f),
+         floatParam("b", "B", -1000.0f, 1000.0f, 1.0f),
+         floatParam("bias", "Bias", -100.0f, 100.0f, 0.0f),
+         floatParam("scale", "Scale", -100.0f, 100.0f, 1.0f)}));
+
+    out.push_back(audioNode(
+        "envelope", "Envelope", {},
+        {{"out", NodePortType::Float}},
+        {floatParam("attack", "Attack", 0.001f, 2.0f, 0.01f),
+         floatParam("decay", "Decay", 0.001f, 4.0f, 0.18f),
+         floatParam("sustain", "Sustain", 0.0f, 1.0f, 0.65f),
+         floatParam("release", "Release", 0.001f, 4.0f, 0.25f),
+         floatParam("beats", "Beats/Trigger", 0.25f, 16.0f, 1.0f)}));
+
+    out.push_back(audioNode(
+        "lfo", "LFO", {},
+        {{"out", NodePortType::Float}},
+        {choiceParam("wave", "Wave", {"sine", "saw", "square"}, "sine"),
+         floatParam("rate", "Rate", 0.05f, 20.0f, 0.5f),
+         floatParam("depth", "Depth", 0.0f, 1.0f, 1.0f)}));
+
+    out.push_back(audioNode("audio_output", "Audio Output", {{"in", NodePortType::Audio}},
+                            {{"out", NodePortType::Audio}},
+                            {floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
+                             floatParam("pan", "Pan", -1.0f, 1.0f, 0.0f)}));
+
+    out.push_back(audioNode(
+        "audio_analyze", "Audio Analyze",
+        {{"in", NodePortType::Audio}},
+        {{"out", NodePortType::Float}},
+        {choiceParam("band", "Extracted Signal",
+                     {"onset", "sub_bass", "mid", "high", "rms"}, "onset"),
+         floatParam("sensitivity", "Sensitivity", 0.2f, 4.0f, 1.6f),
+         floatParam("smoothing", "Release Smoothing", 0.0f, 0.98f, 0.65f)}));
+    // Audio Loop is intentionally not exposed yet: it has no source/path input and no
+    // runtime AudioOp implementation. Keeping it out of the palette avoids a node that
+    // appears valid but silently produces no audio.
+
+    out.push_back(visualNode(
+        "frame", "Group Frame", {}, {},
+        {textParam("title", "Title", "Group"),
+         colorParam("color", "Color", "#3A7F6E"),
+         textParam("comment", "Comment", "")}));
+
+    // Refined picker taxonomy: sources vs FX, audio instruments vs audio FX, shared utility.
+    auto assignCategory = [&out](NodeCategory category, std::initializer_list<const char*> types) {
+        for (const char* type : types) {
+            for (NodeTypeSpec& spec : out) {
+                if (spec.type == type) {
+                    spec.category = category;
+                    break;
+                }
+            }
+        }
+    };
+    assignCategory(NodeCategory::VisualEffect,
+                   {"transform", "animation_transform", "blend", "bright_contrast", "colorize",
+                    "fx_glitch", "trails", "kaleidoscope", "cloner", "audio_displace",
+                    "color_map", "drop_shadow", "switcher"});
+    assignCategory(NodeCategory::AudioInstrument,
+                   {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
+                    "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable"});
+    assignCategory(NodeCategory::AudioEffect,
+                   {"filter", "gain", "granulator", "stutter", "reverb", "multitap_delay",
+                    "pumper", "transient_shaper"});
+    assignCategory(NodeCategory::Utility,
+                   {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
+                    "output", "frame"});
+
+}
+
+} // namespace rona::core

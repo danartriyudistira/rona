@@ -25,7 +25,7 @@ if(MSVC AND RONA_NATIVE_OPT)
     )
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg Xml)
 qt_standard_project_setup()
 
 option(RONA_WITH_OBS "Link libobs from the vendored OBS runtime" ON)
@@ -130,89 +130,120 @@ endif()
 
 qt_add_executable(rona WIN32    src/main.cpp
     ${RONA_PLATFORM_APP_SOURCES}
-    src/platform/obs_host.cpp
-    src/platform/paths.cpp
-    src/platform/preferences.cpp
-    src/platform/preferences.h
-    src/platform/midi_output.cpp
-    src/platform/midi_output.h
-    src/platform/midi_input.cpp
-    src/platform/midi_input.h
-    src/platform/external_control.cpp
-    src/platform/external_control.h
-    src/platform/dashboard_server.cpp
-    src/platform/dashboard_server.h
-    src/platform/resolume_link.cpp
-    src/platform/resolume_link.h
-    src/platform/asio_backend.cpp
-    src/platform/asio_backend.h
-    src/platform/mcp_server.cpp
-    src/platform/mcp_server.h
-    src/platform/spout_sender.h
-    src/platform/vst_host.cpp
-    src/platform/vst_host.h
-    src/render/mix_state.h
-    src/render/composition_source.cpp
-    src/render/effect_filter.cpp
-    src/render/effect_filter.h
-    src/render/layer_synth_engine.cpp
-    src/render/layer_synth_engine.h
-    src/render/audio_engine.cpp
-    src/render/audio_engine.h
-    src/render/media_source.cpp
-    src/render/media_source.h
-    src/render/html_server.cpp
-    src/render/html_server.h
-    src/render/native_audio.cpp
-    src/render/native_audio.h
-    src/render/node_graph_source.cpp
-    src/render/node_graph_source.h
-    src/render/particle_morph.cpp
-    src/render/particle_morph.h
-    src/render/typography.cpp
-    src/render/typography.h
-    src/render/hypercube.cpp
-    src/render/hypercube.h
+    src/rona/platform/obs_host.cpp
+    src/rona/platform/paths.cpp
+    src/rona/platform/preferences.cpp
+    src/rona/platform/preferences.h
+    src/rona/platform/midi_output.cpp
+    src/rona/platform/midi_output.h
+    src/rona/platform/midi_input.cpp
+    src/rona/platform/midi_input.h
+    src/rona/platform/external_control.cpp
+    src/rona/platform/external_control.h
+    src/rona/platform/dashboard_server.cpp
+    src/rona/platform/dashboard_server.h
+    src/rona/platform/resolume_link.cpp
+    src/rona/platform/resolume_link.h
+    src/rona/platform/asio_backend.cpp
+    src/rona/platform/asio_backend.h
+    src/rona/platform/mcp_server.cpp
+    src/rona/platform/mcp_server.h
+    src/rona/platform/spout_sender.h
+    src/rona/platform/update_checker.cpp
+    src/rona/platform/update_checker.h
+    src/rona/platform/vst_host.cpp
+    src/rona/platform/vst_host.h
+    src/rona/engine/mix_state.h
+    src/rona/engine/composition_source.cpp
+    src/extensions/effect/effect_filter.cpp
+    src/extensions/effect/effect_filter.h
+    src/rona/engine/layer_synth_engine.cpp
+    src/rona/engine/layer_synth_engine.h
+    src/rona/engine/audio_engine.cpp
+    src/rona/engine/audio_engine.h
+    src/rona/engine/media_source.cpp
+    src/rona/engine/media_source.h
+    src/rona/engine/html_server.cpp
+    src/rona/engine/html_server.h
+    src/rona/engine/native_audio.cpp
+    src/rona/engine/native_audio.h
+    src/nodes/runtime/node_graph_source.cpp
+    src/nodes/runtime/node_graph_source.h
+    src/nodes/runtime/svg_animation.cpp
+    src/nodes/runtime/svg_animation.h
+    src/nodes/runtime/audio_runtime.cpp
+    src/nodes/runtime/audio_runtime.h
+    src/nodes/modules/utility/audio_utility_runtime.cpp
+    src/nodes/modules/utility/audio_utility_runtime.h
+    src/nodes/modules/audio/instrument/bassline_generator/bassline_runtime.cpp
+    src/nodes/modules/audio/instrument/bassline_generator/bassline_runtime.h
+    src/nodes/runtime/live_audio_telemetry.h
+    src/nodes/modules/visual/particles/particle_pipeline.cpp
+    src/nodes/modules/visual/particles/particle_pipeline.h
+    src/nodes/modules/visual/source/particle_morph.cpp
+    src/nodes/modules/visual/source/particle_morph.h
+    src/nodes/modules/visual/source/typography.cpp
+    src/nodes/modules/visual/source/typography.h
+    src/nodes/modules/visual/source/hypercube.cpp
+    src/nodes/modules/visual/source/hypercube.h
     src/media/proxy.cpp
-    src/ui/audio_clip_panel.cpp
-    src/ui/audio_clip_panel.h
-    src/ui/clip_cell.cpp
-    src/ui/code_editor.cpp
-    src/ui/code_editor.h
-    src/ui/column_header.cpp
-    src/ui/dashboard_panel.cpp
-    src/ui/dashboard_panel.h
-    src/ui/icon_button.cpp
-    src/ui/layer_strip.cpp
-    src/ui/mini_fader.cpp
-    src/ui/file_browser.cpp
-    src/ui/file_browser.h
-    src/ui/flat_slider.cpp
-    src/ui/flat_slider.h
-    src/ui/interact_window.cpp
-    src/ui/main_window.cpp
-    src/ui/midi_clip_panel.cpp
-    src/ui/midi_clip_panel.h
-    src/ui/mod_slider.cpp
-    src/ui/resolume_theme.h
-    src/ui/node_editor_window.cpp
-    src/ui/node_editor_window.h
-    src/ui/output_window.cpp
-    src/ui/output_window.h
-    src/ui/preferences_dialog.cpp
-    src/ui/preferences_dialog.h
-    src/ui/preview_display.cpp
-    src/ui/rotary_knob.cpp
-    src/ui/rotary_knob.h
-    src/ui/theme.cpp
-    src/ui/trim_bar.cpp
+    src/rona/ui/audio_clip_panel.cpp
+    src/rona/ui/audio_clip_panel.h
+    src/rona/ui/clip_cell.cpp
+    src/rona/ui/code_editor.cpp
+    src/rona/ui/code_editor.h
+    src/rona/ui/column_header.cpp
+    src/rona/ui/dashboard_panel.cpp
+    src/rona/ui/dashboard_panel.h
+    src/rona/ui/icon_button.cpp
+    src/rona/ui/layer_strip.cpp
+    src/rona/ui/mini_fader.cpp
+    src/rona/ui/file_browser.cpp
+    src/rona/ui/file_browser.h
+    src/rona/ui/elided_label.h
+    src/rona/ui/flat_slider.cpp
+    src/rona/ui/flat_slider.h
+    src/rona/ui/interact_window.cpp
+    src/rona/ui/main_window.cpp
+    src/rona/ui/midi_clip_panel.cpp
+    src/rona/ui/midi_clip_panel.h
+    src/rona/ui/mod_slider.cpp
+    src/rona/ui/resolume_theme.h
+    src/nodes/editor/node_editor_window.cpp
+    src/nodes/editor/node_editor_window.h
+    src/rona/ui/output_window.cpp
+    src/rona/ui/output_window.h
+    src/rona/ui/preferences_dialog.cpp
+    src/rona/ui/preferences_dialog.h
+    src/rona/ui/preview_display.cpp
+    src/rona/ui/rotary_knob.cpp
+    src/rona/ui/rotary_knob.h
+    src/rona/ui/splash_screen.cpp
+    src/rona/ui/splash_screen.h
+    src/rona/ui/svg_live_editor.cpp
+    src/rona/ui/svg_live_editor.h
+    src/rona/ui/theme.cpp
+    src/rona/ui/trim_bar.cpp
 )
 
 target_include_directories(rona PRIVATE src)
 if(MSVC)
     target_compile_options(rona PRIVATE /bigobj)
 endif()
-target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg rona-core rona-audio)
+# Build identity shown on the splash screen; the update checker compares this version
+# and commit against the latest GitHub release / tag / main commit.
+execute_process(
+    COMMAND git -C "${CMAKE_SOURCE_DIR}" rev-parse --short HEAD
+    OUTPUT_VARIABLE RONA_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT RONA_GIT_COMMIT)
+    set(RONA_GIT_COMMIT "unknown")
+endif()
+target_compile_definitions(rona PRIVATE
+    RONA_VERSION="${PROJECT_VERSION}"
+    RONA_GIT_COMMIT="${RONA_GIT_COMMIT}")
+target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
     target_link_libraries(rona PRIVATE rona-asio-sdk)
@@ -220,20 +251,6 @@ endif()
 if(RONA_HAVE_SPOUT)
     target_compile_definitions(rona PRIVATE RONA_HAVE_SPOUT=1)
     target_link_libraries(rona PRIVATE SpoutDX_static d3d11 dxgi d3dcompiler)
-endif()
-# Video sharing backend: Spout2 on Windows (.cpp), Syphon on macOS (.mm). The Syphon
-# framework is the one OBS ships in vendor/obs/Frameworks; headers live in vendor/syphon.
-if(APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/Syphon.framework" AND
-        EXISTS "${CMAKE_SOURCE_DIR}/vendor/syphon/include/Syphon/SyphonMetalServer.h")
-    message(STATUS "Rona: Syphon video output enabled (${RONA_OBS_ROOT}/Frameworks/Syphon.framework)")
-    target_sources(rona PRIVATE src/platform/spout_sender.mm)
-    set_source_files_properties(src/platform/spout_sender.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_include_directories(rona PRIVATE "${CMAKE_SOURCE_DIR}/vendor/syphon/include")
-    target_compile_definitions(rona PRIVATE RONA_HAVE_SYPHON=1)
-    target_link_options(rona PRIVATE "-F${RONA_OBS_ROOT}/Frameworks")
-    target_link_libraries(rona PRIVATE "-framework Syphon" "-framework Metal" "-framework Foundation")
-else()
-    target_sources(rona PRIVATE src/platform/spout_sender.cpp)
 endif()
 if(RONA_HAVE_FFMPEG)
     # Link against the import libs, but run against the libav* DLLs OBS already ships.
@@ -255,31 +272,57 @@ if(APPLE)
         "-framework AudioToolbox"
         "-framework CoreVideo")
 endif()
+# Video sharing backend: Spout2 on Windows (.cpp), Syphon on macOS (.mm). The Syphon
+# framework is the one OBS ships in vendor/obs/Frameworks; headers live in vendor/syphon.
+if(APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/Syphon.framework" AND
+        EXISTS "${CMAKE_SOURCE_DIR}/vendor/syphon/include/Syphon/SyphonMetalServer.h")
+    message(STATUS "Rona: Syphon video output enabled (${RONA_OBS_ROOT}/Frameworks/Syphon.framework)")
+    target_sources(rona PRIVATE src/rona/platform/spout_sender.mm)
+    set_source_files_properties(src/rona/platform/spout_sender.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_include_directories(rona PRIVATE "${CMAKE_SOURCE_DIR}/vendor/syphon/include")
+    target_compile_definitions(rona PRIVATE RONA_HAVE_SYPHON=1)
+    target_link_options(rona PRIVATE "-F${RONA_OBS_ROOT}/Frameworks")
+    target_link_libraries(rona PRIVATE "-framework Syphon" "-framework Metal" "-framework Foundation")
+else()
+    target_sources(rona PRIVATE src/rona/platform/spout_sender.cpp)
+endif()
 
 # --- core: model and behaviour, no Qt, no OBS, unit-tested --------------------
 add_library(rona-core STATIC
-    src/core/code_document.cpp
-    src/core/effect_catalog.cpp
-    src/core/source_catalog.cpp
-    src/core/source_size.cpp
-    src/core/types.cpp
-    src/core/model.cpp
-    src/core/dashboard.cpp
-    src/core/resolume_osc.cpp
-    src/core/modulation.cpp
-    src/core/midi_clip_tools.cpp
-    src/core/midi_file.cpp
-    src/core/midi_sequencer.cpp
-    src/core/midi_fx.cpp
-    src/core/drum_sequencer.cpp
-    src/core/drum_player.cpp
-    src/core/syntetika_modules.cpp
-    src/core/infinite_modules.cpp
-    src/core/instrument_dsp.cpp
-    src/core/node_graph.cpp
-    src/core/playback.cpp
-    src/core/project.cpp
-    src/core/transform.cpp
+    src/rona/project/code_document.cpp
+    src/extensions/effect/effect_catalog.cpp
+    src/extensions/source/source_catalog.cpp
+    src/extensions/source/source_size.cpp
+    src/rona/platform/perf_metrics.cpp
+    src/rona/domain/types.cpp
+    src/rona/domain/model.cpp
+    src/rona/domain/dashboard.cpp
+    src/rona/domain/resolume_osc.cpp
+    src/rona/domain/modulation.cpp
+    src/nodes/modules/midi/midi_clip_tools.cpp
+    src/nodes/modules/midi/midi_file.cpp
+    src/nodes/modules/midi/midi_sequencer.cpp
+    src/nodes/modules/audio/instrument/bassline_generator/bassline_generator.cpp
+    src/nodes/modules/midi/midi_fx.cpp
+    src/nodes/modules/audio/sequencer/drum_sequencer.cpp
+    src/nodes/modules/audio/instrument/drum_player/drum_player.cpp
+    src/nodes/modules/audio/shared/syntetika_modules.cpp
+    src/nodes/modules/audio/shared/infinite_modules.cpp
+    src/nodes/modules/audio/shared/instrument_dsp.cpp
+    src/nodes/core/node_graph.cpp
+    src/nodes/core/node_registry.cpp
+    src/nodes/core/node_spec_builder.cpp
+    src/nodes/modules/utility/utility_control.cpp
+    src/nodes/modules/visual/source/visual_source_nodes.cpp
+    src/nodes/modules/visual/fx/visual_fx_nodes.cpp
+    src/nodes/modules/visual/particles/particle_nodes.cpp
+    src/nodes/modules/audio/instrument/audio_instrument_nodes.cpp
+    src/nodes/modules/audio/fx/audio_fx_nodes.cpp
+    src/nodes/modules/utility/utility_nodes.cpp
+    src/nodes/modules/midi/midi_nodes.cpp
+    src/rona/domain/playback.cpp
+    src/rona/project/project.cpp
+    src/rona/domain/transform.cpp
     vendor/miniz/miniz.c
     vendor/miniz/miniz_tdef.c
     vendor/miniz/miniz_tinfl.c
@@ -315,6 +358,10 @@ if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framew
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${RONA_OBS_ROOT}/PlugIns" "${RONA_OBS_STAGE_DIR}/PlugIns"
         COMMENT "Staging OBS plugins into the build tree")
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:rona>/resources"
+        COMMENT "Copying Rona resources next to the rona binary")
 elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}")
     target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)
@@ -329,13 +376,8 @@ elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
 
     add_custom_command(TARGET rona POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:rona>/shaders"
-        COMMENT "Copying Rona shaders next to rona.exe")
-
-    add_custom_command(TARGET rona POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
-        COMMENT "Copying Rona assets next to rona.exe")
+                "${CMAKE_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:rona>/resources"
+        COMMENT "Copying Rona resources next to rona.exe")
 
     if(EXISTS "${CMAKE_SOURCE_DIR}/vendor/ffmpeg/ffmpeg.exe")
         add_custom_command(TARGET rona POST_BUILD
@@ -378,14 +420,9 @@ else()
     message(WARNING "Rona: building UI shell only (run scripts/bootstrap-obs.ps1 first)")
 endif()
 
-if(APPLE)
-    # Shell-only macOS builds still need assets and shaders beside the executable.
+if(APPLE AND NOT (RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framework"))
     add_custom_command(TARGET rona POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/shaders" "$<TARGET_FILE_DIR:rona>/shaders"
-        COMMENT "Copying Rona shaders next to the rona binary")
-    add_custom_command(TARGET rona POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:rona>/assets"
-        COMMENT "Copying Rona assets next to the rona binary")
+                "${CMAKE_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:rona>/resources"
+        COMMENT "Copying Rona resources next to the rona binary")
 endif()

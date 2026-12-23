@@ -18,7 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "core/exe_path.h"
+#include "rona/domain/exe_path.h"
 
 namespace rona::media {
 

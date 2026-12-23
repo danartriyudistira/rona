@@ -25,22 +25,22 @@ tanpa lag dan tanpa kehilangan data.
 
 Boleh diubah:
 
-- `src/ui/node_editor_window.h`
-- `src/ui/node_editor_window.cpp`
-- `src/core/node_graph.h`
-- `src/core/node_graph.cpp`
-- `src/render/node_graph_source.h`
-- `src/render/node_graph_source.cpp` (hanya bila fitur node memang butuh render)
+- `src/nodes/editor/node_editor_window.h`
+- `src/nodes/editor/node_editor_window.cpp`
+- `src/nodes/core/node_graph.h`
+- `src/nodes/core/node_graph.cpp`
+- `src/nodes/runtime/node_graph_source.h`
+- `src/nodes/runtime/node_graph_source.cpp` (hanya bila fitur node memang butuh render)
 - `tests/core_model_test.cpp` (tambahan test model)
 - `docs/phase-1.md`, `docs/roadmap.md` (hanya bagian Node Editor)
 
 DILARANG disentuh tanpa izin eksplisit dari user:
 
-- `src/ui/main_window.cpp` / `.h` (kecuali 1–3 baris glue yang benar-benar
+- `src/rona/ui/main_window.cpp` / `.h` (kecuali 1–3 baris glue yang benar-benar
   diperlukan; ajukan dulu, sebutkan baris dan alasannya)
 - Clip panel / inspector, grid, layer, monitor, effects, thumbnail, cue, transport
-- `src/ui/resolume_theme.h`, `src/ui/mod_slider.*`, `src/ui/flat_slider.*`,
-  `src/ui/trim_bar.*`
+- `src/rona/ui/resolume_theme.h`, `src/rona/ui/mod_slider.*`, `src/rona/ui/flat_slider.*`,
+  `src/rona/ui/trim_bar.*`
 - Audio engine, FFmpeg/OBS integration, project/save-load di luar graph
 - `vendor/`, `build/`, `cache/`, `artifacts/`, `scripts/`
 - `CMakeLists.txt` (kalau perlu menambah file sumber baru, minta izin dulu)
@@ -55,7 +55,7 @@ reformat massal. Jangan upgrade dependensi. Jangan commit/push tanpa diminta.
 
 ## 2. FAKTA ARSITEKTUR (BACA DULU, JANGAN DITEBAK)
 
-**Model graph** — `src/core/node_graph.h` / `.cpp`
+**Model graph** — `src/nodes/core/node_graph.h` / `.cpp`
 
 - `core::NodeGraph` `{ version, nodes, cables, exposed, view }`
 - `core::NodeGraphNode` `{ id, type, x, y, width, height, params(json), data(json) }`
@@ -70,7 +70,7 @@ reformat massal. Jangan upgrade dependensi. Jangan commit/push tanpa diminta.
 - `core::nodeGraphIsStatic(graph)` → true bila gambar tidak berubah terhadap waktu;
   renderer memakai ini untuk menyimpan satu frame (cache statis)
 
-**Editor** — `src/ui/node_editor_window.cpp` (kurang lebih 2400 baris, satu file)
+**Editor** — `src/nodes/editor/node_editor_window.cpp` (kurang lebih 2400 baris, satu file)
 
 - `class NodeCanvas : QWidget` (sekitar baris 351–1845)
 - `NodeEditorWindow::NodeEditorWindow` (sekitar 1847)
@@ -83,7 +83,7 @@ reformat massal. Jangan upgrade dependensi. Jangan commit/push tanpa diminta.
 - Editor adalah dialog mengambang; dibuka dari double-click clip Nodes atau tombol
   "Edit Nodes..." di inspector.
 
-**Renderer** — `src/render/node_graph_source.cpp` (kurang lebih 1200 baris)
+**Renderer** — `src/nodes/runtime/node_graph_source.cpp` (kurang lebih 1200 baris)
 
 - Visual: CPU `QPainter`/`QImage` per node → hasil di-upload ke tekstur OBS (`GS_BGRA`).
 - Audio: render per blok 1024 frame → `obs_source_output_audio`.
@@ -135,7 +135,7 @@ reformat massal. Jangan upgrade dependensi. Jangan commit/push tanpa diminta.
 
 Periksa ini di setiap perubahan:
 
-1. Graph lama (termasuk file contoh `examples/*.rona`) tetap terbuka dan render sama.
+1. Graph lama (termasuk file contoh `library/projects/*.rona`) tetap terbuka dan render sama.
 2. Node/param/kabel yang tidak dikenal tidak hilang saat save.
 3. Id node selalu unik, tidak pernah 0, dan id baru > `nextNodeId()`
    (termasuk paste).

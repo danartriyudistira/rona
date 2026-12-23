@@ -30,7 +30,9 @@ The optional SVG-Edit MIT build is kept outside the RONA repository at:
 ```
 
 Run `scripts/launch-svg-edit.ps1` to serve the built editor locally and open it in the default
-browser. This avoids adding Qt WebEngine/Chromium to the RONA performance build.
+browser. This avoids adding Qt WebEngine/Chromium to the RONA performance build. The node `svg`
+node and the Mask effect's **Edit SVG...** button both open this editor through the live bridge
+(`scripts/launch-svg-live.ps1`), so drawings are saved live to the node/mask SVG file.
 
 On macOS the same flow uses `scripts/launch-svg-live.sh` / `scripts/launch-svg-edit.sh` and
 the SVG-Edit build lives at `~/Library/Application Support/Rona/svg-editor/svgedit`
