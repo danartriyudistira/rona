@@ -3873,3 +3873,19 @@ performance mode, dan Dashboard Editor berbasis browser lokal.
     audio (mendeteksi starvasi CPU/UI meski durasi render blok `audio` terlihat kecil).
 - Verifikasi: `rona-tests` **6060 assertions / 105 test cases lulus**; `RONA_SMOKE=1` rc 0;
   demo AV tetap berjalan dengan `xrun=0`, `wake p95 ~1.9 ms`.
+
+
+## Video trim BPM snap & tight loop repeats
+
+- Clip → Transport now has a **BPM Snap** toggle + grid selector (`1/4`, `1/2`, `1 beat`,
+  `2 beats`, `1 bar`). With snap on (default), dragging **In** snaps to the beat grid and
+  dragging **Out** snaps to a whole number of beats measured from In, so the loop duration
+  is always an exact number of beats at the current project BPM (hold Alt to bypass).
+  Duration +/- buttons step by one grid step, and the Duration readout shows both seconds
+  and beats.
+- Forward Loop media clips with an In/Out trim now run on the engine clock + native
+  `rona_media` decoder (`core::clipNeedsPreciseTrimLoop` / `clipUsesEngineLoopVideo`)
+  instead of OBS `ffmpeg_source` whose loop boundary was chased by UI-thread seeks. The
+  engine loops sample-accurately (`TransportClock` folds the overshoot) and the picture
+  follows the same source-time playhead, so repeated loops no longer drift off-beat.
+  Untrimmed native loops keep the OBS looping fast path. Warped clips keep the warp path.

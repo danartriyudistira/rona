@@ -484,6 +484,12 @@ bool isMediaSource(const std::string& id) {
     return id == "ffmpeg_source" || id == "vlc_source";
 }
 
+/// Media clips whose picture is driven by RONA's native rona_media decoder and the engine
+/// playhead: warped clips plus trimmed Loop clips (beat-tight repeated loops).
+bool clipUsesNativeMediaVideo(const core::Clip& clip) {
+    return core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
+}
+
 void applyJsonSettings(obs_data_t* data, const core::json& value) {
     if (!value.is_object()) return;
     for (const auto& [key, item] : value.items()) {
@@ -581,10 +587,11 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
                                const core::Clip* clip = nullptr) {
     std::string id = sourceId(source);
     if (id.empty()) return nullptr;
-    // A warped media clip renders its picture through RONA's native decoder so the video
-    // frames can follow the engine's source-time warp playhead instead of an ffmpeg clock.
-    const bool warpVideo = clip && clipVideoFollowsWarp(*clip);
-    if (warpVideo) id = "rona_media";
+    // Warped and trimmed-Loop media clips render their picture through RONA's native decoder
+    // so the video frames follow the engine's source-time playhead instead of an ffmpeg clock.
+    const bool warpVideo = clip && core::clipVideoFollowsWarp(*clip);
+    const bool engineLoopVideo = clip && core::clipUsesEngineLoopVideo(*clip);
+    if (warpVideo || engineLoopVideo) id = "rona_media";
 
     obs_data_t* settings = buildSourceSettings(source);
     if (!proxy.empty()) {
@@ -1447,7 +1454,7 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
             fx.clipFft = layer.clip_fft;
             fx.envelopeElapsed = slot.triggerTime > 0.0 ? time - slot.triggerTime : -1.0;
             const std::string id = sourceId(clip.source);
-            const bool media = isMediaSource(id) && !clipVideoFollowsWarp(clip);
+            const bool media = isMediaSource(id) && !clipUsesNativeMediaVideo(clip);
             // Only the effects after the transform run here, on the canvas-sized isolated
             // layer texture; earlier effects already ran as source filters.
             const std::vector<core::Effect> postClip(clip.effects.begin() + pre,
@@ -1632,8 +1639,8 @@ void reorderLayers(CompositionStub* ctx) {
 /// rona_media in warp mode; toggling warp changes the key so the decoder is recreated with
 /// the right cadence wiring.
 std::string effectiveSourceKey(const core::Clip& clip) {
-    if (clipVideoFollowsWarp(clip)) {
-        // The warped native video source also depends on the media/proxy file so a proxy
+    if (clipUsesNativeMediaVideo(clip)) {
+        // The native video source (warped or trimmed Loop) also depends on the media/proxy file so a proxy
         // becoming ready (or a replaced local_file) recreates the decoder with the new file.
         std::string proxy;
         {
@@ -1652,7 +1659,7 @@ std::string effectiveSourceKey(const core::Clip& clip) {
 obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
     const std::string declaredId = sourceId(clip.source);
     if (declaredId.empty()) return nullptr;
-    const bool warpVideo = clipVideoFollowsWarp(clip);
+    const bool nativeVideo = clipUsesNativeMediaVideo(clip);
     const std::string wantKey = effectiveSourceKey(clip);
     obs_source_t* stale = nullptr;
     {
@@ -1691,8 +1698,8 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
         const auto it = g_proxies.find(clip.id);
         if (it != g_proxies.end()) proxy = it->second;
     }
-    const bool media = isMediaSource(declaredId) && !warpVideo;
-    const bool nativeMedia = declaredId == "rona_media" || warpVideo;
+    const bool media = isMediaSource(declaredId) && !nativeVideo;
+    const bool nativeMedia = declaredId == "rona_media" || nativeVideo;
     const float projectBpm = g_mix && g_mix->comp ? g_mix->comp->bpm : core::kBpmSyncReference;
     const int speedPercent = core::clipSpeedPercent(clip, projectBpm);
     obs_source_t* source =
@@ -2111,7 +2118,7 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
     const bool media =
-        isMediaSource(sourceId(view.clip->source)) && !clipVideoFollowsWarp(*view.clip);
+        isMediaSource(sourceId(view.clip->source)) && !clipUsesNativeMediaVideo(*view.clip);
     const int previewPre = core::clipPreTransformCount(*view.clip);
     // Effects before the transform are OBS source filters on the shared clip source.
     syncClipEffects(source, view.clip->effects.data(), static_cast<size_t>(previewPre));
@@ -2456,7 +2463,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                             static_cast<size_t>(core::clipPreTransformCount(*clip)));
 
             const std::string id = sourceId(clip->source);
-            const bool media = isMediaSource(id) && !clipVideoFollowsWarp(*clip);
+            const bool media = isMediaSource(id) && !clipUsesNativeMediaVideo(*clip);
             const bool nodeGraph = id == "rona_nodes";
 
             const double layerTransition =
@@ -2612,7 +2619,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 context.envelopeElapsed =
                     slot.triggerTime > 0.0 ? view.time - slot.triggerTime : -1.0;
                 if (mod->second.mode == core::ModMode::ClipPosition && slot.source &&
-                    isMediaSource(sourceId(clip->source)) && !clipVideoFollowsWarp(*clip)) {
+                    isMediaSource(sourceId(clip->source)) && !clipUsesNativeMediaVideo(*clip)) {
                     const int64_t duration = obs_source_media_get_duration(slot.source);
                     const int64_t position = obs_source_media_get_time(slot.source);
                     if (duration > 0) {
@@ -3000,7 +3007,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.externalFft = view.external_fft;
         modContext.clipFft = layer.clip_fft;
         const bool media =
-            isMediaSource(sourceId(clip->source)) && !clipVideoFollowsWarp(*clip);
+            isMediaSource(sourceId(clip->source)) && !clipUsesNativeMediaVideo(*clip);
         if (media && clipNeedsMediaProgress(*clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);
@@ -3278,7 +3285,7 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         modContext.compositionFft = compositionFft;
         modContext.externalFft = externalFft;
         modContext.clipFft = clipFft;
-        if (isMediaSource(sourceId(clip.source)) && !clipVideoFollowsWarp(clip) &&
+        if (isMediaSource(sourceId(clip.source)) && !clipUsesNativeMediaVideo(clip) &&
             clipNeedsMediaProgress(clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);

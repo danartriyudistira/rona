@@ -697,6 +697,68 @@ TEST_CASE("clip playback rate follows timeline speed or bpm multiplier") {
     REQUIRE(clipPlaybackRate(clip, 180.0f) == Catch::Approx(0.75f));
 }
 
+TEST_CASE("trimmed loop clips follow the BPM grid and use the engine loop") {
+    auto mediaClip = [](const char* file) {
+        Clip clip;
+        clip.source = json{{"id", "ffmpeg_source"},
+                           {"type", "obs"},
+                           {"settings", json{{"local_file", file}}}};
+        clip.play_mode = PlayMode::Loop;
+        return clip;
+    };
+
+    // One project beat in media seconds = playback rate x 60 / BPM.
+    Clip clip = mediaClip("clip.mp4");
+    clip.transport_mode = 0;
+    clip.speed = 1.0f;
+    REQUIRE(clipBeatSeconds(clip, 120.0f) == Catch::Approx(0.5));
+    REQUIRE(clipBeatSeconds(clip, 90.0f) == Catch::Approx(0.6666667));
+    clip.speed = 1.5f;
+    REQUIRE(clipBeatSeconds(clip, 120.0f) == Catch::Approx(0.75));
+
+    // BPM transport: a loop trimmed to N beats stays N beats at any project tempo because
+    // the media grid scales with the playback rate.
+    clip.transport_mode = 1;
+    clip.bpm_multiplier = 1.0f;
+    clip.in_point = 0.5f;
+    clip.out_point = 2.5f; // 2.0 s of media
+    for (float bpm : {90.0f, 120.0f, 150.0f}) {
+        const double grid = clipBeatSeconds(clip, bpm);
+        const double loopMedia = clip.out_point - clip.in_point;
+        const double beats = loopMedia / grid;
+        const double wallSeconds = loopMedia / clipPlaybackRate(clip, bpm);
+        REQUIRE(beats == Catch::Approx(4.0));
+        REQUIRE(wallSeconds == Catch::Approx(4.0 * 60.0 / bpm));
+    }
+
+    // A trimmed forward Loop media clip is routed through the engine clock + rona_media.
+    REQUIRE(clipNeedsPreciseTrimLoop(clip));
+    REQUIRE(clipUsesEngineLoopVideo(clip));
+    // Untrimmed loops stay on OBS's native looping path.
+    Clip untrimmed = clip;
+    untrimmed.in_point = -1.0f;
+    untrimmed.out_point = -1.0f;
+    REQUIRE_FALSE(clipNeedsPreciseTrimLoop(untrimmed));
+    // Frozen BPM clips and non-loop modes are not engine loops.
+    Clip frozen = clip;
+    frozen.bpm_multiplier = 0.0f;
+    REQUIRE_FALSE(clipNeedsPreciseTrimLoop(frozen));
+    Clip once = clip;
+    once.play_mode = PlayMode::OnceClear;
+    REQUIRE_FALSE(clipNeedsPreciseTrimLoop(once));
+    // Audio-only files still use the engine clock for tight loops, but keep no video
+    // decoder (no rona_media swap).
+    Clip audioOnly = mediaClip("loop.mp3");
+    audioOnly.in_point = 0.0f;
+    audioOnly.out_point = 1.0f;
+    REQUIRE(clipNeedsPreciseTrimLoop(audioOnly));
+    REQUIRE_FALSE(clipUsesEngineLoopVideo(audioOnly));
+    // Non-media sources never take the media engine loop path.
+    Clip nodes = clip;
+    nodes.source = json{{"id", "rona_nodes"}, {"type", "obs"}, {"settings", json::object()}};
+    REQUIRE_FALSE(clipNeedsPreciseTrimLoop(nodes));
+}
+
 TEST_CASE("null optionals load as empty") {
     const Clip clip;
     const json j = clip;

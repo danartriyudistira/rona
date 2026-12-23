@@ -21,6 +21,10 @@ public:
     /// Playback start/cue marker (source seconds). Negative hides it (start follows In).
     void setStart(double seconds);
     void setCuePoints(const std::vector<float>& cues);
+    /// Musical snapping while dragging In/Out: In snaps to multiples of gridSeconds, Out
+    /// snaps to a whole number of grid steps from In (so a loop spans exact beats). Hold
+    /// Alt while dragging to bypass the snap.
+    void setSnapGrid(double gridSeconds, bool enabled);
     double duration() const { return duration_; }
 
     bool isDragging() const { return drag_ != DragNone; }
@@ -52,6 +56,8 @@ private:
     double out_ = 0.0;
     double playhead_ = 0.0;
     double start_ = -1.0;
+    double snapGrid_ = 0.0;
+    bool snapEnabled_ = false;
     std::vector<float> cues_;
     int dragCueIndex_ = -1;
 

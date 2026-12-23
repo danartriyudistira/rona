@@ -540,6 +540,10 @@ private:
     /// Progress 0..1 of a clip on the transport, for Timeline-mode modulation.
     float clipProgressFor(uint64_t clipId, const core::ModConfig& config);
     TrimBar* clipTrimBar_ = nullptr;
+    /// BPM snap for the video trim bar: In snaps to the beat grid, Out snaps to a whole
+    /// number of beats from In so the loop duration follows the project tempo.
+    bool trimBpmSnap_ = true;
+    double trimSnapBeats_ = 1.0; ///< grid step in beats (4 = bar, 1 = beat, 0.5, 0.25)
     QDoubleSpinBox* clipInSpin_ = nullptr;
     QDoubleSpinBox* clipOutSpin_ = nullptr;
     QDoubleSpinBox* clipCueSpin_ = nullptr;
