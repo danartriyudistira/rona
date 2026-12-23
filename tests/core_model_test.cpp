@@ -5480,3 +5480,58 @@ TEST_CASE("bypassed nodes rewire pass-through and mute generators") {
     REQUIRE(compiled.bypassed[2] == 1);
     REQUIRE(compiled.inputs[2]["in"] == 1);
 }
+
+TEST_CASE("Audio edit sample trim and warped played window stay unified") {
+    ClipAudioEdit edit;
+    edit.source_sample_rate = 48000.0;
+    edit.source_frames = 480000; // 10 s
+    edit.source_offset_frames = 48000; // 1 s
+    edit.source_length_frames = 240000; // 5 s -> [1, 6)
+    edit.warp_enabled = true;
+    edit.warp_bpm = 120.0;
+    edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.0}};
+    edit.warp_beats = 8.0;
+
+    REQUIRE(audioWarpSyncWindowToTrim(edit));
+    REQUIRE(edit.warp_play_start == Catch::Approx(0.8));
+    REQUIRE(edit.warp_play_end == Catch::Approx(4.8));
+    REQUIRE(audioWarpPlayLen(edit) == Catch::Approx(4.0));
+
+    // Editing the warp played window reflects back into the sample trim frames.
+    edit.warp_play_start = 2.0;
+    edit.warp_play_end = 4.0;
+    REQUIRE(audioWarpSyncTrimToWindow(edit));
+    REQUIRE(edit.source_offset_frames == Catch::Approx(120000.0).margin(1.0));
+    REQUIRE(edit.source_length_frames == 120000);
+    REQUIRE(edit.clip_length_beats == Catch::Approx(2.0));
+
+    // Non-linear marker maps: trim -> beats and beats -> trim stay exact inverses.
+    edit.warp_markers = {{0.0, 0.0}, {240000.0, 1.0}, {480000.0, 4.0}};
+    edit.source_offset_frames = 120000.0;
+    edit.source_length_frames = 240000;
+    REQUIRE(audioWarpSyncWindowToTrim(edit));
+    REQUIRE(edit.warp_play_start == Catch::Approx(0.5));
+    REQUIRE(edit.warp_play_end == Catch::Approx(2.5));
+    REQUIRE(audioWarpPlayLen(edit) == Catch::Approx(2.0));
+
+    // Whole-source trim stores the whole-window sentinel (0).
+    edit.source_offset_frames = 0.0;
+    edit.source_length_frames = 480000;
+    REQUIRE(audioWarpSyncWindowToTrim(edit));
+    REQUIRE(edit.warp_play_start == Catch::Approx(0.0));
+    REQUIRE(edit.warp_play_end == Catch::Approx(0.0));
+
+    // JSON keeps stored values for backward compatibility; the runtime sync helper aligns
+    // any legacy mismatch to the sample trim without mutating the archive on load.
+    edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.0}};
+    edit.source_offset_frames = 60000.0;
+    edit.source_length_frames = 300000;
+    edit.warp_play_start = 3.0;
+    edit.warp_play_end = 7.0;
+    const json encoded = edit;
+    ClipAudioEdit decoded = encoded.get<ClipAudioEdit>();
+    REQUIRE(decoded.warp_play_start == Catch::Approx(3.0));
+    REQUIRE(audioWarpSyncWindowToTrim(decoded));
+    REQUIRE(decoded.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(decoded.warp_play_end == Catch::Approx(6.0));
+}

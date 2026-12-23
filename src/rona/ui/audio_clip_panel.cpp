@@ -177,7 +177,10 @@ public:
 
     double regionStart() const { return regionStart_; }
     double regionEnd() const { return regionEnd_; }
-    bool dragging() const { return dragMode_ != DragMode::None; }
+    bool dragging() const {
+        return dragMode_ != DragMode::None || envelopeDrag_ >= 0 ||
+               warpDragKind_ != WarpDrag::None || cueDragIndex_ >= 0;
+    }
 
     void setPlayhead(double seconds, bool playing) {
         if (std::fabs(playheadSeconds_ - seconds) < 0.0005 && playheadPlaying_ == playing)
@@ -297,7 +300,7 @@ protected:
 
         // Beat ruler + grid. Sample modes derive beats from the project BPM; Warp mode
         // places beats through the marker map so stretched segments show their real grid.
-        const bool warpMap = mode_ == 3 && warpReady();
+        const bool warpMap = (mode_ == 1 || mode_ == 2 || mode_ == 3) && warpReady();
         double b0 = 0.0;
         double b1 = 0.0;
         if (warpMap) {
@@ -1131,29 +1134,37 @@ private:
     }
     double beatToX(double beat) const {
         if (!(clipLengthBeats_ > 0.0)) return 0.0;
-        double mapStart = regionStart_;
-        double mapEnd = regionEnd_;
         if (warpReady()) {
             const double total = warpTotalBeats();
-            mapStart = warpSourceAtBeat(std::clamp(warpPlayStart_, 0.0, total));
-            mapEnd = warpSourceAtBeat(warpPlayEndEffective());
+            const double start = std::clamp(warpPlayStart_, 0.0, total);
+            const double end = warpPlayEndEffective();
+            const double playLen = end - start;
+            if (!(playLen > 0.0)) return 0.0;
+            const double local = std::clamp(beat, 0.0, clipLengthBeats_);
+            const double globalBeat =
+                std::clamp(start + local * (playLen / clipLengthBeats_), start, end);
+            return frameToX(warpSourceAtBeat(globalBeat));
         }
-        if (!(mapEnd > mapStart)) return 0.0;
+        if (!(regionEnd_ > regionStart_)) return 0.0;
         const double u = std::clamp(beat / clipLengthBeats_, 0.0, 1.0);
-        return frameToX(mapStart + u * (mapEnd - mapStart));
+        return frameToX(regionStart_ + u * (regionEnd_ - regionStart_));
     }
     double beatFromX(double x) const {
         if (!(clipLengthBeats_ > 0.0)) return 0.0;
-        double mapStart = regionStart_;
-        double mapEnd = regionEnd_;
         if (warpReady()) {
             const double total = warpTotalBeats();
-            mapStart = warpSourceAtBeat(std::clamp(warpPlayStart_, 0.0, total));
-            mapEnd = warpSourceAtBeat(warpPlayEndEffective());
+            const double start = std::clamp(warpPlayStart_, 0.0, total);
+            const double end = warpPlayEndEffective();
+            if (!(end > start)) return 0.0;
+            const double frame = xToFrame(x);
+            const double globalBeat =
+                std::clamp(warpBeatAtSource(frame), start, end);
+            return std::clamp((globalBeat - start) / (end - start) * clipLengthBeats_, 0.0,
+                              clipLengthBeats_);
         }
-        if (!(mapEnd > mapStart)) return 0.0;
+        if (!(regionEnd_ > regionStart_)) return 0.0;
         const double frame = xToFrame(x);
-        const double u = std::clamp((frame - mapStart) / (mapEnd - mapStart), 0.0, 1.0);
+        const double u = std::clamp((frame - regionStart_) / (regionEnd_ - regionStart_), 0.0, 1.0);
         return u * clipLengthBeats_;
     }
     double envelopeYFromValue(double value) const {
@@ -2188,6 +2199,19 @@ void AudioClipPanel::reloadRegionFromContext() {
     if (regionEndFrame_ <= regionStartFrame_)
         regionEndFrame_ = std::min(total, regionStartFrame_ + std::min(kMinRegionFrames, total));
     if (regionEndFrame_ < regionStartFrame_) regionEndFrame_ = regionStartFrame_;
+    // The sample trim is the single trim source of truth: refresh source frames and keep
+    // the warped played window mapped onto the same source range.
+    core::ClipAudioEdit& ctxEdit = ctx_.clip.audio_edit;
+    ctxEdit.source_sample_rate = sr;
+    if (ctxEdit.source_frames <= 0)
+        ctxEdit.source_frames = static_cast<int64_t>(std::llround(total));
+    ctxEdit.source_offset_frames = regionStartFrame_;
+    ctxEdit.source_length_frames = std::max<int64_t>(
+        1, static_cast<int64_t>(std::llround(regionEndFrame_ - regionStartFrame_)));
+    if (ctxEdit.warp_markers.size() >= 2) {
+        core::audioWarpSyncWindowToTrim(ctxEdit);
+        ctxEdit.clip_length_beats = core::audioWarpPlayLen(ctxEdit);
+    }
 }
 
 void AudioClipPanel::syncRegionControls() {
@@ -2303,11 +2327,25 @@ void AudioClipPanel::setControlsEnabled(bool enabled) {
 void AudioClipPanel::fillRegionFields(core::ClipAudioEdit& edit) const {
     const double sr = sampleRate();
     edit.source_sample_rate = sr;
-    edit.source_frames = peaks_.valid() ? peaks_.frames : static_cast<int64_t>(totalFrames());
-    edit.source_offset_frames = regionStartFrame_;
+    const int64_t total = peaks_.valid() ? peaks_.frames
+                                         : (edit.source_frames > 0
+                                                ? edit.source_frames
+                                                : static_cast<int64_t>(totalFrames()));
+    if (total > 0) edit.source_frames = total;
+    const double maxFrame = static_cast<double>(std::max<int64_t>(0, edit.source_frames));
+    const double start = maxFrame > 0.0
+                             ? std::clamp(regionStartFrame_, 0.0, maxFrame)
+                             : std::max(0.0, regionStartFrame_);
+    double end = maxFrame > 0.0 ? std::clamp(regionEndFrame_, start, maxFrame)
+                                : std::max(start + 1.0, regionEndFrame_);
+    if (!(end > start)) end = start + 1.0;
+    edit.source_offset_frames = start;
     edit.source_length_frames =
-        static_cast<int64_t>(std::llround(std::max(1.0, regionEndFrame_ - regionStartFrame_)));
-    if (!(edit.warp_enabled && edit.warp_markers.size() >= 2)) {
+        std::max<int64_t>(1, static_cast<int64_t>(std::llround(end - start)));
+    if (edit.warp_markers.size() >= 2) {
+        core::audioWarpSyncWindowToTrim(edit);
+        edit.clip_length_beats = core::audioWarpPlayLen(edit);
+    } else {
         edit.clip_length_beats = (static_cast<double>(edit.source_length_frames) / sr) *
                                  std::clamp(ctx_.projectBpm, 1.0, 400.0) / 60.0;
     }
@@ -2570,16 +2608,51 @@ void AudioClipPanel::onCanvasWarp(const std::vector<core::AudioWarpMarker>& mark
     if (!ctx_.hasClip || !ctx_.isAudioClip || !peaks_.valid()) return;
     if (markers.size() < 2) return;
     core::ClipAudioEdit& edit = ctx_.clip.audio_edit;
+    const auto& oldMarkers = edit.warp_markers;
+    bool markersChanged = oldMarkers.size() != markers.size();
+    if (!markersChanged) {
+        for (size_t i = 0; i < markers.size(); ++i) {
+            if (std::fabs(markers[i].source_frame - oldMarkers[i].source_frame) > 1e-4 ||
+                std::fabs(markers[i].beat - oldMarkers[i].beat) > 1e-4) {
+                markersChanged = true;
+                break;
+            }
+        }
+    }
+    const double oldTotal =
+        oldMarkers.size() >= 2 ? oldMarkers.back().beat : markers.back().beat;
+    const double oldStart = std::clamp(edit.warp_play_start, 0.0, std::max(0.0, oldTotal));
+    const double oldEnd = core::audioWarpPlayEnd(edit);
+    const double total = markers.back().beat;
+    const double newStart = std::clamp(playStart, 0.0, std::max(0.0, total - 0.05));
+    const double newEnd =
+        (playEnd > newStart + 0.05) ? std::clamp(playEnd, 0.0, total) : total;
+    const bool windowChanged =
+        std::fabs(newStart - oldStart) > 1e-4 || std::fabs(newEnd - oldEnd) > 1e-4;
+
     edit.warp_enabled = true;
     edit.warp_markers = markers;
-    const double total = markers.back().beat;
-    const double start = std::clamp(playStart, 0.0, std::max(0.0, total - 0.05));
-    const double end = (playEnd > playStart + 0.05) ? std::min(playEnd, total) : total;
-    const bool whole = start <= 1e-4 && end >= total - 1e-4;
-    edit.warp_play_start = start;
-    edit.warp_play_end = whole ? 0.0 : std::max(start + 0.05, end);
     if (edit.warp_mode.empty()) edit.warp_mode = "stretch";
     core::normalizeClipAudioEdit(edit);
+    if (markersChanged && !windowChanged) {
+        // Marker edit: keep the sample trim fixed and re-map the warp window onto it.
+        core::audioWarpSyncWindowToTrim(edit);
+    } else {
+        // Trim bracket drag (or combined change): apply the warp window, then reflect
+        // the same source range in the sample trim.
+        const bool whole = newStart <= 1e-4 && newEnd >= total - 1e-4;
+        edit.warp_play_start = newStart;
+        edit.warp_play_end = whole ? 0.0 : std::max(newStart + 0.05, newEnd);
+        core::normalizeClipAudioEdit(edit);
+        core::audioWarpSyncTrimToWindow(edit);
+    }
+    const double frameCount = std::max(1.0, totalFrames());
+    regionStartFrame_ = std::clamp(edit.source_offset_frames, 0.0, frameCount);
+    const double trimLen = edit.source_length_frames > 0
+                               ? static_cast<double>(edit.source_length_frames)
+                               : frameCount - regionStartFrame_;
+    regionEndFrame_ =
+        std::clamp(regionStartFrame_ + trimLen, regionStartFrame_ + 1.0, frameCount);
     applyWarpEdit(commit);
 }
 
@@ -2661,6 +2734,14 @@ void AudioClipPanel::applyWarpWindow(bool commitUndo) {
     edit.warp_play_start = start;
     edit.warp_play_end = whole ? 0.0 : end;
     core::normalizeClipAudioEdit(edit);
+    core::audioWarpSyncTrimToWindow(edit);
+    const double frameCount = std::max(1.0, totalFrames());
+    regionStartFrame_ = std::clamp(edit.source_offset_frames, 0.0, frameCount);
+    const double trimLen = edit.source_length_frames > 0
+                               ? static_cast<double>(edit.source_length_frames)
+                               : frameCount - regionStartFrame_;
+    regionEndFrame_ =
+        std::clamp(regionStartFrame_ + trimLen, regionStartFrame_ + 1.0, frameCount);
     applyWarpEdit(commitUndo);
 }
 
@@ -2672,6 +2753,14 @@ void AudioClipPanel::resetWarpWindow() {
     edit.warp_play_start = 0.0;
     edit.warp_play_end = 0.0;
     core::normalizeClipAudioEdit(edit);
+    core::audioWarpSyncTrimToWindow(edit);
+    const double frameCount = std::max(1.0, totalFrames());
+    regionStartFrame_ = std::clamp(edit.source_offset_frames, 0.0, frameCount);
+    const double trimLen = edit.source_length_frames > 0
+                               ? static_cast<double>(edit.source_length_frames)
+                               : frameCount - regionStartFrame_;
+    regionEndFrame_ =
+        std::clamp(regionStartFrame_ + trimLen, regionStartFrame_ + 1.0, frameCount);
     applyWarpEdit(true);
 }
 

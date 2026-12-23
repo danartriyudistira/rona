@@ -9664,7 +9664,12 @@ void MainWindow::syncAudioEngine() {
             core::sampleGainLinear(graphLane.lane.sampleGainDb);
         spec.pan = std::clamp(item.layerGainPan - clip.pan + graphLane.lane.pan, -1.0f, 1.0f);
 
-        const core::ClipAudioEdit& edit = graphLane.audioEdit;
+        core::ClipAudioEdit syncedEdit = graphLane.audioEdit;
+        if (syncedEdit.warp_markers.size() >= 2) {
+            core::audioWarpSyncWindowToTrim(syncedEdit);
+            syncedEdit.clip_length_beats = core::audioWarpPlayLen(syncedEdit);
+        }
+        const core::ClipAudioEdit& edit = syncedEdit;
         spec.adsr = edit.adsr;
         spec.volumeEnvelope = edit.volume_envelope;
         spec.panEnvelope = edit.pan_envelope;
@@ -9749,7 +9754,12 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
-        const core::ClipAudioEdit* activeAudioEdit = &item.clip->audio_edit;
+        core::ClipAudioEdit syncedAudioEdit = item.clip->audio_edit;
+        if (syncedAudioEdit.warp_markers.size() >= 2) {
+            core::audioWarpSyncWindowToTrim(syncedAudioEdit);
+            syncedAudioEdit.clip_length_beats = core::audioWarpPlayLen(syncedAudioEdit);
+        }
+        const core::ClipAudioEdit* activeAudioEdit = &syncedAudioEdit;
         {
             const core::ClipAudioEdit& edit = *activeAudioEdit;
             spec.adsr = edit.adsr;
@@ -13798,6 +13808,41 @@ void MainWindow::openCompositionAudioFxEditor(int fxIndex) {
     }
 }
 
+void MainWindow::syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds,
+                                               double outSeconds) {
+    if (clipId == 0) return;
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    for (core::Layer& layer : comp_.layers) {
+        for (auto& slot : layer.clips) {
+            if (!slot || slot->id != clipId) continue;
+            core::ClipAudioEdit& edit = slot->audio_edit;
+            if (!core::clipUsesAudioEditor(edit)) return;
+            if (edit.source_frames <= 0) return;
+            const double sr = edit.source_sample_rate > 0.0 ? edit.source_sample_rate : 48000.0;
+            const double total = static_cast<double>(edit.source_frames);
+            double start = std::clamp(inSeconds * sr, 0.0, total);
+            double end = std::clamp(outSeconds * sr, start, total);
+            if (!(end > start + 0.5)) end = std::min(total, start + 1.0);
+            if (!(end > start)) return;
+            edit.source_offset_frames = start;
+            edit.source_length_frames =
+                std::max<int64_t>(1, static_cast<int64_t>(std::llround(end - start)));
+            core::normalizeClipAudioEdit(edit);
+            if (edit.warp_markers.size() >= 2) {
+                core::audioWarpSyncWindowToTrim(edit);
+                edit.clip_length_beats = core::audioWarpPlayLen(edit);
+            } else {
+                edit.clip_length_beats =
+                    (static_cast<double>(edit.source_length_frames) / sr) *
+                    std::clamp(static_cast<double>(comp_.bpm), 1.0, 400.0) / 60.0;
+            }
+            if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = *slot;
+            return;
+        }
+    }
+}
+
 void MainWindow::buildMediaClipPanel(
     int layer, int column, const core::Clip& clip, const core::json& settings, bool audioOnly,
     const std::function<void(const std::function<void(core::Clip&)>&)>& updateClipProps) {
@@ -14181,7 +14226,7 @@ void MainWindow::buildMediaClipPanel(
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer, column,
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer, column, clipId,
                                         pushEngineLoopRange, clip](double in, double out,
                                                                    bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
@@ -14191,6 +14236,7 @@ void MainWindow::buildMediaClipPanel(
                     c.cue_point = static_cast<float>(
                         std::clamp(static_cast<double>(c.cue_point), in, out));
             });
+            syncAudioEditTrimFromSeconds(clipId, in, out);
             double cue = -1.0;
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -14602,7 +14648,7 @@ void MainWindow::buildMediaClipPanel(
         auto currentDuration = std::make_shared<double>(trimOut - trimIn);
         auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
                               secondsText, currentDuration, durationText, beatSecondsAtBuild,
-                              pushEngineLoopRange](double seconds) {
+                              pushEngineLoopRange, clipId](double seconds) {
             const double maxDur = std::max(0.05, duration - trimIn);
             double next = std::clamp(seconds, 0.05, maxDur);
             if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6) {
@@ -14628,6 +14674,7 @@ void MainWindow::buildMediaClipPanel(
             valueLabel->setText(durationText(*currentDuration));
             if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
             pushEngineLoopRange(trimIn, next);
+            syncAudioEditTrimFromSeconds(clipId, trimIn, next);
         };
         auto durationStep = [this, beatSecondsAtBuild]() {
             if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6)
@@ -16925,8 +16972,9 @@ void MainWindow::rebuildInspector() {
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
-                                                              bool inChanged) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, trimClipId](double in,
+                                                                         double out,
+                                                                         bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
@@ -16934,6 +16982,7 @@ void MainWindow::rebuildInspector() {
                     c.cue_point = static_cast<float>(
                         std::clamp(static_cast<double>(c.cue_point), in, out));
             });
+            syncAudioEditTrimFromSeconds(trimClipId, in, out);
             if (inChanged) scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column,

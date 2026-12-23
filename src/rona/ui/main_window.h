@@ -287,6 +287,9 @@ private:
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
     /// native source muted while the engine owns the sound.
     void syncAudioEngine();
+    /// Keeps ClipAudioEdit sample trim frames + warped played window in sync with the
+    /// Clip panel's legacy In/Out seconds trim.
+    void syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds, double outSeconds);
     void clearClipAudioPlanCache() { clipAudioPlanCache_.clear(); }
     /// Mutes native audio for clips that just left the output, so switching a layer clip
     /// cannot leave the previous clip's audio running.

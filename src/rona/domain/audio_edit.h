@@ -318,6 +318,81 @@ inline bool audioWarpPlayedSourceRange(const ClipAudioEdit& edit, double& startF
     return endFrame > startFrame;
 }
 
+/// Sample trim bounds in source frames. `source_length_frames == 0` means to the end of
+/// the decoded source when `source_frames` is known.
+inline bool audioEditTrimFrames(const ClipAudioEdit& edit, double& startFrame,
+                                double& endFrame) {
+    const double total = static_cast<double>(std::max<int64_t>(0, edit.source_frames));
+    if (!(total > 0.0)) return false;
+    startFrame = std::clamp(edit.source_offset_frames, 0.0, total);
+    const double length = edit.source_length_frames > 0
+                              ? static_cast<double>(edit.source_length_frames)
+                              : total - startFrame;
+    if (!(length > 0.0)) return false;
+    endFrame = std::clamp(startFrame + length, 0.0, total);
+    return endFrame > startFrame;
+}
+
+/// Make the warped played window match the source sample trim: map the trim's frame
+/// bounds through the marker map to clip beats. Sample trim is the single source of truth
+/// shared by the Sample, Envelope, ADSR and Warp editor modes.
+inline bool audioWarpSyncWindowToTrim(ClipAudioEdit& edit) {
+    if (edit.warp_markers.size() < 2) return false;
+    double startFrame = 0.0;
+    double endFrame = 0.0;
+    if (!audioEditTrimFrames(edit, startFrame, endFrame)) return false;
+    const auto& markers = edit.warp_markers;
+    const double firstFrame = markers.front().source_frame;
+    const double lastFrame = markers.back().source_frame;
+    startFrame = std::clamp(startFrame, firstFrame, lastFrame);
+    endFrame = std::clamp(endFrame, firstFrame, lastFrame);
+    if (!(endFrame > startFrame + 0.5)) return false;
+    const double total = markers.back().beat;
+    if (!(total > 0.05)) return false;
+    double startBeat = std::clamp(audioWarpSourceToBeat(markers, startFrame), 0.0, total);
+    double endBeat = std::clamp(audioWarpSourceToBeat(markers, endFrame), 0.0, total);
+    if (endBeat < startBeat) std::swap(startBeat, endBeat);
+    if (!(endBeat > startBeat + 0.05)) {
+        endBeat = std::min(total, startBeat + 0.05);
+        startBeat = std::max(0.0, endBeat - 0.05);
+    }
+    const bool whole = startBeat <= 1e-4 && endBeat >= total - 1e-4;
+    edit.warp_play_start = startBeat;
+    edit.warp_play_end = whole ? 0.0 : endBeat;
+    edit.warp_beats = total;
+    return true;
+}
+
+/// Inverse sync: derive the source sample trim frames from the warped played window.
+/// Used when the user drags/edits the Warp trim brackets so the Sample/Envelope/ADSR
+/// modes immediately show the same trimmed region.
+inline bool audioWarpSyncTrimToWindow(ClipAudioEdit& edit) {
+    if (edit.warp_markers.size() < 2) return false;
+    const double total = edit.warp_markers.back().beat;
+    if (!(total > 0.05)) return false;
+    const double startBeat = std::clamp(edit.warp_play_start, 0.0, total);
+    const double endBeat = audioWarpPlayEnd(edit);
+    if (!(endBeat > startBeat + 0.05)) return false;
+    double startFrame = audioWarpBeatToSource(edit.warp_markers, startBeat);
+    double endFrame = audioWarpBeatToSource(edit.warp_markers, endBeat);
+    if (endFrame < startFrame) std::swap(startFrame, endFrame);
+    const double sourceTotal =
+        static_cast<double>(std::max<int64_t>(0, edit.source_frames));
+    if (sourceTotal > 0.0) {
+        startFrame = std::clamp(startFrame, 0.0, sourceTotal);
+        endFrame = std::clamp(endFrame, 0.0, sourceTotal);
+    }
+    startFrame = std::max(0.0, startFrame);
+    endFrame = std::max(startFrame + 1.0, endFrame);
+    if (sourceTotal > 0.0) endFrame = std::min(endFrame, sourceTotal);
+    if (!(endFrame > startFrame)) return false;
+    edit.source_offset_frames = startFrame;
+    edit.source_length_frames =
+        std::max<int64_t>(1, static_cast<int64_t>(std::llround(endFrame - startFrame)));
+    edit.clip_length_beats = audioWarpPlayLen(edit);
+    return true;
+}
+
 /// Two anchors spanning [startFrame, endFrame) at `bpm`, so the region's own tempo
 /// maps linearly onto clip beats.
 inline std::vector<AudioWarpMarker> audioWarpTempoMarkers(double startFrame, double endFrame,
