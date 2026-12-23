@@ -59,6 +59,23 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 - Jika clip tidak berbunyi: cek mute layer/clip, volume `-60 dB`, device monitoring, dan
   file log audio di `%LOCALAPPDATA%\Rona\Cache\logs\audio.log`.
 
+## Warp & loop on-beat
+
+Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
+
+- Clock clip otomatis terkunci ke **BPM** proyek; Speed dan Multiplier tidak dipakai.
+- Durasi dan trim mengikuti beat: **1 bar = 4 beat (4/4)**.
+- Pilih **Loop** cycle: Whole window, 1/4 bar (1 beat), 1/2 bar (2 beat), 1 bar (4 beat),
+  2 bar (8 beat), 4 bar (16 beat), atau 8 bar (32 beat).
+- Start loop selalu di-snap ke whole beat dan panjang loop selalu kelipatan beat, sehingga
+  setiap putaran loop selalu on-beat. Jika sisa marker tidak cukup, loop di-clamp ke jumlah
+  whole beat yang tersedia.
+- Nilai loop di panel Audio Clip dan panel Clip (Warp loop) tersinkron. Durasi tampil dalam
+  bar/beat dan detik pada BPM proyek; mengubah BPM hanya mengubah kecepatan, jumlah beat
+  loop tetap sama.
+- Trim bracket di mode Warp ikut snap ke whole beat. Mode Play (Loop, Ping-Pong, Reverse)
+  tetap berlaku di dalam window loop.
+
 ## Convert to Node & Node Editor
 
 1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:

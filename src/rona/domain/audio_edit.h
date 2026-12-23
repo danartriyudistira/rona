@@ -108,6 +108,9 @@ struct ClipAudioEdit {
     double warp_beats = 0.0;           ///< total warped length in beats; last marker wins
     double warp_play_start = 0.0;
     double warp_play_end = 0.0; ///< 0 = whole warp
+    /// Loop cycle in beats anchored at warp_play_start. 0 = whole warp window (legacy);
+    /// > 0 = explicit loop length kept on the beat grid (1 bar = 4 beats in 4/4).
+    double warp_loop_beats = 0.0;
     std::vector<AudioWarpMarker> warp_markers;
 
     AudioAdsr adsr;
@@ -132,6 +135,7 @@ inline void normalizeClipAudioEdit(ClipAudioEdit& edit) {
     edit.warp_beats = std::max(0.0, finiteOr(edit.warp_beats, 0.0));
     edit.warp_play_start = std::max(0.0, finiteOr(edit.warp_play_start, 0.0));
     edit.warp_play_end = std::max(0.0, finiteOr(edit.warp_play_end, 0.0));
+    edit.warp_loop_beats = std::max(0.0, finiteOr(edit.warp_loop_beats, 0.0));
 
     auto& markers = edit.warp_markers;
     markers.erase(std::remove_if(markers.begin(), markers.end(),
@@ -157,6 +161,17 @@ inline void normalizeClipAudioEdit(ClipAudioEdit& edit) {
     if (edit.warp_beats > 0.0) {
         edit.warp_play_start = std::clamp(edit.warp_play_start, 0.0,
                                           std::max(0.0, edit.warp_beats - 0.05));
+        if (edit.warp_loop_beats > 0.0) {
+            // Explicit loop length is authoritative: derive the played window end from it.
+            edit.warp_loop_beats = std::min(edit.warp_loop_beats,
+                                            std::max(0.0, edit.warp_beats - edit.warp_play_start));
+            if (edit.warp_loop_beats >= 0.05) {
+                edit.warp_play_end =
+                    std::min(edit.warp_beats, edit.warp_play_start + edit.warp_loop_beats);
+            } else {
+                edit.warp_loop_beats = 0.0;
+            }
+        }
         if (edit.warp_play_end > 0.0)
             edit.warp_play_end = std::clamp(edit.warp_play_end,
                                             edit.warp_play_start + 0.05, edit.warp_beats);
@@ -304,6 +319,111 @@ inline double audioWarpPlayLen(const ClipAudioEdit& edit) {
     return std::max(0.0, audioWarpPlayEnd(edit) - start);
 }
 
+/// 4/4 convention used by the warp loop cycle selector.
+inline constexpr double kWarpBarBeats = 4.0;
+
+/// Total beat span of the marker map (0 when there are fewer than two markers).
+inline double audioWarpTotalBeats(const ClipAudioEdit& edit) {
+    if (edit.warp_markers.size() >= 2) return std::max(0.0, edit.warp_markers.back().beat);
+    return std::max(0.0, edit.warp_beats);
+}
+
+/// Sets the warp loop cycle from `requestedBeats` (<= 0 = whole warp window). The loop
+/// start is snapped to a whole beat and the length is clamped to the whole beats still
+/// available in the marker map, so every loop wrap lands on the project beat grid.
+/// Callers that own a sample trim should call audioWarpSyncTrimToWindow() afterwards.
+inline bool audioWarpSetLoopBeats(ClipAudioEdit& edit, double requestedBeats) {
+    if (edit.warp_markers.size() < 2) return false;
+    const double total = edit.warp_markers.back().beat;
+    if (!std::isfinite(total) || !(total > 0.05) || !std::isfinite(requestedBeats)) return false;
+    edit.warp_beats = total;
+    if (!(requestedBeats > 0.0)) {
+        edit.warp_play_start = 0.0;
+        edit.warp_play_end = 0.0;
+        edit.warp_loop_beats = 0.0;
+        normalizeClipAudioEdit(edit);
+        return true;
+    }
+    double start = std::round(std::clamp(edit.warp_play_start, 0.0, total));
+    if (start > total - 1.0 + 1e-6)
+        start = std::max(0.0, std::floor(total - 1.0));
+    double available = total - start;
+    if (available < 1.0 - 1e-6) {
+        start = std::max(0.0, std::floor(total - 1.0));
+        available = total - start;
+    }
+    if (available < 1.0 - 1e-6) return false;
+    const double loop = std::floor(std::min(requestedBeats, available) + 1e-6);
+    if (!(loop >= 1.0)) return false;
+    edit.warp_play_start = start;
+    edit.warp_loop_beats = loop;
+    edit.warp_play_end = std::min(total, start + loop);
+    normalizeClipAudioEdit(edit);
+    return true;
+}
+
+/// Sets an explicit warp loop window snapped to whole beats. `warp_loop_beats` becomes
+/// the exact whole-beat window length (or 0 + whole-warp sentinel when the whole warp is
+/// selected from beat 0 and fits an integer length).
+inline bool audioWarpSetWindowBeats(ClipAudioEdit& edit, double startBeat, double endBeat) {
+    if (edit.warp_markers.size() < 2) return false;
+    const double total = edit.warp_markers.back().beat;
+    if (!std::isfinite(total) || !(total > 0.05) || !std::isfinite(startBeat) ||
+        !std::isfinite(endBeat))
+        return false;
+    edit.warp_beats = total;
+    double start = std::round(std::clamp(startBeat, 0.0, total));
+    if (start > total - 1.0 + 1e-6)
+        start = std::max(0.0, std::floor(total - 1.0));
+    double end = std::round(std::clamp(endBeat, 0.0, total));
+    if (end > total) end = std::floor(total);
+    if (end <= start + 1e-6) end = std::min(total, start + 1.0);
+    if (end - start < 1.0 - 1e-6) {
+        // Not enough room for a whole beat: treat as whole warp (legacy path).
+        edit.warp_play_start = 0.0;
+        edit.warp_play_end = 0.0;
+        edit.warp_loop_beats = 0.0;
+        normalizeClipAudioEdit(edit);
+        return true;
+    }
+    const bool whole = start <= 1e-4 && end >= total - 1e-3;
+    edit.warp_play_start = whole ? 0.0 : start;
+    if (whole) {
+        edit.warp_play_end = 0.0;
+        edit.warp_loop_beats = 0.0;
+    } else {
+        edit.warp_play_end = end;
+        edit.warp_loop_beats = end - start;
+    }
+    normalizeClipAudioEdit(edit);
+    return true;
+}
+
+/// Re-quantizes an explicit warp loop window to whole beats (start snapped, length
+/// rounded down to whole beats, clamped to the marker total). No-op for legacy whole-warp
+/// windows (warp_loop_beats == 0) so old projects keep their exact source range.
+inline bool audioWarpQuantizeLoopToBeats(ClipAudioEdit& edit) {
+    if (edit.warp_markers.size() < 2) return false;
+    if (!(edit.warp_loop_beats > 0.0)) return false;
+    const double total = edit.warp_markers.back().beat;
+    if (!(total > 0.05)) return false;
+    double start = std::round(std::clamp(edit.warp_play_start, 0.0, total));
+    if (start > total - 1.0 + 1e-6) start = std::max(0.0, std::floor(total - 1.0));
+    double available = total - start;
+    if (available < 1.0 - 1e-6) {
+        start = std::max(0.0, std::floor(total - 1.0));
+        available = total - start;
+    }
+    if (available < 1.0 - 1e-6) return false;
+    const double loop = std::floor(std::min(edit.warp_loop_beats, available) + 1e-6);
+    if (!(loop >= 1.0)) return false;
+    edit.warp_play_start = start;
+    edit.warp_loop_beats = loop;
+    edit.warp_play_end = std::min(total, start + loop);
+    normalizeClipAudioEdit(edit);
+    return true;
+}
+
 /// Played source frame range [start, end) for a warped clip.
 inline bool audioWarpPlayedSourceRange(const ClipAudioEdit& edit, double& startFrame,
                                        double& endFrame) {
@@ -436,6 +556,7 @@ inline bool audioWarpSetBpm(ClipAudioEdit& edit, double newBpm) {
             edit.warp_beats *= ratio;
             edit.warp_play_start *= ratio;
             if (edit.warp_play_end > 0.0) edit.warp_play_end *= ratio;
+            if (edit.warp_loop_beats > 0.0) edit.warp_loop_beats *= ratio;
         }
         edit.warp_bpm = newBpm;
         normalizeClipAudioEdit(edit);

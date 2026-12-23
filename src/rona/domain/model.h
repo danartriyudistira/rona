@@ -428,6 +428,46 @@ inline bool clipNeedsStretch(const Clip& clip, float bpm = kBpmSyncReference) {
     return syntetika::media::needsStretch(clipTimingPolicy(clip), bpm);
 }
 
+/// Warped clips always follow the project tempo: BPM transport with a native 1x rate.
+/// Returns true when the clip was updated. Legacy projects with a valid warp map are
+/// normalized on load; edits call this whenever audio_edit changes.
+inline bool applyWarpTransportRule(Clip& clip) {
+    if (!audioWarpValid(clip.audio_edit)) return false;
+    bool changed = false;
+    if (clip.transport_mode != 1) {
+        clip.transport_mode = 1;
+        changed = true;
+    }
+    if (std::fabs(clip.bpm_multiplier - 1.0f) > 1e-4f) {
+        clip.bpm_multiplier = 1.0f;
+        changed = true;
+    }
+    return changed;
+}
+
+/// Applies a warp loop cycle selection (beats; <= 0 = whole warp) to a clip and syncs the
+/// warped played window back to the canonical sample trim frames plus the legacy seconds
+/// trim mirror. The played window stays on the whole-beat grid.
+inline bool applyWarpLoopToClip(Clip& clip, double requestedBeats) {
+    ClipAudioEdit& edit = clip.audio_edit;
+    if (!audioWarpSetLoopBeats(edit, requestedBeats)) return false;
+    audioWarpSyncTrimToWindow(edit);
+    const double sr = edit.source_sample_rate > 0.0 ? edit.source_sample_rate : 48000.0;
+    if (edit.source_frames > 0 && edit.source_length_frames > 0) {
+        const double startSec = edit.source_offset_frames / sr;
+        const double endSec =
+            (edit.source_offset_frames + static_cast<double>(edit.source_length_frames)) / sr;
+        const double totalSec = static_cast<double>(edit.source_frames) / sr;
+        clip.in_point = startSec > 0.005 ? static_cast<float>(startSec) : -1.0f;
+        clip.out_point = endSec < totalSec - 0.005 ? static_cast<float>(endSec) : -1.0f;
+        if (clip.cue_point >= 0.0f)
+            clip.cue_point = static_cast<float>(
+                std::clamp(static_cast<double>(clip.cue_point), startSec, endSec));
+    }
+    edit.clip_length_beats = audioWarpPlayLen(edit);
+    return true;
+}
+
 struct Column {
     std::string name;
     bool operator==(const Column&) const = default;

@@ -122,8 +122,10 @@ private:
     void applyWarpMode(int index);
     void applyWarpBpm(bool commitUndo);
     void applyWarpWindow(bool commitUndo);
+    void applyWarpLoop();
     void resetWarpWindow();
     void syncWarpControls();
+    void syncRegionFramesFromWarpEdit();
     void fillRegionFields(core::ClipAudioEdit& edit) const;
     void requestAnalysis(int kind);
     void consumeAnalysisResult();
@@ -201,6 +203,7 @@ private:
     QDoubleSpinBox* warpBpmSpin_ = nullptr;
     QPushButton* detectTempoBtn_ = nullptr;
     QPushButton* transientsBtn_ = nullptr;
+    QComboBox* warpLoopCombo_ = nullptr;
     QDoubleSpinBox* warpStartSpin_ = nullptr;
     QDoubleSpinBox* warpEndSpin_ = nullptr;
     QPushButton* resetWarpWindowBtn_ = nullptr;

@@ -4189,7 +4189,8 @@ void MainWindow::buildUi() {
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(*clips[column], comp_.bpm),
-                                  trimBpmSnap_);
+                                  trimBpmSnap_ &&
+                                      !core::audioWarpValid(clips[column]->audio_edit));
         if (clipPanelVisible())
             QTimer::singleShot(0, this, [this] { rebuildInspector(); });
     };
@@ -4208,6 +4209,7 @@ void MainWindow::buildUi() {
                             slot->audio_edit.source_sample_rate > 0.0
                                 ? slot->audio_edit.source_sample_rate
                                 : 48000.0;
+                        core::applyWarpTransportRule(*slot);
                         if (slot->audio_edit.source_frames > 0 &&
                             slot->audio_edit.source_length_frames > 0) {
                             const double sr = slot->audio_edit.source_sample_rate;
@@ -9056,7 +9058,7 @@ void MainWindow::updateClipTransport() {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
         clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
-                                  trimBpmSnap_);
+                                  trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
         clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                    ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
                                    : -1.0);
@@ -9803,7 +9805,8 @@ void MainWindow::syncAudioEngine() {
         spec.volume = item.volume;
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
-        spec.clockMode = static_cast<int>(item.clip->play_mode);
+        spec.clockMode = static_cast<int>(
+            syntetika::media::clockModeFor(core::toMediaPlayMode(item.clip->play_mode)));
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
@@ -11347,9 +11350,15 @@ void MainWindow::openProjectPath(const QString& path) {
         liveMidiPreviewData_.reset();
         for (auto& layer : comp_.layers)
             for (auto& slot : layer.clips)
-                if (slot)
+                if (slot) {
                     core::applyCanvasSize(*slot, static_cast<int>(comp_.width),
                                           static_cast<int>(comp_.height));
+                    core::applyWarpTransportRule(*slot);
+                }
+        for (auto& deck : comp_.decks)
+            for (auto& column : deck.clips)
+                for (auto& slot : column)
+                    if (slot) core::applyWarpTransportRule(*slot);
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
@@ -14217,12 +14226,31 @@ void MainWindow::syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds,
             core::normalizeClipAudioEdit(edit);
             if (edit.warp_markers.size() >= 2) {
                 core::audioWarpSyncWindowToTrim(edit);
+                if (edit.warp_loop_beats > 0.0 &&
+                    core::audioWarpQuantizeLoopToBeats(edit)) {
+                    core::audioWarpSyncTrimToWindow(edit);
+                    // The loop window snaps to whole beats; mirror the snapped frames back
+                    // into the legacy seconds trim so both views stay consistent.
+                    const double startSnap = edit.source_offset_frames / sr;
+                    const double endSnap =
+                        (edit.source_offset_frames +
+                         static_cast<double>(edit.source_length_frames)) / sr;
+                    const double totalSnap = static_cast<double>(edit.source_frames) / sr;
+                    slot->in_point =
+                        startSnap > 0.005 ? static_cast<float>(startSnap) : -1.0f;
+                    slot->out_point =
+                        endSnap < totalSnap - 0.005 ? static_cast<float>(endSnap) : -1.0f;
+                    if (slot->cue_point >= 0.0f)
+                        slot->cue_point = static_cast<float>(std::clamp(
+                            static_cast<double>(slot->cue_point), startSnap, endSnap));
+                }
                 edit.clip_length_beats = core::audioWarpPlayLen(edit);
             } else {
                 edit.clip_length_beats =
                     (static_cast<double>(edit.source_length_frames) / sr) *
                     std::clamp(static_cast<double>(comp_.bpm), 1.0, 400.0) / 60.0;
             }
+            core::applyWarpTransportRule(*slot);
             if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                 mix_.preview.clip = *slot;
             return;
@@ -14249,6 +14277,7 @@ void MainWindow::buildMediaClipPanel(
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
     if (duration <= 0.0) duration = 1.0;
+    const bool warped = core::audioWarpValid(clip.audio_edit);
     // Never query the OBS media source synchronously from the UI thread here: opening or
     // restarting a decoder holds the source mutex and would freeze the inspector build.
     double playhead = 0.0;
@@ -14544,7 +14573,7 @@ void MainWindow::buildMediaClipPanel(
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
     clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
-                              trimBpmSnap_);
+                              trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
     clipTrimBar_->setPlayhead(playhead);
     clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
@@ -14643,7 +14672,9 @@ void MainWindow::buildMediaClipPanel(
             pushEngineLoopRange(in, out);
             // rona_media decodes frame-accurately; the OBS keyframe probe only applies to
             // ffmpeg_source clips and would pull a BPM-snapped In off the beat grid.
-            if (inChanged && !core::clipNeedsPreciseTrimLoop(clip)) scheduleTrimSnap();
+            if (inChanged && !core::clipNeedsPreciseTrimLoop(clip) &&
+                !core::audioWarpValid(clip.audio_edit))
+                scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, clipTrimBar = clipTrimBar_,
                                       layer, column](double seconds) {
@@ -14982,14 +15013,14 @@ void MainWindow::buildMediaClipPanel(
             [applySpeedSetting, clip](double value) {
                 applySpeedSetting(static_cast<float>(value), clip.bpm_multiplier, true);
             });
-        speedRow.row->setVisible(clip.transport_mode == 0);
+        speedRow.row->setVisible(clip.transport_mode == 0 && !warped);
 
         CompactRow bpmRow = addCompactRow(
             transport, QStringLiteral("Multiplier"), clip.bpm_multiplier, 0.0, 2.0, 0.01,
             QString(), true, [applySpeedSetting, clip](double value) {
                 applySpeedSetting(clip.speed, static_cast<float>(value), false);
             });
-        bpmRow.row->setVisible(clip.transport_mode == 1);
+        bpmRow.row->setVisible(clip.transport_mode == 1 && !warped);
 
         auto* durationWrap = new QWidget(clipBody_);
         auto* grid = new QGridLayout(durationWrap);
@@ -15000,6 +15031,7 @@ void MainWindow::buildMediaClipPanel(
         label->setFixedWidth(64);
         ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
         const double beatSecondsAtBuild = core::clipBeatSeconds(clip, comp_.bpm);
+        const double projectBpmAtBuild = std::max(1.0, static_cast<double>(comp_.bpm));
         auto durationText = [beatSecondsAtBuild](double seconds) {
             if (beatSecondsAtBuild > 1e-6)
                 return QStringLiteral("%1 s \u00b7 %2 bt")
@@ -15007,11 +15039,32 @@ void MainWindow::buildMediaClipPanel(
                     .arg(seconds / beatSecondsAtBuild, 0, 'f', 2);
             return QStringLiteral("%1 s").arg(seconds, 0, 'f', 2);
         };
-        auto* valueLabel = new QLabel(durationText(trimOut - trimIn), durationWrap);
+        auto warpDurationText = [projectBpmAtBuild](double beats) {
+            const double seconds = beats * 60.0 / projectBpmAtBuild;
+            const double bars = beats / core::kWarpBarBeats;
+            if (beats >= core::kWarpBarBeats - 1e-6 &&
+                std::fabs(bars - std::round(bars)) < 1e-6)
+                return QStringLiteral("%1 bar \u00b7 %2 s")
+                    .arg(bars, 0, 'f', 0)
+                    .arg(seconds, 0, 'f', 2);
+            return QStringLiteral("%1 bt \u00b7 %2 s")
+                .arg(beats, 0, 'f', 0)
+                .arg(seconds, 0, 'f', 2);
+        };
+        const double initialDuration =
+            warped ? core::audioWarpPlayLen(clip.audio_edit) : (trimOut - trimIn);
+        auto* valueLabel = new QLabel(warped ? warpDurationText(initialDuration)
+                                             : durationText(initialDuration),
+                                      durationWrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(94);
-        valueLabel->setToolTip(QStringLiteral(
-            "Loop length in seconds and in beats at the current project BPM"));
+        valueLabel->setFixedWidth(warped ? 126 : 94);
+        valueLabel->setToolTip(warped
+                                   ? QStringLiteral(
+                                         "Warp loop cycle in bars/beats; wall time follows "
+                                         "the current project BPM")
+                                   : QStringLiteral(
+                                         "Loop length in seconds and in beats at the current "
+                                         "project BPM"));
         ui::applyStoredStyle(valueLabel, QStringLiteral("color:#E8E8EC;font-size:10px;"));
         auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
                                     QStringLiteral("Shorter (one snap step when BPM snap is on)"),
@@ -15032,7 +15085,42 @@ void MainWindow::buildMediaClipPanel(
         grid->addWidget(half, 0, 4);
         grid->addWidget(twice, 0, 5);
         grid->setColumnStretch(6, 1);
-        auto currentDuration = std::make_shared<double>(trimOut - trimIn);
+        auto currentDuration = std::make_shared<double>(initialDuration);
+        auto applyWarpDuration = [this, updateClipProps, valueLabel, currentDuration,
+                                  warpDurationText, pushEngineLoopRange,
+                                  clipId](double requestedBeats) {
+            const double req = std::max(1.0, requestedBeats);
+            updateClipProps([req](core::Clip& c) { core::applyWarpLoopToClip(c, req); });
+            double beats = *currentDuration;
+            double in = 0.0;
+            double out = 0.0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (const auto& lay : comp_.layers) {
+                    bool found = false;
+                    for (const auto& slot : lay.clips) {
+                        if (!slot || slot->id != clipId) continue;
+                        beats = core::audioWarpPlayLen(slot->audio_edit);
+                        const double d = slot->media_secs.value_or(0.0);
+                        in = core::clipTrimInSeconds(*slot, d);
+                        out = core::clipTrimOutSeconds(*slot, d);
+                        found = true;
+                        break;
+                    }
+                    if (found) break;
+                }
+            }
+            *currentDuration = beats;
+            valueLabel->setText(warpDurationText(beats));
+            if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+            pushEngineLoopRange(in, out);
+            QTimer::singleShot(0, this, [this] {
+                commitUndo(true);
+                refreshGrid();
+                rebuildInspector();
+                refreshAudioClipPanel();
+            });
+        };
         auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
                               secondsText, currentDuration, durationText, beatSecondsAtBuild,
                               pushEngineLoopRange, clipId](double seconds) {
@@ -15069,20 +15157,34 @@ void MainWindow::buildMediaClipPanel(
             return 0.5;
         };
         QObject::connect(minus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn, durationStep] {
-                             applyDuration(trimIn + *currentDuration - durationStep());
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn,
+                          durationStep, warped] {
+                             if (warped)
+                                 applyWarpDuration(std::max(1.0, *currentDuration - 1.0));
+                             else
+                                 applyDuration(trimIn + *currentDuration - durationStep());
                          });
         QObject::connect(plus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn, durationStep] {
-                             applyDuration(trimIn + *currentDuration + durationStep());
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn,
+                          durationStep, warped] {
+                             if (warped)
+                                 applyWarpDuration(*currentDuration + 1.0);
+                             else
+                                 applyDuration(trimIn + *currentDuration + durationStep());
                          });
         QObject::connect(half, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration * 0.5);
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn, warped] {
+                             if (warped)
+                                 applyWarpDuration(std::max(1.0, *currentDuration * 0.5));
+                             else
+                                 applyDuration(trimIn + *currentDuration * 0.5);
                          });
         QObject::connect(twice, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration * 2.0);
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn, warped] {
+                             if (warped)
+                                 applyWarpDuration(*currentDuration * 2.0);
+                             else
+                                 applyDuration(trimIn + *currentDuration * 2.0);
                          });
         transport->addWidget(durationWrap);
     }
@@ -17359,9 +17461,9 @@ void MainWindow::rebuildInspector() {
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps, trimClipId](double in,
-                                                                         double out,
-                                                                         bool inChanged) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, trimClipId, clip](double in,
+                                                                                double out,
+                                                                                bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
@@ -17370,7 +17472,7 @@ void MainWindow::rebuildInspector() {
                         std::clamp(static_cast<double>(c.cue_point), in, out));
             });
             syncAudioEditTrimFromSeconds(trimClipId, in, out);
-            if (inChanged) scheduleTrimSnap();
+            if (inChanged && !core::audioWarpValid(clip.audio_edit)) scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column,
                                       refreshCues](double seconds) {
@@ -17700,6 +17802,7 @@ void MainWindow::rebuildInspector() {
             refreshCues(cues);
         });
 
+        const bool warped = core::audioWarpValid(clip.audio_edit);
         auto* transportMode = new QComboBox(clipBody_);
         transportMode->addItem(QStringLiteral("Timeline"));
         transportMode->addItem(QStringLiteral("BPM"));
@@ -17708,7 +17811,13 @@ void MainWindow::rebuildInspector() {
             "Timeline uses Speed. BPM follows RONA's tempo: playback rate = multiplier Ã— "
             "RONA BPM / 120 (pitch-locked audio), with beat loop sized in beats. "
             "Manual holds the frame for scrubbing."));
-        transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
+        transportMode->setCurrentIndex(warped ? 1 : std::clamp(clip.transport_mode, 0, 2));
+        if (warped) {
+            transportMode->setEnabled(false);
+            transportMode->setToolTip(QStringLiteral(
+                "Warp aktif: clock otomatis BPM. Video dan audio mengikuti tempo RONA; "
+                "pilih loop cycle di Warp loop."));
+        }
         addRow(mediaLayout, QStringLiteral("Clock"), transportMode);
 
         auto* cycle = new QDoubleSpinBox(clipBody_);
@@ -17733,7 +17842,7 @@ void MainWindow::rebuildInspector() {
         cycleLayout->addWidget(cycleLabel);
         cycleLayout->addWidget(cycle, 1);
         mediaLayout->addWidget(cycleRow);
-        cycleRow->setVisible(clip.transport_mode == 1 || clip.beat_loop > 0);
+        cycleRow->setVisible(!warped && (clip.transport_mode == 1 || clip.beat_loop > 0));
 
         auto applyRateUpdate = [this, applySetting, trimClipId] {
             const double before = clipMediaPosition(trimClipId);
@@ -17823,7 +17932,7 @@ void MainWindow::rebuildInspector() {
         bpmLayout->addWidget(nudgeUp);
         mediaLayout->addWidget(bpmRow);
         clipMultiplierCombo_ = multiplier;
-        bpmRow->setVisible(clip.transport_mode == 1);
+        bpmRow->setVisible(clip.transport_mode == 1 && !warped);
 
         connect(multiplier, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this, updateClipProps, applyRateUpdate, trimClipId](int index) {
@@ -17898,20 +18007,22 @@ void MainWindow::rebuildInspector() {
             speedSlider = speed;
             clipSpeedSlider_ = speed;
             mediaLayout->addWidget(speed);
-            speed->setVisible(clip.transport_mode == 0);
+            speed->setVisible(clip.transport_mode == 0 && !warped);
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this, updateClipProps, cycleRow, speedSlider, bpmRow,
-                 applyRateUpdate](int index) {
+                [this, updateClipProps, cycleRow, speedSlider, bpmRow, applyRateUpdate,
+                 warped](int index) {
+                    if (warped) return;
                     updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
                     auto* loop = clipBody_
                                      ? clipBody_->findChild<QComboBox*>(
                                            QStringLiteral("transportBeatLoop"))
                                      : nullptr;
-                    cycleRow->setVisible(index == 1 || (loop && loop->currentIndex() > 0));
-                    bpmRow->setVisible(index == 1);
-                    if (speedSlider) speedSlider->setVisible(index == 0);
+                    cycleRow->setVisible(!warped &&
+                                         (index == 1 || (loop && loop->currentIndex() > 0)));
+                    bpmRow->setVisible(index == 1 && !warped);
+                    if (speedSlider) speedSlider->setVisible(index == 0 && !warped);
                     if (index == 0 || index == 1) applyRateUpdate();
                 });
 
@@ -17985,12 +18096,95 @@ void MainWindow::rebuildInspector() {
         beatLoop->addItem(QStringLiteral("1/8"));
         beatLoop->addItem(QStringLiteral("1/16"));
         beatLoop->setCurrentIndex(std::clamp(clip.beat_loop, 0, 5));
+        if (warped) {
+            beatLoop->setEnabled(false);
+            beatLoop->setToolTip(QStringLiteral(
+                "Warp aktif: gunakan Warp loop (Whole / 1/4 / 1/2 / 1 / 2 / 4 / 8 bar)."));
+        }
         connect(beatLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, cycleRow, transportMode](int index) {
+                [updateClipProps, cycleRow, transportMode, warped](int index) {
+                    if (warped) return;
                     updateClipProps([index](core::Clip& c) { c.beat_loop = index; });
-                    cycleRow->setVisible(index > 0 || transportMode->currentIndex() == 1);
+                    cycleRow->setVisible(!warped &&
+                                         (index > 0 || transportMode->currentIndex() == 1));
                 });
         addRow(mediaLayout, QStringLiteral("Beat loop"), beatLoop);
+
+        if (warped) {
+            auto* warpLoopRow = new QWidget(clipBody_);
+            auto* warpLoopLayout = new QHBoxLayout(warpLoopRow);
+            warpLoopLayout->setContentsMargins(0, 0, 0, 0);
+            warpLoopLayout->setSpacing(5);
+            auto* warpLoopLabel = new QLabel(QStringLiteral("Warp loop"), warpLoopRow);
+            warpLoopLabel->setFixedWidth(76);
+            ui::applyStoredStyle(warpLoopLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
+            auto* warpLoop = new QComboBox(warpLoopRow);
+            warpLoop->setObjectName(QStringLiteral("transportWarpLoop"));
+            warpLoop->addItem(QStringLiteral("Whole window"), 0.0);
+            warpLoop->addItem(QStringLiteral("1/4 bar \u00b7 1 beat"), 1.0);
+            warpLoop->addItem(QStringLiteral("1/2 bar \u00b7 2 beat"), 2.0);
+            warpLoop->addItem(QStringLiteral("1 bar \u00b7 4 beat"), 4.0);
+            warpLoop->addItem(QStringLiteral("2 bar \u00b7 8 beat"), 8.0);
+            warpLoop->addItem(QStringLiteral("4 bar \u00b7 16 beat"), 16.0);
+            warpLoop->addItem(QStringLiteral("8 bar \u00b7 32 beat"), 32.0);
+            const double loopBeats = core::audioWarpPlayLen(clip.audio_edit);
+            int loopMatch = -1;
+            if (clip.audio_edit.warp_loop_beats <= 0.0) {
+                loopMatch = warpLoop->findData(0.0);
+            } else {
+                for (int i = 0; i < warpLoop->count(); ++i) {
+                    if (std::fabs(warpLoop->itemData(i).toDouble() -
+                                  clip.audio_edit.warp_loop_beats) < 1e-6) {
+                        loopMatch = i;
+                        break;
+                    }
+                }
+                if (loopMatch < 0) {
+                    warpLoop->addItem(
+                        QStringLiteral("Custom \u00b7 %1 beat").arg(loopBeats, 0, 'f', 0),
+                        loopBeats);
+                    loopMatch = warpLoop->count() - 1;
+                }
+            }
+            warpLoop->setCurrentIndex(std::max(0, loopMatch));
+            warpLoop->setToolTip(QStringLiteral(
+                "Loop cycle in bars (4/4, 1 bar = 4 beats), always snapped to whole beats "
+                "and following the project BPM."));
+            connect(warpLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this, updateClipProps, warpLoop, trimClipId](int index) {
+                        const double requested = warpLoop->itemData(index).toDouble();
+                        updateClipProps([requested](core::Clip& c) {
+                            core::applyWarpLoopToClip(c, requested);
+                        });
+                        double in = 0.0;
+                        double out = 0.0;
+                        {
+                            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                            for (const auto& lay : comp_.layers) {
+                                bool found = false;
+                                for (const auto& slot : lay.clips) {
+                                    if (!slot || slot->id != trimClipId) continue;
+                                    const double d = slot->media_secs.value_or(0.0);
+                                    in = core::clipTrimInSeconds(*slot, d);
+                                    out = core::clipTrimOutSeconds(*slot, d);
+                                    found = true;
+                                    break;
+                                }
+                                if (found) break;
+                            }
+                        }
+                        if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+                        QTimer::singleShot(0, this, [this] {
+                            commitUndo(true);
+                            refreshGrid();
+                            rebuildInspector();
+                            refreshAudioClipPanel();
+                        });
+                    });
+            warpLoopLayout->addWidget(warpLoopLabel);
+            warpLoopLayout->addWidget(warpLoop, 1);
+            mediaLayout->addWidget(warpLoopRow);
+        }
 
         auto* transitionDuration = new QDoubleSpinBox(clipBody_);
         transitionDuration->setRange(-1.0, 10.0);

@@ -5535,3 +5535,129 @@ TEST_CASE("Audio edit sample trim and warped played window stay unified") {
     REQUIRE(decoded.warp_play_start == Catch::Approx(1.0));
     REQUIRE(decoded.warp_play_end == Catch::Approx(6.0));
 }
+
+TEST_CASE("Warp loop cycles snap to whole beats and force BPM transport") {
+    using json = nlohmann::json;
+    Clip clip;
+    clip.media_secs = 8.0;
+    clip.transport_mode = 0; // legacy Timeline project
+    clip.bpm_multiplier = 0.5f;
+    clip.audio_edit.source_sample_rate = 48000.0;
+    clip.audio_edit.source_frames = 480000;
+    clip.audio_edit.warp_enabled = true;
+    clip.audio_edit.warp_bpm = 120.0;
+    clip.audio_edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.0}};
+    normalizeClipAudioEdit(clip.audio_edit);
+
+    // Warp valid: clock is forced to BPM with native multiplier 1.
+    REQUIRE(applyWarpTransportRule(clip));
+    REQUIRE(clip.transport_mode == 1);
+    REQUIRE(clip.bpm_multiplier == Catch::Approx(1.0f));
+    REQUIRE_FALSE(applyWarpTransportRule(clip));
+
+    // 1 bar = 4 beats from start 0.
+    REQUIRE(applyWarpLoopToClip(clip, 4.0));
+    REQUIRE(clip.audio_edit.warp_loop_beats == Catch::Approx(4.0));
+    REQUIRE(clip.audio_edit.warp_play_start == Catch::Approx(0.0));
+    REQUIRE(clip.audio_edit.warp_play_end == Catch::Approx(4.0));
+    REQUIRE(audioWarpPlayLen(clip.audio_edit) == Catch::Approx(4.0));
+    REQUIRE(clip.audio_edit.source_offset_frames == Catch::Approx(0.0));
+    REQUIRE(clip.audio_edit.source_length_frames == 240000);
+    REQUIRE(clip.out_point == Catch::Approx(5.0f));
+
+    // 2 bars = 8 beats.
+    REQUIRE(applyWarpLoopToClip(clip, 8.0));
+    REQUIRE(audioWarpPlayLen(clip.audio_edit) == Catch::Approx(8.0));
+    REQUIRE(clip.audio_edit.source_length_frames == 480000);
+    REQUIRE(clip.out_point < 0.0f); // full file -> untrimmed sentinel
+
+    // 1/2 bar and 1/4 bar.
+    REQUIRE(applyWarpLoopToClip(clip, 2.0));
+    REQUIRE(audioWarpPlayLen(clip.audio_edit) == Catch::Approx(2.0));
+    REQUIRE(applyWarpLoopToClip(clip, 1.0));
+    REQUIRE(audioWarpPlayLen(clip.audio_edit) == Catch::Approx(1.0));
+
+    // Whole warp resets the sentinel and start/en.
+    REQUIRE(applyWarpLoopToClip(clip, 0.0));
+    REQUIRE(clip.audio_edit.warp_loop_beats == Catch::Approx(0.0));
+    REQUIRE(clip.audio_edit.warp_play_start == Catch::Approx(0.0));
+    REQUIRE(clip.audio_edit.warp_play_end == Catch::Approx(0.0));
+    REQUIRE(audioWarpPlayLen(clip.audio_edit) == Catch::Approx(8.0));
+
+    // Requesting more bars than remain clamps to whole beats still available.
+    clip.audio_edit.warp_play_start = 6.0;
+    REQUIRE(applyWarpLoopToClip(clip, 16.0));
+    REQUIRE(clip.audio_edit.warp_loop_beats == Catch::Approx(2.0));
+    REQUIRE(clip.audio_edit.warp_play_end == Catch::Approx(8.0));
+
+    // Non-integer start snaps to the nearest whole beat; odd room clamps to whole beats.
+    clip.audio_edit.warp_play_start = 1.37;
+    clip.audio_edit.warp_loop_beats = 0.0;
+    clip.audio_edit.warp_play_end = 0.0;
+    REQUIRE(applyWarpLoopToClip(clip, 4.0));
+    REQUIRE(clip.audio_edit.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(clip.audio_edit.warp_loop_beats == Catch::Approx(4.0));
+    REQUIRE(clip.audio_edit.warp_play_end == Catch::Approx(5.0));
+
+    // Fractional marker totals: only whole beats are looped.
+    clip.audio_edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.4}};
+    clip.audio_edit.warp_play_start = 0.0;
+    clip.audio_edit.warp_loop_beats = 0.0;
+    clip.audio_edit.warp_play_end = 0.0;
+    normalizeClipAudioEdit(clip.audio_edit);
+    REQUIRE(applyWarpLoopToClip(clip, 32.0));
+    REQUIRE(clip.audio_edit.warp_loop_beats == Catch::Approx(8.0));
+    REQUIRE(clip.audio_edit.warp_play_end == Catch::Approx(8.0));
+
+    // Explicit beat window helper snaps both brackets.
+    ClipAudioEdit edit;
+    edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.4}};
+    edit.warp_enabled = true;
+    REQUIRE(audioWarpSetWindowBeats(edit, 1.4, 5.6));
+    REQUIRE(edit.warp_loop_beats == Catch::Approx(5.0));
+    REQUIRE(edit.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(edit.warp_play_end == Catch::Approx(6.0));
+
+    // JSON field is additive: old payloads without it decode to 0 (whole warp).
+    ClipAudioEdit legacy;
+    legacy.warp_markers = {{0.0, 0.0}, {48000.0, 4.0}};
+    legacy.warp_play_start = 1.0;
+    legacy.warp_play_end = 3.0;
+    json encoded = legacy;
+    REQUIRE(encoded.value("warp_loop_beats", -1.0) == Catch::Approx(0.0));
+    encoded.erase("warp_loop_beats");
+    ClipAudioEdit decoded = encoded.get<ClipAudioEdit>();
+    REQUIRE(decoded.warp_loop_beats == Catch::Approx(0.0));
+    REQUIRE(decoded.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(decoded.warp_play_end == Catch::Approx(3.0));
+
+    // Explicit loop survives a JSON round-trip.
+    edit.warp_loop_beats = 4.0;
+    json encodedLoop = edit;
+    REQUIRE(encodedLoop.value("warp_loop_beats", 0.0) == Catch::Approx(4.0));
+    ClipAudioEdit decodedLoop = encodedLoop.get<ClipAudioEdit>();
+    REQUIRE(decodedLoop.warp_loop_beats == Catch::Approx(4.0));
+    REQUIRE(audioWarpPlayLen(decodedLoop) == Catch::Approx(4.0));
+}
+
+TEST_CASE("Warp loop window quantizes to whole beats and scales with clip tempo") {
+    ClipAudioEdit edit;
+    edit.warp_enabled = true;
+    edit.warp_bpm = 120.0;
+    edit.warp_markers = {{0.0, 0.0}, {480000.0, 8.0}};
+    edit.warp_play_start = 1.25;
+    edit.warp_play_end = 5.25;
+    edit.warp_loop_beats = 4.0;
+    normalizeClipAudioEdit(edit);
+    REQUIRE(audioWarpQuantizeLoopToBeats(edit));
+    REQUIRE(edit.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(edit.warp_loop_beats == Catch::Approx(4.0));
+    REQUIRE(edit.warp_play_end == Catch::Approx(5.0));
+
+    // Clip tempo change scales markers/window but the loop stays on whole beats.
+    REQUIRE(audioWarpSetBpm(edit, 60.0));
+    REQUIRE(audioWarpQuantizeLoopToBeats(edit));
+    REQUIRE(edit.warp_play_start == Catch::Approx(1.0));
+    REQUIRE(edit.warp_loop_beats >= 1.0);
+    REQUIRE(std::fabs(edit.warp_loop_beats - std::round(edit.warp_loop_beats)) < 1e-6);
+}
