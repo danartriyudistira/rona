@@ -282,6 +282,41 @@ inline int clipSpeedPercent(const Clip& clip, float bpm = kBpmSyncReference) {
 /// True when the clip's audio has to be time-stretched (pitch preserved) instead of
 /// played at its native rate. Stretch mode 0 keeps the stretcher lazy: nothing is
 /// allocated while the clip plays at 1x with locked pitch.
+/// Media seconds occupied by one project beat in the clip's source timeline at its current
+/// playback rate (Timeline: speed; BPM: multiplier x project BPM / 120). Trimming a loop to
+/// a whole number of these keeps every repeat locked to the beat grid when it plays.
+inline double clipBeatSeconds(const Clip& clip, float projectBpm = kBpmSyncReference) {
+    const double rate =
+        std::clamp(static_cast<double>(clipPlaybackRate(clip, projectBpm)), 0.01, 2.0);
+    const double bpm = std::clamp(static_cast<double>(projectBpm), 1.0, 400.0);
+    return rate * 60.0 / bpm;
+}
+
+/// True for a forward Loop media clip playing a trimmed range (In/Out set). Those repeats
+/// must stay beat-accurate, so they are driven by the engine clock + native rona_media
+/// decoder instead of OBS's ffmpeg_source, whose In/Out boundary is chased by UI-thread
+/// seeks on every wrap (each seek adds latency and keyframe snapping, drifting off-beat
+/// over several loops). Warped clips and untrimmed native loops keep their existing paths.
+inline bool clipNeedsPreciseTrimLoop(const Clip& clip) {
+    if (clip.play_mode != PlayMode::Loop || clip.direction != 0) return false;
+    if (clip.transport_mode == 2) return false; // Manual scrub / frozen
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
+                       sid == "rona_media" || type == "video";
+    if (!media) return false;
+    if (clip.in_point <= 0.015f && clip.out_point <= 0.0f) return false;
+    if (clip.transport_mode == 1 && clip.bpm_multiplier <= 0.0f) return false;
+    if (audioWarpValid(clip.audio_edit)) return false; // warp cache already engine-driven
+    return true;
+}
+
+/// Engine loop clips with a picture render through rona_media; audio-only files just need
+/// the engine clock (no video decoder swap).
+inline bool clipUsesEngineLoopVideo(const Clip& clip) {
+    return clipNeedsPreciseTrimLoop(clip) && !isAudioOnlyMediaFile(clipSourceMediaFile(clip));
+}
+
 inline bool clipNeedsStretch(const Clip& clip, float bpm = kBpmSyncReference) {
     if (clip.stretch_mode == 1) return false;
     if (clip.stretch_mode == 2) return true;

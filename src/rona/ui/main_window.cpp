@@ -9005,6 +9005,8 @@ void MainWindow::updateClipTransport() {
     if (!dragging) {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
+        clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                                  trimBpmSnap_);
         clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                    ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
                                    : -1.0);
@@ -9260,6 +9262,7 @@ void MainWindow::syncAudioEngine() {
                  !slot->midi_clip.mute_media_audio &&
                  (nativeMedia || directPair >= 0 || forceStretch || layerHasActiveFx ||
                   core::clipNeedsStretch(*slot, comp_.bpm) ||
+                  core::clipNeedsPreciseTrimLoop(*slot) ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
                  // Sample gain is applied only to the clip's own audio voice, never to the
                  // layer gain that also feeds the layer's MIDI instrument track.
@@ -10126,7 +10129,8 @@ void MainWindow::enforceUiTransport() {
         // block on the decoder mutex, so the steady state is now zero OBS calls between
         // throttled probes.
         const auto head = render::AudioEngine::instance().playhead(clip.id);
-        const bool warpVideo = core::clipVideoFollowsWarp(clip);
+        const bool warpVideo =
+            core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
         const uint64_t transportKey =
             clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
         VideoSync* videoSync = nullptr;
@@ -13584,9 +13588,42 @@ void MainWindow::buildMediaClipPanel(
         timeRow->addWidget(clipPlayheadLabel_);
         transport->addLayout(timeRow);
     }
+    // Keeps a trimmed-Loop clip's native rona_media source in sync with live In/Out edits
+    // (important for video-only files where no engine voice drives the playhead).
+    auto pushEngineLoopRange = [this, clipId](double in, double out) {
+        int playMode = 0;
+        int speedPct = 100;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (const auto& lay : comp_.layers) {
+                bool found = false;
+                for (const auto& slot : lay.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    playMode = static_cast<int>(slot->play_mode);
+                    speedPct = core::clipSpeedPercent(*slot, comp_.bpm);
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        core::json settings = core::json::object();
+        settings["clip_id"] = static_cast<long long>(clipId);
+        settings["in_point"] = in;
+        settings["out_point"] = out;
+        settings["play_mode"] = playMode;
+        settings["speed_percent"] = speedPct;
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_media";
+        update.settings = std::move(settings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    };
     clipTrimBar_ = new TrimBar(clipBody_);
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
+    clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                              trimBpmSnap_);
     clipTrimBar_->setPlayhead(playhead);
     clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
@@ -13655,8 +13692,9 @@ void MainWindow::buildMediaClipPanel(
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer,
-                                        column](double in, double out, bool inChanged) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer, column,
+                                        pushEngineLoopRange, clip](double in, double out,
+                                                                   bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
@@ -13680,7 +13718,10 @@ void MainWindow::buildMediaClipPanel(
                 clipCueSpin_->setValue(cue >= 0.0 ? cue : in);
             }
             if (clipTrimBar_) clipTrimBar_->setStart(cue);
-            if (inChanged) scheduleTrimSnap();
+            pushEngineLoopRange(in, out);
+            // rona_media decodes frame-accurately; the OBS keyframe probe only applies to
+            // ffmpeg_source clips and would pull a BPM-snapped In off the beat grid.
+            if (inChanged && !core::clipNeedsPreciseTrimLoop(clip)) scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, clipTrimBar = clipTrimBar_,
                                       layer, column](double seconds) {
@@ -13709,6 +13750,67 @@ void MainWindow::buildMediaClipPanel(
         };
     }
     transport->addWidget(clipTrimBar_);
+    {
+        auto* snapRow = new QHBoxLayout();
+        snapRow->setSpacing(4);
+        auto* snapToggle = new QToolButton(clipBody_);
+        snapToggle->setObjectName(QStringLiteral("trimBpmSnap"));
+        snapToggle->setCheckable(true);
+        snapToggle->setChecked(trimBpmSnap_);
+        snapToggle->setText(QStringLiteral("BPM Snap"));
+        snapToggle->setToolTip(QStringLiteral(
+            "Snap video trim to the project BPM: In snaps to the beat grid and Out snaps to "
+            "a whole number of beats from In, so the loop length always follows the tempo. "
+            "Hold Alt while dragging a handle to bypass the snap."));
+        ui::applyStoredStyle(snapToggle, smallButtonStyle +
+            QStringLiteral("QToolButton{padding:2px 6px;font-size:10px;}"));
+        auto* snapGridBox = new QComboBox(clipBody_);
+        snapGridBox->setObjectName(QStringLiteral("trimBpmGrid"));
+        snapGridBox->addItem(QStringLiteral("1/4 beat"), 0.25);
+        snapGridBox->addItem(QStringLiteral("1/2 beat"), 0.5);
+        snapGridBox->addItem(QStringLiteral("1 beat"), 1.0);
+        snapGridBox->addItem(QStringLiteral("2 beats"), 2.0);
+        snapGridBox->addItem(QStringLiteral("1 bar (4)"), 4.0);
+        {
+            int best = 2;
+            double bestDiff = 1e9;
+            for (int i = 0; i < snapGridBox->count(); ++i) {
+                const double diff = std::fabs(snapGridBox->itemData(i).toDouble() - trimSnapBeats_);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = i;
+                }
+            }
+            snapGridBox->setCurrentIndex(best);
+        }
+        snapGridBox->setFixedHeight(18);
+        snapGridBox->setToolTip(QStringLiteral("BPM snap grid step for trim handles and duration buttons"));
+        ui::applyStoredStyle(snapGridBox, QStringLiteral(
+            "QComboBox{background:#151518;border:1px solid #2A2A2E;color:#D8D8DC;"
+            "font-size:10px;padding:0 4px;}QComboBox::drop-down{border:none;}"));
+        snapGridBox->setEnabled(trimBpmSnap_);
+        snapRow->addWidget(snapToggle);
+        snapRow->addWidget(snapGridBox);
+        snapRow->addStretch();
+        transport->addLayout(snapRow);
+        QObject::connect(snapToggle, &QToolButton::toggled, this,
+                         [this, snapGridBox, clip](bool on) {
+                             trimBpmSnap_ = on;
+                             snapGridBox->setEnabled(on);
+                             if (clipTrimBar_)
+                                 clipTrimBar_->setSnapGrid(
+                                     trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                                     trimBpmSnap_);
+                         });
+        QObject::connect(snapGridBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                         this, [this, snapGridBox, clip](int) {
+                             trimSnapBeats_ = snapGridBox->currentData().toDouble();
+                             if (clipTrimBar_)
+                                 clipTrimBar_->setSnapGrid(
+                                     trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
+                                     trimBpmSnap_);
+                         });
+    }
 
     // Playback start / cue start: independent from the In/Out trim window. The green marker
     // on the bar above can be dragged; these controls give exact seconds and quick actions.
@@ -13968,14 +14070,26 @@ void MainWindow::buildMediaClipPanel(
         auto* label = new QLabel(QStringLiteral("Duration"), durationWrap);
         label->setFixedWidth(64);
         ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
-        auto* valueLabel = new QLabel(secondsText(trimOut - trimIn), durationWrap);
+        const double beatSecondsAtBuild = core::clipBeatSeconds(clip, comp_.bpm);
+        auto durationText = [beatSecondsAtBuild](double seconds) {
+            if (beatSecondsAtBuild > 1e-6)
+                return QStringLiteral("%1 s \u00b7 %2 bt")
+                    .arg(seconds, 0, 'f', 2)
+                    .arg(seconds / beatSecondsAtBuild, 0, 'f', 2);
+            return QStringLiteral("%1 s").arg(seconds, 0, 'f', 2);
+        };
+        auto* valueLabel = new QLabel(durationText(trimOut - trimIn), durationWrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(56);
+        valueLabel->setFixedWidth(94);
+        valueLabel->setToolTip(QStringLiteral(
+            "Loop length in seconds and in beats at the current project BPM"));
         ui::applyStoredStyle(valueLabel, QStringLiteral("color:#E8E8EC;font-size:10px;"));
         auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
-                                    QStringLiteral("Shorter"), smallButtonStyle);
+                                    QStringLiteral("Shorter (one snap step when BPM snap is on)"),
+                                    smallButtonStyle);
         auto* plus = compactButton(durationWrap, QStringLiteral("+"),
-                                   QStringLiteral("Longer"), smallButtonStyle);
+                                   QStringLiteral("Longer (one snap step when BPM snap is on)"),
+                                   smallButtonStyle);
         auto* half = compactButton(durationWrap, QStringLiteral("/2"),
                                    QStringLiteral("Halve duration"), smallButtonStyle);
         half->setFixedSize(24, 16);
@@ -13991,9 +14105,22 @@ void MainWindow::buildMediaClipPanel(
         grid->setColumnStretch(6, 1);
         auto currentDuration = std::make_shared<double>(trimOut - trimIn);
         auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
-                              secondsText, currentDuration](double seconds) {
-            const double next =
-                std::clamp(seconds, 0.05, std::max(0.05, duration - trimIn));
+                              secondsText, currentDuration, durationText, beatSecondsAtBuild,
+                              pushEngineLoopRange](double seconds) {
+            const double maxDur = std::max(0.05, duration - trimIn);
+            double next = std::clamp(seconds, 0.05, maxDur);
+            if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6) {
+                // Keep the loop an exact number of beats: round the requested length to the
+                // nearest whole grid step from In (duration buttons step by one grid too).
+                const double gridSec = trimSnapBeats_ * beatSecondsAtBuild;
+                const double minSteps = std::max(1.0, std::ceil(0.05 / gridSec));
+                double steps = std::max(minSteps, std::round((next - trimIn) / gridSec));
+                while (steps > minSteps && trimIn + steps * gridSec > duration + 1e-9)
+                    steps -= 1.0;
+                const double snapped = trimIn + steps * gridSec;
+                if (snapped <= maxDur + 1e-9) next = snapped;
+            }
+            next = std::clamp(next, 0.05, maxDur);
             *currentDuration = std::max(0.0, next - trimIn);
             updateClipProps([next, trimIn](core::Clip& c) {
                 c.out_point = static_cast<float>(next);
@@ -14002,16 +14129,22 @@ void MainWindow::buildMediaClipPanel(
                     c.cue_point = static_cast<float>(
                         std::clamp(static_cast<double>(c.cue_point), trimIn, next));
             });
-            valueLabel->setText(secondsText(*currentDuration));
+            valueLabel->setText(durationText(*currentDuration));
             if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
+            pushEngineLoopRange(trimIn, next);
+        };
+        auto durationStep = [this, beatSecondsAtBuild]() {
+            if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6)
+                return trimSnapBeats_ * beatSecondsAtBuild;
+            return 0.5;
         };
         QObject::connect(minus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration - 0.5);
+                         [applyDuration, currentDuration, trimIn, durationStep] {
+                             applyDuration(trimIn + *currentDuration - durationStep());
                          });
         QObject::connect(plus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration + 0.5);
+                         [applyDuration, currentDuration, trimIn, durationStep] {
+                             applyDuration(trimIn + *currentDuration + durationStep());
                          });
         QObject::connect(half, &QToolButton::clicked, durationWrap,
                          [applyDuration, currentDuration, trimIn] {

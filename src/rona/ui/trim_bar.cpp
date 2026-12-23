@@ -19,7 +19,17 @@ TrimBar::TrimBar(QWidget* parent) : QWidget(parent) {
     setCursor(Qt::PointingHandCursor);
     setToolTip(QStringLiteral(
         "Drag the playhead to seek; drag In/Out to trim; drag the green Start marker to "
-        "set where playback begins"));
+        "set where playback begins. With BPM snap on, Out follows the beat grid (hold Alt "
+        "to bypass)"));
+}
+
+void TrimBar::setSnapGrid(double gridSeconds, bool enabled) {
+    const double nextGrid = std::max(0.0, gridSeconds);
+    const bool nextEnabled = enabled && nextGrid > 1e-6;
+    if (std::fabs(snapGrid_ - nextGrid) < 1e-6 && snapEnabled_ == nextEnabled) return;
+    snapGrid_ = nextGrid;
+    snapEnabled_ = nextEnabled;
+    update();
 }
 
 void TrimBar::setDuration(double seconds) {
@@ -131,6 +141,15 @@ void TrimBar::paintEvent(QPaintEvent*) {
     painter.setBrush(ui::themedColor(QColor(79, 230, 218, 40)));
     painter.drawRect(region);
 
+    // Beat grid ticks while BPM snap is active (kept sparse for very long clips).
+    if (snapEnabled_ && snapGrid_ > 1e-6 && duration_ / snapGrid_ <= 240.0) {
+        painter.setPen(QPen(ui::themedColor(QColor(255, 255, 255, 44)), 1.0));
+        for (double tick = 0.0; tick <= duration_ + 1e-6; tick += snapGrid_) {
+            const double x = xFor(tick);
+            painter.drawLine(QPointF(x, track.top() + 1.0), QPointF(x, track.top() + 6.0));
+        }
+    }
+
     // Cue markers.
     painter.setBrush(ui::themedColor("#FF9F0A"));
     for (float cue : cues_) {
@@ -216,12 +235,30 @@ void TrimBar::mousePressEvent(QMouseEvent* event) {
 void TrimBar::mouseMoveEvent(QMouseEvent* event) {
     if (drag_ == DragNone || duration_ <= 0.0) return;
     const double time = timeFor(event->position().x());
+    const bool snap = snapEnabled_ && snapGrid_ > 1e-6 &&
+                      !event->modifiers().testFlag(Qt::AltModifier);
     if (drag_ == DragIn) {
-        in_ = std::clamp(time, 0.0, out_ - 0.05);
+        double next = std::clamp(time, 0.0, std::max(0.0, out_ - 0.05));
+        if (snap) {
+            const double steps = std::round(next / snapGrid_);
+            next = std::clamp(steps * snapGrid_, 0.0, std::max(0.0, out_ - 0.05));
+        }
+        in_ = next;
         update();
         if (onRangeChanged) onRangeChanged(in_, out_, true);
     } else if (drag_ == DragOut) {
-        out_ = std::clamp(time, in_ + 0.05, duration_);
+        double next = std::clamp(time, in_ + 0.05, duration_);
+        if (snap) {
+            // Out snaps to a whole number of beat-grid steps measured from In, so the loop
+            // duration is always an exact number of beats and repeats stay on beat.
+            const double minSteps = std::max(1.0, std::ceil(0.05 / snapGrid_));
+            double steps = std::max(minSteps, std::round((next - in_) / snapGrid_));
+            while (steps > minSteps && in_ + steps * snapGrid_ > duration_ + 1e-9) steps -= 1.0;
+            const double snapped = in_ + steps * snapGrid_;
+            const double low = std::min(duration_, in_ + 0.05);
+            next = std::clamp(snapped, low, duration_);
+        }
+        out_ = next;
         update();
         if (onRangeChanged) onRangeChanged(in_, out_, false);
     } else if (drag_ == DragStart) {
