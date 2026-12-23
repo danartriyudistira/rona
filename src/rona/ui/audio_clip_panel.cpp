@@ -823,30 +823,51 @@ protected:
                 double beat = std::clamp(warpBeatAtSource(sourceFrame),
                                          warpMarkers_.front().beat,
                                          warpMarkers_.back().beat);
-                // Warp loop brackets always snap to whole beats so every loop wrap lands on
-                // the project beat grid; Alt bypass only applies to timeline sample trims.
+                // Warp loop brackets use the active BPM Snap grid: Auto snaps to the grid
+                // lines currently visible in Warp mode (marker-mapped beats); fixed grids
+                // snap to the chosen beat step. Start snaps to the grid, End snaps to whole
+                // grid steps from Start so the loop length follows the displayed grid.
+                const bool snap = snapEnabled_ && !event->modifiers().testFlag(Qt::AltModifier);
+                const double snapStep = snap ? activeSnapBeats() : 0.0;
                 if (warpDragKind_ == WarpDrag::PlayStart) {
                     const double end = warpPlayEndEffective();
-                    double startBeat = std::round(beat);
-                    if (startBeat > totalBeats - 1.0 + 1e-6)
-                        startBeat = std::floor(std::max(0.0, totalBeats - 1.0));
-                    if (startBeat >= end) startBeat = std::floor(std::max(0.0, end - 1.0));
-                    warpPlayStart_ = std::clamp(startBeat, 0.0, std::max(0.0, totalBeats - 0.05));
+                    if (snapStep > 1e-9) {
+                        double startBeat = std::round(beat / snapStep) * snapStep;
+                        const double maxStart =
+                            std::max(0.0, std::floor((totalBeats - snapStep) / snapStep + 1e-9) *
+                                              snapStep);
+                        startBeat = std::clamp(startBeat, 0.0, maxStart);
+                        if (startBeat >= end - 1e-9) {
+                            startBeat = std::max(
+                                0.0, std::floor((end - snapStep) / snapStep + 1e-9) * snapStep);
+                        }
+                        warpPlayStart_ = std::clamp(startBeat, 0.0,
+                                                    std::max(0.0, totalBeats - 0.05));
+                    } else {
+                        warpPlayStart_ = std::clamp(beat, 0.0,
+                                                    std::max(0.0, std::min(end - 0.05,
+                                                                            totalBeats - 0.05)));
+                    }
                 } else {
                     const double start = std::clamp(warpPlayStart_, 0.0, totalBeats);
-                    double steps = std::max(1.0, std::round(beat - start));
-                    const double maxWhole = std::floor(totalBeats - start + 1e-6);
-                    if (maxWhole >= 1.0) {
-                        steps = std::min(steps, maxWhole);
+                    if (snapStep > 1e-9) {
+                        double steps = std::max(1.0, std::round((beat - start) / snapStep));
+                        const double maxSteps = std::floor((totalBeats - start) / snapStep + 1e-9);
+                        if (maxSteps >= 1.0) {
+                            steps = std::min(steps, maxSteps);
+                        } else {
+                            warpPlayEnd_ = std::clamp(beat, start + 0.05, totalBeats);
+                            update();
+                            if (onWarpEdit)
+                                onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, false);
+                            event->accept();
+                            return;
+                        }
+                        warpPlayEnd_ = std::clamp(start + steps * snapStep, start + 0.05,
+                                                  totalBeats);
                     } else {
                         warpPlayEnd_ = std::clamp(beat, start + 0.05, totalBeats);
-                        update();
-                        if (onWarpEdit)
-                            onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, false);
-                        event->accept();
-                        return;
                     }
-                    warpPlayEnd_ = std::clamp(start + steps, start + 0.05, totalBeats);
                 }
                 update();
                 if (onWarpEdit) onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, false);
@@ -2180,6 +2201,10 @@ double AudioClipPanel::visibleGridBeats() const {
     return 1.0;
 }
 
+double AudioClipPanel::effectiveSnapBeats() const {
+    return snapBeats_ > 1e-9 ? snapBeats_ : visibleGridBeats();
+}
+
 void AudioClipPanel::setTrimSnap(bool enabled, double beats) {
     const double nextBeats = beats > 0.0 ? beats : 0.0;
     if (std::fabs(snapBeats_ - nextBeats) > 1e-9) snapBeats_ = nextBeats;
@@ -2676,7 +2701,23 @@ void AudioClipPanel::onCanvasCues(const std::vector<float>& cues, bool commit) {
 void AudioClipPanel::applyWarpEdit(bool commitUndo) {
     if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
     core::ClipAudioEdit updated = ctx_.clip.audio_edit;
-    fillRegionFields(updated);
+    if (updated.warp_markers.size() >= 2 && updated.warp_loop_beats > 0.0) {
+        // Warp loop edits (cycle combo, brackets, Start/End spins, BPM change) already
+        // snapped the window to the active grid; keep those exact beat bounds and derive
+        // the canonical sample trim frames from them instead of re-quantizing to whole beats.
+        const double sr = sampleRate();
+        updated.source_sample_rate = sr;
+        const int64_t total = peaks_.valid()
+                                  ? peaks_.frames
+                                  : (updated.source_frames > 0
+                                         ? updated.source_frames
+                                         : static_cast<int64_t>(std::llround(totalFrames())));
+        if (total > 0) updated.source_frames = total;
+        if (!core::audioWarpSyncTrimToWindow(updated)) fillRegionFields(updated);
+        updated.clip_length_beats = core::audioWarpPlayLen(updated);
+    } else {
+        fillRegionFields(updated);
+    }
     core::normalizeClipAudioEdit(updated);
     ctx_.clip.audio_edit = updated;
     if (updated.warp_markers.size() >= 2 && updated.warp_loop_beats > 0.0) {
@@ -2739,14 +2780,18 @@ void AudioClipPanel::onCanvasWarp(const std::vector<core::AudioWarpMarker>& mark
             if (core::audioWarpQuantizeLoopToBeats(edit)) core::audioWarpSyncTrimToWindow(edit);
         }
     } else {
-        // Trim bracket drag (or combined change): snap the window to whole beats, then
-        // reflect the same source range in the sample trim.
-        if (core::audioWarpSetWindowBeats(edit, newStart, newEnd)) {
+        // Trim bracket drag (or combined change): snap the window to the active BPM Snap
+        // grid (Auto = visible Warp grid), then reflect the same range in the sample trim.
+        const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 0.0;
+        if (snapStep > 1e-9 &&
+            core::audioWarpSetWindowBeats(edit, newStart, newEnd, snapStep)) {
             core::audioWarpSyncTrimToWindow(edit);
         } else {
             const bool whole = newStart <= 1e-4 && newEnd >= total - 1e-4;
             edit.warp_play_start = newStart;
             edit.warp_play_end = whole ? 0.0 : std::max(newStart + 0.05, newEnd);
+            edit.warp_loop_beats =
+                whole ? 0.0 : std::max(0.05, edit.warp_play_end - newStart);
             core::normalizeClipAudioEdit(edit);
             core::audioWarpSyncTrimToWindow(edit);
         }
@@ -2844,7 +2889,8 @@ void AudioClipPanel::applyWarpWindow(bool commitUndo) {
     edit.warp_enabled = true;
     const double startValue = warpStartSpin_->value();
     const double endValue = warpEndSpin_->value();
-    if (!core::audioWarpSetWindowBeats(edit, startValue, endValue)) {
+    const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+    if (!core::audioWarpSetWindowBeats(edit, startValue, endValue, snapStep)) {
         syncWarpControls();
         return;
     }
@@ -2937,8 +2983,10 @@ void AudioClipPanel::syncWarpControls() {
                 }
             }
             if (match < 0) {
+                const bool wholeBeats = std::fabs(playedBeats - std::round(playedBeats)) < 1e-6;
                 warpLoopCombo_->addItem(
-                    QStringLiteral("Custom \u00b7 %1 beat").arg(playedBeats, 0, 'f', 0),
+                    wholeBeats ? QStringLiteral("Custom \u00b7 %1 beat").arg(playedBeats, 0, 'f', 0)
+                               : QStringLiteral("Custom \u00b7 %1 bt").arg(playedBeats, 0, 'f', 2),
                     playedBeats);
                 match = warpLoopCombo_->count() - 1;
             }

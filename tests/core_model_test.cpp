@@ -5660,4 +5660,21 @@ TEST_CASE("Warp loop window quantizes to whole beats and scales with clip tempo"
     REQUIRE(edit.warp_play_start == Catch::Approx(1.0));
     REQUIRE(edit.warp_loop_beats >= 1.0);
     REQUIRE(std::fabs(edit.warp_loop_beats - std::round(edit.warp_loop_beats)) < 1e-6);
+
+    // Warp Auto snap may use fractional visible grid steps (e.g. 1/2 beat).
+    ClipAudioEdit fine;
+    fine.warp_enabled = true;
+    fine.warp_markers = {{0.0, 0.0}, {480000.0, 8.0}};
+    normalizeClipAudioEdit(fine);
+    REQUIRE(audioWarpSetWindowBeats(fine, 1.3, 4.6, 0.5));
+    REQUIRE(fine.warp_play_start == Catch::Approx(1.5));
+    REQUIRE(fine.warp_play_end == Catch::Approx(4.5));
+    REQUIRE(fine.warp_loop_beats == Catch::Approx(3.0));
+    fine.warp_play_start = 0.2;
+    fine.warp_loop_beats = 2.2;
+    fine.warp_play_end = 2.4;
+    REQUIRE(audioWarpQuantizeLoopToBeats(fine, 0.5));
+    REQUIRE(fine.warp_play_start == Catch::Approx(0.0));
+    REQUIRE(fine.warp_loop_beats == Catch::Approx(2.0));
+    REQUIRE(fine.warp_play_end == Catch::Approx(2.0));
 }

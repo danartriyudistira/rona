@@ -80,6 +80,8 @@ public:
     /// Grid step (in beats) currently drawn in the audio editor for this zoom/scroll/mode.
     /// BPM Snap "Auto" snaps to this visible grid.
     double visibleGridBeats() const;
+    /// Effective BPM Snap step (beats): explicit grid or Auto -> visible editor grid.
+    double effectiveSnapBeats() const;
 
     uint64_t currentClipId() const { return ctx_.clipId; }
 

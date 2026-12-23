@@ -18168,8 +18168,12 @@ void MainWindow::rebuildInspector() {
                     }
                 }
                 if (loopMatch < 0) {
+                    const bool wholeBeats =
+                        std::fabs(loopBeats - std::round(loopBeats)) < 1e-6;
                     warpLoop->addItem(
-                        QStringLiteral("Custom \u00b7 %1 beat").arg(loopBeats, 0, 'f', 0),
+                        wholeBeats
+                            ? QStringLiteral("Custom \u00b7 %1 beat").arg(loopBeats, 0, 'f', 0)
+                            : QStringLiteral("Custom \u00b7 %1 bt").arg(loopBeats, 0, 'f', 2),
                         loopBeats);
                     loopMatch = warpLoop->count() - 1;
                 }

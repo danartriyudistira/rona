@@ -58,7 +58,7 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 - Di Clip panel, atur `Volume`, `Sample Gain`, dan `Pan`.
 - Jika clip tidak berbunyi: cek mute layer/clip, volume `-60 dB`, device monitoring, dan
   file log audio di `%LOCALAPPDATA%\Rona\Cache\logs\audio.log`.
-- Di editor **Audio Clip**, BPM Snap memakai **Auto** sebagai default: trim In/Out men-snap ke grid yang sedang terlihat di ruler editor (mengikuti zoom/scroll). Pilih nilai tetap (1/32 beat s/d 1 bar) untuk mengunci grid. BPM Snap di panel Clip tetap memakai grid tetap terpisah.
+- Di editor **Audio Clip**, BPM Snap memakai **Auto** sebagai default: trim In/Out di mode Sample dan bracket loop di mode Warp men-snap ke grid yang sedang terlihat di ruler editor (mengikuti zoom/scroll dan peta marker warp). Pilih nilai tetap (1/32 beat s/d 1 bar) untuk mengunci grid. BPM Snap di panel Clip tetap memakai grid tetap terpisah.
 
 ## Warp & loop on-beat
 

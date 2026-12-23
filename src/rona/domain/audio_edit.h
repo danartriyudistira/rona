@@ -362,29 +362,41 @@ inline bool audioWarpSetLoopBeats(ClipAudioEdit& edit, double requestedBeats) {
     return true;
 }
 
-/// Sets an explicit warp loop window snapped to whole beats. `warp_loop_beats` becomes
-/// the exact whole-beat window length (or 0 + whole-warp sentinel when the whole warp is
-/// selected from beat 0 and fits an integer length).
-inline bool audioWarpSetWindowBeats(ClipAudioEdit& edit, double startBeat, double endBeat) {
+/// Sets an explicit warp loop window snapped to multiples of `snapBeats` (default 1.0 =
+/// whole beats). `warp_loop_beats` becomes the exact window length in beats (or 0 + the
+/// whole-warp sentinel when the whole warp is selected from beat 0).
+inline bool audioWarpSetWindowBeats(ClipAudioEdit& edit, double startBeat, double endBeat,
+                                    double snapBeats = 1.0) {
     if (edit.warp_markers.size() < 2) return false;
     const double total = edit.warp_markers.back().beat;
     if (!std::isfinite(total) || !(total > 0.05) || !std::isfinite(startBeat) ||
         !std::isfinite(endBeat))
         return false;
+    double step = (std::isfinite(snapBeats) && snapBeats > 1e-6) ? snapBeats : 1.0;
+    if (step > total) step = total;
+    const double eps = 1e-6;
+    auto floorStep = [step](double value) {
+        return std::floor(value / step + 1e-9) * step;
+    };
+    auto roundStep = [step](double value) { return std::round(value / step) * step; };
     edit.warp_beats = total;
-    double start = std::round(std::clamp(startBeat, 0.0, total));
-    if (start > total - 1.0 + 1e-6)
-        start = std::max(0.0, std::floor(total - 1.0));
-    double end = std::round(std::clamp(endBeat, 0.0, total));
-    if (end > total) end = std::floor(total);
-    if (end <= start + 1e-6) end = std::min(total, start + 1.0);
-    if (end - start < 1.0 - 1e-6) {
-        // Not enough room for a whole beat: treat as whole warp (legacy path).
-        edit.warp_play_start = 0.0;
-        edit.warp_play_end = 0.0;
-        edit.warp_loop_beats = 0.0;
-        normalizeClipAudioEdit(edit);
-        return true;
+    double start = roundStep(std::clamp(startBeat, 0.0, total));
+    if (start > total - step + eps) start = std::max(0.0, floorStep(total - step));
+    double end = roundStep(std::clamp(endBeat, 0.0, total));
+    const double maxEnd = floorStep(total);
+    if (end > maxEnd + eps) end = maxEnd;
+    if (end <= start + eps) end = std::min(total, start + step);
+    if (end - start < step - eps) {
+        if (start > eps) {
+            start = std::max(0.0, start - step);
+            end = std::min(total, start + step);
+        } else {
+            edit.warp_play_start = 0.0;
+            edit.warp_play_end = 0.0;
+            edit.warp_loop_beats = 0.0;
+            normalizeClipAudioEdit(edit);
+            return true;
+        }
     }
     const bool whole = start <= 1e-4 && end >= total - 1e-3;
     edit.warp_play_start = whole ? 0.0 : start;
@@ -399,24 +411,31 @@ inline bool audioWarpSetWindowBeats(ClipAudioEdit& edit, double startBeat, doubl
     return true;
 }
 
-/// Re-quantizes an explicit warp loop window to whole beats (start snapped, length
-/// rounded down to whole beats, clamped to the marker total). No-op for legacy whole-warp
-/// windows (warp_loop_beats == 0) so old projects keep their exact source range.
-inline bool audioWarpQuantizeLoopToBeats(ClipAudioEdit& edit) {
+/// Re-quantizes an explicit warp loop window to multiples of `snapBeats` (default whole
+/// beats): start snapped, length rounded down to whole grid steps, clamped to the marker
+/// total. No-op for legacy whole-warp windows (warp_loop_beats == 0).
+inline bool audioWarpQuantizeLoopToBeats(ClipAudioEdit& edit, double snapBeats = 1.0) {
     if (edit.warp_markers.size() < 2) return false;
     if (!(edit.warp_loop_beats > 0.0)) return false;
     const double total = edit.warp_markers.back().beat;
     if (!(total > 0.05)) return false;
-    double start = std::round(std::clamp(edit.warp_play_start, 0.0, total));
-    if (start > total - 1.0 + 1e-6) start = std::max(0.0, std::floor(total - 1.0));
+    double step = (std::isfinite(snapBeats) && snapBeats > 1e-6) ? snapBeats : 1.0;
+    if (step > total) step = total;
+    const double eps = 1e-6;
+    auto floorStep = [step](double value) {
+        return std::floor(value / step + 1e-9) * step;
+    };
+    auto roundStep = [step](double value) { return std::round(value / step) * step; };
+    double start = roundStep(std::clamp(edit.warp_play_start, 0.0, total));
+    if (start > total - step + eps) start = std::max(0.0, floorStep(total - step));
     double available = total - start;
-    if (available < 1.0 - 1e-6) {
-        start = std::max(0.0, std::floor(total - 1.0));
+    if (available < step - eps) {
+        start = std::max(0.0, floorStep(total - step));
         available = total - start;
     }
-    if (available < 1.0 - 1e-6) return false;
-    const double loop = std::floor(std::min(edit.warp_loop_beats, available) + 1e-6);
-    if (!(loop >= 1.0)) return false;
+    if (available < step - eps) return false;
+    const double loop = floorStep(std::min(edit.warp_loop_beats, available) + 1e-9);
+    if (!(loop >= step - eps)) return false;
     edit.warp_play_start = start;
     edit.warp_loop_beats = loop;
     edit.warp_play_end = std::min(total, start + loop);
