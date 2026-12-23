@@ -6280,8 +6280,15 @@ void MainWindow::rebuildGrid() {
                 // trigger() already selects the cell and updates/restarts the preview once;
                 // calling setPreview() again bumped the preview generation twice and made
                 // the preview tear down and remount (a visible blink) on every click.
-                if (hasClip) trigger(layer, c);
-                else selectCell(layer, c);
+                if (hasClip) {
+                    trigger(layer, c);
+                } else {
+                    // Clicking an empty slot ejects the layer, matching a column trigger on
+                    // an empty cell (Resolume behaviour). trigger() clears the layer runtime,
+                    // cancels pending launches and takes the program in Studio mode.
+                    selectCell(layer, c);
+                    trigger(layer, c);
+                }
             });
             connect(cell, &ClipCell::triggerPressed, this, [this, layer, c] {
                 core::TriggerStyle style = core::TriggerStyle::Normal;
@@ -9240,6 +9247,9 @@ void MainWindow::syncAudioEngine() {
         int layerIndex = -1;
         bool routeToLayerFx = false;
         int directOutputPair = -1;
+        /// Compiled media.audio lane for split ClipGraphs, computed once per tick.
+        bool hasGraphAudio = false;
+        syntetika::media::MediaLaneConfig graphAudioLane;
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -9335,7 +9345,8 @@ void MainWindow::syncAudioEngine() {
                      gain.audio * core::sampleGainLinear(slot->sample_gain_db);
                  float pendingPan = gain.pan;
                  syntetika::media::MediaLaneConfig audioLane;
-                 if (core::clipGraphAudioLane(*slot, comp_.bpm, audioLane)) {
+                 const bool hasGraphAudio = core::clipGraphAudioLane(*slot, comp_.bpm, audioLane);
+                 if (hasGraphAudio) {
                      // Split ClipGraph: apply the media.audio node's own clip gain/pan
                      // (layer/bus/master gains from layerGain stay untouched).
                      const float mirrorClipGain =
@@ -9348,8 +9359,17 @@ void MainWindow::syncAudioEngine() {
                          core::sampleGainLinear(audioLane.sampleGainDb);
                      pendingPan = std::clamp(gain.pan - slot->pan + audioLane.pan, -1.0f, 1.0f);
                  }
-                 pending.push_back({&*slot, generation, pendingVolume, pendingPan,
-                                    static_cast<int>(l), layerHasActiveFx, directPair});
+                 Pending entry;
+                 entry.clip = &*slot;
+                 entry.generation = generation;
+                 entry.volume = pendingVolume;
+                 entry.pan = pendingPan;
+                 entry.layerIndex = static_cast<int>(l);
+                 entry.routeToLayerFx = layerHasActiveFx;
+                 entry.directOutputPair = directPair;
+                 entry.hasGraphAudio = hasGraphAudio;
+                 entry.graphAudioLane = std::move(audioLane);
+                 pending.push_back(std::move(entry));
             }
         }
         // A selected preview-only warped video clip needs the engine clock too so its
@@ -9627,9 +9647,9 @@ void MainWindow::syncAudioEngine() {
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        syntetika::media::MediaLaneConfig graphAudioLane;
+        const syntetika::media::MediaLaneConfig& graphAudioLane = item.graphAudioLane;
         const bool splitGraph = core::clipHasSplitMediaGraph(*item.clip);
-        const bool hasGraphAudioLane = splitGraph && core::clipGraphAudioLane(*item.clip, comp_.bpm, graphAudioLane);
+        const bool hasGraphAudioLane = splitGraph && item.hasGraphAudio;
         if (splitGraph && !hasGraphAudioLane) continue; // muted or video-only split graph
         spec.path = hasGraphAudioLane ? graphAudioLane.asset.path
                                       : core::clipPlaybackAudioFile(*item.clip);
@@ -9717,6 +9737,7 @@ void MainWindow::syncAudioEngine() {
             spec.avOffsetMs = static_cast<int>(std::lround(graphAudioLane.avOffsetMs));
             spec.clockMode = static_cast<int>(
                 syntetika::media::clockModeFor(policy.play_mode));
+            spec.startDelaySeconds = std::max(0.0, graphAudioLane.offsetSeconds);
         }
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
@@ -12203,6 +12224,28 @@ void MainWindow::openNodeEditor(int layer, int column) {
     editor->setAttribute(Qt::WA_DeleteOnClose);
     nodeEditor_ = editor;
     nodeEditorClipId_ = clipId;
+    editor->setMediaPreviewProvider([this, clipId](const std::string& asset, bool audio) {
+        if (asset.empty()) return QImage();
+        if (audio) {
+            const QString name = QFileInfo(QString::fromStdString(asset)).fileName();
+            const QColor waveColor = ui::themedColor("#D8D8DE");
+            return waveformPixmap(name, 160, 90, waveColor).toImage();
+        }
+        const auto thumb = thumbs_.find(clipId);
+        if (thumb != thumbs_.end() && !thumb->second.isNull())
+            return thumb->second.toImage();
+        QImage fallback(160, 90, QImage::Format_ARGB32_Premultiplied);
+        fallback.fill(ui::themedColor("#101314"));
+        QPainter painter(&fallback);
+        painter.setPen(ui::themedColor("#8A9097"));
+        QFont font = painter.font();
+        font.setPixelSize(10);
+        painter.setFont(font);
+        painter.drawText(fallback.rect().adjusted(6, 6, -6, -6),
+                         Qt::AlignCenter | Qt::TextWordWrap,
+                         QFileInfo(QString::fromStdString(asset)).fileName());
+        return fallback;
+    });
     if (!clipGraphMode) {
         editor->setOnOutputChanged(
             [this, clipId](int width, int height, const QString& format) {
