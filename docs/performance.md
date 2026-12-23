@@ -1,0 +1,210 @@
+# RONA Performance Benchmark & Workload Analysis Framework
+
+Dokumen ini menjelaskan kerangka benchmark RONA, daftar beban kerja tiap modul, budget
+evaluasi, dan hasil baseline pengukuran.
+
+## 1. Ringkasan framework
+
+Framework terdiri dari tiga lapisan:
+
+| Lapisan | Lokasi | Fungsi |
+|---|---|---|
+| Telemetry runtime | `src/rona/platform/perf_metrics.{h,cpp}` | Merekam waktu per operasi di UI, render video, node graph, dan audio engine. Aktif hanya jika `RONA_PERF`, `RONA_PERF_LOG`, atau `RONA_PERF_HUD` diset. |
+| Headless micro-benchmark | `benchmarks/rona_bench.cpp` (target CMake `rona-bench`) | Mengukur modul deterministik tanpa Qt/OBS: domain, node graph compile, MIDI sequencer, audio DSP (Bungee/FFT/peaks/tempo/warp), media transport, HAP args, model JSON. |
+| Live benchmark orchestrator | `scripts/benchmark.ps1` | Menjalankan `rona-bench.exe`, lalu menjalankan `rona.exe` dengan `RONA_PERF=1`, mentrigger clip lewat MCP lokal, menangkap log `rona-perf`, menghitung statistik (p50/p95/max), mengevaluasi budget, dan menyimpan JSON. |
+| Evaluasi baseline | dokumen ini | Daftar beban modul, budget, hasil pengukuran, dan temuan bottleneck. |
+
+Output JSON (`artifacts/benchmarks/benchmark-<timestamp>.json`, schema `rona-benchmark/1`):
+
+```json
+{
+  "schema": "rona-benchmark/1",
+  "gitCommit": "...",
+  "host": { "cpu": "...", "cores": 4, "threads": 8, "ramGb": 15.7, "gpu": "...", "os": "..." },
+  "micro": { "schema": "rona-bench/1", "results": [ { "id": "audio.bungee_1.0x", "medianMs": 72.5, "p95Ms": 73.9 } ] },
+  "live": {
+    "project": "Rona Demo.rona", "measuredFps": 19.8, "framesDelta": 238,
+    "metrics": { "ui": { "p50": 0.70, "p95": 8.30, "max": 150.79 }, "audio": { "p50": 0.40, "p95": 1.06, "max": 1.43 } },
+    "nodes": { "particle_render": { "p50": 27.8, "p95": 31.9, "max": 32.82 } }
+  },
+  "evaluation": { "overall": "FAIL", "checks": [ { "metric": "node", "p95Ms": 32.84, "budgetMs": 8.0, "status": "FAIL" } ] }
+}
+```
+
+### Cara menjalankan
+
+```powershell
+# 1. Build target aplikasi + benchmark headless
+cmake --build build-release --target rona rona-tests rona-bench
+
+# 2. Micro + live benchmark (default project demo)
+.\scripts\benchmark.ps1 -Exe build-release\bin\64bit\rona.exe `
+  -MicroExe build-release\bin\64bit\rona-bench.exe -DurationSec 12
+
+# 3. Skenario node visual / node audio
+.\scripts\benchmark.ps1 -Exe build-release\bin\64bit\rona.exe -SkipMicro `
+  -Project library\projects\sparks-particles.rona -DurationSec 10
+.\scripts\benchmark.ps1 -Exe build-release\bin\64bit\rona.exe -SkipMicro `
+  -Project library\nodes\audio\instrument\bassline_generator\demo.rona -DurationSec 10
+```
+
+`scripts/benchmark.ps1` menjalankan aplikasi dengan environment:
+`RONA_PERF=1`, `RONA_PERF_LOG=1`, `RONA_NO_SPLASH=1`, `RONA_AUTOSAVE_DISABLE=1`,
+`RONA_CACHE_DIR=<temp>` dan port MCP acak. Setelah aplikasi siap, script memanggil
+`video.set_output`, `composition.trigger` untuk layer 0..3 column 0, menunggu durasi uji,
+mengambil `video.status` sebelum/sesudah, lalu menutup aplikasi dan mem-parse log
+`rona-perf`.
+
+### Metrik runtime (`perf_metrics`)
+
+| Metrik | Arti | Sumber |
+|---|---|---|
+| `ui` | Waktu satu tick UI Qt (main thread) | `MainWindow::tick` -> `UiTick` |
+| `frame` | Interval antar frame render komposisi | `composition_source.cpp` -> `VideoFrameInterval` |
+| `fps` | FPS dari interval frame (p50) | diturunkan dari `frame` |
+| `drops` | Counter kumulatif frame yang melewati 1.5x frame budget | `addFrameDrop` |
+| `comp` | Waktu compositing scene OBS (D3D11) | `VideoComposition` |
+| `prev` | Waktu render preview monitor | `VideoPreview` |
+| `node` | Waktu render seluruh graph node visual | `VideoNodeRender` |
+| `upload` | Waktu upload tekstur hasil node graph ke GPU | `VideoTextureUpload` |
+| `audio` | Waktu proses satu blok audio 512 frame @48 kHz (~10.67 ms deadline) | `AudioEngineBlock` |
+| `nodeaudio` | Waktu render audio node graph per blok | `AudioNodeBlock` |
+| `wake` | Keterlambatan wake-up thread audio | `AudioWakeLate` |
+| `xrun` | Jumlah audio block yang melewati deadline | `addAudioXrun` |
+| `lat` | Estimasi latency output audio (ms) | `AudioEngine::estimatedOutputLatencyMs` |
+| `peak`/`rms` | Level audio output | `updateAudioLevels` |
+| `[node]` | p50/p95/max per tipe node (`NodeScopedTimer`) | node_graph_source.cpp |
+
+### Budget evaluasi (default framework)
+
+| Metrik | Budget p95 | Alasan |
+|---|---:|---|
+| `ui` | <= 5 ms | Tick UI harus selesai jauh di bawah frame 16.7 ms; p95 > 7.5 ms dianggap FAIL oleh script. |
+| `audio` | <= 3.2 ms | <= 30% deadline blok 512 frame @48 kHz (10.67 ms). |
+| `nodeaudio` | <= 3.2 ms | Sama dengan audio engine; xrun harus 0. |
+| `xrun` | 0 | Tidak boleh ada underrun audio. |
+| `wake` | <= 3 ms | Jitter wake-up audio rendah. |
+| `comp` | <= 8 ms | Sisakan budget untuk node/upload pada target 60 fps 1080p. |
+| `node` | <= 8 ms | Render graph node visual per frame. |
+| `upload` | <= 4 ms | Upload tekstur GPU per frame. |
+| `frame` | <= 20 ms | Target 60 fps (16.7 ms) dengan toleransi awal. |
+| Micro `audio.bungee_*` | <= 250 ms / 5 s audio | Realtime factor >= 20x per voice. |
+| Micro `audio.warp_cache_4s` | <= 300 ms | Warp cache 4 s selesai jauh di bawah 1 s. |
+| Micro `audio.fft_5s` | <= 20 ms | Beban FFT real-time rendah. |
+| Micro `audio.tempo_analysis_30s` | <= 100 ms | Analisis offline tidak mengganggu live. |
+| Micro `media.clip_runtime_10s` | <= 0.1 ms | Transport headless sangat ringan. |
+| Micro `nodes.compile_graph` (2000x) | <= 20 ms | Compile graph saat edit tidak boleh stall UI. |
+| Micro `midi.sequencer_eval` (20kx) | <= 10 ms | Control-rate MIDI murah. |
+| Micro `core.model_json_roundtrip` (20x) | <= 50 ms | Snapshot undo/JSON tidak berat. |
+
+Script memberi status `PASS` (<= budget), `WARN` (<= 1.5x budget), `FAIL` (> 1.5x budget)
+untuk metrik live yang ada.
+
+## 2. Daftar beban tiap modul
+
+| Modul | Path / area | Beban utama | Thread / pemicu | Diukur dengan | Budget | Baseline (i5-10310U) |
+|---|---|---|---|---|---|---|
+| UI / Qt | `src/rona/ui/*`, `main_window.cpp` | tick 30 Hz, rebuild inspector, refresh grid, repaint waveform/canvas, dialog | UI thread | `ui` (live) | p95 <= 5 ms | Demo p50 0.70 / p95 8.30 ms (max 150.79); sparks 0.12/5.23; bassline 0.12/2.71 |
+| Video compositing | `engine/composition_source.cpp` | compositing layer D3D11, transition, effects per frame | OBS graphics thread | `comp`, `prev` | p95 <= 8 ms | Demo 1.17/5.64; sparks 24.84/36.15; bassline 18.11/20.14 |
+| Node graph visual | `nodes/runtime/node_graph_source.cpp`, `src/nodes/modules/visual/*` | evaluasi node visual (generator/effect/particle/typography) per frame | OBS graphics thread | `node`, `[node]` | p95 <= 8 ms | Sparks 28.74/32.84; `particle_render` 27.8/31.9; bassline 16.53/17.76; `audio_ribbon` 16.52/17.70 |
+| Texture upload node | `node_graph_source.cpp` | update/upload surface GPU | OBS graphics thread | `upload` | p95 <= 4 ms | Sparks 2.84/4.15; bassline 1.90/2.54 |
+| Audio engine | `engine/audio_engine.cpp`, `audio_stretch.cpp` | mixing 512 frame, voice stretch Bungee, gain/pan/bus, FFT | audio thread + worker | `audio`, `wake`, `xrun` | p95 <= 3.2 ms, xrun 0 | Demo 0.40/1.06; sparks 0.07/0.22; bassline 0.37/0.63; xrun 0 semua |
+| Audio node graph | `node_graph_source.cpp` audio producer, `nodes/modules/audio/*` | instrument/drum/bassline/MIDI ke audio block | audio callback | `nodeaudio`, `[node]` | p95 <= 3.2 ms, xrun 0 | Bassline 0.27/0.53 ms; `audio_ribbon` 16.5 ms (visual node) |
+| MIDI sequencer | `nodes/modules/midi/*` | evaluasi tick range, voice scheduling, CC | control/audio tick | micro `midi.sequencer_eval` | 20k <= 10 ms | 3.46 ms (20k eval ranges) |
+| Audio DSP offline | `media/audio_warp.cpp`, `audio_stretch.cpp`, `audio_fft.cpp`, `audio_peaks.cpp`, `audio_analysis.cpp` | render warp cache, stretch, FFT, peaks, tempo/transient analysis | worker thread | micro audio.* | lihat tabel | Bungee 0.5x/1x/2x: 92.5/72.5/96.7 ms per 5 s audio; warp 4 s: 143 ms; FFT 5 s: 3.75 ms; peaks 30 s: 5.30 ms; tempo 30 s: 5.17 ms |
+| Media transport core | `src/syntetika/media/clip_runtime.cpp` | advance clock, lane snapshot, trim/warp policy | UI/engine | micro `media.clip_runtime_10s` | <= 0.1 ms per 10 s simulasi 8 lane | 0.006 ms |
+| Domain & model | `src/rona/domain/*`, `project/project.cpp`, `model.cpp` | modulation eval, transform rect, JSON serialize/deserialize, undo snapshot | UI/render | micro domain.*, core.model_json_roundtrip | modulation 100k <= 10 ms; transform 100k <= 10 ms; JSON 20x <= 50 ms | 2.75 / 3.24 / 26.32 ms |
+| Node registry & compile | `nodes/core/node_graph.cpp`, `node_registry.cpp` | compile graph, lookup spec node | UI edit/node graph init | micro nodes.* | 2000 compile <= 20 ms; 100k lookup <= 10 ms | 6.67 / 4.81 ms |
+| HAP / media converter | `media/hap_convert.cpp`, `syntetika/media/hap_transcode.cpp` | arg builder, spawn FFmpeg, progress parse | UI + child process | micro `media.hap_args_builder` + manual convert | 100k build <= 150 ms | 111.4 ms / 100k (~1.1 us per build); konversi aktual tergantung disk/CPU |
+| Project / package IO | `project/project.cpp` (miniz), autosave | zip/unzip media + JSON + thumbnail saat save/open | UI/background | smoke load/save, ukuran project | tidak boleh stall UI > 1 frame | belum diukur terpisah di live log; demo 30 MB load lolos smoke; paket media besar memperlambat load |
+| Control surfaces / platform | `platform/midi_input`, `external_control`, `dashboard_server`, `resolume_link`, `mcp_server` | poll MIDI tiap 2 s, dashboard refresh <= 12.5 Hz, OSC/MCP lokal | UI/platform thread | masuk `ui` + smoke/MCP | p95 <= 5 ms | terlipat di `ui` (p50 < 0.7 ms saat idle) |
+| Decode video/audio | OBS `obs-ffmpeg`, `media/media_source.cpp` | decode video (HAP intra-frame / H.264), AAC/PCM decode | decoder thread per source | tidak ada metrik khusus; terlihat di `frame`, `comp`, `audio` | no sustained drop/xrun | Demo 3 layer: comp ringan (p95 5.64 ms) tetapi frame interval 66 ms di rig uji; bottleneck di frame/output, bukan decode CPU audio |
+
+Catatan: `drops` pada log adalah counter kumulatif sejak start; evaluasi sebaiknya memakai
+selisih `drops` antar sampel atau `frame` interval. `prev` 0 pada baseline karena preview
+monitor tidak dirender terpisah saat jendela/context uji; `upload/node` 0 pada demo karena
+tidak ada node graph visual yang aktif.
+
+## 3. Hasil baseline (24 Des 2026)
+
+Lingkungan: Intel Core i5-10310U (4 core / 8 thread), RAM 15.7 GB, Intel UHD Graphics,
+Windows 11 Pro, build `Release` 0.1.0, aplikasi jendela desktop dengan output/Spout
+diaktifkan dan project demo bersih dari git HEAD.
+
+### Headless micro (`rona-bench.exe`)
+
+| Case | Modul | Unit | Median | p95 | Ops/s |
+|---|---|---|---:|---:|---:|
+| domain.modulation_eval | domain | 100k evals | 2.75 ms | 5.63 ms | 363.6 |
+| domain.transform_rect | domain | 100k rects | 3.24 ms | 3.29 ms | 308.4 |
+| nodes.compile_graph | nodes | 2000 compiles | 6.67 ms | 6.92 ms | 149.8 |
+| nodes.spec_lookup | nodes | 100k lookups | 4.81 ms | 4.83 ms | 208.1 |
+| midi.sequencer_eval | midi | 20k eval ranges | 3.46 ms | 3.50 ms | 289.5 |
+| audio.fft_5s | audio | 5 s audio blocks | 3.75 ms | 3.84 ms | 266.9 |
+| audio.bungee_0.5x | audio | 5 s audio blocks | 92.45 ms | 93.89 ms | 10.8 |
+| audio.bungee_1.0x | audio | 5 s audio blocks | 72.51 ms | 73.92 ms | 13.8 |
+| audio.bungee_2.0x | audio | 5 s audio blocks | 96.70 ms | 98.29 ms | 10.3 |
+| audio.peaks_30s | audio | 30 s PCM | 5.30 ms | 6.10 ms | 188.8 |
+| audio.tempo_analysis_30s | audio | 30 s PCM | 5.17 ms | 5.17 ms | 193.6 |
+| audio.warp_cache_4s | audio | 4 s warp cache | 143.17 ms | 143.17 ms | 7.0 |
+| media.clip_runtime_10s | media | 10 s @ 60 Hz, 8 lanes | 0.006 ms | 0.006 ms | 161290.3 |
+| media.hap_args_builder | media | 100k builds | 111.44 ms | 111.99 ms | 9.0 |
+| core.model_json_roundtrip | core | 20 roundtrips | 26.32 ms | 26.53 ms | 38.0 |
+
+Realtime factor yang bisa dibaca: Bungee ~54-69x realtime per voice (5 s audio selesai
+72-97 ms), warp cache 4 s selesai ~143 ms (~28x realtime), FFT 5 s 3.75 ms (>1300x).
+
+### Live runtime (3 skenario)
+
+| Skenario | frames / fps | `ui` p50/p95 | `comp` p50/p95 | `node` p50/p95 | `upload` p95 | `audio` p50/p95 | `nodeaudio` p95 | `wake` p95 | `xrun` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Demo AV (3 layer, 12 s) | 238 / 19.8 | 0.70 / 8.30 | 1.17 / 5.64 | 0 | 0 | 0.40 / 1.06 | 0 | 2.21 | 0 |
+| Sparks particles (10 s) | 177 / 17.7 | 0.12 / 5.23 | 24.84 / 36.15 | 28.74 / 32.84 | 4.15 | 0.07 / 0.22 | 0 | 1.99 | 0 |
+| Bassline node audio (10 s) | 295 / 29.5 | 0.12 / 2.71 | 18.11 / 20.14 | 16.53 / 17.76 | 2.54 | 0.37 / 0.63 | 0.53 | 1.96 | 0 |
+
+Semua nilai waktu dalam milidetik. Per-node teratas:
+
+- `particle_render`: p50 27.8 / p95 31.9 ms (sparks) -> **FAIL** budget node.
+- `audio_ribbon`: p50 16.52 / p95 17.70 ms (bassline) -> **FAIL** budget node.
+
+## 4. Analisa & evaluasi baseline
+
+**Sehat / headroom besar**
+- Audio engine dan audio node graph sangat ringan: p95 < 1.1 ms vs deadline 10.67 ms,
+  `xrun=0` di semua skenario. Bungee dan warp cache punya headroom realtime besar.
+- Domain, MIDI sequencer, node compile, model JSON, media transport, HAP arg builder
+  semuanya jauh di bawah budget micro.
+- UI idle tick konsisten < 0.7 ms p50.
+
+**Bottleneck utama (FAIL/WARN)**
+1. **Node visual berat**: `particle_render` ~32 ms p95 dan `audio_ribbon` ~17.7 ms p95
+   melebihi budget 8 ms; akibatnya `comp` ikut naik (20-36 ms) dan frame turun ke ~18-30 fps.
+   Rekomendasi: turunkan jumlah partikel/resolusi node, cache hasil static, atau batasi
+   jumlah layer node visual aktif; target p95 node <= 8 ms.
+2. **Frame interval / drops**: live benchmark rig uji mencatat `frame` p95 33-67 ms
+   (fps 17-30) saat output/Spout aktif. Ini adalah sinyal utama untuk tuning render/output;
+   perlu dibandingkan dengan output monitor biasa dan profiling GPU (RenderDoc/PIX) untuk
+   memisahkan biaya node graph vs output/Spout.
+3. **UI tick spikes**: demo `ui` p95 8.30 ms dan max sesaat 150 ms (kemungkinan saat startup
+   / rebuild panel / load); p50 tetap < 1 ms. Rekomendasi: jaga rebuild inspector tetap
+   lazy/debounced (sudah dilakukan sebagian) dan hindari pekerjaan berat di handler kontrol.
+4. **Composition cost**: `comp` > 8 ms pada sparks/bassline karena node graph visual; setelah
+   node dioptimalkan, ukur ulang dengan project yang sama untuk melihat penurunan `comp`.
+
+## 5. Cara memperluas framework
+
+1. **Tambah metrik runtime**: tambahkan nilai di `rona::perf::Metric`, nama di
+   `metricName()`, lalu bungkus operasi dengan `perf::ScopedTimer` atau panggil
+   `perf::perf().record(...)`. Tambahkan field ke `Snapshot`, `logIfDue()`, dan
+   `hudLine()` bila perlu.
+2. **Node baru**: `NodeScopedTimer` di `node_graph_source.cpp` sudah otomatis merekam
+   `[node]` p50/p95/max; tidak perlu perubahan framework untuk node visual/audio.
+3. **Tambah micro-benchmark**: tambahkan `results.push_back(measure(...))` di
+   `benchmarks/rona_bench.cpp` dengan `id` berformat `<modul>.<nama>`, tentukan unit dan
+   budget di dokumen ini.
+4. **Tambah skenario live**: jalankan `scripts/benchmark.ps1 -Project <file.rona>
+   -DurationSec <detik>`; script memakai trigger layer 0..3 column 0. Untuk skenario
+   khusus, tambahkan urutan MCP di blok trigger script dan simpan hasil JSON sebagai
+   pembanding baseline.
+5. **Analisa tren**: bandingkan `medianMs`/`p95Ms` micro dan metrik live antar commit
+   (`gitCommit` ada di JSON). Fokus pada regresi p95 dan xrun/drops, bukan hanya rata-rata.

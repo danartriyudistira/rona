@@ -327,6 +327,10 @@ add_executable(rona-tests
 target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
 target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 
+# Headless micro-benchmark for module load analysis (see docs/performance.md).
+add_executable(rona-bench benchmarks/rona_bench.cpp)
+target_link_libraries(rona-bench PRIVATE rona-core rona-audio)
+
 enable_testing()
 add_test(NAME core-tests COMMAND rona-tests)
 add_test(NAME framework-boundaries

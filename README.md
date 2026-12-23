@@ -87,6 +87,8 @@ belum ditandatangani secara digital.
 
 Panduan lengkap: [docs/user-guide.md](docs/user-guide.md).
 
+Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
+
 ## Shortcut penting
 
 | Aksi | Shortcut |
