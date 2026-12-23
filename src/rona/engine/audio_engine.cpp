@@ -73,6 +73,7 @@ struct Voice {
     float pan = 0.0f;
 
     double lastProduced = 0.0; ///< monotonic seconds of the last audible block
+    double delayRemaining = 0.0; ///< per-trigger silence before the voice clock starts
     bool endedReported = false; ///< latched once the clock reaches the end
     float lastPeak = 0.0f;
     bool primed = false;
@@ -965,6 +966,18 @@ private:
 
             updateClock(*voice, spec, blockSeconds);
 
+            // Lane start delay (media.audio offset_seconds): hold both the clock and the
+            // voice silent until the delay elapses, so the lane enters at its offset while
+            // the video/clip transport has already been running.
+            if (voice->delayRemaining > 0.0) {
+                if (voice->clock.rate > 0.0)
+                    voice->delayRemaining =
+                        std::max(0.0, voice->delayRemaining - blockSeconds);
+                voice->lastProduced = 0.0;
+                voice->lastPeak = 0.0;
+                continue;
+            }
+
             // A paused/frozen playhead must be silent: at rate 0 the granular stretcher
             // would repeat one grain forever, which sounds like a continuous tone.
             if (voice->clock.velocity() == 0.0) {
@@ -1300,15 +1313,25 @@ private:
 
         double seekTo = 0.0;
         const bool seekRequested = takeSeek(voice.clipId, seekTo);
-        if (!voice.primed || voice.generation != spec.generation || seekRequested) {
+        const bool newTrigger = !voice.primed || voice.generation != spec.generation;
+        if (newTrigger || seekRequested) {
             const double target = seekRequested ? seekTo : spec.position;
             voice.generation = spec.generation;
             voice.clock.seek(target);
             voice.endedReported = false;
+            voice.delayRemaining =
+                newTrigger ? std::max(0.0, spec.startDelaySeconds) : 0.0;
             voice.stretch->setRate(voice.clock.velocity());
             voice.stretch->setPitch(spec.pitch);
             voice.stretch->seek(target);
             voice.primed = true;
+            voice.blockStart = voice.clock.position;
+            return;
+        }
+        if (voice.delayRemaining > 0.0) {
+            // Delay block: hold the playhead so playback begins at the lane's start position.
+            voice.stretch->setRate(voice.clock.velocity());
+            voice.stretch->setPitch(spec.pitch);
             voice.blockStart = voice.clock.position;
             return;
         }

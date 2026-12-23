@@ -30,6 +30,8 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFile>
@@ -43,6 +45,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSvgRenderer>
@@ -66,6 +69,7 @@
 #include <QToolButton>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -868,6 +872,7 @@ public:
     QPointF toGraph(const QPoint& screen) const {
         return (QPointF(screen) - pan_) / zoom_;
     }
+    QPointF graphPositionAt(const QPoint& localScreen) const { return toGraph(localScreen); }
     QPointF toScreen(const QPointF& graph) const { return graph * zoom_ + pan_; }
     QTransform viewTransform() const {
         QTransform transform;
@@ -5421,6 +5426,7 @@ private:
 NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Rona Nodes"));
+    setAcceptDrops(true);
     // Application-wide filter: see eventFilter, Ctrl+Shift+Z must work from any child.
     qApp->installEventFilter(this);
     setMinimumSize(760, 520);
@@ -6484,6 +6490,102 @@ void NodeEditorWindow::closeEvent(QCloseEvent* event) {
     // Persist pan/zoom with the patch even when the user closes without touching a node.
     if (canvas_) canvas_->saveViewport();
     QDialog::closeEvent(event);
+}
+
+void NodeEditorWindow::dragEnterEvent(QDragEnterEvent* event) {
+    if (event->mimeData() && event->mimeData()->hasUrls()) {
+        for (const QUrl& url : event->mimeData()->urls()) {
+            if (url.isLocalFile() && !url.toLocalFile().isEmpty()) {
+                event->acceptProposedAction();
+                return;
+            }
+        }
+    }
+    QDialog::dragEnterEvent(event);
+}
+
+void NodeEditorWindow::dropEvent(QDropEvent* event) {
+    if (!canvas_ || !event->mimeData() || !event->mimeData()->hasUrls()) {
+        QDialog::dropEvent(event);
+        return;
+    }
+    const QPoint canvasPos = canvas_->mapFrom(this, event->position().toPoint());
+    const QPointF dropAt = canvas_->graphPositionAt(canvasPos);
+    int placed = 0;
+    uint32_t lastId = 0;
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) continue;
+        const QString path = url.toLocalFile();
+        if (path.isEmpty()) continue;
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        static const QStringList kAudioExt = {
+            QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("ogg"),
+            QStringLiteral("aac"), QStringLiteral("flac"), QStringLiteral("m4a"),
+            QStringLiteral("opus"), QStringLiteral("wma"), QStringLiteral("aiff")};
+        const bool audio = kAudioExt.contains(suffix);
+        const QString type = audio ? QStringLiteral("media.audio") : QStringLiteral("media.video");
+        const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
+        if (!spec) continue;
+
+        core::NodeGraphNode node;
+        node.id = canvas_->graph().nextNodeId();
+        node.type = type.toStdString();
+        node.width = static_cast<float>(defaultNodeWidth(node.type));
+        node.height = static_cast<float>(defaultNodeHeight(node.type));
+        node.x = static_cast<float>(dropAt.x() + placed * 36.0);
+        node.y = static_cast<float>(dropAt.y() + placed * 28.0);
+        node.params = core::defaultParams(*spec);
+        node.params["asset"] = path.toStdString();
+        node.data = core::json{{"source",
+                                core::json{{"type", "obs"},
+                                           {"id", "ffmpeg_source"},
+                                           {"settings",
+                                            core::json{{"is_local_file", true},
+                                                       {"local_file", path.toStdString()},
+                                                       {"looping", true},
+                                                       {"clear_on_media_end", false}}}}}};
+        const uint32_t id = node.id;
+        canvas_->graph().nodes.push_back(std::move(node));
+
+        // Auto-wire to the existing Clip Output port (or the legacy Output for video).
+        uint32_t destination = 0;
+        std::string destinationPort;
+        const std::string inputPort = audio ? "audio" : "video";
+        for (const core::NodeGraphNode& candidate : canvas_->graph().nodes) {
+            if (candidate.id == id) continue;
+            if (candidate.type == "clip_output") {
+                destination = candidate.id;
+                destinationPort = inputPort;
+                break;
+            }
+            if (!audio && candidate.type == "output") {
+                destination = candidate.id;
+                destinationPort = "in";
+            }
+        }
+        if (destination != 0) {
+            auto& cables = canvas_->graph().cables;
+            cables.erase(std::remove_if(cables.begin(), cables.end(),
+                                        [destination, &destinationPort](
+                                            const core::NodeGraphCable& cable) {
+                                            return cable.to == destination &&
+                                                   cable.to_port == destinationPort;
+                                        }),
+                         cables.end());
+            cables.push_back(core::NodeGraphCable{id, "out", destination, destinationPort});
+        }
+        lastId = id;
+        ++placed;
+        rememberNodeType(type);
+    }
+    if (placed == 0) {
+        event->ignore();
+        return;
+    }
+    if (lastId != 0) canvas_->selectNode(lastId);
+    refreshNodePanel();
+    canvas_->notify();
+    event->acceptProposedAction();
 }
 
 void NodeEditorWindow::keyPressEvent(QKeyEvent* event) {

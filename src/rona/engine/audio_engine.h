@@ -27,6 +27,9 @@ struct AudioClipSpec {
     uint64_t nativeClipId = 0;
     double position = 0.0;   ///< media seconds at `observedAt`
     double observedAt = 0.0; ///< AudioEngine::nowSeconds() when `position` was read
+    /// Optional lane start delay: keep the voice silent for this many wall seconds after
+    /// each new trigger before starting the clock (ClipGraph media.audio offset_seconds).
+    double startDelaySeconds = 0.0;
     double in = 0.0;
     double out = 0.0;
     float rate = 1.0f;       ///< media seconds per wall second, magnitude only
