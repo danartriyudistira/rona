@@ -395,6 +395,11 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
+    /// Periodic crash-recovery snapshot in the cache dir while a project has unsaved edits.
+    void autosaveTick();
+    void recoverAutosave();
+    void clearAutosaveFiles();
+    void refreshRecoverAutosaveAction();
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -432,6 +437,11 @@ private:
     /// Clip whose inspector is on screen; used to move to the Clip tab only on a change.
     uint64_t inspectorClipId_ = 0;
     std::string projectPath_;
+    QTimer* autosaveTimer_ = nullptr;
+    QAction* recoverAutosaveAction_ = nullptr;
+    bool recoveringAutosave_ = false;
+    bool autosaveBaselineValid_ = false;
+    core::Composition autosaveBaseline_;
 
     QDockWidget* previewDock_ = nullptr;
     QDockWidget* programDock_ = nullptr;

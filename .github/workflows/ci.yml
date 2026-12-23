@@ -1,0 +1,45 @@
+﻿name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Enable MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Bootstrap DSP dependencies (Bungee/Eigen/PFFFT)
+        shell: pwsh
+        run: ./scripts/bootstrap-audio.ps1
+
+      - name: Configure (OBS runtime off for CI)
+        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRONA_WITH_OBS=OFF -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+
+      - name: Build core tests
+        shell: pwsh
+        run: cmake --build build --target rona-tests
+
+      - name: Run unit tests
+        shell: pwsh
+        run: ./build/bin/64bit/rona-tests.exe
+
+      - name: Run CTest
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure

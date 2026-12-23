@@ -2095,6 +2095,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* undoTimer = new QTimer(this);
     connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(false, true); });
     undoTimer->start(500);
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
+    refreshRecoverAutosaveAction();
+    if (recoverAutosaveAction_ && recoverAutosaveAction_->isEnabled())
+        setStatusNotice(QStringLiteral("Autosave tersedia: File > Recover Autosave"), 6.0);
+    if (!qEnvironmentVariableIsSet("RONA_AUTOSAVE_DISABLE")) {
+        int interval = 60000;
+        if (qEnvironmentVariableIsSet("RONA_AUTOSAVE_MS"))
+            interval = qEnvironmentVariableIntValue("RONA_AUTOSAVE_MS");
+        if (interval > 0) {
+            autosaveTimer_ = new QTimer(this);
+            connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosaveTick(); });
+            autosaveTimer_->start(std::max(100, interval));
+        }
+    }
     qApp->installEventFilter(this);
     ExternalControlHub::instance().start();
 }
@@ -2148,6 +2163,11 @@ void MainWindow::buildUi() {
     auto* saveAs = fileMenu->addAction(QStringLiteral("Save As..."));
     saveAs->setShortcut(QKeySequence::SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+    fileMenu->addSeparator();
+    recoverAutosaveAction_ = fileMenu->addAction(QStringLiteral("Recover Autosave"));
+    recoverAutosaveAction_->setObjectName(QStringLiteral("recoverAutosaveAction"));
+    connect(recoverAutosaveAction_, &QAction::triggered, this, &MainWindow::recoverAutosave);
+    recoverAutosaveAction_->setEnabled(false);
     QMenu* editMenu = menuBar()->addMenu(QStringLiteral("Edit"));
     undoAction_ = editMenu->addAction(QStringLiteral("Undo"));
     undoAction_->setShortcut(QKeySequence::Undo);
@@ -11186,6 +11206,78 @@ void MainWindow::resetProject() {
         quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
     }
     resetUndoHistory();
+    if (!recoveringAutosave_) clearAutosaveFiles();
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
+}
+
+void MainWindow::clearAutosaveFiles() {
+    const QString dir = Paths::autosaveDir();
+    QFile::remove(dir + QStringLiteral("/pending.rona"));
+    QFile::remove(dir + QStringLiteral("/pending.tmp.rona"));
+    refreshRecoverAutosaveAction();
+}
+
+void MainWindow::refreshRecoverAutosaveAction() {
+    if (recoverAutosaveAction_)
+        recoverAutosaveAction_->setEnabled(
+            QFile::exists(Paths::autosaveDir() + QStringLiteral("/pending.rona")));
+}
+
+void MainWindow::autosaveTick() {
+    if (recoveringAutosave_ || !autosaveBaselineValid_) return;
+    if (QApplication::activeModalWidget()) return;
+
+    core::Composition snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (comp_ == autosaveBaseline_) return;
+        syncCurrentDeckSnapshotLocked();
+        syncConvertedClipGraphsLocked();
+        snapshot = comp_;
+    }
+    core::ThumbnailMap thumbnails;
+    for (const auto& [clipId, png] : thumbPng_) {
+        if (png.isEmpty()) continue;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(png.constData());
+        thumbnails[clipId] = std::vector<uint8_t>(bytes, bytes + png.size());
+    }
+    const QString dir = Paths::autosaveDir();
+    if (!QDir().mkpath(dir)) return;
+    const QString tmp = dir + QStringLiteral("/pending.tmp.rona");
+    const QString dst = dir + QStringLiteral("/pending.rona");
+    QFile::remove(tmp);
+    const auto result = core::saveProject(tmp.toStdString(), snapshot,
+                                          thumbnails.empty() ? nullptr : &thumbnails);
+    if (!result.ok) {
+        QFile::remove(tmp);
+        return;
+    }
+    QFile::remove(dst);
+    if (!QFile::rename(tmp, dst)) {
+        QFile::remove(tmp);
+        return;
+    }
+    autosaveBaseline_ = snapshot;
+    autosaveBaselineValid_ = true;
+    refreshRecoverAutosaveAction();
+}
+
+void MainWindow::recoverAutosave() {
+    const QString pending = Paths::autosaveDir() + QStringLiteral("/pending.rona");
+    if (!QFile::exists(pending)) {
+        refreshRecoverAutosaveAction();
+        return;
+    }
+    recoveringAutosave_ = true;
+    openProjectPath(pending);
+    recoveringAutosave_ = false;
+    // The recovered file lives in the cache; force a Save As so the user picks a real path.
+    projectPath_.clear();
+    setWindowTitle(QStringLiteral("Rona - Recovered Autosave"));
+    setStatusNotice(QStringLiteral("Autosave dipulihkan. Gunakan Save As... untuk menyimpan."),
+                    6.0);
+    refreshRecoverAutosaveAction();
 }
 
 void MainWindow::openProject() {
@@ -11330,6 +11422,9 @@ void MainWindow::openProjectPath(const QString& path) {
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
     // A freshly opened project starts with a clean history.
     resetUndoHistory();
+    if (!recoveringAutosave_) clearAutosaveFiles();
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
 
     // Test hook: start the first clip of the project immediately, so playback paths can be
     // exercised without driving the grid by hand.
@@ -11941,6 +12036,9 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona â€” %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+    clearAutosaveFiles();
+    autosaveBaseline_ = snapshot;
+    autosaveBaselineValid_ = true;
 }
 
 void MainWindow::openPreferences() {

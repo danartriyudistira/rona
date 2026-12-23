@@ -1,0 +1,129 @@
+﻿# RONA — Panduan Pengguna Singkat
+
+Panduan ini untuk pengguna yang baru pertama kali menjalankan RONA (Early Alpha).
+RONA adalah VJ mixer / AV sequencer yang menggabungkan clip grid, monitor preview &
+program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
+
+## Kebutuhan sistem
+
+- Windows 10/11 64-bit.
+- Build Release resmi saat ini memakai optimasi AVX2; gunakan CPU Intel/AMD yang
+  mendukung AVX2 (mis. Intel Core generasi 4 ke atas / AMD Ryzen).
+- RAM minimal 8 GB (16 GB disarankan, terutama jika memakai source Website/browser).
+- GPU dengan driver D3D11 (Intel UHD/AMD/NVIDIA).
+- Spout2 bersifat opsional untuk mengirim output ke aplikasi lain.
+
+## Menjalankan
+
+- **Rilis portable:** ekstrak folder RONA, lalu jalankan `rona.exe`.
+- **Dari source:** lihat bagian Build di `README.md` (`scripts/build.ps1`), lalu jalankan
+  `run-rona.cmd` atau `build\bin\64bit\rona.exe`.
+- Saat pertama kali membuka, RONA menampilkan splash screen dan memeriksa update dari
+  GitHub. Jika tidak ada koneksi, aplikasi tetap bisa dipakai.
+
+## Layar utama
+
+- **Layer Control (kiri):** grid clip per layer dan kolom. Klik header kolom untuk
+  men-trigger seluruh layer pada kolom tersebut; klik cell thumbnail untuk trigger satu
+  clip; klik cell kosong untuk meng-eject layer yang sedang aktif.
+- **Preview & Program Monitor (kanan):** Preview menampilkan clip terpilih/terakhir;
+  Program/Composition menampilkan output komposisi.
+- **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,
+  transform, effect).
+- **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` (clip hasil konversi)
+  atau `Open Node Editor...` (clip Nodes).
+- **Browser Sources / Effects / Files:** panel kanan untuk menambah source, efek, dan file
+  media.
+
+## Alur cepat pertama
+
+1. Drag file video/audio ke cell kosong, atau klik kanan cell → `Add source`.
+2. Klik thumbnail cell untuk trigger clip. Output muncul di Program monitor.
+3. Klik header kolom untuk trigger semua layer pada kolom itu.
+4. Tekan `1`–`9` untuk trigger kolom 1–9 lewat keyboard.
+5. Save project lewat `File > Save` menjadi file `.rona`.
+6. `File > Open...` untuk membuka project (mis. `Project\Rona Demo.rona`).
+
+## Live vs Studio
+
+- **Live:** perubahan langsung mengikuti output/komposisi.
+- **Studio:** program memakai snapshot; tekan `Take` (`Ctrl+Enter`) untuk mengirim
+  preview/program ke output. Gunakan Studio jika ingin menyiapkan perubahan dulu.
+
+## Audio
+
+- Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device output/monitoring dan
+  mengatur backend audio.
+- Gunakan tombol `M` (mute), `A` (solo/audio), dan fader layer di Layer Strip.
+- Di Clip panel, atur `Volume`, `Sample Gain`, dan `Pan`.
+- Jika clip tidak berbunyi: cek mute layer/clip, volume `-60 dB`, device monitoring, dan
+  file log audio di `%LOCALAPPDATA%\Rona\Cache\logs\audio.log`.
+
+## Convert to Node & Node Editor
+
+1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:
+   `media.video` + `media.audio` → `clip_output`.
+2. Klik kanan → `Edit Nodes...` untuk membuka Node Editor.
+3. Drag file media ke canvas Node Editor:
+   - satu file audio biasa → mengganti lane audio yang ada;
+   - **Ctrl/Shift + drop** atau beberapa file audio sekaligus → menambah lane audio baru
+     untuk mixing;
+   - video → mengganti lane video.
+4. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
+   di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
+   jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
+5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
+
+## Output eksternal
+
+- Fullscreen output: gunakan tombol/menu output layar di monitor atau menu View.
+- Spout2: aktifkan di Preferences/Video atau lewat MCP `video.set_output`; nama sender
+  dapat diatur. Pastikan aplikasi penerima Spout berjalan di mesin yang sama.
+
+## Project, autosave, dan crash log
+
+- Project disimpan sebagai paket `.rona` (media ikut dipaketkan).
+- **Autosave:** RONA menyimpan snapshot otomatis berkala ketika project berubah ke
+  `%LOCALAPPDATA%\Rona\Cache\autosave\pending.rona`. Jika aplikasi crash, buka RONA lagi
+  lalu pilih `File > Recover Autosave`. Setelah dipulihkan, gunakan `Save As...`.
+- **Crash log:** kejadian crash ditulis ke
+  `%LOCALAPPDATA%\Rona\Cache\logs\crash.log`.
+- Tetap lakukan `File > Save` manual secara berkala, terutama sebelum live performance.
+
+## Shortcut penting
+
+| Aksi | Shortcut |
+|---|---|
+| Trigger kolom 1–9 | `1`–`9` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` atau `Ctrl+Shift+Z` |
+| New / Open / Save / Save As | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Take di Studio | `Ctrl+Enter` |
+| Preferences | `Ctrl+,` |
+| Node Editor: palette node | `Tab` atau double-click kanvas kosong |
+| Node Editor: copy/cut/paste/duplicate | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` |
+| Node Editor: nudge node | Panah (1 px), `Shift+Panah` (10 px) |
+| Node Editor: frame all / selected | `F` / `H` |
+
+## Batasan versi Early Alpha
+
+- Fokus rilis awal adalah pondasi: format project, ClipGraph, audio, dan Node Editor bisa
+  berubah pada versi berikutnya.
+- Node visual/effect graph di ClipGraph dan source Node memakai render CPU; beberapa layer
+  di 1080p bisa menurunkan FPS, terutama di GPU/CPU terbatas.
+- Source Website/browser memakai CEF dan memakan RAM besar per halaman.
+- Node audio-FX di dalam ClipGraph belum dieksekusi penuh (lane `media.audio` sudah
+  di-mix; effect visual sudah dieksekusi).
+- Belum ada installer/uninstaller otomatis dan belum ada code signing; Windows SmartScreen
+  dapat menampilkan peringatan saat pertama kali membuka `rona.exe`.
+
+## Troubleshooting singkat
+
+- **Output hitam / clip tidak muncul:** pastikan layer tidak di-bypass/mute, cell sudah
+  di-trigger, source memiliki file yang valid, dan tidak ada clip layer di atasnya yang
+  menutupi.
+- **Tidak ada suara:** cek device monitoring di Preferences, mute/solo layer, volume clip,
+  dan `audio.log`.
+- **Node video tidak muncul:** cek node `media.video` tersambung ke `Output`/`clip_output`
+  dan file asset masih ada.
+- **Aplikasi menutup tak terduga:** buka kembali RONA, cek `crash.log`, dan pilih
+  `File > Recover Autosave` bila tersedia.

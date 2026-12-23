@@ -8,9 +8,12 @@
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <util/base.h>
-#if defined(_WIN32)
-#include <windows.h>
 #endif
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace rona {

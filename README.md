@@ -7,12 +7,18 @@ workflow, not its pixels. The old tree stays at `../syntetika-visual` as referen
 
 Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
 
+## User guide
+
+Quick start, shortcuts, autosave/crash-log locations and known limitations:
+[docs/user-guide.md](docs/user-guide.md).
+
 ## Status
 
 Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
-modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
-`.syntetika` project save/load with media. Core tests: 6040 assertions in 104 cases
-(`scripts/test.ps1`). Next: clip inspector, effects, audio reactivity.
+modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), Node Editor
+and ClipGraph split media lanes, audio mixing/stretching, effects, and `.rona` project
+save/load with media. Core tests: 6481 assertions in 127 cases (`scripts/test.ps1`, also
+run in CI).
 
 ## Splash screen & update info
 
@@ -45,6 +51,14 @@ compares it with the `RONA_GIT_COMMIT` hash baked in at configure time; the spla
 ## Build
 
 Requires MSVC 2022, CMake, Ninja, Qt 6.
+
+Release checks:
+- CI: `.github/workflows/ci.yml` (Windows + Qt 6.8.3, builds and runs core tests).
+- Smoke test: `scripts/smoke-release.ps1` (checks staged runtime files, headless OBS boot,
+  opens the demo project and verifies output frames advance).
+- `scripts/fetch-ffmpeg.ps1` pins the FFmpeg CLI version and SHA-256.
+- Autosave snapshots and crash logs live under `%LOCALAPPDATA%\Rona\Cache\autosave` and
+  `%LOCALAPPDATA%\Rona\Cache\logs\crash.log`.
 
 ```powershell
 .\scripts\bootstrap-obs.ps1   # once: fetch OBS runtime + headers, generate obs.lib
