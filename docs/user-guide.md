@@ -79,7 +79,7 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 Untuk video yang akan sering di-trim, di-warp, di-reverse, atau diubah tempo, format paling
 stabil di RONA adalah **MOV + HAP Q** (atau **HAP** untuk file lebih kecil).
 
-1. Klik kanan cell clip video ? **Convert to HAP...**
+1. Klik kanan cell clip video, atau klik kanan file video di panel **Files** (file explorer) → **Convert to HAP...**
 2. Pilih preset:
    - **HAP Q ? Standard (Recommended):** kualitas lebih baik, file lebih besar.
    - **HAP ? Performance:** file lebih kecil.
@@ -87,7 +87,8 @@ stabil di RONA adalah **MOV + HAP Q** (atau **HAP** untuk file lebih kecil).
    `_hap`).
 4. Klik **Convert**. Proses berjalan di background dengan progress dan tombol Cancel.
 5. Setelah selesai, clip otomatis memakai file HAP; trim, cue, warp, envelope, dan ADSR
-   tetap dipertahankan. File asli tidak dihapus.
+   tetap dipertahankan. File asli tidak dihapus. Konversi dari panel Files hanya membuat
+   file `.mov` baru tanpa mengubah clip yang ada.
 
 Catatan:
 - File HAP berukuran besar; gunakan SSD/NVMe dan pastikan ruang disk cukup.

@@ -3997,6 +3997,7 @@ void MainWindow::buildUi() {
             placeClip(makeBrowserClip(path, static_cast<int>(comp_.width),
                                       static_cast<int>(comp_.height)));
     });
+    filesPage->setOnConvertToHap([this](const QString& path) { convertFileToHap(path); });
 
     auto makePanelDock = [this](const QString& title, const QString& objectName,
                                 QWidget* content) {
@@ -12250,6 +12251,54 @@ void MainWindow::convertClipToHap(int layer, int column) {
         clipId = clip.id;
         duration = clip.media_secs.value_or(clip.duration.value_or(0.0));
     }
+    beginHapConversion(QString::fromStdString(sourcePath), duration, clipId,
+                       [this, layer, column, clipId](const std::string& output) {
+                           return applyConvertedHapAsset(layer, column, clipId, output);
+                       });
+}
+
+void MainWindow::convertFileToHap(const QString& path) {
+    const QString inputQ = path.trimmed();
+    if (inputQ.isEmpty()) return;
+    const std::string sourcePath = inputQ.toStdString();
+    if (!syntetika::media::isHapVideoPath(sourcePath) ||
+        core::isAudioOnlyMediaFile(sourcePath))
+        return;
+    if (!QFileInfo::exists(inputQ)) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("File video tidak ditemukan:\n%1").arg(inputQ));
+        return;
+    }
+    // Use the clip's known duration for a determinate progress bar when this file is
+    // already used by a clip in the project; plain files get an indeterminate bar.
+    double duration = 0.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const QString normalized = QFileInfo(inputQ).absoluteFilePath();
+        auto checkClip = [&](const core::Clip& clip) {
+            if (duration > 0.0) return;
+            const std::string file = core::clipEngineVideoFile(clip);
+            if (file.empty()) return;
+            if (QFileInfo(QString::fromStdString(file))
+                    .absoluteFilePath()
+                    .compare(normalized, Qt::CaseInsensitive) == 0)
+                duration = clip.media_secs.value_or(clip.duration.value_or(0.0));
+        };
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips)
+                if (slot) checkClip(*slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& columnSlots : deck.clips)
+                for (const auto& slot : columnSlots)
+                    if (slot) checkClip(*slot);
+    }
+    beginHapConversion(inputQ, duration, 0, {});
+}
+
+void MainWindow::beginHapConversion(const QString& inputQ, double durationSeconds,
+                                    uint64_t ownerClipId,
+                                    std::function<bool(const std::string&)> onConverted) {
+    const std::string sourcePath = inputQ.toStdString();
     const QString ffmpeg = media::HapConvertJob::ffmpegExecutable();
     if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
         QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
@@ -12259,8 +12308,8 @@ void MainWindow::convertClipToHap(int layer, int column) {
     if (media::HapConvertJob::isHapVideoFile(sourcePath)) {
         QMessageBox::information(
             this, QStringLiteral("Convert to HAP"),
-            QStringLiteral("File video clip ini sudah memakai codec HAP. Konversi ulang "
-                           "tetap bisa dilakukan untuk mengganti preset/ukuran."));
+            QStringLiteral("File video ini sudah memakai codec HAP. Konversi ulang tetap "
+                           "bisa dilakukan untuk mengganti preset/ukuran."));
     }
 
     QDialog dialog(this);
@@ -12287,7 +12336,7 @@ void MainWindow::convertClipToHap(int layer, int column) {
         QStringLiteral("Sumber: %1\nOriginal tidak dihapus. HAP membuat file lebih besar; "
                        "gunakan SSD/NVMe. Resolusi > 1920\u00d71080 di-downscale ke 1080p, "
                        "audio 48 kHz stereo AAC.")
-            .arg(QFileInfo(QString::fromStdString(sourcePath)).fileName()),
+            .arg(QFileInfo(inputQ).fileName()),
         &dialog);
     info->setWordWrap(true);
     info->setStyleSheet(ui::themedCss(QStringLiteral("color:#9AA4B2;font-size:11px;")));
@@ -12328,7 +12377,6 @@ void MainWindow::convertClipToHap(int layer, int column) {
     if (outputPath.isEmpty()) return;
     if (!outputPath.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive))
         outputPath += QStringLiteral(".mov");
-    const QString inputQ = QString::fromStdString(sourcePath);
     if (QFileInfo(outputPath).absoluteFilePath().compare(QFileInfo(inputQ).absoluteFilePath(),
                                                         Qt::CaseInsensitive) == 0) {
         QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
@@ -12343,7 +12391,7 @@ void MainWindow::convertClipToHap(int layer, int column) {
         QString otherName;
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         auto checkClip = [&](const core::Clip& other) {
-            if (usedByOtherClip || other.id == clipId) return;
+            if (usedByOtherClip || (ownerClipId != 0 && other.id == ownerClipId)) return;
             const std::string otherFile = core::clipEngineVideoFile(other);
             if (otherFile.empty()) return;
             const QString otherQ = QString::fromStdString(otherFile);
@@ -12381,7 +12429,7 @@ void MainWindow::convertClipToHap(int layer, int column) {
     options.outputPath = outputPath.toStdString();
     options.preset = currentPreset();
 
-    auto* job = new media::HapConvertJob(options, duration, this);
+    auto* job = new media::HapConvertJob(options, durationSeconds, this);
     auto* progress = new QProgressDialog(
         QStringLiteral("Mengonversi %1 ke %2...")
             .arg(QFileInfo(inputQ).fileName(),
@@ -12394,15 +12442,15 @@ void MainWindow::convertClipToHap(int layer, int column) {
     progress->setAutoReset(false);
     progress->setValue(0);
     connect(progress, &QProgressDialog::canceled, job, [job] { job->cancel(); });
-    job->onProgress = [progress, duration, inputQ, options](double seconds,
-                                                            bool knownDuration) {
+    job->onProgress = [progress, durationSeconds, inputQ, options](double seconds,
+                                                                   bool knownDuration) {
         if (!progress) return;
-        if (!knownDuration || duration <= 0.0) {
+        if (!knownDuration || durationSeconds <= 0.0) {
             progress->setRange(0, 0);
             return;
         }
         if (progress->maximum() == 0) progress->setRange(0, 100);
-        const double fraction = std::clamp(seconds / duration, 0.0, 1.0);
+        const double fraction = std::clamp(seconds / durationSeconds, 0.0, 1.0);
         progress->setValue(static_cast<int>(std::lround(fraction * 100.0)));
         progress->setLabelText(
             QStringLiteral("Mengonversi %1 ke %2... %3%")
@@ -12410,16 +12458,17 @@ void MainWindow::convertClipToHap(int layer, int column) {
                      QString::fromStdString(syntetika::media::hapPresetName(options.preset)))
                 .arg(static_cast<int>(std::lround(fraction * 100.0))));
     };
-    job->onFinished = [this, job, progress, layer, column, clipId](bool ok,
-                                                                   const std::string& error,
-                                                                   const std::string& output) {
+    job->onFinished = [this, job, progress, onConverted = std::move(onConverted)](
+                          bool ok, const std::string& error, const std::string& output) {
         if (progress) {
             progress->close();
             progress->deleteLater();
         }
         if (job) job->deleteLater();
         if (ok) {
-            if (applyConvertedHapAsset(layer, column, clipId, output)) {
+            bool applied = true;
+            if (onConverted) applied = onConverted(output);
+            if (applied) {
                 setStatusNotice(QStringLiteral("Converted to HAP: %1")
                                     .arg(QFileInfo(QString::fromStdString(output)).fileName()),
                                 5.0);

@@ -336,6 +336,14 @@ private:
     /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg.exe and
     /// swap the clip's video asset while preserving trim/cue/warp/audio edit state.
     void convertClipToHap(int layer, int column);
+    /// Convert-to-HAP entry point from the in-app file browser (converts the file only,
+    /// without rebinding a clip).
+    void convertFileToHap(const QString& path);
+    /// Shared HAP conversion dialog/progress/job runner. ownerClipId is 0 for a plain file
+    /// conversion; onConverted returns false when the clip disappeared before completion.
+    void beginHapConversion(const QString& inputPath, double durationSeconds,
+                            uint64_t ownerClipId,
+                            std::function<bool(const std::string&)> onConverted);
     /// Applies a finished HAP transcode to the clip. Returns false when the clip no longer
     /// exists (deleted or replaced while ffmpeg was running).
     bool applyConvertedHapAsset(int layer, int column, uint64_t clipId,
