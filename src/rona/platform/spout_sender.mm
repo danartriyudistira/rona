@@ -20,6 +20,7 @@
 namespace rona::platform {
 
 struct SpoutSender::Impl {
+    id<MTLDevice> device = nil;
     SyphonMetalServer* server = nil;
     id<MTLCommandQueue> queue = nil;
     bool open = false;
@@ -63,7 +64,35 @@ void SpoutSender::configure(bool enabled, const std::string& name) {
         trimmed = trimmed.substr(first, last - first + 1);
     }
     requestedName_ = trimmed.empty() ? std::string("Rona Output") : std::move(trimmed);
-    // The actual release happens on the render thread in send() when !enabled_.
+#if defined(RONA_HAVE_SYPHON)
+    if (!enabled_) {
+        // Disabling while the composition is idle never reaches send(): retire the Syphon
+        // server here so receivers see it disappear immediately.
+        closeLocked();
+    } else if (impl_ && impl_->open && impl_->openName != requestedName_ && impl_->device) {
+        // Renaming while idle: recreate the server on the same Metal device so Syphon
+        // clients see the new name without waiting for the next rendered frame.
+        closeLocked();
+        NSString* serverName = [NSString stringWithUTF8String:requestedName_.c_str()];
+        if (!serverName) serverName = @"Rona Output";
+        SyphonMetalServer* server = [[SyphonMetalServer alloc] initWithName:serverName
+                                                                     device:impl_->device
+                                                                    options:nil];
+        id<MTLCommandQueue> queue = server ? [impl_->device newCommandQueue] : nil;
+        if (server && queue) {
+            impl_->server = server;
+            impl_->queue = queue;
+            impl_->open = true;
+            impl_->openName = requestedName_;
+            impl_->frames = 0;
+            lastError_.clear();
+        } else {
+            if (server) [server stop];
+            lastError_ = "Syphon could not rename the Metal server";
+        }
+    }
+#endif
+    // When enabled and not yet open, the server still opens on the next rendered frame.
 }
 
 void SpoutSender::stop() {
@@ -117,6 +146,7 @@ bool SpoutSender::send(gs_texture_t* texture, int width, int height) {
             lastError_ = "Syphon could not create a Metal command queue";
             return false;
         }
+        impl_->device = device;
         impl_->server = server;
         impl_->queue = queue;
         impl_->open = true;
@@ -127,6 +157,11 @@ bool SpoutSender::send(gs_texture_t* texture, int width, int height) {
                          requestedName_.c_str(), (unsigned long)source.pixelFormat);
     }
 
+    // OBS encodes the canvas render into its own deferred Metal command buffer and only
+    // commits it at the end of the frame. Flush those pending commands first so the texture
+    // we hand to Syphon contains this frame (not uninitialised GPU memory on the first
+    // publish, which showed as magenta while idle).
+    gs_flush();
     id<MTLCommandBuffer> commandBuffer = [impl_->queue commandBuffer];
     if (!commandBuffer) {
         lastError_ = "Syphon could not create a Metal command buffer";

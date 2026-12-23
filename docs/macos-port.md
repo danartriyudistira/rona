@@ -191,3 +191,15 @@ Dependencies are staged under `vendor/` (git-ignored):
   peak=0.21, bus pending=0, lag=8 ms).
 - Result: packaged `Rona.app` idle CPU on Apple M1 is now **~8% of one core** (baseline
   before the passes was ~30%); Release CLI idle ~4%.
+
+### Syphon publish ordering and idle rename (fourth pass)
+
+- `SpoutSender::send` on macOS now calls `gs_flush()` before encoding Syphon's copy command
+  buffer: OBS encodes the canvas render into a deferred Metal command buffer and only
+  commits it at frame end, so the very first publish sampled uninitialised GPU memory
+  (idle Syphon frame was solid magenta instead of black). With the flush the idle frame is
+  pure black and active frames are published in order.
+- `SpoutSender::configure` applies enable/rename immediately on macOS: disabling while the
+  composition is idle retires the Syphon server right away, and renaming recreates the
+  server on the stored Metal device so clients discover the new name without waiting for
+  playback (the new server publishes its first frame on the next render).
