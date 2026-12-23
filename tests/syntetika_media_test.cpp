@@ -2,6 +2,7 @@
 
 #include "syntetika/core/transport_clock.h"
 #include "syntetika/media/media_asset.h"
+#include "syntetika/media/clip_runtime.h"
 #include "syntetika/media/media_deck.h"
 #include "syntetika/media/playback_policy.h"
 
@@ -267,4 +268,129 @@ TEST_CASE("Syntetika playback policy classifies trim loops and stretch") {
     // Looping clock mode mapping must be explicit (RONA OnceClear/OnceHold order differs).
     REQUIRE(clockModeFor(PlayMode::OnceClear) == syntetika::core::ClockMode::OnceClear);
     REQUIRE(clockModeFor(PlayMode::OnceHold) == syntetika::core::ClockMode::OnceHold);
+}
+
+TEST_CASE("Syntetika ClipRuntime plays video and audio lanes on one transport") {
+    MediaLaneConfig videoLane;
+    videoLane.nodeId = 11;
+    videoLane.kind = MediaLaneKind::Video;
+    videoLane.asset.id = 101;
+    videoLane.asset.path = "C:/media/Beat 001.mov";
+    videoLane.asset.durationSeconds = 10.0;
+    videoLane.asset.hasVideo = true;
+    videoLane.asset.hasAudio = false;
+    videoLane.policy.play_mode = PlayMode::Loop;
+    videoLane.policy.in_point = 0.5f;
+    videoLane.policy.out_point = 4.5f;
+
+    MediaLaneConfig audioLane;
+    audioLane.nodeId = 12;
+    audioLane.kind = MediaLaneKind::Audio;
+    audioLane.asset.id = 102;
+    audioLane.asset.path = "C:/media/Beat 001.wav";
+    audioLane.asset.durationSeconds = 8.0;
+    audioLane.asset.hasAudio = true;
+    audioLane.asset.hasVideo = false;
+    audioLane.policy.play_mode = PlayMode::Loop;
+    audioLane.policy.in_point = 0.25f;
+    audioLane.policy.out_point = 4.25f;
+
+    ClipRuntime runtime;
+    runtime.load({videoLane, audioLane}, 120.0f);
+    REQUIRE(runtime.loaded());
+    REQUIRE(runtime.laneCount() == 2);
+    REQUIRE(runtime.hasVideo());
+    REQUIRE(runtime.hasAudio());
+    REQUIRE(runtime.lengthSeconds() == Catch::Approx(4.0));
+    REQUIRE(runtime.playbackRate() == Catch::Approx(1.0));
+
+    runtime.play();
+    REQUIRE_FALSE(runtime.advance(1.0));
+    REQUIRE(runtime.positionSeconds() == Catch::Approx(1.0));
+    REQUIRE(runtime.sourceSecondsFor(11) == Catch::Approx(1.5));
+    REQUIRE(runtime.sourceSecondsFor(12) == Catch::Approx(1.25));
+
+    // Loop wraps the clip transport; both lanes read the same wrapped clip timeline.
+    REQUIRE(runtime.advance(3.5));
+    REQUIRE(runtime.positionSeconds() == Catch::Approx(0.5));
+    REQUIRE(runtime.sourceSecondsFor(11) == Catch::Approx(1.0));
+    REQUIRE(runtime.sourceSecondsFor(12) == Catch::Approx(0.75));
+
+    runtime.pause();
+    REQUIRE_FALSE(runtime.advance(0.5));
+    REQUIRE(runtime.positionSeconds() == Catch::Approx(0.5));
+
+    // Muted audio lane stays in the plan but is reported as silent.
+    audioLane.muted = true;
+    runtime.load({videoLane, audioLane}, 120.0f);
+    REQUIRE(runtime.hasVideo());
+    REQUIRE_FALSE(runtime.hasAudio());
+
+    // Video-only and audio-only cells are both valid.
+    ClipRuntime videoOnly;
+    videoOnly.load({videoLane}, 120.0f);
+    REQUIRE(videoOnly.hasVideo());
+    REQUIRE_FALSE(videoOnly.hasAudio());
+    REQUIRE(videoOnly.lengthSeconds() == Catch::Approx(4.0));
+
+    audioLane.muted = false;
+    ClipRuntime audioOnly;
+    audioOnly.load({audioLane}, 120.0f);
+    REQUIRE_FALSE(audioOnly.hasVideo());
+    REQUIRE(audioOnly.hasAudio());
+    REQUIRE(audioOnly.lengthSeconds() == Catch::Approx(4.0));
+}
+
+TEST_CASE("Syntetika ClipRuntime honours lane offset, tempo and BPM sync") {
+    MediaLaneConfig videoLane;
+    videoLane.nodeId = 21;
+    videoLane.kind = MediaLaneKind::Video;
+    videoLane.asset.path = "video.mp4";
+    videoLane.asset.durationSeconds = 10.0;
+    videoLane.asset.hasVideo = true;
+    videoLane.policy.play_mode = PlayMode::Loop;
+    videoLane.policy.in_point = 1.0f;
+    videoLane.policy.out_point = 5.0f;
+
+    MediaLaneConfig audioLane;
+    audioLane.nodeId = 22;
+    audioLane.kind = MediaLaneKind::Audio;
+    audioLane.asset.path = "audio.wav";
+    audioLane.asset.durationSeconds = 10.0;
+    audioLane.asset.hasAudio = true;
+    audioLane.policy.play_mode = PlayMode::Loop;
+    audioLane.policy.in_point = 0.0f;
+    audioLane.policy.out_point = 8.0f;
+    audioLane.offsetSeconds = 0.5;
+
+    ClipRuntime runtime;
+    runtime.load({videoLane, audioLane}, 120.0f);
+    runtime.play();
+    runtime.advance(0.25);
+    REQUIRE(runtime.sourceSecondsFor(21) == Catch::Approx(1.25));
+    // Audio lane starts 0.5s into the clip timeline: before that it stays at its trim In.
+    REQUIRE(runtime.sourceSecondsFor(22) == Catch::Approx(0.0));
+    const LaneSnapshot beforeOffset = runtime.laneSnapshot(22);
+    REQUIRE_FALSE(beforeOffset.active);
+
+    runtime.advance(0.75); // clip position 1.0
+    REQUIRE(runtime.sourceSecondsFor(21) == Catch::Approx(2.0));
+    REQUIRE(runtime.sourceSecondsFor(22) == Catch::Approx(0.5));
+    REQUIRE(runtime.laneSnapshot(22).active);
+
+    runtime.seek(3.0);
+    REQUIRE(runtime.sourceSecondsFor(21) == Catch::Approx(4.0));
+    REQUIRE(runtime.sourceSecondsFor(22) == Catch::Approx(2.5));
+
+    // BPM transport rate follows project tempo and loops the clip timeline.
+    videoLane.policy.transport_mode = kTransportBpm;
+    videoLane.policy.bpm_multiplier = 1.0f;
+    runtime.load({videoLane, audioLane}, 150.0f);
+    REQUIRE(runtime.playbackRate() == Catch::Approx(1.25));
+    runtime.play();
+    REQUIRE_FALSE(runtime.advance(0.8));
+    REQUIRE(runtime.positionSeconds() == Catch::Approx(1.0));
+    REQUIRE(runtime.sourceSecondsFor(21) == Catch::Approx(2.0));
+    runtime.setProjectBpm(120.0f);
+    REQUIRE(runtime.playbackRate() == Catch::Approx(1.0));
 }

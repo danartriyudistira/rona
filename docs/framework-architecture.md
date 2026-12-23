@@ -69,3 +69,26 @@ clip can be converted explicitly from the cell context menu (`Convert to Node`):
 - Converted clips can still be rendered by the legacy engine; the full compiled ClipGraph
   execution (independent video/audio source nodes, ClippingGraph video/audio plan) is the
   next milestone.
+
+## Split AV ClipGraph v2 + ClipRuntime
+
+Conversion now produces a split AV graph (`kind = "media_graph"`, version 2):
+
+```text
+media.video (asset, trim, tempo, ...) ??? clip_output.video
+media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
+```
+
+- Old `media_clip -> output` wrapper graphs remain loadable and keep working.
+- `syntetika-media-core` adds `ClipRuntime`: one TransportClock over the clip timeline
+  `[0, length]` with any number of `MediaLaneConfig` lanes (`Video`/`Audio`) mapping their
+  own trim/offset source windows to it. Video-only, audio-only and muted-audio lanes are
+  first-class.
+- `clipGraphToLanes()` compiles a RONA split ClipGraph into Media Core lanes (headless
+  test covers video + separate audio, lane offset, loop, BPM tempo).
+- RONA engine bridge: split graphs silence the video source's embedded audio
+  (`clipMuteNativeMediaAudio`) and `AudioEngine` decodes the audio lane asset
+  (`clipPlaybackAudioFile`) as an engine voice; the video lane still renders through the
+  existing source adapter via the legacy mirror. Legacy clips keep the old path.
+- `.rona` packaging rewrites ClipGraph node `params.asset` and `data.source` paths just
+  like legacy source settings, so converted clips stay portable in project archives.

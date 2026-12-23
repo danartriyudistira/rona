@@ -119,7 +119,8 @@ target_include_directories(syntetika-core INTERFACE src)
 target_compile_features(syntetika-core INTERFACE cxx_std_20)
 
 add_library(syntetika-media-core STATIC
-    src/syntetika/media/media_deck.cpp)
+    src/syntetika/media/media_deck.cpp
+    src/syntetika/media/clip_runtime.cpp)
 target_include_directories(syntetika-media-core PUBLIC src)
 target_link_libraries(syntetika-media-core PUBLIC syntetika-core)
 target_compile_features(syntetika-media-core PUBLIC cxx_std_20)

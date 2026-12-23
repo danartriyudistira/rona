@@ -139,6 +139,24 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
     }
     if (!value.is_object()) return;
 
+    // ClipGraph media nodes keep their asset path in params.asset; rewrite it alongside
+    // legacy source settings so converted clips stay portable in packaged projects.
+    if (const auto type = value.find("type");
+        type != value.end() && type->is_string()) {
+        const std::string nodeType = type->get<std::string>();
+        if (nodeType == "media.video" || nodeType == "media.audio" ||
+            nodeType == "media_clip") {
+            const auto params = value.find("params");
+            if (params != value.end() && params->is_object()) {
+                const auto asset = params->find("asset");
+                if (asset != params->end() && asset->is_string()) {
+                    const auto found = mapping.find(asset->get<std::string>());
+                    if (found != mapping.end()) *asset = found->second;
+                }
+            }
+        }
+    }
+
     if (auto source = value.find("source"); source != value.end() && source->is_object()) {
         auto path = source->find("path");
         if (path != source->end() && path->is_string()) {
@@ -304,6 +322,19 @@ std::vector<std::string> collectMediaPaths(const json& value) {
             return;
         }
         if (!node.is_object()) return;
+        if (const auto type = node.find("type");
+            type != node.end() && type->is_string()) {
+            const std::string nodeType = type->get<std::string>();
+            if (nodeType == "media.video" || nodeType == "media.audio" ||
+                nodeType == "media_clip") {
+                const auto params = node.find("params");
+                if (params != node.end() && params->is_object()) {
+                    const auto asset = params->find("asset");
+                    if (asset != params->end() && asset->is_string())
+                        paths.push_back(asset->get<std::string>());
+                }
+            }
+        }
         if (auto source = node.find("source"); source != node.end() && source->is_object()) {
             auto path = source->find("path");
             if (path != source->end() && path->is_string())

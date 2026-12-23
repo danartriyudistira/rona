@@ -24,13 +24,14 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                     "color_map", "drop_shadow", "switcher"});
     assignCategory(out, NodeCategory::AudioInstrument,
                    {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
-                    "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable"});
+                    "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable",
+                    "media.audio"});
     assignCategory(out, NodeCategory::AudioEffect,
                    {"filter", "gain", "granulator", "stutter", "reverb", "multitap_delay",
                     "pumper", "transient_shaper"});
     assignCategory(out, NodeCategory::Utility,
                    {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
-                    "output", "frame"});
+                    "output", "clip_output", "frame"});
     assignCategory(out, NodeCategory::Midi,
                    {"drum_sequencer", "bouncing_balls", "chorder", "arpeggiator", "note_echo",
                     "sequencer", "midi_in", "midi_layer", "midi_clip", "euclidean_sequencer",

@@ -18,6 +18,7 @@
 #include "nodes/modules/midi/midi_clip_data.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/types.h"
+#include "syntetika/media/clip_runtime.h"
 #include "syntetika/media/playback_policy.h"
 
 namespace rona::core {
@@ -198,13 +199,31 @@ struct Clip {
     bool operator==(const Clip&) const = default;
 };
 
-/// Builds the default media-wrapper graph from a legacy clip (media_clip -> output).
+/// Builds the default AV node graph from a legacy clip (media.video + media.audio ->
+/// clip_output). Old single-wrapper graphs (`kind == "media_clip"`) stay supported.
 ClipGraph clipGraphFromClip(const Clip& clip);
-/// Finds the media wrapper node inside a clip graph (nullptr when absent).
+/// Finds the legacy media wrapper node inside a clip graph (nullptr when absent).
 const NodeGraphNode* clipGraphMediaNode(const ClipGraph& graph);
+const NodeGraphNode* clipGraphVideoNode(const ClipGraph& graph);
+const NodeGraphNode* clipGraphAudioNode(const ClipGraph& graph);
+const NodeGraphNode* clipGraphOutputNode(const ClipGraph& graph);
+/// True for the split AV graph representation (media.video/media.audio -> clip_output).
+bool clipHasSplitMediaGraph(const Clip& clip);
+bool clipGraphHasVideoLane(const Clip& clip);
+bool clipGraphHasAudioLane(const Clip& clip);
+std::string clipGraphVideoFile(const Clip& clip);
+std::string clipGraphAudioFile(const Clip& clip);
+/// Audio file the playback engine should decode for this clip. For split graphs this is the
+/// media.audio asset (empty when muted or absent); legacy clips return their media file.
+std::string clipPlaybackAudioFile(const Clip& clip);
+/// Split graphs silence the video source's embedded audio so only the audio lane speaks.
+bool clipMuteNativeMediaAudio(const Clip& clip);
+/// Compiles a split ClipGraph into headless Media Core lanes (shared clip transport).
+bool clipGraphToLanes(const Clip& clip, float projectBpm,
+                      std::vector<syntetika::media::MediaLaneConfig>& out);
 /// Refreshes the media node params/data from the legacy clip mirror (Clip -> graph).
 void syncClipGraphFromClip(Clip& clip);
-/// Applies the media node params/data into the legacy clip mirror (graph -> Clip).
+/// Applies the primary media node params/data into the legacy clip mirror (graph -> Clip).
 /// Returns true when at least one field changed.
 bool syncClipFromClipGraph(Clip& clip);
 

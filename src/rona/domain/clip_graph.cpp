@@ -6,8 +6,11 @@
 namespace rona::core {
 namespace {
 
-constexpr const char* kMediaNodeType = "media_clip";
-constexpr const char* kOutputNodeType = "output";
+constexpr const char* kLegacyMediaNodeType = "media_clip";
+constexpr const char* kVideoNodeType = "media.video";
+constexpr const char* kAudioNodeType = "media.audio";
+constexpr const char* kClipOutputType = "clip_output";
+constexpr const char* kLegacyOutputType = "output";
 
 float nodeFloat(const NodeGraphNode& node, const char* key, float fallback) {
     if (!node.params.is_object()) return fallback;
@@ -15,6 +18,13 @@ float nodeFloat(const NodeGraphNode& node, const char* key, float fallback) {
     if (it == node.params.end() || !it->is_number()) return fallback;
     const float value = it->get<float>();
     return std::isfinite(value) ? value : fallback;
+}
+
+bool nodeBool(const NodeGraphNode& node, const char* key, bool fallback) {
+    if (!node.params.is_object()) return fallback;
+    const auto it = node.params.find(key);
+    if (it == node.params.end() || !it->is_boolean()) return fallback;
+    return it->get<bool>();
 }
 
 std::string nodeText(const NodeGraphNode& node, const char* key, const std::string& fallback) {
@@ -44,9 +54,7 @@ int nodeChoice(const NodeGraphNode& node, const char* key, const char* const* na
     return fallback;
 }
 
-std::string playModeName(PlayMode mode) {
-    return std::string(to_string(mode));
-}
+std::string playModeName(PlayMode mode) { return std::string(to_string(mode)); }
 
 std::string sourceAssetPath(const json& source) {
     if (!source.is_object()) return {};
@@ -58,6 +66,16 @@ std::string sourceAssetPath(const json& source) {
     const auto path = source.find("path");
     if (path != source.end() && path->is_string()) return path->get<std::string>();
     return {};
+}
+
+json sourceWithAsset(const json& base, const std::string& asset) {
+    json source = base.is_object() ? base : json::object();
+    if (asset.empty()) return source;
+    if (source.contains("settings") && source["settings"].is_object())
+        source["settings"]["local_file"] = asset;
+    else
+        source["path"] = asset;
+    return source;
 }
 
 void setSourceAssetPath(json& source, const std::string& path) {
@@ -76,8 +94,68 @@ void assignChanged(T& target, const T& value, bool& changed) {
     changed = true;
 }
 
+NodeGraphNode makeNode(uint32_t id, const char* type, float x, float y) {
+    NodeGraphNode node;
+    node.id = id;
+    node.type = type;
+    node.x = x;
+    node.y = y;
+    if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+    node.data = json::object();
+    return node;
+}
+
+void fillMediaParams(NodeGraphNode& node, const Clip& clip, const std::string& asset,
+                     bool audioNode) {
+    if (!node.params.is_object()) node.params = json::object();
+    node.params["asset"] = asset;
+    node.params["in_point"] = clip.in_point;
+    node.params["out_point"] = clip.out_point;
+    node.params["cue_point"] = clip.cue_point;
+    node.params["play_mode"] = playModeName(clip.play_mode);
+    node.params["direction"] = kDirectionNames[std::clamp(clip.direction, 0, 3)];
+    node.params["transport_mode"] = kTransportNames[std::clamp(clip.transport_mode, 0, 2)];
+    node.params["speed"] = clip.speed;
+    node.params["bpm_multiplier"] = clip.bpm_multiplier;
+    node.params["beat_loop"] = static_cast<float>(clip.beat_loop);
+    node.params["beats"] = clip.beats;
+    node.params["pitch"] = clip.pitch;
+    node.params["stretch_mode"] = static_cast<float>(clip.stretch_mode);
+    node.params["av_offset_ms"] = clip.av_offset_ms;
+    if (audioNode) {
+        node.params["volume_db"] = clip.volume_db;
+        node.params["sample_gain_db"] = clip.sample_gain_db;
+        node.params["pan"] = clip.pan;
+        node.params["muted"] = false;
+    } else {
+        node.params["opacity"] = clip.opacity;
+    }
+    if (!node.params.contains("offset_seconds")) node.params["offset_seconds"] = 0.0f;
+}
+
+void fillSharedMediaParams(NodeGraphNode& node, const Clip& clip) {
+    if (!node.params.is_object()) node.params = json::object();
+    node.params["play_mode"] = playModeName(clip.play_mode);
+    node.params["direction"] = kDirectionNames[std::clamp(clip.direction, 0, 3)];
+    node.params["transport_mode"] = kTransportNames[std::clamp(clip.transport_mode, 0, 2)];
+    node.params["speed"] = clip.speed;
+    node.params["bpm_multiplier"] = clip.bpm_multiplier;
+    node.params["beat_loop"] = static_cast<float>(clip.beat_loop);
+    node.params["beats"] = clip.beats;
+    node.params["pitch"] = clip.pitch;
+    node.params["stretch_mode"] = static_cast<float>(clip.stretch_mode);
+    node.params["av_offset_ms"] = clip.av_offset_ms;
+}
+
+void fillNodeData(NodeGraphNode& node, const Clip& clip, const json& source) {
+    if (!node.data.is_object()) node.data = json::object();
+    node.data["source"] = source;
+    node.data["cue_points"] = clip.cue_points;
+    node.data["audio_edit"] = clip.audio_edit;
+    node.data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
+}
+
 void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
-    // Media wrapper scalar parameters.
     assignChanged(clip.in_point, nodeFloat(node, "in_point", clip.in_point), changed);
     assignChanged(clip.out_point, nodeFloat(node, "out_point", clip.out_point), changed);
     assignChanged(clip.cue_point, nodeFloat(node, "cue_point", clip.cue_point), changed);
@@ -115,30 +193,24 @@ void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
                              200.0f),
                   changed);
 
-    const std::string playMode =
-        nodeText(node, "play_mode", playModeName(clip.play_mode));
-    const PlayMode parsedMode = play_mode_from(playMode, clip.play_mode);
-    assignChanged(clip.play_mode, parsedMode, changed);
+    const std::string playMode = nodeText(node, "play_mode", playModeName(clip.play_mode));
+    assignChanged(clip.play_mode, play_mode_from(playMode, clip.play_mode), changed);
 
     const int direction =
         nodeChoice(node, "direction", kDirectionNames, 4, std::clamp(clip.direction, 0, 3));
     assignChanged(clip.direction, direction, changed);
 
-    const int transport =
-        nodeChoice(node, "transport_mode", kTransportNames, 3, std::clamp(clip.transport_mode, 0, 2));
+    const int transport = nodeChoice(node, "transport_mode", kTransportNames, 3,
+                                     std::clamp(clip.transport_mode, 0, 2));
     assignChanged(clip.transport_mode, transport, changed);
 
-    // Asset/source and payload fields carried in the node's data object.
     if (node.data.is_object()) {
-        // Resolve source + asset override into one value before comparing, so repeating
-        // the sync after changing only `asset` is idempotent (the serialized source blob
-        // may still point at the previous file).
         json nextSource = clip.source;
         if (const auto it = node.data.find("source"); it != node.data.end() && it->is_object())
             nextSource = *it;
         const std::string asset = nodeText(node, "asset", sourceAssetPath(nextSource));
         if (!asset.empty() && asset != sourceAssetPath(nextSource))
-            setSourceAssetPath(nextSource, asset);
+            nextSource = sourceWithAsset(nextSource, asset);
         if (clip.source != nextSource) {
             clip.source = std::move(nextSource);
             changed = true;
@@ -168,6 +240,29 @@ void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
     }
 }
 
+syntetika::media::PlaybackPolicy policyFromNode(const NodeGraphNode& node, const Clip& clip) {
+    syntetika::media::PlaybackPolicy policy;
+    policy.speed = std::clamp(nodeFloat(node, "speed", clip.speed), 0.01f, 2.0f);
+    policy.bpm_multiplier =
+        std::clamp(nodeFloat(node, "bpm_multiplier", clip.bpm_multiplier), 0.0f, 2.0f);
+    policy.transport_mode =
+        nodeChoice(node, "transport_mode", kTransportNames, 3, clip.transport_mode);
+    policy.direction = nodeChoice(node, "direction", kDirectionNames, 4, clip.direction);
+    policy.play_mode = toMediaPlayMode(
+        play_mode_from(nodeText(node, "play_mode", playModeName(clip.play_mode)),
+                       clip.play_mode));
+    policy.in_point = nodeFloat(node, "in_point", clip.in_point);
+    policy.out_point = nodeFloat(node, "out_point", clip.out_point);
+    policy.cue_point = nodeFloat(node, "cue_point", clip.cue_point);
+    policy.media_source = !nodeText(node, "asset", {}).empty();
+    policy.audio_only = node.type == kAudioNodeType;
+    policy.warp_valid = audioWarpValid(clip.audio_edit);
+    policy.pitch = std::clamp(nodeFloat(node, "pitch", clip.pitch), 0.25f, 4.0f);
+    policy.stretch_mode =
+        std::clamp(static_cast<int>(std::lround(nodeFloat(node, "stretch_mode", 0.0f))), 0, 2);
+    return policy;
+}
+
 } // namespace
 
 void to_json(json& j, const ClipGraph& v) {
@@ -178,114 +273,225 @@ void from_json(const json& j, ClipGraph& v) {
     v = ClipGraph{};
     if (!j.is_object()) return;
     v.version = j.value("version", 1);
-    v.kind = j.value("kind", std::string("media_clip"));
+    v.kind = j.value("kind", std::string("media_graph"));
     if (const auto it = j.find("graph"); it != j.end() && it->is_object())
         v.graph = NodeGraph::fromJson(*it);
 }
 
 const NodeGraphNode* clipGraphMediaNode(const ClipGraph& graph) {
     for (const NodeGraphNode& node : graph.graph.nodes)
-        if (node.type == kMediaNodeType) return &node;
+        if (node.type == kLegacyMediaNodeType) return &node;
     return nullptr;
+}
+
+const NodeGraphNode* clipGraphVideoNode(const ClipGraph& graph) {
+    for (const NodeGraphNode& node : graph.graph.nodes)
+        if (node.type == kVideoNodeType) return &node;
+    return nullptr;
+}
+
+const NodeGraphNode* clipGraphAudioNode(const ClipGraph& graph) {
+    for (const NodeGraphNode& node : graph.graph.nodes)
+        if (node.type == kAudioNodeType) return &node;
+    return nullptr;
+}
+
+const NodeGraphNode* clipGraphOutputNode(const ClipGraph& graph) {
+    for (const NodeGraphNode& node : graph.graph.nodes) {
+        if (node.type == kClipOutputType || node.type == kLegacyOutputType) return &node;
+    }
+    return nullptr;
+}
+
+bool clipHasSplitMediaGraph(const Clip& clip) {
+    return clip.clip_graph && clip.clip_graph->kind == "media_graph";
+}
+
+bool clipGraphHasVideoLane(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
+    return video && !nodeText(*video, "asset", {}).empty();
+}
+
+bool clipGraphHasAudioLane(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph);
+    if (!audio || nodeText(*audio, "asset", {}).empty()) return false;
+    return !nodeBool(*audio, "muted", false);
+}
+
+std::string clipGraphVideoFile(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return {};
+    const NodeGraphNode* node = clipGraphVideoNode(*clip.clip_graph);
+    return node ? nodeText(*node, "asset", {}) : std::string();
+}
+
+std::string clipGraphAudioFile(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return {};
+    const NodeGraphNode* node = clipGraphAudioNode(*clip.clip_graph);
+    return node ? nodeText(*node, "asset", {}) : std::string();
+}
+
+std::string clipPlaybackAudioFile(const Clip& clip) {
+    if (clipHasSplitMediaGraph(clip)) {
+        if (!clipGraphHasAudioLane(clip)) return {};
+        const std::string audio = clipGraphAudioFile(clip);
+        if (!audio.empty()) return audio;
+        return {};
+    }
+    return clipSourceMediaFile(clip);
+}
+
+bool clipMuteNativeMediaAudio(const Clip& clip) {
+    return clipHasSplitMediaGraph(clip);
+}
+
+bool clipGraphToLanes(const Clip& clip, float projectBpm,
+                      std::vector<syntetika::media::MediaLaneConfig>& out) {
+    out.clear();
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    auto addLane = [&](const NodeGraphNode& node, syntetika::media::MediaLaneKind kind) {
+        const std::string assetPath = nodeText(node, "asset", {});
+        if (assetPath.empty()) return;
+        syntetika::media::MediaLaneConfig lane;
+        lane.nodeId = node.id;
+        lane.kind = kind;
+        lane.asset.id = node.id;
+        lane.asset.path = assetPath;
+        lane.asset.durationSeconds = clip.media_secs.value_or(0.0);
+        lane.asset.hasVideo = kind == syntetika::media::MediaLaneKind::Video;
+        lane.asset.hasAudio = kind == syntetika::media::MediaLaneKind::Audio;
+        lane.policy = policyFromNode(node, clip);
+        lane.muted = nodeBool(node, "muted", false);
+        lane.offsetSeconds = std::max(0.0, static_cast<double>(nodeFloat(node, "offset_seconds", 0.0f)));
+        if (kind == syntetika::media::MediaLaneKind::Audio) {
+            lane.metadata.trimInSeconds = lane.policy.in_point >= 0.0f ? lane.policy.in_point : 0.0;
+            lane.metadata.trimOutSeconds = lane.policy.out_point > 0.0f ? lane.policy.out_point : -1.0;
+            for (const AudioWarpMarker& marker : clip.audio_edit.warp_markers)
+                lane.metadata.warpMarkers.push_back(
+                    syntetika::media::WarpMarker{marker.source_frame /
+                                                     std::max(1.0, clip.audio_edit.source_sample_rate),
+                                                 marker.beat});
+        }
+        out.push_back(std::move(lane));
+    };
+    if (const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph))
+        addLane(*video, syntetika::media::MediaLaneKind::Video);
+    if (const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph))
+        addLane(*audio, syntetika::media::MediaLaneKind::Audio);
+    (void)projectBpm;
+    return !out.empty();
 }
 
 ClipGraph clipGraphFromClip(const Clip& clip) {
     ClipGraph out;
-    out.version = 1;
-    out.kind = "media_clip";
+    out.version = 2;
+    out.kind = "media_graph";
+    const std::string asset = clipSourceMediaFile(clip);
+    const bool audioOnly = isAudioOnlyMediaFile(asset);
 
-    NodeGraphNode media;
-    media.id = 1;
-    media.type = kMediaNodeType;
-    media.x = 20.0f;
-    media.y = 0.0f;
-    if (const NodeTypeSpec* spec = findNodeType(kMediaNodeType))
-        media.params = defaultParams(*spec);
-    media.params["asset"] = clipSourceMediaFile(clip);
-    media.params["in_point"] = clip.in_point;
-    media.params["out_point"] = clip.out_point;
-    media.params["cue_point"] = clip.cue_point;
-    media.params["play_mode"] = playModeName(clip.play_mode);
-    media.params["direction"] = kDirectionNames[std::clamp(clip.direction, 0, 3)];
-    media.params["transport_mode"] =
-        kTransportNames[std::clamp(clip.transport_mode, 0, 2)];
-    media.params["speed"] = clip.speed;
-    media.params["bpm_multiplier"] = clip.bpm_multiplier;
-    media.params["beat_loop"] = static_cast<float>(clip.beat_loop);
-    media.params["beats"] = clip.beats;
-    media.params["opacity"] = clip.opacity;
-    media.params["volume_db"] = clip.volume_db;
-    media.params["sample_gain_db"] = clip.sample_gain_db;
-    media.params["pan"] = clip.pan;
-    media.params["pitch"] = clip.pitch;
-    media.params["stretch_mode"] = static_cast<float>(clip.stretch_mode);
-    media.params["av_offset_ms"] = clip.av_offset_ms;
+    NodeGraphNode sink = makeNode(2, kClipOutputType, 360.0f, 60.0f);
+    out.graph.nodes.push_back(sink);
+    size_t sinkIndex = out.graph.nodes.size() - 1;
 
-    media.data = json::object();
-    media.data["source"] = clip.source;
-    media.data["cue_points"] = clip.cue_points;
-    media.data["audio_edit"] = clip.audio_edit;
-    media.data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
+    if (audioOnly) {
+        NodeGraphNode audio = makeNode(1, kAudioNodeType, 20.0f, 0.0f);
+        fillMediaParams(audio, clip, asset, true);
+        fillNodeData(audio, clip, clip.source);
+        const uint32_t audioId = audio.id;
+        out.graph.nodes.insert(out.graph.nodes.begin() + static_cast<long>(sinkIndex),
+                               std::move(audio));
+        ++sinkIndex;
+        out.graph.cables.push_back(NodeGraphCable{audioId, "out", 2, "audio"});
+        return out;
+    }
 
-    NodeGraphNode sink;
-    sink.id = 2;
-    sink.type = kOutputNodeType;
-    sink.x = 300.0f;
-    sink.y = 0.0f;
-    if (const NodeTypeSpec* spec = findNodeType(kOutputNodeType))
-        sink.params = defaultParams(*spec);
+    NodeGraphNode video = makeNode(1, kVideoNodeType, 20.0f, 0.0f);
+    fillMediaParams(video, clip, asset, false);
+    fillNodeData(video, clip, clip.source);
+    const uint32_t videoId = video.id;
+    NodeGraphNode audio = makeNode(3, kAudioNodeType, 20.0f, 160.0f);
+    fillMediaParams(audio, clip, asset, true);
+    fillNodeData(audio, clip, clip.source);
+    const uint32_t audioId = audio.id;
 
-    out.graph.nodes.push_back(std::move(media));
-    out.graph.nodes.push_back(std::move(sink));
-    out.graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    out.graph.nodes.insert(out.graph.nodes.begin() + static_cast<long>(sinkIndex),
+                           std::move(video));
+    ++sinkIndex;
+    out.graph.nodes.insert(out.graph.nodes.begin() + static_cast<long>(sinkIndex),
+                           std::move(audio));
+    out.graph.cables.push_back(NodeGraphCable{videoId, "out", 2, "video"});
+    out.graph.cables.push_back(NodeGraphCable{audioId, "out", 2, "audio"});
     return out;
 }
 
 void syncClipGraphFromClip(Clip& clip) {
     if (!clip.clip_graph) return;
+    ClipGraph& cg = *clip.clip_graph;
+    if (cg.kind == "media_graph") {
+        NodeGraphNode* video = nullptr;
+        NodeGraphNode* audio = nullptr;
+        for (NodeGraphNode& node : cg.graph.nodes) {
+            if (node.type == kVideoNodeType) video = &node;
+            else if (node.type == kAudioNodeType) audio = &node;
+        }
+        if (!video && !audio) return;
+        const std::string newAsset = clipSourceMediaFile(clip);
+        const std::string oldVideoAsset = video ? nodeText(*video, "asset", {}) : std::string();
+        const std::string oldAudioAsset = audio ? nodeText(*audio, "asset", {}) : std::string();
+        if (video) {
+            fillMediaParams(*video, clip, newAsset, false);
+            fillNodeData(*video, clip, clip.source);
+        }
+        if (audio) {
+            const bool audioOnlyGraph = !video;
+            const bool sharedAsset = audioOnlyGraph || oldAudioAsset.empty() ||
+                                     oldAudioAsset == oldVideoAsset;
+            if (sharedAsset) {
+                fillMediaParams(*audio, clip, newAsset, true);
+                fillNodeData(*audio, clip, clip.source);
+            } else {
+                // Distinct audio source: keep its asset/trim/gain and source settings;
+                // update only shared transport fields and shared payload.
+                fillSharedMediaParams(*audio, clip);
+                json base = json::object();
+                if (audio->data.is_object()) {
+                    const auto src = audio->data.find("source");
+                    if (src != audio->data.end() && src->is_object()) base = *src;
+                }
+                const std::string audioAsset = nodeText(*audio, "asset", oldAudioAsset);
+                fillNodeData(*audio, clip, sourceWithAsset(base, audioAsset));
+            }
+        }
+        return;
+    }
+
     NodeGraphNode* node = nullptr;
-    for (NodeGraphNode& candidate : clip.clip_graph->graph.nodes) {
-        if (candidate.type == kMediaNodeType) {
+    for (NodeGraphNode& candidate : cg.graph.nodes) {
+        if (candidate.type == kLegacyMediaNodeType) {
             node = &candidate;
             break;
         }
     }
-    if (!node) {
-        // The user may have removed the media wrapper in the Node Editor; leave their graph
-        // untouched rather than recreating a node behind their back.
-        return;
-    }
+    if (!node) return;
     if (!node->params.is_object()) node->params = json::object();
-    node->params["asset"] = clipSourceMediaFile(clip);
-    node->params["in_point"] = clip.in_point;
-    node->params["out_point"] = clip.out_point;
-    node->params["cue_point"] = clip.cue_point;
-    node->params["play_mode"] = playModeName(clip.play_mode);
-    node->params["direction"] = kDirectionNames[std::clamp(clip.direction, 0, 3)];
-    node->params["transport_mode"] =
-        kTransportNames[std::clamp(clip.transport_mode, 0, 2)];
-    node->params["speed"] = clip.speed;
-    node->params["bpm_multiplier"] = clip.bpm_multiplier;
-    node->params["beat_loop"] = static_cast<float>(clip.beat_loop);
-    node->params["beats"] = clip.beats;
-    node->params["opacity"] = clip.opacity;
-    node->params["volume_db"] = clip.volume_db;
-    node->params["sample_gain_db"] = clip.sample_gain_db;
-    node->params["pan"] = clip.pan;
-    node->params["pitch"] = clip.pitch;
-    node->params["stretch_mode"] = static_cast<float>(clip.stretch_mode);
-    node->params["av_offset_ms"] = clip.av_offset_ms;
-
-    if (!node->data.is_object()) node->data = json::object();
-    node->data["source"] = clip.source;
-    node->data["cue_points"] = clip.cue_points;
-    node->data["audio_edit"] = clip.audio_edit;
-    node->data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
+    fillMediaParams(*node, clip, clipSourceMediaFile(clip), true);
+    if (!node->params.contains("opacity")) node->params["opacity"] = clip.opacity;
+    fillNodeData(*node, clip, clip.source);
 }
 
 bool syncClipFromClipGraph(Clip& clip) {
     if (!clip.clip_graph) return false;
-    const NodeGraphNode* node = clipGraphMediaNode(*clip.clip_graph);
+    const ClipGraph& cg = *clip.clip_graph;
+    if (cg.kind == "media_graph") {
+        const NodeGraphNode* primary = clipGraphVideoNode(cg);
+        if (!primary) primary = clipGraphAudioNode(cg);
+        if (!primary) return false;
+        bool changed = false;
+        applyNodeToClip(*primary, clip, changed);
+        return changed;
+    }
+    const NodeGraphNode* node = clipGraphMediaNode(cg);
     if (!node) return false;
     bool changed = false;
     applyNodeToClip(*node, clip, changed);

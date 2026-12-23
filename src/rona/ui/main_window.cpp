@@ -9264,6 +9264,7 @@ void MainWindow::syncAudioEngine() {
                  (nativeMedia || directPair >= 0 || forceStretch || layerHasActiveFx ||
                   core::clipNeedsStretch(*slot, comp_.bpm) ||
                   core::clipNeedsPreciseTrimLoop(*slot) ||
+                  core::clipGraphHasAudioLane(*slot) ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
                  // Sample gain is applied only to the clip's own audio voice, never to the
                  // layer gain that also feeds the layer's MIDI instrument track.
@@ -9548,8 +9549,9 @@ void MainWindow::syncAudioEngine() {
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
-        spec.path = clipMediaFile(*item.clip);
-        if (item.clip->source.value("id", std::string()) == "rona_media" &&
+        spec.path = core::clipPlaybackAudioFile(*item.clip);
+        if (!core::clipHasSplitMediaGraph(*item.clip) &&
+            item.clip->source.value("id", std::string()) == "rona_media" &&
             !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
             // Warped clips always use the file audio cache so the warp map can be built.
@@ -10078,6 +10080,7 @@ void MainWindow::enforceUiTransport() {
                 const bool audioInput = platform_sources::isAudioInput(srcId);
                 const bool stretched =
                     clip.midi_clip.mute_media_audio ||
+                    core::clipMuteNativeMediaAudio(clip) ||
                     render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
                 if (audioInput && !Preferences::instance().audio.monitorInputs) {
                     wantMuted = false;
@@ -10205,6 +10208,7 @@ void MainWindow::enforceUiTransport() {
                     const bool audioInput = platform_sources::isAudioInput(srcId);
                     const bool stretched =
                         clip.midi_clip.mute_media_audio ||
+                        core::clipMuteNativeMediaAudio(clip) ||
                         render::AudioEngine::instance().nativeShouldBeMuted(clip.id);
                     if (audioInput && !Preferences::instance().audio.monitorInputs) {
                         wantMuted = false;
@@ -12068,12 +12072,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
         if (clipGraphMode) {
             bool found = false;
             bool pushMediaRange = false;
+            bool pushSourceUpdate = false;
+            std::string sourceUpdateId;
+            core::json sourceUpdateSettings = core::json::object();
             core::json mediaSettings = core::json::object();
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                 for (core::Layer& layer : comp_.layers) {
                     for (auto& slot : layer.clips) {
                         if (!slot || slot->id != clipId || !slot->clip_graph) continue;
+                        const core::json oldSource = slot->source;
                         slot->clip_graph->graph = changed;
                         // Node Editor edits flow into the legacy mirror so the existing
                         // engine/Clip Panel stay in sync; other nodes in the graph are kept.
@@ -12081,6 +12089,22 @@ void MainWindow::openNodeEditor(int layer, int column) {
                         if (previewCell_ && mix_.preview.clip &&
                             mix_.preview.clip->id == clipId)
                             mix_.preview.clip = *slot;
+                        if (slot->source != oldSource) {
+                            const std::string id =
+                                slot->source.value("id", std::string());
+                            if (!id.empty()) {
+                                pushSourceUpdate = true;
+                                sourceUpdateId = id;
+                                sourceUpdateSettings =
+                                    slot->source.contains("settings") &&
+                                            slot->source["settings"].is_object()
+                                        ? slot->source["settings"]
+                                        : core::json::object();
+                                sourceUpdateSettings["bpm"] = comp_.bpm;
+                                sourceUpdateSettings["speed_percent"] =
+                                    core::clipSpeedPercent(*slot, comp_.bpm);
+                            }
+                        }
                         if (slot->source.value("id", std::string()) == "rona_media") {
                             pushMediaRange = true;
                             mediaSettings = core::json::object();
@@ -12104,6 +12128,13 @@ void MainWindow::openNodeEditor(int layer, int column) {
             if (!found) {
                 closeNodeEditor();
                 return;
+            }
+            if (pushSourceUpdate) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = sourceUpdateId;
+                update.settings = std::move(sourceUpdateSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
             }
             if (pushMediaRange) {
                 render::SourceUpdate update;
