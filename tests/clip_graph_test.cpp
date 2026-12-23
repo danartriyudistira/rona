@@ -1,9 +1,12 @@
 ﻿#include <catch_amalgamated.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "nodes/core/node_graph.h"
 #include "rona/domain/model.h"
+#include "rona/project/project.h"
 #include "syntetika/media/clip_runtime.h"
 
 using namespace rona::core;
@@ -450,4 +453,60 @@ TEST_CASE("ClipGraph lane edit commands add, replace, mute and remove media lane
     REQUIRE(clipGraphVideoFile(clip) == "C:/media/picture.mp4");
     REQUIRE(clip.source.at("settings").at("local_file") == "C:/media/picture.mp4");
     REQUIRE(clipGraphAudioFile(clip) == "C:/media/layer.wav");
+}
+
+TEST_CASE("Project packaging rewrites ClipGraph media assets and keeps legacy clips legacy") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-clipgraph-package-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const auto write = [](const fs::path& file) {
+        std::ofstream out(file, std::ios::binary);
+        out << "media-bytes";
+    };
+    write(dir / "video.mp4");
+    write(dir / "audio.wav");
+    write(dir / "legacy.mp4");
+
+    auto comp = Composition::create_default();
+    Clip converted = makeMediaClip();
+    converted.id = 21;
+    converted.source = json{{"id", "ffmpeg_source"},
+                            {"type", "obs"},
+                            {"settings", json{{"local_file", (dir / "video.mp4").generic_string()}}}};
+    converted.clip_graph = clipGraphFromClip(converted);
+    REQUIRE(clipGraphSetMediaAsset(converted, true, (dir / "audio.wav").generic_string()));
+    comp.layers[0].clips[0] = converted;
+
+    Clip legacy = makeMediaClip();
+    legacy.id = 22;
+    legacy.source = json{{"id", "ffmpeg_source"},
+                         {"type", "obs"},
+                         {"settings", json{{"local_file", (dir / "legacy.mp4").generic_string()}}}};
+    comp.layers[0].clips[1] = legacy;
+
+    const fs::path project = dir / "clipgraph.rona";
+    REQUIRE(saveProject(project.string(), comp).ok);
+    Composition loaded;
+    REQUIRE(loadProject(project.string(), loaded).ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    REQUIRE(loaded.layers[0].clips[1].has_value());
+    const Clip& loadedConverted = *loaded.layers[0].clips[0];
+    REQUIRE(loadedConverted.clip_graph.has_value());
+    const std::string video = clipEngineVideoFile(loadedConverted);
+    const std::string audio = clipGraphAudioFile(loadedConverted);
+    REQUIRE(!video.empty());
+    REQUIRE(!audio.empty());
+    REQUIRE(fs::exists(video));
+    REQUIRE(fs::exists(audio));
+    REQUIRE(video.find("video.mp4") != std::string::npos);
+    REQUIRE(audio.find("audio.wav") != std::string::npos);
+    REQUIRE(clipEngineVideoFile(loadedConverted) !=
+            (dir / "video.mp4").generic_string());
+
+    // Unconverted clips must not gain a clip_graph key when packaged/reloaded.
+    const Clip& loadedLegacy = *loaded.layers[0].clips[1];
+    REQUIRE_FALSE(loadedLegacy.clip_graph.has_value());
+    REQUIRE(fs::exists(clipSourceMediaFile(loadedLegacy)));
 }
