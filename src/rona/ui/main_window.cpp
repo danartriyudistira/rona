@@ -9251,7 +9251,17 @@ void MainWindow::syncAudioEngine() {
             // Native clips always get an engine voice: the engine owns the playhead, so
             // video, audio and every monitor share one clock, pausing works, and a clip at
             // 1x is not silent (the source never renders its own audio).
-            const bool nativeMedia = slot->source.value("id", std::string()) == "rona_media";
+            const std::string sourceKeyId = slot->source.value("id", std::string());
+            const std::string sourceKeyType = slot->source.value("type", std::string());
+            const bool nativeMedia = sourceKeyId == "rona_media";
+            // Legacy OBS ffmpeg/vlc media sources do not reliably render their own audio
+            // in RONA's standalone host (audio-only clips were silent until converted).
+            // Route every file-backed media clip through the engine voice/decode cache;
+            // nativeShouldBeMuted then silences the source's own audio to avoid doubles.
+            const bool legacyMediaAudio =
+                (sourceKeyId == "ffmpeg_source" || sourceKeyId == "vlc_source" ||
+                 sourceKeyType == "video") &&
+                !core::clipPlaybackAudioFile(*slot).empty();
             bool layerHasActiveFx = false;
             for (const auto& afx : audioComp->layers[l].audio_effects) {
                 if (afx.active()) {
@@ -9261,8 +9271,8 @@ void MainWindow::syncAudioEngine() {
             }
             if (!core::isPureMidiClipSource(slot->source) &&
                  !slot->midi_clip.mute_media_audio &&
-                 (nativeMedia || directPair >= 0 || forceStretch || layerHasActiveFx ||
-                  core::clipNeedsStretch(*slot, comp_.bpm) ||
+                 (nativeMedia || legacyMediaAudio || directPair >= 0 || forceStretch ||
+                  layerHasActiveFx || core::clipNeedsStretch(*slot, comp_.bpm) ||
                   core::clipNeedsPreciseTrimLoop(*slot) ||
                   core::clipGraphHasAudioLane(*slot) ||
                   core::clipUsesAudioEditor(slot->audio_edit))) {
