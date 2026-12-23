@@ -4147,6 +4147,23 @@ void MainWindow::buildUi() {
         makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
 
     audioClipPanel_ = new AudioClipPanel(this);
+    audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
+    audioClipPanel_->onTrimSnapChanged = [this](bool enabled, double beats) {
+        trimBpmSnap_ = enabled;
+        trimSnapBeats_ = beats;
+        if (!clipTrimBar_) return;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (!lastCell_) return;
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(*clips[column], comp_.bpm),
+                                  trimBpmSnap_);
+        if (clipPanelVisible())
+            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+    };
     audioClipPanel_->onEdit = [this](uint64_t clipId, const AudioClipPanel::Edit& edit,
                                      bool commitUndo) {
         bool changed = false;
@@ -13765,6 +13782,8 @@ void MainWindow::buildMediaClipPanel(
                                  clipTrimBar_->setSnapGrid(
                                      trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                                      trimBpmSnap_);
+                             if (audioClipPanel_)
+                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
                          });
         QObject::connect(snapGridBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
                          this, [this, snapGridBox, clip](int) {
@@ -13773,6 +13792,8 @@ void MainWindow::buildMediaClipPanel(
                                  clipTrimBar_->setSnapGrid(
                                      trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                                      trimBpmSnap_);
+                             if (audioClipPanel_)
+                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
                          });
     }
 
