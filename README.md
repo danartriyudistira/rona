@@ -11,6 +11,14 @@ dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**
 > **Status:** v0.1.0 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
 > dan perilaku node/ClipGraph masih bisa berubah.
 
+![RONA - Live VJ Mixer](docs/assets/rona-screenshot.png)
+
+## Video demo
+
+- [Video warp & trim](https://www.youtube.com/watch?v=lJZu8kGBsfI)
+- [MIDI Sequencer](https://www.youtube.com/watch?v=KLLbj3Xn5AE)
+- [Node Editor & SVG Tools](https://www.youtube.com/watch?v=D-jH1LOLoGA)
+
 ## Disclaimer
 
 RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen di
