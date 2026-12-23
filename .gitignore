@@ -30,3 +30,6 @@ aqtinstall.log
 build-*/
 dist/
 rtmp-services/
+
+# macOS Finder metadata
+.DS_Store
