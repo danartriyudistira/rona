@@ -1,6 +1,7 @@
 # Build output
 build/
 build-*/
+dist/
 out/
 *.obj
 *.pdb

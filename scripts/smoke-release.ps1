@@ -111,7 +111,11 @@ try {
             if (-not (Wait-Port $port $TimeoutSec)) {
                 throw "RONA did not expose MCP port $port within $TimeoutSec s"
             }
-            Start-Sleep -Milliseconds 1500
+            Start-Sleep -Milliseconds 1200
+            # Enable Spout output explicitly: a clean profile defaults it to off, but frame
+            # count through the video-sharing sender is our render-advance probe.
+            $null = Send-Mcp $port @{ method = 'video.set_output'; enabled = $true }
+            Start-Sleep -Milliseconds 800
             $before = Send-Mcp $port @{ method = 'video.status' }
             $trigger = Send-Mcp $port @{ method = 'composition.trigger'; layer = 0; column = 0 }
             if (-not $trigger.triggered) { throw 'composition.trigger was not accepted' }

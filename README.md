@@ -1,82 +1,125 @@
-# Rona
+﻿# RONA
 
-Standalone VJ mixer built on **libobs** with a **Qt 6** interface. C++20.
+RONA (Rona AV Sequencer) is a standalone VJ mixer and AV sequencer built on **libobs**
+with a **Qt 6** interface, C++20. It combines a Resolume-style clip grid, Preview/Program
+monitors, Live/Studio switching, media/audio playback, visual/audio nodes, MIDI/Dashboard
+control, and Spout/fullscreen output.
 
-Rona is a rewrite of Syntetika Visual (Rust + wgpu + Slint) keeping its features and
-workflow, not its pixels. The old tree stays at `../syntetika-visual` as reference.
+- License: **GNU GPL v3.0** — see [LICENSE](LICENSE)
+- Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+  [licenses/](licenses/)
+- User guide: [docs/user-guide.md](docs/user-guide.md)
 
-Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
+## Status: Early Alpha
 
-## User guide
+RONA `0.1.0` is the first public foundation release. Core features are usable, but the
+project format, node graph behavior, and APIs may still change between releases. It is
+not positioned as a stable production replacement yet.
 
-Quick start, shortcuts, autosave/crash-log locations and known limitations:
-[docs/user-guide.md](docs/user-guide.md).
+## Requirements
 
-## Status
+- Windows 10/11 64-bit.
+- CPU with **AVX2** support for the official Release build (Intel Core gen 4+ / AMD Ryzen;
+  build with `-DRONA_NATIVE_OPT=OFF` for non-AVX2 CPUs).
+- 8 GB RAM minimum (16 GB recommended, especially with browser/Website sources).
+- GPU/driver with Direct3D 11 support.
+- Optional: Spout2-compatible receiver for external video sharing, audio output/monitoring
+  device, MIDI controller.
 
-Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
-modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), Node Editor
-and ClipGraph split media lanes, audio mixing/stretching, effects, and `.rona` project
-save/load with media. Core tests: 6481 assertions in 127 cases (`scripts/test.ps1`, also
-run in CI).
+## Download & run
 
-## Splash screen & update info
+1. Download the release ZIP (`Rona-v<version>-win64.zip`) from GitHub Releases.
+2. Extract it anywhere (no installer required).
+3. Run `rona.exe`.
+4. Open the included demo: `Project\Rona Demo.rona`.
 
-An interactive launch shows a splash screen (`src/rona/ui/splash_screen.cpp`) over the
-artwork in `resources/branding/splash.jpg`: the "RONA AV Sequencer by Syntetika" wordmark, a startup
-status line, and a software-update card fed live from GitHub. The splash is sized to
-30% of the screen's available work area (`min(availW*0.30/1376, availH*0.30/768)`),
-keeping the artwork's aspect ratio, and centered on that screen (e.g. 376×210 on a
-1920×1040 work area). While the app is running, **View → About RONA...** reopens the
-same 30% splash in About mode: it shows the live update card with a static footer
-marker, stays open without auto-fading, and closes on click or Esc (clicking the
-repository button still opens GitHub).
+The package includes the OBS runtime, Qt runtime, FFmpeg CLI, demo project/808 samples, and
+license notices. Windows SmartScreen may warn because release binaries are not code-signed
+unless the release maintainer provides a signing certificate.
 
-`platform::UpdateChecker` reads the latest commit on `main` from
-`https://github.com/danartriyudistira/rona` (there are no tagged releases yet) and
-compares it with the `RONA_GIT_COMMIT` hash baked in at configure time; the splash shows
-"Sudah versi terbaru" or "Update tersedia" (with the commit subject and date).
+## Quick start
 
-- Token: `RONA_GITHUB_TOKEN` (or `GH_TOKEN` / `GITHUB_TOKEN`). Without one the checker
-  tries `gh auth token`; the repository is private, so anonymous requests get 404 and the
-  card reports that update info is unavailable.
-- Transport: Qt Network first, then the system `curl.exe` if the Qt socket cannot reach
-  GitHub (IPv6 timeouts on some networks).
-- Overrides: `RONA_NO_SPLASH=1` skips the splash for scripted launches;
-  `RONA_SPLASH_MIN_MS` / `RONA_SPLASH_MAX_MS` tune its timing; `RONA_UPDATE_REPO`,
-  `RONA_UPDATE_API_BASE`, `RONA_UPDATE_NO_GH`, `RONA_UPDATE_NO_CURL` exist for tests.
-- `RONA_SPLASH_CAPTURE=<png>` (with `RONA_SPLASH_CAPTURE_DELAY_MS`) renders the real
-  splash and its live update state to a PNG and exits, for visual checks.
+See [docs/user-guide.md](docs/user-guide.md) for screenshots/workflows, shortcuts,
+autotest/autosave/crash-log paths, and troubleshooting. Very short version:
 
-## Build
+1. Drag a video/audio file into a grid cell (or right-click cell → `Add source`).
+2. Click the cell thumbnail to trigger; click a column header (or `1`–`9`) to trigger a
+   whole column; click an empty cell to eject its layer.
+3. Right-click a media clip → `Convert to Node` → `Edit Nodes...` to edit its split
+   `media.video` + `media.audio` → `clip_output` graph.
+4. Drag media into Node Editor: single audio drop replaces the lane; **Ctrl/Shift + drop**
+   or multi-file audio drop adds extra audio mixer lanes.
+5. Save projects as `.rona` via `File > Save`.
 
-Requires MSVC 2022, CMake, Ninja, Qt 6.
+## Build from source
 
-Release checks:
-- CI: `.github/workflows/ci.yml` (Windows + Qt 6.8.3, builds and runs core tests).
-- Smoke test: `scripts/smoke-release.ps1` (checks staged runtime files, headless OBS boot,
-  opens the demo project and verifies output frames advance).
-- `scripts/fetch-ffmpeg.ps1` pins the FFmpeg CLI version and SHA-256.
-- Autosave snapshots and crash logs live under `%LOCALAPPDATA%\Rona\Cache\autosave` and
-  `%LOCALAPPDATA%\Rona\Cache\logs\crash.log`.
+Requires: Windows 10/11 x64, Visual Studio 2022 Build Tools (MSVC), CMake >= 3.24, Ninja,
+Python (for Qt bootstrap) or an existing Qt 6.8.x installation.
 
 ```powershell
-.\scripts\bootstrap-obs.ps1   # once: fetch OBS runtime + headers, generate obs.lib
+.\scripts\bootstrap-audio.ps1
+.\scripts\fetch-ffmpeg.ps1
+.\scripts\bootstrap-ffmpeg-dev.ps1
+.\scripts\bootstrap-obs.ps1
+.\scripts\bootstrap-qt.ps1      # or pass -QtDir to scripts\build.ps1
 .\scripts\build.ps1
 ```
 
-Without a prepared `vendor/obs`, the shell still builds with `-DRONA_WITH_OBS=OFF`.
-
-Optional external SDKs:
+Useful commands:
 
 ```powershell
-# ASIO (audio):            -DRONA_ASIO_SDK=<ASIOSDK 2.3.5 root>
-# Spout2 (video output):   -DRONA_SPOUT_SDK=<Spout2 root>   see docs/spout.md
+.\scripts\test.ps1                         # build + run core tests
+.\run-rona.cmd                             # run from build tree with portable cache
+.\scripts\smoke-release.ps1                # smoke-test staged build
+.\scripts\package-release.ps1              # build clean release ZIP + SHA-256
 ```
+
+Build options:
+
+- `RONA_WITH_OBS=OFF` builds a UI shell without the OBS runtime (core tests still build).
+- `-DRONA_NATIVE_OPT=OFF` disables AVX2/Release codegen tuning for older CPUs.
+- `-DRONA_SPOUT_SDK=<Spout2 root>` enables Spout2 (BSD-2-Clause; notice included).
+- `-DRONA_ASIO_SDK=<ASIOSDK root>` enables proprietary Steinberg ASIO support for local
+  licensed builds. **Public release packages must not include ASIO** unless the distributor
+  holds a Steinberg license; `scripts/package-release.ps1` rejects builds with ASIO by
+  default.
+
+Release checks:
+
+- CI: `.github/workflows/ci.yml` (Windows + Qt 6.8.3, builds and runs core tests).
+- `scripts/smoke-release.ps1` checks required runtime files, headless OBS boot, project
+  open, clip trigger and output frame advance.
+- `scripts/fetch-ffmpeg.ps1` pins FFmpeg CLI 9.1 and verifies SHA-256.
+- Release checklist (packaging, signing, clean-VM verification):
+  [docs/release-checklist.md](docs/release-checklist.md).
+- Autosave: `%LOCALAPPDATA%\Rona\Cache\autosave\pending.rona` (`File > Recover Autosave`).
+- Crash log: `%LOCALAPPDATA%\Rona\Cache\logs\crash.log`.
+
+## Privacy & network behavior
+
+- No telemetry or analytics are collected.
+- The splash/About update check requests the public GitHub repository's latest commit
+  (`https://api.github.com/repos/danartriyudistira/rona/commits?per_page=1`). No project or
+  personal data is sent. Set `RONA_NO_SPLASH=1` to skip the splash check.
+- Local helper servers (browser HTML pages, Dashboard, MCP control endpoint) bind only to
+  `127.0.0.1`; MCP defaults to port `17890` and can be overridden with `RONA_MCP_PORT`.
+- Settings/autosave/crash logs stay under `%APPDATA%\Rona` and
+  `%LOCALAPPDATA%\Rona\Cache` unless overridden.
+
+## Known limitations
+
+- Early Alpha: `.rona` project format and node/ClipGraph behavior may still evolve.
+- Visual effect/source nodes inside ClipGraph and Node sources render on CPU; heavy graphs
+  or many 1080p layers can lower FPS, especially on integrated GPUs.
+- Website/browser sources use CEF and can consume hundreds of MB of RAM per page.
+- ClipGraph executes visual effect/source nodes and multiple `media.audio` lanes; audio
+  effect nodes inside ClipGraph (filter/gain/reverb nodes) are not executed yet.
+- Public builds exclude ASIO unless built locally under a Steinberg license.
+- No automatic installer/uninstaller and no code signing by default.
 
 ## Layout
 
-```
+```text
 src/rona/          Core Rona: domain, project, engine, platform, app UI
 src/nodes/core/    Core Node: graph model, compiler, node type registry
 src/nodes/runtime/ node graph visual/audio/MIDI runtime
@@ -87,6 +130,8 @@ src/media/         media engine: ffmpeg, audio analysis/cache/proxy
 resources/         runtime assets: branding, dashboard, fonts, drums, shaders
 media/             demo/tutorial media assets (audio, images, midi, svg, video)
 library/           demo projects, per-node demos, templates, example plugins
-docs/              architecture notes and phase history
+Project/           bundled demo `.rona` project
+licenses/          third-party license texts
+docs/              architecture notes, user guide, phase history
 tests/             Catch2 suites
 ```

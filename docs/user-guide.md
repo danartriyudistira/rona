@@ -104,6 +104,15 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 | Node Editor: nudge node | Panah (1 px), `Shift+Panah` (10 px) |
 | Node Editor: frame all / selected | `F` / `H` |
 
+## Privasi & layanan lokal
+
+- RONA tidak mengirim telemetry/analytics. Splash/About hanya memeriksa commit terbaru
+  repo GitHub publik (bisa dilewati dengan `RONA_NO_SPLASH=1`).
+- Server HTML browser-source, Dashboard, dan endpoint kontrol MCP hanya bind ke
+  `127.0.0.1` (MCP default port `17890`, override `RONA_MCP_PORT`) dan tidak terbuka ke
+  jaringan luar.
+- Pengaturan dan cache tersimpan di `%APPDATA%\Rona` dan `%LOCALAPPDATA%\Rona\Cache`.
+
 ## Batasan versi Early Alpha
 
 - Fokus rilis awal adalah pondasi: format project, ClipGraph, audio, dan Node Editor bisa

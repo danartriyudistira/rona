@@ -93,14 +93,6 @@ QString UpdateChecker::repositoryUrl() {
     return QStringLiteral("https://github.com/") + repositorySlug();
 }
 
-QString UpdateChecker::githubToken() {
-    for (const char* name : {"RONA_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"}) {
-        const QString token = qEnvironmentVariable(name).trimmed();
-        if (!token.isEmpty()) return token;
-    }
-    return {};
-}
-
 QString UpdateChecker::curlExecutable() {
     if (qEnvironmentVariableIsSet("RONA_UPDATE_NO_CURL")) return {};
     QString path = QStandardPaths::findExecutable(QStringLiteral("curl"));
@@ -129,11 +121,6 @@ void UpdateChecker::killTransports() {
         if (process->state() != QProcess::NotRunning) process->kill();
         process->deleteLater();
     };
-    if (ghProcess_) {
-        QProcess* p = ghProcess_;
-        ghProcess_.clear();
-        killProcess(p);
-    }
     if (curlProcess_) {
         QProcess* p = curlProcess_;
         curlProcess_.clear();
@@ -158,8 +145,6 @@ void UpdateChecker::check() {
 
     ++generation_;
     active_ = true;
-    triedGhToken_ = false;
-    lastHttpStatus_ = 0;
 
     info_ = {};
     info_.currentVersion = currentVersion();
@@ -169,38 +154,23 @@ void UpdateChecker::check() {
 
     timeout_->start(kOverallTimeoutMs);
 
-    if (!effectiveToken().isEmpty()) {
-        requestLatestCommit();
-    } else if (!qEnvironmentVariableIsSet("RONA_UPDATE_NO_GH")) {
-        // Ask the local GitHub CLI first: the repository is private, so having the token
-        // up front saves a failed anonymous round trip.
-        acquireGhToken([this](bool /*acquired*/) {
-            if (active_) requestLatestCommit();
-        });
-    } else {
-        requestLatestCommit();
-    }
+    // Public repository: anonymous request works without credentials.
+    requestLatestCommit();
 }
 
-QString UpdateChecker::effectiveToken() const {
-    if (!ghToken_.isEmpty()) return ghToken_;
-    return githubToken();
-}
-
-QNetworkRequest UpdateChecker::makeRequest(const QString& path, const QString& token) const {
+QNetworkRequest UpdateChecker::makeRequest(const QString& path) const {
     QNetworkRequest request(QUrl(apiBase_ + path));
     request.setRawHeader("User-Agent",
                          "Rona-AV-Sequencer/" + currentVersion().toLatin1());
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
-    if (!token.isEmpty()) request.setRawHeader("Authorization", "Bearer " + token.toUtf8());
     request.setTransferTimeout(probeTimeoutMs_);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     return request;
 }
 
-QNetworkReply* UpdateChecker::get(const QString& path, const QString& token) {
+QNetworkReply* UpdateChecker::get(const QString& path) {
     if (reply_) {
         QNetworkReply* old = reply_;
         reply_.clear();
@@ -208,25 +178,23 @@ QNetworkReply* UpdateChecker::get(const QString& path, const QString& token) {
         old->abort();
         old->deleteLater();
     }
-    QNetworkReply* reply = network_->get(makeRequest(path, token));
+    QNetworkReply* reply = network_->get(makeRequest(path));
     reply_ = reply;
     return reply;
 }
 
 void UpdateChecker::requestLatestCommit() {
     const QString path = QStringLiteral("/repos/%1/commits?per_page=1").arg(slug_);
-    const QString token = effectiveToken();
-    const bool hadToken = !token.isEmpty();
 
     if (preferCurl_ && !curlExecutable().isEmpty()) {
-        tryCurlFallback(path, token);
+        tryCurlFallback(path);
         return;
     }
 
     const int generation = generation_;
-    QNetworkReply* reply = get(path, token);
+    QNetworkReply* reply = get(path);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, path, token, hadToken, generation] {
+            [this, reply, path, generation] {
                 if (reply_ == reply) reply_.clear();
                 reply->deleteLater();
                 if (!active_ || generation != generation_) return;
@@ -241,20 +209,20 @@ void UpdateChecker::requestLatestCommit() {
                 if (status == 0) {
                     preferCurl_ = true;
                     if (!curlExecutable().isEmpty()) {
-                        tryCurlFallback(path, token);
+                        tryCurlFallback(path);
                         return;
                     }
-                    onResponse(0, {}, hadToken);
+                    onResponse(0, {});
                     return;
                 }
-                onResponse(status, body, hadToken);
+                onResponse(status, body);
             });
 }
 
-void UpdateChecker::tryCurlFallback(const QString& path, const QString& token) {
+void UpdateChecker::tryCurlFallback(const QString& path) {
     const QString curl = curlExecutable();
     if (curl.isEmpty()) {
-        onResponse(0, {}, !token.isEmpty());
+        onResponse(0, {});
         return;
     }
     if (curlProcess_) {
@@ -283,14 +251,7 @@ void UpdateChecker::tryCurlFallback(const QString& path, const QString& token) {
         QStringLiteral("\n%{http_code}"),
         url.toString(),
     };
-    const bool hadToken = !token.isEmpty();
-    QStringList finalArgs = args;
-    if (hadToken) {
-        // Keep the token out of the process command line: pass it through stdin config.
-        const int urlIndex = finalArgs.size() - 1;
-        finalArgs.insert(urlIndex, QStringLiteral("-K"));
-        finalArgs.insert(urlIndex + 1, QStringLiteral("-"));
-    }
+    const QStringList finalArgs = args;
 
     auto* process = new QProcess(this);
     curlProcess_ = process;
@@ -298,7 +259,7 @@ void UpdateChecker::tryCurlFallback(const QString& path, const QString& token) {
     const int generation = generation_;
 
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, hadToken, generation](int exitCode, QProcess::ExitStatus exitStatus) {
+            [this, process, generation](int exitCode, QProcess::ExitStatus exitStatus) {
                 const QByteArray output = process->readAllStandardOutput();
                 if (curlProcess_ == process) curlProcess_.clear();
                 process->deleteLater();
@@ -313,16 +274,16 @@ void UpdateChecker::tryCurlFallback(const QString& path, const QString& token) {
                 }
                 if (exitStatus != QProcess::NormalExit || (exitCode != 0 && status == 0))
                     status = 0;
-                onResponse(status, body, hadToken);
+                onResponse(status, body);
             });
     connect(process, &QProcess::errorOccurred, this,
-            [this, process, hadToken, generation](QProcess::ProcessError error) {
+            [this, process, generation](QProcess::ProcessError error) {
                 if (error != QProcess::FailedToStart) return;
                 process->disconnect(this);
                 if (curlProcess_ == process) curlProcess_.clear();
                 process->deleteLater();
                 if (!active_ || generation != generation_) return;
-                onResponse(0, {}, hadToken);
+                onResponse(0, {});
             });
     auto* killer = new QTimer(process);
     killer->setSingleShot(true);
@@ -332,14 +293,9 @@ void UpdateChecker::tryCurlFallback(const QString& path, const QString& token) {
     killer->start(kCurlTimeoutMs);
 
     process->start(curl, finalArgs);
-    if (hadToken) {
-        const QByteArray config = "header = \"Authorization: Bearer " + token.toUtf8() + "\"\n";
-        process->write(config);
-        process->closeWriteChannel();
-    }
 }
 
-void UpdateChecker::onResponse(int status, const QByteArray& body, bool hadToken) {
+void UpdateChecker::onResponse(int status, const QByteArray& body) {
     if (!active_) return;
 
     if (status >= 200 && status < 300) {
@@ -388,87 +344,16 @@ void UpdateChecker::onResponse(int status, const QByteArray& body, bool hadToken
         return;
     }
 
-    // The repository is private: an anonymous call gets 404. Ask the local GitHub CLI
-    // for a token once and retry.
-    if (!hadToken && !triedGhToken_ && !qEnvironmentVariableIsSet("RONA_UPDATE_NO_GH") &&
-        (status == 404 || status == 401 || status == 403)) {
-        lastHttpStatus_ = status;
-        acquireGhToken([this](bool ok) {
-            if (!active_) return;
-            if (ok) {
-                requestLatestCommit();
-            } else {
-                handleAuthFailure(lastHttpStatus_);
-            }
-        });
-        return;
-    }
-
     if (status == 0) {
         fail(QStringLiteral("Tidak dapat terhubung ke GitHub (offline atau jaringan diblokir)."));
-        return;
-    }
-    if (!hadToken && status == 404) {
-        fail(QStringLiteral(
-            "Repositori GitHub privat atau tidak ditemukan (404). "
-            "Setel RONA_GITHUB_TOKEN atau login `gh auth login`."));
         return;
     }
     failForStatus(status);
 }
 
-void UpdateChecker::acquireGhToken(std::function<void(bool)> done) {
-    triedGhToken_ = true;
-    auto* process = new QProcess(this);
-    ghProcess_ = process;
-    process->setStandardErrorFile(QProcess::nullDevice());
-    const int generation = generation_;
-
-    auto complete = [this, process, generation, done](bool ok) {
-        process->deleteLater();
-        if (ghProcess_ == process) ghProcess_.clear();
-        if (!active_ || generation != generation_) return;
-        done(ok);
-    };
-
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, complete](int exitCode, QProcess::ExitStatus exitStatus) {
-                const QString token = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
-                const bool ok = exitStatus == QProcess::NormalExit && exitCode == 0 &&
-                                token.size() >= 20 && !token.contains(QLatin1Char('\n')) &&
-                                !token.contains(QLatin1Char(' '));
-                if (ok) ghToken_ = token;
-                complete(ok);
-            });
-    connect(process, &QProcess::errorOccurred, this,
-            [this, process, complete](QProcess::ProcessError error) {
-                if (error != QProcess::FailedToStart) return;
-                process->disconnect(this);
-                complete(false);
-            });
-
-    auto* killer = new QTimer(process);
-    killer->setSingleShot(true);
-    connect(killer, &QTimer::timeout, process, [process] {
-        if (process->state() != QProcess::NotRunning) process->kill();
-    });
-    killer->start(1800);
-    process->start(QStringLiteral("gh"), {QStringLiteral("auth"), QStringLiteral("token")});
-}
-
-void UpdateChecker::handleAuthFailure(int httpStatus) {
-    if (httpStatus == 404) {
-        fail(QStringLiteral(
-            "Repositori GitHub privat atau tidak ditemukan (404). "
-            "Setel RONA_GITHUB_TOKEN atau login `gh auth login`."));
-        return;
-    }
-    failForStatus(httpStatus);
-}
-
 void UpdateChecker::failForStatus(int httpStatus) {
     if (httpStatus == 401) {
-        fail(QStringLiteral("Autentikasi GitHub ditolak (401). Token tidak valid atau kedaluwarsa."));
+        fail(QStringLiteral("Permintaan ke GitHub ditolak (401)."));
     } else if (httpStatus == 403) {
         fail(QStringLiteral("Akses GitHub ditolak atau batas permintaan API tercapai (403)."));
     } else if (httpStatus == 404) {

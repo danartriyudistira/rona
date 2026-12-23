@@ -78,6 +78,25 @@ bool ObsHost::start() {
         return false;
     }
 
+    // Register libobs data relative to the executable so both the build tree
+    // (<root>/bin/64bit/rona.exe + <root>/data) and a flat portable package
+    // (<root>/rona.exe + <root>/data) find the built-in effects/shaders.
+    {
+        std::filesystem::path exePath = std::filesystem::path(exe);
+        std::filesystem::path candidates[] = {
+            exePath / "data" / "libobs",
+            exePath.parent_path().parent_path() / "data" / "libobs",
+        };
+        for (const auto& candidate : candidates) {
+            std::error_code ec;
+            if (std::filesystem::is_directory(candidate, ec)) {
+                const std::string dataPath = candidate.generic_string() + "/";
+                obs_add_data_path(dataPath.c_str());
+                break;
+            }
+        }
+    }
+
     obs_video_info ovi{};
     ovi.graphics_module = "libobs-d3d11";
     ovi.fps_num = 60;
