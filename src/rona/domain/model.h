@@ -14,9 +14,11 @@
 
 #include "rona/domain/audio_edit.h"
 #include "rona/domain/dashboard.h"
+#include "nodes/core/node_graph.h"
 #include "nodes/modules/midi/midi_clip_data.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/types.h"
+#include "syntetika/media/playback_policy.h"
 
 namespace rona::core {
 
@@ -64,6 +66,18 @@ struct Effect {
 
 Effect default_transform();
 Effect default_look();
+
+/// Optional node-composition binding attached to a clip. Absent on every legacy clip, so
+/// old projects keep their exact schema and playback path. When present, the graph is the
+/// authoring source for the media wrapper node while the legacy Clip fields remain a
+/// mirror so older RONA builds and the current engine can still read the clip.
+struct ClipGraph {
+    int version = 1;
+    std::string kind = "media_clip";
+    NodeGraph graph;
+
+    bool operator==(const ClipGraph&) const = default;
+};
 
 struct Clip {
     uint64_t id = 0;
@@ -178,8 +192,21 @@ struct Clip {
     // --- Audio editor state (frame/beat region, warp markers, ADSR, clip envelopes) ---
     ClipAudioEdit audio_edit;
 
+    /// Node composition opt-in ("Convert to Node"). Nullopt = legacy clip pipeline.
+    std::optional<ClipGraph> clip_graph;
+
     bool operator==(const Clip&) const = default;
 };
+
+/// Builds the default media-wrapper graph from a legacy clip (media_clip -> output).
+ClipGraph clipGraphFromClip(const Clip& clip);
+/// Finds the media wrapper node inside a clip graph (nullptr when absent).
+const NodeGraphNode* clipGraphMediaNode(const ClipGraph& graph);
+/// Refreshes the media node params/data from the legacy clip mirror (Clip -> graph).
+void syncClipGraphFromClip(Clip& clip);
+/// Applies the media node params/data into the legacy clip mirror (graph -> Clip).
+/// Returns true when at least one field changed.
+bool syncClipFromClipGraph(Clip& clip);
 
 /// Number of leading clip effects that execute before the clip transform (clamped).
 inline int clipPreTransformCount(const Clip& clip) {
@@ -201,6 +228,17 @@ inline std::string clipSourceMediaFile(const Clip& clip) {
     if (path != clip.source.end() && path->is_string()) return path->get<std::string>();
     return {};
 }
+
+/// True when this clip can be converted into the first node-composition bridge (media
+/// clips with a file/source path). Non-media sources keep their legacy pipeline for now.
+inline bool clipCanConvertToNode(const Clip& clip) {
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
+                       sid == "rona_media" || type == "video";
+    return media && !clipSourceMediaFile(clip).empty();
+}
+
 
 /// True for containers that only carry audio, so no video decoder is required.
 inline bool isAudioOnlyMediaFile(const std::string& path) {
@@ -227,102 +265,108 @@ inline bool clipVideoFollowsWarp(const Clip& clip) {
 }
 
 /// Reference tempo for the BPM Sync clock: at 120 BPM a multiplier of 1 plays at 1x.
-inline constexpr float kBpmSyncReference = 120.0f;
+inline constexpr float kBpmSyncReference = syntetika::media::kBpmSyncReference;
+
+inline syntetika::media::PlayMode toMediaPlayMode(PlayMode mode) {
+    switch (mode) {
+    case PlayMode::Loop:
+        return syntetika::media::PlayMode::Loop;
+    case PlayMode::Bounce:
+        return syntetika::media::PlayMode::Bounce;
+    case PlayMode::Random:
+        return syntetika::media::PlayMode::Random;
+    case PlayMode::OnceClear:
+        return syntetika::media::PlayMode::OnceClear;
+    case PlayMode::OnceHold:
+        return syntetika::media::PlayMode::OnceHold;
+    }
+    return syntetika::media::PlayMode::Loop;
+}
+
+/// Adapter from RONA's Clip presentation model to the framework's plain playback policy.
+/// Media semantics live in syntetika-media-core; RONA keeps source JSON and UI-only fields.
+/// The timing-only variant avoids touching source JSON/paths on hot per-frame calls.
+inline syntetika::media::PlaybackPolicy clipTimingPolicy(const Clip& clip) {
+    syntetika::media::PlaybackPolicy policy;
+    policy.speed = clip.speed;
+    policy.bpm_multiplier = clip.bpm_multiplier;
+    policy.transport_mode = clip.transport_mode;
+    policy.direction = clip.direction;
+    policy.play_mode = toMediaPlayMode(clip.play_mode);
+    policy.in_point = clip.in_point;
+    policy.out_point = clip.out_point;
+    policy.cue_point = clip.cue_point;
+    policy.pitch = clip.pitch;
+    policy.stretch_mode = clip.stretch_mode;
+    return policy;
+}
+
+inline syntetika::media::PlaybackPolicy clipPlaybackPolicy(const Clip& clip) {
+    syntetika::media::PlaybackPolicy policy = clipTimingPolicy(clip);
+    const std::string sid = clip.source.value("id", std::string());
+    const std::string type = clip.source.value("type", std::string());
+    policy.media_source = sid == "ffmpeg_source" || sid == "vlc_source" ||
+                          sid == "rona_media" || type == "video";
+    policy.audio_only = isAudioOnlyMediaFile(clipSourceMediaFile(clip));
+    policy.warp_valid = audioWarpValid(clip.audio_edit);
+    return policy;
+}
 
 /// Rate sent to the media source. Timeline uses speed. BPM Sync follows RONA's tempo:
 /// multiplier 1 is native speed at 120 BPM, and changing the project BPM scales audio and
 /// video together (clamped to the OBS 0.01x..2x range so both stay in lock-step).
 /// Zero means freeze (handled by pausing the source).
 inline float clipPlaybackRate(const Clip& clip, float bpm = kBpmSyncReference) {
-    if (clip.transport_mode == 1) {
-        if (clip.bpm_multiplier <= 0.0f) return 0.0f;
-        const float syncBpm = std::clamp(bpm, 1.0f, 400.0f);
-        return std::clamp(clip.bpm_multiplier * (syncBpm / kBpmSyncReference), 0.01f, 2.0f);
-    }
-    return std::clamp(clip.speed, 0.01f, 2.0f);
+    return syntetika::media::playbackRate(clipTimingPolicy(clip), bpm);
 }
 
 /// Trim window in source-media seconds. `duration` <= 0 means "unknown": an open Out
 /// falls back to the explicit out_point (or the In when there is none).
 inline double clipTrimInSeconds(const Clip& clip, double duration = 0.0) {
-    double in = clip.in_point >= 0.0f ? static_cast<double>(clip.in_point) : 0.0;
-    if (!std::isfinite(in)) in = 0.0;
-    in = std::max(0.0, in);
-    if (duration > 0.0) in = std::clamp(in, 0.0, duration);
-    return in;
+    return syntetika::media::trimInSeconds(clipTimingPolicy(clip), duration);
 }
 
 inline double clipTrimOutSeconds(const Clip& clip, double duration) {
-    const double in = clipTrimInSeconds(clip, duration);
-    double out = clip.out_point > 0.0f ? static_cast<double>(clip.out_point)
-                                       : (duration > 0.0 ? duration : in);
-    if (!std::isfinite(out)) out = duration > 0.0 ? duration : in;
-    if (duration > 0.0) out = std::clamp(out, 0.0, duration);
-    return std::max(in, out);
+    return syntetika::media::trimOutSeconds(clipTimingPolicy(clip), duration);
 }
 
 /// Where playback begins when the clip is triggered (or restarted): the explicit cue when
 /// set, otherwise the trim In. Always clamped into the active trim window so trimming
 /// In/Out can never leave a stale start outside the playable region.
 inline double clipPlayStartSeconds(const Clip& clip, double duration = 0.0) {
-    const double in = clipTrimInSeconds(clip, duration);
-    const double out = clipTrimOutSeconds(clip, duration);
-    double start = clip.cue_point >= 0.0f ? static_cast<double>(clip.cue_point) : in;
-    if (!std::isfinite(start)) start = in;
-    return std::clamp(start, in, std::max(in, out));
+    return syntetika::media::playStartSeconds(clipTimingPolicy(clip), duration);
 }
 
 /// OBS media source speed_percent. A freeze (rate 0) uses 100% and is paused by the UI.
 inline int clipSpeedPercent(const Clip& clip, float bpm = kBpmSyncReference) {
-    const float rate = clipPlaybackRate(clip, bpm);
-    if (rate <= 0.0f) return 100;
-    return std::clamp(static_cast<int>(std::lround(rate * 100.0f)), 1, 200);
+    return syntetika::media::speedPercent(clipTimingPolicy(clip), bpm);
 }
 
-/// True when the clip's audio has to be time-stretched (pitch preserved) instead of
-/// played at its native rate. Stretch mode 0 keeps the stretcher lazy: nothing is
-/// allocated while the clip plays at 1x with locked pitch.
 /// Media seconds occupied by one project beat in the clip's source timeline at its current
-/// playback rate (Timeline: speed; BPM: multiplier x project BPM / 120). Trimming a loop to
-/// a whole number of these keeps every repeat locked to the beat grid when it plays.
+/// playback rate. Trimming a loop to a whole number of these keeps every repeat locked to
+/// the beat grid when it plays.
 inline double clipBeatSeconds(const Clip& clip, float projectBpm = kBpmSyncReference) {
-    const double rate =
-        std::clamp(static_cast<double>(clipPlaybackRate(clip, projectBpm)), 0.01, 2.0);
-    const double bpm = std::clamp(static_cast<double>(projectBpm), 1.0, 400.0);
-    return rate * 60.0 / bpm;
+    return syntetika::media::beatSeconds(clipTimingPolicy(clip), projectBpm);
 }
 
 /// True for a forward Loop media clip playing a trimmed range (In/Out set). Those repeats
 /// must stay beat-accurate, so they are driven by the engine clock + native rona_media
-/// decoder instead of OBS's ffmpeg_source, whose In/Out boundary is chased by UI-thread
-/// seeks on every wrap (each seek adds latency and keyframe snapping, drifting off-beat
-/// over several loops). Warped clips and untrimmed native loops keep their existing paths.
+/// decoder instead of OBS's ffmpeg_source.
 inline bool clipNeedsPreciseTrimLoop(const Clip& clip) {
-    if (clip.play_mode != PlayMode::Loop || clip.direction != 0) return false;
-    if (clip.transport_mode == 2) return false; // Manual scrub / frozen
-    const std::string sid = clip.source.value("id", std::string());
-    const std::string type = clip.source.value("type", std::string());
-    const bool media = sid == "ffmpeg_source" || sid == "vlc_source" ||
-                       sid == "rona_media" || type == "video";
-    if (!media) return false;
-    if (clip.in_point <= 0.015f && clip.out_point <= 0.0f) return false;
-    if (clip.transport_mode == 1 && clip.bpm_multiplier <= 0.0f) return false;
-    if (audioWarpValid(clip.audio_edit)) return false; // warp cache already engine-driven
-    return true;
+    return syntetika::media::needsPreciseTrimLoop(clipPlaybackPolicy(clip));
 }
 
 /// Engine loop clips with a picture render through rona_media; audio-only files just need
 /// the engine clock (no video decoder swap).
 inline bool clipUsesEngineLoopVideo(const Clip& clip) {
-    return clipNeedsPreciseTrimLoop(clip) && !isAudioOnlyMediaFile(clipSourceMediaFile(clip));
+    return syntetika::media::usesEngineLoopVideo(clipPlaybackPolicy(clip));
 }
 
+/// True when the clip's audio has to be time-stretched (pitch preserved) instead of
+/// played at its native rate. Stretch mode 0 keeps the stretcher lazy: nothing is
+/// allocated while the clip plays at 1x with locked pitch.
 inline bool clipNeedsStretch(const Clip& clip, float bpm = kBpmSyncReference) {
-    if (clip.stretch_mode == 1) return false;
-    if (clip.stretch_mode == 2) return true;
-    const float rate = clipPlaybackRate(clip, bpm);
-    return std::fabs(rate - 1.0f) > 0.001f ||
-           std::fabs(clip.pitch - 1.0f) > 0.001f;
+    return syntetika::media::needsStretch(clipTimingPolicy(clip), bpm);
 }
 
 struct Column {
@@ -452,6 +496,8 @@ void to_json(json& j, const Param& v);
 void from_json(const json& j, Param& v);
 void to_json(json& j, const Effect& v);
 void from_json(const json& j, Effect& v);
+void to_json(json& j, const ClipGraph& v);
+void from_json(const json& j, ClipGraph& v);
 void to_json(json& j, const Clip& v);
 void from_json(const json& j, Clip& v);
 void to_json(json& j, const Column& v);

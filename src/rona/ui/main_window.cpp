@@ -393,9 +393,10 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Text", "rona_text"},                   {"Color", "color_source"},
     {"Website", "browser_source"},
     {"Nodes", "rona_nodes"},
-    {"Camera", "dshow_input"},
-    {"Audio Input", "wasapi_input_capture"},
-    {"Window Capture", "window_capture"},    {"Monitor Capture", "monitor_capture"},
+    {"Camera", platform_sources::kCamera},
+    {"Audio Input", platform_sources::kAudioInput},
+    {"Window Capture", "window_capture"},
+    {"Monitor Capture", platform_sources::kMonitorCapture},
     {"Game Capture", "game_capture"},
 };
 #endif
@@ -7104,6 +7105,8 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     std::string localFile;
     bool empty = false;
     bool canSavePreset = false;
+    bool hasClipGraph = false;
+    bool canConvertToNode = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7129,6 +7132,8 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                 clips[column]->source["settings"].value("mode", std::string("url")) == "code";
             canSavePreset = sourceId == "rona_nodes" ||
                             (sourceId == "browser_source" && codePage);
+            hasClipGraph = clips[column]->clip_graph.has_value();
+            canConvertToNode = !hasClipGraph && core::clipCanConvertToNode(*clips[column]);
         }
     }
 
@@ -7228,6 +7233,18 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             connect(openNodesAct, &QAction::triggered, this,
                     [this, layer, column] { openNodeEditor(layer, column); });
         }
+    }
+    if (hasClipGraph) {
+        QAction* editNodesAct = menu.addAction(QStringLiteral("Edit Nodes..."));
+        connect(editNodesAct, &QAction::triggered, this,
+                [this, layer, column] { openNodeEditor(layer, column); });
+    } else if (canConvertToNode) {
+        QAction* convertAct = menu.addAction(QStringLiteral("Convert to Node"));
+        convertAct->setToolTip(
+            QStringLiteral("Convert this media clip into an editable node-composition clip"));
+        connect(convertAct, &QAction::triggered, this, [this, layer, column] {
+            convertClipToNode(layer, column);
+        });
     }
     QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visualâ€¦"));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
@@ -11737,6 +11754,7 @@ void MainWindow::saveProject(bool saveAs) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         syncCurrentDeckSnapshotLocked();
+        syncConvertedClipGraphsLocked();
         for (size_t l = 0; l < comp_.layers.size(); ++l) {
             core::Layer& lay = comp_.layers[l];
             if (lay.instrument.kind == "vst" && !lay.instrument.plugin_path.empty()) {
@@ -11935,20 +11953,60 @@ void MainWindow::openClipEditor(int layer, int column) {
     rebuildInspector();
 }
 
+bool MainWindow::convertClipToNode(int layer, int column) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+            return false;
+        core::Clip& clip = *clips[column];
+        if (clip.clip_graph || !core::clipCanConvertToNode(clip)) return false;
+        clip.clip_graph = core::clipGraphFromClip(clip);
+        syncClipGraphFromClip(clip);
+        if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clip.id)
+            mix_.preview.clip = clip;
+    }
+    commitUndo(true);
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    setStatusNotice(
+        QStringLiteral("Converted to node composition. Right-click the cell -> Edit Nodes."),
+        3.0);
+    return true;
+}
+
+void MainWindow::syncConvertedClipGraphsLocked() {
+    for (core::Layer& layer : comp_.layers)
+        for (auto& slot : layer.clips)
+            if (slot && slot->clip_graph) core::syncClipGraphFromClip(*slot);
+    for (core::Deck& deck : comp_.decks)
+        for (auto& column : deck.clips)
+            for (auto& slot : column)
+                if (slot && slot->clip_graph) core::syncClipGraphFromClip(*slot);
+}
+
 void MainWindow::openNodeEditor(int layer, int column) {
     core::NodeGraph graph;
     uint64_t clipId = 0;
     int outputWidth = 1280;
     int outputHeight = 720;
     QString outputFormat;
+    bool clipGraphMode = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-        const auto& clips = comp_.layers[layer].clips;
+        auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        const core::Clip& clip = *clips[column];
+        core::Clip& clip = *clips[column];
         clipId = clip.id;
-        if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
+        if (clip.clip_graph) {
+            // Converted clip: edit its ClipGraph through the same Node Editor window.
+            clipGraphMode = true;
+            syncClipGraphFromClip(clip);
+            graph = clip.clip_graph->graph;
+        } else if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
             const core::json& settings = clip.source["settings"];
             if (settings.contains("width") && settings["width"].is_number())
                 outputWidth = static_cast<int>(std::lround(settings["width"].get<double>()));
@@ -11969,7 +12027,21 @@ void MainWindow::openNodeEditor(int layer, int column) {
         }
     }
     if (clipId == 0) return;
-    if (graph.nodes.empty()) graph = core::NodeGraph::createDefault();
+    if (graph.nodes.empty()) {
+        if (clipGraphMode) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (core::Layer& lay : comp_.layers) {
+                for (auto& slot : lay.clips) {
+                    if (slot && slot->id == clipId && slot->clip_graph) {
+                        syncClipGraphFromClip(*slot);
+                        graph = slot->clip_graph->graph;
+                    }
+                }
+            }
+        } else {
+            graph = core::NodeGraph::createDefault();
+        }
+    }
     nodeEditorExposed_ = graph.exposed;
 
     closeNodeEditor();
@@ -11979,50 +12051,108 @@ void MainWindow::openNodeEditor(int layer, int column) {
     editor->setAttribute(Qt::WA_DeleteOnClose);
     nodeEditor_ = editor;
     nodeEditorClipId_ = clipId;
-    editor->setOnOutputChanged(
-        [this, clipId](int width, int height, const QString& format) {
-            width = std::clamp(width, 16, 4096);
-            height = std::clamp(height, 16, 4096);
-            core::json settings = core::json::object();
+    if (!clipGraphMode) {
+        editor->setOnOutputChanged(
+            [this, clipId](int width, int height, const QString& format) {
+                width = std::clamp(width, 16, 4096);
+                height = std::clamp(height, 16, 4096);
+                core::json settings = core::json::object();
+                bool found = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    for (core::Layer& layer : comp_.layers) {
+                        for (auto& slot : layer.clips) {
+                            if (!slot || slot->id != clipId) continue;
+                            settings = slot->source.contains("settings") &&
+                                               slot->source["settings"].is_object()
+                                           ? slot->source["settings"]
+                                           : core::json::object();
+                            settings["width"] = width;
+                            settings["height"] = height;
+                            settings["output_format"] = format.toStdString();
+                            settings["bpm"] = comp_.bpm;
+                            settings["speed_percent"] =
+                                core::clipSpeedPercent(*slot, comp_.bpm);
+                            slot->source["settings"] = settings;
+                            if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                                mix_.preview.clip = *slot;
+                            found = true;
+                            break;
+                        }
+                        if (found) break;
+                    }
+                }
+                if (!found) return;
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_nodes";
+                update.settings = std::move(settings);
+                render::sendSourceUpdate(mix_, std::move(update));
+                setStatusNotice(QStringLiteral("Node visual output: %1 \u00d7 %2 (%3)")
+                                    .arg(width)
+                                    .arg(height)
+                                    .arg(format),
+                                2.0);
+                refreshGrid();
+                applyPreviewSource();
+            });
+    }
+    editor->setOnChanged([this, clipId, clipGraphMode](const core::NodeGraph& changed) {
+        if (clipGraphMode) {
             bool found = false;
+            bool pushMediaRange = false;
+            core::json mediaSettings = core::json::object();
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                 for (core::Layer& layer : comp_.layers) {
                     for (auto& slot : layer.clips) {
-                        if (!slot || slot->id != clipId) continue;
-                        settings = slot->source.contains("settings") &&
-                                           slot->source["settings"].is_object()
-                                       ? slot->source["settings"]
-                                       : core::json::object();
-                        settings["width"] = width;
-                        settings["height"] = height;
-                        settings["output_format"] = format.toStdString();
-                        settings["bpm"] = comp_.bpm;
-                        settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
-                        slot->source["settings"] = settings;
-                        if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                        if (!slot || slot->id != clipId || !slot->clip_graph) continue;
+                        slot->clip_graph->graph = changed;
+                        // Node Editor edits flow into the legacy mirror so the existing
+                        // engine/Clip Panel stay in sync; other nodes in the graph are kept.
+                        core::syncClipFromClipGraph(*slot);
+                        if (previewCell_ && mix_.preview.clip &&
+                            mix_.preview.clip->id == clipId)
                             mix_.preview.clip = *slot;
+                        if (slot->source.value("id", std::string()) == "rona_media") {
+                            pushMediaRange = true;
+                            mediaSettings = core::json::object();
+                            mediaSettings["clip_id"] =
+                                static_cast<long long>(slot->id);
+                            mediaSettings["in_point"] =
+                                static_cast<double>(slot->in_point);
+                            mediaSettings["out_point"] =
+                                static_cast<double>(slot->out_point);
+                            mediaSettings["play_mode"] =
+                                static_cast<int>(slot->play_mode);
+                            mediaSettings["speed_percent"] =
+                                core::clipSpeedPercent(*slot, comp_.bpm);
+                        }
                         found = true;
                         break;
                     }
                     if (found) break;
                 }
             }
-            if (!found) return;
-            render::SourceUpdate update;
-            update.clip_id = clipId;
-            update.id = "rona_nodes";
-            update.settings = std::move(settings);
-            render::sendSourceUpdate(mix_, std::move(update));
-            setStatusNotice(QStringLiteral("Node visual output: %1 \u00d7 %2 (%3)")
-                                .arg(width)
-                                .arg(height)
-                                .arg(format),
-                            2.0);
+            if (!found) {
+                closeNodeEditor();
+                return;
+            }
+            if (pushMediaRange) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_media";
+                update.settings = std::move(mediaSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            }
+            if (changed.exposed != nodeEditorExposed_) {
+                nodeEditorExposed_ = changed.exposed;
+                rebuildInspector();
+            }
             refreshGrid();
             applyPreviewSource();
-        });
-    editor->setOnChanged([this, clipId](const core::NodeGraph& changed) {
+            return;
+        }
         core::json settings = core::json::object();
         bool found = false;
         {
@@ -15159,6 +15289,18 @@ void MainWindow::rebuildInspector() {
     // Audio/Video source cards. Everything else keeps the generic source inspector.
     if (mediaClip) {
         buildMediaClipPanel(layer, column, clip, settings, audioOnly, updateClipProps);
+        if (clip.clip_graph) {
+            auto* editNodes = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
+            editNodes->setToolTip(
+                QStringLiteral("Open this clip's node-composition graph in the Node Editor"));
+            ui::applyStoredStyle(editNodes, QStringLiteral(
+                "QPushButton{background:#132320;border:1px solid #80FFD2;border-radius:4px;"
+                "color:#80FFD2;font-weight:600;padding:5px;}"
+                "QPushButton:hover{background:#17302B;}"));
+            connect(editNodes, &QPushButton::clicked, this,
+                    [this, layer, column] { openNodeEditor(layer, column); });
+            clipForm_->insertWidget(std::max(0, clipForm_->count() - 1), editNodes);
+        }
         for (QWidget* widget : clipBody_->findChildren<QWidget*>())
             widget->installEventFilter(this);
         if (clipScroll_) {

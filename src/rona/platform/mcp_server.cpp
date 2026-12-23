@@ -49,7 +49,7 @@ struct McpServer::Impl {
         return result;
     }
 
-    /// Video-sharing output state: Spout on Windows, Syphon on macOS (same facade).
+    /// Video-sharing output state: Spout on Windows (same facade also backs Syphon on macOS).
     QJsonObject videoStatus() const {
         const SpoutSender::Status state = SpoutSender::instance().status();
         QJsonObject result;
@@ -59,13 +59,13 @@ struct McpServer::Impl {
         result["name"] = QString::fromStdString(state.name);
         result["width"] = state.width;
         result["height"] = state.height;
+        result["frames"] = static_cast<qint64>(state.frames);
+        result["error"] = QString::fromStdString(state.error);
 #ifdef __APPLE__
         result["backend"] = QStringLiteral("syphon");
 #else
         result["backend"] = QStringLiteral("spout");
 #endif
-        result["frames"] = static_cast<qint64>(state.frames);
-        result["error"] = QString::fromStdString(state.error);
         return result;
     }
 
@@ -76,7 +76,8 @@ struct McpServer::Impl {
         if (method == QStringLiteral("video.set_output")) {
             Preferences& prefs = Preferences::instance();
             if (!input.contains("enabled") && !input.contains("name"))
-                return QJsonObject{{"error", QStringLiteral("video.set_output needs enabled and/or name")}};
+                return QJsonObject{
+                    {"error", QStringLiteral("video.set_output needs enabled and/or name")}};
             bool enabled = prefs.video.spoutEnabled;
             if (input.contains("enabled")) enabled = input.value("enabled").toBool(enabled);
             std::string name = prefs.video.spoutSenderName;

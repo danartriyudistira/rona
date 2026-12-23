@@ -1,0 +1,270 @@
+#include <catch_amalgamated.hpp>
+
+#include "syntetika/core/transport_clock.h"
+#include "syntetika/media/media_asset.h"
+#include "syntetika/media/media_deck.h"
+#include "syntetika/media/playback_policy.h"
+
+using namespace syntetika::media;
+
+TEST_CASE("Syntetika transport clock wraps, bounces and ends inside a trim range") {
+    syntetika::core::TransportClock clock;
+    clock.setRange(0.5, 1.5);
+    clock.rate = 1.0;
+    clock.mode = syntetika::core::ClockMode::Loop;
+    clock.seek(0.5);
+
+    REQUIRE_FALSE(clock.advance(0.25));
+    REQUIRE(clock.position == Catch::Approx(0.75));
+    REQUIRE(clock.advance(1.0));
+    REQUIRE(clock.position == Catch::Approx(0.75));
+    REQUIRE(clock.velocity() == Catch::Approx(1.0));
+
+    clock.mode = syntetika::core::ClockMode::Bounce;
+    clock.seek(1.4);
+    REQUIRE(clock.advance(0.3));
+    REQUIRE(clock.direction == -1);
+    REQUIRE(clock.position == Catch::Approx(1.3));
+
+    clock.mode = syntetika::core::ClockMode::OnceHold;
+    clock.direction = 1;
+    clock.seek(1.4);
+    REQUIRE(clock.advance(0.3));
+    REQUIRE(clock.ended);
+    REQUIRE(clock.position == Catch::Approx(1.5));
+    REQUIRE(clock.velocity() == Catch::Approx(0.0));
+}
+
+TEST_CASE("Syntetika beat grid maps source time, beats and snap steps") {
+    BeatGrid grid;
+    grid.bpm = 120.0;
+    grid.firstBeatSeconds = 0.1;
+    grid.beatsPerBar = 4.0;
+
+    REQUIRE(grid.valid());
+    REQUIRE(grid.secondsPerBeat() == Catch::Approx(0.5));
+    REQUIRE(grid.beatAt(0.6) == Catch::Approx(1.0));
+    REQUIRE(grid.secondsAt(4.0) == Catch::Approx(2.1));
+    REQUIRE(grid.gridStepSeconds(0.25) == Catch::Approx(0.125));
+    REQUIRE(grid.snapSeconds(0.66, 1.0, 0.1) == Catch::Approx(0.6));
+    REQUIRE(grid.snapSeconds(0.64, 1.0, 0.1) == Catch::Approx(0.6));
+
+    BeatGrid invalid;
+    invalid.bpm = 0.0;
+    REQUIRE_FALSE(invalid.valid());
+    REQUIRE(invalid.gridStepSeconds(1.0) == Catch::Approx(0.0));
+    REQUIRE(invalid.snapSeconds(1.23, 1.0, 0.0) == Catch::Approx(1.23));
+}
+
+TEST_CASE("Syntetika media deck owns trim, cue, loop and asset metadata") {
+    MediaAsset asset;
+    asset.id = 42;
+    asset.path = "C:/media/loop.mp4";
+    asset.durationSeconds = 10.0;
+    asset.fps = 30.0;
+    asset.hasVideo = true;
+    asset.hasAudio = true;
+
+    AssetMetadata metadata;
+    metadata.beatGrid = BeatGrid{128.0, 0.05, 4.0};
+    metadata.warpMarkers.push_back(WarpMarker{0.0, 0.0});
+    metadata.warpMarkers.push_back(WarpMarker{2.0, 4.0});
+    metadata.trimInSeconds = 0.5;
+    metadata.trimOutSeconds = 2.5;
+    metadata.cueSeconds = 1.0;
+    metadata.hotCues = {1.0, 2.0, 3.0};
+
+    MediaDeck deck;
+    REQUIRE_FALSE(deck.hasAsset());
+    deck.loadAsset(asset, metadata);
+    REQUIRE(deck.hasAsset());
+    REQUIRE(deck.trimInSeconds() == Catch::Approx(0.5));
+    REQUIRE(deck.trimOutSeconds() == Catch::Approx(2.5));
+    REQUIRE(deck.playStartSeconds() == Catch::Approx(1.0));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.0));
+    REQUIRE(deck.beatSeconds() == Catch::Approx(0.5));
+    REQUIRE(deck.assetGridStepSeconds(0.25) == Catch::Approx(0.25 * 60.0 / 128.0));
+    REQUIRE(deck.beatPosition() == Catch::Approx((1.0 - 0.05) * 128.0 / 60.0));
+    REQUIRE(deck.metadata().hasWarpMap());
+    REQUIRE(deck.policy().warp_valid);
+    REQUIRE_FALSE(deck.needsPreciseTrimLoop());
+
+    // Without a warp map the trimmed forward loop is an engine-driven tight loop.
+    AssetMetadata plain = metadata;
+    plain.warpMarkers.clear();
+    deck.setMetadata(plain);
+    REQUIRE_FALSE(deck.policy().warp_valid);
+    REQUIRE(deck.needsPreciseTrimLoop());
+    REQUIRE(deck.usesEngineLoopVideo());
+
+    // Audio-only files still use the engine clock but need no video decoder swap.
+    MediaAsset audio;
+    audio.id = 43;
+    audio.path = "C:/media/loop.mp3";
+    audio.durationSeconds = 10.0;
+    audio.hasVideo = false;
+    deck.loadAsset(audio, plain);
+    REQUIRE(deck.needsPreciseTrimLoop());
+    REQUIRE_FALSE(deck.usesEngineLoopVideo());
+}
+
+TEST_CASE("Syntetika media deck advances, loops, pauses and seeks on the transport clock") {
+    MediaAsset asset;
+    asset.id = 7;
+    asset.path = "clip.mp4";
+    asset.durationSeconds = 10.0;
+    asset.hasVideo = true;
+
+    MediaDeck deck;
+    deck.loadAsset(asset);
+    deck.setTrim(0.5, 2.5);
+    deck.setCueSeconds(1.0);
+    deck.setPlayMode(PlayMode::Loop);
+
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.0));
+    REQUIRE(deck.playbackRate() == Catch::Approx(1.0));
+    REQUIRE(deck.clock().velocity() == Catch::Approx(0.0));
+
+    deck.play();
+    REQUIRE(deck.playing());
+    REQUIRE(deck.clock().velocity() == Catch::Approx(1.0));
+    REQUIRE_FALSE(deck.advance(0.25));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.25));
+
+    // 2.0 seconds in the trim window: advance beyond Out wraps back to In.
+    REQUIRE(deck.advance(1.5));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(0.75));
+
+    deck.pause();
+    REQUIRE(deck.clock().velocity() == Catch::Approx(0.0));
+    REQUIRE_FALSE(deck.advance(0.5));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(0.75));
+
+    deck.seek(2.4);
+    REQUIRE(deck.positionSeconds() == Catch::Approx(2.4));
+    deck.restart();
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.0));
+
+    // Manual transport freezes the playhead even while playing flag is set.
+    deck.setTransportMode(kTransportManual);
+    deck.play();
+    REQUIRE_FALSE(deck.advance(0.5));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.0));
+    deck.setTransportMode(kTransportTimeline);
+
+    // Reverse playback moves backwards.
+    deck.setDirection(1);
+    deck.seek(2.0);
+    deck.play();
+    REQUIRE_FALSE(deck.advance(0.25));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.75));
+
+    // Bounce flips direction at the boundary instead of wrapping to In.
+    deck.setDirection(0);
+    deck.setPlayMode(PlayMode::Bounce);
+    deck.seek(2.4);
+    deck.play();
+    REQUIRE(deck.advance(0.3));
+    REQUIRE(deck.clock().direction == -1);
+    REQUIRE(deck.positionSeconds() == Catch::Approx(2.3));
+
+    // Once modes stop at Out and mark ended.
+    deck.setPlayMode(PlayMode::OnceHold);
+    deck.setDirection(0);
+    deck.seek(2.4);
+    deck.play();
+    REQUIRE(deck.advance(0.3));
+    REQUIRE(deck.ended());
+    REQUIRE(deck.positionSeconds() == Catch::Approx(2.5));
+    REQUIRE_FALSE(deck.advance(0.3));
+}
+
+TEST_CASE("Syntetika media deck follows project tempo in BPM transport mode") {
+    MediaAsset asset;
+    asset.id = 9;
+    asset.path = "clip.mp4";
+    asset.durationSeconds = 8.0;
+
+    MediaDeck deck;
+    deck.loadAsset(asset);
+    deck.setTrim(0.0, 4.0);
+    deck.setTransportMode(kTransportBpm);
+    deck.setBpmMultiplier(1.0f);
+
+    deck.setProjectBpm(120.0f);
+    REQUIRE(deck.playbackRate() == Catch::Approx(1.0f));
+    REQUIRE(deck.beatSeconds() == Catch::Approx(0.5));
+    deck.setProjectBpm(150.0f);
+    REQUIRE(deck.playbackRate() == Catch::Approx(1.25f));
+    REQUIRE(deck.beatSeconds() == Catch::Approx(0.5));
+
+    deck.play();
+    REQUIRE_FALSE(deck.advance(0.8));
+    REQUIRE(deck.positionSeconds() == Catch::Approx(1.0));
+
+    // Zero multiplier freezes playback and speedPercent reports a neutral 100%.
+    deck.setBpmMultiplier(0.0f);
+    REQUIRE(deck.playbackRate() == Catch::Approx(0.0f));
+    REQUIRE(speedPercent(deck.policy(), 120.0f) == 100);
+    REQUIRE_FALSE(deck.advance(0.5));
+
+    deck.setBpmMultiplier(1.5f);
+    deck.setProjectBpm(120.0f);
+    REQUIRE(deck.playbackRate() == Catch::Approx(1.5f));
+    deck.setSpeed(1.2f);
+    deck.setTransportMode(kTransportTimeline);
+    REQUIRE(deck.playbackRate() == Catch::Approx(1.2f));
+}
+
+TEST_CASE("Syntetika playback policy classifies trim loops and stretch") {
+    PlaybackPolicy policy;
+    policy.media_source = true;
+    policy.transport_mode = kTransportTimeline;
+    policy.play_mode = PlayMode::Loop;
+    policy.in_point = 0.5f;
+    policy.out_point = 2.5f;
+
+    REQUIRE(needsPreciseTrimLoop(policy));
+    REQUIRE(usesEngineLoopVideo(policy));
+    REQUIRE(trimInSeconds(policy, 10.0) == Catch::Approx(0.5));
+    REQUIRE(trimOutSeconds(policy, 10.0) == Catch::Approx(2.5));
+    REQUIRE(trimLengthSeconds(policy, 10.0) == Catch::Approx(2.0));
+    REQUIRE(playStartSeconds(policy, 10.0) == Catch::Approx(0.5));
+
+    policy.audio_only = true;
+    REQUIRE(needsPreciseTrimLoop(policy));
+    REQUIRE_FALSE(usesEngineLoopVideo(policy));
+    policy.audio_only = false;
+
+    policy.warp_valid = true;
+    REQUIRE_FALSE(needsPreciseTrimLoop(policy));
+    policy.warp_valid = false;
+
+    policy.in_point = -1.0f;
+    policy.out_point = -1.0f;
+    REQUIRE_FALSE(needsPreciseTrimLoop(policy));
+
+    policy.in_point = 0.5f;
+    policy.out_point = 2.5f;
+    policy.transport_mode = kTransportBpm;
+    policy.bpm_multiplier = 0.0f;
+    REQUIRE_FALSE(needsPreciseTrimLoop(policy));
+    policy.bpm_multiplier = 1.0f;
+    REQUIRE(needsPreciseTrimLoop(policy));
+
+    policy.transport_mode = kTransportTimeline;
+    policy.stretch_mode = 0;
+    policy.speed = 1.0f;
+    policy.pitch = 1.0f;
+    REQUIRE_FALSE(needsStretch(policy));
+    policy.speed = 1.5f;
+    REQUIRE(needsStretch(policy));
+    policy.stretch_mode = 1;
+    REQUIRE_FALSE(needsStretch(policy));
+    policy.stretch_mode = 2;
+    REQUIRE(needsStretch(policy));
+
+    // Looping clock mode mapping must be explicit (RONA OnceClear/OnceHold order differs).
+    REQUIRE(clockModeFor(PlayMode::OnceClear) == syntetika::core::ClockMode::OnceClear);
+    REQUIRE(clockModeFor(PlayMode::OnceHold) == syntetika::core::ClockMode::OnceHold);
+}
