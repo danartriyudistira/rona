@@ -1719,8 +1719,6 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         zoomOutBtn_->setEnabled(canvas_->zoomFactor() > 1.001);
         zoomInBtn_->setEnabled(canvas_->zoomFactor() < 63.99);
         zoomFitBtn_->setEnabled(canvas_->zoomFactor() > 1.001);
-        if (snapBeats_ <= 1e-9 && onTrimSnapChanged)
-            onTrimSnapChanged(snapEnabled_, snapBeats_);
     };
     connect(hScroll_, &QScrollBar::valueChanged, this, [this](int value) {
         canvas_->setScrollFraction(static_cast<double>(value) / 1000.0);
@@ -1732,14 +1730,12 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         snapEnabled_ = on;
         if (snapGridCombo_) snapGridCombo_->setEnabled(on);
         if (canvas_) canvas_->setSnapGrid(snapBeats_, snapEnabled_);
-        if (onTrimSnapChanged) onTrimSnapChanged(snapEnabled_, snapBeats_);
     });
     connect(snapGridCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
                 snapBeats_ = snapGridCombo_->currentData().toDouble();
                 if (canvas_) canvas_->setSnapGrid(snapBeats_, snapEnabled_);
-                if (onTrimSnapChanged) onTrimSnapChanged(snapEnabled_, snapBeats_);
-            });
+                    });
 
     connect(inSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
         if (syncingControls_ || !peaks_.valid()) return;
@@ -2250,9 +2246,10 @@ void AudioClipPanel::setPlayhead(double seconds, bool playing) {
     if (peaks_.valid() || ctx_.hasClip) {
         const double duration = peaks_.valid() ? peaks_.frames / sampleRate()
                                                 : std::max(0.0, ctx_.mediaDuration);
-        playheadLabel_->setText(QStringLiteral("%1 / %2")
-                                    .arg(canvasSeconds, 0, 'f', 2)
-                                    .arg(duration, 0, 'f', 2));
+        const QString text = QStringLiteral("%1 / %2")
+                                 .arg(canvasSeconds, 0, 'f', 2)
+                                 .arg(duration, 0, 'f', 2);
+        if (playheadLabel_->text() != text) playheadLabel_->setText(text);
     }
 }
 
@@ -2450,9 +2447,11 @@ void AudioClipPanel::fillRegionFields(core::ClipAudioEdit& edit) const {
     if (edit.warp_markers.size() >= 2) {
         core::audioWarpSyncWindowToTrim(edit);
         if (edit.warp_loop_beats > 0.0) {
-            // Explicit warp loop: snap the start to a whole beat and keep the window on the
-            // whole-beat grid, then write the exact frames back to the sample trim.
-            if (core::audioWarpQuantizeLoopToBeats(edit)) core::audioWarpSyncTrimToWindow(edit);
+            // Explicit warp loop: snap the start/length to the active BPM Snap grid and
+            // write the exact frames back to the sample trim.
+            const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+            if (core::audioWarpQuantizeLoopToBeats(edit, snapStep))
+                core::audioWarpSyncTrimToWindow(edit);
         }
         edit.clip_length_beats = core::audioWarpPlayLen(edit);
     } else {
@@ -2462,12 +2461,28 @@ void AudioClipPanel::fillRegionFields(core::ClipAudioEdit& edit) const {
 }
 
 void AudioClipPanel::emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
-                                     bool commitUndo) {
+                                     bool commitUndo, bool regionChanged) {
     if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
     Edit edit;
     if (audio) {
         core::ClipAudioEdit updated = ctx_.clip.audio_edit;
-        fillRegionFields(updated);
+        if (!regionChanged && updated.warp_markers.size() >= 2 &&
+            updated.warp_loop_beats > 0.0) {
+            // Envelope / ADSR / cue edits do not touch the trim; keep the explicit warp
+            // loop window (including fractional Auto-snap lengths) exactly as-is.
+            const double sr = sampleRate();
+            updated.source_sample_rate = sr;
+            const int64_t total =
+                peaks_.valid()
+                    ? peaks_.frames
+                    : (updated.source_frames > 0
+                           ? updated.source_frames
+                           : static_cast<int64_t>(std::llround(totalFrames())));
+            if (total > 0) updated.source_frames = total;
+            updated.clip_length_beats = core::audioWarpPlayLen(updated);
+        } else {
+            fillRegionFields(updated);
+        }
         core::normalizeClipAudioEdit(updated);
         ctx_.clip.audio_edit = updated;
         edit.audioEdit = updated;
@@ -2490,7 +2505,7 @@ void AudioClipPanel::emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bo
 }
 
 void AudioClipPanel::applyRegionEdit(bool commitUndo) {
-    emitCurrentEdit(true, false, false, false, commitUndo);
+    emitCurrentEdit(true, false, false, false, commitUndo, true);
 }
 
 void AudioClipPanel::applySampleGainEdit(bool commitUndo) {
@@ -2777,7 +2792,9 @@ void AudioClipPanel::onCanvasWarp(const std::vector<core::AudioWarpMarker>& mark
         // Explicit loop windows still get snapped back onto whole beats.
         core::audioWarpSyncWindowToTrim(edit);
         if (edit.warp_loop_beats > 0.0) {
-            if (core::audioWarpQuantizeLoopToBeats(edit)) core::audioWarpSyncTrimToWindow(edit);
+            const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+            if (core::audioWarpQuantizeLoopToBeats(edit, snapStep))
+                core::audioWarpSyncTrimToWindow(edit);
         }
     } else {
         // Trim bracket drag (or combined change): snap the window to the active BPM Snap
@@ -2866,7 +2883,8 @@ void AudioClipPanel::applyWarpBpm(bool commitUndo) {
         edit.warp_enabled = true;
     }
     if (edit.warp_enabled && edit.warp_loop_beats > 0.0) {
-        if (core::audioWarpQuantizeLoopToBeats(edit)) {
+        const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+        if (core::audioWarpQuantizeLoopToBeats(edit, snapStep)) {
             core::audioWarpSyncTrimToWindow(edit);
             syncRegionFramesFromWarpEdit();
         }

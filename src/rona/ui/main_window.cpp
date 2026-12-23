@@ -4176,10 +4176,6 @@ void MainWindow::buildUi() {
         makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
 
     audioClipPanel_ = new AudioClipPanel(this);
-    audioClipPanel_->onTrimSnapChanged = [this](bool, double) {
-        // The Audio Clip editor has its own BPM Snap grid (Auto follows its visible ruler);
-        // the Clip panel TrimBar keeps its separate fixed BPM snap grid below.
-    };
     audioClipPanel_->onEdit = [this](uint64_t clipId, const AudioClipPanel::Edit& edit,
                                      bool commitUndo) {
         bool changed = false;

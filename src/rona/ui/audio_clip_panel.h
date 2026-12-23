@@ -87,8 +87,6 @@ public:
 
     // Wired by MainWindow. `commitUndo` is true at the end of a gesture / discrete edit.
     std::function<void(uint64_t clipId, const Edit& edit, bool commitUndo)> onEdit;
-    /// Fired when the audio editor's own BPM Snap toggle / grid selector changes.
-    std::function<void(bool enabled, double beats)> onTrimSnapChanged;
 
 private:
     struct LoadResult {
@@ -135,7 +133,7 @@ private:
     void requestAnalysis(int kind);
     void consumeAnalysisResult();
     void emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
-                         bool commitUndo);
+                         bool commitUndo, bool regionChanged = false);
     void setControlsEnabled(bool enabled);
     void setMode(int mode);
     void syncModeUi();
