@@ -2773,8 +2773,8 @@ private:
             return;
         }
         const bool hasPreview = hasVisualViewNode();
-        const bool needsRefresh =
-            cardAnimationsEnabled_ || previewsDirty_ || nodeThumbs_.empty();
+        const bool needsRefresh = cardAnimationsEnabled_ || previewsDirty_ ||
+                                  nodeThumbs_.empty() || !cachedGraphStatic_;
         if (hasPreview && needsRefresh) {
             previewsDirty_ = true;
             if (!previewTimer_->isActive()) {
@@ -3025,7 +3025,7 @@ private:
         }
         if (!isVisible() || zoom_ < 0.55) return;
         ensureCardCache();
-        if (!previewsDirty_ && !cardAnimationsEnabled_) {
+        if (!previewsDirty_ && !cardAnimationsEnabled_ && cachedGraphStatic_) {
             if (previewTimer_ && previewTimer_->isActive()) previewTimer_->stop();
             return;
         }
@@ -3035,7 +3035,17 @@ private:
             return;
         }
 
-        if (cardAnimationsEnabled_) previewPhase_ += 0.12;
+        // Animated / time-dependent graphs (including 3D glTF animation) keep advancing
+        // in the Node Editor preview while live previews are enabled, even when decorative
+        // card animations are turned off.
+        if (cardAnimationsEnabled_ || !cachedGraphStatic_) {
+            double dt = 0.15;
+            if (previewClock_.isValid())
+                dt = std::clamp(static_cast<double>(previewClock_.restart()) / 1000.0, 0.0, 0.25);
+            else
+                previewClock_.start();
+            previewPhase_ += dt;
+        }
         if (!cachedCompiledOk_) return;
 
         // Node cards show the real renderer's output, not an approximation: every visual
@@ -3073,7 +3083,8 @@ private:
             if (rendered) {
                 nodeThumbs_.swap(images);
                 previewsDirty_ = false;
-                if (!cardAnimationsEnabled_ && previewTimer_ && previewTimer_->isActive())
+                if (cachedGraphStatic_ && !cardAnimationsEnabled_ && previewTimer_ &&
+                    previewTimer_->isActive())
                     previewTimer_->stop();
                 update();
                 return;
@@ -4753,6 +4764,7 @@ private:
     bool compactCards_ = true;
     bool previewPausedForDrag_ = false;
     double previewPhase_ = 0.0;
+    QElapsedTimer previewClock_;
     bool previewsDirty_ = true;
     uint64_t cardCacheRev_ = 1;
     uint64_t cachedCardRev_ = 0;

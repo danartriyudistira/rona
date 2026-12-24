@@ -96,14 +96,18 @@ Modul 3D yang tersedia untuk tahap primitif ini:
 
 - `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
 - `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
-  external image, base color texture, node transform). Pilih `Mesh Index` dan
-  `Primitive Index` untuk multi-mesh dan semua node instance dari mesh tersebut dirender
-  dengan transform hierarki masing-masing. `Animation Clip` memilih animasi glTF (0 = clip
-  pertama, -1 = rest pose) dan `Animation Speed` mengatur kecepatan playback (clock clip
-  komposisi); skinning (`JOINTS_0`/`WEIGHTS_0`) dan animasi node TRS (`LINEAR`, `STEP`,
-  `CUBICSPLINE`) didukung. Drag-drop file `.glb`/`.gltf` ke kanvas Node Editor untuk
-  membuat node ini otomatis, atau pilih lewat tombol **Choose glTF/GLB...** di panel
-  properti node. Material bersifat opt-in: output `material` dari node ini harus
+  external image, PBR map, node hierarchy). Semua node instance dari mesh yang dipilih
+  dirender dengan transform hierarki masing-masing. `Animation Clip` memilih animasi glTF
+  (0 = clip pertama, -1 = rest pose) dan `Animation Speed` mengatur kecepatan playback
+  (clock clip komposisi); animasi node TRS (`LINEAR`, `STEP`, `CUBICSPLINE`), skinning
+  (`JOINTS_0`/`WEIGHTS_0`), dan morph targets (`weights`) didukung. Slider material
+  langsung di node glTF: **Base Color Tint**, **Metallic**, **Roughness**, **Emission**,
+  **Opacity**, **Normal Strength**, **Occlusion Strength**, **Use Texture**. Nilai
+  default-nya netral (mewarisi nilai glTF); ubah slider untuk override. Drag-drop file
+  `.glb`/`.gltf` ke kanvas Node Editor untuk membuat node ini otomatis, atau pilih lewat
+  tombol **Choose glTF/GLB...** di panel properti node. `Mesh Index` / `Primitive Index`
+  tidak ditampilkan di UI (default mesh/primitive pertama; nilai lama di graph tetap
+  dibaca). Material bersifat opt-in: output `material` dari node ini harus
   disambungkan ke `geo3d.material` (langsung, atau lewat `material3d.base` untuk override)
   agar material/texture glTF dipakai. Jika `geo3d.material` tidak disambung, object memakai
   material netral default tanpa texture glTF. Path kosong/tidak ditemukan ditandai badge
@@ -164,8 +168,13 @@ PBR-lite sekarang men-sample map glTF: base color texture, metallic-roughness
 map (R, dengan occlusion strength), emissive factor + emissive texture, alpha/opacity,
 unlit, dan alphaMode MASK/cutoff. Material3d dengan `base` glTF tetap mewarisi map
 tersebut; texture yang disambung ke input `texture` hanya menggantikan base color map.
-Mesh glTF tanpa `NORMAL` memakai flat normal. Batasan yang tersisa: morph targets,
-KHR_texture_transform, dan lebih dari 4 bobot skinning per vertex belum ditangani.
+Mesh glTF tanpa `NORMAL` memakai flat normal. Batasan yang tersisa: KHR_texture_transform
+dan lebih dari 4 bobot skinning per vertex belum ditangani.
+
+Animasi di preview Node Editor: aktifkan **Options ? live node previews**; graph yang
+time-dependent (termasuk animasi glTF 3D) terus berjalan selama preview aktif meskipun
+opsi dekoratif *Disable card animations* dicentang. Animasi di output komposisi selalu
+berjalan mengikuti clock clip.
 
 Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
 

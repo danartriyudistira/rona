@@ -1465,21 +1465,54 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             Visual3DNodeState& st = pool.threeD[index];
             st.mesh.shape = engine3d::MeshShape::Gltf;
             st.mesh.assetPath = paramString(params, "path", "").toStdString();
+            // Mesh/primitive index are legacy hidden params (not exposed on the node).
             st.mesh.meshIndex =
-                std::max(0, static_cast<int>(std::lround(evalParam("mesh_index", 0.0f))));
+                std::max(0, static_cast<int>(std::lround(paramFloat(params, "mesh_index", 0.0f))));
             st.mesh.primitiveIndex = std::max(
-                0, static_cast<int>(std::lround(evalParam("primitive_index", 0.0f))));
+                0, static_cast<int>(std::lround(paramFloat(params, "primitive_index", 0.0f))));
             st.mesh.animationIndex = std::clamp(
                 static_cast<int>(std::lround(evalParam("animation", 0.0f))), -1, 64);
             st.mesh.animationSpeed = clamp(evalParam("anim_speed", 1.0f), -4.0f, 4.0f);
             st.meshValid = !st.mesh.assetPath.empty();
 #if defined(RONA_HAVE_3D)
-            // Expose the embedded glTF material on the node's `material` output port. Skip
-            // loading/parsing assets while the 3D engine is switched off.
+            // Expose the embedded glTF material on the node's `material` output port, with
+            // the node's PBR sliders applied as overrides when changed from neutral values.
             if (st.meshValid && core::engine3DEnabled()) {
                 engine3d::MaterialDesc embedded;
                 if (engine3d::queryGltfMaterial(st.mesh.assetPath, st.mesh.meshIndex,
                                                 st.mesh.primitiveIndex, embedded)) {
+                    const QColor tint = paramColor(params, "color", "#FFFFFF");
+                    embedded.baseColor.r *= static_cast<float>(tint.redF());
+                    embedded.baseColor.g *= static_cast<float>(tint.greenF());
+                    embedded.baseColor.b *= static_cast<float>(tint.blueF());
+                    const float metallic = clamp(evalParam("metallic", 1.0f), 0.0f, 1.0f);
+                    if (std::fabs(metallic - 1.0f) > 1e-4f) embedded.metallic = metallic;
+                    const float roughness =
+                        clamp(evalParam("roughness", 1.0f), 0.04f, 1.0f);
+                    if (std::fabs(roughness - 1.0f) > 1e-4f) embedded.roughness = roughness;
+                    const float emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+                    if (emission > 1e-4f) {
+                        embedded.emissiveColor = {0.0f, 0.0f, 0.0f, 1.0f};
+                        embedded.emission = emission;
+                    }
+                    const float opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
+                    if (std::fabs(opacity - 1.0f) > 1e-4f) embedded.opacity = opacity;
+                    const float normalScale =
+                        clamp(evalParam("normal_scale", 1.0f), 0.0f, 4.0f);
+                    if (std::fabs(normalScale - 1.0f) > 1e-4f)
+                        embedded.gltfNormalScale = normalScale;
+                    const float occlusionStrength =
+                        clamp(evalParam("occlusion_strength", 1.0f), 0.0f, 1.0f);
+                    if (std::fabs(occlusionStrength - 1.0f) > 1e-4f)
+                        embedded.gltfOcclusionStrength = occlusionStrength;
+                    if (!paramBool(params, "use_texture", true)) {
+                        embedded.useTexture = false;
+                        embedded.gltfBaseColorTexture = -1;
+                        embedded.gltfMetallicRoughnessTexture = -1;
+                        embedded.gltfNormalTexture = -1;
+                        embedded.gltfOcclusionTexture = -1;
+                        embedded.gltfEmissiveTexture = -1;
+                    }
                     st.material = std::move(embedded);
                     st.materialValid = true;
                 }

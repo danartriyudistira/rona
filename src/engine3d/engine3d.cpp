@@ -364,6 +364,10 @@ struct GltfPrimitiveData {
     bool skinned = false;
     std::vector<uint16_t> skinJoints; // 4 per vertex
     std::vector<float> skinWeights;   // 4 per vertex
+    int morphTargetCount = 0;
+    // Per target, per vertex deltas (3 floats each), matching out.mesh.vertices order.
+    std::vector<float> morphPositions;
+    std::vector<float> morphNormals;
 };
 
 struct GltfNodeData {
@@ -374,6 +378,7 @@ struct GltfNodeData {
     float translation[3] = {0.0f, 0.0f, 0.0f};
     float rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float scale[3] = {1.0f, 1.0f, 1.0f};
+    std::vector<float> morphWeights;
 };
 
 struct GltfSkinData {
@@ -486,7 +491,7 @@ void normalizeQuat(float* q) {
 void sampleGltfChannel(const GltfAnimChannel& ch, float t, float* out) {
     const int stride = ch.valueStride;
     const size_t keys = ch.times.size();
-    if (keys == 0 || ch.values.empty()) return;
+    if (stride <= 0 || keys == 0 || ch.values.empty()) return;
     const bool cubic = ch.interpolation == cgltf_interpolation_type_cubic_spline;
     const size_t mult = cubic ? static_cast<size_t>(stride) * 3 : static_cast<size_t>(stride);
     auto readValue = [&](size_t key, float* dst) {
@@ -496,16 +501,26 @@ void sampleGltfChannel(const GltfAnimChannel& ch, float t, float* out) {
     };
     if (t <= ch.times.front()) {
         readValue(0, out);
+        if (ch.path == 1) normalizeQuat(out);
         return;
     }
     if (t >= ch.times.back()) {
         readValue(keys - 1, out);
+        if (ch.path == 1) normalizeQuat(out);
         return;
     }
     auto it = std::upper_bound(ch.times.begin(), ch.times.end(), t);
     size_t i1 = static_cast<size_t>(it - ch.times.begin());
-    if (i1 == 0) { readValue(0, out); return; }
-    if (i1 >= keys) { readValue(keys - 1, out); return; }
+    if (i1 == 0) {
+        readValue(0, out);
+        if (ch.path == 1) normalizeQuat(out);
+        return;
+    }
+    if (i1 >= keys) {
+        readValue(keys - 1, out);
+        if (ch.path == 1) normalizeQuat(out);
+        return;
+    }
     const size_t i0 = i1 - 1;
     const float t0 = ch.times[i0];
     const float t1 = ch.times[i1];
@@ -513,6 +528,7 @@ void sampleGltfChannel(const GltfAnimChannel& ch, float t, float* out) {
     const float s = dt > 1e-8f ? (t - t0) / dt : 0.0f;
     if (ch.interpolation == cgltf_interpolation_type_step) {
         readValue(i0, out);
+        if (ch.path == 1) normalizeQuat(out);
         return;
     }
     if (cubic) {
@@ -532,18 +548,21 @@ void sampleGltfChannel(const GltfAnimChannel& ch, float t, float* out) {
                      h11 * dt * raw(i1, 0, k);
         }
     } else {
-        float a[4] = {0, 0, 0, 1};
-        float b[4] = {0, 0, 0, 1};
-        readValue(i0, a);
-        readValue(i1, b);
-        if (ch.path == 1) {
-            float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        std::vector<float> a(static_cast<size_t>(stride), 0.0f);
+        std::vector<float> b(static_cast<size_t>(stride), 0.0f);
+        readValue(i0, a.data());
+        readValue(i1, b.data());
+        if (ch.path == 1 && stride >= 4) {
+            const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
             if (dot < 0.0f) {
-                for (int k = 0; k < 4; ++k) b[k] = -b[k];
+                for (int k = 0; k < 4; ++k) b[static_cast<size_t>(k)] = -b[static_cast<size_t>(k)];
             }
-            for (int k = 0; k < 4; ++k) out[k] = a[k] * (1.0f - s) + b[k] * s;
+            for (int k = 0; k < 4; ++k)
+                out[k] = a[static_cast<size_t>(k)] * (1.0f - s) +
+                         b[static_cast<size_t>(k)] * s;
         } else {
-            for (int k = 0; k < (std::min)(stride, 4); ++k) out[k] = a[k] * (1.0f - s) + b[k] * s;
+            for (int k = 0; k < stride; ++k)
+                out[k] = a[static_cast<size_t>(k)] * (1.0f - s) + b[static_cast<size_t>(k)] * s;
         }
     }
     if (ch.path == 1) normalizeQuat(out);
@@ -565,6 +584,12 @@ void evaluateGltfPose(const GltfAsset& asset, int animationIndex, double timeSec
         for (const GltfAnimChannel& ch : anim.channels) {
             if (ch.node < 0 || ch.node >= static_cast<int>(localOut.size())) continue;
             GltfNodeData& node = localOut[static_cast<size_t>(ch.node)];
+            if (ch.path == 3) {
+                if (ch.valueStride <= 0) continue;
+                node.morphWeights.assign(static_cast<size_t>(ch.valueStride), 0.0f);
+                sampleGltfChannel(ch, localTime, node.morphWeights.data());
+                continue;
+            }
             float value[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             sampleGltfChannel(ch, localTime, value);
             if (ch.path == 0) {
@@ -858,6 +883,12 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             const int mi = static_cast<int>(node->mesh - data->meshes);
             if (mi >= 0 && mi < static_cast<int>(asset->meshNodes.size()))
                 asset->meshNodes[static_cast<size_t>(mi)].push_back(static_cast<int>(ni));
+            if (node->weights && node->weights_count > 0) {
+                n.morphWeights.assign(node->weights, node->weights + node->weights_count);
+            } else if (node->mesh->weights && node->mesh->weights_count > 0) {
+                n.morphWeights.assign(node->mesh->weights,
+                                      node->mesh->weights + node->mesh->weights_count);
+            }
         }
     }
 
@@ -896,6 +927,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             if (gc->target_path == cgltf_animation_path_type_translation) path = 0;
             else if (gc->target_path == cgltf_animation_path_type_rotation) path = 1;
             else if (gc->target_path == cgltf_animation_path_type_scale) path = 2;
+            else if (gc->target_path == cgltf_animation_path_type_weights) path = 3;
             if (path < 0) continue;
             const cgltf_accessor* inputAcc = gc->sampler->input;
             const cgltf_accessor* outputAcc = gc->sampler->output;
@@ -904,14 +936,24 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             ch.node = static_cast<int>(gc->target_node - data->nodes);
             ch.path = path;
             ch.interpolation = static_cast<int>(gc->sampler->interpolation);
-            ch.valueStride = path == 1 ? 4 : 3;
+            const bool cubic = gc->sampler->interpolation == cgltf_interpolation_type_cubic_spline;
+            const size_t comps = cgltf_num_components(outputAcc->type);
+            if (path == 1) ch.valueStride = 4;
+            else if (path == 3) {
+                const size_t perKey =
+                    static_cast<size_t>(inputAcc->count) * (cubic ? 3u : 1u);
+                ch.valueStride =
+                    perKey > 0 ? static_cast<int>(outputAcc->count / perKey) : 0;
+                if (ch.valueStride <= 0) continue;
+            } else ch.valueStride = 3;
             ch.times.resize(inputAcc->count);
             cgltf_accessor_unpack_floats(inputAcc, ch.times.data(), ch.times.size());
             const size_t valueFloats =
-                static_cast<size_t>(outputAcc->count) * static_cast<size_t>(ch.valueStride);
+                static_cast<size_t>(outputAcc->count) * std::max<size_t>(comps, 1);
             ch.values.resize(valueFloats, 0.0f);
             cgltf_accessor_unpack_floats(outputAcc, ch.values.data(), valueFloats);
-            if (!ch.times.empty()) anim.duration = std::max(anim.duration, ch.times.back());
+            if (ch.times.empty()) continue;
+            anim.duration = std::max(anim.duration, ch.times.back());
             anim.channels.push_back(std::move(ch));
         }
     }
@@ -966,6 +1008,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                     }
                     // glTF permits meshes without normals; compute flat face normals so
                     // lighting stays correct instead of relying on radial fallbacks.
+                    std::vector<uint32_t> flatSource;
                     if (!nrm) {
                         const auto& srcVerts = out.mesh.vertices;
                         std::vector<Vertex> flat;
@@ -983,17 +1026,57 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                             const Vec3 fn = normalize(
                                 cross(Vec3{b.x - a.x, b.y - a.y, b.z - a.z},
                                       Vec3{c.x - a.x, c.y - a.y, c.z - a.z}));
+                            const uint32_t sources[3] = {ia, ib, ic};
+                            int si = 0;
                             for (const Vertex* v : {&a, &b, &c}) {
                                 Vertex nv = *v;
                                 nv.nx = fn.x;
                                 nv.ny = fn.y;
                                 nv.nz = fn.z;
                                 flatIdx.push_back(static_cast<uint32_t>(flat.size()));
+                                flatSource.push_back(sources[si++]);
                                 flat.push_back(nv);
                             }
                         }
                         out.mesh.vertices = std::move(flat);
                         out.mesh.indices = std::move(flatIdx);
+                    }
+                    // Morph targets (blend shapes): store per-target position/normal deltas
+                    // in final vertex order; weights are animated via the `weights` path.
+                    if (prim->targets_count > 0) {
+                        const size_t targetCount = prim->targets_count;
+                        const size_t vout = out.mesh.vertices.size();
+                        out.morphTargetCount = static_cast<int>(targetCount);
+                        out.morphPositions.assign(targetCount * vout * 3, 0.0f);
+                        out.morphNormals.assign(targetCount * vout * 3, 0.0f);
+                        for (size_t ti = 0; ti < targetCount; ++ti) {
+                            const cgltf_morph_target& tgt = prim->targets[ti];
+                            const cgltf_accessor* tPos = nullptr;
+                            const cgltf_accessor* tNrm = nullptr;
+                            for (size_t ai = 0; ai < tgt.attributes_count; ++ai) {
+                                const cgltf_attribute& attr = tgt.attributes[ai];
+                                if (attr.type == cgltf_attribute_type_position) tPos = attr.data;
+                                else if (attr.type == cgltf_attribute_type_normal)
+                                    tNrm = attr.data;
+                            }
+                            for (size_t vi = 0; vi < vout; ++vi) {
+                                const size_t src = flatSource.empty() ? vi : flatSource[vi];
+                                cgltf_float d[3] = {0.0f, 0.0f, 0.0f};
+                                const size_t dst = (ti * vout + vi) * 3;
+                                if (tPos && src < tPos->count) {
+                                    cgltf_accessor_read_float(tPos, src, d, 3);
+                                    out.morphPositions[dst] = d[0];
+                                    out.morphPositions[dst + 1] = d[1];
+                                    out.morphPositions[dst + 2] = d[2];
+                                }
+                                if (tNrm && src < tNrm->count) {
+                                    cgltf_accessor_read_float(tNrm, src, d, 3);
+                                    out.morphNormals[dst] = d[0];
+                                    out.morphNormals[dst + 1] = d[1];
+                                    out.morphNormals[dst + 2] = d[2];
+                                }
+                            }
+                        }
                     }
                     if (joints && weights && joints->count > 0 &&
                         weights->count == joints->count) {
@@ -1983,6 +2066,54 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
             if (nodeIndex >= 0 && nodeIndex < static_cast<int>(poseWorld.size()))
                 nodeWorld = poseWorld[static_cast<size_t>(nodeIndex)];
 
+            static const std::vector<Vertex> kEmptyVerts;
+            const auto& rawVerts = gltfPrim ? gltfPrim->mesh.vertices : kEmptyVerts;
+            std::vector<Vertex> morphedVerts;
+            bool morphApplied = false;
+            if (gltfPrim && gltfPrim->morphTargetCount > 0 && nodeIndex >= 0 &&
+                nodeIndex < static_cast<int>(poseLocal.size())) {
+                const auto& weights =
+                    poseLocal[static_cast<size_t>(nodeIndex)].morphWeights;
+                const size_t targets =
+                    static_cast<size_t>(gltfPrim->morphTargetCount);
+                bool anyWeight = false;
+                for (size_t t = 0; t < targets; ++t) {
+                    if (t < weights.size() && std::fabs(weights[t]) > 1e-6f) {
+                        anyWeight = true;
+                        break;
+                    }
+                }
+                if (anyWeight && !rawVerts.empty()) {
+                    morphedVerts = rawVerts;
+                    const size_t vcount = rawVerts.size();
+                    for (size_t t = 0; t < targets; ++t) {
+                        const float w = t < weights.size() ? weights[t] : 0.0f;
+                        if (std::fabs(w) <= 1e-6f) continue;
+                        const size_t base = t * vcount * 3;
+                        if (base + vcount * 3 > gltfPrim->morphPositions.size()) continue;
+                        for (size_t vi = 0; vi < vcount; ++vi) {
+                            const size_t pi = base + vi * 3;
+                            Vertex& v = morphedVerts[vi];
+                            v.x += w * gltfPrim->morphPositions[pi];
+                            v.y += w * gltfPrim->morphPositions[pi + 1];
+                            v.z += w * gltfPrim->morphPositions[pi + 2];
+                            if (pi + 2 < gltfPrim->morphNormals.size()) {
+                                v.nx += w * gltfPrim->morphNormals[pi];
+                                v.ny += w * gltfPrim->morphNormals[pi + 1];
+                                v.nz += w * gltfPrim->morphNormals[pi + 2];
+                            }
+                        }
+                    }
+                    for (Vertex& v : morphedVerts) {
+                        const Vec3 nn = normalize(Vec3{v.nx, v.ny, v.nz});
+                        v.nx = nn.x;
+                        v.ny = nn.y;
+                        v.nz = nn.z;
+                    }
+                    morphApplied = true;
+                }
+            }
+
             const bool skinned =
                 gltfAsset && gltfPrim && gltfPrim->skinned && nodeIndex >= 0 &&
                 nodeIndex < static_cast<int>(gltfAsset->nodes.size()) &&
@@ -2008,7 +2139,7 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                     // Row-vector order: bind-inverse first, then joint world.
                     skinMats[j] = multiply(ibm, jointWorld);
                 }
-                const auto& srcVerts = gltfPrim->mesh.vertices;
+                const auto& srcVerts = morphApplied ? morphedVerts : rawVerts;
                 std::vector<Vertex> skinnedVerts(srcVerts.size());
                 for (size_t vi = 0; vi < srcVerts.size(); ++vi) {
                     const Vertex& v = srcVerts[vi];
@@ -2017,7 +2148,8 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                     for (int k = 0; k < 4; ++k) {
                         const float w = gltfPrim->skinWeights[vi * 4 + static_cast<size_t>(k)];
                         if (w <= 1e-6f) continue;
-                        const uint16_t jSlot = gltfPrim->skinJoints[vi * 4 + static_cast<size_t>(k)];
+                        const uint16_t jSlot =
+                            gltfPrim->skinJoints[vi * 4 + static_cast<size_t>(k)];
                         if (jSlot >= skinMats.size()) continue;
                         const Mat4& sm = skinMats[jSlot];
                         const Vec3 tp = transformPoint(sm, Vec3{v.x, v.y, v.z});
@@ -2038,6 +2170,8 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                 }
             } else {
                 world = multiply(nodeWorld, geoWorld);
+                if (morphApplied && s.uploadDynamicVertices(morphedVerts))
+                    vertexBuffer = s.dynVb;
             }
 
             CBData cb = baseCb;
@@ -2082,17 +2216,28 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     s.ctx->Unmap(target->staging, 0);
     if (std::getenv("RONA_3D_DEBUG")) {
         static int lastW = -1, lastH = -1;
-        if (rw != lastW || rh != lastH) {
+        static double lastTime = -1000.0;
+        if (rw != lastW || rh != lastH ||
+            std::fabs(request.time - lastTime) >= 1.0) {
             lastW = rw;
             lastH = rh;
+            lastTime = request.time;
             size_t nonzero = 0;
+            uint64_t hash = 1469598103934665603ull;
             for (size_t i = 0; i + 3 < outBgra.size(); i += 4) {
                 if (outBgra[i] || outBgra[i + 1] || outBgra[i + 2] || outBgra[i + 3]) ++nonzero;
+                hash ^= static_cast<uint64_t>(outBgra[i]) |
+                        (static_cast<uint64_t>(outBgra[i + 1]) << 8) |
+                        (static_cast<uint64_t>(outBgra[i + 2]) << 16);
+                hash *= 1099511628211ull;
             }
             const size_t mid = (static_cast<size_t>(rh / 2) * rw + rw / 2) * 4;
-            std::fprintf(stderr, "rona-3d: rendered %dx%d pixels_nonzero=%zu mid=(%u,%u,%u,%u)\n",
-                         rw, rh, nonzero, outBgra[mid], outBgra[mid + 1], outBgra[mid + 2],
-                         outBgra[mid + 3]);
+            std::fprintf(stderr,
+                         "rona-3d: rendered %dx%d time=%.2f pixels_nonzero=%zu "
+                         "mid=(%u,%u,%u,%u) hash=%llx\n",
+                         rw, rh, request.time, nonzero, outBgra[mid], outBgra[mid + 1],
+                         outBgra[mid + 2], outBgra[mid + 3],
+                         static_cast<unsigned long long>(hash));
         }
     }
     return true;
