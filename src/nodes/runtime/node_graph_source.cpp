@@ -1466,14 +1466,18 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             st.mesh.primitiveIndex = std::max(
                 0, static_cast<int>(std::lround(evalParam("primitive_index", 0.0f))));
             st.meshValid = !st.mesh.assetPath.empty();
-            // Expose the embedded glTF material on the node's `material` output port.
-            engine3d::MaterialDesc embedded;
-            if (st.meshValid &&
-                engine3d::queryGltfMaterial(st.mesh.assetPath, st.mesh.meshIndex,
-                                            st.mesh.primitiveIndex, embedded)) {
-                st.material = std::move(embedded);
-                st.materialValid = true;
+#if defined(RONA_HAVE_3D)
+            // Expose the embedded glTF material on the node's `material` output port. Skip
+            // loading/parsing assets while the 3D engine is switched off.
+            if (st.meshValid && core::engine3DEnabled()) {
+                engine3d::MaterialDesc embedded;
+                if (engine3d::queryGltfMaterial(st.mesh.assetPath, st.mesh.meshIndex,
+                                                st.mesh.primitiveIndex, embedded)) {
+                    st.material = std::move(embedded);
+                    st.materialValid = true;
+                }
             }
+#endif
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
             continue;
@@ -1513,12 +1517,17 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             if (overrideField("override_unlit"))
                 st.material.unlit = paramBool(params, "unlit", false);
             const QImage* wiredTexture = inputWiredImagePtr("texture");
+            const bool useTexture = paramBool(params, "use_texture", true);
             if (wiredTexture) {
                 st.texture = wiredTexture;
                 st.material.gltfPath.clear();
                 st.material.useTexture = true;
             } else if (!hasBase) {
-                st.material.useTexture = paramBool(params, "use_texture", true);
+                st.material.useTexture = useTexture;
+            } else if (!useTexture) {
+                st.material.useTexture = false;
+                st.material.gltfPath.clear();
+                st.texture = nullptr;
             }
             st.materialValid = true;
             pool.nodeOutputs[index] = &pool.emptyImage;
@@ -1606,7 +1615,6 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             continue;
         }
         if (node.type == "render3d") {
-            Visual3DNodeState& st = pool.threeD[index];
             engine3d::RenderRequest req;
             req.width = width;
             req.height = height;
@@ -1659,7 +1667,9 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             }
             output.fill(Qt::transparent);
 #if defined(RONA_HAVE_3D)
-            if (!previewAll && core::engine3DEnabled()) {
+            // Render both for the live output and for Node Editor card previews (small
+            // thumbnail sizes, serialized by the engine's internal render mutex).
+            if (core::engine3DEnabled()) {
                 std::vector<uint8_t> pixels;
                 int ow = 0, oh = 0;
                 if (engine3d::render(req, pixels, ow, oh) && ow > 0 && oh > 0 &&
@@ -1674,8 +1684,6 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     }
                 }
             }
-#else
-            (void)st;
 #endif
             pool.nodeOutputs[index] = &output;
             lastVisualPtr = &output;

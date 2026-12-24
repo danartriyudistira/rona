@@ -671,7 +671,9 @@ private:
                 for (const QString& type : recent)
                     if (const core::NodeTypeSpec* spec =
                             core::findNodeType(type.toStdString()))
-                        group.specs.push_back(spec);
+                        if (spec->category != core::NodeCategory::Visual3D ||
+                            core::engine3DEnabled())
+                            group.specs.push_back(spec);
                 if (!group.specs.empty()) groups.push_back(std::move(group));
             }
         }
@@ -2870,6 +2872,17 @@ private:
                 } else if (!QFileInfo::exists(path)) {
                     nodeErrors_[node.id] =
                         QStringLiteral("Missing image file: %1").arg(QFileInfo(path).fileName());
+                }
+            } else if (node.type == "gltf_mesh") {
+                QString path;
+                if (const auto it = node.params.find("path");
+                    it != node.params.end() && it->is_string())
+                    path = QString::fromStdString(it->get<std::string>());
+                if (path.trimmed().isEmpty()) {
+                    nodeErrors_[node.id] = QStringLiteral("No glTF/GLB file selected");
+                } else if (!QFileInfo::exists(path)) {
+                    nodeErrors_[node.id] =
+                        QStringLiteral("Missing glTF/GLB file: %1").arg(QFileInfo(path).fileName());
                 }
             } else if (node.type == "audio_loop") {
                 const QString path =
@@ -5966,6 +5979,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     // sphere -> geo3d -> render3d (with material, camera, directional light) -> output -> blend.
     // A generated checker texture feeds the material so the workflow exercises the full graph.
     tplMenu->addAction(QStringLiteral("Basic 3D Scene (PBR Lite + Blend)"), this, [this] {
+        if (!core::engine3DEnabled()) return;
         core::NodeGraph g;
         g.version = 1;
         auto add = [&g](const char* type, float x, float y, const char* name) -> uint32_t {
@@ -6988,7 +7002,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         const QString suffix = QFileInfo(path).suffix().toLower();
         if (suffix == QStringLiteral("glb") || suffix == QStringLiteral("gltf")) {
             const core::NodeTypeSpec* spec = core::findNodeType("gltf_mesh");
-            if (!spec) continue;
+            if (!spec || !core::engine3DEnabled()) continue;
             core::NodeGraphNode node;
             node.id = canvas_->graph().nextNodeId();
             node.type = "gltf_mesh";
@@ -8001,6 +8015,37 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* name = new QLabel(path.isEmpty() ? QStringLiteral("(none)")
                                                : QFileInfo(path).fileName(),
                                 this);
+        ui::applyStoredStyle(name, QStringLiteral("color:#8E8E93;font-size:10px;"));
+        name->setWordWrap(true);
+        paramForm_->addRow(QString(), name);
+    }
+
+    if (node->type == "gltf_mesh") {
+        QString path;
+        if (const auto it = node->params.find("path");
+            it != node->params.end() && it->is_string())
+            path = QString::fromStdString(it->get<std::string>());
+        auto* choose = new QPushButton(QStringLiteral("Choose glTF/GLB..."), this);
+        ui::applyStoredStyle(choose, QStringLiteral(
+            "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+            "padding:3px 8px;}"
+            "QPushButton:hover{background:#262829;}"));
+        connect(choose, &QPushButton::clicked, this, [this, id = node->id, path] {
+            const QString startDir = path.isEmpty() ? QString() : QFileInfo(path).absolutePath();
+            const QString file = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Choose glTF / GLB model"), startDir,
+                QStringLiteral("glTF / GLB (*.glb *.gltf);;All files (*)"));
+            if (file.isEmpty()) return;
+            core::NodeGraphNode* target = canvas_->graph().findNode(id);
+            if (!target) return;
+            target->params["path"] =
+                QDir::fromNativeSeparators(file).toStdString();
+            refreshNodePanel();
+            canvas_->notify();
+        });
+        paramForm_->addRow(QStringLiteral("Model"), choose);
+        auto* name = new QLabel(
+            path.isEmpty() ? QStringLiteral("(none)") : QFileInfo(path).fileName(), this);
         ui::applyStoredStyle(name, QStringLiteral("color:#8E8E93;font-size:10px;"));
         name->setWordWrap(true);
         paramForm_->addRow(QString(), name);

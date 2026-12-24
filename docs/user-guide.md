@@ -87,8 +87,10 @@ Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D
 
 - Saat **aktif**, kategori **3D** muncul di palette Node Editor dan node `render3d`
   merender scene dengan PBR-lite + hingga 4 direct light.
-- Saat **nonaktif**, modul 3D disembunyikan dari palette dan `render3d` menjadi transparan;
-  graph lama yang berisi node 3D tetap aman dibuka dan bisa diaktifkan lagi.
+- Saat **nonaktif**, modul 3D disembunyikan dari palette (termasuk daftar Recent), drag-drop
+  `.glb/.gltf` dan template 3D tidak menambah node, `gltf_mesh` tidak memuat file, dan
+  `render3d` menjadi transparan; graph lama yang berisi node 3D tetap aman dibuka dan bisa
+  diaktifkan lagi.
 
 Modul 3D yang tersedia untuk tahap primitif ini:
 
@@ -96,8 +98,10 @@ Modul 3D yang tersedia untuk tahap primitif ini:
 - `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
   external image, base color texture, node transform). Pilih `Mesh Index` dan
   `Primitive Index` untuk multi-mesh; drag-drop file `.glb`/`.gltf` ke kanvas Node Editor
-  untuk membuat node ini otomatis. Jika input `material` pada `geo3d` tidak disambung,
-  material embedded glTF dipakai; sambungkan `material3d` untuk override.
+  untuk membuat node ini otomatis, atau pilih lewat tombol **Choose glTF/GLB...** di panel
+  properti node. Jika input `material` pada `geo3d` tidak disambung, material embedded
+  glTF dipakai; sambungkan `material3d` untuk override. Path kosong/tidak ditemukan
+  ditandai badge error di node.
 
 Mengeluarkan material dari glTF/GLB:
 
@@ -131,7 +135,16 @@ light3d ? render3d light1..4 ????????????
 Template siap pakai: di Node Editor pilih **Templates ? ? Basic 3D Scene (PBR Lite + Blend)**.
 Gunakan **Render Scale** pada `render3d` (0.25?1.0) untuk menurunkan biaya GPU/readback di
 mesin hemat daya. Semua parameter Float (rotasi, FOV, intensity, metallic, dll.) dapat
-dimodulasi oleh node audio/LFO seperti node visual lain.
+dimodulasi oleh node audio/LFO seperti node visual lain. Thumbnail kartu `render3d` (dan
+node hilir seperti `blend`/`output`) ikut merender scene 3D di dalam Node Editor; node
+deskriptor (`mesh_primitive`, `gltf_mesh`, `material3d`, `geo3d`, `camera3d`, `light3d`)
+hanya membawa data lewat port.
+
+Batas PBR-lite saat ini: base color factor + base color texture, metallic/roughness factor,
+emissive factor (diabaikan jika material punya `emissiveTexture`), alpha/opacity, unlit.
+Map metallic-roughness, normal, occlusion, dan emissive belum di-sample; skinning/animasi
+glTF belum; mesh glTF tanpa `NORMAL` memakai flat normal; mesh yang di-instance beberapa
+node memakai transform node pertama.
 
 Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
 

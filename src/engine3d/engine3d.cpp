@@ -193,7 +193,7 @@ MeshData makeSphere(int segments, int rings) {
             const float z = r * std::sin(phi);
             const Vec3 n = normalize({x, y, z});
             m.vertices.push_back(
-                {x * radius, y * radius, z * radius, n.x, n.y, n.z, u, 1.0f - v});
+                {x * radius, y * radius, z * radius, n.x, n.y, n.z, u, v});
         }
     }
     const uint32_t stride = static_cast<uint32_t>(segments + 1);
@@ -388,8 +388,10 @@ Mat4 rotationFromQuat(float x, float y, float z, float w) {
 Mat4 nodeLocalMatrix(const cgltf_node* node) {
     if (node->has_matrix) {
         Mat4 m;
+        // glTF stores column-major matrices; our row-vector world matrix has m[i][j]
+        // equal to the glTF element at column i, row j (memory index i * 4 + j).
         for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j) m.m[i][j] = node->matrix[j * 4 + i];
+            for (int j = 0; j < 4; ++j) m.m[i][j] = node->matrix[i * 4 + j];
         return m;
     }
     Mat4 t = identity();
@@ -460,9 +462,78 @@ std::string directoryOf(const std::string& path) {
     return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
 }
 
+std::string percentDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex(in[i + 1]);
+            const int lo = hex(in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(in[i]);
+    }
+    return out;
+}
+
+FILE* openFileUtf8(const std::string& path, const wchar_t* mode) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    if (n <= 0) return nullptr;
+    std::wstring wide(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), n);
+    return _wfopen(wide.c_str(), mode);
+}
+
+bool readFileBytesUtf8(const std::string& path, std::vector<uint8_t>& out) {
+    FILE* f = openFileUtf8(path, L"rb");
+    if (!f) return false;
+    _fseeki64(f, 0, SEEK_END);
+    const long long size = _ftelli64(f);
+    _fseeki64(f, 0, SEEK_SET);
+    if (size <= 0) {
+        fclose(f);
+        return false;
+    }
+    out.resize(static_cast<size_t>(size));
+    const size_t got = fread(out.data(), 1, out.size(), f);
+    fclose(f);
+    out.resize(got);
+    return got > 0;
+}
+
+cgltf_result gltfReadUtf8(const cgltf_memory_options*, const cgltf_file_options*,
+                          const char* path, cgltf_size* size, void** data) {
+    if (!path || !size || !data) return cgltf_result_invalid_options;
+    std::vector<uint8_t> bytes;
+    if (!readFileBytesUtf8(path, bytes)) return cgltf_result_file_not_found;
+    void* buffer = std::malloc(bytes.size());
+    if (!buffer) return cgltf_result_out_of_memory;
+    std::memcpy(buffer, bytes.data(), bytes.size());
+    *data = buffer;
+    *size = bytes.size();
+    return cgltf_result_success;
+}
+
+void gltfReleaseFile(const cgltf_memory_options*, const cgltf_file_options*, void* data,
+                     cgltf_size) {
+    std::free(data);
+}
+
 std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
     auto asset = std::make_shared<GltfAsset>();
     cgltf_options options{};
+    options.file.read = gltfReadUtf8;
+    options.file.release = gltfReleaseFile;
     cgltf_data* data = nullptr;
     cgltf_result res = cgltf_parse_file(&options, path.c_str(), &data);
     if (res != cgltf_result_success || !data) {
@@ -501,13 +572,8 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                 bytes = owned.data();
                 byteLen = static_cast<int>(owned.size());
             } else {
-                const std::string full = directoryOf(path) + uri;
-                std::ifstream in(full, std::ios::binary);
-                if (!in) {
-                    // Try percent-decoded URI (spaces as %20) on the basename.
-                    return -1;
-                }
-                owned.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                const std::string full = directoryOf(path) + percentDecode(uri);
+                if (!readFileBytesUtf8(full, owned)) return -1;
                 bytes = owned.data();
                 byteLen = static_cast<int>(owned.size());
             }
@@ -545,13 +611,16 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
         const cgltf_material* gm = &data->materials[mi];
         MaterialDesc m;
         m.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
-        m.metallic = 0.0f;
-        m.roughness = 0.8f;
+        // glTF defaults when pbrMetallicRoughness is omitted.
+        m.metallic = 1.0f;
+        m.roughness = 1.0f;
         m.useTexture = false;
+        float factorAlpha = 1.0f;
         if (gm->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& pbr = gm->pbr_metallic_roughness;
             m.baseColor = {pbr.base_color_factor[0], pbr.base_color_factor[1],
-                           pbr.base_color_factor[2], pbr.base_color_factor[3]};
+                           pbr.base_color_factor[2], 1.0f};
+            factorAlpha = pbr.base_color_factor[3];
             m.metallic = std::clamp(pbr.metallic_factor, 0.0f, 1.0f);
             m.roughness = std::clamp(pbr.roughness_factor, 0.04f, 1.0f);
             if (pbr.base_color_texture.texture) {
@@ -559,10 +628,16 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                 m.useTexture = materialTextures[mi] >= 0;
             }
         }
-        m.opacity = std::clamp(m.baseColor.a, 0.01f, 1.0f);
-        m.emission = std::clamp(
-            std::max({gm->emissive_factor[0], gm->emissive_factor[1], gm->emissive_factor[2]}),
-            0.0f, 4.0f);
+        // Shader alpha = BaseColor.a * MatParams.z * texture alpha, so keep the glTF
+        // baseColorFactor alpha once (in opacity) instead of multiplying it twice.
+        m.opacity = std::clamp(factorAlpha, 0.01f, 1.0f);
+        // PBR-lite does not sample the emissive map yet. When a material relies on an
+        // emissiveTexture, applying emissiveFactor to base color would wash the whole
+        // surface out, so skip it until emissive maps are supported.
+        float emissiveFactor =
+            std::max({gm->emissive_factor[0], gm->emissive_factor[1], gm->emissive_factor[2]});
+        if (gm->emissive_texture.texture) emissiveFactor = 0.0f;
+        m.emission = std::clamp(emissiveFactor, 0.0f, 4.0f);
         m.unlit = gm->unlit;
         asset->materials[mi] = m;
     }
@@ -604,11 +679,8 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                         if (nrm) cgltf_accessor_read_float(nrm, vi, n, 3);
                         if (uv) cgltf_accessor_read_float(uv, vi, t, 2);
                         const Vec3 wp = transformPoint(world, Vec3{p[0], p[1], p[2]});
-                        Vec3 wn = normalize(Vec3{n[0], n[1], n[2]});
-                        if (wn.x == 0.0f && wn.y == 0.0f && wn.z == 0.0f)
-                            wn = transformDir(world, normalize({p[0], p[1], p[2]}));
-                        else
-                            wn = transformDir(world, wn);
+                        Vec3 wn = nrm ? transformDir(world, Vec3{n[0], n[1], n[2]})
+                                      : Vec3{0.0f, 0.0f, 0.0f};
                         out.mesh.vertices[vi] = {wp.x, wp.y, wp.z, wn.x, wn.y, wn.z, t[0], t[1]};
                     }
                     if (prim->indices) {
@@ -621,6 +693,37 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                         out.mesh.indices.resize(vcount);
                         for (size_t ii = 0; ii < vcount; ++ii)
                             out.mesh.indices[ii] = static_cast<uint32_t>(ii);
+                    }
+                    // glTF permits meshes without normals; compute flat face normals so
+                    // lighting stays correct instead of relying on radial fallbacks.
+                    if (!nrm) {
+                        const auto& srcVerts = out.mesh.vertices;
+                        std::vector<Vertex> flat;
+                        flat.reserve(out.mesh.indices.size());
+                        std::vector<uint32_t> flatIdx;
+                        flatIdx.reserve(out.mesh.indices.size());
+                        for (size_t ti = 0; ti + 2 < out.mesh.indices.size(); ti += 3) {
+                            const uint32_t ia = out.mesh.indices[ti];
+                            const uint32_t ib = out.mesh.indices[ti + 1];
+                            const uint32_t ic = out.mesh.indices[ti + 2];
+                            if (ia >= vcount || ib >= vcount || ic >= vcount) continue;
+                            const Vertex& a = srcVerts[ia];
+                            const Vertex& b = srcVerts[ib];
+                            const Vertex& c = srcVerts[ic];
+                            const Vec3 fn = normalize(
+                                cross(Vec3{b.x - a.x, b.y - a.y, b.z - a.z},
+                                      Vec3{c.x - a.x, c.y - a.y, c.z - a.z}));
+                            for (const Vertex* v : {&a, &b, &c}) {
+                                Vertex nv = *v;
+                                nv.nx = fn.x;
+                                nv.ny = fn.y;
+                                nv.nz = fn.z;
+                                flatIdx.push_back(static_cast<uint32_t>(flat.size()));
+                                flat.push_back(nv);
+                            }
+                        }
+                        out.mesh.vertices = std::move(flat);
+                        out.mesh.indices = std::move(flatIdx);
                     }
                 }
             }
@@ -644,6 +747,10 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
 
 std::mutex gGltfMutex;
 std::unordered_map<std::string, std::shared_ptr<GltfAsset>> gGltfCache;
+std::mutex& renderMutex() {
+    static std::mutex m;
+    return m;
+}
 
 std::shared_ptr<GltfAsset> getGltfAsset(const std::string& path) {
     if (path.empty()) return nullptr;
@@ -812,17 +919,25 @@ struct EngineState {
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Texture2D* whiteTex = nullptr;
     ID3D11ShaderResourceView* whiteSrv = nullptr;
-    ID3D11Texture2D* rt = nullptr;
-    ID3D11RenderTargetView* rtv = nullptr;
-    ID3D11Texture2D* ds = nullptr;
-    ID3D11DepthStencilView* dsv = nullptr;
-    ID3D11Texture2D* staging = nullptr;
-    int rtW = 0;
-    int rtH = 0;
+    struct RenderTarget {
+        ID3D11Texture2D* rt = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11Texture2D* ds = nullptr;
+        ID3D11DepthStencilView* dsv = nullptr;
+        ID3D11Texture2D* staging = nullptr;
+        int w = 0;
+        int h = 0;
+    };
+    // Targets are cached per resolution so Node Editor thumbnail previews and the live
+    // output do not reallocate render-target textures on every frame.
+    std::unordered_map<uint64_t, RenderTarget> targets;
     std::unordered_map<uint64_t, MeshGpu> meshes;
+
+    bool deviceFailed = false;
 
     bool createDevice() {
         if (dev) return true;
+        if (deviceFailed) return false;
         D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
                                       D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
         D3D_FEATURE_LEVEL chosen{};
@@ -839,6 +954,7 @@ struct EngineState {
                          static_cast<unsigned long>(hr));
             dev = nullptr;
             ctx = nullptr;
+            deviceFailed = true;
             return false;
         }
 
@@ -940,18 +1056,35 @@ struct EngineState {
         return true;
     }
 
-    void releaseTarget() {
-        if (rtv) { rtv->Release(); rtv = nullptr; }
-        if (rt) { rt->Release(); rt = nullptr; }
-        if (dsv) { dsv->Release(); dsv = nullptr; }
-        if (ds) { ds->Release(); ds = nullptr; }
-        if (staging) { staging->Release(); staging = nullptr; }
-        rtW = rtH = 0;
+    void releaseTarget(RenderTarget& t) {
+        if (t.rtv) { t.rtv->Release(); t.rtv = nullptr; }
+        if (t.rt) { t.rt->Release(); t.rt = nullptr; }
+        if (t.dsv) { t.dsv->Release(); t.dsv = nullptr; }
+        if (t.ds) { t.ds->Release(); t.ds = nullptr; }
+        if (t.staging) { t.staging->Release(); t.staging = nullptr; }
+        t.w = t.h = 0;
     }
 
-    bool ensureTarget(int w, int h) {
-        if (rt && rtW == w && rtH == h) return true;
-        releaseTarget();
+    void releaseTargets() {
+        for (auto& [key, t] : targets) releaseTarget(t);
+        targets.clear();
+    }
+
+    RenderTarget* ensureTarget(int w, int h) {
+        const uint64_t key =
+            (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) | static_cast<uint32_t>(h);
+        auto it = targets.find(key);
+        if (it != targets.end()) return &it->second;
+        // Keep the cache bounded if a graph sweeps render scales repeatedly.
+        if (targets.size() >= 8) {
+            for (auto mit = targets.begin(); mit != targets.end(); ++mit) {
+                if (mit->first == key) continue;
+                releaseTarget(mit->second);
+                targets.erase(mit);
+                break;
+            }
+        }
+        RenderTarget t;
         D3D11_TEXTURE2D_DESC td{};
         td.Width = static_cast<UINT>(w);
         td.Height = static_cast<UINT>(h);
@@ -961,23 +1094,33 @@ struct EngineState {
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) return false;
-        if (FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv))) return false;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        td.Usage = D3D11_USAGE_DEFAULT;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &t.rt))) return nullptr;
+        if (FAILED(dev->CreateRenderTargetView(t.rt, nullptr, &t.rtv))) {
+            releaseTarget(t);
+            return nullptr;
+        }
         D3D11_TEXTURE2D_DESC dd = td;
         dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        if (FAILED(dev->CreateTexture2D(&dd, nullptr, &ds))) return false;
-        if (FAILED(dev->CreateDepthStencilView(ds, nullptr, &dsv))) return false;
+        dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (FAILED(dev->CreateTexture2D(&dd, nullptr, &t.ds))) {
+            releaseTarget(t);
+            return nullptr;
+        }
+        if (FAILED(dev->CreateDepthStencilView(t.ds, nullptr, &t.dsv))) {
+            releaseTarget(t);
+            return nullptr;
+        }
         D3D11_TEXTURE2D_DESC sdsc = td;
         sdsc.BindFlags = 0;
         sdsc.Usage = D3D11_USAGE_STAGING;
         sdsc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(dev->CreateTexture2D(&sdsc, nullptr, &staging))) return false;
-        rtW = w;
-        rtH = h;
-        return true;
+        if (FAILED(dev->CreateTexture2D(&sdsc, nullptr, &t.staging))) {
+            releaseTarget(t);
+            return nullptr;
+        }
+        t.w = w;
+        t.h = h;
+        return &targets.emplace(key, t).first->second;
     }
 
     ID3D11ShaderResourceView* ensureGltfTexture(GltfTextureData& tex) {
@@ -1045,7 +1188,7 @@ struct EngineState {
     }
 
     void release() {
-        releaseTarget();
+        releaseTargets();
         for (auto& [key, mesh] : meshes) {
             if (mesh.vb) mesh.vb->Release();
             if (mesh.ib) mesh.ib->Release();
@@ -1132,8 +1275,6 @@ bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiv
         out = asset->materials[static_cast<size_t>(prim.materialIndex)];
     } else {
         out = MaterialDesc{};
-        out.metallic = 0.0f;
-        out.roughness = 0.8f;
         out.useTexture = false;
     }
     out.useTexture = prim.textureIndex >= 0;
@@ -1152,6 +1293,7 @@ bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiv
 
 void shutdown() {
 #if defined(_WIN32)
+    std::lock_guard<std::mutex> lock(renderMutex());
     state().release();
 #endif
 }
@@ -1166,16 +1308,18 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     return false;
 #else
     if (request.width <= 0 || request.height <= 0) return false;
+    std::lock_guard<std::mutex> lock(renderMutex());
     EngineState& s = state();
     if (!s.createDevice()) return false;
 
     const float scale = std::clamp(request.internalScale, 0.25f, 1.0f);
     const int rw = std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
     const int rh = std::clamp(static_cast<int>(std::lround(request.height * scale)), 16, 4096);
-    if (!s.ensureTarget(rw, rh)) return false;
+    EngineState::RenderTarget* target = s.ensureTarget(rw, rh);
+    if (!target) return false;
 
-    ID3D11RenderTargetView* rtv = s.rtv;
-    s.ctx->OMSetRenderTargets(1, &rtv, s.dsv);
+    ID3D11RenderTargetView* rtv = target->rtv;
+    s.ctx->OMSetRenderTargets(1, &rtv, target->dsv);
     D3D11_VIEWPORT vp{};
     vp.Width = static_cast<float>(rw);
     vp.Height = static_cast<float>(rh);
@@ -1187,8 +1331,8 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     const float clear[4] = {std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca,
                             std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
                             std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca, ca};
-    s.ctx->ClearRenderTargetView(s.rtv, clear);
-    s.ctx->ClearDepthStencilView(s.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    s.ctx->ClearRenderTargetView(target->rtv, clear);
+    s.ctx->ClearDepthStencilView(target->dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
     s.ctx->IASetInputLayout(s.layout);
     s.ctx->VSSetShader(s.vs, nullptr, 0);
@@ -1271,7 +1415,7 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         }
         // Material carrying an embedded glTF reference (from gltf_mesh.material or a
         // material3d with gltf base): resolve the base color texture from that asset.
-        if (!assetTexture && !mat.gltfPath.empty()) {
+        if (!assetTexture && mat.useTexture && !mat.gltfPath.empty()) {
             auto asset = getGltfAsset(mat.gltfPath);
             if (asset && asset->ok && !asset->meshes.empty()) {
                 const int mi = std::clamp(mat.gltfMeshIndex, 0,
@@ -1354,13 +1498,17 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
 
-        if (tempSrv) tempSrv->Release();
+        if (tempSrv) {
+            ID3D11ShaderResourceView* nullSrv = nullptr;
+            s.ctx->PSSetShaderResources(0, 1, &nullSrv);
+            tempSrv->Release();
+        }
         if (tempTex) tempTex->Release();
     }
 
-    s.ctx->CopyResource(s.staging, s.rt);
+    s.ctx->CopyResource(target->staging, target->rt);
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(s.ctx->Map(s.staging, 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    if (FAILED(s.ctx->Map(target->staging, 0, D3D11_MAP_READ, 0, &mapped))) return false;
     outWidth = rw;
     outHeight = rh;
     outBgra.resize(static_cast<size_t>(rw) * static_cast<size_t>(rh) * 4);
@@ -1370,11 +1518,12 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         std::memcpy(outBgra.data() + static_cast<size_t>(y) * rw * 4, src,
                     static_cast<size_t>(rw) * 4);
     }
-    s.ctx->Unmap(s.staging, 0);
+    s.ctx->Unmap(target->staging, 0);
     if (std::getenv("RONA_3D_DEBUG")) {
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
+        static int lastW = -1, lastH = -1;
+        if (rw != lastW || rh != lastH) {
+            lastW = rw;
+            lastH = rh;
             size_t nonzero = 0;
             for (size_t i = 0; i + 3 < outBgra.size(); i += 4) {
                 if (outBgra[i] || outBgra[i + 1] || outBgra[i + 2] || outBgra[i + 3]) ++nonzero;

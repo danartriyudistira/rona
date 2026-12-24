@@ -115,7 +115,8 @@ struct RenderRequest {
 
 /// Renders the scene off-screen with the standalone D3D11 device and returns tightly packed
 /// premultiplied BGRA8 pixels usable as QImage::Format_ARGB32_Premultiplied. Returns false
-/// when the engine is unavailable (e.g. no D3D11 device). Must be called from one thread.
+/// when the engine is unavailable (e.g. no D3D11 device). Calls are serialized internally
+/// so the OBS output thread and Node Editor thumbnail previews can both call it safely.
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight);
 
