@@ -79,6 +79,16 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
   tetap berlaku di dalam window loop.
 - Tombol Duration `/2` dan `x2` pada clip biasa mengubah speed (2x / 0.5x) tanpa memotong trim; pada clip Warp tombol ini nonaktif karena tempo dikunci ke BPM proyek.
 
+## MIDI Clip Editor: seleksi & pindah note
+
+- **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode
+  Draw maupun Select; di mode Draw klik tanpa drag tetap menaruh note).
+- **Alt + Click pada tombol piano** (kolom hitam/putih di kiri) memilih semua note dengan
+  pitch tersebut. Tambahkan `Shift` untuk menambah ke seleksi yang ada.
+- **Tombol panah** menggerakkan note terpilih: `Kiri/Kanan` menggeser per langkah grid,
+  `Atas/Bawah` transpose 1 semitone, `Shift+Atas/Bawah` transpose 1 oktaf, `Alt` memakai
+  langkah 1/4 grid, `Delete` menghapus note terpilih.
+
 ## Convert to Node & Node Editor
 
 1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:

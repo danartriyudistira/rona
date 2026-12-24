@@ -533,10 +533,20 @@ protected:
             return;
         }
 
-        // 1. Left Piano Key / Drum Pad Live Audition
+        // 1. Left Piano Key / Drum Pad: Alt+Click selects every note on that pitch;
+        // plain click/drag still auditions the key/pad.
         if (pos.x() < keyW && pos.y() >= kRulerH && pos.y() < velTop) {
             const int pitch = pitchAtY(pos.y());
             if (pitch >= 0) {
+                if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::AltModifier)) {
+                    if (!(e->modifiers() & Qt::ShiftModifier)) selection_.clear();
+                    for (size_t i = 0; i < shownData_.notes.size(); ++i) {
+                        if (shownData_.notes[i].pitch == pitch) selection_.insert(i);
+                    }
+                    if (onSelectionChanged) onSelectionChanged();
+                    update();
+                    return;
+                }
                 auditionPitch_ = pitch;
                 dragMode_ = DragMode::KeyAudition;
                 if (onAudition) onAudition(pitch, 0.88f, true);
@@ -652,7 +662,7 @@ protected:
         }
 
         // Empty roll space:
-        // In Select Mode (or Shift+Drag in Draw Mode): start rubber-band Marquee selection!
+        // Select Mode or Shift+Drag in Draw Mode starts rubber-band Marquee selection at once.
         if (!drawToolMode_ || (e->modifiers() & Qt::ShiftModifier)) {
             dragMode_ = DragMode::Marquee;
             dragStartPos_ = pos;
@@ -663,7 +673,17 @@ protected:
             return;
         }
 
-        // Draw Mode: place a new note (or start Drum Step paint-sweep!)
+        // Draw Mode piano roll: a plain click still places a note, but moving the pointer
+        // past the drag threshold switches to marquee selection (decided in mouseMoveEvent).
+        if (!isDrum) {
+            dragMode_ = DragMode::PendingDraw;
+            dragStartPos_ = pos;
+            dragCurPos_ = pos;
+            dragModifiers_ = e->modifiers();
+            return;
+        }
+
+        // Drum Grid Draw Mode: place a new hit (or start Drum Step paint-sweep).
         placeNewNoteAtPoint(pos, e->modifiers(), false);
     }
 
@@ -740,6 +760,16 @@ protected:
             return;
         }
 
+        if (dragMode_ == DragMode::PendingDraw) {
+            if ((pos - dragStartPos_).manhattanLength() >= QApplication::startDragDistance()) {
+                dragMode_ = DragMode::Marquee;
+                dragCurPos_ = pos;
+                updateMarqueeSelection();
+                update();
+            }
+            return;
+        }
+
         if (dragMode_ == DragMode::Marquee) {
             dragCurPos_ = pos;
             updateMarqueeSelection();
@@ -810,6 +840,18 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent*) override {
+        if (dragMode_ == DragMode::PendingDraw) {
+            const QPoint clickPos = dragStartPos_;
+            const Qt::KeyboardModifiers clickMods = dragModifiers_;
+            dragMode_ = DragMode::None;
+            placeNewNoteAtPoint(clickPos, clickMods, true);
+            if (auditionPitch_ >= 0) {
+                if (onAudition) onAudition(auditionPitch_, 0.0f, false);
+                auditionPitch_ = -1;
+            }
+            update();
+            return;
+        }
         if (auditionPitch_ >= 0) {
             if (onAudition) onAudition(auditionPitch_, 0.0f, false);
             auditionPitch_ = -1;
@@ -1079,6 +1121,7 @@ private:
 
     enum class DragMode {
         None,
+        PendingDraw,
         KeyAudition,
         MoveNotes,
         ResizeNote,
@@ -1502,6 +1545,7 @@ private:
     int lastPaintedDrumStep_ = -1;
     QPoint dragStartPos_;
     QPoint dragCurPos_;
+    Qt::KeyboardModifiers dragModifiers_ = Qt::NoModifier;
     int auditionPitch_ = -1;
 };
 
@@ -1645,7 +1689,8 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     drawModeBtn_->setCheckable(true);
     drawModeBtn_->setChecked(true);
     drawModeBtn_->setToolTip(QStringLiteral(
-        "Toggle Draw/Pencil (click places notes) vs Select/Pointer (click/drag selects, double-click places) [Shortcut: B]"));
+        "Toggle Draw/Pencil (click places notes, drag on empty roll selects) vs Select/Pointer "
+        "(click/drag selects, double-click places) [Shortcut: B]"));
     editBar->addWidget(drawModeBtn_);
 
     pianoModeBtn_ = new QPushButton(QStringLiteral("Piano"), this);
