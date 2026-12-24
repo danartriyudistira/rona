@@ -79,6 +79,7 @@
 #include <tuple>
 #include <unordered_set>
 #include "rona/ui/theme.h"
+#include "engine3d/engine3d.h"
 
 namespace rona::ui {
 namespace {
@@ -8020,6 +8021,79 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(QString(), name);
     }
 
+    auto appendGltfPbrInfo = [&](const core::NodeGraphNode& src, const QString& title) {
+#if defined(RONA_HAVE_3D)
+        if (!core::engine3DEnabled()) return;
+        QString p;
+        if (const auto it = src.params.find("path");
+            it != src.params.end() && it->is_string())
+            p = QString::fromStdString(it->get<std::string>());
+        if (p.isEmpty() || !QFileInfo::exists(p)) return;
+        auto intParam = [&](const char* key) {
+            const auto it = src.params.find(key);
+            return it != src.params.end() && it->is_number()
+                       ? static_cast<int>(std::lround(it->get<double>()))
+                       : 0;
+        };
+        rona::engine3d::GltfMaterialInfo info;
+        if (!rona::engine3d::queryGltfMaterialInfo(p.toStdString(), intParam("mesh_index"),
+                                                   intParam("primitive_index"), info) ||
+            !info.valid)
+            return;
+        auto addInfoRow = [&](const QString& label, const QString& value) {
+            auto* valueLabel = new QLabel(value, this);
+            ui::applyStoredStyle(valueLabel, QStringLiteral("color:#C8CCD2;font-size:10px;"));
+            valueLabel->setWordWrap(true);
+            paramForm_->addRow(label, valueLabel);
+        };
+        auto* header = new QLabel(title, this);
+        ui::applyStoredStyle(header, QStringLiteral("color:#FFB86B;font-size:10px;"));
+        paramForm_->addRow(QString(), header);
+        addInfoRow(QStringLiteral("Material"),
+                   info.name.empty() ? QStringLiteral("(unnamed)")
+                                     : QString::fromStdString(info.name));
+        auto colorHex = [](const rona::engine3d::Color& c) {
+            const QColor qc = QColor::fromRgbF(qBound(0.0f, c.r, 1.0f), qBound(0.0f, c.g, 1.0f),
+                                               qBound(0.0f, c.b, 1.0f));
+            return qc.name();
+        };
+        addInfoRow(QStringLiteral("Base Color"),
+                   QStringLiteral("%1  alpha %2")
+                       .arg(colorHex(info.baseColor))
+                       .arg(info.opacity, 0, 'f', 2));
+        addInfoRow(QStringLiteral("Metallic / Roughness"),
+                   QStringLiteral("%1 / %2")
+                       .arg(info.metallic, 0, 'f', 2)
+                       .arg(info.roughness, 0, 'f', 2));
+        addInfoRow(QStringLiteral("Emissive"),
+                   QStringLiteral("%1, %2, %3")
+                       .arg(info.emissive.r, 0, 'f', 2)
+                       .arg(info.emissive.g, 0, 'f', 2)
+                       .arg(info.emissive.b, 0, 'f', 2));
+        auto mapStatus = [](bool has, int w, int h, const QString& suffix = QString()) {
+            return has ? QStringLiteral("OK  %1x%2%3").arg(w).arg(h).arg(suffix)
+                       : QStringLiteral("- (none)");
+        };
+        addInfoRow(QStringLiteral("Base Color Map"),
+                   mapStatus(info.hasBaseColorTexture, info.baseColorWidth,
+                             info.baseColorHeight));
+        addInfoRow(QStringLiteral("Metallic-Roughness Map"),
+                   mapStatus(info.hasMetallicRoughnessTexture, info.metallicRoughnessWidth,
+                             info.metallicRoughnessHeight));
+        addInfoRow(QStringLiteral("Normal Map"),
+                   mapStatus(info.hasNormalTexture, info.normalWidth, info.normalHeight,
+                             QStringLiteral("  scale %1").arg(info.normalScale, 0, 'f', 2)));
+        addInfoRow(QStringLiteral("Occlusion Map"),
+                   mapStatus(info.hasOcclusionTexture, info.occlusionWidth,
+                             info.occlusionHeight,
+                             QStringLiteral("  strength %1")
+                                 .arg(info.occlusionStrength, 0, 'f', 2)));
+        addInfoRow(QStringLiteral("Emissive Map"),
+                   mapStatus(info.hasEmissiveTexture, info.emissiveWidth,
+                             info.emissiveHeight));
+#endif
+    };
+
     if (node->type == "gltf_mesh") {
         QString path;
         if (const auto it = node->params.find("path");
@@ -8049,6 +8123,19 @@ void NodeEditorWindow::refreshNodePanel() {
         ui::applyStoredStyle(name, QStringLiteral("color:#8E8E93;font-size:10px;"));
         name->setWordWrap(true);
         paramForm_->addRow(QString(), name);
+        appendGltfPbrInfo(*node, QStringLiteral("PBR Material (glTF)"));
+    }
+
+    if (node->type == "material3d") {
+        const core::NodeGraphNode* gltfSource = nullptr;
+        for (const core::NodeGraphCable& cable : canvas_->graph().cables) {
+            if (cable.to != node->id || cable.to_port != "base") continue;
+            const core::NodeGraphNode* source = canvas_->graph().findNode(cable.from);
+            if (source && source->type == "gltf_mesh") gltfSource = source;
+            break;
+        }
+        if (gltfSource)
+            appendGltfPbrInfo(*gltfSource, QStringLiteral("Base Material (glTF PBR)"));
     }
 
     if (node->type == "svg") {

@@ -63,6 +63,11 @@ struct MaterialDesc {
     float alphaCutoff = 0.5f;
     bool useTexture = true;
     TextureDesc texture{};
+    /// Optional per-map 2D textures wired in material3d (override glTF maps).
+    TextureDesc metallicRoughnessTexture{};
+    TextureDesc normalTexture{};
+    TextureDesc occlusionTexture{};
+    TextureDesc emissiveTexture{};
     /// Embedded glTF material reference. When gltfPath is non-empty the renderer takes the
     /// PBR textures from that asset (selected by mesh/primitive) while using the factor
     /// fields above, so nodes can expose, tweak and re-wire glTF materials.
@@ -122,7 +127,7 @@ struct RenderRequest {
     /// Playback clock in seconds for glTF node/skin animations.
     double time = 0.0;
     Color clearColor{0.0f, 0.0f, 0.0f, 0.0f};
-    float ambient = 0.15f;
+    float ambient = 0.0f;
     float exposure = 1.0f;
     CameraDesc camera{};
     std::vector<GeometryDesc> geometries;
@@ -142,6 +147,40 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
 /// when the asset, mesh or primitive cannot be loaded.
 bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
                        MaterialDesc& out);
+
+/// Human-readable summary of an embedded glTF PBR material (name, factors and which
+/// texture maps are present) used by the Node Editor properties panel.
+struct GltfMaterialInfo {
+    bool valid = false;
+    std::string name;
+    Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    float opacity = 1.0f;
+    float metallic = 1.0f;
+    float roughness = 1.0f;
+    Color emissive{0.0f, 0.0f, 0.0f, 1.0f};
+    bool unlit = false;
+    bool alphaMask = false;
+    bool hasBaseColorTexture = false;
+    int baseColorWidth = 0;
+    int baseColorHeight = 0;
+    bool hasMetallicRoughnessTexture = false;
+    int metallicRoughnessWidth = 0;
+    int metallicRoughnessHeight = 0;
+    bool hasNormalTexture = false;
+    int normalWidth = 0;
+    int normalHeight = 0;
+    float normalScale = 1.0f;
+    bool hasOcclusionTexture = false;
+    int occlusionWidth = 0;
+    int occlusionHeight = 0;
+    float occlusionStrength = 1.0f;
+    bool hasEmissiveTexture = false;
+    int emissiveWidth = 0;
+    int emissiveHeight = 0;
+};
+
+bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                           GltfMaterialInfo& out);
 
 /// Releases every cached D3D11 resource (device, shaders, mesh buffers, textures).
 void shutdown();

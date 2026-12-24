@@ -103,9 +103,14 @@ Modul 3D yang tersedia untuk tahap primitif ini:
   komposisi); skinning (`JOINTS_0`/`WEIGHTS_0`) dan animasi node TRS (`LINEAR`, `STEP`,
   `CUBICSPLINE`) didukung. Drag-drop file `.glb`/`.gltf` ke kanvas Node Editor untuk
   membuat node ini otomatis, atau pilih lewat tombol **Choose glTF/GLB...** di panel
-  properti node. Jika input `material` pada `geo3d` tidak disambung, material embedded
-  glTF dipakai; sambungkan `material3d` untuk override. Path kosong/tidak ditemukan
-  ditandai badge error di node.
+  properti node. Material bersifat opt-in: output `material` dari node ini harus
+  disambungkan ke `geo3d.material` (langsung, atau lewat `material3d.base` untuk override)
+  agar material/texture glTF dipakai. Jika `geo3d.material` tidak disambung, object memakai
+  material netral default tanpa texture glTF. Path kosong/tidak ditemukan ditandai badge
+  error di node. Panel properti node menampilkan ringkasan **PBR Material (glTF)**: nama
+  material, base color, metallic/roughness, emissive, serta status dan resolusi kelima map
+  PBR (base color, metallic-roughness, normal, occlusion, emissive). Ringkasan yang sama
+  juga muncul di panel `3D Material` saat input `base` tersambung ke node glTF.
 
 Mengeluarkan material dari glTF/GLB:
 
@@ -115,17 +120,27 @@ Mengeluarkan material dari glTF/GLB:
 - Sambungkan `material` langsung ke `geo3d.material` untuk memakai material asli glTF.
 - Untuk mengubah sebagian nilainya, sambungkan `material` ke `material3d.base`, centang
   `Override ...` untuk field yang ingin diubah, lalu `material3d.out ? geo3d.material`.
-- `3D Material` ? base color, metallic, roughness, emission, opacity, unlit, texture
-  (bisa menerima output node 2D seperti `checker`, `gradient`, `image`, `media.video`).
-  Input `base` menerima Material lain (mis. material glTF): semua field diwarisi dari
-  `base`, lalu tiap field hanya dioverride jika checkbox `Override ...` (color/metallic/
-  roughness/emission/opacity/unlit) dicentang. Texture input yang disambung akan
-  menggantikan texture `base`.
+- `3D Material` ? base color, metallic, roughness, emission, opacity, normal scale,
+  occlusion strength, unlit, plus input texture PBR:
+  - `texture` ? base color map
+  - `metallic_roughness` ? map PBR (G = roughness, B = metallic)
+  - `normal` ? normal map tangent-space
+  - `occlusion` ? occlusion map
+  - `emissive` ? emissive map
+  Semua input texture menerima output node 2D seperti `checker`, `gradient`, `image`,
+  `media.video`. Input `base` menerima Material lain (mis. material glTF): semua field
+  termasuk map diwarisi dari `base`, lalu tiap field hanya dioverride jika checkbox
+  `Override ...` dicentang. Texture input yang disambung menggantikan map `base` yang
+  sesuai; texture Input `normal`/`occlusion` memakai `Normal Strength`/`Occlusion
+  Strength`.
 - `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
 - `3D Camera` ? posisi, target, FOV, near/far.
 - `3D Light` ? directional, point, spot, ambient; color + intensity.
 - `3D Render` (`render3d`) ? input `geo1..geo4`, `light1..light4`, `camera`; output
   `Texture` dengan background transparan (`clear_alpha`) agar bisa masuk ke node `blend`.
+  Pencahayaan sepenuhnya opt-in: tanpa `light1..light4` dan dengan `Ambient` = 0 (default)
+  scene gelap; sambungkan minimal satu `light3d` (directional/point/spot) atau node
+  `light3d` tipe `ambient`, atau naikkan parameter `Ambient` pada `render3d`.
 
 Workflow dasar:
 

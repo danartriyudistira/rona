@@ -400,6 +400,7 @@ struct GltfAsset {
     bool ok = false;
     std::vector<std::vector<GltfPrimitiveData>> meshes;
     std::vector<MaterialDesc> materials;
+    std::vector<std::string> materialNames;
     std::vector<int> materialTextures;
     std::vector<GltfTextureData> textures;
     std::vector<GltfNodeData> nodes;
@@ -785,6 +786,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
 
     // Materials (same order as the glTF material array).
     asset->materials.resize(data->materials_count);
+    asset->materialNames.resize(data->materials_count);
     std::vector<int> materialTextures(data->materials_count, -1);
     for (size_t mi = 0; mi < data->materials_count; ++mi) {
         const cgltf_material* gm = &data->materials[mi];
@@ -828,6 +830,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
         m.unlit = gm->unlit;
         m.alphaMask = gm->alpha_mode == cgltf_alpha_mode_mask;
         m.alphaCutoff = gm->alpha_cutoff > 0.0f ? gm->alpha_cutoff : 0.5f;
+        asset->materialNames[mi] = gm->name ? gm->name : "";
         materialTextures[mi] = m.gltfBaseColorTexture;
         asset->materials[mi] = m;
     }
@@ -1662,6 +1665,58 @@ bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiv
 #endif
 }
 
+bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                           GltfMaterialInfo& out) {
+#if defined(_WIN32)
+    out = GltfMaterialInfo{};
+    auto asset = getGltfAsset(assetPath);
+    if (!asset || !asset->ok) return false;
+    if (meshIndex < 0 || meshIndex >= static_cast<int>(asset->meshes.size())) return false;
+    const auto& prims = asset->meshes[static_cast<size_t>(meshIndex)];
+    if (primitiveIndex < 0 || primitiveIndex >= static_cast<int>(prims.size())) return false;
+    const GltfPrimitiveData& prim = prims[static_cast<size_t>(primitiveIndex)];
+    if (prim.materialIndex < 0 ||
+        prim.materialIndex >= static_cast<int>(asset->materials.size()))
+        return false;
+    const MaterialDesc& m = asset->materials[static_cast<size_t>(prim.materialIndex)];
+    out.valid = true;
+    if (prim.materialIndex < static_cast<int>(asset->materialNames.size()))
+        out.name = asset->materialNames[static_cast<size_t>(prim.materialIndex)];
+    out.baseColor = m.baseColor;
+    out.opacity = m.opacity;
+    out.metallic = m.metallic;
+    out.roughness = m.roughness;
+    out.emissive = m.emissiveColor;
+    out.unlit = m.unlit;
+    out.alphaMask = m.alphaMask;
+    auto fillTex = [&](int index, bool& has, int& w, int& h) {
+        if (index < 0 || index >= static_cast<int>(asset->textures.size())) return;
+        const GltfTextureData& t = asset->textures[static_cast<size_t>(index)];
+        has = true;
+        w = t.width;
+        h = t.height;
+    };
+    fillTex(m.gltfBaseColorTexture, out.hasBaseColorTexture, out.baseColorWidth,
+            out.baseColorHeight);
+    fillTex(m.gltfMetallicRoughnessTexture, out.hasMetallicRoughnessTexture,
+            out.metallicRoughnessWidth, out.metallicRoughnessHeight);
+    fillTex(m.gltfNormalTexture, out.hasNormalTexture, out.normalWidth, out.normalHeight);
+    out.normalScale = m.gltfNormalScale;
+    fillTex(m.gltfOcclusionTexture, out.hasOcclusionTexture, out.occlusionWidth,
+            out.occlusionHeight);
+    out.occlusionStrength = m.gltfOcclusionStrength;
+    fillTex(m.gltfEmissiveTexture, out.hasEmissiveTexture, out.emissiveWidth,
+            out.emissiveHeight);
+    return true;
+#else
+    (void)assetPath;
+    (void)meshIndex;
+    (void)primitiveIndex;
+    (void)out;
+    return false;
+#endif
+}
+
 void shutdown() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(renderMutex());
@@ -1821,6 +1876,19 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
             }
         }
         (void)hasNodeTexture;
+        ID3D11Texture2D* tempMapTex[4] = {nullptr, nullptr, nullptr, nullptr};
+        ID3D11ShaderResourceView* tempMapSrv[4] = {nullptr, nullptr, nullptr, nullptr};
+        auto applyNodeMap = [&](const TextureDesc& desc, ID3D11ShaderResourceView*& srv,
+                                int slot) {
+            if (desc.width <= 0 || desc.height <= 0 || !desc.bgra) return;
+            if (createTextureFromDesc(desc, &tempMapTex[slot], &tempMapSrv[slot])) {
+                srv = tempMapSrv[slot];
+            }
+        };
+        applyNodeMap(mat.metallicRoughnessTexture, mrSrv, 0);
+        applyNodeMap(mat.normalTexture, normalSrv, 1);
+        applyNodeMap(mat.occlusionTexture, occSrv, 2);
+        applyNodeMap(mat.emissiveTexture, emissiveSrv, 3);
         const bool hasBaseTex = baseSrv != nullptr;
         const bool hasMR = mrSrv != nullptr;
         const bool hasNormal = normalSrv != nullptr;
@@ -1983,13 +2051,20 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
             s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
         }
 
-        if (tempSrv) {
+        bool anyTemp = tempSrv != nullptr;
+        for (int k = 0; k < 4; ++k)
+            if (tempMapSrv[k]) anyTemp = true;
+        if (anyTemp) {
             ID3D11ShaderResourceView* nullSrvs[5] = {nullptr, nullptr, nullptr, nullptr,
                                                      nullptr};
             s.ctx->PSSetShaderResources(0, 5, nullSrvs);
-            tempSrv->Release();
         }
+        if (tempSrv) tempSrv->Release();
         if (tempTex) tempTex->Release();
+        for (int k = 0; k < 4; ++k) {
+            if (tempMapSrv[k]) tempMapSrv[k]->Release();
+            if (tempMapTex[k]) tempMapTex[k]->Release();
+        }
     }
 
     s.ctx->CopyResource(target->staging, target->rt);

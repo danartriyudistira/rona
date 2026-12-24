@@ -34,13 +34,20 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
 
     out.push_back(visualNode(
         "material3d", "3D Material",
-        {{"base", NodePortType::Material}, {"texture", NodePortType::Texture}},
+        {{"base", NodePortType::Material},
+         {"texture", NodePortType::Texture},
+         {"metallic_roughness", NodePortType::Texture},
+         {"normal", NodePortType::Texture},
+         {"occlusion", NodePortType::Texture},
+         {"emissive", NodePortType::Texture}},
         {{"out", NodePortType::Material}},
         {colorParam("color", "Base Color", "#D8DDE4"),
          floatParam("metallic", "Metallic", 0.0f, 1.0f, 0.1f),
          floatParam("roughness", "Roughness", 0.04f, 1.0f, 0.45f),
          floatParam("emission", "Emission", 0.0f, 4.0f, 0.0f),
          floatParam("opacity", "Opacity", 0.05f, 1.0f, 1.0f),
+         floatParam("normal_scale", "Normal Strength", 0.0f, 4.0f, 1.0f),
+         floatParam("occlusion_strength", "Occlusion Strength", 0.0f, 1.0f, 1.0f),
          boolParam("unlit", "Unlit", false),
          boolParam("use_texture", "Use Texture", true),
          boolParam("override_color", "Override Color", false),
@@ -108,7 +115,7 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
         {{"out", NodePortType::Texture}},
         {colorParam("clear_color", "Clear Color", "#000000"),
          floatParam("clear_alpha", "Clear Alpha", 0.0f, 1.0f, 0.0f),
-         floatParam("ambient", "Ambient", 0.0f, 2.0f, 0.15f),
+         floatParam("ambient", "Ambient", 0.0f, 2.0f, 0.0f),
          floatParam("exposure", "Exposure", 0.05f, 5.0f, 1.0f),
          floatParam("render_scale", "Render Scale", 0.25f, 1.0f, 1.0f)}));
     mark3D("render3d");

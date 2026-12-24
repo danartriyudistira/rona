@@ -642,6 +642,10 @@ struct Visual3DNodeState {
     bool geometryValid = false;
     rona::engine3d::GeometryDesc geometry{};
     const QImage* texture = nullptr;
+    const QImage* mrTexture = nullptr;
+    const QImage* normalTexture = nullptr;
+    const QImage* occlusionTexture = nullptr;
+    const QImage* emissiveTexture = nullptr;
     bool cameraValid = false;
     rona::engine3d::CameraDesc camera{};
     bool lightValid = false;
@@ -1495,6 +1499,10 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     if (bs.materialValid) {
                         st.material = bs.material;
                         st.texture = bs.texture;
+                        st.mrTexture = bs.mrTexture;
+                        st.normalTexture = bs.normalTexture;
+                        st.occlusionTexture = bs.occlusionTexture;
+                        st.emissiveTexture = bs.emissiveTexture;
                         hasBase = true;
                     }
                 }
@@ -1522,6 +1530,13 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
             if (overrideField("override_unlit"))
                 st.material.unlit = paramBool(params, "unlit", false);
+            const float normalScale = clamp(evalParam("normal_scale", 1.0f), 0.0f, 4.0f);
+            if (!hasBase || std::fabs(normalScale - 1.0f) > 1e-4f)
+                st.material.gltfNormalScale = normalScale;
+            const float occlusionStrength =
+                clamp(evalParam("occlusion_strength", 1.0f), 0.0f, 1.0f);
+            if (!hasBase || std::fabs(occlusionStrength - 1.0f) > 1e-4f)
+                st.material.gltfOcclusionStrength = occlusionStrength;
             const QImage* wiredTexture = inputWiredImagePtr("texture");
             const bool useTexture = paramBool(params, "use_texture", true);
             if (wiredTexture) {
@@ -1537,6 +1552,14 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 st.material.gltfPath.clear();
                 st.texture = nullptr;
             }
+            if (const QImage* mr = inputWiredImagePtr("metallic_roughness"))
+                st.mrTexture = mr;
+            if (const QImage* normal = inputWiredImagePtr("normal"))
+                st.normalTexture = normal;
+            if (const QImage* occ = inputWiredImagePtr("occlusion"))
+                st.occlusionTexture = occ;
+            if (const QImage* emis = inputWiredImagePtr("emissive"))
+                st.emissiveTexture = emis;
             st.materialValid = true;
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
@@ -1560,13 +1583,16 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const Visual3DNodeState& ms = pool.threeD[static_cast<size_t>(matSrc)];
                 st.geometry.material = ms.material;
                 st.texture = ms.texture;
+                st.mrTexture = ms.mrTexture;
+                st.normalTexture = ms.normalTexture;
+                st.occlusionTexture = ms.occlusionTexture;
+                st.emissiveTexture = ms.emissiveTexture;
                 st.geometry.useAssetMaterial = false;
             } else {
+                // Material is opt-in: an unconnected geo3d material uses the default
+                // neutral material (no glTF texture/material is applied automatically).
                 st.geometry.material = engine3d::MaterialDesc{};
-                // glTF meshes keep their embedded base color material when no node
-                // material is wired into geo3d.
-                st.geometry.useAssetMaterial =
-                    st.geometryValid && st.geometry.mesh.shape == engine3d::MeshShape::Gltf;
+                st.geometry.useAssetMaterial = false;
             }
             st.geometry.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
             st.geometry.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);
@@ -1633,7 +1659,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                               static_cast<float>(clear.greenF()),
                               static_cast<float>(clear.blueF()),
                               clamp(evalParam("clear_alpha", 0.0f), 0.0f, 1.0f)};
-            req.ambient = clamp(evalParam("ambient", 0.15f), 0.0f, 2.0f);
+            req.ambient = clamp(evalParam("ambient", 0.0f), 0.0f, 2.0f);
             req.exposure = clamp(evalParam("exposure", 1.0f), 0.05f, 5.0f);
             auto sourceIndex = [&](const char* port) -> int {
                 if (!step.inputs) return -1;
@@ -1647,15 +1673,21 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const Visual3DNodeState& gs = pool.threeD[static_cast<size_t>(src)];
                 if (!gs.geometryValid) continue;
                 engine3d::GeometryDesc g = gs.geometry;
-                if (gs.texture && !gs.texture->isNull()) {
-                    const QImage& tex = *gs.texture;
-                    g.material.texture.width = tex.width();
-                    g.material.texture.height = tex.height();
-                    g.material.texture.stride = static_cast<int>(tex.bytesPerLine());
-                    g.material.texture.bgra = tex.constBits();
-                } else {
-                    g.material.texture = {};
-                }
+                auto fillTexture = [](engine3d::TextureDesc& dst, const QImage* image) {
+                    if (image && !image->isNull()) {
+                        dst.width = image->width();
+                        dst.height = image->height();
+                        dst.stride = static_cast<int>(image->bytesPerLine());
+                        dst.bgra = image->constBits();
+                    } else {
+                        dst = {};
+                    }
+                };
+                fillTexture(g.material.texture, gs.texture);
+                fillTexture(g.material.metallicRoughnessTexture, gs.mrTexture);
+                fillTexture(g.material.normalTexture, gs.normalTexture);
+                fillTexture(g.material.occlusionTexture, gs.occlusionTexture);
+                fillTexture(g.material.emissiveTexture, gs.emissiveTexture);
                 req.geometries.push_back(g);
             }
             for (const char* lightPort : {"light1", "light2", "light3", "light4"}) {
