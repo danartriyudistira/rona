@@ -203,3 +203,18 @@ Dependencies are staged under `vendor/` (git-ignored):
   composition is idle retires the Syphon server right away, and renaming recreates the
   server on the stored Metal device so clients discover the new name without waiting for
   playback (the new server publishes its first frame on the next render).
+
+### Upstream frame pacing + macOS release packaging
+
+- Merged upstream `e65aef7` (raw non-blocking D3D11 presenters and hide-heavy-visual-nodes
+  work). `RawWindowPresenter` is Win32/DXGI-only, so macOS keeps the `obs_display` /
+  libobs-metal `PreviewDisplay` path (including `setDisplayPaused` idle pause and
+  `paintEngine()` override); `renderCanvasTexture()` from upstream is adopted by
+  `drawCompositionFrame()` so selection previews render at monitor width on Mac too.
+- `scripts/package-macos.sh`: bundle `resources/` under `Contents/Resources/resources`
+  (picked up by `Paths::resourceDir()`), copy OBS frameworks with `ditto` so
+  `Versions/Current` symlinks survive, strip `.DS_Store`/xattrs, and ad-hoc sign nested
+  frameworks, dylibs and plugins before the app bundle. `codesign --verify --deep --strict`
+  now passes and the extracted ZIP validates cleanly.
+- `scripts/package-release-macos.sh`: builds `dist/Rona-v<ver>-macos-arm64.zip` +
+  `.sha256` with app, docs, licenses, tracked demo project and library examples.

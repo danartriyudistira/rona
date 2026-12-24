@@ -70,9 +70,18 @@ for uses outside its intended personal capacity.*
 4. Buka contoh project: `Project\Rona Demo.rona`.
 5. Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device audio jika perlu.
 
-Paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
+paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
 dan lisensi pihak ketiga. Windows SmartScreen bisa menampilkan peringatan karena binary
 belum ditandatangani secara digital.
+
+### macOS (Apple Silicon)
+
+1. Download `Rona-v0.1.0-macos-arm64.zip` dari GitHub Releases.
+2. Ekstrak, lalu buka `Rona.app` (klik kanan → `Open` saat pertama kali karena build
+   ditandatangani ad-hoc/unsigned).
+3. Buka `Project/Rona Demo.rona`; output video memakai **Syphon** (bukan Spout2).
+4. Kebutuhan: macOS 12+, Apple Silicon (arm64), Metal. Build Mac belum menyertakan
+   Browser/Website, VST3/Audio FX, atau ASIO (audio via CoreAudio OBS).
 
 ## Mulai cepat
 

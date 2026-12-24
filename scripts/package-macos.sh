@@ -23,7 +23,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/PlugIns
 
 cp "$ROOT/installer/macos/Rona.Info.plist" "$APP/Contents/Info.plist"
 cp "$BUILD/bin/rona" "$APP/Contents/MacOS/rona"
-cp -R "$BUILD/bin/resources" "$APP/Contents/MacOS/resources"
+cp -R "$BUILD/bin/resources" "$APP/Contents/Resources/resources"
 
 # Node editor helpers: live SVG-Edit bridge launcher (Python stdlib server + host page).
 mkdir -p "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/tools"
@@ -31,8 +31,12 @@ cp "$ROOT/scripts/launch-svg-live.sh" "$ROOT/scripts/launch-svg-edit.sh" "$APP/C
 chmod +x "$APP/Contents/Resources/scripts/"*.sh
 cp "$ROOT/tools/svg_live_server.py" "$ROOT/tools/svg_live_host.html" "$APP/Contents/Resources/tools/"
 
-# OBS runtime staged by the build: frameworks + plugin bundles.
-if [ -d "$BUILD/Frameworks" ]; then
+# OBS runtime staged by the build: frameworks + plugin bundles. Copy the framework
+# bundles with ditto so their Versions/Current symlinks survive (cp/CMake dereference
+# them, which leaves a malformed bundle that codesign rejects).
+if [ -d "$ROOT/vendor/obs/Frameworks" ]; then
+    ditto "$ROOT/vendor/obs/Frameworks" "$APP/Contents/Frameworks"
+elif [ -d "$BUILD/Frameworks" ]; then
     cp -R "$BUILD/Frameworks/." "$APP/Contents/Frameworks/"
 fi
 if [ -d "$BUILD/PlugIns" ]; then
@@ -67,5 +71,21 @@ if [ -x "$ROOT/vendor/ffmpeg-macos/ffmpeg" ]; then
     cp "$ROOT/vendor/ffmpeg-macos/ffmpeg" "$APP/Contents/MacOS/ffmpeg"
 fi
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Strip Finder metadata/junk that would break or bloat the bundle signature.
+find "$APP" -name '.DS_Store' -delete
+xattr -cr "$APP" 2>/dev/null || true
+
+# Ad-hoc sign every nested framework/dylib, then the app bundle itself. Signing the
+# bundle without first signing the nested frameworks fails on macOS.
+codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/libobs.framework" >/dev/null 2>&1 || true
+codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/Syphon.framework" >/dev/null 2>&1 || true
+for dylib in "$APP/Contents/Frameworks/"*.dylib "$APP/Contents/Frameworks/"*.framework; do
+    [ -e "$dylib" ] || continue
+    codesign --force --sign - --timestamp=none "$dylib" >/dev/null 2>&1 || true
+done
+for plug in "$APP/Contents/PlugIns/"*.plugin; do
+    [ -e "$plug" ] || continue
+    codesign --force --sign - --timestamp=none "$plug" >/dev/null 2>&1 || true
+done
+codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || true
 echo "Packaged $APP"
