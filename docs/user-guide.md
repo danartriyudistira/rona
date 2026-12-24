@@ -108,6 +108,10 @@ tampilan editor sesuai kebutuhan tanpa mengubah graph:
 - **Compact cards** ? kartu node diringkas ke tinggi minimum port.
 - **Reset to defaults** ? kembalikan semua opsi ke default.
 
+Default awal: **Hide cables while dragging nodes**, **Disable live node previews**,
+**Disable card animations**, **Show grid**, dan **Compact cards** aktif; **Labels only on
+hover/selected** nonaktif.
+
 Semua opsi disimpan sebagai preferensi global Node Editor (`QSettings`), bukan di file
 `.rona`, dan tidak memicu rebuild/source update graph.
 

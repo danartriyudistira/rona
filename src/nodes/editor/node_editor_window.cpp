@@ -2594,38 +2594,41 @@ private:
     }
 
 
+    // Defaults: every performance-saving option is ON except "Labels only on hover/selected".
+    static constexpr const char* kOptionsSettingsPrefix = "nodes/view/v2/";
     static bool defaultHideCablesWhileDragging() { return true; }
-    static bool defaultLivePreviews() { return true; }
-    static bool defaultCardAnimations() { return true; }
+    static bool defaultLivePreviews() { return false; }
+    static bool defaultCardAnimations() { return false; }
     static bool defaultLabelsOnlyOnHover() { return false; }
     static bool defaultShowGrid() { return true; }
-    static bool defaultCompactCards() { return false; }
+    static bool defaultCompactCards() { return true; }
 
     void loadViewOptions() {
         QSettings settings;
+        const QString prefix = QLatin1String(kOptionsSettingsPrefix);
         hideCablesWhileDragging_ = settings
-            .value(QStringLiteral("nodes/view/hideCablesWhileDragging"),
+            .value(prefix + QStringLiteral("hideCablesWhileDragging"),
                    defaultHideCablesWhileDragging())
             .toBool();
         livePreviewsEnabled_ = settings
-            .value(QStringLiteral("nodes/view/livePreviews"), defaultLivePreviews())
+            .value(prefix + QStringLiteral("livePreviews"), defaultLivePreviews())
             .toBool();
         cardAnimationsEnabled_ = settings
-            .value(QStringLiteral("nodes/view/cardAnimations"), defaultCardAnimations())
+            .value(prefix + QStringLiteral("cardAnimations"), defaultCardAnimations())
             .toBool();
         labelsOnlyOnHover_ = settings
-            .value(QStringLiteral("nodes/view/labelsOnlyOnHover"), defaultLabelsOnlyOnHover())
+            .value(prefix + QStringLiteral("labelsOnlyOnHover"), defaultLabelsOnlyOnHover())
             .toBool();
         showGrid_ =
-            settings.value(QStringLiteral("nodes/view/showGrid"), defaultShowGrid()).toBool();
+            settings.value(prefix + QStringLiteral("showGrid"), defaultShowGrid()).toBool();
         compactCards_ = settings
-            .value(QStringLiteral("nodes/view/compactCards"), defaultCompactCards())
+            .value(prefix + QStringLiteral("compactCards"), defaultCompactCards())
             .toBool();
     }
 
     static void saveViewOption(const char* key, bool value) {
         QSettings settings;
-        settings.setValue(QStringLiteral("nodes/view/") + QLatin1String(key), value);
+        settings.setValue(QLatin1String(kOptionsSettingsPrefix) + QLatin1String(key), value);
     }
 
     void resetViewOptions() {
@@ -4716,11 +4719,11 @@ private:
     QTimer* previewTimer_ = nullptr;
     QPushButton* optionsButton_ = nullptr;
     bool hideCablesWhileDragging_ = true;
-    bool livePreviewsEnabled_ = true;
-    bool cardAnimationsEnabled_ = true;
+    bool livePreviewsEnabled_ = false;
+    bool cardAnimationsEnabled_ = false;
     bool labelsOnlyOnHover_ = false;
     bool showGrid_ = true;
-    bool compactCards_ = false;
+    bool compactCards_ = true;
     bool previewPausedForDrag_ = false;
     double previewPhase_ = 0.0;
     bool previewsDirty_ = true;
