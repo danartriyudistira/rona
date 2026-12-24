@@ -32,6 +32,7 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   transform, effect).
 - **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` (clip hasil konversi)
   atau `Open Node Editor...` (clip Nodes).
+  Double-click thumbnail cell yang memiliki node/clip graph juga membuka Node Editor.
 - **Browser Sources / Effects / Files:** panel kanan untuk menambah source, efek, dan file
   media.
 

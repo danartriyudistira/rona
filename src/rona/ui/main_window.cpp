@@ -12184,6 +12184,7 @@ void MainWindow::openClipEditor(int layer, int column) {
     std::string sourceType;
     std::string mediaPath;
     bool hasMidiClipNotes = false;
+    bool hasNodeGraph = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -12193,7 +12194,15 @@ void MainWindow::openClipEditor(int layer, int column) {
         sourceId = clip.source.value("id", std::string());
         sourceType = clip.source.value("type", std::string());
         hasMidiClipNotes = !clip.midi_clip.notes.empty();
+        hasNodeGraph = clip.clip_graph.has_value();
         mediaPath = clipMediaFile(clip);
+    }
+    // Node clips (native rona_nodes sources and converted clip-graph media clips) open
+    // the Node Editor from a double-click, even when they also carry clip MIDI notes.
+    if (sourceId == "rona_nodes" || hasNodeGraph) {
+        selectCell(layer, column);
+        openNodeEditor(layer, column);
+        return;
     }
     if (sourceType == "midi_clip" || sourceId == "rona_midi_clip" || hasMidiClipNotes) {
         selectCell(layer, column);
@@ -12238,7 +12247,7 @@ bool MainWindow::convertClipToNode(int layer, int column) {
     rebuildInspector();
     applyPreviewSource();
     setStatusNotice(
-        QStringLiteral("Converted to node composition. Right-click the cell -> Edit Nodes."),
+        QStringLiteral("Converted to node composition. Double-click the cell or right-click -> Edit Nodes."),
         3.0);
     return true;
 }
