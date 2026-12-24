@@ -243,6 +243,7 @@ QString kindOf(const core::json& source) {
             return QStringLiteral("VID");
         }
         if (id == "rona_media") return QStringLiteral("VID");
+        if (id == "rona_nodes") return QStringLiteral("RND");
         if (id == "image_source") return QStringLiteral("IMG");
         if (platform_sources::isCamera(id)) return QStringLiteral("CAM");
         if (platform_sources::isAudioInput(id)) return QStringLiteral("MIC");
