@@ -360,7 +360,40 @@ struct GltfTextureData {
 struct GltfPrimitiveData {
     MeshData mesh;
     int materialIndex = -1;
-    int textureIndex = -1;
+    int textureIndex = -1; // base color texture index in GltfAsset::textures
+    bool skinned = false;
+    std::vector<uint16_t> skinJoints; // 4 per vertex
+    std::vector<float> skinWeights;   // 4 per vertex
+};
+
+struct GltfNodeData {
+    int parent = -1;
+    int skinIndex = -1;
+    bool hasMatrix = false;
+    float matrix[16]{}; // column-major when hasMatrix
+    float translation[3] = {0.0f, 0.0f, 0.0f};
+    float rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float scale[3] = {1.0f, 1.0f, 1.0f};
+};
+
+struct GltfSkinData {
+    std::vector<int> joints; // node indices
+    std::vector<Mat4> inverseBind;
+};
+
+struct GltfAnimChannel {
+    int node = -1;
+    int path = 0; // 0 translation, 1 rotation, 2 scale
+    int valueStride = 3;
+    int interpolation = 0; // cgltf_interpolation_type
+    std::vector<float> times;
+    std::vector<float> values; // cubic: 3 * stride per key (inTangent, value, outTangent)
+};
+
+struct GltfAnimation {
+    std::string name;
+    float duration = 0.0f;
+    std::vector<GltfAnimChannel> channels;
 };
 
 struct GltfAsset {
@@ -369,7 +402,20 @@ struct GltfAsset {
     std::vector<MaterialDesc> materials;
     std::vector<int> materialTextures;
     std::vector<GltfTextureData> textures;
+    std::vector<GltfNodeData> nodes;
+    std::vector<std::vector<int>> meshNodes; // node indices referencing each mesh
+    std::vector<GltfSkinData> skins;
+    std::vector<GltfAnimation> animations;
 };
+
+Mat4 matFromColumnMajor(const float* v) {
+    Mat4 m;
+    // glTF stores column-major matrices; for row-vector transforms m[i][j] maps to the
+    // glTF element at column i, row j (memory index i * 4 + j).
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) m.m[i][j] = v[i * 4 + j];
+    return m;
+}
 
 Mat4 rotationFromQuat(float x, float y, float z, float w) {
     Mat4 r = identity();
@@ -385,36 +431,161 @@ Mat4 rotationFromQuat(float x, float y, float z, float w) {
     return r;
 }
 
-Mat4 nodeLocalMatrix(const cgltf_node* node) {
-    if (node->has_matrix) {
-        Mat4 m;
-        // glTF stores column-major matrices; our row-vector world matrix has m[i][j]
-        // equal to the glTF element at column i, row j (memory index i * 4 + j).
-        for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j) m.m[i][j] = node->matrix[i * 4 + j];
-        return m;
-    }
-    Mat4 t = identity();
-    Mat4 r = identity();
+Mat4 nodeLocalFromData(const GltfNodeData& n) {
+    if (n.hasMatrix) return matFromColumnMajor(n.matrix);
     Mat4 sc = identity();
-    if (node->has_translation)
-        t = translation(node->translation[0], node->translation[1], node->translation[2]);
-    if (node->has_rotation)
-        r = rotationFromQuat(node->rotation[0], node->rotation[1], node->rotation[2],
-                             node->rotation[3]);
-    if (node->has_scale) {
-        sc.m[0][0] = node->scale[0];
-        sc.m[1][1] = node->scale[1];
-        sc.m[2][2] = node->scale[2];
-    }
-    return multiply(multiply(sc, r), t);
+    sc.m[0][0] = n.scale[0];
+    sc.m[1][1] = n.scale[1];
+    sc.m[2][2] = n.scale[2];
+    Mat4 rot = rotationFromQuat(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]);
+    Mat4 tr = translation(n.translation[0], n.translation[1], n.translation[2]);
+    return multiply(multiply(sc, rot), tr);
 }
 
-Mat4 nodeWorldMatrix(const cgltf_node* node) {
-    Mat4 m = nodeLocalMatrix(node);
-    for (const cgltf_node* p = node->parent; p; p = p->parent)
-        m = multiply(m, nodeLocalMatrix(p));
-    return m;
+void evaluateNodeWorld(const std::vector<GltfNodeData>& nodes, std::vector<Mat4>& outWorld) {
+    const size_t n = nodes.size();
+    outWorld.assign(n, identity());
+    std::vector<uint8_t> done(n, 0);
+    std::function<Mat4(size_t)> resolve = [&](size_t i) -> Mat4 {
+        if (i >= n) return identity();
+        if (done[i]) return outWorld[i];
+        // Guard against malformed parent cycles.
+        done[i] = 2;
+        Mat4 local = nodeLocalFromData(nodes[i]);
+        const int parent = nodes[i].parent;
+        if (parent >= 0 && parent < static_cast<int>(n)) {
+            if (done[static_cast<size_t>(parent)] == 1)
+                local = multiply(local, outWorld[static_cast<size_t>(parent)]);
+            else if (done[static_cast<size_t>(parent)] != 2) {
+                Mat4 parentWorld = resolve(static_cast<size_t>(parent));
+                local = multiply(local, parentWorld);
+            }
+        }
+        outWorld[i] = local;
+        done[i] = 1;
+        return local;
+    };
+    for (size_t i = 0; i < n; ++i)
+        if (!done[i]) resolve(i);
+}
+
+void normalizeQuat(float* q) {
+    const float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (len > 1e-8f) {
+        q[0] /= len;
+        q[1] /= len;
+        q[2] /= len;
+        q[3] /= len;
+    } else {
+        q[0] = q[1] = q[2] = 0.0f;
+        q[3] = 1.0f;
+    }
+}
+
+void sampleGltfChannel(const GltfAnimChannel& ch, float t, float* out) {
+    const int stride = ch.valueStride;
+    const size_t keys = ch.times.size();
+    if (keys == 0 || ch.values.empty()) return;
+    const bool cubic = ch.interpolation == cgltf_interpolation_type_cubic_spline;
+    const size_t mult = cubic ? static_cast<size_t>(stride) * 3 : static_cast<size_t>(stride);
+    auto readValue = [&](size_t key, float* dst) {
+        const size_t base = key * mult + (cubic ? static_cast<size_t>(stride) : 0);
+        if (base + static_cast<size_t>(stride) > ch.values.size()) return;
+        for (int k = 0; k < stride; ++k) dst[k] = ch.values[base + static_cast<size_t>(k)];
+    };
+    if (t <= ch.times.front()) {
+        readValue(0, out);
+        return;
+    }
+    if (t >= ch.times.back()) {
+        readValue(keys - 1, out);
+        return;
+    }
+    auto it = std::upper_bound(ch.times.begin(), ch.times.end(), t);
+    size_t i1 = static_cast<size_t>(it - ch.times.begin());
+    if (i1 == 0) { readValue(0, out); return; }
+    if (i1 >= keys) { readValue(keys - 1, out); return; }
+    const size_t i0 = i1 - 1;
+    const float t0 = ch.times[i0];
+    const float t1 = ch.times[i1];
+    const float dt = t1 - t0;
+    const float s = dt > 1e-8f ? (t - t0) / dt : 0.0f;
+    if (ch.interpolation == cgltf_interpolation_type_step) {
+        readValue(i0, out);
+        return;
+    }
+    if (cubic) {
+        auto raw = [&](size_t key, int slot, int k) -> float {
+            const size_t idx = (key * 3 + static_cast<size_t>(slot)) * static_cast<size_t>(stride) +
+                               static_cast<size_t>(k);
+            return idx < ch.values.size() ? ch.values[idx] : 0.0f;
+        };
+        const float s2 = s * s;
+        const float s3 = s2 * s;
+        const float h00 = 2.0f * s3 - 3.0f * s2 + 1.0f;
+        const float h10 = s3 - 2.0f * s2 + s;
+        const float h01 = -2.0f * s3 + 3.0f * s2;
+        const float h11 = s3 - s2;
+        for (int k = 0; k < stride; ++k) {
+            out[k] = h00 * raw(i0, 1, k) + h10 * dt * raw(i0, 2, k) + h01 * raw(i1, 1, k) +
+                     h11 * dt * raw(i1, 0, k);
+        }
+    } else {
+        float a[4] = {0, 0, 0, 1};
+        float b[4] = {0, 0, 0, 1};
+        readValue(i0, a);
+        readValue(i1, b);
+        if (ch.path == 1) {
+            float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+            if (dot < 0.0f) {
+                for (int k = 0; k < 4; ++k) b[k] = -b[k];
+            }
+            for (int k = 0; k < 4; ++k) out[k] = a[k] * (1.0f - s) + b[k] * s;
+        } else {
+            for (int k = 0; k < (std::min)(stride, 4); ++k) out[k] = a[k] * (1.0f - s) + b[k] * s;
+        }
+    }
+    if (ch.path == 1) normalizeQuat(out);
+}
+
+void evaluateGltfPose(const GltfAsset& asset, int animationIndex, double timeSeconds,
+                      float speed, std::vector<GltfNodeData>& localOut,
+                      std::vector<Mat4>& worldOut) {
+    localOut = asset.nodes;
+    if (animationIndex >= 0 && animationIndex < static_cast<int>(asset.animations.size())) {
+        const GltfAnimation& anim = asset.animations[static_cast<size_t>(animationIndex)];
+        float localTime = 0.0f;
+        if (anim.duration > 1e-6f) {
+            double tt = std::fmod(timeSeconds * static_cast<double>(speed),
+                                  static_cast<double>(anim.duration));
+            if (tt < 0.0) tt += static_cast<double>(anim.duration);
+            localTime = static_cast<float>(tt);
+        }
+        for (const GltfAnimChannel& ch : anim.channels) {
+            if (ch.node < 0 || ch.node >= static_cast<int>(localOut.size())) continue;
+            GltfNodeData& node = localOut[static_cast<size_t>(ch.node)];
+            float value[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            sampleGltfChannel(ch, localTime, value);
+            if (ch.path == 0) {
+                node.hasMatrix = false;
+                node.translation[0] = value[0];
+                node.translation[1] = value[1];
+                node.translation[2] = value[2];
+            } else if (ch.path == 1) {
+                node.hasMatrix = false;
+                node.rotation[0] = value[0];
+                node.rotation[1] = value[1];
+                node.rotation[2] = value[2];
+                node.rotation[3] = value[3];
+            } else if (ch.path == 2) {
+                node.hasMatrix = false;
+                node.scale[0] = value[0];
+                node.scale[1] = value[1];
+                node.scale[2] = value[2];
+            }
+        }
+    }
+    evaluateNodeWorld(localOut, worldOut);
 }
 
 Vec3 transformPoint(const Mat4& m, const Vec3& p) {
@@ -550,7 +721,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
     }
 
     std::unordered_map<const cgltf_texture*, int> textureMap;
-    auto decodeTexture = [&](const cgltf_texture* tex) -> int {
+    auto decodeTexture = [&](const cgltf_texture* tex, bool premultiply) -> int {
         if (!tex || !tex->image) return -1;
         const auto cached = textureMap.find(tex);
         if (cached != textureMap.end()) return cached->second;
@@ -591,11 +762,19 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             const uint8_t g = pixels[i * 4 + 1];
             const uint8_t b = pixels[i * 4 + 2];
             const uint8_t a = pixels[i * 4 + 3];
-            // Premultiplied BGRA to match QImage::Format_ARGB32_Premultiplied and blend state.
-            out.bgra[i * 4 + 0] = static_cast<uint8_t>((b * a + 127) / 255);
-            out.bgra[i * 4 + 1] = static_cast<uint8_t>((g * a + 127) / 255);
-            out.bgra[i * 4 + 2] = static_cast<uint8_t>((r * a + 127) / 255);
-            out.bgra[i * 4 + 3] = a;
+            if (premultiply) {
+                // Premultiplied BGRA for the blended base-color texture.
+                out.bgra[i * 4 + 0] = static_cast<uint8_t>((b * a + 127) / 255);
+                out.bgra[i * 4 + 1] = static_cast<uint8_t>((g * a + 127) / 255);
+                out.bgra[i * 4 + 2] = static_cast<uint8_t>((r * a + 127) / 255);
+                out.bgra[i * 4 + 3] = a;
+            } else {
+                // Data maps (metallicRoughness/normal/occlusion/emissive) stay unassociated.
+                out.bgra[i * 4 + 0] = b;
+                out.bgra[i * 4 + 1] = g;
+                out.bgra[i * 4 + 2] = r;
+                out.bgra[i * 4 + 3] = a;
+            }
         }
         stbi_image_free(pixels);
         const int index = static_cast<int>(asset->textures.size());
@@ -611,10 +790,10 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
         const cgltf_material* gm = &data->materials[mi];
         MaterialDesc m;
         m.baseColor = {1.0f, 1.0f, 1.0f, 1.0f};
-        // glTF defaults when pbrMetallicRoughness is omitted.
         m.metallic = 1.0f;
         m.roughness = 1.0f;
         m.useTexture = false;
+        m.emission = 0.0f;
         float factorAlpha = 1.0f;
         if (gm->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& pbr = gm->pbr_metallic_roughness;
@@ -624,35 +803,120 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             m.metallic = std::clamp(pbr.metallic_factor, 0.0f, 1.0f);
             m.roughness = std::clamp(pbr.roughness_factor, 0.04f, 1.0f);
             if (pbr.base_color_texture.texture) {
-                materialTextures[mi] = decodeTexture(pbr.base_color_texture.texture);
-                m.useTexture = materialTextures[mi] >= 0;
+                m.gltfBaseColorTexture = decodeTexture(pbr.base_color_texture.texture, true);
+                m.useTexture = m.gltfBaseColorTexture >= 0;
+            }
+            if (pbr.metallic_roughness_texture.texture) {
+                m.gltfMetallicRoughnessTexture =
+                    decodeTexture(pbr.metallic_roughness_texture.texture, false);
             }
         }
-        // Shader alpha = BaseColor.a * MatParams.z * texture alpha, so keep the glTF
-        // baseColorFactor alpha once (in opacity) instead of multiplying it twice.
         m.opacity = std::clamp(factorAlpha, 0.01f, 1.0f);
-        // PBR-lite does not sample the emissive map yet. When a material relies on an
-        // emissiveTexture, applying emissiveFactor to base color would wash the whole
-        // surface out, so skip it until emissive maps are supported.
-        float emissiveFactor =
-            std::max({gm->emissive_factor[0], gm->emissive_factor[1], gm->emissive_factor[2]});
-        if (gm->emissive_texture.texture) emissiveFactor = 0.0f;
-        m.emission = std::clamp(emissiveFactor, 0.0f, 4.0f);
+        if (gm->normal_texture.texture) {
+            m.gltfNormalTexture = decodeTexture(gm->normal_texture.texture, false);
+            m.gltfNormalScale = gm->normal_texture.scale;
+        }
+        if (gm->occlusion_texture.texture) {
+            m.gltfOcclusionTexture = decodeTexture(gm->occlusion_texture.texture, false);
+            m.gltfOcclusionStrength = std::clamp(gm->occlusion_texture.scale, 0.0f, 1.0f);
+        }
+        if (gm->emissive_texture.texture) {
+            m.gltfEmissiveTexture = decodeTexture(gm->emissive_texture.texture, false);
+        }
+        m.emissiveColor = {gm->emissive_factor[0], gm->emissive_factor[1],
+                           gm->emissive_factor[2], 1.0f};
         m.unlit = gm->unlit;
+        m.alphaMask = gm->alpha_mode == cgltf_alpha_mode_mask;
+        m.alphaCutoff = gm->alpha_cutoff > 0.0f ? gm->alpha_cutoff : 0.5f;
+        materialTextures[mi] = m.gltfBaseColorTexture;
         asset->materials[mi] = m;
     }
 
-    // Meshes / primitives, with the glTF node transform baked into vertex positions.
+    // Nodes (rest pose + skin reference + parent links).
+    asset->nodes.resize(data->nodes_count);
+    asset->meshNodes.resize(data->meshes_count);
+    for (size_t ni = 0; ni < data->nodes_count; ++ni) {
+        const cgltf_node* node = &data->nodes[ni];
+        GltfNodeData& n = asset->nodes[ni];
+        if (node->parent) n.parent = static_cast<int>(node->parent - data->nodes);
+        if (node->skin) n.skinIndex = static_cast<int>(node->skin - data->skins);
+        if (node->has_matrix) {
+            n.hasMatrix = true;
+            for (int k = 0; k < 16; ++k) n.matrix[k] = node->matrix[k];
+        } else {
+            if (node->has_translation)
+                for (int k = 0; k < 3; ++k) n.translation[k] = node->translation[k];
+            if (node->has_rotation)
+                for (int k = 0; k < 4; ++k) n.rotation[k] = node->rotation[k];
+            if (node->has_scale)
+                for (int k = 0; k < 3; ++k) n.scale[k] = node->scale[k];
+        }
+        if (node->mesh) {
+            const int mi = static_cast<int>(node->mesh - data->meshes);
+            if (mi >= 0 && mi < static_cast<int>(asset->meshNodes.size()))
+                asset->meshNodes[static_cast<size_t>(mi)].push_back(static_cast<int>(ni));
+        }
+    }
+
+    // Skins.
+    asset->skins.resize(data->skins_count);
+    for (size_t si = 0; si < data->skins_count; ++si) {
+        const cgltf_skin* gs = &data->skins[si];
+        GltfSkinData& skin = asset->skins[si];
+        skin.joints.resize(gs->joints_count);
+        for (size_t ji = 0; ji < gs->joints_count; ++ji)
+            skin.joints[ji] = static_cast<int>(gs->joints[ji] - data->nodes);
+        skin.inverseBind.assign(gs->joints_count, identity());
+        if (gs->inverse_bind_matrices && gs->inverse_bind_matrices->count > 0) {
+            const size_t count =
+                std::min(gs->joints_count, static_cast<size_t>(gs->inverse_bind_matrices->count));
+            std::vector<float> mats(count * 16, 0.0f);
+            cgltf_accessor_unpack_floats(gs->inverse_bind_matrices, mats.data(),
+                                         mats.size());
+            for (size_t k = 0; k < count; ++k)
+                skin.inverseBind[k] = matFromColumnMajor(&mats[k * 16]);
+        }
+    }
+
+    // Animations (TRS channels, LINEAR / STEP / CUBICSPLINE).
+    asset->animations.resize(data->animations_count);
+    for (size_t ai = 0; ai < data->animations_count; ++ai) {
+        const cgltf_animation* ga = &data->animations[ai];
+        GltfAnimation& anim = asset->animations[ai];
+        anim.name = ga->name ? ga->name : "";
+        for (size_t ci = 0; ci < ga->channels_count; ++ci) {
+            const cgltf_animation_channel* gc = &ga->channels[ci];
+            if (!gc->target_node || !gc->sampler || !gc->sampler->input ||
+                !gc->sampler->output)
+                continue;
+            int path = -1;
+            if (gc->target_path == cgltf_animation_path_type_translation) path = 0;
+            else if (gc->target_path == cgltf_animation_path_type_rotation) path = 1;
+            else if (gc->target_path == cgltf_animation_path_type_scale) path = 2;
+            if (path < 0) continue;
+            const cgltf_accessor* inputAcc = gc->sampler->input;
+            const cgltf_accessor* outputAcc = gc->sampler->output;
+            if (inputAcc->count == 0 || outputAcc->count == 0) continue;
+            GltfAnimChannel ch;
+            ch.node = static_cast<int>(gc->target_node - data->nodes);
+            ch.path = path;
+            ch.interpolation = static_cast<int>(gc->sampler->interpolation);
+            ch.valueStride = path == 1 ? 4 : 3;
+            ch.times.resize(inputAcc->count);
+            cgltf_accessor_unpack_floats(inputAcc, ch.times.data(), ch.times.size());
+            const size_t valueFloats =
+                static_cast<size_t>(outputAcc->count) * static_cast<size_t>(ch.valueStride);
+            ch.values.resize(valueFloats, 0.0f);
+            cgltf_accessor_unpack_floats(outputAcc, ch.values.data(), valueFloats);
+            if (!ch.times.empty()) anim.duration = std::max(anim.duration, ch.times.back());
+            anim.channels.push_back(std::move(ch));
+        }
+    }
+
+    // Meshes / primitives (raw mesh space; node transforms and skinning run per frame).
     asset->meshes.resize(data->meshes_count);
     for (size_t mi = 0; mi < data->meshes_count; ++mi) {
         const cgltf_mesh* gm = &data->meshes[mi];
-        Mat4 world = identity();
-        for (size_t ni = 0; ni < data->nodes_count; ++ni) {
-            if (data->nodes[ni].mesh == gm) {
-                world = nodeWorldMatrix(&data->nodes[ni]);
-                break;
-            }
-        }
         asset->meshes[mi].resize(gm->primitives_count);
         for (size_t pi = 0; pi < gm->primitives_count; ++pi) {
             const cgltf_primitive* prim = &gm->primitives[pi];
@@ -661,12 +925,18 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                 const cgltf_accessor* pos = nullptr;
                 const cgltf_accessor* nrm = nullptr;
                 const cgltf_accessor* uv = nullptr;
+                const cgltf_accessor* joints = nullptr;
+                const cgltf_accessor* weights = nullptr;
                 for (size_t ai = 0; ai < prim->attributes_count; ++ai) {
                     const cgltf_attribute& attr = prim->attributes[ai];
                     if (attr.type == cgltf_attribute_type_position) pos = attr.data;
                     else if (attr.type == cgltf_attribute_type_normal) nrm = attr.data;
                     else if (attr.type == cgltf_attribute_type_texcoord && attr.index == 0)
                         uv = attr.data;
+                    else if (attr.type == cgltf_attribute_type_joints && attr.index == 0)
+                        joints = attr.data;
+                    else if (attr.type == cgltf_attribute_type_weights && attr.index == 0)
+                        weights = attr.data;
                 }
                 if (pos && pos->count > 0) {
                     const size_t vcount = pos->count;
@@ -678,10 +948,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                         cgltf_accessor_read_float(pos, vi, p, 3);
                         if (nrm) cgltf_accessor_read_float(nrm, vi, n, 3);
                         if (uv) cgltf_accessor_read_float(uv, vi, t, 2);
-                        const Vec3 wp = transformPoint(world, Vec3{p[0], p[1], p[2]});
-                        Vec3 wn = nrm ? transformDir(world, Vec3{n[0], n[1], n[2]})
-                                      : Vec3{0.0f, 0.0f, 0.0f};
-                        out.mesh.vertices[vi] = {wp.x, wp.y, wp.z, wn.x, wn.y, wn.z, t[0], t[1]};
+                        out.mesh.vertices[vi] = {p[0], p[1], p[2], n[0], n[1], n[2], t[0], t[1]};
                     }
                     if (prim->indices) {
                         const size_t icount = prim->indices->count;
@@ -725,6 +992,29 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
                         out.mesh.vertices = std::move(flat);
                         out.mesh.indices = std::move(flatIdx);
                     }
+                    if (joints && weights && joints->count > 0 &&
+                        weights->count == joints->count) {
+                        out.skinned = true;
+                        out.skinJoints.resize(vcount * 4, 0);
+                        out.skinWeights.resize(vcount * 4, 0.0f);
+                        for (size_t vi = 0; vi < vcount; ++vi) {
+                            cgltf_float jv[4] = {0, 0, 0, 0};
+                            cgltf_float wv[4] = {0, 0, 0, 0};
+                            if (vi < joints->count)
+                                cgltf_accessor_read_float(joints, vi, jv, 4);
+                            if (vi < weights->count)
+                                cgltf_accessor_read_float(weights, vi, wv, 4);
+                            float sum = 0.0f;
+                            for (int k = 0; k < 4; ++k)
+                                sum += std::max(0.0f, wv[k]);
+                            for (int k = 0; k < 4; ++k) {
+                                out.skinJoints[vi * 4 + static_cast<size_t>(k)] =
+                                    static_cast<uint16_t>(std::max(0.0f, std::round(jv[k])));
+                                out.skinWeights[vi * 4 + static_cast<size_t>(k)] =
+                                    sum > 1e-6f ? std::max(0.0f, wv[k]) / sum : (k == 0 ? 1.0f : 0.0f);
+                            }
+                        }
+                    }
                 }
             }
             if (prim->material) {
@@ -738,9 +1028,11 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
     }
     asset->materialTextures = std::move(materialTextures);
     asset->ok = true;
-    std::fprintf(stderr, "rona-3d: loaded glTF %s (%zu meshes, %zu materials, %zu textures)\n",
-                 path.c_str(), data->meshes_count, data->materials_count,
-                 asset->textures.size());
+    std::fprintf(stderr,
+                 "rona-3d: loaded glTF %s (%zu meshes, %zu nodes, %zu materials, %zu textures, "
+                 "%zu skins, %zu animations)\n",
+                 path.c_str(), data->meshes_count, data->nodes_count, data->materials_count,
+                 asset->textures.size(), asset->skins.size(), asset->animations.size());
     cgltf_free(data);
     return asset;
 }
@@ -770,7 +1062,9 @@ struct alignas(16) CBData {
     float matParams[4]; // metallic, roughness, opacity, unlit
     float cameraPos[4];
     float ambient[4];
-    float frameParams[4]; // exposure, lightCount, useTexture, unused
+    float frameParams[4]; // exposure, lightCount, hasBaseTex, unused
+    float mapParams[4]; // hasMR, hasNormal, hasOcclusion, hasEmissive
+    float textureParams[4]; // normalScale, occlusionStrength, emissionScale, unused
     float lightPosType[4][4];
     float lightDirRange[4][4];
     float lightColorIntensity[4][4];
@@ -789,6 +1083,8 @@ cbuffer CB : register(b0) {
     float4 CameraPos;
     float4 Ambient;
     float4 FrameParams;
+    float4 MapParams;
+    float4 TextureParams;
     float4 LightPosType[4];
     float4 LightDirRange[4];
     float4 LightColorIntensity[4];
@@ -796,6 +1092,10 @@ cbuffer CB : register(b0) {
 };
 
 Texture2D albedoTex : register(t0);
+Texture2D mrTex : register(t1);
+Texture2D normalTex : register(t2);
+Texture2D occlusionTex : register(t3);
+Texture2D emissiveTex : register(t4);
 SamplerState samp : register(s0);
 
 struct VSIn {
@@ -830,16 +1130,56 @@ float4 PS(VSOut i) : SV_TARGET {
         alpha *= t.a;
     }
     alpha = saturate(alpha);
+    if (FrameParams.w > 0.5 && alpha < TextureParams.w) discard;
     base = pow(max(base, 0.0001), 2.2);
-    if (MatParams.w > 0.5) {
-        float3 unlit = pow(saturate(base), 1.0);
-        unlit = pow(max(unlit, 0.0), 1.0 / 2.2);
-        return float4(unlit.b * alpha, unlit.g * alpha, unlit.r * alpha, alpha);
-    }
-    float3 V = normalize(CameraPos.xyz - i.wpos);
+
     float3 N = normalize(i.nrm);
+    if (MapParams.y > 0.5) {
+        float3 n = normalTex.Sample(samp, i.uv).xyz * 2.0 - 1.0;
+        n.xy *= TextureParams.x;
+        float3 dp1 = ddx(i.wpos);
+        float3 dp2 = ddy(i.wpos);
+        float2 duv1 = ddx(i.uv);
+        float2 duv2 = ddy(i.uv);
+        float3 dp2perp = cross(dp2, N);
+        float3 dp1perp = cross(N, dp1);
+        float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+        float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+        float invmax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+        T *= invmax;
+        B *= invmax;
+        // glTF normal maps use the OpenGL convention (+Y up) while UVs are unflipped.
+        float3 mapped = n.x * T - n.y * B + n.z * N;
+        if (dot(mapped, mapped) > 1e-8) N = normalize(mapped);
+    }
+
     float metallic = saturate(MatParams.x);
     float rough = clamp(MatParams.y, 0.04, 1.0);
+    if (MapParams.x > 0.5) {
+        float4 mr = mrTex.Sample(samp, i.uv);
+        rough = clamp(rough * mr.g, 0.04, 1.0);
+        metallic = saturate(metallic * mr.b);
+    }
+
+    float3 emissive = Emissive.rgb;
+    if (MapParams.w > 0.5) {
+        float3 e = emissiveTex.Sample(samp, i.uv).rgb;
+        emissive *= pow(max(e, 0.0001), 2.2);
+    }
+    emissive += base * TextureParams.z;
+
+    if (MatParams.w > 0.5) {
+        float3 unlit = pow(max(base, 0.0), 1.0 / 2.2);
+        return float4(unlit.b * alpha, unlit.g * alpha, unlit.r * alpha, alpha);
+    }
+
+    float ao = 1.0;
+    if (MapParams.z > 0.5) {
+        float occ = occlusionTex.Sample(samp, i.uv).r;
+        ao = lerp(1.0, occ, saturate(TextureParams.y));
+    }
+
+    float3 V = normalize(CameraPos.xyz - i.wpos);
     float3 diffuseColor = base * (1.0 - metallic);
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), base, metallic);
     float3 Lo = float3(0.0, 0.0, 0.0);
@@ -887,8 +1227,8 @@ float4 PS(VSOut i) : SV_TARGET {
         float3 diff = diffuseColor / 3.14159265;
         Lo += (diff + spec) * radiance * NdotL;
     }
-    float3 ambient = base * Ambient.rgb;
-    float3 color = ambient + Lo + Emissive.rgb * base;
+    float3 ambient = base * Ambient.rgb * ao;
+    float3 color = ambient + Lo + emissive;
     color = saturate(color * FrameParams.x);
     color = pow(color, 1.0 / 2.2);
     return float4(color.b * alpha, color.g * alpha, color.r * alpha, alpha);
@@ -932,6 +1272,8 @@ struct EngineState {
     // output do not reallocate render-target textures on every frame.
     std::unordered_map<uint64_t, RenderTarget> targets;
     std::unordered_map<uint64_t, MeshGpu> meshes;
+    ID3D11Buffer* dynVb = nullptr;
+    UINT dynVbBytes = 0;
 
     bool deviceFailed = false;
 
@@ -1123,6 +1465,30 @@ struct EngineState {
         return &targets.emplace(key, t).first->second;
     }
 
+    bool uploadDynamicVertices(const std::vector<Vertex>& verts) {
+        if (verts.empty()) return false;
+        const size_t bytes = verts.size() * sizeof(Vertex);
+        if (!dynVb || dynVbBytes < bytes) {
+            if (dynVb) {
+                dynVb->Release();
+                dynVb = nullptr;
+                dynVbBytes = 0;
+            }
+            D3D11_BUFFER_DESC bd{};
+            bd.ByteWidth = static_cast<UINT>(std::max<size_t>(bytes, 4096));
+            bd.Usage = D3D11_USAGE_DYNAMIC;
+            bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            if (FAILED(dev->CreateBuffer(&bd, nullptr, &dynVb))) return false;
+            dynVbBytes = bd.ByteWidth;
+        }
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(ctx->Map(dynVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+        std::memcpy(mapped.pData, verts.data(), bytes);
+        ctx->Unmap(dynVb, 0);
+        return true;
+    }
+
     ID3D11ShaderResourceView* ensureGltfTexture(GltfTextureData& tex) {
         if (tex.srv) return tex.srv;
         if (tex.bgra.empty() || tex.width <= 0 || tex.height <= 0) return nullptr;
@@ -1189,6 +1555,11 @@ struct EngineState {
 
     void release() {
         releaseTargets();
+        if (dynVb) {
+            dynVb->Release();
+            dynVb = nullptr;
+            dynVbBytes = 0;
+        }
         for (auto& [key, mesh] : meshes) {
             if (mesh.vb) mesh.vb->Release();
             if (mesh.ib) mesh.ib->Release();
@@ -1392,115 +1763,230 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         MeshGpu* mesh = s.getMesh(geo.mesh);
         if (!mesh) continue;
 
-        // glTF mesh: use the embedded base material / texture unless overridden by a node.
-        MaterialDesc mat = geo.material;
-        ID3D11ShaderResourceView* assetSrv = nullptr;
-        bool assetTexture = false;
-        if (geo.useAssetMaterial && mesh->gltf && mesh->gltfMesh >= 0 &&
-            mesh->gltfPrimitive >= 0) {
-            const auto& prims = mesh->gltf->meshes[static_cast<size_t>(mesh->gltfMesh)];
-            const GltfPrimitiveData& prim =
-                prims[static_cast<size_t>(mesh->gltfPrimitive)];
-            if (prim.materialIndex >= 0 &&
-                prim.materialIndex < static_cast<int>(mesh->gltf->materials.size())) {
-                mat = mesh->gltf->materials[static_cast<size_t>(prim.materialIndex)];
-            }
-            mat.useTexture = false;
-            if (prim.textureIndex >= 0 &&
-                prim.textureIndex < static_cast<int>(mesh->gltf->textures.size())) {
-                assetSrv = s.ensureGltfTexture(
-                    mesh->gltf->textures[static_cast<size_t>(prim.textureIndex)]);
-                assetTexture = assetSrv != nullptr;
-            }
+        GltfAsset* gltfAsset = mesh->gltf.get();
+        const GltfPrimitiveData* gltfPrim = nullptr;
+        if (gltfAsset && mesh->gltfMesh >= 0 && mesh->gltfPrimitive >= 0 &&
+            mesh->gltfMesh < static_cast<int>(gltfAsset->meshes.size())) {
+            const auto& prims = gltfAsset->meshes[static_cast<size_t>(mesh->gltfMesh)];
+            if (mesh->gltfPrimitive < static_cast<int>(prims.size()))
+                gltfPrim = &prims[static_cast<size_t>(mesh->gltfPrimitive)];
         }
-        // Material carrying an embedded glTF reference (from gltf_mesh.material or a
-        // material3d with gltf base): resolve the base color texture from that asset.
-        if (!assetTexture && mat.useTexture && !mat.gltfPath.empty()) {
-            auto asset = getGltfAsset(mat.gltfPath);
-            if (asset && asset->ok && !asset->meshes.empty()) {
-                const int mi = std::clamp(mat.gltfMeshIndex, 0,
-                                          static_cast<int>(asset->meshes.size()) - 1);
-                const auto& prims = asset->meshes[static_cast<size_t>(mi)];
-                if (!prims.empty()) {
-                    const int pi = std::clamp(mat.gltfPrimitiveIndex, 0,
-                                              static_cast<int>(prims.size()) - 1);
-                    const int ti = prims[static_cast<size_t>(pi)].textureIndex;
-                    if (ti >= 0 && ti < static_cast<int>(asset->textures.size())) {
-                        assetSrv = s.ensureGltfTexture(
-                            asset->textures[static_cast<size_t>(ti)]);
-                        assetTexture = assetSrv != nullptr;
-                    }
-                }
+
+        // Pick the material: embedded glTF material unless a node material was wired.
+        MaterialDesc mat = geo.material;
+        if (geo.useAssetMaterial && gltfAsset) {
+            if (gltfPrim && gltfPrim->materialIndex >= 0 &&
+                gltfPrim->materialIndex < static_cast<int>(gltfAsset->materials.size()))
+                mat = gltfAsset->materials[static_cast<size_t>(gltfPrim->materialIndex)];
+            else {
+                mat = MaterialDesc{};
+                mat.useTexture = false;
             }
         }
 
+        // Resolve PBR texture maps (base color, metallic-roughness, normal, occlusion,
+        // emissive). glTF materials carry texture indices into the cached asset.
+        GltfAsset* mapAsset = nullptr;
+        if (geo.useAssetMaterial && gltfAsset)
+            mapAsset = gltfAsset;
+        else if (!mat.gltfPath.empty()) {
+            auto found = getGltfAsset(mat.gltfPath);
+            mapAsset = found.get();
+        }
+        auto resolveSrv = [&](int texIndex) -> ID3D11ShaderResourceView* {
+            if (!mapAsset || !mapAsset->ok || texIndex < 0 ||
+                texIndex >= static_cast<int>(mapAsset->textures.size()))
+                return nullptr;
+            return s.ensureGltfTexture(mapAsset->textures[static_cast<size_t>(texIndex)]);
+        };
+        ID3D11ShaderResourceView* baseSrv = resolveSrv(mat.gltfBaseColorTexture);
+        ID3D11ShaderResourceView* mrSrv = resolveSrv(mat.gltfMetallicRoughnessTexture);
+        ID3D11ShaderResourceView* normalSrv = resolveSrv(mat.gltfNormalTexture);
+        ID3D11ShaderResourceView* occSrv = resolveSrv(mat.gltfOcclusionTexture);
+        ID3D11ShaderResourceView* emissiveSrv = resolveSrv(mat.gltfEmissiveTexture);
+        if (!mat.useTexture) baseSrv = nullptr;
+
+        ID3D11Texture2D* tempTex = nullptr;
+        ID3D11ShaderResourceView* tempSrv = nullptr;
+        bool hasNodeTexture = false;
+        const bool hasNodeTexDesc = mat.useTexture && mat.texture.width > 0 &&
+                                    mat.texture.height > 0 && mat.texture.bgra;
+        if (hasNodeTexDesc) {
+            // An explicit node texture always wins over the embedded base-color map while
+            // glTF material maps keep resolving from gltfPath.
+            baseSrv = nullptr;
+            if (createTextureFromDesc(mat.texture, &tempTex, &tempSrv)) {
+                baseSrv = tempSrv;
+                hasNodeTexture = true;
+            }
+        }
+        (void)hasNodeTexture;
+        const bool hasBaseTex = baseSrv != nullptr;
+        const bool hasMR = mrSrv != nullptr;
+        const bool hasNormal = normalSrv != nullptr;
+        const bool hasOcclusion = occSrv != nullptr;
+        const bool hasEmissive = emissiveSrv != nullptr;
+
+        ID3D11ShaderResourceView* srvs[5] = {hasBaseTex ? baseSrv : s.whiteSrv,
+                                             hasMR ? mrSrv : s.whiteSrv,
+                                             hasNormal ? normalSrv : s.whiteSrv,
+                                             hasOcclusion ? occSrv : s.whiteSrv,
+                                             hasEmissive ? emissiveSrv : s.whiteSrv};
+        s.ctx->PSSetShaderResources(0, 5, srvs);
+
         const float objectScale = std::max(0.001f, geo.scale * std::max(0.001f, geo.mesh.size));
-        const Mat4 world = multiply(
+        const Mat4 geoWorld = multiply(
             multiply(multiply(multiply(scaling(objectScale), rotationZ(geo.rotationDeg[2])),
                               rotationY(geo.rotationDeg[1])),
                      rotationX(geo.rotationDeg[0])),
             translation(geo.position[0], geo.position[1], geo.position[2]));
 
-        CBData cb{};
-        matToFloat(world, cb.world);
-        matToFloat(viewProj, cb.viewProj);
-        cb.baseColor[0] = mat.baseColor.r;
-        cb.baseColor[1] = mat.baseColor.g;
-        cb.baseColor[2] = mat.baseColor.b;
-        cb.baseColor[3] = mat.baseColor.a;
-        cb.emissive[0] = mat.baseColor.r * std::max(0.0f, mat.emission);
-        cb.emissive[1] = mat.baseColor.g * std::max(0.0f, mat.emission);
-        cb.emissive[2] = mat.baseColor.b * std::max(0.0f, mat.emission);
-        cb.emissive[3] = 1.0f;
-        cb.matParams[0] = std::clamp(mat.metallic, 0.0f, 1.0f);
-        cb.matParams[1] = std::clamp(mat.roughness, 0.04f, 1.0f);
-        cb.matParams[2] = std::clamp(mat.opacity, 0.01f, 1.0f);
-        cb.matParams[3] = mat.unlit ? 1.0f : 0.0f;
-        cb.cameraPos[0] = camPos.x;
-        cb.cameraPos[1] = camPos.y;
-        cb.cameraPos[2] = camPos.z;
-        cb.cameraPos[3] = 1.0f;
-        cb.ambient[0] = ambient[0];
-        cb.ambient[1] = ambient[1];
-        cb.ambient[2] = ambient[2];
-        cb.ambient[3] = 1.0f;
-        cb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
-        cb.frameParams[1] = static_cast<float>(lightCount);
-        const bool hasNodeTexture = !assetTexture && mat.useTexture &&
-                                    mat.texture.width > 0 && mat.texture.height > 0 &&
-                                    mat.texture.bgra;
-        const bool hasTexture = assetTexture || hasNodeTexture;
-        cb.frameParams[2] = hasTexture ? 1.0f : 0.0f;
-        std::memcpy(cb.lightPosType, lightPosType, sizeof(lightPosType));
-        std::memcpy(cb.lightDirRange, lightDirRange, sizeof(lightDirRange));
-        std::memcpy(cb.lightColorIntensity, lightColorIntensity, sizeof(lightColorIntensity));
-        std::memcpy(cb.lightCone, lightCone, sizeof(lightCone));
-        s.ctx->UpdateSubresource(s.cb, 0, nullptr, &cb, 0, 0);
+        // Evaluate node/skin animation once per geometry.
+        std::vector<GltfNodeData> poseLocal;
+        std::vector<Mat4> poseWorld;
+        if (gltfAsset && !gltfAsset->nodes.empty()) {
+            evaluateGltfPose(*gltfAsset, geo.mesh.animationIndex, request.time,
+                             geo.mesh.animationSpeed, poseLocal, poseWorld);
+        }
+
+        // Collect mesh instances: glTF meshes can be referenced by several nodes.
+        std::vector<int> instanceNodes;
+        if (gltfAsset && mesh->gltfMesh >= 0 &&
+            mesh->gltfMesh < static_cast<int>(gltfAsset->meshNodes.size())) {
+            instanceNodes = gltfAsset->meshNodes[static_cast<size_t>(mesh->gltfMesh)];
+        }
+        if (instanceNodes.empty()) instanceNodes.push_back(-1);
+
+        CBData baseCb{};
+        matToFloat(viewProj, baseCb.viewProj);
+        baseCb.baseColor[0] = mat.baseColor.r;
+        baseCb.baseColor[1] = mat.baseColor.g;
+        baseCb.baseColor[2] = mat.baseColor.b;
+        baseCb.baseColor[3] = mat.baseColor.a;
+        baseCb.emissive[0] = mat.emissiveColor.r;
+        baseCb.emissive[1] = mat.emissiveColor.g;
+        baseCb.emissive[2] = mat.emissiveColor.b;
+        baseCb.emissive[3] = 1.0f;
+        baseCb.matParams[0] = std::clamp(mat.metallic, 0.0f, 1.0f);
+        baseCb.matParams[1] = std::clamp(mat.roughness, 0.04f, 1.0f);
+        baseCb.matParams[2] = std::clamp(mat.opacity, 0.01f, 1.0f);
+        baseCb.matParams[3] = mat.unlit ? 1.0f : 0.0f;
+        baseCb.cameraPos[0] = camPos.x;
+        baseCb.cameraPos[1] = camPos.y;
+        baseCb.cameraPos[2] = camPos.z;
+        baseCb.cameraPos[3] = 1.0f;
+        baseCb.ambient[0] = ambient[0];
+        baseCb.ambient[1] = ambient[1];
+        baseCb.ambient[2] = ambient[2];
+        baseCb.ambient[3] = 1.0f;
+        baseCb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+        baseCb.frameParams[1] = static_cast<float>(lightCount);
+        baseCb.frameParams[2] = hasBaseTex ? 1.0f : 0.0f;
+        baseCb.frameParams[3] = mat.alphaMask ? 1.0f : 0.0f;
+        baseCb.mapParams[0] = hasMR ? 1.0f : 0.0f;
+        baseCb.mapParams[1] = hasNormal ? 1.0f : 0.0f;
+        baseCb.mapParams[2] = hasOcclusion ? 1.0f : 0.0f;
+        baseCb.mapParams[3] = hasEmissive ? 1.0f : 0.0f;
+        baseCb.textureParams[0] = mat.gltfNormalScale;
+        baseCb.textureParams[1] = mat.gltfOcclusionStrength;
+        baseCb.textureParams[2] = std::max(0.0f, mat.emission);
+        baseCb.textureParams[3] = std::clamp(mat.alphaCutoff, 0.0f, 1.0f);
+        std::memcpy(baseCb.lightPosType, lightPosType, sizeof(lightPosType));
+        std::memcpy(baseCb.lightDirRange, lightDirRange, sizeof(lightDirRange));
+        std::memcpy(baseCb.lightColorIntensity, lightColorIntensity, sizeof(lightColorIntensity));
+        std::memcpy(baseCb.lightCone, lightCone, sizeof(lightCone));
 
         ID3D11Buffer* cbs[1] = {s.cb};
         s.ctx->VSSetConstantBuffers(0, 1, cbs);
         s.ctx->PSSetConstantBuffers(0, 1, cbs);
-
-        ID3D11Texture2D* tempTex = nullptr;
-        ID3D11ShaderResourceView* tempSrv = nullptr;
-        ID3D11ShaderResourceView* srv = s.whiteSrv;
-        if (assetTexture) {
-            srv = assetSrv;
-        } else if (hasNodeTexture) {
-            if (createTextureFromDesc(mat.texture, &tempTex, &tempSrv)) srv = tempSrv;
-        }
-        s.ctx->PSSetShaderResources(0, 1, &srv);
-
-        UINT stride = sizeof(Vertex);
-        UINT offset = 0;
-        s.ctx->IASetVertexBuffers(0, 1, &mesh->vb, &stride, &offset);
-        s.ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R32_UINT, 0);
+        s.ctx->IASetInputLayout(s.layout);
+        s.ctx->VSSetShader(s.vs, nullptr, 0);
+        s.ctx->PSSetShader(s.ps, nullptr, 0);
+        ID3D11SamplerState* samp = s.sampler;
+        s.ctx->PSSetSamplers(0, 1, &samp);
+        s.ctx->RSSetState(s.raster);
+        s.ctx->OMSetDepthStencilState(s.depthState, 0);
+        const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        s.ctx->OMSetBlendState(s.blend, blendFactor, 0xFFFFFFFFu);
         s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
+
+        for (const int nodeIndex : instanceNodes) {
+            Mat4 nodeWorld = identity();
+            if (nodeIndex >= 0 && nodeIndex < static_cast<int>(poseWorld.size()))
+                nodeWorld = poseWorld[static_cast<size_t>(nodeIndex)];
+
+            const bool skinned =
+                gltfAsset && gltfPrim && gltfPrim->skinned && nodeIndex >= 0 &&
+                nodeIndex < static_cast<int>(gltfAsset->nodes.size()) &&
+                gltfAsset->nodes[static_cast<size_t>(nodeIndex)].skinIndex >= 0 &&
+                gltfAsset->nodes[static_cast<size_t>(nodeIndex)].skinIndex <
+                    static_cast<int>(gltfAsset->skins.size()) &&
+                !gltfPrim->skinJoints.empty() && !poseWorld.empty();
+
+            Mat4 world;
+            ID3D11Buffer* vertexBuffer = mesh->vb;
+            if (skinned) {
+                const GltfSkinData& skin = gltfAsset->skins[static_cast<size_t>(
+                    gltfAsset->nodes[static_cast<size_t>(nodeIndex)].skinIndex)];
+                std::vector<Mat4> skinMats(skin.joints.size(), identity());
+                for (size_t j = 0; j < skin.joints.size(); ++j) {
+                    const int jointNode = skin.joints[j];
+                    const Mat4 jointWorld =
+                        (jointNode >= 0 && jointNode < static_cast<int>(poseWorld.size()))
+                            ? poseWorld[static_cast<size_t>(jointNode)]
+                            : identity();
+                    const Mat4& ibm =
+                        j < skin.inverseBind.size() ? skin.inverseBind[j] : identity();
+                    // Row-vector order: bind-inverse first, then joint world.
+                    skinMats[j] = multiply(ibm, jointWorld);
+                }
+                const auto& srcVerts = gltfPrim->mesh.vertices;
+                std::vector<Vertex> skinnedVerts(srcVerts.size());
+                for (size_t vi = 0; vi < srcVerts.size(); ++vi) {
+                    const Vertex& v = srcVerts[vi];
+                    Vec3 pos{0.0f, 0.0f, 0.0f};
+                    Vec3 nrm{0.0f, 0.0f, 0.0f};
+                    for (int k = 0; k < 4; ++k) {
+                        const float w = gltfPrim->skinWeights[vi * 4 + static_cast<size_t>(k)];
+                        if (w <= 1e-6f) continue;
+                        const uint16_t jSlot = gltfPrim->skinJoints[vi * 4 + static_cast<size_t>(k)];
+                        if (jSlot >= skinMats.size()) continue;
+                        const Mat4& sm = skinMats[jSlot];
+                        const Vec3 tp = transformPoint(sm, Vec3{v.x, v.y, v.z});
+                        const Vec3 tn = transformDir(sm, Vec3{v.nx, v.ny, v.nz});
+                        pos = pos + tp * w;
+                        nrm = nrm + tn * w;
+                    }
+                    const Vec3 nn = normalize(nrm);
+                    skinnedVerts[vi] = {pos.x, pos.y, pos.z, nn.x, nn.y, nn.z, v.u, v.v};
+                }
+                if (s.uploadDynamicVertices(skinnedVerts)) {
+                    vertexBuffer = s.dynVb;
+                    world = geoWorld; // skinned vertices are already in world space
+                } else {
+                    // Fall back to the raw mesh if the dynamic upload failed.
+                    world = multiply(nodeWorld, geoWorld);
+                    vertexBuffer = mesh->vb;
+                }
+            } else {
+                world = multiply(nodeWorld, geoWorld);
+            }
+
+            CBData cb = baseCb;
+            matToFloat(world, cb.world);
+            s.ctx->UpdateSubresource(s.cb, 0, nullptr, &cb, 0, 0);
+
+            UINT stride = sizeof(Vertex);
+            UINT offset = 0;
+            s.ctx->IASetVertexBuffers(0, 1, &vertexBuffer, &stride, &offset);
+            s.ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R32_UINT, 0);
+            s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
+        }
 
         if (tempSrv) {
-            ID3D11ShaderResourceView* nullSrv = nullptr;
-            s.ctx->PSSetShaderResources(0, 1, &nullSrv);
+            ID3D11ShaderResourceView* nullSrvs[5] = {nullptr, nullptr, nullptr, nullptr,
+                                                     nullptr};
+            s.ctx->PSSetShaderResources(0, 5, nullSrvs);
             tempSrv->Release();
         }
         if (tempTex) tempTex->Release();

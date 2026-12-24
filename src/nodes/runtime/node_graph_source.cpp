@@ -1465,6 +1465,9 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 std::max(0, static_cast<int>(std::lround(evalParam("mesh_index", 0.0f))));
             st.mesh.primitiveIndex = std::max(
                 0, static_cast<int>(std::lround(evalParam("primitive_index", 0.0f))));
+            st.mesh.animationIndex = std::clamp(
+                static_cast<int>(std::lround(evalParam("animation", 0.0f))), -1, 64);
+            st.mesh.animationSpeed = clamp(evalParam("anim_speed", 1.0f), -4.0f, 4.0f);
             st.meshValid = !st.mesh.assetPath.empty();
 #if defined(RONA_HAVE_3D)
             // Expose the embedded glTF material on the node's `material` output port. Skip
@@ -1510,8 +1513,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 st.material.metallic = clamp(evalParam("metallic", 0.1f), 0.0f, 1.0f);
             if (overrideField("override_roughness"))
                 st.material.roughness = clamp(evalParam("roughness", 0.45f), 0.04f, 1.0f);
-            if (overrideField("override_emission"))
+            if (overrideField("override_emission")) {
                 st.material.emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+                // Replaces any embedded glTF emissive factor/map with the node glow.
+                st.material.emissiveColor = {0.0f, 0.0f, 0.0f, 1.0f};
+            }
             if (overrideField("override_opacity"))
                 st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
             if (overrideField("override_unlit"))
@@ -1520,7 +1526,9 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             const bool useTexture = paramBool(params, "use_texture", true);
             if (wiredTexture) {
                 st.texture = wiredTexture;
-                st.material.gltfPath.clear();
+                // Keep gltfPath so PBR maps (metallic-roughness/normal/occlusion/emissive)
+                // still resolve from the glTF material; the node texture overrides only
+                // the base color map.
                 st.material.useTexture = true;
             } else if (!hasBase) {
                 st.material.useTexture = useTexture;
@@ -1618,6 +1626,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             engine3d::RenderRequest req;
             req.width = width;
             req.height = height;
+            req.time = time;
             req.internalScale = clamp(evalParam("render_scale", 1.0f), 0.25f, 1.0f);
             const QColor clear = paramColor(params, "clear_color", "#000000");
             req.clearColor = {static_cast<float>(clear.redF()),

@@ -35,6 +35,9 @@ struct MeshDesc {
     std::string assetPath;
     int meshIndex = 0;
     int primitiveIndex = 0;
+    /// glTF animation selection: -1 plays the rest pose, otherwise 0-based clip index.
+    int animationIndex = 0;
+    float animationSpeed = 1.0f;
 };
 
 /// RGBA/BGRA texture uploaded to the 3D material. `bgra` points to tightly packed BGRA8
@@ -50,17 +53,29 @@ struct MaterialDesc {
     Color baseColor{0.82f, 0.85f, 0.90f, 1.0f};
     float metallic = 0.1f;
     float roughness = 0.45f;
+    /// Glow scalar for node materials: adds base color * emission. glTF materials store
+    /// their emissiveFactor separately in emissiveColor.
     float emission = 0.0f;
+    Color emissiveColor{0.0f, 0.0f, 0.0f, 1.0f};
     float opacity = 1.0f;
     bool unlit = false;
+    bool alphaMask = false;
+    float alphaCutoff = 0.5f;
     bool useTexture = true;
     TextureDesc texture{};
     /// Embedded glTF material reference. When gltfPath is non-empty the renderer takes the
-    /// base color texture from that asset (selected by mesh/primitive) while using the
-    /// factor fields above, so nodes can expose, tweak and re-wire glTF materials.
+    /// PBR textures from that asset (selected by mesh/primitive) while using the factor
+    /// fields above, so nodes can expose, tweak and re-wire glTF materials.
     std::string gltfPath;
     int gltfMeshIndex = 0;
     int gltfPrimitiveIndex = 0;
+    int gltfBaseColorTexture = -1;
+    int gltfMetallicRoughnessTexture = -1;
+    int gltfNormalTexture = -1;
+    int gltfOcclusionTexture = -1;
+    int gltfEmissiveTexture = -1;
+    float gltfNormalScale = 1.0f;
+    float gltfOcclusionStrength = 1.0f;
 };
 
 struct GeometryDesc {
@@ -104,6 +119,8 @@ struct RenderRequest {
     int width = 1280;
     int height = 720;
     float internalScale = 1.0f;
+    /// Playback clock in seconds for glTF node/skin animations.
+    double time = 0.0;
     Color clearColor{0.0f, 0.0f, 0.0f, 0.0f};
     float ambient = 0.15f;
     float exposure = 1.0f;

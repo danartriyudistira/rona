@@ -97,8 +97,12 @@ Modul 3D yang tersedia untuk tahap primitif ini:
 - `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
 - `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
   external image, base color texture, node transform). Pilih `Mesh Index` dan
-  `Primitive Index` untuk multi-mesh; drag-drop file `.glb`/`.gltf` ke kanvas Node Editor
-  untuk membuat node ini otomatis, atau pilih lewat tombol **Choose glTF/GLB...** di panel
+  `Primitive Index` untuk multi-mesh dan semua node instance dari mesh tersebut dirender
+  dengan transform hierarki masing-masing. `Animation Clip` memilih animasi glTF (0 = clip
+  pertama, -1 = rest pose) dan `Animation Speed` mengatur kecepatan playback (clock clip
+  komposisi); skinning (`JOINTS_0`/`WEIGHTS_0`) dan animasi node TRS (`LINEAR`, `STEP`,
+  `CUBICSPLINE`) didukung. Drag-drop file `.glb`/`.gltf` ke kanvas Node Editor untuk
+  membuat node ini otomatis, atau pilih lewat tombol **Choose glTF/GLB...** di panel
   properti node. Jika input `material` pada `geo3d` tidak disambung, material embedded
   glTF dipakai; sambungkan `material3d` untuk override. Path kosong/tidak ditemukan
   ditandai badge error di node.
@@ -140,11 +144,13 @@ node hilir seperti `blend`/`output`) ikut merender scene 3D di dalam Node Editor
 deskriptor (`mesh_primitive`, `gltf_mesh`, `material3d`, `geo3d`, `camera3d`, `light3d`)
 hanya membawa data lewat port.
 
-Batas PBR-lite saat ini: base color factor + base color texture, metallic/roughness factor,
-emissive factor (diabaikan jika material punya `emissiveTexture`), alpha/opacity, unlit.
-Map metallic-roughness, normal, occlusion, dan emissive belum di-sample; skinning/animasi
-glTF belum; mesh glTF tanpa `NORMAL` memakai flat normal; mesh yang di-instance beberapa
-node memakai transform node pertama.
+PBR-lite sekarang men-sample map glTF: base color texture, metallic-roughness
+(G = roughness, B = metallic), normal map tangent-space (konvensi OpenGL +Y), occlusion
+map (R, dengan occlusion strength), emissive factor + emissive texture, alpha/opacity,
+unlit, dan alphaMode MASK/cutoff. Material3d dengan `base` glTF tetap mewarisi map
+tersebut; texture yang disambung ke input `texture` hanya menggantikan base color map.
+Mesh glTF tanpa `NORMAL` memakai flat normal. Batasan yang tersisa: morph targets,
+KHR_texture_transform, dan lebih dari 4 bobot skinning per vertex belum ditangani.
 
 Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
 

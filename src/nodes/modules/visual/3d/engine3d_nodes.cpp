@@ -27,7 +27,9 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
         {{"out", NodePortType::Mesh}, {"material", NodePortType::Material}},
         {textParam("path", "glTF Path", ""),
          floatParam("mesh_index", "Mesh Index", 0.0f, 256.0f, 0.0f),
-         floatParam("primitive_index", "Primitive Index", 0.0f, 64.0f, 0.0f)}));
+         floatParam("primitive_index", "Primitive Index", 0.0f, 64.0f, 0.0f),
+         floatParam("animation", "Animation Clip (-1 = Rest)", -1.0f, 64.0f, 0.0f),
+         floatParam("anim_speed", "Animation Speed", -4.0f,4.0f, 1.0f)}));
     mark3D("gltf_mesh");
 
     out.push_back(visualNode(
