@@ -2353,11 +2353,7 @@ void MainWindow::buildUi() {
         render::AudioEngine::instance().setMetronomeBpm(bpmBox_->value());
         render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
     });
-    connect(resync, &QToolButton::clicked, this, [this] {
-        render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
-        if (selectedLayer_ >= 0) syncLayerToTransport(selectedLayer_);
-        else setStatusNotice(QStringLiteral("Transport resynced"), 1.5);
-    });
+    connect(resync, &QToolButton::clicked, this, [this] { resyncTransportAndLayers(); });
     auto* metronome = makeTransportButton(QStringLiteral("\u2669"), QStringLiteral("Metronome"));
     metronome->setCheckable(true);
     bar->addWidget(metronome);
@@ -21887,7 +21883,7 @@ bool MainWindow::applyDashboardEditorConfig(const core::json& configValue, std::
     return true;
 }
 
-void MainWindow::syncLayerToTransport(int layer) {
+void MainWindow::syncLayerToTransport(int layer, double beatOverride, bool announce) {
     uint64_t clipId = 0;
     double inSec = 0.0;
     double midiLoopLen = 4.0;
@@ -21902,7 +21898,9 @@ void MainWindow::syncLayerToTransport(int layer) {
         auto& rt = mix_.layers[static_cast<size_t>(layer)];
         const core::Clip* slot = render::activeClipFor(comp_, rt, static_cast<size_t>(layer));
         if (!slot) {
-            setStatusNotice(QStringLiteral("Layer %1 has no active clip to sync").arg(layer + 1), 2.0);
+            if (announce)
+                setStatusNotice(QStringLiteral("Layer %1 has no active clip to sync").arg(layer + 1),
+                                2.0);
             return;
         }
         clipId = slot->id;
@@ -21913,7 +21911,8 @@ void MainWindow::syncLayerToTransport(int layer) {
         rt.active_since = time_;
     }
 
-    const double alignedBeat = std::fmod(std::max(0.0, clock_.beat()), midiLoopLen);
+    const double targetBeat = beatOverride >= 0.0 ? beatOverride : clock_.beat();
+    const double alignedBeat = std::fmod(std::max(0.0, targetBeat), midiLoopLen);
     render::AudioEngine::instance().seekLayerClipBeat(static_cast<size_t>(layer), alignedBeat);
     if (clipId != 0 && !hasMidi) {
         seekClipMedia(clipId, inSec);
@@ -21928,7 +21927,36 @@ void MainWindow::syncLayerToTransport(int layer) {
 #else
     (void)isNodes;
 #endif
-    setStatusNotice(QStringLiteral("Synced Layer %1 to master transport").arg(layer + 1), 2.0);
+    if (announce)
+        setStatusNotice(QStringLiteral("Synced Layer %1 to master transport").arg(layer + 1), 2.0);
+}
+
+void MainWindow::resyncTransportAndLayers() {
+    // One hard resync for the whole transport: the audio thread restarts the master beat at
+    // 0 together with the metronome click grid and DAW layer phase; node-graph AV producers
+    // follow the same blockStartBeat. UI clock and queued triggers are reset immediately so
+    // a clip triggered right after resync starts from beat 0 with the click.
+    auto& audio = render::AudioEngine::instance();
+    audio.resyncTransport(0.0);
+    audio.syncLayerMasterBeat(0.0, true);
+    clock_.setBeat(0.0);
+    int activeLayers = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        cancelQueuesLocked();
+        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+            if (render::activeClipFor(comp_, mix_.layers[l], l)) ++activeLayers;
+        }
+    }
+    // Restart every active layer (media cues, DAW/MIDI phase, node-graph sources) on beat 0.
+    for (int l = 0; l < static_cast<int>(comp_.layers.size()); ++l)
+        syncLayerToTransport(l, 0.0, false);
+    setStatusNotice(activeLayers > 0
+                        ? QStringLiteral("Transport + %1 active layer(s) resynced").arg(activeLayers)
+                        : QStringLiteral("Transport resynced"),
+                    1.5);
+    refreshGrid();
+    syncResolumeLink();
 }
 
 void MainWindow::showLayerAutopilotMenu(int layer, const QPoint& globalPos) {

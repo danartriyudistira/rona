@@ -597,7 +597,8 @@ int LayerSynthEngine::renderBlock(
     float* ioMixL, float* ioMixR, int frames, float masterGain,
     std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
     const LayerMediaStem* mediaStems, size_t mediaStemCount,
-    LayerAudioOutputStem* directStems, size_t directStemCount) {
+    LayerAudioOutputStem* directStems, size_t directStemCount, double masterBeat,
+    bool transportPaused) {
     Impl& d = *impl_;
     if (!ioMixL || !ioMixR || frames <= 0) return 0;
     const int nFrames = std::min(frames, d.maxBlock);
@@ -651,23 +652,20 @@ int LayerSynthEngine::renderBlock(
     const double beatsPerFrame = (bpm / 60.0) / srDouble;
     const double blockBeats = beatsPerFrame * nFrames;
 
-    // Sample-accurate 48 kHz master beat clock with TAP / Resync support
+    // Sample-accurate 48 kHz master beat. The AudioEngine passes its authoritative
+    // transport beat for every block so DAW layers, metronome clicks and node-graph AV
+    // templates share one sample-aligned phase; the pending UI beat remains as a fallback
+    // for callers that do not supply masterBeat.
     const bool hardResync = d.pendingHardResync.exchange(false, std::memory_order_acq_rel);
     const double uiMaster = d.pendingMasterBeat.load(std::memory_order_relaxed);
-    if (!d.engineMasterInit && uiMaster >= 0.0) {
+    if (masterBeat >= 0.0) {
+        d.engineMasterBeat = masterBeat;
+        d.engineMasterInit = true;
+    } else if (!d.engineMasterInit && uiMaster >= 0.0) {
         d.engineMasterBeat = uiMaster;
         d.engineMasterInit = true;
     } else if (hardResync && uiMaster >= 0.0) {
         d.engineMasterBeat = uiMaster;
-    }
-
-    bool anyOtherLayerAlreadyPlaying = false;
-    for (const LayerTrackSpec& trCheck : snap->tracks) {
-        if (trCheck.layerIndex < d.voices.size() && d.voices[trCheck.layerIndex].wasPlaying &&
-            trCheck.playing && trCheck.activeClipId != 0) {
-            anyOtherLayerAlreadyPlaying = true;
-            break;
-        }
     }
 
     auto pushRecordedEvent = [&](size_t layerIdx, int rawPitch, int vel7, bool noteOn, double beatPos) {
@@ -688,6 +686,7 @@ int LayerSynthEngine::renderBlock(
     for (size_t trackIndex = 0; trackIndex < snap->tracks.size(); ++trackIndex) {
         const LayerTrackSpec& tr = snap->tracks[trackIndex];
         if (tr.layerIndex >= d.voices.size()) continue;
+        const bool trackPlaying = tr.playing && !transportPaused;
         LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash,
                                        snap->preparedInstruments[trackIndex]);
@@ -788,7 +787,8 @@ int LayerSynthEngine::renderBlock(
         const bool clipChanged =
             (tr.activeClipId != voice.currentClipId || tr.clipGeneration != voice.currentGeneration);
         const bool pausedOrEjected =
-            (voice.wasPlaying && !tr.playing) || (tr.activeClipId == 0 && voice.currentClipId != 0);
+            (voice.wasPlaying && !trackPlaying) ||
+            (tr.activeClipId == 0 && voice.currentClipId != 0);
         if (clipChanged || pausedOrEjected || hardResync || hasSeek) {
             for (int p = 0; p < 128; ++p) {
                 if (voice.clipHeldNotes[static_cast<size_t>(p)]) {
@@ -799,21 +799,16 @@ int LayerSynthEngine::renderBlock(
             if (clipChanged) {
                 voice.currentClipId = tr.activeClipId;
                 voice.currentGeneration = tr.clipGeneration;
-                if (tr.playing && tr.activeClipId != 0) {
-                    if (anyOtherLayerAlreadyPlaying) {
-                        // Phase-lock new clip onto the sample-accurate master beat grid!
-                        voice.clipBeatPos = std::fmod(std::max(0.0, d.engineMasterBeat), loopLen);
-                    } else {
-                        // First active DAW clip anchors the master beat grid at beat 0.0!
-                        voice.clipBeatPos = 0.0;
-                        d.engineMasterBeat = 0.0;
-                        anyOtherLayerAlreadyPlaying = true;
-                    }
+                if (trackPlaying && tr.activeClipId != 0) {
+                    // Phase-lock every clip onto the sample-accurate master beat grid so
+                    // clips, metronome and node-graph AV share one phase (no private reset
+                    // of the layer master clock on the first clip).
+                    voice.clipBeatPos = std::fmod(std::max(0.0, d.engineMasterBeat), loopLen);
                 } else {
                     voice.clipBeatPos = 0.0;
                 }
             }
-            if (hardResync && tr.playing && tr.activeClipId != 0) {
+            if (hardResync && trackPlaying && tr.activeClipId != 0) {
                 voice.clipBeatPos = std::fmod(std::max(0.0, d.engineMasterBeat), loopLen);
             }
             if (hasSeek) {
@@ -823,11 +818,11 @@ int LayerSynthEngine::renderBlock(
                 }
             }
         }
-        voice.wasPlaying = tr.playing && (tr.activeClipId != 0);
+        voice.wasPlaying = trackPlaying && (tr.activeClipId != 0);
 
         // 2. Schedule sample-accurate notes from the active Clip's `MidiClipData`
         const double blockStartBeat = voice.clipBeatPos;
-        if (tr.playing && tr.activeClipId != 0 && tr.midiClip && !tr.midiClip->notes.empty()) {
+        if (trackPlaying && tr.activeClipId != 0 && tr.midiClip && !tr.midiClip->notes.empty()) {
             const double b0 = blockStartBeat;
             const double b1 = blockStartBeat + blockBeats;
 
@@ -865,7 +860,7 @@ int LayerSynthEngine::renderBlock(
             if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(b1, loopLen), std::memory_order_relaxed);
             }
-        } else if (tr.playing) {
+        } else if (trackPlaying) {
             voice.clipBeatPos += blockBeats;
             if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(voice.clipBeatPos, loopLen),
@@ -965,7 +960,7 @@ int LayerSynthEngine::renderBlock(
                     voice.externalMidiOutChannel != outCh;
                 if (cursorReset && voice.externalMidiLookaheadValid) sendAllNotesOff();
 
-                const bool canPlay = tr.playing && tr.activeClipId != 0 && tr.midiClip &&
+                const bool canPlay = trackPlaying && tr.activeClipId != 0 && tr.midiClip &&
                                      !tr.midiClip->notes.empty();
                 if (!canPlay) {
                     if (voice.externalMidiLookaheadValid) sendAllNotesOff();
@@ -1084,7 +1079,7 @@ int LayerSynthEngine::renderBlock(
             tr.vstInstrument->processAudio(nullptr, nullptr, d.trackL.data(), d.trackR.data(),
                                            nFrames, d.vstMidiScratch.data(),
                                            d.vstMidiScratch.size(), bpm, blockStartBeat,
-                                           tr.playing);
+                                           trackPlaying);
             for (int i = 0; i < nFrames; ++i) {
                 const size_t idx = static_cast<size_t>(i);
                 d.trackL[idx] = d.trackL[idx] * instTrim + (mediaStem ? mediaStem->left[idx] : 0.0f);
@@ -1131,7 +1126,7 @@ int LayerSynthEngine::renderBlock(
                 if (f < tr.vstAudioFx.size() && tr.vstAudioFx[f] && tr.vstAudioFx[f]->valid()) {
                     tr.vstAudioFx[f]->processAudio(d.trackL.data(), d.trackR.data(),
                                                    d.fxOutL.data(), d.fxOutR.data(), nFrames,
-                                                   nullptr, 0, bpm, blockStartBeat, tr.playing);
+                                                   nullptr, 0, bpm, blockStartBeat, trackPlaying);
                     const float m = std::clamp(fxSpec.mix, 0.0f, 1.0f);
                     for (int i = 0; i < nFrames; ++i) {
                         const size_t idx = static_cast<size_t>(i);
@@ -1272,7 +1267,7 @@ int LayerSynthEngine::renderBlock(
         }
     }
 
-    d.engineMasterBeat += blockBeats;
+    if (masterBeat < 0.0) d.engineMasterBeat += blockBeats;
     return activeTracks;
 }
 

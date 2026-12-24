@@ -398,6 +398,13 @@ public:
         transportPaused_.store(paused, std::memory_order_relaxed);
     }
 
+    void resyncTransport(double beat) {
+        const double target = std::max(0.0, beat);
+        pendingTransportResyncBeat_.store(target, std::memory_order_relaxed);
+        transportBeatPublished_.store(target, std::memory_order_release);
+        pendingTransportResync_.store(true, std::memory_order_release);
+    }
+
     double transportBeat() const {
         return transportBeatPublished_.load(std::memory_order_acquire);
     }
@@ -871,12 +878,24 @@ private:
                 std::clamp(metronomeBpm_.load(std::memory_order_relaxed), 20.0, 300.0);
             const bool transportPaused =
                 transportPaused_.load(std::memory_order_relaxed);
+            if (pendingTransportResync_.exchange(false, std::memory_order_acq_rel)) {
+                // Hard transport resync: restart the master beat together with the
+                // metronome click grid; node-graph producers and DAW layers receive this
+                // same blockStartBeat below so every subsystem restarts on one sample.
+                transportBeat_ = std::max(0.0, pendingTransportResyncBeat_.load(
+                                                    std::memory_order_relaxed));
+                transportBeatPublished_.store(transportBeat_, std::memory_order_release);
+                metronomeSamplesLeft_ = 0;
+                metronomeEnabledPrev_ = false;
+                metronomePhase_ = 0.0;
+                nextClickBeat_ = 0.0;
+            }
             const double blockStartBeat = transportBeat_;
 
             const Scene* scene = sceneRaw_.load(std::memory_order_acquire);
             if (scene) {
                 renderScene(*scene, mixL.data(), mixR.data(), frames, voiceL.data(),
-                            voiceR.data());
+                            voiceR.data(), blockStartBeat, transportPaused);
             } else {
                 std::fill(mixL.begin(), mixL.begin() + frames, 0.0f);
                 std::fill(mixR.begin(), mixR.begin() + frames, 0.0f);
@@ -980,7 +999,7 @@ private:
     }
 
     void renderScene(const Scene& scene, float* mixL, float* mixR, int frames, float* voiceL,
-                     float* voiceR) {
+                     float* voiceR, double masterBeat, bool transportPaused) {
         std::fill(mixL, mixL + frames, 0.0f);
         std::fill(mixR, mixR + frames, 0.0f);
         for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
@@ -1180,7 +1199,7 @@ private:
         active += layerSynth_.renderBlock(
             mixL, mixR, frames, scene.master, layerClipFftScratch_,
             usedStems > 0 ? mediaStems.data() : nullptr, usedStems, directStems.data(),
-            directStems.size());
+            directStems.size(), masterBeat, transportPaused);
         for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair)
             directActive_[pair] = directStems[pair].active;
 
@@ -1811,6 +1830,8 @@ private:
     std::atomic<float> fftGain_{1.0f};
     std::atomic<bool> transportPaused_{false};
     std::atomic<double> transportBeatPublished_{0.0};
+    std::atomic<double> pendingTransportResyncBeat_{-1.0};
+    std::atomic<bool> pendingTransportResync_{false};
     double transportBeat_ = 0.0; ///< audio thread only: continuous master beat phase
     double metronomePhase_ = 0.0;
     double nextClickBeat_ = 0.0; ///< audio thread only: next integer beat due to click
@@ -2077,6 +2098,14 @@ void AudioEngine::setTransportPaused(bool paused) {
     engine().setTransportPaused(paused);
 #else
     (void)paused;
+#endif
+}
+
+void AudioEngine::resyncTransport(double beat) {
+#if defined(RONA_HAVE_OBS)
+    engine().resyncTransport(beat);
+#else
+    (void)beat;
 #endif
 }
 

@@ -321,7 +321,8 @@ private:
     void syncResolumeLink(bool force = false);
     void refreshResolumeUi();
     bool applyDashboardEditorConfig(const core::json& configValue, std::string* error);
-    void syncLayerToTransport(int layer);
+    void syncLayerToTransport(int layer, double beatOverride = -1.0, bool announce = true);
+    void resyncTransportAndLayers();
     void showLayerAutopilotMenu(int layer, const QPoint& globalPos);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);

@@ -163,6 +163,9 @@ public:
     double transportBeat() const;
     /// Freezes/unfreezes the master transport beat (global Transport Pause).
     void setTransportPaused(bool paused);
+    /// Hard-resets the master transport beat (metronome, node-graph AV, DAW layers and UI
+    /// clock) on the next audio block so every phase restarts together.
+    void resyncTransport(double beat = 0.0);
     /// Sets the metronome / visual FFT response gain in normalized UI units (0..2).
     void setFftGain(float gain);
     float fftGain() const;

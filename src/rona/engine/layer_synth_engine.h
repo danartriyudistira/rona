@@ -106,7 +106,8 @@ public:
     int renderBlock(float* ioMixL, float* ioMixR, int frames, float masterGain,
                     std::vector<std::pair<uint64_t, std::array<float, 3>>>& outClipFft,
                     const LayerMediaStem* mediaStems = nullptr, size_t mediaStemCount = 0,
-                    LayerAudioOutputStem* directStems = nullptr, size_t directStemCount = 0);
+                    LayerAudioOutputStem* directStems = nullptr, size_t directStemCount = 0,
+                    double masterBeat = -1.0, bool transportPaused = false);
 
 private:
     struct Impl;

@@ -285,6 +285,15 @@ Semua jalur waktu musikal kini mengacu ke satu master beat yang dihitung di thre
 - `MainWindow::tick()` menyalin `transportBeat()` ke `clock_` UI (fallback `clock_.advance`
   hanya bila audio engine tidak berjalan) dan mendorong tempo + status pause ke engine tiap
   tick, sehingga buka project / undo / restore BPM tidak meninggalkan tempo lama.
+- `LayerSynthEngine` menerima `masterBeat` dan `transportPaused` yang sama pada setiap blok
+  dari `AudioEngine::renderScene`; master beat layer tidak lagi berjalan sendiri dan tidak
+  lagi di-reset ke 0 oleh clip DAW pertama. Clip MIDI/DAW yang di-trigger di-phase-lock ke
+  master beat (`fmod(masterBeat, loopLen)`), sehingga grid clip, click metronome, dan event
+  audio node graph selalu sefase.
+- Tombol **RESYNC** memanggil `AudioEngine::resyncTransport(0)` + hard-resync layer synth:
+  master beat, anchor click metronome, seluruh layer aktif (MIDI/DAW phase, media cue/In,
+  restart source node graph), dan `clock_` UI serentak mulai dari beat 0 pada blok audio
+  berikutnya. Queue launch yang belum jatuh dibatalkan agar tidak memakai batas beat lama.
 
 Audit template AV (`src/extensions/source/source_catalog.cpp`):
 
