@@ -29,6 +29,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg Xml)
 qt_standard_project_setup()
 
 option(RONA_WITH_OBS "Link libobs from the vendored OBS runtime" ON)
+option(RONA_WITH_3D "Build the standalone Direct3D 11 3D renderer for Node Editor 3D modules" ON)
 
 # Steinberg ASIO SDK is proprietary/external and is intentionally never committed to this
 # repository. Point this cache variable at the extracted SDK root to enable the optional ASIO
@@ -132,6 +133,14 @@ add_library(syntetika-media-core STATIC
 target_include_directories(syntetika-media-core PUBLIC src)
 target_link_libraries(syntetika-media-core PUBLIC syntetika-core)
 target_compile_features(syntetika-media-core PUBLIC cxx_std_20)
+
+# --- Standalone 3D renderer (optional, enabled by default) ---------------------
+if(RONA_WITH_3D AND WIN32)
+    add_library(rona-engine3d STATIC src/engine3d/engine3d.cpp)
+    target_include_directories(rona-engine3d PUBLIC src)
+    target_include_directories(rona-engine3d PRIVATE vendor/cgltf vendor/stb)
+    target_link_libraries(rona-engine3d PUBLIC d3d11 dxgi d3dcompiler)
+endif()
 
 # --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
 set(RONA_FFMPEG_DEV "${CMAKE_SOURCE_DIR}/vendor/ffmpeg-dev")
@@ -274,6 +283,10 @@ if(APPLE)
     target_compile_definitions(rona PRIVATE RONA_UPDATE_BRANCH="macos")
 endif()
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
+if(RONA_WITH_3D AND WIN32)
+    target_link_libraries(rona PRIVATE rona-engine3d)
+    target_compile_definitions(rona PRIVATE RONA_HAVE_3D=1)
+endif()
 if(RONA_HAVE_ASIO)
     target_compile_definitions(rona PRIVATE RONA_HAVE_ASIO=1)
     target_link_libraries(rona PRIVATE rona-asio-sdk)
@@ -358,6 +371,7 @@ add_library(rona-core STATIC
     src/nodes/modules/utility/utility_control.cpp
     src/nodes/modules/visual/source/visual_source_nodes.cpp
     src/nodes/modules/visual/fx/visual_fx_nodes.cpp
+    src/nodes/modules/visual/3d/engine3d_nodes.cpp
     src/nodes/modules/visual/particles/particle_nodes.cpp
     src/nodes/modules/audio/instrument/audio_instrument_nodes.cpp
     src/nodes/modules/audio/fx/audio_fx_nodes.cpp
@@ -373,6 +387,9 @@ add_library(rona-core STATIC
 )
 target_include_directories(rona-core PUBLIC src vendor vendor/miniz)
 target_compile_features(rona-core PUBLIC cxx_std_20)
+if(RONA_WITH_3D AND WIN32)
+    target_compile_definitions(rona-core PUBLIC RONA_HAVE_3D=1)
+endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
 add_executable(rona-tests

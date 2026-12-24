@@ -2378,6 +2378,8 @@ TEST_CASE("bassline generator templates cover all eight tutorial genres") {
         REQUIRE(graph.findNode(1) != nullptr);
         REQUIRE(graph.findNode(1)->params.value("genre", std::string()) == presetId);
         REQUIRE(hasCable(graph, 1, "audio", 2, "in"));
+        REQUIRE(hasCable(graph, 1, "mod", 3, "thickness"));
+        REQUIRE(hasCable(graph, 1, "mod", 3, "angle"));
         REQUIRE(hasCable(graph, 3, "out", 4, "in"));
         CompiledGraph compiled;
         std::string error;
@@ -2781,13 +2783,15 @@ TEST_CASE("utility node modules evaluate timer and math functions") {
 TEST_CASE("node types are grouped by category with unique ids") {
     std::set<std::string> ids;
     std::set<NodeCategory> categories;
-    int visualSources = 0, visualEffects = 0, audioInstruments = 0, audioEffects = 0;
+    int visualSources = 0, visualEffects = 0, visual3D = 0, audioInstruments = 0,
+        audioEffects = 0;
     int utilities = 0, midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
         REQUIRE(ids.insert(spec.type).second);
         if (spec.domain == NodeDomain::Visual) {
             REQUIRE((spec.category == NodeCategory::VisualSource ||
                      spec.category == NodeCategory::VisualEffect ||
+                     spec.category == NodeCategory::Visual3D ||
                      spec.category == NodeCategory::Utility));
         } else {
             REQUIRE((spec.category == NodeCategory::AudioInstrument ||
@@ -2799,23 +2803,26 @@ TEST_CASE("node types are grouped by category with unique ids") {
         switch (spec.category) {
         case NodeCategory::VisualSource: ++visualSources; break;
         case NodeCategory::VisualEffect: ++visualEffects; break;
+        case NodeCategory::Visual3D: ++visual3D; break;
         case NodeCategory::AudioInstrument: ++audioInstruments; break;
         case NodeCategory::AudioEffect: ++audioEffects; break;
         case NodeCategory::Utility: ++utilities; break;
         case NodeCategory::Midi: ++midi; break;
         }
     }
-    REQUIRE(categories.size() == 6);
+    REQUIRE(categories.size() == 7);
     // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
     REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
+    REQUIRE(visual3D == 7);
     REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);
-    REQUIRE(utilities == 9);
+    REQUIRE(utilities == 10);
     REQUIRE(midi == 13);
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualEffect)) == "VFX");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Visual3D)) == "3D");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioInstrument)) == "INST");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioEffect)) == "AFX");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Utility)) == "UTIL");
@@ -2849,7 +2856,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
         REQUIRE(findNodeType(t)->category == NodeCategory::AudioEffect);
     }
     for (const char* t : {"timer", "math_op", "envelope", "lfo", "audio_output",
-                          "audio_analyze", "output", "frame"}) {
+                          "audio_analyze", "output", "frame", "container"}) {
         INFO("utility " << t);
         REQUIRE(findNodeType(t)->category == NodeCategory::Utility);
     }
@@ -2867,6 +2874,95 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clock_out")->category == NodeCategory::Midi);
+}
+
+
+TEST_CASE("3D engine node specs are categorized and gated by the runtime switch") {
+    setEngine3DEnabled(true);
+    const NodeTypeSpec* render = findNodeType("render3d");
+    REQUIRE(render != nullptr);
+    REQUIRE(render->category == NodeCategory::Visual3D);
+    REQUIRE(render->domain == NodeDomain::Visual);
+    REQUIRE(render->outputs.size() == 1);
+    REQUIRE(render->outputs[0].type == NodePortType::Texture);
+    REQUIRE(render->inputs.size() >= 9);
+
+    const NodeTypeSpec* mesh = findNodeType("mesh_primitive");
+    REQUIRE(mesh != nullptr);
+    REQUIRE(mesh->outputs[0].type == NodePortType::Mesh);
+    const NodeTypeSpec* gltfMesh = findNodeType("gltf_mesh");
+    REQUIRE(gltfMesh != nullptr);
+    REQUIRE(gltfMesh->category == NodeCategory::Visual3D);
+    REQUIRE(gltfMesh->outputs.size() == 2);
+    REQUIRE(gltfMesh->outputs[0].type == NodePortType::Mesh);
+    REQUIRE(gltfMesh->outputs[1].name == "material");
+    REQUIRE(gltfMesh->outputs[1].type == NodePortType::Material);
+    const NodeTypeSpec* mat3d = findNodeType("material3d");
+    REQUIRE(mat3d != nullptr);
+    bool hasBaseInput = false;
+    bool hasTextureInput = false;
+    for (const NodePortSpec& port : mat3d->inputs) {
+        if (port.name == "base" && port.type == NodePortType::Material) hasBaseInput = true;
+        if (port.name == "texture" && port.type == NodePortType::Texture) hasTextureInput = true;
+    }
+    REQUIRE(hasBaseInput);
+    REQUIRE(hasTextureInput);
+    const auto matParams = defaultParams(*mat3d);
+    for (const char* key : {"override_color", "override_metallic", "override_roughness",
+                            "override_emission", "override_opacity", "override_unlit"})
+        REQUIRE(matParams.contains(key));
+    REQUIRE(mat3d->outputs[0].type == NodePortType::Material);
+    REQUIRE(findNodeType("geo3d")->outputs[0].type == NodePortType::Geometry);
+    REQUIRE(findNodeType("camera3d")->outputs[0].type == NodePortType::Camera);
+    REQUIRE(findNodeType("light3d")->outputs[0].type == NodePortType::Light);
+
+    // Every 3D module sits in the 3D category and wires up as a typed graph.
+    for (const char* type : {"mesh_primitive", "gltf_mesh", "material3d", "geo3d",
+                             "camera3d", "light3d", "render3d"}) {
+        INFO("3D node " << type);
+        REQUIRE(findNodeType(type) != nullptr);
+        REQUIRE(findNodeType(type)->category == NodeCategory::Visual3D);
+        REQUIRE(findNodeType(type)->domain == NodeDomain::Visual);
+    }
+    auto makeNode = [](uint32_t id, const std::string& type) {
+        NodeGraphNode node;
+        node.id = id;
+        node.type = type;
+        if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+        return node;
+    };
+    NodeGraph graph;
+    graph.nodes = {makeNode(1, "gltf_mesh"),       makeNode(2, "material3d"),
+                   makeNode(3, "geo3d"),           makeNode(4, "camera3d"),
+                   makeNode(5, "light3d"),         makeNode(6, "render3d"),
+                   makeNode(7, "blend"),           makeNode(8, "output")};
+    graph.cables = {NodeGraphCable{1, "material", 2, "base"},
+                    NodeGraphCable{2, "out", 3, "material"},
+                    NodeGraphCable{1, "out", 3, "mesh"},
+                    NodeGraphCable{3, "out", 6, "geo1"},
+                    NodeGraphCable{4, "out", 6, "camera"},
+                    NodeGraphCable{5, "out", 6, "light1"},
+                    NodeGraphCable{6, "out", 7, "a"},
+                    NodeGraphCable{7, "out", 8, "in"}};
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE(compiled.order.size() == 8);
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
+
+    auto visibleContains3D = [] {
+        for (const NodeTypeSpec& spec : nodeTypeSpecs())
+            if (spec.category == NodeCategory::Visual3D) return true;
+        return false;
+    };
+    REQUIRE(visibleContains3D());
+    setEngine3DEnabled(false);
+    REQUIRE_FALSE(visibleContains3D());
+    // Legacy graphs still resolve/compile 3D nodes while the engine is disabled.
+    REQUIRE(findNodeType("render3d") != nullptr);
+    setEngine3DEnabled(true);
+    REQUIRE(visibleContains3D());
 }
 
 TEST_CASE("image node feeds pictures into the graph") {
@@ -3839,6 +3935,49 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         REQUIRE(ballEvents.size() >= 6);
         REQUIRE(ballMod > 0.1f);
 
+        // Grid/cycle alignment: starting mid-cycle must pre-roll to the same deterministic
+        // phase as evaluating continuously from cycle start, and every physics step/event
+        // must land on the fixed 16-tick beat-grid lattice (no block-boundary drift).
+        BouncingBallsEngine blocks;
+        std::vector<ScheduledMidiEvent> blockEvents;
+        float blockMod = 0.0f;
+        for (uint64_t t = 0; t < 3840; t += 47) {
+            std::vector<ScheduledMidiEvent> chunk;
+            blocks.evaluateTickRange(t, std::min<uint64_t>(3840, t + 47), 960, chunk,
+                                     blockMod);
+            blockEvents.insert(blockEvents.end(), chunk.begin(), chunk.end());
+        }
+        for (const ScheduledMidiEvent& ev : blockEvents) {
+            REQUIRE((ev.execute_tick % 16u) == 0u);
+        }
+        BouncingBallsEngine midCycle;
+        std::vector<ScheduledMidiEvent> midEvents;
+        float midMod = 0.0f;
+        midCycle.evaluateTickRange(1234, 3840, 960, midEvents, midMod);
+        // Ignore NoteOffs that release notes started before the mid-cycle trigger; a freshly
+        // triggered clip begins with deterministic ball state, not stale releases.
+        std::vector<ScheduledMidiEvent> expected;
+        for (const ScheduledMidiEvent& ev : blockEvents) {
+            if (ev.type == ScheduledMidiEvent::Type::NoteOff &&
+                ev.execute_tick < 1248u + 240u)
+                continue;
+            if (ev.execute_tick >= 1248) expected.push_back(ev);
+        }
+        REQUIRE_FALSE(expected.empty());
+        auto eventOrder = [](const ScheduledMidiEvent& a, const ScheduledMidiEvent& b) {
+            return std::tie(a.execute_tick, a.type, a.data1, a.data2) <
+                   std::tie(b.execute_tick, b.type, b.data1, b.data2);
+        };
+        std::sort(expected.begin(), expected.end(), eventOrder);
+        std::sort(midEvents.begin(), midEvents.end(), eventOrder);
+        REQUIRE(midEvents.size() == expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            REQUIRE(midEvents[i].execute_tick == expected[i].execute_tick);
+            REQUIRE(midEvents[i].type == expected[i].type);
+            REQUIRE(midEvents[i].data1 == expected[i].data1);
+            REQUIRE(midEvents[i].data2 == expected[i].data2);
+        }
+
         // Chorder expands a single NoteOn into 3+ chord tones
         ChorderEngine chorder;
         ChorderConfig cCfg;
@@ -3891,6 +4030,29 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
                 REQUIRE(err.empty());
                 REQUIRE_FALSE(nodeGraphIsStatic(g));
             }
+        }
+
+        // Acid Tunnel keeps its echo repeats on the master beat grid (no humanize jitter).
+        {
+            const SourceFamily* acid = findSourceFamily("acid_tunnel");
+            const NodeGraph acidGraph = NodeGraph::fromJson(
+                familySettings(*acid, "berlin-303", 120.0, 1280, 720)["graph"]);
+            const NodeGraphNode* echoNode = acidGraph.findNode(2);
+            REQUIRE(echoNode != nullptr);
+            REQUIRE(echoNode->type == "note_echo");
+            REQUIRE(echoNode->params.value("humanize", 1.0f) == 0.0f);
+        }
+
+        // Wavetable Bass keeps its generated notes on the exact 16th grid (no random micro
+        // timing offsets) so the sequencer stays locked to the master transport.
+        {
+            const SourceFamily* wt = findSourceFamily("wavetable_bass");
+            const NodeGraph wtGraph = NodeGraph::fromJson(
+                familySettings(*wt, wt->presets[0].id, 120.0, 1280, 720)["graph"]);
+            const NodeGraphNode* seqNode = wtGraph.findNode(1);
+            REQUIRE(seqNode != nullptr);
+            REQUIRE(seqNode->type == "sequencer");
+            REQUIRE(seqNode->params.value("micro_timing", 1.0f) == 0.0f);
         }
 
         // Verify Audio Visual sub-groups: Beat / Drum ("av_drum"), Bassline ("av_bassline"), Melody ("av_melody")
@@ -5646,4 +5808,257 @@ TEST_CASE("Warp loop window quantizes to whole beats and scales with clip tempo"
     REQUIRE(fine.warp_play_start == Catch::Approx(0.0));
     REQUIRE(fine.warp_loop_beats == Catch::Approx(2.0));
     REQUIRE(fine.warp_play_end == Catch::Approx(2.0));
+}
+
+
+TEST_CASE("container nested graph round-trips with bounds flags and recursive ids") {
+    NodeGraph leaf;
+    NodeGraphNode leafNode;
+    leafNode.id = 40;
+    leafNode.type = "solid";
+    leafNode.params = json{{"color", "#FF00AA"}};
+    leaf.nodes.push_back(leafNode);
+
+    NodeGraphNode nested;
+    nested.id = 20;
+    nested.type = "container";
+    nested.x = 30.0f;
+    nested.y = 40.0f;
+    nested.width = 260.0f;
+    nested.height = 170.0f;
+    nested.data = json{{"graph", leaf.toJson()},
+                       {"inputs", json::array()},
+                       {"outputs", json::array()},
+                       {"collapsed", false}};
+
+    NodeGraph child;
+    NodeGraphNode transform;
+    transform.id = 10;
+    transform.type = "transform";
+    transform.x = 150.0f;
+    transform.y = 80.0f;
+    transform.params = defaultParams(*findNodeType("transform"));
+    NodeGraphNode solid;
+    solid.id = 11;
+    solid.type = "solid";
+    solid.params = json{{"color", "#112233"}};
+    child.nodes = {solid, transform, nested};
+    child.cables = {NodeGraphCable{11, "out", 10, "in"}};
+    child.view = NodeGraphView{12.0f, -8.0f, 1.25f};
+
+    NodeGraph root;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    source.x = 20.0f;
+    source.y = 40.0f;
+    source.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.x = 180.0f;
+    container.y = 90.0f;
+    container.width = 420.0f;
+    container.height = 260.0f;
+    container.params = defaultParams(*findNodeType("container"));
+    container.params["title"] = "Container_A";
+    container.data = json{
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})},
+        {"collapsed", true},
+        {"bypass", false},
+        {"view", true},
+        {"lock", false}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    output.x = 640.0f;
+    output.y = 120.0f;
+    root.nodes = {source, container, output};
+    root.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+
+    const json encoded = root.toJson();
+    std::string error = "unexpected";
+    const NodeGraph decoded = NodeGraph::fromJson(encoded, &error);
+    REQUIRE(error.empty());
+    REQUIRE(decoded == root);
+
+    const NodeGraphNode* decodedContainer = decoded.findNode(3);
+    REQUIRE(decodedContainer != nullptr);
+    REQUIRE(decodedContainer->type == "container");
+    REQUIRE(decodedContainer->width == Catch::Approx(420.0f));
+    REQUIRE(decodedContainer->height == Catch::Approx(260.0f));
+    REQUIRE(decodedContainer->data.value("collapsed", false));
+    REQUIRE(decodedContainer->data.value("view", false));
+    REQUIRE_FALSE(decodedContainer->data.value("bypass", true));
+    REQUIRE(decodedContainer->params.value("title", std::string()) == "Container_A");
+    REQUIRE(nodeInputPorts(*decodedContainer).size() == 1);
+    REQUIRE(nodeInputPorts(*decodedContainer)[0].name == "in");
+    REQUIRE(nodeOutputPorts(*decodedContainer).size() == 1);
+    REQUIRE(nodeOutputPorts(*decodedContainer)[0].name == "out");
+    const auto bindings = containerPortBindings(*decodedContainer, false);
+    REQUIRE(bindings.size() == 1);
+    REQUIRE(bindings[0].node == 10);
+    REQUIRE(bindings[0].port == "in");
+    REQUIRE(bindings[0].type == NodePortType::Texture);
+
+    // Recursive nextNodeId sees ids 40 (nested leaf) and 20 (nested container) as well.
+    REQUIRE(decoded.nextNodeId() == 41);
+}
+
+TEST_CASE("container boundaries flatten into the compiled graph deterministically") {
+    NodeGraph child;
+    NodeGraphNode transform;
+    transform.id = 10;
+    transform.type = "transform";
+    transform.params = defaultParams(*findNodeType("transform"));
+    child.nodes.push_back(transform);
+
+    NodeGraph root;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    source.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.params = defaultParams(*findNodeType("container"));
+    container.data = json{
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    root.nodes = {source, container, output};
+    root.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(root, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE(compiled.graph.nodes.size() == 3);
+    REQUIRE(compiled.graph.findNode(3) == nullptr); // container is flattened away
+    REQUIRE(compiled.graph.findNode(1) != nullptr);
+    REQUIRE(compiled.graph.findNode(10) != nullptr); // child id is preserved
+    REQUIRE(compiled.graph.findNode(2) != nullptr);
+    REQUIRE(compiled.order.size() == 3);
+    const size_t sourceIdx = compiled.index_by_id.at(1);
+    const size_t transformIdx = compiled.index_by_id.at(10);
+    const size_t outputIdx = compiled.index_by_id.at(2);
+    REQUIRE(compiled.inputs.at(transformIdx).at("in") == sourceIdx);
+    REQUIRE(compiled.inputs.at(outputIdx).at("in") == transformIdx);
+    auto orderPos = [&](size_t idx) {
+        for (size_t i = 0; i < compiled.order.size(); ++i)
+            if (compiled.order[i] == idx) return i;
+        return compiled.order.size();
+    };
+    REQUIRE(orderPos(sourceIdx) < orderPos(transformIdx));
+    REQUIRE(orderPos(transformIdx) < orderPos(outputIdx));
+}
+
+TEST_CASE("container output pass-through bypass and invalid mapping behaviour") {
+    // Internal Output node is a pass-through: container output mapped to it exports its input.
+    NodeGraph child;
+    NodeGraphNode solid;
+    solid.id = 10;
+    solid.type = "solid";
+    NodeGraphNode innerOutput;
+    innerOutput.id = 11;
+    innerOutput.type = "output";
+    child.nodes = {solid, innerOutput};
+    child.cables = {NodeGraphCable{10, "out", 11, "in"}};
+
+    NodeGraph root;
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.params = defaultParams(*findNodeType("container"));
+    container.data = json{
+        {"graph", child.toJson()},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 11}, {"port", "out"}}})}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    root.nodes = {container, output};
+    root.cables = {NodeGraphCable{3, "out", 2, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(root, compiled, &error));
+    REQUIRE(compiled.graph.nodes.size() == 2);
+    REQUIRE(compiled.graph.findNode(11) == nullptr);
+    REQUIRE(compiled.inputs.at(compiled.index_by_id.at(2)).at("in") == compiled.index_by_id.at(10));
+
+    // Bypassed container passes a matching input straight through and skips its children.
+    NodeGraph bypassRoot;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    NodeGraphNode bypassContainer;
+    bypassContainer.id = 3;
+    bypassContainer.type = "container";
+    bypassContainer.params = defaultParams(*findNodeType("container"));
+    bypassContainer.data = json{
+        {"bypass", true},
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})}};
+    NodeGraphNode bypassOutput;
+    bypassOutput.id = 2;
+    bypassOutput.type = "output";
+    bypassRoot.nodes = {source, bypassContainer, bypassOutput};
+    bypassRoot.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+    CompiledGraph bypassCompiled;
+    REQUIRE(compileNodeGraph(bypassRoot, bypassCompiled, &error));
+    REQUIRE(bypassCompiled.graph.nodes.size() == 2);
+    REQUIRE(bypassCompiled.graph.findNode(10) == nullptr);
+    REQUIRE(bypassCompiled.inputs.at(bypassCompiled.index_by_id.at(2)).at("in") ==
+            bypassCompiled.index_by_id.at(1));
+
+    // A wired but unmapped boundary is reported instead of silently disappearing.
+    NodeGraph invalid = root;
+    NodeGraphNode* invalidContainer = invalid.findNode(3);
+    REQUIRE(invalidContainer != nullptr);
+    invalidContainer->data["outputs"] =
+        json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 0}, {"port", ""}}});
+    CompiledGraph invalidCompiled;
+    REQUIRE_FALSE(compileNodeGraph(invalid, invalidCompiled, &error));
+    REQUIRE_FALSE(error.empty());
+
+    // Duplicate ids across container levels are rejected.
+    NodeGraph duplicateRoot;
+    duplicateRoot.nodes.push_back(container);
+    duplicateRoot.nodes.push_back(solid); // id 10 also exists inside the child graph
+    CompiledGraph duplicateCompiled;
+    REQUIRE_FALSE(compileNodeGraph(duplicateRoot, duplicateCompiled, &error));
+    REQUIRE(error.find("duplicate") != std::string::npos);
+}
+
+TEST_CASE("container preview static detection follows nested child activity") {
+    NodeGraphNode staticContainer;
+    staticContainer.id = 3;
+    staticContainer.type = "container";
+    staticContainer.params = defaultParams(*findNodeType("container"));
+    NodeGraph staticChild;
+    NodeGraphNode solid;
+    solid.id = 10;
+    solid.type = "solid";
+    staticChild.nodes.push_back(solid);
+    staticContainer.data = json{{"graph", staticChild.toJson()}};
+    NodeGraph graph;
+    graph.nodes.push_back(staticContainer);
+    REQUIRE(nodeGraphIsStatic(graph));
+
+    NodeGraph dynamicChild;
+    NodeGraphNode checker;
+    checker.id = 11;
+    checker.type = "checker";
+    checker.params = defaultParams(*findNodeType("checker"));
+    checker.params["speed"] = 2.0f;
+    dynamicChild.nodes.push_back(checker);
+    staticContainer.data["graph"] = dynamicChild.toJson();
+    graph.nodes = {staticContainer};
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
 }

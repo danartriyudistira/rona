@@ -42,8 +42,12 @@ public:
     VstPluginInstance(const VstPluginInstance&) = delete;
     VstPluginInstance& operator=(const VstPluginInstance&) = delete;
 
+    /// `initialStateBase64` is applied before the plug-in is activated/processing, so
+    /// restored projects start with their stored state even on strict VST3 plug-ins.
     static std::shared_ptr<VstPluginInstance> load(const std::string& path, double sampleRate,
-                                                   int maxBlockSize, std::string* outError = nullptr);
+                                                   int maxBlockSize,
+                                                   std::string* outError = nullptr,
+                                                   const std::string* initialStateBase64 = nullptr);
 
     bool valid() const;
     const std::string& name() const;

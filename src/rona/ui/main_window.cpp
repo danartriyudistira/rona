@@ -243,6 +243,7 @@ QString kindOf(const core::json& source) {
             return QStringLiteral("VID");
         }
         if (id == "rona_media") return QStringLiteral("VID");
+        if (id == "rona_nodes") return QStringLiteral("RND");
         if (id == "image_source") return QStringLiteral("IMG");
         if (platform_sources::isCamera(id)) return QStringLiteral("CAM");
         if (platform_sources::isAudioInput(id)) return QStringLiteral("MIC");
@@ -2345,6 +2346,52 @@ void MainWindow::buildUi() {
     auto* doubleBpm = makeTransportButton(QStringLiteral("\u00d72"), QStringLiteral("Double BPM"));
     bar->addWidget(halfBpm);
     bar->addWidget(doubleBpm);
+
+    // Tempo jogwheel: hold < or > to bend the master BPM smoothly (accelerating while held);
+    // releasing restores the BPM that was active before the press.
+    auto* jogDown = makeTransportButton(
+        QStringLiteral("<"),
+        QStringLiteral("Hold to slow down tempo (jogwheel) - release restores BPM"));
+    auto* jogUp = makeTransportButton(
+        QStringLiteral(">"),
+        QStringLiteral("Hold to speed up tempo (jogwheel) - release restores BPM"));
+    jogDown->setFixedWidth(26);
+    jogUp->setFixedWidth(26);
+    bar->addWidget(jogDown);
+    bar->addWidget(jogUp);
+    tempoJogTimer_ = new QTimer(this);
+    tempoJogTimer_->setInterval(30);
+    connect(tempoJogTimer_, &QTimer::timeout, this, [this] {
+        if (!bpmBox_ || tempoJogDirection_ == 0) return;
+        const double elapsed = static_cast<double>(tempoJogClock_.elapsed()) / 1000.0;
+        // BPM/sec accel: starts gentle, ramps with hold time, capped for control.
+        const double rate = 4.0 + std::min(elapsed, 3.0) * 14.0;
+        const double delta = tempoJogDirection_ * rate * 0.03;
+        const double next = std::clamp(bpmBox_->value() + delta, 20.0, 300.0);
+        if (std::fabs(next - bpmBox_->value()) > 1e-6)
+            bpmBox_->setValue(next);
+    });
+    auto startTempoJog = [this](int direction) {
+        if (!bpmBox_ || tempoJogDirection_ != 0) return;
+        tempoJogDirection_ = direction;
+        tempoJogSavedBpm_ = bpmBox_->value();
+        tempoJogClock_.restart();
+        tempoJogTimer_->start();
+    };
+    auto stopTempoJog = [this](int direction) {
+        if (tempoJogDirection_ != direction) return;
+        tempoJogTimer_->stop();
+        tempoJogDirection_ = 0;
+        if (bpmBox_) {
+            bpmBox_->setValue(tempoJogSavedBpm_);
+            setStatusNotice(
+                QStringLiteral("Tempo restored: %1 BPM").arg(bpmBox_->value(), 0, 'f', 1), 1.2);
+        }
+    };
+    connect(jogDown, &QToolButton::pressed, this, [startTempoJog] { startTempoJog(-1); });
+    connect(jogDown, &QToolButton::released, this, [stopTempoJog] { stopTempoJog(-1); });
+    connect(jogUp, &QToolButton::pressed, this, [startTempoJog] { startTempoJog(1); });
+    connect(jogUp, &QToolButton::released, this, [stopTempoJog] { stopTempoJog(1); });
     connect(halfBpm, &QToolButton::clicked, this, [this] {
         if (bpmBox_) bpmBox_->setValue(bpmBox_->value() * 0.5);
     });
@@ -2363,11 +2410,7 @@ void MainWindow::buildUi() {
         render::AudioEngine::instance().setMetronomeBpm(bpmBox_->value());
         render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
     });
-    connect(resync, &QToolButton::clicked, this, [this] {
-        render::AudioEngine::instance().syncLayerMasterBeat(clock_.beat(), true);
-        if (selectedLayer_ >= 0) syncLayerToTransport(selectedLayer_);
-        else setStatusNotice(QStringLiteral("Transport resynced"), 1.5);
-    });
+    connect(resync, &QToolButton::clicked, this, [this] { resyncTransportAndLayers(); });
     auto* metronome = makeTransportButton(QStringLiteral("\u2669"), QStringLiteral("Metronome"));
     metronome->setCheckable(true);
     bar->addWidget(metronome);
@@ -3581,6 +3624,22 @@ void MainWindow::buildUi() {
                     }
                     const int layerIdx = selectedLayer_;
                     const int columnIdx = selectedColumn_;
+                    if (token.startsWith(QStringLiteral("vst:"))) {
+                        std::string loadError;
+                        auto probe = render::AudioEngine::instance().acquireUiVstPlugin(
+                            "layer_inst_" + std::to_string(layerIdx), token.mid(4).toStdString(),
+                            std::string(), &loadError, true);
+                        if (!probe || !probe->valid()) {
+                            setStatusNotice(
+                                QStringLiteral("Failed to load VST: %1")
+                                    .arg(QString::fromStdString(loadError.empty()
+                                                                    ? std::string("unknown error")
+                                                                    : loadError)),
+                                6.0);
+                            refreshLayerPanel();
+                            return;
+                        }
+                    }
                     editLayer([&](core::Layer& l) {
                         if (token.startsWith(QStringLiteral("vst:"))) {
                             l.instrument.kind = "vst";
@@ -4113,6 +4172,32 @@ void MainWindow::buildUi() {
     midiClipPanel_->onLayerInstrumentChanged = [this](
                                                    int layer, int column,
                                                    const core::LayerInstrumentSpec& spec) {
+        if (spec.kind == "vst" && !spec.plugin_path.empty()) {
+            bool pathChanged = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()))
+                    pathChanged =
+                        comp_.layers[layer].instrument.plugin_path != spec.plugin_path;
+            }
+            if (pathChanged) {
+                std::string loadError;
+                auto probe = render::AudioEngine::instance().acquireUiVstPlugin(
+                    "layer_inst_" + std::to_string(layer), spec.plugin_path, spec.state_b64,
+                    &loadError, true);
+                if (!probe || !probe->valid()) {
+                    setStatusNotice(
+                        QStringLiteral("Failed to load VST: %1")
+                            .arg(QString::fromStdString(loadError.empty()
+                                                            ? std::string("unknown error")
+                                                            : loadError)),
+                        6.0);
+                    refreshMidiClipPanel();
+                    refreshLayerPanel();
+                    return;
+                }
+            }
+        }
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -6691,8 +6776,22 @@ void MainWindow::tick() {
     dt = std::clamp(dt, 0.0, 0.25);
 
     time_ += dt;
-    // Global transport pause freezes the BPM clock (queued launches and autopilot wait too).
-    if (!transportPaused_) clock_.advance(dt);
+    // Master transport beat: the 48 kHz audio thread owns the sample-accurate beat shared by
+    // the audible metronome and every node-graph AV template. Mirror it into the UI clock so
+    // queued launches, autopilot and on-screen beat indicators use the same phase; only fall
+    // back to wall-clock integration while the audio engine is unavailable. Push tempo and
+    // pause every tick so project load, undo/redo and BPM restore can never leave the
+    // metronome or AV producers on a stale tempo.
+    {
+        auto& audioEngine = render::AudioEngine::instance();
+        audioEngine.setMetronomeBpm(clock_.bpm());
+        audioEngine.setTransportPaused(transportPaused_);
+        if (audioEngine.running()) {
+            clock_.setBeat(audioEngine.transportBeat());
+        } else if (!transportPaused_) {
+            clock_.advance(dt);
+        }
+    }
     flushPendingNodeMidiGraphUpdate();
     updateMonitorAspect();
 
@@ -12228,6 +12327,7 @@ void MainWindow::openClipEditor(int layer, int column) {
     std::string sourceType;
     std::string mediaPath;
     bool hasMidiClipNotes = false;
+    bool hasNodeGraph = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -12237,7 +12337,15 @@ void MainWindow::openClipEditor(int layer, int column) {
         sourceId = clip.source.value("id", std::string());
         sourceType = clip.source.value("type", std::string());
         hasMidiClipNotes = !clip.midi_clip.notes.empty();
+        hasNodeGraph = clip.clip_graph.has_value();
         mediaPath = clipMediaFile(clip);
+    }
+    // Node clips (native rona_nodes sources and converted clip-graph media clips) open
+    // the Node Editor from a double-click, even when they also carry clip MIDI notes.
+    if (sourceId == "rona_nodes" || hasNodeGraph) {
+        selectCell(layer, column);
+        openNodeEditor(layer, column);
+        return;
     }
     if (sourceType == "midi_clip" || sourceId == "rona_midi_clip" || hasMidiClipNotes) {
         selectCell(layer, column);
@@ -12282,7 +12390,7 @@ bool MainWindow::convertClipToNode(int layer, int column) {
     rebuildInspector();
     applyPreviewSource();
     setStatusNotice(
-        QStringLiteral("Converted to node composition. Right-click the cell -> Edit Nodes."),
+        QStringLiteral("Converted to node composition. Double-click the cell or right-click -> Edit Nodes."),
         3.0);
     return true;
 }
@@ -19733,6 +19841,7 @@ void MainWindow::globalTransportPlay() {
         transportPaused_ = false;
         mix_.transportPaused = false;
     }
+    render::AudioEngine::instance().setTransportPaused(false);
     // After a stop (no active layer) Play launches the selected column again, like before.
     // While paused it only resumes: active clips keep their playhead instead of restarting.
     if (!wasPaused && !anyActive)
@@ -19765,12 +19874,14 @@ void MainWindow::globalTransportPause() {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         mix_.transportPaused = true;
     }
+    render::AudioEngine::instance().setTransportPaused(true);
     setStatusNotice(QStringLiteral("All clips paused"), 1.5);
     updateTransportButtons();
 }
 
 void MainWindow::globalTransportStop() {
     transportPaused_ = false;
+    render::AudioEngine::instance().setTransportPaused(false);
     bool hadClip = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -20286,19 +20397,30 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
 
 void MainWindow::browseLayerVstInstrument(int layer) {
     if (layer < 0) return;
-    const QString file = QFileDialog::getOpenFileName(
+    QString file = QFileDialog::getOpenFileName(
         this, QStringLiteral("Load Layer VST Instrument"),
         QStringLiteral("C:/Program Files/Common Files/VST3"),
         QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+    // Windows VST3 bundles are directories; the file dialog cannot pick a folder, so offer
+    // the directory picker as a fallback (same flow as VST Audio FX browse).
+    if (file.isEmpty())
+        file = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("Select VST3 bundle"),
+            QStringLiteral("C:/Program Files/Common Files/VST3"));
     if (file.isEmpty()) return;
 
-    const std::string stdPath = file.toStdString();
+    const std::string stdPath = QDir::fromNativeSeparators(file).toStdString();
     const std::string dispName = QFileInfo(file).completeBaseName().toStdString();
+    std::string loadError;
     auto loaded = render::AudioEngine::instance().acquireUiVstPlugin(
-        "layer_inst_" + std::to_string(layer), stdPath, std::string());
+        "layer_inst_" + std::to_string(layer), stdPath, std::string(), &loadError, true);
     if (!loaded || !loaded->valid()) {
         setStatusNotice(
-            QStringLiteral("Failed to load VST plugin: %1").arg(QFileInfo(file).fileName()), 5.0);
+            QStringLiteral("Failed to load VST plugin: %1 (%2)")
+                .arg(QFileInfo(file).fileName(),
+                     QString::fromStdString(loadError.empty() ? std::string("unknown error")
+                                                              : loadError)),
+            7.0);
         return;
     }
 
@@ -20335,10 +20457,15 @@ void MainWindow::openLayerVstGui(int layer) {
         pluginPath = inst.plugin_path;
         stateB64 = inst.state_b64;
     }
+    std::string loadError;
     auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
-        "layer_inst_" + std::to_string(layer), pluginPath, stateB64);
+        "layer_inst_" + std::to_string(layer), pluginPath, stateB64, &loadError);
     if (!plugin || !plugin->valid()) {
-        setStatusNotice(QStringLiteral("Could not load VST Instrument"), 4.0);
+        setStatusNotice(
+            QStringLiteral("Could not load VST Instrument: %1")
+                .arg(QString::fromStdString(loadError.empty() ? std::string("unknown error")
+                                                              : loadError)),
+            6.0);
         return;
     }
     if (!VstHostManager::instance().openEditorWindow(
@@ -21920,7 +22047,7 @@ bool MainWindow::applyDashboardEditorConfig(const core::json& configValue, std::
     return true;
 }
 
-void MainWindow::syncLayerToTransport(int layer) {
+void MainWindow::syncLayerToTransport(int layer, double beatOverride, bool announce) {
     uint64_t clipId = 0;
     double inSec = 0.0;
     double midiLoopLen = 4.0;
@@ -21935,7 +22062,9 @@ void MainWindow::syncLayerToTransport(int layer) {
         auto& rt = mix_.layers[static_cast<size_t>(layer)];
         const core::Clip* slot = render::activeClipFor(comp_, rt, static_cast<size_t>(layer));
         if (!slot) {
-            setStatusNotice(QStringLiteral("Layer %1 has no active clip to sync").arg(layer + 1), 2.0);
+            if (announce)
+                setStatusNotice(QStringLiteral("Layer %1 has no active clip to sync").arg(layer + 1),
+                                2.0);
             return;
         }
         clipId = slot->id;
@@ -21946,7 +22075,8 @@ void MainWindow::syncLayerToTransport(int layer) {
         rt.active_since = time_;
     }
 
-    const double alignedBeat = std::fmod(std::max(0.0, clock_.beat()), midiLoopLen);
+    const double targetBeat = beatOverride >= 0.0 ? beatOverride : clock_.beat();
+    const double alignedBeat = std::fmod(std::max(0.0, targetBeat), midiLoopLen);
     render::AudioEngine::instance().seekLayerClipBeat(static_cast<size_t>(layer), alignedBeat);
     if (clipId != 0 && !hasMidi) {
         seekClipMedia(clipId, inSec);
@@ -21961,7 +22091,36 @@ void MainWindow::syncLayerToTransport(int layer) {
 #else
     (void)isNodes;
 #endif
-    setStatusNotice(QStringLiteral("Synced Layer %1 to master transport").arg(layer + 1), 2.0);
+    if (announce)
+        setStatusNotice(QStringLiteral("Synced Layer %1 to master transport").arg(layer + 1), 2.0);
+}
+
+void MainWindow::resyncTransportAndLayers() {
+    // One hard resync for the whole transport: the audio thread restarts the master beat at
+    // 0 together with the metronome click grid and DAW layer phase; node-graph AV producers
+    // follow the same blockStartBeat. UI clock and queued triggers are reset immediately so
+    // a clip triggered right after resync starts from beat 0 with the click.
+    auto& audio = render::AudioEngine::instance();
+    audio.resyncTransport(0.0);
+    audio.syncLayerMasterBeat(0.0, true);
+    clock_.setBeat(0.0);
+    int activeLayers = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        cancelQueuesLocked();
+        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size(); ++l) {
+            if (render::activeClipFor(comp_, mix_.layers[l], l)) ++activeLayers;
+        }
+    }
+    // Restart every active layer (media cues, DAW/MIDI phase, node-graph sources) on beat 0.
+    for (int l = 0; l < static_cast<int>(comp_.layers.size()); ++l)
+        syncLayerToTransport(l, 0.0, false);
+    setStatusNotice(activeLayers > 0
+                        ? QStringLiteral("Transport + %1 active layer(s) resynced").arg(activeLayers)
+                        : QStringLiteral("Transport resynced"),
+                    1.5);
+    refreshGrid();
+    syncResolumeLink();
 }
 
 void MainWindow::showLayerAutopilotMenu(int layer, const QPoint& globalPos) {

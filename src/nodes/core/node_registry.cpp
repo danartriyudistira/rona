@@ -22,6 +22,9 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                    {"transform", "animation_transform", "blend", "bright_contrast", "colorize",
                     "fx_glitch", "trails", "kaleidoscope", "cloner", "audio_displace",
                     "color_map", "drop_shadow", "switcher"});
+    assignCategory(out, NodeCategory::Visual3D,
+                   {"mesh_primitive", "gltf_mesh", "material3d", "geo3d", "camera3d",
+                    "light3d", "render3d"});
     assignCategory(out, NodeCategory::AudioInstrument,
                    {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
                     "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable",
@@ -31,7 +34,7 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                     "pumper", "transient_shaper"});
     assignCategory(out, NodeCategory::Utility,
                    {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
-                    "output", "clip_output", "frame"});
+                    "output", "clip_output", "frame", "container"});
     assignCategory(out, NodeCategory::Midi,
                    {"drum_sequencer", "bouncing_balls", "chorder", "arpeggiator", "note_echo",
                     "sequencer", "midi_in", "midi_layer", "midi_clip", "euclidean_sequencer",
@@ -60,13 +63,13 @@ void NodeRegistry::rebuild() {
         // Kept explicit for first-use ordering: visual sources -> visual FX -> particles ->
         // audio instruments -> audio FX -> utility -> MIDI, matching the palette order.
         static constexpr const char* kBuiltinIds[] = {
-            "visual.source", "visual.fx", "visual.particles", "audio.instrument",
-            "audio.fx",       "utility",   "midi"};
+            "visual.source", "visual.fx", "visual.3d", "visual.particles",
+            "audio.instrument", "audio.fx", "utility", "midi"};
         const NodeSpecRegistrar kBuiltinFns[] = {
             registerVisualSourceNodeSpecs, registerVisualFxNodeSpecs,
-            registerParticleNodeSpecs,     registerAudioInstrumentNodeSpecs,
-            registerAudioFxNodeSpecs,      registerUtilityNodeSpecs,
-            registerMidiNodeSpecs};
+            registerVisual3DNodeSpecs,     registerParticleNodeSpecs,
+            registerAudioInstrumentNodeSpecs, registerAudioFxNodeSpecs,
+            registerUtilityNodeSpecs,      registerMidiNodeSpecs};
         for (size_t i = 0; i < sizeof(kBuiltinFns) / sizeof(kBuiltinFns[0]); ++i)
             modules_.push_back(ModuleEntry{kBuiltinIds[i], kBuiltinFns[i]});
     }

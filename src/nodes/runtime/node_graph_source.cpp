@@ -44,6 +44,7 @@ extern "C" {
 #endif
 
 #include "nodes/runtime/svg_animation.h"
+#include "engine3d/engine3d.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -69,6 +70,7 @@ using core::CompiledGraph;
 using core::NodeGraph;
 using core::NodeTypeSpec;
 using namespace rona::nodes;
+namespace engine3d = rona::engine3d;
 
 constexpr int kDefaultWidth = 1280;
 constexpr int kDefaultHeight = 720;
@@ -633,6 +635,24 @@ struct VisualPlanStep {
     uint8_t cacheable = 0;
 };
 
+struct Visual3DNodeState {
+    bool meshValid = false;
+    rona::engine3d::MeshDesc mesh{};
+    bool materialValid = false;
+    rona::engine3d::MaterialDesc material{};
+    bool geometryValid = false;
+    rona::engine3d::GeometryDesc geometry{};
+    const QImage* texture = nullptr;
+    const QImage* mrTexture = nullptr;
+    const QImage* normalTexture = nullptr;
+    const QImage* occlusionTexture = nullptr;
+    const QImage* emissiveTexture = nullptr;
+    bool cameraValid = false;
+    rona::engine3d::CameraDesc camera{};
+    bool lightValid = false;
+    rona::engine3d::LightDesc light{};
+};
+
 /// Persistent frame-buffer and plan pool owned by the OBS video thread on `NodeGraphSource`.
 /// Keeps `QImage` reference counts strictly at 1 via raw `const QImage*` output pointers,
 /// eliminating ~1.3–2.0 GB/s of full-HD `QImage` allocation/page-fault churn at 60 FPS.
@@ -663,6 +683,7 @@ struct VisualRenderPool {
     std::vector<uint8_t> hasFloatOutput;
     std::vector<QPointF> pointScratch;
     std::vector<ParticleState> particleStates;
+    std::vector<Visual3DNodeState> threeD;
     std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
     uint8_t pureVectorFinal = 0;
 };
@@ -702,6 +723,8 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         st.points.clear();
         st.camera = OrbitCameraState{};
     }
+    if (pool.threeD.size() != n) pool.threeD.resize(n);
+    for (Visual3DNodeState& st : pool.threeD) st = Visual3DNodeState{};
 
     if (pool.planVersion != graphVersion || pool.nodeSpecs.size() != n ||
         pool.planPreviewAll != previewBit) {
@@ -882,6 +905,10 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         const NodeTypeSpec* spec = pool.nodeSpecs[idx];
         bool dep = core::nodeIsDirectlyTimeDependent(node);
         if (spec && spec->domain == core::NodeDomain::Audio) dep = true;
+        if (node.type == "mesh_primitive" || node.type == "gltf_mesh" ||
+            node.type == "material3d" || node.type == "geo3d" || node.type == "camera3d" ||
+            node.type == "light3d" || node.type == "render3d")
+            dep = true;
         const auto inIt = compiled.inputs.find(idx);
         if (inIt != compiled.inputs.end()) {
             for (const auto& kv : inIt->second) {
@@ -1409,6 +1436,332 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             resultPtr = (inPtr && !inPtr->isNull()) ? inPtr : &pool.emptyImage;
             pool.nodeOutputs[index] = resultPtr;
             foundOutput = true;
+            continue;
+        }
+
+        // --- Standalone 3D engine nodes ------------------------------------------------
+        // Descriptor nodes (mesh/material/geo/camera/light) store CPU descriptors in the
+        // render pool; render3d consumes them and returns a normal Texture (QImage) so the
+        // existing blend/output pipeline can composite it without extra node types.
+        if (node.type == "mesh_primitive") {
+            Visual3DNodeState& st = pool.threeD[index];
+            const QString shape = paramString(params, "shape", "sphere");
+            st.mesh.shape = shape == QStringLiteral("box")     ? engine3d::MeshShape::Box
+                            : shape == QStringLiteral("torus") ? engine3d::MeshShape::Torus
+                            : shape == QStringLiteral("plane") ? engine3d::MeshShape::Plane
+                            : shape == QStringLiteral("cylinder")
+                                ? engine3d::MeshShape::Cylinder
+                                : engine3d::MeshShape::Sphere;
+            st.mesh.size = clamp(evalParam("size", 1.0f), 0.05f, 8.0f);
+            st.mesh.segments =
+                std::clamp(static_cast<int>(std::lround(evalParam("segments", 24.0f))), 3, 96);
+            st.mesh.rings =
+                std::clamp(static_cast<int>(std::lround(evalParam("rings", 12.0f))), 2, 48);
+            st.meshValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "gltf_mesh") {
+            Visual3DNodeState& st = pool.threeD[index];
+            st.mesh.shape = engine3d::MeshShape::Gltf;
+            st.mesh.assetPath = paramString(params, "path", "").toStdString();
+            // Mesh/primitive index are legacy hidden params (not exposed on the node).
+            st.mesh.meshIndex =
+                std::max(0, static_cast<int>(std::lround(paramFloat(params, "mesh_index", 0.0f))));
+            st.mesh.primitiveIndex = std::max(
+                0, static_cast<int>(std::lround(paramFloat(params, "primitive_index", 0.0f))));
+            st.mesh.animationIndex = std::clamp(
+                static_cast<int>(std::lround(evalParam("animation", 0.0f))), -1, 64);
+            st.mesh.animationSpeed = clamp(evalParam("anim_speed", 1.0f), -4.0f, 4.0f);
+            st.meshValid = !st.mesh.assetPath.empty();
+#if defined(RONA_HAVE_3D)
+            // Expose the embedded glTF material on the node's `material` output port, with
+            // the node's PBR sliders applied as overrides when changed from neutral values.
+            if (st.meshValid && core::engine3DEnabled()) {
+                engine3d::MaterialDesc embedded;
+                if (engine3d::queryGltfMaterial(st.mesh.assetPath, st.mesh.meshIndex,
+                                                st.mesh.primitiveIndex, embedded)) {
+                    const QColor tint = paramColor(params, "color", "#FFFFFF");
+                    embedded.baseColor.r *= static_cast<float>(tint.redF());
+                    embedded.baseColor.g *= static_cast<float>(tint.greenF());
+                    embedded.baseColor.b *= static_cast<float>(tint.blueF());
+                    const float metallic = clamp(evalParam("metallic", 1.0f), 0.0f, 1.0f);
+                    if (std::fabs(metallic - 1.0f) > 1e-4f) embedded.metallic = metallic;
+                    const float roughness =
+                        clamp(evalParam("roughness", 1.0f), 0.04f, 1.0f);
+                    if (std::fabs(roughness - 1.0f) > 1e-4f) embedded.roughness = roughness;
+                    const float emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+                    if (emission > 1e-4f) {
+                        embedded.emissiveColor = {0.0f, 0.0f, 0.0f, 1.0f};
+                        embedded.emission = emission;
+                    }
+                    const float opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
+                    if (std::fabs(opacity - 1.0f) > 1e-4f) embedded.opacity = opacity;
+                    const float normalScale =
+                        clamp(evalParam("normal_scale", 1.0f), 0.0f, 4.0f);
+                    if (std::fabs(normalScale - 1.0f) > 1e-4f)
+                        embedded.gltfNormalScale = normalScale;
+                    const float occlusionStrength =
+                        clamp(evalParam("occlusion_strength", 1.0f), 0.0f, 1.0f);
+                    if (std::fabs(occlusionStrength - 1.0f) > 1e-4f)
+                        embedded.gltfOcclusionStrength = occlusionStrength;
+                    if (!paramBool(params, "use_texture", true)) {
+                        embedded.useTexture = false;
+                        embedded.gltfBaseColorTexture = -1;
+                        embedded.gltfMetallicRoughnessTexture = -1;
+                        embedded.gltfNormalTexture = -1;
+                        embedded.gltfOcclusionTexture = -1;
+                        embedded.gltfEmissiveTexture = -1;
+                    }
+                    st.material = std::move(embedded);
+                    st.materialValid = true;
+                }
+            }
+#endif
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "material3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            bool hasBase = false;
+            if (step.inputs) {
+                const auto it = step.inputs->find("base");
+                if (it != step.inputs->end() && it->second < numNodes) {
+                    const Visual3DNodeState& bs = pool.threeD[it->second];
+                    if (bs.materialValid) {
+                        st.material = bs.material;
+                        st.texture = bs.texture;
+                        st.mrTexture = bs.mrTexture;
+                        st.normalTexture = bs.normalTexture;
+                        st.occlusionTexture = bs.occlusionTexture;
+                        st.emissiveTexture = bs.emissiveTexture;
+                        hasBase = true;
+                    }
+                }
+            }
+            auto overrideField = [&](const char* key) {
+                return !hasBase || paramBool(params, key, false);
+            };
+            if (overrideField("override_color")) {
+                const QColor base = paramColor(params, "color", "#D8DDE4");
+                st.material.baseColor = {static_cast<float>(base.redF()),
+                                         static_cast<float>(base.greenF()),
+                                         static_cast<float>(base.blueF()),
+                                         static_cast<float>(base.alphaF())};
+            }
+            if (overrideField("override_metallic"))
+                st.material.metallic = clamp(evalParam("metallic", 0.1f), 0.0f, 1.0f);
+            if (overrideField("override_roughness"))
+                st.material.roughness = clamp(evalParam("roughness", 0.45f), 0.04f, 1.0f);
+            if (overrideField("override_emission")) {
+                st.material.emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+                // Replaces any embedded glTF emissive factor/map with the node glow.
+                st.material.emissiveColor = {0.0f, 0.0f, 0.0f, 1.0f};
+            }
+            if (overrideField("override_opacity"))
+                st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
+            if (overrideField("override_unlit"))
+                st.material.unlit = paramBool(params, "unlit", false);
+            const float normalScale = clamp(evalParam("normal_scale", 1.0f), 0.0f, 4.0f);
+            if (!hasBase || std::fabs(normalScale - 1.0f) > 1e-4f)
+                st.material.gltfNormalScale = normalScale;
+            const float occlusionStrength =
+                clamp(evalParam("occlusion_strength", 1.0f), 0.0f, 1.0f);
+            if (!hasBase || std::fabs(occlusionStrength - 1.0f) > 1e-4f)
+                st.material.gltfOcclusionStrength = occlusionStrength;
+            const QImage* wiredTexture = inputWiredImagePtr("texture");
+            const bool useTexture = paramBool(params, "use_texture", true);
+            if (wiredTexture) {
+                st.texture = wiredTexture;
+                // Keep gltfPath so PBR maps (metallic-roughness/normal/occlusion/emissive)
+                // still resolve from the glTF material; the node texture overrides only
+                // the base color map.
+                st.material.useTexture = true;
+            } else if (!hasBase) {
+                st.material.useTexture = useTexture;
+            } else if (!useTexture) {
+                st.material.useTexture = false;
+                st.material.gltfPath.clear();
+                st.texture = nullptr;
+            }
+            if (const QImage* mr = inputWiredImagePtr("metallic_roughness"))
+                st.mrTexture = mr;
+            if (const QImage* normal = inputWiredImagePtr("normal"))
+                st.normalTexture = normal;
+            if (const QImage* occ = inputWiredImagePtr("occlusion"))
+                st.occlusionTexture = occ;
+            if (const QImage* emis = inputWiredImagePtr("emissive"))
+                st.emissiveTexture = emis;
+            st.materialValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "geo3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            auto sourceOf = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            const int meshSrc = sourceOf("mesh");
+            const int matSrc = sourceOf("material");
+            if (meshSrc >= 0 && pool.threeD[static_cast<size_t>(meshSrc)].meshValid) {
+                st.geometry.mesh = pool.threeD[static_cast<size_t>(meshSrc)].mesh;
+                st.geometryValid = true;
+            }
+            if (matSrc >= 0 && pool.threeD[static_cast<size_t>(matSrc)].materialValid) {
+                const Visual3DNodeState& ms = pool.threeD[static_cast<size_t>(matSrc)];
+                st.geometry.material = ms.material;
+                st.texture = ms.texture;
+                st.mrTexture = ms.mrTexture;
+                st.normalTexture = ms.normalTexture;
+                st.occlusionTexture = ms.occlusionTexture;
+                st.emissiveTexture = ms.emissiveTexture;
+                st.geometry.useAssetMaterial = false;
+            } else {
+                // Material is opt-in: an unconnected geo3d material uses the default
+                // neutral material (no glTF texture/material is applied automatically).
+                st.geometry.material = engine3d::MaterialDesc{};
+                st.geometry.useAssetMaterial = false;
+            }
+            st.geometry.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
+            st.geometry.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);
+            st.geometry.position[2] = clamp(evalParam("pos_z", 0.0f), -100.0f, 100.0f);
+            st.geometry.rotationDeg[0] = evalParam("rot_x", 0.0f);
+            st.geometry.rotationDeg[1] = evalParam("rot_y", 0.0f);
+            st.geometry.rotationDeg[2] = evalParam("rot_z", 0.0f);
+            st.geometry.scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "camera3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            st.camera.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
+            st.camera.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);
+            st.camera.position[2] = clamp(evalParam("pos_z", 4.0f), -100.0f, 100.0f);
+            st.camera.target[0] = clamp(evalParam("target_x", 0.0f), -100.0f, 100.0f);
+            st.camera.target[1] = clamp(evalParam("target_y", 0.0f), -100.0f, 100.0f);
+            st.camera.target[2] = clamp(evalParam("target_z", 0.0f), -100.0f, 100.0f);
+            st.camera.fovDeg = clamp(evalParam("fov", 45.0f), 10.0f, 120.0f);
+            st.camera.nearZ = clamp(evalParam("near_z", 0.1f), 0.01f, 5.0f);
+            st.camera.farZ = clamp(evalParam("far_z", 100.0f), 1.0f, 300.0f);
+            st.cameraValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "light3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            const QString kind = paramString(params, "type", "directional");
+            st.light.type = kind == QStringLiteral("point")   ? engine3d::LightType::Point
+                            : kind == QStringLiteral("spot")  ? engine3d::LightType::Spot
+                            : kind == QStringLiteral("ambient")
+                                ? engine3d::LightType::Ambient
+                                : engine3d::LightType::Directional;
+            const QColor col = paramColor(params, "color", "#FFFFFF");
+            st.light.color = {static_cast<float>(col.redF()),
+                              static_cast<float>(col.greenF()),
+                              static_cast<float>(col.blueF()), 1.0f};
+            st.light.intensity = clamp(evalParam("intensity", 1.6f), 0.0f, 16.0f);
+            st.light.position[0] = clamp(evalParam("pos_x", 3.0f), -100.0f, 100.0f);
+            st.light.position[1] = clamp(evalParam("pos_y", 4.0f), -100.0f, 100.0f);
+            st.light.position[2] = clamp(evalParam("pos_z", 4.0f), -100.0f, 100.0f);
+            st.light.direction[0] = clamp(evalParam("dir_x", -0.35f), -1.0f, 1.0f);
+            st.light.direction[1] = clamp(evalParam("dir_y", -1.0f), -1.0f, 1.0f);
+            st.light.direction[2] = clamp(evalParam("dir_z", -0.45f), -1.0f, 1.0f);
+            st.light.range = clamp(evalParam("range", 12.0f), 0.25f, 40.0f);
+            st.light.coneInnerDeg = clamp(evalParam("cone_inner", 24.0f), 1.0f, 85.0f);
+            st.light.coneOuterDeg = clamp(evalParam("cone_outer", 40.0f), 2.0f, 89.0f);
+            st.lightValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "render3d") {
+            engine3d::RenderRequest req;
+            req.width = width;
+            req.height = height;
+            req.time = time;
+            req.internalScale = clamp(evalParam("render_scale", 1.0f), 0.25f, 1.0f);
+            const QColor clear = paramColor(params, "clear_color", "#000000");
+            req.clearColor = {static_cast<float>(clear.redF()),
+                              static_cast<float>(clear.greenF()),
+                              static_cast<float>(clear.blueF()),
+                              clamp(evalParam("clear_alpha", 0.0f), 0.0f, 1.0f)};
+            req.ambient = clamp(evalParam("ambient", 0.0f), 0.0f, 2.0f);
+            req.exposure = clamp(evalParam("exposure", 1.0f), 0.05f, 5.0f);
+            auto sourceIndex = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            for (const char* geoPort : {"geo1", "geo2", "geo3", "geo4"}) {
+                const int src = sourceIndex(geoPort);
+                if (src < 0) continue;
+                const Visual3DNodeState& gs = pool.threeD[static_cast<size_t>(src)];
+                if (!gs.geometryValid) continue;
+                engine3d::GeometryDesc g = gs.geometry;
+                auto fillTexture = [](engine3d::TextureDesc& dst, const QImage* image) {
+                    if (image && !image->isNull()) {
+                        dst.width = image->width();
+                        dst.height = image->height();
+                        dst.stride = static_cast<int>(image->bytesPerLine());
+                        dst.bgra = image->constBits();
+                    } else {
+                        dst = {};
+                    }
+                };
+                fillTexture(g.material.texture, gs.texture);
+                fillTexture(g.material.metallicRoughnessTexture, gs.mrTexture);
+                fillTexture(g.material.normalTexture, gs.normalTexture);
+                fillTexture(g.material.occlusionTexture, gs.occlusionTexture);
+                fillTexture(g.material.emissiveTexture, gs.emissiveTexture);
+                req.geometries.push_back(g);
+            }
+            for (const char* lightPort : {"light1", "light2", "light3", "light4"}) {
+                const int src = sourceIndex(lightPort);
+                if (src < 0) continue;
+                const Visual3DNodeState& ls = pool.threeD[static_cast<size_t>(src)];
+                if (ls.lightValid) req.lights.push_back(ls.light);
+            }
+            const int camSrc = sourceIndex("camera");
+            if (camSrc >= 0) {
+                const Visual3DNodeState& cs = pool.threeD[static_cast<size_t>(camSrc)];
+                if (cs.cameraValid) req.camera = cs.camera;
+            }
+            QImage& output = pool.slotImages[index];
+            if (output.width() != width || output.height() != height ||
+                output.format() != QImage::Format_ARGB32_Premultiplied) {
+                output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+            }
+            output.fill(Qt::transparent);
+#if defined(RONA_HAVE_3D)
+            // Render both for the live output and for Node Editor card previews (small
+            // thumbnail sizes, serialized by the engine's internal render mutex).
+            if (core::engine3DEnabled()) {
+                std::vector<uint8_t> pixels;
+                int ow = 0, oh = 0;
+                if (engine3d::render(req, pixels, ow, oh) && ow > 0 && oh > 0 &&
+                    pixels.size() >= static_cast<size_t>(ow) * static_cast<size_t>(oh) * 4) {
+                    const QImage rendered(pixels.data(), ow, oh, ow * 4,
+                                          QImage::Format_ARGB32_Premultiplied);
+                    if (ow == width && oh == height) {
+                        output = rendered.copy();
+                    } else {
+                        output = rendered.scaled(width, height, Qt::IgnoreAspectRatio,
+                                                 Qt::SmoothTransformation);
+                    }
+                }
+            }
+#endif
+            pool.nodeOutputs[index] = &output;
+            lastVisualPtr = &output;
             continue;
         }
 
@@ -3333,8 +3686,13 @@ struct NodeGraphSource {
 
     std::atomic<double> videoTime{0.0};
     std::atomic<double> audioTime{0.0};
+    std::atomic<double> audioBeat{0.0};
     std::atomic<bool> audioClockValid{false};
     std::atomic<int64_t> audioLastNs{0};
+    // Video thread writes, media callbacks may reset: integrates musical seconds from the
+    // master beat so BPM changes stay phase-continuous for free-running visual nodes.
+    std::atomic<double> lastVideoBeat{0.0};
+    std::atomic<bool> videoBeatValid{false};
 
     std::atomic<uint64_t> graphVersion{0};
     std::atomic<bool> staticVisual{false};
@@ -3410,7 +3768,8 @@ void sendClockControl(NodeGraphSource* data, const uint8_t* bytes, size_t length
 }
 
 void audioThreadMain(NodeGraphSource* data);
-void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames);
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames,
+                                 double masterBeat, double masterBpm, bool transportPaused);
 
 std::shared_ptr<NodeAudioGraphSnapshot> makePreparedAudioSnapshot(
     const std::shared_ptr<const CompiledGraph>& compiled, uint64_t version) {
@@ -3634,8 +3993,10 @@ void* nodeCreate(obs_data_t* settings, obs_source_t* source) {
     }
     if (!data->compiled) compileAndStore(data, std::string(), true);
     data->audioProducer.user = data;
-    data->audioProducer.render = +[](void* user, float* mixLeft, float* mixRight, int frames) {
-        nodeGraphAudioProducerThunk(user, mixLeft, mixRight, frames);
+    data->audioProducer.render = +[](void* user, float* mixLeft, float* mixRight, int frames,
+                                    double masterBeat, double masterBpm, bool transportPaused) {
+        nodeGraphAudioProducerThunk(user, mixLeft, mixRight, frames, masterBeat, masterBpm,
+                                    transportPaused);
     };
     data->audioScratchL.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
     data->audioScratchR.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
@@ -3691,9 +4052,22 @@ void nodeTick(void* p, float seconds) {
                              now - lastAudio < 200000000ll;
     double time = data->videoTime.load();
     if (audioRecent) {
-        time = data->audioTime.load();
+        // Follow the audio thread's master-beat phase; integrate musical seconds so a live
+        // BPM change changes tempo without jumping free-running visual time.
+        const double beat = data->audioBeat.load(std::memory_order_relaxed);
+        const double bpm = std::max(20.0, data->bpm.load(std::memory_order_relaxed));
+        const double lastBeat = data->lastVideoBeat.load(std::memory_order_relaxed);
+        const bool wasValid = data->videoBeatValid.load(std::memory_order_relaxed);
+        const double delta = beat - lastBeat;
+        if (wasValid && delta >= 0.0 && delta < 4.0)
+            time += delta * 60.0 / bpm;
+        else
+            time = beat * 60.0 / bpm;
+        data->lastVideoBeat.store(beat, std::memory_order_relaxed);
+        data->videoBeatValid.store(true, std::memory_order_relaxed);
         data->videoTime.store(time);
     } else {
+        data->videoBeatValid.store(false, std::memory_order_relaxed);
         time += static_cast<double>(seconds) * rate;
         data->videoTime.store(time);
     }
@@ -3723,12 +4097,14 @@ void nodeRender(void* p, gs_effect_t*) {
         }
         if (compiled) {
             const double time = data->videoTime.load();
-            const double beat = time * data->bpm.load() / 60.0;
+            const double bpm = std::max(20.0, data->bpm.load());
             const int64_t nowNs = static_cast<int64_t>(os_gettime_ns());
             const int64_t lastAudioNs = data->audioLastNs.load(std::memory_order_relaxed);
             const bool telemetryActive =
                 data->audioClockValid.load(std::memory_order_relaxed) && lastAudioNs > 0 &&
                 (nowNs - lastAudioNs) < 200000000ll;
+            const double beat = telemetryActive ? data->audioBeat.load(std::memory_order_relaxed)
+                                                : time * bpm / 60.0;
 
             ClipVectorTransform clipXform;
             clipXform.posXNorm = data->clipPosXNorm.load(std::memory_order_relaxed);
@@ -3798,7 +4174,8 @@ void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right
 /// Renders one block (up to 512 frames) into the source-owned scratch buffers using only
 /// lock-free snapshots whose runtime plan was prebuilt off the audio thread. Returns true
 /// when the graph produced audio on this block.
-bool renderNodeGraphScratch(NodeGraphSource* data, int frames) {
+bool renderNodeGraphScratch(NodeGraphSource* data, int frames, double masterBeat = -1.0,
+                           double masterBpm = 0.0, bool transportPaused = false) {
     if (!data || frames <= 0) return false;
     const int blockFrames = std::min(frames, kNodeGraphAudioBlockFrames);
     const bool sourceLive = !data->source || obs_source_showing(data->source) ||
@@ -3813,18 +4190,38 @@ bool renderNodeGraphScratch(NodeGraphSource* data, int frames) {
 
     const double rate = data->rate.load(std::memory_order_relaxed);
     if (!data->playing.load(std::memory_order_relaxed) || rate <= 0.0) return false;
+    if (transportPaused) {
+        // Transport Pause freezes the master beat; the host also pauses the source so the
+        // visual clock holds its last frame.
+        return false;
+    }
     const CompiledGraph& compiled = *snapshot->compiled;
     const core::MidiClipData* clipMidi = data->audioClipMidiRaw.load(std::memory_order_acquire);
+    const bool synced = masterBeat >= 0.0 && masterBpm > 1.0;
+    double bpm = data->bpm.load(std::memory_order_relaxed);
     double time = data->audioTime.load(std::memory_order_relaxed);
-    if (!data->audioClockValid.load(std::memory_order_relaxed))
-        time = data->videoTime.load(std::memory_order_relaxed);
-    const double bpm = data->bpm.load(std::memory_order_relaxed);
+    double localBeat = 0.0;
+    if (synced) {
+        // AV templates (and every node graph with audio) run on the sample-accurate master
+        // beat grid: beat N always lands on master beat N, regardless of trigger time.
+        bpm = masterBpm;
+        data->bpm.store(bpm, std::memory_order_relaxed);
+        localBeat = std::max(0.0, masterBeat) * rate;
+        time = localBeat * 60.0 / bpm;
+    } else {
+        if (!data->audioClockValid.load(std::memory_order_relaxed))
+            time = data->videoTime.load(std::memory_order_relaxed);
+        localBeat = time * bpm / 60.0;
+    }
     renderAudioBlock(compiled, snapshot->version, snapshot->states, snapshot->plan, time, bpm,
                      rate, 48000, static_cast<size_t>(blockFrames), data->audioScratchL,
                      data->audioScratchR, &data->audioTelemetry, clipMidi);
-    data->audioTime.store(
-        time + static_cast<double>(blockFrames) * rate / 48000.0,
-        std::memory_order_relaxed);
+    const double endTime =
+        time + static_cast<double>(blockFrames) * rate / 48000.0;
+    const double endBeat =
+        localBeat + static_cast<double>(blockFrames) * rate * (bpm / 60.0) / 48000.0;
+    data->audioTime.store(endTime, std::memory_order_relaxed);
+    data->audioBeat.store(endBeat, std::memory_order_relaxed);
     data->audioClockValid.store(true, std::memory_order_relaxed);
     data->audioLastNs.store(static_cast<int64_t>(os_gettime_ns()), std::memory_order_relaxed);
     return true;
@@ -3884,14 +4281,16 @@ void recordNodeAudioPerf(const std::chrono::steady_clock::time_point& start, boo
 
 /// Called synchronously on the AudioEngine mixer thread: renders the node graph and adds
 /// its gain/pan-scaled output directly into the shared mix block.
-void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames) {
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames,
+                                 double masterBeat, double masterBpm, bool transportPaused) {
     auto* data = static_cast<NodeGraphSource*>(user);
     if (!data || !mixLeft || !mixRight || frames <= 0) return;
     const int n = std::min(frames, kNodeGraphAudioBlockFrames);
     const bool perfOn = perf::perf().enabled();
     const auto start =
         perfOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const bool produced = renderNodeGraphScratch(data, n);
+    const bool produced =
+        renderNodeGraphScratch(data, n, masterBeat, masterBpm, transportPaused);
     recordNodeAudioPerf(start, produced, data->audioScratchL, data->audioScratchR, n);
     if (produced) logNodeAudioBlockIfRequested(data->audioScratchL, n);
     if (produced && data->audioMixActive.load(std::memory_order_relaxed)) {
@@ -3956,11 +4355,18 @@ void audioThreadMain(NodeGraphSource* data) {
     }
 }
 
+void resetNodeGraphBeatClock(NodeGraphSource* data) {
+    data->audioBeat.store(0.0);
+    data->lastVideoBeat.store(0.0, std::memory_order_relaxed);
+    data->videoBeatValid.store(false, std::memory_order_relaxed);
+}
+
 void nodeRestart(void* p) {
     auto* data = static_cast<NodeGraphSource*>(p);
     if (!data) return;
     data->videoTime.store(0.0);
     data->audioTime.store(0.0);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     data->audioLastNs.store(0);
     resetNodeGraphAudioRuntime(data);
@@ -3990,6 +4396,7 @@ void nodeStop(void* p) {
     }
     data->videoTime.store(0.0);
     data->audioTime.store(0.0);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     resetNodeGraphAudioRuntime(data);
 }
@@ -4008,6 +4415,7 @@ void nodeSetTime(void* p, int64_t milliseconds) {
     const double seconds = static_cast<double>(milliseconds) / 1000.0;
     data->videoTime.store(seconds);
     data->audioTime.store(seconds);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     resetNodeGraphAudioRuntime(data);
 

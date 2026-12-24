@@ -1,0 +1,196 @@
+#pragma once
+
+// Standalone lightweight Direct3D 11 3D renderer used by the RONA Node Editor 3D modules.
+// This module intentionally has no Qt, OBS or NodeGraph dependency so the 3D engine remains
+// an independent, testable subsystem that can be enabled or disabled as a whole.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace rona::engine3d {
+
+struct Color {
+    float r = 1.0f;
+    float g = 1.0f;
+    float b = 1.0f;
+    float a = 1.0f;
+};
+
+enum class MeshShape : int {
+    Box = 0,
+    Sphere = 1,
+    Torus = 2,
+    Plane = 3,
+    Cylinder = 4,
+    Gltf = 5,
+};
+
+struct MeshDesc {
+    MeshShape shape = MeshShape::Sphere;
+    float size = 1.0f;
+    int segments = 24;
+    int rings = 12;
+    /// glTF/GLB source used when shape == Gltf (the loader is cached per file path).
+    std::string assetPath;
+    int meshIndex = 0;
+    int primitiveIndex = 0;
+    /// glTF animation selection: -1 plays the rest pose, otherwise 0-based clip index.
+    int animationIndex = 0;
+    float animationSpeed = 1.0f;
+};
+
+/// RGBA/BGRA texture uploaded to the 3D material. `bgra` points to tightly packed BGRA8
+/// bytes (the in-memory layout of QImage::Format_ARGB32_Premultiplied on little-endian).
+struct TextureDesc {
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    const uint8_t* bgra = nullptr;
+};
+
+struct MaterialDesc {
+    Color baseColor{0.82f, 0.85f, 0.90f, 1.0f};
+    float metallic = 0.1f;
+    float roughness = 0.45f;
+    /// Glow scalar for node materials: adds base color * emission. glTF materials store
+    /// their emissiveFactor separately in emissiveColor.
+    float emission = 0.0f;
+    Color emissiveColor{0.0f, 0.0f, 0.0f, 1.0f};
+    float opacity = 1.0f;
+    bool unlit = false;
+    bool alphaMask = false;
+    float alphaCutoff = 0.5f;
+    bool useTexture = true;
+    TextureDesc texture{};
+    /// Optional per-map 2D textures wired in material3d (override glTF maps).
+    TextureDesc metallicRoughnessTexture{};
+    TextureDesc normalTexture{};
+    TextureDesc occlusionTexture{};
+    TextureDesc emissiveTexture{};
+    /// Embedded glTF material reference. When gltfPath is non-empty the renderer takes the
+    /// PBR textures from that asset (selected by mesh/primitive) while using the factor
+    /// fields above, so nodes can expose, tweak and re-wire glTF materials.
+    std::string gltfPath;
+    int gltfMeshIndex = 0;
+    int gltfPrimitiveIndex = 0;
+    int gltfBaseColorTexture = -1;
+    int gltfMetallicRoughnessTexture = -1;
+    int gltfNormalTexture = -1;
+    int gltfOcclusionTexture = -1;
+    int gltfEmissiveTexture = -1;
+    float gltfNormalScale = 1.0f;
+    float gltfOcclusionStrength = 1.0f;
+};
+
+struct GeometryDesc {
+    MeshDesc mesh{};
+    MaterialDesc material{};
+    /// When true (and mesh.shape == Gltf) the glTF material (base color factor + texture,
+    /// metallic/roughness, alpha) overrides `material`.
+    bool useAssetMaterial = false;
+    float position[3] = {0.0f, 0.0f, 0.0f};
+    float rotationDeg[3] = {0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+};
+
+enum class LightType : int {
+    Directional = 0,
+    Point = 1,
+    Spot = 2,
+    Ambient = 3,
+};
+
+struct LightDesc {
+    LightType type = LightType::Directional;
+    Color color{1.0f, 1.0f, 1.0f, 1.0f};
+    float intensity = 1.5f;
+    float position[3] = {3.0f, 4.0f, 4.0f};
+    float direction[3] = {-0.35f, -1.0f, -0.45f};
+    float range = 12.0f;
+    float coneInnerDeg = 24.0f;
+    float coneOuterDeg = 40.0f;
+};
+
+struct CameraDesc {
+    float position[3] = {0.0f, 0.0f, 4.0f};
+    float target[3] = {0.0f, 0.0f, 0.0f};
+    float fovDeg = 45.0f;
+    float nearZ = 0.1f;
+    float farZ = 100.0f;
+};
+
+struct RenderRequest {
+    int width = 1280;
+    int height = 720;
+    float internalScale = 1.0f;
+    /// Playback clock in seconds for glTF node/skin animations.
+    double time = 0.0;
+    Color clearColor{0.0f, 0.0f, 0.0f, 0.0f};
+    float ambient = 0.0f;
+    float exposure = 1.0f;
+    CameraDesc camera{};
+    std::vector<GeometryDesc> geometries;
+    /// Up to four direct lights; Ambient lights fold into the ambient term.
+    std::vector<LightDesc> lights;
+};
+
+/// Renders the scene off-screen with the standalone D3D11 device and returns tightly packed
+/// premultiplied BGRA8 pixels usable as QImage::Format_ARGB32_Premultiplied. Returns false
+/// when the engine is unavailable (e.g. no D3D11 device). Calls are serialized internally
+/// so the OBS output thread and Node Editor thumbnail previews can both call it safely.
+bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
+            int& outHeight);
+
+/// Reads the embedded glTF material of a mesh primitive into `out` (including its
+/// gltfPath/texture reference) so nodes can expose it as a Material port. Returns false
+/// when the asset, mesh or primitive cannot be loaded.
+bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                       MaterialDesc& out);
+
+/// Human-readable summary of an embedded glTF PBR material (name, factors and which
+/// texture maps are present) used by the Node Editor properties panel.
+struct GltfMaterialInfo {
+    bool valid = false;
+    std::string name;
+    Color baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    float opacity = 1.0f;
+    float metallic = 1.0f;
+    float roughness = 1.0f;
+    Color emissive{0.0f, 0.0f, 0.0f, 1.0f};
+    bool unlit = false;
+    bool alphaMask = false;
+    bool hasBaseColorTexture = false;
+    int baseColorWidth = 0;
+    int baseColorHeight = 0;
+    bool hasMetallicRoughnessTexture = false;
+    int metallicRoughnessWidth = 0;
+    int metallicRoughnessHeight = 0;
+    bool hasNormalTexture = false;
+    int normalWidth = 0;
+    int normalHeight = 0;
+    float normalScale = 1.0f;
+    bool hasOcclusionTexture = false;
+    int occlusionWidth = 0;
+    int occlusionHeight = 0;
+    float occlusionStrength = 1.0f;
+    bool hasEmissiveTexture = false;
+    int emissiveWidth = 0;
+    int emissiveHeight = 0;
+};
+
+bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                           GltfMaterialInfo& out);
+
+/// Lists the animation clips embedded in a glTF/GLB asset (for clip pickers / diagnostics).
+struct GltfAnimationInfo {
+    std::string name;
+    float duration = 0.0f;
+};
+bool queryGltfAnimations(const std::string& assetPath,
+                         std::vector<GltfAnimationInfo>& out);
+
+/// Releases every cached D3D11 resource (device, shaders, mesh buffers, textures).
+void shutdown();
+
+} // namespace rona::engine3d

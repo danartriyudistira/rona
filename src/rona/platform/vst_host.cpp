@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -319,12 +320,17 @@ struct Vst3Event {
     double ppqPosition;
     uint16_t flags;
     uint16_t type; // 0 = kNoteOnEvent, 1 = kNoteOffEvent
-    union {
+    // The real VST3 Event union has 8-byte alignment (pointer payloads such as DataEvent /
+    // ChordEvent) and is therefore placed at offset 24, size 24. Matching it exactly is
+    // required or plug-ins read garbage note data from our input event list.
+    union alignas(8) {
         Vst3NoteOnEvent noteOn;
         Vst3NoteOffEvent noteOff;
-        uint8_t rawPad[32];
+        uint8_t rawPad[24];
+        void* alignPtr;
     };
 };
+static_assert(sizeof(Vst3Event) == 48, "Vst3Event must match the VST3 SDK Event layout");
 
 class Vst3IEventList : public Vst3FUnknown {
 public:
@@ -672,21 +678,67 @@ fs::path utf8ToPath(const std::string& s) {
     return fs::path(QString::fromStdString(s).toStdWString());
 }
 
+bool hasPluginBinaryExtension(const fs::path& p) {
+    std::string ext = pathToUtf8(p.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".vst3" || ext == ".dll";
+}
+
+fs::path findPluginBinaryInDir(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return {};
+    fs::path vst3;
+    fs::path dll;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const fs::path& candidate = entry.path();
+        std::string ext = pathToUtf8(candidate.extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".vst3" && vst3.empty()) vst3 = candidate;
+        else if (ext == ".dll" && dll.empty()) dll = candidate;
+    }
+    if (!vst3.empty()) return vst3;
+    if (!dll.empty()) return dll;
+    return {};
+}
+
 fs::path resolveVstBinaryPath(const fs::path& input) {
     std::error_code ec;
-    if (fs::is_directory(input, ec)) {
-        const fs::path win64 = input / "Contents" / "x86_64-win";
-        if (fs::is_directory(win64, ec)) {
-            for (const auto& entry : fs::directory_iterator(win64, ec)) {
-                if (entry.is_regular_file(ec)) {
-                    const std::string ext = entry.path().extension().string();
-                    if (ext == ".vst3" || ext == ".VST3" || ext == ".dll" || ext == ".DLL")
-                        return entry.path();
-                }
-            }
-        }
+    if (!fs::is_directory(input, ec)) return input;
+    // Standard Windows VST3 bundle: Foo.vst3/Contents/x86_64-win/Foo.vst3 (or .dll).
+    const fs::path win64 = input / "Contents" / "x86_64-win";
+    if (fs::path found = findPluginBinaryInDir(win64); !found.empty()) return found;
+    // Some bundles put the binary directly in the selected folder.
+    if (fs::path found = findPluginBinaryInDir(input); !found.empty()) return found;
+    // Fallback: shallow recursive search for non-standard bundle layouts.
+    for (auto it = fs::recursive_directory_iterator(
+             input, fs::directory_options::skip_permission_denied, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        if (it->is_regular_file(ec) && hasPluginBinaryExtension(it->path())) return it->path();
+        if (it.depth() >= 4) it.disable_recursion_pending();
     }
     return input;
+}
+
+std::string windowsErrorMessage(unsigned long code) {
+    char* buffer = nullptr;
+    const unsigned long flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                FORMAT_MESSAGE_IGNORE_INSERTS;
+    const unsigned long len = FormatMessageA(
+        flags, nullptr, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+        reinterpret_cast<char*>(&buffer), 0, nullptr);
+    std::string msg;
+    if (len && buffer) {
+        msg.assign(buffer, len);
+        while (!msg.empty() && (msg.back() == '\r' || msg.back() == '\n' || msg.back() == ' '))
+            msg.pop_back();
+    }
+    if (buffer) LocalFree(buffer);
+    return msg;
 }
 
 #endif // _WIN32
@@ -718,6 +770,7 @@ struct VstPluginInstance::Impl
     std::array<float*, 16> outPtrs{};
     int numInChannels = 2;
     int numOutChannels = 2;
+    bool hasAudioInput = true;
 
     // Lock-free UI -> Audio parameter edit ring
     struct PendingParamEdit {
@@ -750,6 +803,10 @@ struct VstPluginInstance::Impl
     Vst3IAudioProcessor* vst3Processor = nullptr;
     Vst3IEditController* vst3Controller = nullptr;
     bool vst3SingleComponent = false;
+    bool vst3ComponentInitialized = false;
+    bool vst3ControllerInitialized = false;
+    bool vst3ComponentActive = false;
+    bool vst3Processing = false;
     Vst3IPlugView* vst3View = nullptr;
     Vst3StaticEventList vst3InEvents;
     Vst3StaticEventList vst3OutEvents;
@@ -841,10 +898,14 @@ struct VstPluginInstance::Impl
     }
 
     void allocateBuffers() {
-        const int chIn = std::clamp(numInChannels, 2, 16);
-        const int chOut = std::clamp(numOutChannels, 2, 16);
+        // Always keep two host buffers available for the stereo wiring even when the
+        // plug-in bus is mono; the VST3 bus numChannels field still carries the real count.
+        const int chIn = std::max(2, std::clamp(numInChannels, 1, 16));
+        const int chOut = std::max(2, std::clamp(numOutChannels, 1, 16));
         inBuf.assign(static_cast<size_t>(chIn * maxBlock), 0.0f);
         outBuf.assign(static_cast<size_t>(chOut * maxBlock), 0.0f);
+        inPtrs.fill(nullptr);
+        outPtrs.fill(nullptr);
         for (int c = 0; c < chIn; ++c) inPtrs[static_cast<size_t>(c)] = inBuf.data() + c * maxBlock;
         for (int c = 0; c < chOut; ++c) outPtrs[static_cast<size_t>(c)] = outBuf.data() + c * maxBlock;
     }
@@ -864,19 +925,30 @@ struct VstPluginInstance::Impl
             vst2 = nullptr;
         }
         if (vst3Processor) {
-            vst3Processor->setProcessing(0);
+            if (vst3Processing) {
+                vst3Processor->setProcessing(0);
+                vst3Processing = false;
+            }
             vst3Processor->release();
             vst3Processor = nullptr;
         }
         if (vst3Controller) {
             vst3Controller->setComponentHandler(nullptr);
-            if (!vst3SingleComponent) vst3Controller->terminate();
+            if (vst3ControllerInitialized && !vst3SingleComponent)
+                vst3Controller->terminate();
+            vst3ControllerInitialized = false;
             vst3Controller->release();
             vst3Controller = nullptr;
         }
         if (vst3Component) {
-            vst3Component->setActive(0);
-            vst3Component->terminate();
+            if (vst3ComponentActive) {
+                vst3Component->setActive(0);
+                vst3ComponentActive = false;
+            }
+            if (vst3ComponentInitialized) {
+                vst3Component->terminate();
+                vst3ComponentInitialized = false;
+            }
             vst3Component->release();
             vst3Component = nullptr;
         }
@@ -914,7 +986,8 @@ bool VstPluginInstance::hasEditor() const { return impl_->editorSupported; }
 
 std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& rawPath,
                                                            double sampleRate, int maxBlockSize,
-                                                           std::string* outError) {
+                                                           std::string* outError,
+                                                           const std::string* initialStateBase64) {
 #ifdef _WIN32
     if (rawPath.empty()) {
         if (outError) *outError = "Empty plugin path";
@@ -928,9 +1001,14 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
         return nullptr;
     }
 
-    HMODULE mod = LoadLibraryW(binPath.wstring().c_str());
+    HMODULE mod = LoadLibraryExW(binPath.wstring().c_str(), nullptr,
+                                 LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!mod) {
-        if (outError) *outError = "Windows LoadLibraryW failed for plugin";
+        const unsigned long err = GetLastError();
+        const std::string detail = windowsErrorMessage(err);
+        if (outError)
+            *outError = "LoadLibraryExW failed (" + std::to_string(err) +
+                        (detail.empty() ? "" : ": " + detail) + "): " + pathToUtf8(binPath);
         return nullptr;
     }
 
@@ -957,37 +1035,54 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
         }
 
         const int32_t numClasses = d.vst3Factory->countClasses();
-        int chosenIdx = -1;
+        // Prefer classes that instantiate successfully; some shells export several Audio
+        // Module Classes and only one is the real component.
+        int32_t chosenIdx = -1;
         Vst3PClassInfo chosenInfo{};
+        void* compObj = nullptr;
         for (int32_t i = 0; i < numClasses; ++i) {
             Vst3PClassInfo info{};
-            if (d.vst3Factory->getClassInfo(i, &info) == kVst3ResultOk) {
-                if (std::strcmp(info.category, "Audio Module Class") == 0) {
-                    chosenIdx = i;
-                    chosenInfo = info;
-                    break;
-                }
+            if (d.vst3Factory->getClassInfo(i, &info) != kVst3ResultOk) continue;
+            if (std::strcmp(info.category, "Audio Module Class") != 0) continue;
+            void* candidate = nullptr;
+            if (d.vst3Factory->createInstance(reinterpret_cast<const char*>(info.cid),
+                                              reinterpret_cast<const char*>(kIidIComponent.b),
+                                              &candidate) == kVst3ResultOk &&
+                candidate) {
+                chosenIdx = i;
+                chosenInfo = info;
+                compObj = candidate;
+                break;
             }
         }
-        if (chosenIdx < 0) {
-            if (outError) *outError = "No Audio Module Class found in VST3";
+        if (chosenIdx < 0 || !compObj) {
+            if (outError) *outError = "No instantiable Audio Module Class found in VST3";
             return nullptr;
         }
         if (chosenInfo.name[0] != '\0') d.displayName = chosenInfo.name;
-
-        void* compObj = nullptr;
-        if (d.vst3Factory->createInstance(reinterpret_cast<const char*>(chosenInfo.cid),
-                                          reinterpret_cast<const char*>(kIidIComponent.b),
-                                          &compObj) != kVst3ResultOk ||
-            !compObj) {
-            if (outError) *outError = "VST3 createInstance(IComponent) failed";
-            return nullptr;
-        }
         d.vst3Component = static_cast<Vst3IComponent*>(compObj);
+
+        // getControllerClassId is specified for the Created (pre-initialize) state; create
+        // the separate controller here when available and fall back to querying after
+        // initialize for single-component plug-ins.
+        Vst3Tuid ctrlCid{};
+        bool haveControllerCid = false;
+        if (d.vst3Component->getControllerClassId(ctrlCid) == kVst3ResultOk) {
+            haveControllerCid = true;
+            void* ctrlObj = nullptr;
+            if (d.vst3Factory->createInstance(reinterpret_cast<const char*>(ctrlCid),
+                                              reinterpret_cast<const char*>(kIidIEditController.b),
+                                              &ctrlObj) == kVst3ResultOk &&
+                ctrlObj) {
+                d.vst3Controller = static_cast<Vst3IEditController*>(ctrlObj);
+            }
+        }
+
         if (d.vst3Component->initialize(&d.vst3HostApp) != kVst3ResultOk) {
             if (outError) *outError = "VST3 IComponent::initialize failed";
             return nullptr;
         }
+        d.vst3ComponentInitialized = true;
 
         void* procObj = nullptr;
         if (d.vst3Component->queryInterface(kIidIAudioProcessor.b, &procObj) != kVst3ResultOk ||
@@ -997,22 +1092,32 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
         }
         d.vst3Processor = static_cast<Vst3IAudioProcessor*>(procObj);
 
-        // Obtain IEditController (either directly from IComponent or via controller CID)
-        void* ctrlObj = nullptr;
-        if (d.vst3Component->queryInterface(kIidIEditController.b, &ctrlObj) == kVst3ResultOk &&
-            ctrlObj) {
-            d.vst3Controller = static_cast<Vst3IEditController*>(ctrlObj);
-            d.vst3SingleComponent = true;
-        } else {
-            Vst3Tuid ctrlCid{};
-            if (d.vst3Component->getControllerClassId(ctrlCid) == kVst3ResultOk) {
-                if (d.vst3Factory->createInstance(reinterpret_cast<const char*>(ctrlCid),
-                                                  reinterpret_cast<const char*>(kIidIEditController.b),
-                                                  &ctrlObj) == kVst3ResultOk &&
+        if (!d.vst3Controller) {
+            void* ctrlObj = nullptr;
+            if (d.vst3Component->queryInterface(kIidIEditController.b, &ctrlObj) ==
+                    kVst3ResultOk &&
+                ctrlObj) {
+                d.vst3Controller = static_cast<Vst3IEditController*>(ctrlObj);
+                d.vst3SingleComponent = true;
+            } else if (!haveControllerCid &&
+                       d.vst3Component->getControllerClassId(ctrlCid) == kVst3ResultOk) {
+                if (d.vst3Factory->createInstance(
+                        reinterpret_cast<const char*>(ctrlCid),
+                        reinterpret_cast<const char*>(kIidIEditController.b), &ctrlObj) ==
+                        kVst3ResultOk &&
                     ctrlObj) {
                     d.vst3Controller = static_cast<Vst3IEditController*>(ctrlObj);
-                    d.vst3Controller->initialize(&d.vst3HostApp);
                 }
+            }
+        }
+        if (d.vst3Controller && !d.vst3SingleComponent) {
+            if (d.vst3Controller->initialize(&d.vst3HostApp) == kVst3ResultOk) {
+                d.vst3ControllerInitialized = true;
+            } else {
+                std::fprintf(stderr, "rona-vst: VST3 controller initialize failed: %s\n",
+                             pathToUtf8(binPath).c_str());
+                d.vst3Controller->release();
+                d.vst3Controller = nullptr;
             }
         }
 
@@ -1043,40 +1148,87 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
             }
         }
 
-        // Activate main audio & event buses
+        // Restore saved state BEFORE activation/processing (some VST3 plug-ins reject or
+        // ignore setState once active).
+        if (initialStateBase64 && !initialStateBase64->empty()) {
+            const QByteArray decoded = QByteArray::fromBase64(
+                QByteArray::fromStdString(*initialStateBase64));
+            if (!decoded.isEmpty()) {
+                Vst3MemStream restoreStream;
+                restoreStream.data.assign(
+                    reinterpret_cast<const uint8_t*>(decoded.constData()),
+                    reinterpret_cast<const uint8_t*>(decoded.constData()) + decoded.size());
+                if (d.vst3Component->setState(&restoreStream) == kVst3ResultOk &&
+                    d.vst3Controller) {
+                    restoreStream.pos = 0;
+                    d.vst3Controller->setComponentState(&restoreStream);
+                }
+            }
+        }
+
+        // Bus setup: query actual counts, try a stereo main-bus arrangement when there is
+        // at most one input/output bus, then re-read the effective channel counts before
+        // activating buses and starting processing.
+        int32_t audioIns = d.vst3Component->getBusCount(0, 0);
+        int32_t audioOuts = d.vst3Component->getBusCount(0, 1);
         const int32_t eventIns = d.vst3Component->getBusCount(1, 0);
-        const int32_t audioIns = d.vst3Component->getBusCount(0, 0);
-        const int32_t audioOuts = d.vst3Component->getBusCount(0, 1);
+        d.hasAudioInput = audioIns > 0;
         d.isSynth = (eventIns > 0 && audioOuts > 0);
 
+        int inChannels = 2;
+        int outChannels = 2;
         if (audioIns > 0) {
             Vst3BusInfo bi{};
             if (d.vst3Component->getBusInfo(0, 0, 0, bi) == kVst3ResultOk)
-                d.numInChannels = std::clamp(bi.channelCount, 2, 16);
-            d.vst3Component->activateBus(0, 0, 0, 1);
+                inChannels = std::clamp(bi.channelCount, 1, 16);
         }
         if (audioOuts > 0) {
             Vst3BusInfo bo{};
             if (d.vst3Component->getBusInfo(0, 1, 0, bo) == kVst3ResultOk)
-                d.numOutChannels = std::clamp(bo.channelCount, 2, 16);
+                outChannels = std::clamp(bo.channelCount, 1, 16);
+        }
+        uint64_t stereoArr = 0x3ULL; // SpeakerArr::kStereo
+        if (audioIns <= 1 && audioOuts <= 1) {
+            if (audioIns > 0 && audioOuts > 0)
+                d.vst3Processor->setBusArrangements(&stereoArr, 1, &stereoArr, 1);
+            else if (audioOuts > 0)
+                d.vst3Processor->setBusArrangements(nullptr, 0, &stereoArr, 1);
+        }
+        // Re-read counts: plug-ins may accept/adapt/refuse the requested arrangement.
+        if (audioIns > 0) {
+            Vst3BusInfo bi{};
+            if (d.vst3Component->getBusInfo(0, 0, 0, bi) == kVst3ResultOk && bi.channelCount > 0)
+                inChannels = std::clamp(bi.channelCount, 1, 16);
+            d.vst3Component->activateBus(0, 0, 0, 1);
+        }
+        if (audioOuts > 0) {
+            Vst3BusInfo bo{};
+            if (d.vst3Component->getBusInfo(0, 1, 0, bo) == kVst3ResultOk && bo.channelCount > 0)
+                outChannels = std::clamp(bo.channelCount, 1, 16);
             d.vst3Component->activateBus(0, 1, 0, 1);
         }
         if (eventIns > 0) d.vst3Component->activateBus(1, 0, 0, 1);
-
-        uint64_t stereoArr = 0x3ULL; // SpeakerArr::kStereo
-        if (audioIns > 0 && audioOuts > 0)
-            d.vst3Processor->setBusArrangements(&stereoArr, 1, &stereoArr, 1);
-        else if (audioOuts > 0)
-            d.vst3Processor->setBusArrangements(nullptr, 0, &stereoArr, 1);
+        d.numInChannels = inChannels;
+        d.numOutChannels = outChannels;
 
         Vst3ProcessSetup setup{};
         setup.processMode = 0;        // kRealtime
         setup.symbolicSampleSize = 0; // kSample32
         setup.maxSamplesPerBlock = d.maxBlock;
         setup.sampleRate = d.sr;
-        d.vst3Processor->setupProcessing(setup);
-        d.vst3Component->setActive(1);
+        const Vst3Result setupRes = d.vst3Processor->setupProcessing(setup);
+        if (setupRes != kVst3ResultOk) {
+            if (outError) *outError = "VST3 setupProcessing failed";
+            return nullptr;
+        }
+        const Vst3Result activeRes = d.vst3Component->setActive(1);
+        if (activeRes != kVst3ResultOk) {
+            if (outError) *outError = "VST3 setActive failed";
+            return nullptr;
+        }
+        d.vst3ComponentActive = true;
         d.vst3Processor->setProcessing(1);
+        d.vst3Processing = true;
 
         d.isVst3Plugin = true;
         d.allocateBuffers();
@@ -1115,6 +1267,15 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
     char nameBuf[128]{};
     if (fx->dispatcher(fx, kEffGetEffectName, 0, 0, nameBuf, 0.0f) && nameBuf[0] != '\0') {
         d.displayName = nameBuf;
+    }
+    if (initialStateBase64 && !initialStateBase64->empty() &&
+        (fx->flags & kEffFlagsProgramChunks)) {
+        const QByteArray decoded =
+            QByteArray::fromBase64(QByteArray::fromStdString(*initialStateBase64));
+        if (!decoded.isEmpty()) {
+            fx->dispatcher(fx, kEffSetChunk, 0, decoded.size(),
+                           const_cast<char*>(decoded.constData()), 0.0f);
+        }
     }
     fx->dispatcher(fx, kEffMainsChanged, 0, 1, nullptr, 0.0f);
     fx->dispatcher(fx, kEffStartProcess, 0, 0, nullptr, 0.0f);
@@ -1239,7 +1400,7 @@ void VstPluginInstance::processAudio(const float* inL, const float* inR, float* 
         data.processMode = 0;
         data.symbolicSampleSize = 0;
         data.numSamples = n;
-        data.numInputs = d.vst3Component->getBusCount(0, 0) > 0 ? 1 : 0;
+        data.numInputs = d.hasAudioInput ? 1 : 0;
         data.numOutputs = 1;
         data.inputs = data.numInputs > 0 ? &inBus : nullptr;
         data.outputs = &outBus;
@@ -1578,11 +1739,15 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
 
     sCached.clear();
 #ifdef _WIN32
-    const std::vector<std::pair<fs::path, bool>> searchDirs = {
+    std::vector<std::pair<fs::path, bool>> searchDirs = {
         {fs::path("C:/Program Files/Common Files/VST3"), true},
+        {fs::path("C:/Program Files/Common Files/Steinberg/VST3"), true},
         {fs::path("C:/Program Files/VSTPlugins"), false},
         {fs::path("C:/Program Files/Steinberg/VSTPlugins"), false},
     };
+    if (const char* appData = std::getenv("APPDATA"); appData && *appData) {
+        searchDirs.emplace_back(fs::path(appData) / "VST3", true);
+    }
 
     for (const auto& [dir, vst3Dir] : searchDirs) {
         std::error_code ec;

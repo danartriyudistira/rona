@@ -1,4 +1,5 @@
 #include "rona/platform/preferences.h"
+#include "nodes/core/node_graph.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -84,7 +85,11 @@ void Preferences::load() {
                 video.spoutEnabled = spout->get<bool>();
             if (const std::string name = jsonString(*it, "spoutSenderName"); !name.empty())
                 video.spoutSenderName = name;
+            if (const auto enable3d = it->find("enable3D");
+                enable3d != it->end() && enable3d->is_boolean())
+                video.enable3D = enable3d->get<bool>();
         }
+        rona::core::setEngine3DEnabled(video.enable3D);
         if (const auto it = root.find("resolume"); it != root.end() && it->is_object()) {
             if (const std::string savedHost = jsonString(*it, "host"); !savedHost.empty())
                 resolume.host = savedHost;
@@ -143,6 +148,7 @@ bool Preferences::save() const {
     videoJson["spoutEnabled"] = video.spoutEnabled;
     videoJson["spoutSenderName"] =
         video.spoutSenderName.empty() ? std::string("Rona Output") : video.spoutSenderName;
+    videoJson["enable3D"] = video.enable3D;
     root["video"] = std::move(videoJson);
     nlohmann::json resolumeJson = nlohmann::json::object();
     resolumeJson["host"] = resolume.host.empty() ? std::string("127.0.0.1") : resolume.host;

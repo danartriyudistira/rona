@@ -63,6 +63,7 @@ QColor kindColor(const QString& kind) {
     if (kind == QStringLiteral("CAM")) return ui::themedColor("#FF6961");
     if (kind == QStringLiteral("SYP")) return ui::themedColor("#5E5CE6");
     if (kind == QStringLiteral("RTR")) return ui::themedColor("#30D158");
+    if (kind == QStringLiteral("RND")) return ui::themedColor("#80FFD2");
     return ui::themedColor("#C8C8C8");
 }
 

@@ -32,6 +32,7 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   transform, effect).
 - **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` (clip hasil konversi)
   atau `Open Node Editor...` (clip Nodes).
+  Double-click thumbnail cell yang memiliki node/clip graph juga membuka Node Editor.
 - **Browser Sources / Effects / Files:** panel kanan untuk menambah source, efek, dan file
   media.
 
@@ -78,6 +79,118 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
   tetap berlaku di dalam window loop.
 - Tombol Duration `/2` dan `x2` pada clip biasa mengubah speed (2x / 0.5x) tanpa memotong trim; pada clip Warp tombol ini nonaktif karena tempo dikunci ke BPM proyek.
 
+## 3D Engine di Node Editor (PBR Lite)
+
+RONA memiliki engine 3D Direct3D 11 mandiri (`rona-engine3d`) untuk modul 3D di Node Editor.
+Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D Engine
+(Node Editor 3D modules)**:
+
+- Saat **aktif**, kategori **3D** muncul di palette Node Editor dan node `render3d`
+  merender scene dengan PBR-lite + hingga 4 direct light.
+- Saat **nonaktif**, modul 3D disembunyikan dari palette (termasuk daftar Recent), drag-drop
+  `.glb/.gltf` dan template 3D tidak menambah node, `gltf_mesh` tidak memuat file, dan
+  `render3d` menjadi transparan; graph lama yang berisi node 3D tetap aman dibuka dan bisa
+  diaktifkan lagi.
+
+Modul 3D yang tersedia untuk tahap primitif ini:
+
+- `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
+- `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
+  external image, PBR map, node hierarchy). Semua node instance dari mesh yang dipilih
+  dirender dengan transform hierarki masing-masing. `Animation Clip` memilih animasi glTF
+  (0 = clip pertama, -1 = rest pose) dan `Animation Speed` mengatur kecepatan playback
+  (clock clip komposisi); animasi node TRS (`LINEAR`, `STEP`, `CUBICSPLINE`), skinning
+  (`JOINTS_0`/`WEIGHTS_0`), dan morph targets (`weights`) didukung. Slider material
+  langsung di node glTF: **Base Color Tint**, **Metallic**, **Roughness**, **Emission**,
+  **Opacity**, **Normal Strength**, **Occlusion Strength**, **Use Texture**. Nilai
+  default-nya netral (mewarisi nilai glTF); ubah slider untuk override. Drag-drop file
+  `.glb`/`.gltf` ke kanvas Node Editor untuk membuat node ini otomatis, atau pilih lewat
+  tombol **Choose glTF/GLB...** di panel properti node. `Mesh Index` / `Primitive Index`
+  tidak ditampilkan di UI (default mesh/primitive pertama; nilai lama di graph tetap
+  dibaca). Panel properti juga menampilkan dropdown **Clip** berisi nama dan durasi
+  animasi yang ada di file; jika file tidak punya animasi (export statis), panel
+  menampilkan peringatan **No animation clips in this file**. Material bersifat opt-in:
+  output `material` dari node ini harus
+  disambungkan ke `geo3d.material` (langsung, atau lewat `material3d.base` untuk override)
+  agar material/texture glTF dipakai. Jika `geo3d.material` tidak disambung, object memakai
+  material netral default tanpa texture glTF. Path kosong/tidak ditemukan ditandai badge
+  error di node. Panel properti node menampilkan ringkasan **PBR Material (glTF)**: nama
+  material, base color, metallic/roughness, emissive, serta status dan resolusi kelima map
+  PBR (base color, metallic-roughness, normal, occlusion, emissive). Ringkasan yang sama
+  juga muncul di panel `3D Material` saat input `base` tersambung ke node glTF.
+
+Mengeluarkan material dari glTF/GLB:
+
+- Node `3D glTF / GLB Mesh` punya dua output: `out` (Mesh) dan `material` (Material).
+  Output `material` membawa material embedded glTF (base color factor + texture,
+  metallic, roughness, emissive, alpha/unlit) sesuai `Mesh Index` / `Primitive Index`.
+- Sambungkan `material` langsung ke `geo3d.material` untuk memakai material asli glTF.
+- Untuk mengubah sebagian nilainya, sambungkan `material` ke `material3d.base`, centang
+  `Override ...` untuk field yang ingin diubah, lalu `material3d.out ? geo3d.material`.
+- `3D Material` ? base color, metallic, roughness, emission, opacity, normal scale,
+  occlusion strength, unlit, plus input texture PBR:
+  - `texture` ? base color map
+  - `metallic_roughness` ? map PBR (G = roughness, B = metallic)
+  - `normal` ? normal map tangent-space
+  - `occlusion` ? occlusion map
+  - `emissive` ? emissive map
+  Semua input texture menerima output node 2D seperti `checker`, `gradient`, `image`,
+  `media.video`. Input `base` menerima Material lain (mis. material glTF): semua field
+  termasuk map diwarisi dari `base`, lalu tiap field hanya dioverride jika checkbox
+  `Override ...` dicentang. Texture input yang disambung menggantikan map `base` yang
+  sesuai; texture Input `normal`/`occlusion` memakai `Normal Strength`/`Occlusion
+  Strength`.
+- `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
+- `3D Camera` ? posisi, target, FOV, near/far.
+- `3D Light` ? directional, point, spot, ambient; color + intensity.
+- `3D Render` (`render3d`) ? input `geo1..geo4`, `light1..light4`, `camera`; output
+  `Texture` dengan background transparan (`clear_alpha`) agar bisa masuk ke node `blend`.
+  Pencahayaan sepenuhnya opt-in: tanpa `light1..light4` dan dengan `Ambient` = 0 (default)
+  scene gelap; sambungkan minimal satu `light3d` (directional/point/spot) atau node
+  `light3d` tipe `ambient`, atau naikkan parameter `Ambient` pada `render3d`.
+
+Workflow dasar:
+
+```text
+mesh_primitive ? geo3d ??
+material3d (dari checker/image) ? geo3d ?? render3d ? blend ? output
+camera3d ? render3d                     ?
+light3d ? render3d light1..4 ????????????
+```
+
+Template siap pakai: di Node Editor pilih **Templates ? ? Basic 3D Scene (PBR Lite + Blend)**.
+Gunakan **Render Scale** pada `render3d` (0.25?1.0) untuk menurunkan biaya GPU/readback di
+mesin hemat daya. Semua parameter Float (rotasi, FOV, intensity, metallic, dll.) dapat
+dimodulasi oleh node audio/LFO seperti node visual lain. Thumbnail kartu `render3d` (dan
+node hilir seperti `blend`/`output`) ikut merender scene 3D di dalam Node Editor; node
+deskriptor (`mesh_primitive`, `gltf_mesh`, `material3d`, `geo3d`, `camera3d`, `light3d`)
+hanya membawa data lewat port.
+
+PBR-lite sekarang men-sample map glTF: base color texture, metallic-roughness
+(G = roughness, B = metallic), normal map tangent-space (konvensi OpenGL +Y), occlusion
+map (R, dengan occlusion strength), emissive factor + emissive texture, alpha/opacity,
+unlit, dan alphaMode MASK/cutoff. Material3d dengan `base` glTF tetap mewarisi map
+tersebut; texture yang disambung ke input `texture` hanya menggantikan base color map.
+Mesh glTF tanpa `NORMAL` memakai flat normal. Batasan yang tersisa: KHR_texture_transform
+dan lebih dari 4 bobot skinning per vertex belum ditangani.
+
+Animasi di preview Node Editor: aktifkan **Options ? live node previews**; graph yang
+time-dependent (termasuk animasi glTF 3D) terus berjalan selama preview aktif meskipun
+opsi dekoratif *Disable card animations* dicentang. Animasi di output komposisi selalu
+berjalan mengikuti clock clip.
+
+Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
+
+## MIDI Clip Editor: seleksi & pindah note
+
+- **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode
+  Draw maupun Select; di mode Draw klik tanpa drag tetap menaruh note).
+- **Alt + Click pada tombol piano** (kolom hitam/putih di kiri) memilih semua note dengan
+  pitch tersebut. Tambahkan `Shift` untuk menambah ke seleksi yang ada.
+- **Tombol panah** menggerakkan note terpilih: `Kiri/Kanan` menggeser per langkah grid,
+  `Atas/Bawah` transpose 1 semitone, `Shift+Atas/Bawah` transpose 1 oktaf, `Alt` memakai
+  langkah 1/4 grid, `Delete` menghapus note terpilih.
+
 ## Convert to Node & Node Editor
 
 1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:
@@ -92,6 +205,58 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
    di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
 5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
+
+### Opsi tampilan & performa Node Editor
+
+Tombol **Options ?** di pojok kiri bawah kanvas membuka popup checkbox untuk menyesuaikan
+tampilan editor sesuai kebutuhan tanpa mengubah graph:
+
+- **Hide cables while dragging nodes** ? sembunyikan kabel statis saat node dipindah;
+  kabel digambar ulang saat mouse dilepas. Kabel bantu saat menarik kabel baru tetap muncul.
+- **Disable live node previews** ? matikan thumbnail node ber-flag `V` dan timer preview.
+- **Disable card animations** ? kartu audio/sequencer berhenti beranimasi; preview hanya
+  diperbarui saat graph berubah.
+- **Labels only on hover/selected** ? label port hanya tampil pada node yang dipilih/di-hover.
+- **Show grid** ? tampilkan/sembunyikan grid kanvas.
+- **Compact cards** ? kartu node diringkas ke tinggi minimum port.
+- **Reset to defaults** ? kembalikan semua opsi ke default.
+
+Default awal: **Hide cables while dragging nodes**, **Disable live node previews**,
+**Disable card animations**, **Show grid**, dan **Compact cards** aktif; **Labels only on
+hover/selected** nonaktif.
+
+Semua opsi disimpan sebagai preferensi global Node Editor (`QSettings`), bukan di file
+`.rona`, dan tidak memicu rebuild/source update graph.
+
+### Container Node (sub-graph / nested Container COMP)
+
+Node **Container** (kategori Utility) menyimpan graph node & wire internal di dalam satu
+node, mirip Container COMP. Container memiliki batas/ukuran sendiri (`x`, `y`, `width`,
+`height`), bisa di-collapse/expand lewat chevron header atau menu klik kanan, dan
+mendukung flag **B** (bypass), **V** (view preview), dan **L** (lock) seperti node lain.
+
+- **Membuat Container:** tambahkan node `Container` dari palette (`Tab` / double-click
+  kanvas kosong) atau tombol Add di toolbar Node Editor.
+- **Masuk ke dalam Container:**
+  - scroll-zoom ke arah node Container sampai zoom tinggi (>= 2x), atau
+  - double-click node Container, atau
+  - klik kanan node -> **Enter Container**, atau tombol **Enter** di panel properti.
+- **Navigasi level:** breadcrumb `Root / Container_A / ...` tampil di kiri atas kanvas.
+  Klik segmen breadcrumb untuk kembali ke level tersebut. `Esc` atau klik kanan kanvas
+  lalu **Exit Container (Up)** juga keluar satu level. ID node di level lain tidak berubah.
+- **Exposed In/Out Ports:** pilih node Container di level luar, lalu buka panel properti:
+  klik **+ Add Input Port** / **+ Add Output Port**, beri nama, dan pilih target node+port
+  internal lewat combo. Port input meneruskan wire luar ke port input child yang dipilih;
+  port output mengekspor output child yang dipilih ke wire luar. Mapping yang belum
+  lengkap ditandai peringatan di panel dan ditolak saat wire dihubungkan.
+- **Interaksi kanvas:** drag header/kartu memindahkan Container beserta socket dan wire
+  yang terhubung; resize dari sudut kanan bawah; collapse menyisakan header ringkas.
+  Klik vs drag dipisahkan sehingga tidak bentrok dengan pan, marquee, atau wire drag.
+- **Preview:** aktifkan flag **V** pada Container untuk menampilkan preview dari exposed
+  output pertama (atau node Output internal jika ada).
+- **Penyimpanan `.rona`:** hierarki Container, exposed port, bounds, collapse, dan state
+  bypass/aktif disimpan di data node Container dan ikut round-trip saat project dibuka
+  ulang. Menghapus Container atau reload graph membersihkan cache/preview seluruh child.
 
 ## Convert to HAP (disarankan untuk trim/warp/reverse)
 
@@ -146,6 +311,8 @@ Catatan:
 | Node Editor: copy/cut/paste/duplicate | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` |
 | Node Editor: nudge node | Panah (1 px), `Shift+Panah` (10 px) |
 | Node Editor: frame all / selected | `F` / `H` |
+| Node Editor: masuk Container | scroll-zoom di atas node, double-click, atau klik kanan -> Enter Container |
+| Node Editor: keluar Container | klik breadcrumb, `Esc`, atau klik kanan -> Exit Container (Up) |
 
 ## Privasi & layanan lokal
 

@@ -321,7 +321,8 @@ private:
     void syncResolumeLink(bool force = false);
     void refreshResolumeUi();
     bool applyDashboardEditorConfig(const core::json& configValue, std::string* error);
-    void syncLayerToTransport(int layer);
+    void syncLayerToTransport(int layer, double beatOverride = -1.0, bool announce = true);
+    void resyncTransportAndLayers();
     void showLayerAutopilotMenu(int layer, const QPoint& globalPos);
     void ensureProxyForClip(uint64_t clipId, const std::string& path);
     void ensureProxyForLastClip(const std::string& path);
@@ -446,7 +447,11 @@ private:
     double statusNoticeUntil_ = 0.0;
     QTimer* timer_ = nullptr;
     QTimer* inspectorRebuildTimer_ = nullptr;
+    QTimer* tempoJogTimer_ = nullptr;
     QElapsedTimer elapsed_;
+    QElapsedTimer tempoJogClock_;
+    double tempoJogSavedBpm_ = 120.0;
+    int tempoJogDirection_ = 0;
     double time_ = 0.0;
     double lastTick_ = 0.0;
     std::vector<std::optional<size_t>> errorColumn_;

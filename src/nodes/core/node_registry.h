@@ -41,6 +41,7 @@ private:
 // Built-in node spec module registrars (implemented in nodes/modules/...).
 void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out);
 void registerVisualFxNodeSpecs(std::vector<NodeTypeSpec>& out);
+void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out);
 void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out);
 void registerAudioInstrumentNodeSpecs(std::vector<NodeTypeSpec>& out);
 void registerAudioFxNodeSpecs(std::vector<NodeTypeSpec>& out);

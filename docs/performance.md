@@ -266,3 +266,53 @@ Sisa catatan:
 - Prioritas lanjutan: optimasi `comp` untuk graph node visual non-hidden (mis. metaballs /
   voronoi / parametric_3d), guard UI tick spikes saat rebuild inspector, dan ramp-up audio
   callback jitter.
+
+
+## 7. Sinkronisasi template AV dengan BPM master & metronome
+
+Semua jalur waktu musikal kini mengacu ke satu master beat yang dihitung di thread audio
+48 kHz:
+
+- `AudioEngine` menyimpan `transportBeat_` per blok audio dan menerbitkannya ke UI
+  (`transportBeat()`). Metronome (`renderTransportMetronome`) dan semua producer node graph
+  menerima `blockStartBeat`, `masterBpm`, dan `transportPaused` yang sama pada blok yang sama,
+  sehingga click metronome dan event audio template AV jatuh pada sampel yang sama.
+- Click metronome berada di beat bulat `0, 1, 2, 3, ...` (beat 0 dan tiap 4 beat diaksen),
+  dilacak dalam satuan beat (`nextClickBeat_`) agar perubahan tempo tidak menggeser click.
+- Thread video node graph mengikuti `audioBeat` dan mengintegrasikan waktu visual dari delta
+  beat (`nodeTick`), jadi perubahan BPM tetap kontinu secara fase. Pause global membekukan
+  master beat dan semua template.
+- `MainWindow::tick()` menyalin `transportBeat()` ke `clock_` UI (fallback `clock_.advance`
+  hanya bila audio engine tidak berjalan) dan mendorong tempo + status pause ke engine tiap
+  tick, sehingga buka project / undo / restore BPM tidak meninggalkan tempo lama.
+- `LayerSynthEngine` menerima `masterBeat` dan `transportPaused` yang sama pada setiap blok
+  dari `AudioEngine::renderScene`; master beat layer tidak lagi berjalan sendiri dan tidak
+  lagi di-reset ke 0 oleh clip DAW pertama. Clip MIDI/DAW yang di-trigger di-phase-lock ke
+  master beat (`fmod(masterBeat, loopLen)`), sehingga grid clip, click metronome, dan event
+  audio node graph selalu sefase.
+- Tombol **RESYNC** memanggil `AudioEngine::resyncTransport(0)` + hard-resync layer synth:
+  master beat, anchor click metronome, seluruh layer aktif (MIDI/DAW phase, media cue/In,
+  restart source node graph), dan `clock_` UI serentak mulai dari beat 0 pada blok audio
+  berikutnya. Queue launch yang belum jatuh dibatalkan agar tidak memakai batas beat lama.
+
+Audit template AV (`src/extensions/source/source_catalog.cpp`):
+
+| Family | Sumber grid | Perbaikan / status |
+|---|---|---|
+| `drum_visual` | 16n (240 tick), swing 0 (preset gamelan sengaja bergaya swing) | Event NoteOn tepat di grid |
+| `euclidean_drums` | Ring 16/16/12/8 step per bar | Event tepat di grid ring masing-masing |
+| `euclidean_gamelan` | Ring 16/12/8/10 + chorder strum 24 tick | Event dan strum tepat grid |
+| `acid_tunnel` | M185 16n + note echo 8nt | `note_echo.humanize = 0` agar echo tidak jitter |
+| `wavetable_bass` | Sequencer 16n + ratchet | `micro_timing = 0` menghapus offset acak |
+| `bassline_generator` | Loop 1 bar di beat 0 | Visual spiral kini dimodulasi `bass.mod` ke `thickness`/`angle` |
+| `physics_plucks` | Bouncing balls step 16 tick di grid beat + cycle pre-roll | Integrasi fisika tidak lagi meleset di batas blok; cycle 4 bar mulai tepat di beat 0 |
+| `arp_superformula` | M185 8n -> chorder -> arpeggiator 16n | Event tepat grid |
+
+Verifikasi:
+
+- `rona-tests`: **6760 assertion / 132 test case lulus**, termasuk uji phase cycle Bouncing
+  Balls (blok 47 tick vs mulai tengah cycle) dan uji template.
+- Perekaman log event MIDI semua 8 template pada transport 120 BPM: seluruh NoteOn berada
+  tepat di grid tick yang diharapkan; penempatan sampel dalam blok <= 0.21 ms.
+- Live benchmark demo HAP tetap **PASS** (60.1 fps, `frame` p95 18.31 ms, `audio` p95 1.03 ms,
+  `xrun` 0).
