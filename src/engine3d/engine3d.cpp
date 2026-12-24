@@ -1800,6 +1800,28 @@ bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int prim
 #endif
 }
 
+bool queryGltfAnimations(const std::string& assetPath,
+                         std::vector<GltfAnimationInfo>& out) {
+#if defined(_WIN32)
+    out.clear();
+    auto asset = getGltfAsset(assetPath);
+    if (!asset || !asset->ok) return false;
+    out.reserve(asset->animations.size());
+    for (size_t i = 0; i < asset->animations.size(); ++i) {
+        const GltfAnimation& a = asset->animations[i];
+        GltfAnimationInfo info;
+        info.name = a.name.empty() ? ("Animation " + std::to_string(i)) : a.name;
+        info.duration = a.duration;
+        out.push_back(std::move(info));
+    }
+    return true;
+#else
+    (void)assetPath;
+    (void)out;
+    return false;
+#endif
+}
+
 void shutdown() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(renderMutex());

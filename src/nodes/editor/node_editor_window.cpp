@@ -7821,6 +7821,8 @@ void NodeEditorWindow::refreshNodePanel() {
             }
         }
         const core::json& params = node->params;
+        // glTF animation clip uses its own named combo box below instead of a raw float row.
+        if (node->type == "gltf_mesh" && param.key == "animation") continue;
         // Every row can be pinned: pinned parameters appear in the clip panel as sliders
         // with the full modulation drawer.
         auto* label = new QWidget(this);
@@ -8106,6 +8108,67 @@ void NodeEditorWindow::refreshNodePanel() {
 #endif
     };
 
+    auto appendGltfAnimationInfo = [&](const core::NodeGraphNode& src) {
+#if defined(RONA_HAVE_3D)
+        if (!core::engine3DEnabled()) return;
+        QString p;
+        if (const auto it = src.params.find("path");
+            it != src.params.end() && it->is_string())
+            p = QString::fromStdString(it->get<std::string>());
+        if (p.isEmpty() || !QFileInfo::exists(p)) return;
+        std::vector<rona::engine3d::GltfAnimationInfo> clips;
+        if (!rona::engine3d::queryGltfAnimations(p.toStdString(), clips)) return;
+        auto* header = new QLabel(QStringLiteral("Animations (glTF)"), this);
+        ui::applyStoredStyle(header, QStringLiteral("color:#5CE1FF;font-size:10px;"));
+        paramForm_->addRow(QString(), header);
+        if (clips.empty()) {
+            auto* none = new QLabel(
+                QStringLiteral("No animation clips in this file (static export)"), this);
+            ui::applyStoredStyle(none, QStringLiteral("color:#FFB86B;font-size:10px;"));
+            none->setWordWrap(true);
+            paramForm_->addRow(QString(), none);
+            return;
+        }
+        int currentClip = 0;
+        if (const auto it = src.params.find("animation");
+            it != src.params.end() && it->is_number())
+            currentClip = static_cast<int>(std::lround(it->get<double>()));
+        auto* clipCombo = new QComboBox(this);
+        clipCombo->setObjectName(QStringLiteral("param_gltf_animation_combo"));
+        ui::applyStoredStyle(clipCombo, QStringLiteral(
+            "QComboBox{background:#1B1C1D;color:#D8D8D8;border:1px solid #343638;"
+            "padding:2px 6px;font-size:11px;}"
+            "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;"
+            "selection-background-color:#2A4A47;}"));
+        clipCombo->addItem(QStringLiteral("Rest Pose (-1)"), -1);
+        int selectedIndex = 0;
+        for (size_t i = 0; i < clips.size(); ++i) {
+            const QString label = QStringLiteral("%1  %2  (%3s)")
+                                      .arg(i)
+                                      .arg(QString::fromStdString(clips[i].name))
+                                      .arg(clips[i].duration, 0, 'f', 2);
+            clipCombo->addItem(label, static_cast<int>(i));
+            if (static_cast<int>(i) == currentClip)
+                selectedIndex = static_cast<int>(i) + 1;
+        }
+        clipCombo->setCurrentIndex(selectedIndex);
+        connect(clipCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this, id = node->id, clipCombo](int index) {
+                    if (index < 0) return;
+                    core::NodeGraphNode* target = canvas_->graph().findNode(id);
+                    if (!target) return;
+                    const int clip = clipCombo->itemData(index).toInt();
+                    target->params["animation"] = static_cast<double>(clip);
+                    canvas_->notify();
+                });
+        paramForm_->addRow(QStringLiteral("Clip"), clipCombo);
+        auto* count = new QLabel(
+            QStringLiteral("%1 clip(s) embedded in file").arg(clips.size()), this);
+        ui::applyStoredStyle(count, QStringLiteral("color:#8E8E93;font-size:10px;"));
+        paramForm_->addRow(QString(), count);
+#endif
+    };
+
     if (node->type == "gltf_mesh") {
         QString path;
         if (const auto it = node->params.find("path");
@@ -8136,6 +8199,7 @@ void NodeEditorWindow::refreshNodePanel() {
         name->setWordWrap(true);
         paramForm_->addRow(QString(), name);
         appendGltfPbrInfo(*node, QStringLiteral("PBR Material (glTF)"));
+        appendGltfAnimationInfo(*node);
     }
 
     if (node->type == "material3d") {

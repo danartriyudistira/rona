@@ -107,7 +107,10 @@ Modul 3D yang tersedia untuk tahap primitif ini:
   `.glb`/`.gltf` ke kanvas Node Editor untuk membuat node ini otomatis, atau pilih lewat
   tombol **Choose glTF/GLB...** di panel properti node. `Mesh Index` / `Primitive Index`
   tidak ditampilkan di UI (default mesh/primitive pertama; nilai lama di graph tetap
-  dibaca). Material bersifat opt-in: output `material` dari node ini harus
+  dibaca). Panel properti juga menampilkan dropdown **Clip** berisi nama dan durasi
+  animasi yang ada di file; jika file tidak punya animasi (export statis), panel
+  menampilkan peringatan **No animation clips in this file**. Material bersifat opt-in:
+  output `material` dari node ini harus
   disambungkan ke `geo3d.material` (langsung, atau lewat `material3d.base` untuk override)
   agar material/texture glTF dipakai. Jika `geo3d.material` tidak disambung, object memakai
   material netral default tanpa texture glTF. Path kosong/tidak ditemukan ditandai badge

@@ -182,6 +182,14 @@ struct GltfMaterialInfo {
 bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int primitiveIndex,
                            GltfMaterialInfo& out);
 
+/// Lists the animation clips embedded in a glTF/GLB asset (for clip pickers / diagnostics).
+struct GltfAnimationInfo {
+    std::string name;
+    float duration = 0.0f;
+};
+bool queryGltfAnimations(const std::string& assetPath,
+                         std::vector<GltfAnimationInfo>& out);
+
 /// Releases every cached D3D11 resource (device, shaders, mesh buffers, textures).
 void shutdown();
 
