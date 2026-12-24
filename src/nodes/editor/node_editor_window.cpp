@@ -5639,18 +5639,13 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         {"808 Drum Sequencer + Drum Player + Beat Rings (AV)", "drum_visual", "neon-beat"},
         {"Euclidean Gamelan Bronze + Voronoi Kaleidoscope (AV)", "euclidean_gamelan", "pelog-bronze"},
         {"M185 Acid 303 + Model D Moog + Infinite Tunnel (AV)", "acid_tunnel", "berlin-303"},
-        {"Bouncing Balls Physics + Karplus Plucks + Audio Ribbon (AV)", "physics_plucks", "karplus-waves"},
-        {"Laser Lissajous + Granular Plucks (AV)", "physics_plucks", "laser-lissajous"},
+        {"Bouncing Balls Physics + Karplus Plucks + Shape (AV)", "physics_plucks", "karplus-waves"},
+        {"Laser Plucks + Granular Bubbles (AV)", "physics_plucks", "laser-lissajous"},
         {"Parametric 3D Torus Knot (Visual)", "parametric_3d", "torus-knot"},
         {"Gerstner 3D Ocean Grid (Visual)", "parametric_3d", "gerstner-ocean"},
         {"Liquid Metaballs Plasma (Visual)", "metaballs", "mint-plasma"},
         {"Reaction Diffusion Coral Labyrinth (Visual)", "reaction_diffusion", "coral-labyrinth"},
         {"Sacred Gielis Superformula (Visual)", "lsystem_fractal", "sacred-superformula"},
-        {"Sparks Gold 3D (Particle)", "particle_sparks", "sparks-gold"},
-        {"Neon Galaxy Swarm (Particle)", "particle_sparks", "galaxy-swarm"},
-        {"Ember Vortex Funnel (Particle)", "particle_sparks", "ember-vortex"},
-        {"Pulsing Sparks - Timer + Math (Particle)", "particle_sparks", "pulsing-sparks"},
-        {"Texture Point Cloud (Particle)", "particle_sparks", "texture-pointcloud"},
         {"Tech House Bounce Bassline (AV)", "bassline_generator", "tech_house"},
         {"Techno Peak Drive Bassline (AV)", "bassline_generator", "techno"},
         {"Melodic Techno Rolling Bassline (AV)", "bassline_generator", "melodic_techno"},
@@ -5661,7 +5656,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         {"Hard Dance Drive Bassline (AV)", "bassline_generator", "hard_dance"},
     };
     for (size_t s = 0; s < sizeof(kStarters) / sizeof(kStarters[0]); ++s) {
-        if (s == 5 || s == 10 || s == 15) tplMenu->addSeparator();
+        if (s == 5 || s == 10) tplMenu->addSeparator();
         const StarterDef& sd = kStarters[s];
         tplMenu->addAction(QString::fromLatin1(sd.label), this, [this, sd] {
             const core::SourceFamily* fam = core::findSourceFamily(sd.familyId);

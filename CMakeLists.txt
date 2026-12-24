@@ -240,6 +240,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/ui/preferences_dialog.cpp
     src/rona/ui/preferences_dialog.h
     src/rona/ui/preview_display.cpp
+    src/rona/ui/raw_presenter.cpp
+    src/rona/ui/raw_presenter.h
     src/rona/ui/rotary_knob.cpp
     src/rona/ui/rotary_knob.h
     src/rona/ui/splash_screen.cpp
@@ -299,7 +301,8 @@ if(RONA_HAVE_FFMPEG)
 endif()
 if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
-    target_link_libraries(rona PRIVATE winmm)
+    # d3d11/dxgi/d3dcompiler: non-blocking secondary monitor presenter (raw_presenter.cpp).
+    target_link_libraries(rona PRIVATE winmm d3d11 dxgi d3dcompiler)
 endif()
 if(APPLE)
     # CoreMIDI for hardware MIDI in/out; CoreAudio/AudioToolbox for device enumeration.

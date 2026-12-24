@@ -45,6 +45,9 @@ struct NodeTypeSpec {
     std::vector<NodePortSpec> inputs;
     std::vector<NodePortSpec> outputs;
     std::vector<NodeParamSpec> params;
+    /// Temporarily hidden from palettes and source pickers. Legacy graphs can still look
+    /// the spec up with findNodeType() so saved projects keep parsing and compiling.
+    bool hidden = false;
 };
 
 /// All node types available to Rona Nodes. Kept in core so the editor, renderer and audio

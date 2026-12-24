@@ -3,6 +3,8 @@
 namespace rona::core {
 
 void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
+    // Particle pipeline nodes are temporarily hidden from the palette while their CPU/GPU
+    // render path is rebuilt; legacy graphs still resolve the specs for compatibility.
     out.push_back(visualNode(
         "points_generator", "Points Generator", {{"texture", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
@@ -18,6 +20,7 @@ void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
          colorParam("color_a", "Color A", "#FFE08A"),
          colorParam("color_b", "Color B", "#FF7A1A")}));
+    out.back().hidden = true;
 
     out.push_back(visualNode(
         "particle_simulate", "Particle Simulate", {{"in", NodePortType::Texture}},
@@ -33,6 +36,7 @@ void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("time_scale", "Time Scale", 0.0f, 4.0f, 1.0f),
          floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
          floatParam("size", "Size Scale", 0.2f, 4.0f, 1.0f)}));
+    out.back().hidden = true;
 
     out.push_back(visualNode(
         "orbit_camera", "Orbit Camera", {{"in", NodePortType::Texture}},
@@ -47,6 +51,7 @@ void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("target_x", "Target X", -4.0f, 4.0f, 0.0f),
          floatParam("target_y", "Target Y", -4.0f, 4.0f, 0.0f),
          floatParam("target_z", "Target Z", -4.0f, 4.0f, 0.0f)}));
+    out.back().hidden = true;
 
     out.push_back(visualNode(
         "particle_render", "Particle Render",
@@ -70,6 +75,7 @@ void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
          colorParam("color_b", "Mid Color", "#FFB020"),
          colorParam("color_c", "Death Color", "#FF2D55"),
          colorParam("background", "Background", "#05070B")}));
+    out.back().hidden = true;
 
     // Control / utility nodes. They live in the audio domain so they can modulate audio
     // parameters too, and the visual evaluator computes them before the live-audio fast

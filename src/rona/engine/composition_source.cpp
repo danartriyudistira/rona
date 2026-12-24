@@ -1442,16 +1442,61 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
         gs_texrender_end(accum);
     }
 
-    for (const LayerView& layer : layers) {
+    for (size_t layerPos = 0; layerPos < layers.size(); ++layerPos) {
+        const LayerView& layer = layers[layerPos];
         if (layer.index >= slots.size()) continue;
         CompositionStub::LayerSlot& slot = slots[layer.index];
         if (!slot.item && !slot.oldItem) continue;
+
+        const bool isolate =
+            layerHasPostTransformEffects(layer) ||
+            (slot.hasLastBlend && isShaderCustomBlend(slot.lastBlend));
+
+        if (!isolate) {
+            // Batch every consecutive plain layer (no post-transform effects, native blend)
+            // into a single OBS scene render straight into the accumulator. This removes the
+            // per-layer transparent isolate + full-canvas shader composite passes.
+            for (CompositionStub::LayerSlot& other : slots) {
+                if (other.item) obs_sceneitem_set_visible(other.item, false);
+                if (other.oldItem) obs_sceneitem_set_visible(other.oldItem, false);
+            }
+            size_t batchEnd = layerPos;
+            for (; batchEnd < layers.size(); ++batchEnd) {
+                const LayerView& candidate = layers[batchEnd];
+                if (candidate.index >= slots.size()) break;
+                CompositionStub::LayerSlot& candidateSlot = slots[candidate.index];
+                const bool candidateIsolate =
+                    layerHasPostTransformEffects(candidate) ||
+                    (candidateSlot.hasLastBlend && isShaderCustomBlend(candidateSlot.lastBlend));
+                if (candidateIsolate) break;
+                if (!candidateSlot.item && !candidateSlot.oldItem) continue;
+                const core::BlendMode mode =
+                    candidateSlot.hasLastBlend ? candidateSlot.lastBlend : candidate.blend;
+                if (candidateSlot.item) {
+                    obs_sceneitem_set_blending_mode(candidateSlot.item, obsBlend(mode));
+                    obs_sceneitem_set_visible(candidateSlot.item, true);
+                }
+                if (candidateSlot.oldItem) {
+                    obs_sceneitem_set_blending_mode(candidateSlot.oldItem, obsBlend(mode));
+                    obs_sceneitem_set_visible(candidateSlot.oldItem, true);
+                }
+            }
+            gs_texrender_reset(accum);
+            if (gs_texrender_begin(accum, w, h)) {
+                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+                obs_source_video_render(sceneSrc);
+                gs_texrender_end(accum);
+            }
+            layerPos = batchEnd - 1;
+            continue;
+        }
 
         for (size_t i = 0; i < slots.size(); ++i) {
             CompositionStub::LayerSlot& other = slots[i];
             if (other.item) obs_sceneitem_set_visible(other.item, &other == &slot);
             if (other.oldItem) obs_sceneitem_set_visible(other.oldItem, &other == &slot);
         }
+
         // Isolation renders with plain Normal blending; the desired clip/layer blend mode is
         // applied later when the finished layer texture is composited over the accumulator.
         if (slot.item) obs_sceneitem_set_blending_mode(slot.item, OBS_BLEND_NORMAL);
@@ -1508,10 +1553,22 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
         }
         if (!layerTex) continue;
         const bool appliedFx = hasRenderableEffects(chain);
-        if (appliedFx) layerTex = applyEffectChain(ctx->layerFxTr, layerTex, chain, w, h);
-        if (!layerTex) continue;
         const core::BlendMode mode = slot.hasLastBlend ? slot.lastBlend : layer.blend;
-        compositeLayerTop(ctx, accum, scratch, layerTex, mode, appliedFx, w, h);
+        bool composited = false;
+        if (chain.size() == 1 && chain[0].kind == "drop_shadow" && chain[0].enabled &&
+            chain[0].mix.value > 0.0001f && mode == core::BlendMode::Normal && scratch) {
+            gs_texture_t* baseTex = gs_texrender_get_texture(accum);
+            if (baseTex &&
+                applyDropShadowOverAccum(scratch, baseTex, layerTex, chain[0], w, h)) {
+                std::swap(accum, scratch);
+                composited = true;
+            }
+        }
+        if (!composited) {
+            if (appliedFx) layerTex = applyEffectChain(ctx->layerFxTr, layerTex, chain, w, h);
+            if (!layerTex) continue;
+            compositeLayerTop(ctx, accum, scratch, layerTex, mode, appliedFx, w, h);
+        }
     }
 
     for (CompositionStub::LayerSlot& slot : slots) {
@@ -3243,7 +3300,7 @@ bool clipActiveOnOutput(uint64_t clipId) {
     return false;
 }
 
-gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
+gs_texture_t* renderSelectionCanvas(CompositionStub* ctx, int previewWidth) {
     MixState* mix = g_mix;
     if (!mix || !mix->comp) return nullptr;
 
@@ -3360,8 +3417,18 @@ gs_texture_t* renderSelectionCanvas(CompositionStub* ctx) {
         std::lock_guard<std::recursive_mutex> lock(mix->mutex);
         mix->readyPreviewGeneration = previewGeneration;
     }
-    const uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
-    const uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    uint32_t width = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compW));
+    uint32_t height = static_cast<uint32_t>(std::max<float>(1.0f, ctx->compH));
+    // The selection preview is only shown in a monitor; rendering it at the monitor's pixel
+    // width instead of the full project canvas cuts its GPU fill cost on integrated GPUs
+    // while still mapping through the same composition ortho.
+    if (previewWidth > 0 && static_cast<uint32_t>(previewWidth) < width) {
+        const double scale = static_cast<double>(previewWidth) / static_cast<double>(width);
+        const uint32_t scaledH = static_cast<uint32_t>(
+            (std::max)(1.0, static_cast<double>(height) * scale + 0.5));
+        width = static_cast<uint32_t>(previewWidth);
+        height = scaledH;
+    }
     if (!ctx->selectionTr) ctx->selectionTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!ctx->selectionTr) return nullptr;
 
@@ -3766,21 +3833,30 @@ bool compositionCanvasIdle() {
     return ctx && ctx->canvasFrameValid && ctx->canvasIdleCached && ctx->canvasOutput != nullptr;
 }
 
+void* renderCanvasTexture(CanvasKind kind, int previewWidth) {
+#if defined(RONA_HAVE_OBS)
+    CompositionStub* ctx = primaryContext();
+    if (!ctx) return nullptr;
+    switch (kind) {
+    case CanvasKind::Program: return renderProgramCanvas(ctx);
+    case CanvasKind::Selection: return renderSelectionCanvas(ctx, previewWidth);
+    case CanvasKind::Composition:
+    default: return renderCanvas(ctx);
+    }
+#else
+    (void)kind;
+    (void)previewWidth;
+    return nullptr;
+#endif
+}
+
 bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
                           CanvasKind kind) {
 #if defined(RONA_HAVE_OBS)
     if (!region.valid() || viewW <= 0 || viewH <= 0) return false;
 
-    CompositionStub* ctx = primaryContext();
-    if (!ctx) return false;
-
-    gs_texture_t* texture = nullptr;
-    switch (kind) {
-    case CanvasKind::Program: texture = renderProgramCanvas(ctx); break;
-    case CanvasKind::Selection: texture = renderSelectionCanvas(ctx); break;
-    case CanvasKind::Composition:
-    default: texture = renderCanvas(ctx); break;
-    }
+    gs_texture_t* texture = static_cast<gs_texture_t*>(
+        renderCanvasTexture(kind, kind == CanvasKind::Selection ? viewW : 0));
     if (!texture) return false;
     gs_effect_t* effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
     if (!effect) return false;

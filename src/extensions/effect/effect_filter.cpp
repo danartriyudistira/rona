@@ -537,6 +537,7 @@ constexpr const char* kDropShadowSource = R"(
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform texture2d shadow_tex;
+uniform texture2d base_tex;
 uniform float2 texel;
 uniform float2 shift_uv;
 uniform float2 step_uv;
@@ -568,7 +569,7 @@ float4 PSBlur(VertData v_in) : TARGET
     float2 base = v_in.uv + shift_uv;
     float sum = 0.0;
     float weightSum = 0.0;
-    for (int i = -6; i <= 6; ++i) {
+    for (int i = -4; i <= 4; ++i) {
         float fi = float(i);
         float w = exp(-0.5 * (fi * 0.5) * (fi * 0.5));
         float2 suv = base + step_uv * fi;
@@ -615,6 +616,34 @@ technique Composite
     {
         vertex_shader = VSDefault(v_in);
         pixel_shader  = PSComposite(v_in);
+    }
+}
+
+float4 PSCompositeOver(VertData v_in) : TARGET
+{
+    float4 src = image.Sample(dsSampler, v_in.uv);
+    float shadowA = shadow_tex.Sample(dsSampler, v_in.uv).r * opacity;
+    float occl = saturate(1.0 - src.a);
+    float addA = shadowA * occl;
+    float outA = saturate(src.a + addA);
+    float3 srcStraight = (src.a > 0.0001) ? saturate(src.rgb / src.a)
+                                          : float3(0.0, 0.0, 0.0);
+    float3 shadowedRgb = (outA > 0.0001)
+                             ? saturate((src.rgb + shadow_color * addA) / outA)
+                             : float3(0.0, 0.0, 0.0);
+    float m = saturate(mix_amount);
+    float3 topRgb = lerp(srcStraight, shadowedRgb, m);
+    float topA = saturate(lerp(src.a, outA, m));
+    float3 baseRgb = base_tex.Sample(dsSampler, v_in.uv).rgb;
+    return float4(lerp(baseRgb, topRgb, topA), 1.0);
+}
+
+technique CompositeOver
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = PSCompositeOver(v_in);
     }
 }
 )";
@@ -681,6 +710,7 @@ struct DropShadowHandles {
     gs_eparam_t* viewProj = nullptr;
     gs_eparam_t* image = nullptr;
     gs_eparam_t* shadowTex = nullptr;
+    gs_eparam_t* baseTex = nullptr;
     gs_eparam_t* texel = nullptr;
     gs_eparam_t* shiftUv = nullptr;
     gs_eparam_t* stepUv = nullptr;
@@ -689,6 +719,7 @@ struct DropShadowHandles {
     gs_eparam_t* shadowColor = nullptr;
     gs_technique_t* blurTech = nullptr;
     gs_technique_t* compositeTech = nullptr;
+    gs_technique_t* compositeOverTech = nullptr;
 };
 
 DropShadowHandles g_dropShadow;
@@ -709,6 +740,7 @@ const DropShadowHandles& dropShadowHandles() {
         g_dropShadow.viewProj = gs_effect_get_param_by_name(g_dropShadow.fx, "ViewProj");
         g_dropShadow.image = gs_effect_get_param_by_name(g_dropShadow.fx, "image");
         g_dropShadow.shadowTex = gs_effect_get_param_by_name(g_dropShadow.fx, "shadow_tex");
+        g_dropShadow.baseTex = gs_effect_get_param_by_name(g_dropShadow.fx, "base_tex");
         g_dropShadow.texel = gs_effect_get_param_by_name(g_dropShadow.fx, "texel");
         g_dropShadow.shiftUv = gs_effect_get_param_by_name(g_dropShadow.fx, "shift_uv");
         g_dropShadow.stepUv = gs_effect_get_param_by_name(g_dropShadow.fx, "step_uv");
@@ -717,6 +749,7 @@ const DropShadowHandles& dropShadowHandles() {
         g_dropShadow.shadowColor = gs_effect_get_param_by_name(g_dropShadow.fx, "shadow_color");
         g_dropShadow.blurTech = gs_effect_get_technique(g_dropShadow.fx, "Blur");
         g_dropShadow.compositeTech = gs_effect_get_technique(g_dropShadow.fx, "Composite");
+        g_dropShadow.compositeOverTech = gs_effect_get_technique(g_dropShadow.fx, "CompositeOver");
     }
     return g_dropShadow;
 }
@@ -1183,8 +1216,10 @@ float dropShadowParam(const core::Effect& effect, const char* key, float fallbac
 /// original pixels) from `source` into `target`. Offset is in percent of the canvas width /
 /// height and blur is a percent of the canvas' shorter side. Returns false when the effect
 /// shader or scratch targets are unavailable.
-bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
-                            const core::Effect& effect, uint32_t width, uint32_t height) {
+bool renderDropShadowPasses(gs_texrender_t* target, uint32_t targetW, uint32_t targetH,
+                            gs_texture_t* base, gs_texture_t* source,
+                            const core::Effect& effect, uint32_t width, uint32_t height,
+                            bool compositeOverBase) {
     if (!target || !source || width == 0 || height == 0) return false;
     const DropShadowHandles& h = dropShadowHandles();
     if (!h.fx || !h.blurTech || !h.compositeTech) return false;
@@ -1215,7 +1250,8 @@ bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
     ortho.t.y = 1.0f;
     ortho.t.w = 1.0f;
 
-    auto drawPass = [&](gs_texrender_t* dest, gs_texture_t* input, gs_texture_t* shadowTex,
+    auto drawPass = [&](gs_texrender_t* dest, uint32_t passW, uint32_t passH,
+                        gs_texture_t* input, gs_texture_t* shadowTex, gs_texture_t* baseTex,
                         gs_technique_t* technique, float shiftX, float shiftY, float stepX,
                         float stepY) -> bool {
         if (!technique) return false;
@@ -1226,7 +1262,7 @@ bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
         gs_matrix_identity();
         gs_blend_state_push();
         gs_enable_blending(false);
-        if (!gs_texrender_begin(dest, width, height)) {
+        if (!gs_texrender_begin(dest, passW, passH)) {
             gs_blend_state_pop();
             gs_matrix_pop();
             gs_projection_pop();
@@ -1246,6 +1282,7 @@ bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
         gs_effect_set_texture(h.image, input);
         // Bind a valid texture even for blur passes that never sample shadow_tex.
         gs_effect_set_texture(h.shadowTex, shadowTex ? shadowTex : input);
+        gs_effect_set_texture(h.baseTex, baseTex ? baseTex : input);
         gs_technique_begin(technique);
         gs_technique_begin_pass(technique, 0);
         gs_draw_sprite(input, 0, width, height);
@@ -1258,26 +1295,49 @@ bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
         return true;
     };
 
-    // 13-tap Gaussian per pass: weights exp(-0.5*(i/2)^2), sigma = 2 steps. Covering +/-6
-    // steps sets the total spread to +/-blurPx (3 sigma).
-    const float stepX = (blurPx / 6.0f) / w;
-    const float stepY = (blurPx / 6.0f) / hgt;
+    // 9-tap Gaussian per pass: weights exp(-0.5*(i/2)^2), covering +/-4 steps = +/-blurPx.
+    // The shadow silhouette is alpha-only and blurry, so its two blur passes run at half
+    // resolution (quarter fill cost) and the composite pass upsamples the soft result.
+    const uint32_t blurW = (std::max)(1u, width / 2);
+    const uint32_t blurH = (std::max)(1u, height / 2);
+    const float stepX = (blurPx / 4.0f) / w;
+    const float stepY = (blurPx / 4.0f) / hgt;
 
-    // Pass 1: shift by the shadow offset and blur horizontally.
-    if (!drawPass(g_shadowBlurA, source, nullptr, h.blurTech, -offsetX, -offsetY, stepX, 0.0f))
+    // Pass 1: shift by the shadow offset and blur horizontally at half resolution.
+    if (!drawPass(g_shadowBlurA, blurW, blurH, source, nullptr, nullptr, h.blurTech,
+                  -offsetX, -offsetY, stepX, 0.0f))
         return false;
     gs_texture_t* blurA = gs_texrender_get_texture(g_shadowBlurA);
     if (!blurA) return false;
-    // Pass 2: blur vertically.
-    if (!drawPass(g_shadowBlurB, blurA, nullptr, h.blurTech, 0.0f, 0.0f, 0.0f, stepY)) return false;
+    // Pass 2: blur vertically at half resolution.
+    if (!drawPass(g_shadowBlurB, blurW, blurH, blurA, nullptr, nullptr, h.blurTech, 0.0f, 0.0f,
+                  0.0f, stepY))
+        return false;
     gs_texture_t* blurB = gs_texrender_get_texture(g_shadowBlurB);
     if (!blurB) return false;
-    // Pass 3: composite the shadow behind the original pixels (with the effect Mix blend).
-    if (!drawPass(target, source, blurB, h.compositeTech, 0.0f, 0.0f, 0.0f, 0.0f)) return false;
+    // Pass 3: composite the shadow behind the original pixels at full resolution. When
+    // `compositeOverBase` is set the same pass blends the finished layer over the finished
+    // base canvas, removing one extra full-canvas composite pass.
+    gs_technique_t* tech = compositeOverBase ? h.compositeOverTech : h.compositeTech;
+    if (!drawPass(target, targetW, targetH, source, blurB, base, tech, 0.0f, 0.0f, 0.0f,
+                  0.0f))
+        return false;
     return gs_texrender_get_texture(target) != nullptr;
 }
 
+bool renderDropShadowEffect(gs_texrender_t* target, gs_texture_t* source,
+                            const core::Effect& effect, uint32_t width, uint32_t height) {
+    return renderDropShadowPasses(target, width, height, nullptr, source, effect, width, height,
+                                  false);
+}
+
 } // namespace
+
+bool applyDropShadowOverAccum(gs_texrender_t* target, gs_texture_t* base, gs_texture_t* source,
+                              const core::Effect& effect, uint32_t width, uint32_t height) {
+    return renderDropShadowPasses(target, width, height, base, source, effect, width, height,
+                                  true);
+}
 
 gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
                                const std::vector<core::Effect>& effects, uint32_t width,

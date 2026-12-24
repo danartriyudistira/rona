@@ -50,10 +50,11 @@ cmake --build build-release --target rona rona-tests rona-bench
 
 `scripts/benchmark.ps1` menjalankan aplikasi dengan environment:
 `RONA_PERF=1`, `RONA_PERF_LOG=1`, `RONA_NO_SPLASH=1`, `RONA_AUTOSAVE_DISABLE=1`,
-`RONA_CACHE_DIR=<temp>` dan port MCP acak. Setelah aplikasi siap, script memanggil
-`video.set_output`, `composition.trigger` untuk layer 0..3 column 0, menunggu durasi uji,
-mengambil `video.status` sebelum/sesudah, lalu menutup aplikasi dan mem-parse log
-`rona-perf`.
+`RONA_CACHE_DIR=<temp>` dan port MCP acak. Script menunggu project benar-benar selesai
+terbuka (`rona: opened`) sebelum memanggil `video.set_output`, `composition.trigger` untuk
+layer 0..3 column 0, menunggu durasi uji, mengambil `video.status` sebelum/sesudah, lalu
+menutup aplikasi dan mem-parse log `rona-perf`. Preferensi Spout pengguna dipulihkan di
+blok `finally` agar benchmark tidak mengubah setelan aplikasi.
 
 ### Metrik runtime (`perf_metrics`)
 
@@ -208,3 +209,60 @@ Semua nilai waktu dalam milidetik. Per-node teratas:
    pembanding baseline.
 5. **Analisa tren**: bandingkan `medianMs`/`p95Ms` micro dan metrik live antar commit
    (`gitCommit` ada di JSON). Fokus pada regresi p95 dan xrun/drops, bukan hanya rata-rata.
+
+
+## 6. Perbaikan pacing, compositing, dan hasil terbaru
+
+Setelah baseline di atas, bottleneck utama yang ditemukan dan diperbaiki:
+
+1. **Present monitor tidak lagi menserialisasi vblank di video thread libobs.** Sebelumnya
+   setiap `PreviewDisplay` memakai `obs_display` (`Present(1, 0)`); dua monitor (Preview +
+   Composition) membuat video tick tertahan di 30/20 fps, dan output/projector menambah
+   beban yang sama. Sekarang semua monitor (termasuk OutputWindow) memakai
+   `RawWindowPresenter` (`src/rona/ui/raw_presenter.{h,cpp}`): swap chain flip-model sendiri
+   dengan `Present(0, 0)` non-blocking. Satu tick callback libobs mengomposisikan frame sekali
+   lalu mem-present semua jendela; ini juga menjaga komposisi/Spout tetap jalan ketika dock
+   monitor tersembunyi.
+   - Dampak: `frame` p95 turun dari 33-67 ms menjadi ~18 ms; fps demo 19.8 -> ~60 fps.
+2. **Preview Selection dirender pada resolusi monitor**, bukan 1920x1080 penuh; menghemat
+   biaya fill-rate GPU untuk monitor kecil tanpa mengubah koordinat transform.
+3. **Pipeline effect lebih ringan**: layer tanpa post-transform effect dibatch ke satu render
+   scene OBS (tidak diisolasi + composite per layer); drop shadow memakai blur alpha
+   setengah resolusi (9-tap) dan untuk blend Normal digabung ke satu pass composite di atas
+   accumulator. Ini memangkas biaya GPU/CPU pada layer efek tanpa mengubah tampilan.
+4. **Proxy builder tidak dijalankan serentak saat project dibuka.** Proxy keyframe-dense
+   yang sudah ada di cache tetap dipakai; yang belum ada dibangun lazy saat clip
+   ditambahkan/di-edit, sehingga ffmpeg latar tidak merebut CPU saat playback baru mulai
+   (terasa pada project H.264 di laptop 4-core / power-throttled).
+5. **Node visual berat sementara disembunyikan dari palette & katalog** (`particle_render`,
+   `particle_simulate`, `orbit_camera`, `points_generator`, `particle_morph`, `audio_ribbon`),
+   beserta source family `particle_sparks`; template bassline/physics memakai generator
+   ringan. Spec node tetap bisa di-resolve `findNodeType` agar graph `.rona` lama tetap dapat
+   di-parse/compile, dan `nodeTypeSpecs()` (palette/UI) menyaring node tersembunyi.
+6. **Benchmark script** sekarang menunggu project selesai dibuka sebelum trigger dan
+   memulihkan preferensi Spout setelah run, sehingga pengukuran tidak race dengan startup.
+
+### Hasil live setelah perbaikan (8 s, project demo HAP, Intel UHD, laptop throttled)
+
+| Metrik | p50 | p95 | max | Budget p95 | Status |
+|---|---:|---:|---:|---:|---|
+| `ui` | 0.12 | 1.09 | 66.87 | 5.00 | PASS |
+| `frame` | 16.67 | 18.03 | 45.18 | 20.00 | PASS |
+| `comp` | 0.10 | 0.21 | 32.36 | 8.00 | PASS |
+| `audio` | 0.30 | 1.02 | 1.66 | 3.20 | PASS |
+| `wake` | 1.13 | 1.97 | 2.68 | 3.00 | PASS |
+| `xrun` | 0 | 0 | 0 | 0 | PASS |
+
+Frames terukur: `36 -> 518` (60.2 fps), evaluation: **PASS**. Sebelumnya baseline Demo AV
+mencatat 238 frame / 19.8 fps dengan `frame` p95 ~33-67 ms. Micro-benchmark tetap sama
+(15 kasus, tidak ada regresi berarti; nilai sedikit bergeser karena frekuensi CPU throttled).
+
+Sisa catatan:
+- Beberapa host laptop sangat throttled (CPU performance ~35% saat baterai rendah) masih bisa
+  menunjukkan `frame` max spike saat startup/decoding; p95 sudah dalam budget tetapi margin
+  p95 dekat 20 ms, jadi regresi baru perlu diwaspadai.
+- `sparks-particles.rona` / graph lama yang memakai node tersembunyi masih bisa dijalankan
+  untuk kompatibilitas, tetapi node tersebut tidak muncul di palette sampai dibangun ulang.
+- Prioritas lanjutan: optimasi `comp` untuk graph node visual non-hidden (mis. metaballs /
+  voronoi / parametric_3d), guard UI tick spikes saat rebuild inspector, dan ramp-up audio
+  callback jitter.

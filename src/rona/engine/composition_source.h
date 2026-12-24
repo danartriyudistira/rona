@@ -43,6 +43,11 @@ bool drawCompositionFrame(const rona::core::FitRegion& region, int viewW, int vi
 /// Monitors use it to pause their swap chains and CoreAnimation commits while idle.
 bool compositionCanvasIdle();
 
+/// Renders the requested canvas for this frame (cached per video frame) and returns the
+/// finished GS texture as an opaque pointer, or nullptr. Must be called with the libobs
+/// graphics context active; the texture is owned by the renderer.
+void* renderCanvasTexture(CanvasKind kind, int previewWidth = 0);
+
 /// Renders a single live OBS source (e.g. a browser page) fitted into `region` inside a
 /// `viewW x viewH` view. Used by the interactive window, which shows the source itself
 /// rather than a composition canvas.

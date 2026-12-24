@@ -36,7 +36,14 @@ uint32_t jsonUInt(const json& object, const char* key, uint32_t fallback) {
 } // namespace
 
 const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
-    return NodeRegistry::instance().specs();
+    static const std::vector<NodeTypeSpec> visible = [] {
+        std::vector<NodeTypeSpec> out;
+        for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
+            if (!spec.hidden) out.push_back(spec);
+        }
+        return out;
+    }();
+    return visible;
 }
 
 const NodeTypeSpec* findNodeType(const std::string& type) {

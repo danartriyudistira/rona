@@ -2045,75 +2045,42 @@ TEST_CASE("source family settings build a wired generator graph") {
     REQUIRE(familyClipName(*lines, "") == "Lines");
 }
 
-TEST_CASE("particle Spark starter templates build complete wired graphs") {
-    const SourceFamily* particles = findSourceFamily("particle_sparks");
-    REQUIRE(particles != nullptr);
-    REQUIRE(particles->name == "Particle 3D");
-    REQUIRE(particles->presets.size() == 5);
+TEST_CASE("heavy particle and ribbon visual nodes are hidden from the palette only") {
+    // The Particle 3D source family was removed from the catalog together with its nodes.
+    REQUIRE(findSourceFamily("particle_sparks") == nullptr);
 
-    auto typeOf = [](const NodeGraph& graph, uint32_t id) -> std::string {
-        const NodeGraphNode* node = graph.findNode(id);
-        return node ? node->type : std::string();
-    };
-    auto hasCable = [](const NodeGraph& graph, uint32_t from, const char* fromPort,
-                       uint32_t to, const char* toPort) {
-        for (const NodeGraphCable& cable : graph.cables) {
-            if (cable.from == from && cable.from_port == fromPort && cable.to == to &&
-                cable.to_port == toPort)
-                return true;
+    const char* hiddenTypes[] = {"points_generator", "particle_simulate", "orbit_camera",
+                                 "particle_render", "particle_morph", "audio_ribbon"};
+    for (const char* type : hiddenTypes) {
+        INFO("hidden node " << type);
+        // Legacy saved graphs still resolve the spec and compile.
+        const NodeTypeSpec* spec = findNodeType(type);
+        REQUIRE(spec != nullptr);
+        bool inPalette = false;
+        for (const NodeTypeSpec& visible : nodeTypeSpecs()) {
+            if (visible.type == type) inPalette = true;
         }
-        return false;
-    };
-
-    for (const char* presetId : {"sparks-gold", "galaxy-swarm", "ember-vortex",
-                                 "pulsing-sparks", "texture-pointcloud"}) {
-        const json settings = familySettings(*particles, presetId, 120.0, 1280, 720);
-        REQUIRE(settings.value("width", 0) == 1280);
-        REQUIRE(settings.value("height", 0) == 720);
-        REQUIRE(settings.contains("graph"));
-        const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
-        REQUIRE(typeOf(graph, 1) == "points_generator");
-        REQUIRE(typeOf(graph, 2) == "particle_simulate");
-        REQUIRE(typeOf(graph, 3) == "orbit_camera");
-        REQUIRE(typeOf(graph, 4) == "particle_render");
-        REQUIRE(typeOf(graph, 5) == "output");
-        REQUIRE(hasCable(graph, 1, "out", 2, "in"));
-        REQUIRE(hasCable(graph, 2, "out", 3, "in"));
-        REQUIRE(hasCable(graph, 3, "out", 4, "in"));
-        REQUIRE(hasCable(graph, 4, "out", 5, "in"));
-        CompiledGraph compiled;
-        std::string error;
-        REQUIRE(compileNodeGraph(graph, compiled, &error));
-        REQUIRE(error.empty());
+        REQUIRE_FALSE(inPalette);
     }
 
-    const NodeGraph galaxy =
-        NodeGraph::fromJson(familySettings(*particles, "galaxy-swarm", 120.0, 1280, 720)["graph"]);
-    REQUIRE(galaxy.nodes.size() == 6);
-    REQUIRE(typeOf(galaxy, 6) == "gradient");
-    REQUIRE(hasCable(galaxy, 6, "out", 4, "gradient"));
-
-    const NodeGraph vortex =
-        NodeGraph::fromJson(familySettings(*particles, "ember-vortex", 120.0, 1280, 720)["graph"]);
-    REQUIRE(vortex.findNode(1) != nullptr);
-    REQUIRE(vortex.findNode(1)->params.value("shape", std::string()) == "helix");
-
-    const NodeGraph pulsing =
-        NodeGraph::fromJson(familySettings(*particles, "pulsing-sparks", 120.0, 1280, 720)["graph"]);
-    REQUIRE(pulsing.nodes.size() == 7);
-    REQUIRE(typeOf(pulsing, 6) == "timer");
-    REQUIRE(typeOf(pulsing, 7) == "math_op");
-    REQUIRE(hasCable(pulsing, 6, "out", 7, "a"));
-    REQUIRE(hasCable(pulsing, 7, "out", 4, "opacity"));
-
-    const NodeGraph cloud = NodeGraph::fromJson(
-        familySettings(*particles, "texture-pointcloud", 120.0, 1280, 720)["graph"]);
-    REQUIRE(cloud.nodes.size() == 6);
-    REQUIRE(typeOf(cloud, 6) == "pattern");
-    REQUIRE(cloud.findNode(1) != nullptr);
-    REQUIRE(cloud.findNode(1)->params.value("shape", std::string()) == "texture");
-    REQUIRE(hasCable(cloud, 6, "out", 1, "texture"));
-    REQUIRE(familyClipName(*particles, "sparks-gold") == "Sparks Gold");
+    // A legacy particle graph still compiles even though the nodes are hidden.
+    NodeGraph legacy;
+    auto makeNode = [](uint32_t id, const std::string& type) {
+        NodeGraphNode node;
+        node.id = id;
+        node.type = type;
+        if (const NodeTypeSpec* spec = findNodeType(type)) node.params = defaultParams(*spec);
+        return node;
+    };
+    legacy.nodes = {makeNode(1, "points_generator"), makeNode(2, "particle_simulate"),
+                    makeNode(3, "orbit_camera"), makeNode(4, "particle_render"),
+                    makeNode(5, "output")};
+    legacy.cables = {NodeGraphCable{1, "out", 2, "in"}, NodeGraphCable{2, "out", 3, "in"},
+                     NodeGraphCable{3, "out", 4, "in"}, NodeGraphCable{4, "out", 5, "in"}};
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(legacy, compiled, &error));
+    REQUIRE(error.empty());
 }
 
 TEST_CASE("bassline generator is genre-aware and renders every kick-bass style") {
@@ -2406,12 +2373,11 @@ TEST_CASE("bassline generator templates cover all eight tutorial genres") {
         const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
         REQUIRE(typeOf(graph, 1) == "bassline_generator");
         REQUIRE(typeOf(graph, 2) == "audio_output");
-        REQUIRE(typeOf(graph, 3) == "audio_ribbon");
+        REQUIRE(typeOf(graph, 3) == "pattern");
         REQUIRE(typeOf(graph, 4) == "output");
         REQUIRE(graph.findNode(1) != nullptr);
         REQUIRE(graph.findNode(1)->params.value("genre", std::string()) == presetId);
         REQUIRE(hasCable(graph, 1, "audio", 2, "in"));
-        REQUIRE(hasCable(graph, 1, "audio", 3, "audio"));
         REQUIRE(hasCable(graph, 3, "out", 4, "in"));
         CompiledGraph compiled;
         std::string error;
@@ -2840,7 +2806,8 @@ TEST_CASE("node types are grouped by category with unique ids") {
         }
     }
     REQUIRE(categories.size() == 6);
-    REQUIRE(visualSources == 25);
+    // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
+    REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
     REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);

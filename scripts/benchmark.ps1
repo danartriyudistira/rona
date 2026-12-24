@@ -132,6 +132,7 @@ if (-not $SkipLive) {
         return $false
     }
     $app = $null; $framesBefore = 0; $framesAfter = 0; $elapsedSec = 0.0; $assets = @()
+    $previousEnabled = $false
     $metricsRaw = @{}
     $nodeRaw = @{}
     try {
@@ -139,7 +140,20 @@ if (-not $SkipLive) {
         $app = Start-Process -FilePath $Exe -ArgumentList ('"' + $Project + '"') -PassThru `
             -RedirectStandardOutput $outPath -RedirectStandardError $errPath
         if (-not (Wait-Port $port $TimeoutSec)) { throw "RONA did not expose MCP port $port within $TimeoutSec s" }
-        Start-Sleep -Milliseconds 1500
+        $openDeadline = (Get-Date).AddSeconds($TimeoutSec)
+        while ((Get-Date) -lt $openDeadline) {
+            if (Test-Path $errPath) {
+                $errText = Get-Content $errPath -Raw -ErrorAction SilentlyContinue
+                if ($errText -match 'rona: open failed') { throw "RONA failed to open project" }
+                if ($errText -match 'rona: opened ') { break }
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        Start-Sleep -Milliseconds 500
+        try {
+            $prevStatus = Send-Mcp $port @{ method = 'video.status' }
+            if ($null -ne $prevStatus.enabled) { $previousEnabled = [bool]$prevStatus.enabled }
+        } catch { }
         $null = Send-Mcp $port @{ method = 'video.set_output'; enabled = $true }
         Start-Sleep -Milliseconds 600
         $before = Send-Mcp $port @{ method = 'video.status' }
@@ -154,6 +168,9 @@ if (-not $SkipLive) {
         $after = Send-Mcp $port @{ method = 'video.status' }
         $framesAfter = [int]$after.frames
     } finally {
+        if ($app -and -not $app.HasExited) {
+            try { $null = Send-Mcp $port @{ method = 'video.set_output'; enabled = $previousEnabled } } catch { }
+        }
         if ($app) {
             try {
                 if (-not $app.HasExited) {
