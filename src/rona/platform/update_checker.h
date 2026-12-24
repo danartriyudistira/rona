@@ -42,10 +42,7 @@ struct UpdateInfo {
 /// (for example on machines where IPv6 to GitHub hangs) the request transparently falls
 /// back to the system `curl.exe`, which handles IPv4 fallback and TLS on its own.
 ///
-/// The repository (danartriyudistira/rona) is private, so an anonymous request gets a
-/// 404. When no token is supplied through RONA_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN,
-/// the checker falls back to `gh auth token` once so a developer machine that is logged
-/// into the GitHub CLI still gets live update information.
+/// The repository is public, so update checks use anonymous GitHub API requests only.
 class UpdateChecker : public QObject {
     Q_OBJECT
 public:
@@ -64,41 +61,33 @@ public:
     static QString buildCommit();
     static QString repositorySlug();
     static QString repositoryUrl();
-    static QString githubToken();
 
 signals:
     void infoChanged(const rona::UpdateInfo& info);
 
 private:
     void requestLatestCommit();
-    void onResponse(int status, const QByteArray& body, bool hadToken);
-    void tryCurlFallback(const QString& path, const QString& token);
-    void acquireGhToken(std::function<void(bool acquired)> done);
-    void handleAuthFailure(int httpStatus);
+    void onResponse(int status, const QByteArray& body);
+    void tryCurlFallback(const QString& path);
     void failForStatus(int httpStatus);
     void fail(const QString& message);
     void killTransports();
     void finish(UpdateInfo info);
 
-    QNetworkReply* get(const QString& path, const QString& token);
-    QNetworkRequest makeRequest(const QString& path, const QString& token) const;
-    QString effectiveToken() const;
+    QNetworkReply* get(const QString& path);
+    QNetworkRequest makeRequest(const QString& path) const;
     static QString curlExecutable();
 
     QNetworkAccessManager* network_ = nullptr;
     QPointer<QNetworkReply> reply_;
-    QPointer<QProcess> ghProcess_;
     QPointer<QProcess> curlProcess_;
     QTimer* timeout_ = nullptr;
     QString apiBase_;
     QString slug_;
     UpdateInfo info_;
     bool active_ = false;
-    bool triedGhToken_ = false;
     bool preferCurl_ = false;
     int probeTimeoutMs_ = 1600;
-    QString ghToken_;
-    int lastHttpStatus_ = 0;
     int generation_ = 0;
 };
 

@@ -111,11 +111,40 @@ public:
     }
 
     void setSnapGrid(double beatsStep, bool enabled) {
-        const double nextBeats = beatsStep > 0.0 ? beatsStep : 1.0;
+        // beatsStep <= 0 selects Auto: snap to the grid step currently visible in the ruler.
+        const double nextBeats = beatsStep > 0.0 ? beatsStep : 0.0;
         if (std::fabs(snapBeats_ - nextBeats) < 1e-9 && snapEnabled_ == enabled) return;
         snapBeats_ = nextBeats;
         snapEnabled_ = enabled;
         update();
+    }
+
+    /// Grid step (beats) used by the ruler at the current zoom/scroll/mode. Auto snap uses
+    /// exactly this value so every dragged edge lands on a visible editor grid line.
+    double gridStepBeats() const {
+        const int w = std::max(1, width());
+        const bool warpMap = (mode_ == 1 || mode_ == 2 || mode_ == 3) && warpReady();
+        double b0 = 0.0;
+        double b1 = 0.0;
+        if (warpMap) {
+            b0 = warpBeatAtSource(viewStartFrame());
+            b1 = warpBeatAtSource(viewStartFrame() + viewFrames());
+            if (b1 < b0) std::swap(b0, b1);
+        } else {
+            b0 = viewStartFrame() / sampleRate() * bpm_ / 60.0;
+            b1 = (viewStartFrame() + viewFrames()) / sampleRate() * bpm_ / 60.0;
+        }
+        const double visibleBeats = std::max(1e-6, b1 - b0);
+        static const double steps[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0,
+                                       16.0,  32.0, 64.0, 128.0, 256.0};
+        for (double candidate : steps) {
+            if (candidate * w / visibleBeats >= 42.0) return candidate;
+        }
+        return steps[sizeof(steps) / sizeof(steps[0]) - 1];
+    }
+
+    double activeSnapBeats() const {
+        return snapBeats_ > 1e-9 ? snapBeats_ : gridStepBeats();
     }
 
     void setMode(int mode) {
@@ -177,7 +206,10 @@ public:
 
     double regionStart() const { return regionStart_; }
     double regionEnd() const { return regionEnd_; }
-    bool dragging() const { return dragMode_ != DragMode::None; }
+    bool dragging() const {
+        return dragMode_ != DragMode::None || envelopeDrag_ >= 0 ||
+               warpDragKind_ != WarpDrag::None || cueDragIndex_ >= 0;
+    }
 
     void setPlayhead(double seconds, bool playing) {
         if (std::fabs(playheadSeconds_ - seconds) < 0.0005 && playheadPlaying_ == playing)
@@ -297,7 +329,7 @@ protected:
 
         // Beat ruler + grid. Sample modes derive beats from the project BPM; Warp mode
         // places beats through the marker map so stretched segments show their real grid.
-        const bool warpMap = mode_ == 3 && warpReady();
+        const bool warpMap = (mode_ == 1 || mode_ == 2 || mode_ == 3) && warpReady();
         double b0 = 0.0;
         double b1 = 0.0;
         if (warpMap) {
@@ -308,14 +340,7 @@ protected:
             b0 = viewStartFrame() / sr * bpm_ / 60.0;
             b1 = (viewStartFrame() + viewFrames()) / sr * bpm_ / 60.0;
         }
-        const double visibleBeats = std::max(1e-6, b1 - b0);
-        static const double steps[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0,
-                                       16.0,  32.0, 64.0, 128.0, 256.0};
-        double step = steps[sizeof(steps) / sizeof(steps[0]) - 1];
-        for (double candidate : steps) {
-            step = candidate;
-            if (candidate * w / visibleBeats >= 42.0) break;
-        }
+        const double step = gridStepBeats();
         const double firstBeat = std::floor(b0 / step) * step;
         QFont rulerFont = font();
         rulerFont.setPixelSize(9);
@@ -798,24 +823,51 @@ protected:
                 double beat = std::clamp(warpBeatAtSource(sourceFrame),
                                          warpMarkers_.front().beat,
                                          warpMarkers_.back().beat);
-                const bool snap = snapEnabled_ && snapBeats_ > 1e-9 &&
-                                  !event->modifiers().testFlag(Qt::AltModifier);
+                // Warp loop brackets use the active BPM Snap grid: Auto snaps to the grid
+                // lines currently visible in Warp mode (marker-mapped beats); fixed grids
+                // snap to the chosen beat step. Start snaps to the grid, End snaps to whole
+                // grid steps from Start so the loop length follows the displayed grid.
+                const bool snap = snapEnabled_ && !event->modifiers().testFlag(Qt::AltModifier);
+                const double snapStep = snap ? activeSnapBeats() : 0.0;
                 if (warpDragKind_ == WarpDrag::PlayStart) {
-                    if (snap) beat = std::round(beat / snapBeats_) * snapBeats_;
                     const double end = warpPlayEndEffective();
-                    warpPlayStart_ = std::clamp(beat, 0.0, std::max(0.0, end - 0.05));
+                    if (snapStep > 1e-9) {
+                        double startBeat = std::round(beat / snapStep) * snapStep;
+                        const double maxStart =
+                            std::max(0.0, std::floor((totalBeats - snapStep) / snapStep + 1e-9) *
+                                              snapStep);
+                        startBeat = std::clamp(startBeat, 0.0, maxStart);
+                        if (startBeat >= end - 1e-9) {
+                            startBeat = std::max(
+                                0.0, std::floor((end - snapStep) / snapStep + 1e-9) * snapStep);
+                        }
+                        warpPlayStart_ = std::clamp(startBeat, 0.0,
+                                                    std::max(0.0, totalBeats - 0.05));
+                    } else {
+                        warpPlayStart_ = std::clamp(beat, 0.0,
+                                                    std::max(0.0, std::min(end - 0.05,
+                                                                            totalBeats - 0.05)));
+                    }
                 } else {
                     const double start = std::clamp(warpPlayStart_, 0.0, totalBeats);
-                    if (snap) {
-                        // End snaps to a whole number of grid steps from Start so the
-                        // warped loop window spans exact beats.
-                        const double minSteps = std::max(1.0, std::ceil(0.05 / snapBeats_));
-                        double steps = std::max(minSteps, std::round((beat - start) / snapBeats_));
-                        while (steps > minSteps && start + steps * snapBeats_ > totalBeats + 1e-9)
-                            steps -= 1.0;
-                        beat = start + steps * snapBeats_;
+                    if (snapStep > 1e-9) {
+                        double steps = std::max(1.0, std::round((beat - start) / snapStep));
+                        const double maxSteps = std::floor((totalBeats - start) / snapStep + 1e-9);
+                        if (maxSteps >= 1.0) {
+                            steps = std::min(steps, maxSteps);
+                        } else {
+                            warpPlayEnd_ = std::clamp(beat, start + 0.05, totalBeats);
+                            update();
+                            if (onWarpEdit)
+                                onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, false);
+                            event->accept();
+                            return;
+                        }
+                        warpPlayEnd_ = std::clamp(start + steps * snapStep, start + 0.05,
+                                                  totalBeats);
+                    } else {
+                        warpPlayEnd_ = std::clamp(beat, start + 0.05, totalBeats);
                     }
-                    warpPlayEnd_ = std::clamp(beat, start + 0.05, totalBeats);
                 }
                 update();
                 if (onWarpEdit) onWarpEdit(warpMarkers_, warpPlayStart_, warpPlayEnd_, false);
@@ -847,11 +899,12 @@ protected:
             const double total = totalFrames();
             double frame = xToFrame(event->position().x());
             const double gap = std::min(kMinRegionFrames, std::max(1.0, total));
-            const bool snap = snapEnabled_ && snapBeats_ > 1e-9 &&
+            const double snapStep = activeSnapBeats();
+            const bool snap = snapEnabled_ && snapStep > 1e-9 &&
                               !event->modifiers().testFlag(Qt::AltModifier);
             const double sr = std::max(1.0, sampleRate());
             const double gridFrames =
-                snap ? std::max(1.0, snapBeats_ * 60.0 / std::clamp(bpm_, 1.0, 400.0) * sr) : 0.0;
+                snap ? std::max(1.0, snapStep * 60.0 / std::clamp(bpm_, 1.0, 400.0) * sr) : 0.0;
             if (dragMode_ == DragMode::In) {
                 double next = std::clamp(frame, 0.0, std::max(0.0, regionEnd_ - gap));
                 if (snap && gridFrames > 0.0)
@@ -1131,29 +1184,37 @@ private:
     }
     double beatToX(double beat) const {
         if (!(clipLengthBeats_ > 0.0)) return 0.0;
-        double mapStart = regionStart_;
-        double mapEnd = regionEnd_;
         if (warpReady()) {
             const double total = warpTotalBeats();
-            mapStart = warpSourceAtBeat(std::clamp(warpPlayStart_, 0.0, total));
-            mapEnd = warpSourceAtBeat(warpPlayEndEffective());
+            const double start = std::clamp(warpPlayStart_, 0.0, total);
+            const double end = warpPlayEndEffective();
+            const double playLen = end - start;
+            if (!(playLen > 0.0)) return 0.0;
+            const double local = std::clamp(beat, 0.0, clipLengthBeats_);
+            const double globalBeat =
+                std::clamp(start + local * (playLen / clipLengthBeats_), start, end);
+            return frameToX(warpSourceAtBeat(globalBeat));
         }
-        if (!(mapEnd > mapStart)) return 0.0;
+        if (!(regionEnd_ > regionStart_)) return 0.0;
         const double u = std::clamp(beat / clipLengthBeats_, 0.0, 1.0);
-        return frameToX(mapStart + u * (mapEnd - mapStart));
+        return frameToX(regionStart_ + u * (regionEnd_ - regionStart_));
     }
     double beatFromX(double x) const {
         if (!(clipLengthBeats_ > 0.0)) return 0.0;
-        double mapStart = regionStart_;
-        double mapEnd = regionEnd_;
         if (warpReady()) {
             const double total = warpTotalBeats();
-            mapStart = warpSourceAtBeat(std::clamp(warpPlayStart_, 0.0, total));
-            mapEnd = warpSourceAtBeat(warpPlayEndEffective());
+            const double start = std::clamp(warpPlayStart_, 0.0, total);
+            const double end = warpPlayEndEffective();
+            if (!(end > start)) return 0.0;
+            const double frame = xToFrame(x);
+            const double globalBeat =
+                std::clamp(warpBeatAtSource(frame), start, end);
+            return std::clamp((globalBeat - start) / (end - start) * clipLengthBeats_, 0.0,
+                              clipLengthBeats_);
         }
-        if (!(mapEnd > mapStart)) return 0.0;
+        if (!(regionEnd_ > regionStart_)) return 0.0;
         const double frame = xToFrame(x);
-        const double u = std::clamp((frame - mapStart) / (mapEnd - mapStart), 0.0, 1.0);
+        const double u = std::clamp((frame - regionStart_) / (regionEnd_ - regionStart_), 0.0, 1.0);
         return u * clipLengthBeats_;
     }
     double envelopeYFromValue(double value) const {
@@ -1240,7 +1301,7 @@ private:
     int warpDragIndex_ = -1;
     DragMode dragMode_ = DragMode::None;
     bool snapEnabled_ = true;
-    double snapBeats_ = 1.0;
+    double snapBeats_ = 0.0; ///< 0 = Auto: follow the visible editor grid step
     std::vector<media::AudioPeakBucket> columns_;
     bool columnsValid_ = false;
     int cachedWidth_ = -1;
@@ -1315,10 +1376,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     snapToggleBtn_->setObjectName(QStringLiteral("audioTrimBpmSnap"));
     snapToggleBtn_->setChecked(snapEnabled_);
     snapToggleBtn_->setToolTip(QStringLiteral(
-        "Snap audio trim In/Out and the warped loop window to the project BPM grid: In snaps to "
-        "the beat grid, Out snaps to whole beats from In. Hold Alt while dragging to bypass."));
+        "Snap audio trim In/Out to the project BPM grid. Auto follows the grid lines visible "
+        "in the editor ruler at the current zoom. Hold Alt while dragging to bypass."));
     snapGridCombo_ = new QComboBox(this);
     snapGridCombo_->setObjectName(QStringLiteral("audioTrimBpmGrid"));
+    snapGridCombo_->addItem(QStringLiteral("Auto"), 0.0);
     snapGridCombo_->addItem(QStringLiteral("1/32 bt"), 0.03125);
     snapGridCombo_->addItem(QStringLiteral("1/16 bt"), 0.0625);
     snapGridCombo_->addItem(QStringLiteral("1/8 bt"), 0.125);
@@ -1340,7 +1402,9 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         snapGridCombo_->setCurrentIndex(best);
     }
     snapGridCombo_->setFixedHeight(20);
-    snapGridCombo_->setToolTip(QStringLiteral("BPM snap grid step for the audio editor trim/warp loop"));
+    snapGridCombo_->setToolTip(QStringLiteral(
+        "BPM snap grid step for the audio editor trim/warp loop. Auto snaps to the grid "
+        "currently visible in the editor ruler (follows zoom and scroll)."));
     ui::applyStoredStyle(snapGridCombo_, QStringLiteral(
         "QComboBox{background:#15181C;border:1px solid #2C3138;color:#D8DEE8;"
         "border-radius:3px;padding:1px 4px;font-size:10px;}"));
@@ -1560,12 +1624,39 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         detectRow->addWidget(button);
     }
     warpLayout->addLayout(detectRow);
+    {
+        auto* loopRow = new QHBoxLayout();
+        loopRow->setSpacing(4);
+        auto* loopLabel = new QLabel(QStringLiteral("Loop"), warpPage);
+        ui::applyStoredStyle(loopLabel, QStringLiteral("color:#8892A0;font-size:9px;"));
+        loopLabel->setFixedWidth(34);
+        warpLoopCombo_ = new QComboBox(warpPage);
+        warpLoopCombo_->setObjectName(QStringLiteral("warpLoopCycle"));
+        warpLoopCombo_->addItem(QStringLiteral("Whole window"), 0.0);
+        warpLoopCombo_->addItem(QStringLiteral("1/4 bar \u00b7 1 beat"), 1.0);
+        warpLoopCombo_->addItem(QStringLiteral("1/2 bar \u00b7 2 beat"), 2.0);
+        warpLoopCombo_->addItem(QStringLiteral("1 bar \u00b7 4 beat"), 4.0);
+        warpLoopCombo_->addItem(QStringLiteral("2 bar \u00b7 8 beat"), 8.0);
+        warpLoopCombo_->addItem(QStringLiteral("4 bar \u00b7 16 beat"), 16.0);
+        warpLoopCombo_->addItem(QStringLiteral("8 bar \u00b7 32 beat"), 32.0);
+        warpLoopCombo_->setToolTip(QStringLiteral(
+            "Loop cycle in bars (4/4). The loop starts on a whole beat and always wraps on "
+            "the project beat grid; 1 bar = 4 beats."));
+        ui::applyStoredStyle(warpLoopCombo_, QStringLiteral(
+            "QComboBox{background:#15181C;border:1px solid #2C3138;color:#D8DEE8;"
+            "border-radius:3px;padding:1px 4px;font-size:9px;}"));
+        loopRow->addWidget(loopLabel);
+        loopRow->addWidget(warpLoopCombo_, 1);
+        warpLayout->addLayout(loopRow);
+    }
     addSpinRow(warpLayout, warpPage, QStringLiteral("Start"), warpStartSpin_,
-               QStringLiteral(" b"), 0.0, 0.0, 0.25, 2);
+               QStringLiteral(" b"), 0.0, 0.0, 1.0, 2);
     addSpinRow(warpLayout, warpPage, QStringLiteral("End"), warpEndSpin_,
-               QStringLiteral(" b"), 0.0, 0.0, 0.25, 2);
-    warpStartSpin_->setToolTip(QStringLiteral("Warped loop window start in clip beats."));
-    warpEndSpin_->setToolTip(QStringLiteral("Warped loop window end in clip beats."));
+               QStringLiteral(" b"), 0.0, 0.0, 1.0, 2);
+    warpStartSpin_->setToolTip(QStringLiteral(
+        "Warped loop start in beats; snapped to a whole beat so the loop stays on beat."));
+    warpEndSpin_->setToolTip(QStringLiteral(
+        "Warped loop end in beats (whole beats from Start; follows the Loop cycle)."));
     resetWarpWindowBtn_ = new QPushButton(QStringLiteral("Reset Window"), warpPage);
     resetWarpWindowBtn_->setFixedHeight(20);
     ui::applyStoredStyle(resetWarpWindowBtn_, sideButtonStyle());
@@ -1639,14 +1730,12 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         snapEnabled_ = on;
         if (snapGridCombo_) snapGridCombo_->setEnabled(on);
         if (canvas_) canvas_->setSnapGrid(snapBeats_, snapEnabled_);
-        if (onTrimSnapChanged) onTrimSnapChanged(snapEnabled_, snapBeats_);
     });
     connect(snapGridCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) {
                 snapBeats_ = snapGridCombo_->currentData().toDouble();
                 if (canvas_) canvas_->setSnapGrid(snapBeats_, snapEnabled_);
-                if (onTrimSnapChanged) onTrimSnapChanged(snapEnabled_, snapBeats_);
-            });
+                    });
 
     connect(inSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double value) {
         if (syncingControls_ || !peaks_.valid()) return;
@@ -1654,9 +1743,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         const double total = totalFrames();
         double frame = std::clamp(value * sr, 0.0,
                                   std::max(0.0, regionEndFrame_ - kMinRegionFrames));
-        if (snapEnabled_ && snapBeats_ > 1e-9) {
+        const double snapStep =
+            snapBeats_ > 1e-9 ? snapBeats_ : (canvas_ ? canvas_->gridStepBeats() : 1.0);
+        if (snapEnabled_ && snapStep > 1e-9) {
             const double bpm = std::clamp(ctx_.projectBpm > 0.0 ? ctx_.projectBpm : 120.0, 1.0, 400.0);
-            const double grid = std::max(1.0, snapBeats_ * 60.0 / bpm * sr);
+            const double grid = std::max(1.0, snapStep * 60.0 / bpm * sr);
             frame = std::clamp(std::round(frame / grid) * grid, 0.0,
                                std::max(0.0, regionEndFrame_ - kMinRegionFrames));
         }
@@ -1675,9 +1766,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         double frame = std::clamp(value * sr,
                                   std::min(total, regionStartFrame_ + kMinRegionFrames),
                                   total);
-        if (snapEnabled_ && snapBeats_ > 1e-9) {
+        const double snapStep =
+            snapBeats_ > 1e-9 ? snapBeats_ : (canvas_ ? canvas_->gridStepBeats() : 1.0);
+        if (snapEnabled_ && snapStep > 1e-9) {
             const double bpm = std::clamp(ctx_.projectBpm > 0.0 ? ctx_.projectBpm : 120.0, 1.0, 400.0);
-            const double grid = std::max(1.0, snapBeats_ * 60.0 / bpm * sr);
+            const double grid = std::max(1.0, snapStep * 60.0 / bpm * sr);
             const double minSteps = std::max(1.0, std::ceil(kMinRegionFrames / grid));
             double steps = std::max(minSteps, std::round((frame - regionStartFrame_) / grid));
             while (steps > minSteps && regionStartFrame_ + steps * grid > total + 1e-6)
@@ -1814,6 +1907,11 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
         }
     });
     connect(resetWarpWindowBtn_, &QPushButton::clicked, this, [this] { resetWarpWindow(); });
+    connect(warpLoopCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                if (syncingControls_) return;
+                applyWarpLoop();
+            });
 
     syncModeUi();
     setControlsEnabled(false);
@@ -2091,8 +2189,21 @@ void AudioClipPanel::setContext(const Context& ctx) {
     updateInfoLabels();
 }
 
+double AudioClipPanel::visibleGridBeats() const {
+    if (canvas_) {
+        const double grid = canvas_->gridStepBeats();
+        if (grid > 1e-9) return grid;
+    }
+    return 1.0;
+}
+
+double AudioClipPanel::effectiveSnapBeats() const {
+    return snapBeats_ > 1e-9 ? snapBeats_ : visibleGridBeats();
+}
+
 void AudioClipPanel::setTrimSnap(bool enabled, double beats) {
-    if (beats > 0.0 && std::fabs(snapBeats_ - beats) > 1e-9) snapBeats_ = beats;
+    const double nextBeats = beats > 0.0 ? beats : 0.0;
+    if (std::fabs(snapBeats_ - nextBeats) > 1e-9) snapBeats_ = nextBeats;
     snapEnabled_ = enabled;
     if (snapToggleBtn_) {
         const QSignalBlocker block(snapToggleBtn_);
@@ -2135,9 +2246,10 @@ void AudioClipPanel::setPlayhead(double seconds, bool playing) {
     if (peaks_.valid() || ctx_.hasClip) {
         const double duration = peaks_.valid() ? peaks_.frames / sampleRate()
                                                 : std::max(0.0, ctx_.mediaDuration);
-        playheadLabel_->setText(QStringLiteral("%1 / %2")
-                                    .arg(canvasSeconds, 0, 'f', 2)
-                                    .arg(duration, 0, 'f', 2));
+        const QString text = QStringLiteral("%1 / %2")
+                                 .arg(canvasSeconds, 0, 'f', 2)
+                                 .arg(duration, 0, 'f', 2);
+        if (playheadLabel_->text() != text) playheadLabel_->setText(text);
     }
 }
 
@@ -2188,6 +2300,19 @@ void AudioClipPanel::reloadRegionFromContext() {
     if (regionEndFrame_ <= regionStartFrame_)
         regionEndFrame_ = std::min(total, regionStartFrame_ + std::min(kMinRegionFrames, total));
     if (regionEndFrame_ < regionStartFrame_) regionEndFrame_ = regionStartFrame_;
+    // The sample trim is the single trim source of truth: refresh source frames and keep
+    // the warped played window mapped onto the same source range.
+    core::ClipAudioEdit& ctxEdit = ctx_.clip.audio_edit;
+    ctxEdit.source_sample_rate = sr;
+    if (ctxEdit.source_frames <= 0)
+        ctxEdit.source_frames = static_cast<int64_t>(std::llround(total));
+    ctxEdit.source_offset_frames = regionStartFrame_;
+    ctxEdit.source_length_frames = std::max<int64_t>(
+        1, static_cast<int64_t>(std::llround(regionEndFrame_ - regionStartFrame_)));
+    if (ctxEdit.warp_markers.size() >= 2) {
+        core::audioWarpSyncWindowToTrim(ctxEdit);
+        ctxEdit.clip_length_beats = core::audioWarpPlayLen(ctxEdit);
+    }
 }
 
 void AudioClipPanel::syncRegionControls() {
@@ -2292,6 +2417,7 @@ void AudioClipPanel::setControlsEnabled(bool enabled) {
     if (transientsBtn_) transientsBtn_->setEnabled(canTrim && !analysisBusy_);
     const bool canWarpWindow =
         canTrim && ctx_.clip.audio_edit.warp_markers.size() >= 2;
+    if (warpLoopCombo_) warpLoopCombo_->setEnabled(canWarpWindow);
     if (warpStartSpin_) warpStartSpin_->setEnabled(canWarpWindow);
     if (warpEndSpin_) warpEndSpin_->setEnabled(canWarpWindow);
     if (resetWarpWindowBtn_) resetWarpWindowBtn_->setEnabled(canWarpWindow);
@@ -2303,23 +2429,60 @@ void AudioClipPanel::setControlsEnabled(bool enabled) {
 void AudioClipPanel::fillRegionFields(core::ClipAudioEdit& edit) const {
     const double sr = sampleRate();
     edit.source_sample_rate = sr;
-    edit.source_frames = peaks_.valid() ? peaks_.frames : static_cast<int64_t>(totalFrames());
-    edit.source_offset_frames = regionStartFrame_;
+    const int64_t total = peaks_.valid() ? peaks_.frames
+                                         : (edit.source_frames > 0
+                                                ? edit.source_frames
+                                                : static_cast<int64_t>(totalFrames()));
+    if (total > 0) edit.source_frames = total;
+    const double maxFrame = static_cast<double>(std::max<int64_t>(0, edit.source_frames));
+    const double start = maxFrame > 0.0
+                             ? std::clamp(regionStartFrame_, 0.0, maxFrame)
+                             : std::max(0.0, regionStartFrame_);
+    double end = maxFrame > 0.0 ? std::clamp(regionEndFrame_, start, maxFrame)
+                                : std::max(start + 1.0, regionEndFrame_);
+    if (!(end > start)) end = start + 1.0;
+    edit.source_offset_frames = start;
     edit.source_length_frames =
-        static_cast<int64_t>(std::llround(std::max(1.0, regionEndFrame_ - regionStartFrame_)));
-    if (!(edit.warp_enabled && edit.warp_markers.size() >= 2)) {
+        std::max<int64_t>(1, static_cast<int64_t>(std::llround(end - start)));
+    if (edit.warp_markers.size() >= 2) {
+        core::audioWarpSyncWindowToTrim(edit);
+        if (edit.warp_loop_beats > 0.0) {
+            // Explicit warp loop: snap the start/length to the active BPM Snap grid and
+            // write the exact frames back to the sample trim.
+            const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+            if (core::audioWarpQuantizeLoopToBeats(edit, snapStep))
+                core::audioWarpSyncTrimToWindow(edit);
+        }
+        edit.clip_length_beats = core::audioWarpPlayLen(edit);
+    } else {
         edit.clip_length_beats = (static_cast<double>(edit.source_length_frames) / sr) *
                                  std::clamp(ctx_.projectBpm, 1.0, 400.0) / 60.0;
     }
 }
 
 void AudioClipPanel::emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
-                                     bool commitUndo) {
+                                     bool commitUndo, bool regionChanged) {
     if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
     Edit edit;
     if (audio) {
         core::ClipAudioEdit updated = ctx_.clip.audio_edit;
-        fillRegionFields(updated);
+        if (!regionChanged && updated.warp_markers.size() >= 2 &&
+            updated.warp_loop_beats > 0.0) {
+            // Envelope / ADSR / cue edits do not touch the trim; keep the explicit warp
+            // loop window (including fractional Auto-snap lengths) exactly as-is.
+            const double sr = sampleRate();
+            updated.source_sample_rate = sr;
+            const int64_t total =
+                peaks_.valid()
+                    ? peaks_.frames
+                    : (updated.source_frames > 0
+                           ? updated.source_frames
+                           : static_cast<int64_t>(std::llround(totalFrames())));
+            if (total > 0) updated.source_frames = total;
+            updated.clip_length_beats = core::audioWarpPlayLen(updated);
+        } else {
+            fillRegionFields(updated);
+        }
         core::normalizeClipAudioEdit(updated);
         ctx_.clip.audio_edit = updated;
         edit.audioEdit = updated;
@@ -2342,7 +2505,7 @@ void AudioClipPanel::emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bo
 }
 
 void AudioClipPanel::applyRegionEdit(bool commitUndo) {
-    emitCurrentEdit(true, false, false, false, commitUndo);
+    emitCurrentEdit(true, false, false, false, commitUndo, true);
 }
 
 void AudioClipPanel::applySampleGainEdit(bool commitUndo) {
@@ -2553,9 +2716,37 @@ void AudioClipPanel::onCanvasCues(const std::vector<float>& cues, bool commit) {
 void AudioClipPanel::applyWarpEdit(bool commitUndo) {
     if (!ctx_.hasClip || ctx_.clipId == 0 || !ctx_.isAudioClip) return;
     core::ClipAudioEdit updated = ctx_.clip.audio_edit;
-    fillRegionFields(updated);
+    if (updated.warp_markers.size() >= 2 && updated.warp_loop_beats > 0.0) {
+        // Warp loop edits (cycle combo, brackets, Start/End spins, BPM change) already
+        // snapped the window to the active grid; keep those exact beat bounds and derive
+        // the canonical sample trim frames from them instead of re-quantizing to whole beats.
+        const double sr = sampleRate();
+        updated.source_sample_rate = sr;
+        const int64_t total = peaks_.valid()
+                                  ? peaks_.frames
+                                  : (updated.source_frames > 0
+                                         ? updated.source_frames
+                                         : static_cast<int64_t>(std::llround(totalFrames())));
+        if (total > 0) updated.source_frames = total;
+        if (!core::audioWarpSyncTrimToWindow(updated)) fillRegionFields(updated);
+        updated.clip_length_beats = core::audioWarpPlayLen(updated);
+    } else {
+        fillRegionFields(updated);
+    }
     core::normalizeClipAudioEdit(updated);
     ctx_.clip.audio_edit = updated;
+    if (updated.warp_markers.size() >= 2 && updated.warp_loop_beats > 0.0) {
+        const double frameCount =
+            std::max(1.0, peaks_.valid() ? static_cast<double>(peaks_.frames) : totalFrames());
+        regionStartFrame_ = std::clamp(updated.source_offset_frames, 0.0, frameCount);
+        const double trimLen =
+            updated.source_length_frames > 0
+                ? static_cast<double>(updated.source_length_frames)
+                : frameCount - regionStartFrame_;
+        regionEndFrame_ =
+            std::clamp(regionStartFrame_ + trimLen, regionStartFrame_ + 1.0, frameCount);
+        syncRegionControls();
+    }
     Edit edit;
     edit.audioEdit = updated;
     edit.updateAudioEdit = true;
@@ -2570,16 +2761,59 @@ void AudioClipPanel::onCanvasWarp(const std::vector<core::AudioWarpMarker>& mark
     if (!ctx_.hasClip || !ctx_.isAudioClip || !peaks_.valid()) return;
     if (markers.size() < 2) return;
     core::ClipAudioEdit& edit = ctx_.clip.audio_edit;
+    const auto& oldMarkers = edit.warp_markers;
+    bool markersChanged = oldMarkers.size() != markers.size();
+    if (!markersChanged) {
+        for (size_t i = 0; i < markers.size(); ++i) {
+            if (std::fabs(markers[i].source_frame - oldMarkers[i].source_frame) > 1e-4 ||
+                std::fabs(markers[i].beat - oldMarkers[i].beat) > 1e-4) {
+                markersChanged = true;
+                break;
+            }
+        }
+    }
+    const double oldTotal =
+        oldMarkers.size() >= 2 ? oldMarkers.back().beat : markers.back().beat;
+    const double oldStart = std::clamp(edit.warp_play_start, 0.0, std::max(0.0, oldTotal));
+    const double oldEnd = core::audioWarpPlayEnd(edit);
+    const double total = markers.back().beat;
+    const double newStart = std::clamp(playStart, 0.0, std::max(0.0, total - 0.05));
+    const double newEnd =
+        (playEnd > newStart + 0.05) ? std::clamp(playEnd, 0.0, total) : total;
+    const bool windowChanged =
+        std::fabs(newStart - oldStart) > 1e-4 || std::fabs(newEnd - oldEnd) > 1e-4;
+
     edit.warp_enabled = true;
     edit.warp_markers = markers;
-    const double total = markers.back().beat;
-    const double start = std::clamp(playStart, 0.0, std::max(0.0, total - 0.05));
-    const double end = (playEnd > playStart + 0.05) ? std::min(playEnd, total) : total;
-    const bool whole = start <= 1e-4 && end >= total - 1e-4;
-    edit.warp_play_start = start;
-    edit.warp_play_end = whole ? 0.0 : std::max(start + 0.05, end);
     if (edit.warp_mode.empty()) edit.warp_mode = "stretch";
     core::normalizeClipAudioEdit(edit);
+    if (markersChanged && !windowChanged) {
+        // Marker edit: keep the sample trim fixed and re-map the warp window onto it.
+        // Explicit loop windows still get snapped back onto whole beats.
+        core::audioWarpSyncWindowToTrim(edit);
+        if (edit.warp_loop_beats > 0.0) {
+            const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+            if (core::audioWarpQuantizeLoopToBeats(edit, snapStep))
+                core::audioWarpSyncTrimToWindow(edit);
+        }
+    } else {
+        // Trim bracket drag (or combined change): snap the window to the active BPM Snap
+        // grid (Auto = visible Warp grid), then reflect the same range in the sample trim.
+        const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 0.0;
+        if (snapStep > 1e-9 &&
+            core::audioWarpSetWindowBeats(edit, newStart, newEnd, snapStep)) {
+            core::audioWarpSyncTrimToWindow(edit);
+        } else {
+            const bool whole = newStart <= 1e-4 && newEnd >= total - 1e-4;
+            edit.warp_play_start = newStart;
+            edit.warp_play_end = whole ? 0.0 : std::max(newStart + 0.05, newEnd);
+            edit.warp_loop_beats =
+                whole ? 0.0 : std::max(0.05, edit.warp_play_end - newStart);
+            core::normalizeClipAudioEdit(edit);
+            core::audioWarpSyncTrimToWindow(edit);
+        }
+    }
+    syncRegionFramesFromWarpEdit();
     applyWarpEdit(commit);
 }
 
@@ -2606,6 +2840,17 @@ void AudioClipPanel::applyWarpToggle(bool enabled) {
                 edit.warp_enabled = false;
         } else if (edit.warp_mode.empty()) {
             edit.warp_mode = "stretch";
+        }
+        if (edit.warp_enabled && edit.warp_markers.size() >= 2) {
+            // Default a freshly enabled warp to a whole-beat loop cycle (clamped to the
+            // marker total) so its loop already lands on the project beat grid.
+            const double total = edit.warp_markers.back().beat;
+            if (edit.warp_loop_beats <= 0.0 && total >= 1.0 - 1e-6) {
+                if (core::audioWarpSetLoopBeats(edit, std::floor(total + 1e-6))) {
+                    core::audioWarpSyncTrimToWindow(edit);
+                    syncRegionFramesFromWarpEdit();
+                }
+            }
         }
     }
     applyWarpEdit(true);
@@ -2637,6 +2882,13 @@ void AudioClipPanel::applyWarpBpm(bool commitUndo) {
     } else {
         edit.warp_enabled = true;
     }
+    if (edit.warp_enabled && edit.warp_loop_beats > 0.0) {
+        const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+        if (core::audioWarpQuantizeLoopToBeats(edit, snapStep)) {
+            core::audioWarpSyncTrimToWindow(edit);
+            syncRegionFramesFromWarpEdit();
+        }
+    }
     applyWarpEdit(commitUndo);
 }
 
@@ -2648,20 +2900,60 @@ void AudioClipPanel::applyWarpWindow(bool commitUndo) {
         return;
     }
     const double total = edit.warp_markers.back().beat;
-    double start = std::clamp(warpStartSpin_->value(), 0.0, total);
-    double end = std::clamp(warpEndSpin_->value(), 0.0, total);
-    if (end <= start + 0.05) end = std::min(total, start + 0.05);
-    if (end - start < 0.05) start = std::max(0.0, end - 0.05);
-    if (end - start < 0.05) {
+    if (!(total > 0.05)) {
         syncWarpControls();
         return;
     }
-    const bool whole = start <= 1e-4 && end >= total - 1e-4;
     edit.warp_enabled = true;
-    edit.warp_play_start = start;
-    edit.warp_play_end = whole ? 0.0 : end;
-    core::normalizeClipAudioEdit(edit);
+    const double startValue = warpStartSpin_->value();
+    const double endValue = warpEndSpin_->value();
+    const double snapStep = snapEnabled_ ? effectiveSnapBeats() : 1.0;
+    if (!core::audioWarpSetWindowBeats(edit, startValue, endValue, snapStep)) {
+        syncWarpControls();
+        return;
+    }
+    core::audioWarpSyncTrimToWindow(edit);
+    syncRegionFramesFromWarpEdit();
     applyWarpEdit(commitUndo);
+}
+
+void AudioClipPanel::applyWarpLoop() {
+    if (!ctx_.hasClip || !ctx_.isAudioClip || !peaks_.valid() || !warpLoopCombo_) return;
+    core::ClipAudioEdit& edit = ctx_.clip.audio_edit;
+    if (edit.warp_markers.size() < 2) {
+        syncWarpControls();
+        return;
+    }
+    const double requested = warpLoopCombo_->currentData().toDouble();
+    edit.warp_enabled = true;
+    warpStatusMessage_.clear();
+    if (!core::audioWarpSetLoopBeats(edit, requested)) {
+        syncWarpControls();
+        return;
+    }
+    if (requested > 0.0 && edit.warp_loop_beats > 0.0 &&
+        std::fabs(edit.warp_loop_beats - requested) > 1e-6) {
+        warpStatusMessage_ =
+            QStringLiteral("Loop %1 beat tersedia \u00b7 diminta %2 beat \u00b7 di-clamp ke beat.")
+                .arg(edit.warp_loop_beats, 0, 'f', 0)
+                .arg(requested, 0, 'f', 0)
+                .toStdString();
+    }
+    core::audioWarpSyncTrimToWindow(edit);
+    syncRegionFramesFromWarpEdit();
+    applyWarpEdit(true);
+}
+
+void AudioClipPanel::syncRegionFramesFromWarpEdit() {
+    const auto& edit = ctx_.clip.audio_edit;
+    const double frameCount = std::max(1.0, totalFrames());
+    regionStartFrame_ = std::clamp(edit.source_offset_frames, 0.0, frameCount);
+    const double trimLen = edit.source_length_frames > 0
+                               ? static_cast<double>(edit.source_length_frames)
+                               : frameCount - regionStartFrame_;
+    regionEndFrame_ =
+        std::clamp(regionStartFrame_ + trimLen, regionStartFrame_ + 1.0, frameCount);
+    syncRegionControls();
 }
 
 void AudioClipPanel::resetWarpWindow() {
@@ -2669,9 +2961,10 @@ void AudioClipPanel::resetWarpWindow() {
     core::ClipAudioEdit& edit = ctx_.clip.audio_edit;
     if (edit.warp_markers.size() < 2) return;
     edit.warp_enabled = true;
-    edit.warp_play_start = 0.0;
-    edit.warp_play_end = 0.0;
+    core::audioWarpSetLoopBeats(edit, 0.0);
     core::normalizeClipAudioEdit(edit);
+    core::audioWarpSyncTrimToWindow(edit);
+    syncRegionFramesFromWarpEdit();
     applyWarpEdit(true);
 }
 
@@ -2689,9 +2982,35 @@ void AudioClipPanel::syncWarpControls() {
         warpBpmSpin_->setValue(edit.warp_bpm > 0.0 ? edit.warp_bpm
                                                    : std::clamp(ctx_.projectBpm, 20.0, 400.0));
     }
-    const double total = edit.warp_markers.size() >= 2 ? edit.warp_markers.back().beat : 0.0;
+    const double total = core::audioWarpTotalBeats(edit);
     const double ps = total > 0.0 ? std::clamp(edit.warp_play_start, 0.0, total) : 0.0;
     const double pe = total > 0.0 ? core::audioWarpPlayEnd(edit) : 0.0;
+    const double playedBeats = std::max(0.0, pe - ps);
+    if (warpLoopCombo_) {
+        const QSignalBlocker block(warpLoopCombo_);
+        while (warpLoopCombo_->count() > 7) warpLoopCombo_->removeItem(warpLoopCombo_->count() - 1);
+        int match = -1;
+        if (edit.warp_loop_beats <= 0.0) {
+            match = warpLoopCombo_->findData(0.0);
+        } else {
+            for (int i = 0; i < warpLoopCombo_->count(); ++i) {
+                if (std::fabs(warpLoopCombo_->itemData(i).toDouble() - edit.warp_loop_beats) <
+                    1e-6) {
+                    match = i;
+                    break;
+                }
+            }
+            if (match < 0) {
+                const bool wholeBeats = std::fabs(playedBeats - std::round(playedBeats)) < 1e-6;
+                warpLoopCombo_->addItem(
+                    wholeBeats ? QStringLiteral("Custom \u00b7 %1 beat").arg(playedBeats, 0, 'f', 0)
+                               : QStringLiteral("Custom \u00b7 %1 bt").arg(playedBeats, 0, 'f', 2),
+                    playedBeats);
+                match = warpLoopCombo_->count() - 1;
+            }
+        }
+        warpLoopCombo_->setCurrentIndex(std::max(0, match));
+    }
     {
         const QSignalBlocker b1(warpStartSpin_);
         const QSignalBlocker b2(warpEndSpin_);
@@ -2704,22 +3023,29 @@ void AudioClipPanel::syncWarpControls() {
         QString info;
         const bool hasMap = edit.warp_markers.size() >= 2;
         if (analysisBusy_) {
-            info = analysisKind_ == 0 ? QStringLiteral("Mendeteksi tempo…")
-                                       : QStringLiteral("Mendeteksi transien…");
+            info = analysisKind_ == 0 ? QStringLiteral("Mendeteksi tempo\u2026")
+                                       : QStringLiteral("Mendeteksi transien\u2026");
         } else if (!peaks_.valid()) {
             info = QStringLiteral("Pilih clip audio untuk mengedit warp.");
         } else if (edit.warp_enabled && hasMap) {
-            info = QStringLiteral("%1 marker · %2 beat · loop %3–%4 b")
+            const double bpm = std::clamp(static_cast<double>(ctx_.projectBpm), 1.0, 400.0);
+            const double loopBar = playedBeats / core::kWarpBarBeats;
+            const double loopSecs = playedBeats * 60.0 / bpm;
+            info = QStringLiteral("%1 marker \u00b7 %2 beat total \u00b7 loop %3\u2013%4 b "
+                                  "(%5 bar) \u00b7 %6 s @ %7 BPM")
                        .arg(static_cast<int>(edit.warp_markers.size()))
                        .arg(total, 0, 'f', 2)
                        .arg(ps, 0, 'f', 2)
-                       .arg(pe, 0, 'f', 2);
+                       .arg(pe, 0, 'f', 2)
+                       .arg(loopBar, 0, 'f', 2)
+                       .arg(loopSecs, 0, 'f', 2)
+                       .arg(bpm, 0, 'f', 1);
             if (edit.warp_bpm > 0.0)
-                info += QStringLiteral(" · %1 BPM").arg(edit.warp_bpm, 0, 'f', 1);
+                info += QStringLiteral(" \u00b7 clip %1 BPM").arg(edit.warp_bpm, 0, 'f', 1);
             if (!warpStatusMessage_.empty())
                 info += QStringLiteral("\n%1").arg(QString::fromStdString(warpStatusMessage_));
         } else if (hasMap && !edit.warp_enabled) {
-            info = QStringLiteral("Warp off · %1 marker tersimpan")
+            info = QStringLiteral("Warp off \u00b7 %1 marker tersimpan")
                        .arg(static_cast<int>(edit.warp_markers.size()));
             if (!warpStatusMessage_.empty())
                 info += QStringLiteral("\n%1").arg(QString::fromStdString(warpStatusMessage_));
@@ -2728,7 +3054,7 @@ void AudioClipPanel::syncWarpControls() {
         } else {
             info = QStringLiteral("Deteksi tempo / BPM membuat marker. Klik strip atas untuk "
                                   "tambah marker, drag flag, klik kanan hapus; bracket cyan "
-                                  "trim loop.");
+                                  "trim loop (selalu snap ke whole beat).");
         }
         warpInfoLabel_->setText(info);
     }

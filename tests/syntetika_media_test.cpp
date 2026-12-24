@@ -5,8 +5,54 @@
 #include "syntetika/media/clip_runtime.h"
 #include "syntetika/media/media_deck.h"
 #include "syntetika/media/playback_policy.h"
+#include "syntetika/media/hap_transcode.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 using namespace syntetika::media;
+
+namespace {
+
+std::string be32(uint32_t value) {
+    std::string out(4, '\0');
+    out[0] = static_cast<char>((value >> 24) & 0xFF);
+    out[1] = static_cast<char>((value >> 16) & 0xFF);
+    out[2] = static_cast<char>((value >> 8) & 0xFF);
+    out[3] = static_cast<char>(value & 0xFF);
+    return out;
+}
+
+std::string box(const std::string& type, const std::string& payload) {
+    return be32(static_cast<uint32_t>(8 + payload.size())) + type + payload;
+}
+
+std::string makeMovie(const std::string& sampleFourcc, size_t leadingMdatBytes) {
+    std::string entry = be32(16) + sampleFourcc + std::string(8, '\0');
+    std::string stsd = box("stsd", std::string(4, '\0') + be32(1) + entry);
+    std::string moov = box("moov", box("trak", box("mdia", box("minf", box("stbl", stsd)))));
+    std::string out = box("ftyp", std::string("qt  ", 4) + be32(0));
+    if (leadingMdatBytes > 0)
+        out += box("mdat", std::string(leadingMdatBytes, '\0'));
+    return out + moov;
+}
+
+bool movieIsHap(const std::string& bytes) {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "rona_hap_atom_test.mov";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    const bool result = isHapMovieFile(path.string());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    return result;
+}
+
+} // namespace
 
 TEST_CASE("Syntetika transport clock wraps, bounces and ends inside a trim range") {
     syntetika::core::TransportClock clock;
@@ -451,4 +497,81 @@ TEST_CASE("Syntetika ClipRuntime mixes multiple audio lanes with independent off
     runtime.load({videoLane, a1, a2}, 120.0f);
     REQUIRE(runtime.hasVideo());
     REQUIRE_FALSE(runtime.hasAudio());
+}
+
+TEST_CASE("HAP transcode command builder produces valid MOV HAP presets") {
+    REQUIRE(isHapVideoPath("C:/media/clip.mp4"));
+    REQUIRE(isHapVideoPath("C:/media/clip.MOV"));
+    REQUIRE_FALSE(isHapVideoPath("C:/media/clip.wav"));
+    REQUIRE_FALSE(isHapVideoPath("C:/media/clip.tar.mp3"));
+
+    REQUIRE(hapPresetName(HapPreset::HapQ) == "HAP Q");
+    REQUIRE(hapPresetFormat(HapPreset::HapQ) == "hap_q");
+    REQUIRE(hapPresetFormat(HapPreset::Hap) == "hap");
+    REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::HapQ) ==
+            "C:/media/clip_hapq.mov");
+    REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::Hap) ==
+            "C:/media/clip_hap.mov");
+
+    HapTranscodeOptions options;
+    options.inputPath = "C:/media/clip.mp4";
+    options.outputPath = "C:/media/clip_hapq.mov";
+    options.preset = HapPreset::HapQ;
+    const auto args = buildHapFfmpegArgs(options, "C:/media/clip_hapq.part.mov");
+    auto has = [&](const std::string& value) {
+        return std::find(args.begin(), args.end(), value) != args.end();
+    };
+    REQUIRE(has("-c:v"));
+    REQUIRE(has("hap"));
+    REQUIRE(has("-format"));
+    REQUIRE(has("hap_q"));
+    REQUIRE(has("-compressor"));
+    REQUIRE(has("snappy"));
+    REQUIRE(has("-pix_fmt"));
+    REQUIRE(has("rgba"));
+    REQUIRE(has("-c:a"));
+    REQUIRE(has("aac"));
+    REQUIRE(has("48000"));
+    REQUIRE(has("2"));
+    REQUIRE(has("-progress"));
+    REQUIRE(has("pipe:1"));
+    REQUIRE(has("-movflags"));
+    REQUIRE(has("+faststart"));
+    REQUIRE(has("C:/media/clip.mp4"));
+    REQUIRE(args.back() == "C:/media/clip_hapq.part.mov");
+    REQUIRE(std::find(args.begin(), args.end(), "-vf") != args.end());
+    const auto vf = std::find(args.begin(), args.end(), "-vf");
+    REQUIRE(vf != args.end());
+    REQUIRE(std::next(vf) != args.end());
+    const std::string filter = *std::next(vf);
+    REQUIRE(filter.find("min(1920,iw)") != std::string::npos);
+    REQUIRE(filter.find("min(1080,ih)") != std::string::npos);
+    REQUIRE(filter.find("format=rgba") != std::string::npos);
+    REQUIRE(filter.find("trunc(iw/4)*4") != std::string::npos);
+
+    options.preset = HapPreset::Hap;
+    const auto hapArgs = buildHapFfmpegArgs(options, "C:/media/clip_hap.part.mov");
+    REQUIRE(std::find(hapArgs.begin(), hapArgs.end(), "hap_q") == hapArgs.end());
+}
+
+TEST_CASE("HAP movie detection reads stsd sample entries, including moov at the end") {
+    // Converted HAP output uses +faststart, but files from other tools may put moov last.
+    REQUIRE(movieIsHap(makeMovie("HapY", 600 * 1024)));
+    REQUIRE(movieIsHap(makeMovie("Hap1", 0)));
+    REQUIRE(movieIsHap(makeMovie("Hap5", 0)));
+    REQUIRE(movieIsHap(makeMovie("HapA", 0)));
+    REQUIRE(movieIsHap(makeMovie("HapM", 0)));
+    REQUIRE_FALSE(movieIsHap(makeMovie("avc1", 0)));
+    REQUIRE_FALSE(movieIsHap(makeMovie("hvc1", 600 * 1024)));
+    REQUIRE_FALSE(movieIsHap(""));
+    REQUIRE_FALSE(movieIsHap("not a quicktime movie HapY in arbitrary bytes"));
+    REQUIRE_FALSE(isHapMovieFile(""));
+    REQUIRE_FALSE(isHapMovieFile("C:/media/does-not-exist-hap.mov"));
+
+    // Output naming preserves UTF-8 bytes and handles either separator style.
+    REQUIRE(makeHapOutputPath("C:\\media\\clip.final.mp4", HapPreset::Hap) ==
+            "C:\\media\\clip.final_hap.mov");
+    REQUIRE(makeHapOutputPath("clip.mp4", HapPreset::HapQ) == "clip_hapq.mov");
+    REQUIRE(makeHapOutputPath("C:/media/vid\xC3\xA9o.mp4", HapPreset::HapQ) ==
+            "C:/media/vid\xC3\xA9o_hapq.mov");
 }

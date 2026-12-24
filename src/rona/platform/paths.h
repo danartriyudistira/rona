@@ -14,6 +14,10 @@ namespace rona {
 struct Paths {
     static QString settingsDir();
     static QString cacheDir();
+    /// Crash-safe autosave copies: <cache>/autosave/pending.rona (+ optional meta).
+    static QString autosaveDir();
+    /// Crash log path: <cache>/logs/crash.log.
+    static QString crashLogPath();
     static QString contentDir();
     /// Runtime resources staged next to rona.exe. `RONA_RESOURCES_DIR` overrides it so
     /// development/test runs can point straight at the repository `resources/` folder.

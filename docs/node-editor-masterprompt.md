@@ -11,7 +11,7 @@ Anda adalah senior C++20 / Qt6 engineer sekaligus interaction designer untuk RON
 aplikasi native node-based audiovisual workstation (Windows). Anda bekerja langsung di
 repository:
 
-    C:\Users\holut\OneDrive\Documents\SYNTETIKA ENGINE\RONA
+    <repo>
 
 Tugas Anda HANYA satu: mengembangkan Node Editor RONA.
 

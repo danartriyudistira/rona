@@ -1,0 +1,181 @@
+﻿# RONA — Panduan Pengguna Singkat
+
+Panduan ini untuk pengguna yang baru pertama kali menjalankan RONA (Early Alpha).
+RONA ? Live VJ Mixer ? menggabungkan clip grid, monitor preview &
+program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
+
+## Kebutuhan sistem
+
+- Windows 10/11 64-bit.
+- Build Release resmi saat ini memakai optimasi AVX2; gunakan CPU Intel/AMD yang
+  mendukung AVX2 (mis. Intel Core generasi 4 ke atas / AMD Ryzen).
+- RAM minimal 8 GB (16 GB disarankan, terutama jika memakai source Website/browser).
+- GPU dengan driver D3D11 (Intel UHD/AMD/NVIDIA).
+- Spout2 bersifat opsional untuk mengirim output ke aplikasi lain.
+
+## Menjalankan
+
+- **Rilis portable:** ekstrak folder RONA, lalu jalankan `rona.exe`.
+- **Dari source:** lihat bagian Build di `README.md` (`scripts/build.ps1`), lalu jalankan
+  `run-rona.cmd` atau `build\bin\64bit\rona.exe`.
+- Saat pertama kali membuka, RONA menampilkan splash screen dan memeriksa update dari
+  GitHub. Jika tidak ada koneksi, aplikasi tetap bisa dipakai.
+
+## Layar utama
+
+- **Layer Control (kiri):** grid clip per layer dan kolom. Klik header kolom untuk
+  men-trigger seluruh layer pada kolom tersebut; klik cell thumbnail untuk trigger satu
+  clip; klik cell kosong untuk meng-eject layer yang sedang aktif.
+- **Preview & Program Monitor (kanan):** Preview menampilkan clip terpilih/terakhir;
+  Program/Composition menampilkan output komposisi.
+- **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,
+  transform, effect).
+- **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` (clip hasil konversi)
+  atau `Open Node Editor...` (clip Nodes).
+- **Browser Sources / Effects / Files:** panel kanan untuk menambah source, efek, dan file
+  media.
+
+## Alur cepat pertama
+
+1. Drag file video/audio ke cell kosong, atau klik kanan cell → `Add source`.
+2. Klik thumbnail cell untuk trigger clip. Output muncul di Program monitor.
+3. Klik header kolom untuk trigger semua layer pada kolom itu.
+4. Tekan `1`–`9` untuk trigger kolom 1–9 lewat keyboard.
+5. Save project lewat `File > Save` menjadi file `.rona`.
+6. `File > Open...` untuk membuka project (mis. `Project\Rona Demo.rona`).
+
+## Live vs Studio
+
+- **Live:** perubahan langsung mengikuti output/komposisi.
+- **Studio:** program memakai snapshot; tekan `Take` (`Ctrl+Enter`) untuk mengirim
+  preview/program ke output. Gunakan Studio jika ingin menyiapkan perubahan dulu.
+
+## Audio
+
+- Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device output/monitoring dan
+  mengatur backend audio.
+- Gunakan tombol `M` (mute), `A` (solo/audio), dan fader layer di Layer Strip.
+- Di Clip panel, atur `Volume`, `Sample Gain`, dan `Pan`.
+- Jika clip tidak berbunyi: cek mute layer/clip, volume `-60 dB`, device monitoring, dan
+  file log audio di `%LOCALAPPDATA%\Rona\Cache\logs\audio.log`.
+- Di editor **Audio Clip**, BPM Snap memakai **Auto** sebagai default: trim In/Out di mode Sample dan bracket loop di mode Warp men-snap ke grid yang sedang terlihat di ruler editor (mengikuti zoom/scroll dan peta marker warp). Pilih nilai tetap (1/32 beat s/d 1 bar) untuk mengunci grid. BPM Snap di panel Clip tetap memakai grid tetap terpisah.
+
+## Warp & loop on-beat
+
+Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
+
+- Clock clip otomatis terkunci ke **BPM** proyek; Speed dan Multiplier tidak dipakai.
+- Durasi dan trim mengikuti beat: **1 bar = 4 beat (4/4)**.
+- Pilih **Loop** cycle: Whole window, 1/4 bar (1 beat), 1/2 bar (2 beat), 1 bar (4 beat),
+  2 bar (8 beat), 4 bar (16 beat), atau 8 bar (32 beat).
+- Start loop selalu di-snap ke whole beat dan panjang loop selalu kelipatan beat, sehingga
+  setiap putaran loop selalu on-beat. Jika sisa marker tidak cukup, loop di-clamp ke jumlah
+  whole beat yang tersedia.
+- Nilai loop di panel Audio Clip dan panel Clip (Warp loop) tersinkron. Durasi tampil dalam
+  bar/beat dan detik pada BPM proyek; mengubah BPM hanya mengubah kecepatan, jumlah beat
+  loop tetap sama.
+- Trim bracket di mode Warp ikut snap ke whole beat. Mode Play (Loop, Ping-Pong, Reverse)
+  tetap berlaku di dalam window loop.
+- Tombol Duration `/2` dan `x2` pada clip biasa mengubah speed (2x / 0.5x) tanpa memotong trim; pada clip Warp tombol ini nonaktif karena tempo dikunci ke BPM proyek.
+
+## Convert to Node & Node Editor
+
+1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:
+   `media.video` + `media.audio` → `clip_output`.
+2. Klik kanan → `Edit Nodes...` untuk membuka Node Editor.
+3. Drag file media ke canvas Node Editor:
+   - satu file audio biasa → mengganti lane audio yang ada;
+   - **Ctrl/Shift + drop** atau beberapa file audio sekaligus → menambah lane audio baru
+     untuk mixing;
+   - video → mengganti lane video.
+4. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
+   di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
+   jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
+5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
+
+## Convert to HAP (disarankan untuk trim/warp/reverse)
+
+Untuk video yang akan sering di-trim, di-warp, di-reverse, atau diubah tempo, format paling
+stabil di RONA adalah **MOV + HAP Q** (atau **HAP** untuk file lebih kecil).
+
+1. Klik kanan cell clip video, atau klik kanan file video di panel **Files** (file explorer) → **Convert to HAP...**
+2. Pilih preset:
+   - **HAP Q ? Standard (Recommended):** kualitas lebih baik, file lebih besar.
+   - **HAP ? Performance:** file lebih kecil.
+3. Tentukan lokasi output `.mov` (default di folder file asli dengan suffix `_hapq` /
+   `_hap`).
+4. Klik **Convert**. Proses berjalan di background dengan progress dan tombol Cancel.
+5. Setelah selesai, clip otomatis memakai file HAP; trim, cue, warp, envelope, dan ADSR
+   tetap dipertahankan. File asli tidak dihapus. Konversi dari panel Files hanya membuat
+   file `.mov` baru tanpa mengubah clip yang ada.
+
+Catatan:
+- File HAP berukuran besar; gunakan SSD/NVMe dan pastikan ruang disk cukup.
+- Video > 1920?1080 di-downscale ke 1080p; audio dikonversi ke AAC 48 kHz stereo.
+- HAP Alpha belum tersedia di menu ini karena output RONA saat ini SDR 8-bit.
+- RONA tidak membuat proxy H.264 tambahan untuk file HAP (sudah intra-frame).
+- `ffmpeg.exe` yang dibundel harus build full (dengan `libsnappy`) agar encoder HAP
+  tersedia; script `scripts/fetch-ffmpeg.ps1` sudah mem-pin build tersebut.
+
+## Output eksternal
+
+- Fullscreen output: gunakan tombol/menu output layar di monitor atau menu View.
+- Spout2: aktifkan di Preferences/Video atau lewat MCP `video.set_output`; nama sender
+  dapat diatur. Pastikan aplikasi penerima Spout berjalan di mesin yang sama.
+
+## Project, autosave, dan crash log
+
+- Project disimpan sebagai paket `.rona` (media ikut dipaketkan).
+- **Autosave:** RONA menyimpan snapshot otomatis berkala ketika project berubah ke
+  `%LOCALAPPDATA%\Rona\Cache\autosave\pending.rona`. Jika aplikasi crash, buka RONA lagi
+  lalu pilih `File > Recover Autosave`. Setelah dipulihkan, gunakan `Save As...`.
+- **Crash log:** kejadian crash ditulis ke
+  `%LOCALAPPDATA%\Rona\Cache\logs\crash.log`.
+- Tetap lakukan `File > Save` manual secara berkala, terutama sebelum live performance.
+
+## Shortcut penting
+
+| Aksi | Shortcut |
+|---|---|
+| Trigger kolom 1–9 | `1`–`9` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` atau `Ctrl+Shift+Z` |
+| New / Open / Save / Save As | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Take di Studio | `Ctrl+Enter` |
+| Preferences | `Ctrl+,` |
+| Node Editor: palette node | `Tab` atau double-click kanvas kosong |
+| Node Editor: copy/cut/paste/duplicate | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` |
+| Node Editor: nudge node | Panah (1 px), `Shift+Panah` (10 px) |
+| Node Editor: frame all / selected | `F` / `H` |
+
+## Privasi & layanan lokal
+
+- RONA tidak mengirim telemetry/analytics. Splash/About hanya memeriksa commit terbaru
+  repo GitHub publik (bisa dilewati dengan `RONA_NO_SPLASH=1`).
+- Server HTML browser-source, Dashboard, dan endpoint kontrol MCP hanya bind ke
+  `127.0.0.1` (MCP default port `17890`, override `RONA_MCP_PORT`) dan tidak terbuka ke
+  jaringan luar.
+- Pengaturan dan cache tersimpan di `%APPDATA%\Rona` dan `%LOCALAPPDATA%\Rona\Cache`.
+
+## Batasan versi Early Alpha
+
+- Fokus rilis awal adalah pondasi: format project, ClipGraph, audio, dan Node Editor bisa
+  berubah pada versi berikutnya.
+- Node visual/effect graph di ClipGraph dan source Node memakai render CPU; beberapa layer
+  di 1080p bisa menurunkan FPS, terutama di GPU/CPU terbatas.
+- Source Website/browser memakai CEF dan memakan RAM besar per halaman.
+- Node audio-FX di dalam ClipGraph belum dieksekusi penuh (lane `media.audio` sudah
+  di-mix; effect visual sudah dieksekusi).
+- Belum ada installer/uninstaller otomatis dan belum ada code signing; Windows SmartScreen
+  dapat menampilkan peringatan saat pertama kali membuka `rona.exe`.
+
+## Troubleshooting singkat
+
+- **Output hitam / clip tidak muncul:** pastikan layer tidak di-bypass/mute, cell sudah
+  di-trigger, source memiliki file yang valid, dan tidak ada clip layer di atasnya yang
+  menutupi.
+- **Tidak ada suara:** cek device monitoring di Preferences, mute/solo layer, volume clip,
+  dan `audio.log`.
+- **Node video tidak muncul:** cek node `media.video` tersambung ke `Output`/`clip_output`
+  dan file asset masih ada.
+- **Aplikasi menutup tak terduga:** buka kembali RONA, cek `crash.log`, dan pilih
+  `File > Recover Autosave` bila tersedia.

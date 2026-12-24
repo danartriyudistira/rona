@@ -1,4 +1,5 @@
 #include "rona/engine/composition_source.h"
+#include "rona/engine/mix_state.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <algorithm>
@@ -3751,9 +3752,13 @@ void silenceClip(uint64_t clipId) {
 }
 
 void queueSilenceClip(uint64_t clipId) {
+#if defined(RONA_HAVE_OBS)
     if (clipId == 0 || !g_mix) return;
     std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
     g_mix->pendingSilenceClips.push_back(clipId);
+#else
+    (void)clipId;
+#endif
 }
 
 bool compositionCanvasIdle() {

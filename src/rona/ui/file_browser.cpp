@@ -54,6 +54,19 @@ bool isSupportedFile(const QString& path) {
     return suffixes.contains(path.mid(dot + 1).toLower());
 }
 
+bool isVideoFile(const QString& path) {
+    static const QSet<QString> suffixes = {
+        QStringLiteral("mov"),  QStringLiteral("mp4"),  QStringLiteral("m4v"),
+        QStringLiteral("mkv"),  QStringLiteral("webm"), QStringLiteral("avi"),
+        QStringLiteral("mxf"),  QStringLiteral("mts"),  QStringLiteral("m2ts"),
+        QStringLiteral("ts"),   QStringLiteral("mpg"),  QStringLiteral("mpeg"),
+        QStringLiteral("wmv"),  QStringLiteral("flv"),  QStringLiteral("3gp"),
+        QStringLiteral("ogv")};
+    const int dot = path.lastIndexOf(QLatin1Char('.'));
+    if (dot < 0 || dot + 1 >= path.size()) return false;
+    return suffixes.contains(path.mid(dot + 1).toLower());
+}
+
 QString cleanedDirectory(const QString& path) {
     QString text = QDir::fromNativeSeparators(path.trimmed());
     static const QRegularExpression driveOnly(QStringLiteral("^[A-Za-z]:$"));
@@ -576,6 +589,10 @@ void FileBrowser::setOnFileActivated(std::function<void(const QString&)> callbac
     onFileActivated_ = std::move(callback);
 }
 
+void FileBrowser::setOnConvertToHap(std::function<void(const QString&)> callback) {
+    onConvertToHap_ = std::move(callback);
+}
+
 bool FileBrowser::navigateTo(const QString& path, bool pushHistory) {
     const QString directory = cleanedDirectory(path);
     if (directory.isEmpty()) return false;
@@ -713,6 +730,14 @@ void FileBrowser::showViewMenu(const QPoint& pos) {
         QAction* add = menu.addAction(QStringLiteral("Add to clip"));
         connect(add, &QAction::triggered, this, [this, path] {
             if (onFileActivated_) onFileActivated_(path);
+        });
+    }
+    if (!directory && isVideoFile(path) && onConvertToHap_) {
+        QAction* hap = menu.addAction(QStringLiteral("Convert to HAP..."));
+        hap->setToolTip(QStringLiteral(
+            "Convert this video to MOV + HAP Q / HAP for stable trim, warp and reverse"));
+        connect(hap, &QAction::triggered, this, [this, path] {
+            if (onConvertToHap_) onConvertToHap_(path);
         });
     }
     if (directory) {

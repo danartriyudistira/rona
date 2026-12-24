@@ -81,6 +81,7 @@ struct Voice {
     bool endedReported = false; ///< latched once the clock reaches the end
     float lastPeak = 0.0f;
     bool primed = false;
+    int inputDirection = 0; ///< last spec.direction applied to the clock
     media::FftAnalyzer fft{kSampleRate};
     // Audio-thread only: block-ramped final gain (volume * master * pan) so clip/layer
     // sliders do not produce 30 Hz zipper steps.
@@ -1328,10 +1329,17 @@ private:
         const int direction = spec.direction < 0 ? -1 : 1;
 
         voice.clock.rate = rate;
-        voice.clock.direction = direction;
         voice.volume = std::max(0.0f, spec.volume);
         voice.pan = spec.pan;
-        voice.clock.mode = static_cast<core::ClockMode>(std::clamp(spec.clockMode, 0, 4));
+        const auto clockMode =
+            static_cast<core::ClockMode>(std::clamp(spec.clockMode, 0, 4));
+        // Only seed the clock direction when the spec direction or clock mode changes:
+        // Bounce flips direction at its own boundaries and must not be reset every block.
+        if (voice.inputDirection != direction || voice.clock.mode != clockMode) {
+            voice.inputDirection = direction;
+            voice.clock.direction = direction;
+            voice.clock.mode = clockMode;
+        }
 
         const double mediaSeconds = voice.pcm ? voice.pcm->seconds() : 0.0;
         double in = 0.0;
@@ -1352,6 +1360,10 @@ private:
             const double target = seekRequested ? seekTo : spec.position;
             voice.generation = spec.generation;
             voice.clock.seek(target);
+            if (newTrigger) {
+                voice.inputDirection = direction;
+                voice.clock.direction = direction;
+            }
             voice.endedReported = false;
             voice.delayRemaining =
                 newTrigger ? std::max(0.0, spec.startDelaySeconds) : 0.0;

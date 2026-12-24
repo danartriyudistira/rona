@@ -10,13 +10,17 @@
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <util/base.h>
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <chrono>
 #include <thread>
 #endif
+#endif
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace rona {
@@ -68,6 +72,25 @@ bool ObsHost::start() {
     if (!obs_startup("en-US", nullptr, nullptr)) {
         std::fprintf(stderr, "rona: obs_startup failed\n");
         return false;
+    }
+
+    // Register libobs data relative to the executable so both the build tree
+    // (<root>/bin/64bit/rona.exe + <root>/data) and a flat portable package
+    // (<root>/rona.exe + <root>/data) find the built-in effects/shaders.
+    {
+        std::filesystem::path exePath = std::filesystem::path(exe);
+        std::filesystem::path candidates[] = {
+            exePath / "data" / "libobs",
+            exePath.parent_path().parent_path() / "data" / "libobs",
+        };
+        for (const auto& candidate : candidates) {
+            std::error_code ec;
+            if (std::filesystem::is_directory(candidate, ec)) {
+                const std::string dataPath = candidate.generic_string() + "/";
+                obs_add_data_path(dataPath.c_str());
+                break;
+            }
+        }
     }
 
     obs_video_info ovi{};

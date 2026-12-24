@@ -24,7 +24,10 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QFontDatabase>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QFrame>
+#include <QProgressDialog>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -101,6 +104,8 @@
 #include "rona/project/project.h"
 #include "rona/domain/transform.h"
 #include "media/proxy.h"
+#include "media/hap_convert.h"
+#include "syntetika/media/hap_transcode.h"
 #include "rona/platform/external_control.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/dashboard_server.h"
@@ -2105,6 +2110,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* undoTimer = new QTimer(this);
     connect(undoTimer, &QTimer::timeout, this, [this] { commitUndo(false, true); });
     undoTimer->start(500);
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
+    refreshRecoverAutosaveAction();
+    if (recoverAutosaveAction_ && recoverAutosaveAction_->isEnabled())
+        setStatusNotice(QStringLiteral("Autosave tersedia: File > Recover Autosave"), 6.0);
+    if (!qEnvironmentVariableIsSet("RONA_AUTOSAVE_DISABLE")) {
+        int interval = 60000;
+        if (qEnvironmentVariableIsSet("RONA_AUTOSAVE_MS"))
+            interval = qEnvironmentVariableIntValue("RONA_AUTOSAVE_MS");
+        if (interval > 0) {
+            autosaveTimer_ = new QTimer(this);
+            connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosaveTick(); });
+            autosaveTimer_->start(std::max(100, interval));
+        }
+    }
     qApp->installEventFilter(this);
     ExternalControlHub::instance().start();
 }
@@ -2158,6 +2178,11 @@ void MainWindow::buildUi() {
     auto* saveAs = fileMenu->addAction(QStringLiteral("Save As..."));
     saveAs->setShortcut(QKeySequence::SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+    fileMenu->addSeparator();
+    recoverAutosaveAction_ = fileMenu->addAction(QStringLiteral("Recover Autosave"));
+    recoverAutosaveAction_->setObjectName(QStringLiteral("recoverAutosaveAction"));
+    connect(recoverAutosaveAction_, &QAction::triggered, this, &MainWindow::recoverAutosave);
+    recoverAutosaveAction_->setEnabled(false);
     QMenu* editMenu = menuBar()->addMenu(QStringLiteral("Edit"));
     undoAction_ = editMenu->addAction(QStringLiteral("Undo"));
     undoAction_->setShortcut(QKeySequence::Undo);
@@ -3988,6 +4013,7 @@ void MainWindow::buildUi() {
             placeClip(makeBrowserClip(path, static_cast<int>(comp_.width),
                                       static_cast<int>(comp_.height)));
     });
+    filesPage->setOnConvertToHap([this](const QString& path) { convertFileToHap(path); });
 
     auto makePanelDock = [this](const QString& title, const QString& objectName,
                                 QWidget* content) {
@@ -4166,23 +4192,6 @@ void MainWindow::buildUi() {
         makePanelDock(QStringLiteral("MIDI Clip"), QStringLiteral("midiClipDock"), midiClipPanel_);
 
     audioClipPanel_ = new AudioClipPanel(this);
-    audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
-    audioClipPanel_->onTrimSnapChanged = [this](bool enabled, double beats) {
-        trimBpmSnap_ = enabled;
-        trimSnapBeats_ = beats;
-        if (!clipTrimBar_) return;
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (!lastCell_) return;
-        const int layer = lastCell_->first;
-        const int column = lastCell_->second;
-        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-        const auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(*clips[column], comp_.bpm),
-                                  trimBpmSnap_);
-        if (clipPanelVisible())
-            QTimer::singleShot(0, this, [this] { rebuildInspector(); });
-    };
     audioClipPanel_->onEdit = [this](uint64_t clipId, const AudioClipPanel::Edit& edit,
                                      bool commitUndo) {
         bool changed = false;
@@ -4198,6 +4207,7 @@ void MainWindow::buildUi() {
                             slot->audio_edit.source_sample_rate > 0.0
                                 ? slot->audio_edit.source_sample_rate
                                 : 48000.0;
+                        core::applyWarpTransportRule(*slot);
                         if (slot->audio_edit.source_frames > 0 &&
                             slot->audio_edit.source_length_frames > 0) {
                             const double sr = slot->audio_edit.source_sample_rate;
@@ -5032,7 +5042,7 @@ void MainWindow::showAboutSplash() {
     auto* screen = new SplashScreen(nullptr, target);
     screen->setAttribute(Qt::WA_DeleteOnClose, true);
     screen->setAboutMode(true);
-    screen->setStartupStatus(QStringLiteral("Tentang RONA AV Sequencer"));
+    screen->setStartupStatus(QStringLiteral("Tentang RONA - Live VJ Mixer"));
     // The about window keeps the live update card of the startup splash.
     auto* checker = new UpdateChecker(screen);
     QObject::connect(checker, &UpdateChecker::infoChanged, screen,
@@ -7139,6 +7149,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     bool canSavePreset = false;
     bool hasClipGraph = false;
     bool canConvertToNode = false;
+    bool canConvertHap = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7166,6 +7177,13 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                             (sourceId == "browser_source" && codePage);
             hasClipGraph = clips[column]->clip_graph.has_value();
             canConvertToNode = !hasClipGraph && core::clipCanConvertToNode(*clips[column]);
+            const std::string videoFile = core::clipEngineVideoFile(*clips[column]);
+            const bool mediaSource = sourceId == "ffmpeg_source" || sourceId == "vlc_source" ||
+                                     sourceId == "rona_media" ||
+                                     clips[column]->source.value("type", std::string()) == "video";
+            canConvertHap = mediaSource && !videoFile.empty() &&
+                            syntetika::media::isHapVideoPath(videoFile) &&
+                            !core::isAudioOnlyMediaFile(videoFile);
         }
     }
 
@@ -7277,6 +7295,14 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         connect(convertAct, &QAction::triggered, this, [this, layer, column] {
             convertClipToNode(layer, column);
         });
+    }
+    if (canConvertHap) {
+        QAction* hapAct = menu.addAction(QStringLiteral("Convert to HAP..."));
+        hapAct->setToolTip(QStringLiteral(
+            "Convert this video to MOV + HAP Q/HAP for stable trim, warp and reverse. "
+            "Original file is kept."));
+        connect(hapAct, &QAction::triggered, this,
+                [this, layer, column] { convertClipToHap(layer, column); });
     }
     QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visualâ€¦"));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
@@ -9072,7 +9098,7 @@ void MainWindow::updateClipTransport() {
         clipTrimBar_->setDuration(duration);
         clipTrimBar_->setRange(trimIn, trimOut);
         clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
-                                  trimBpmSnap_);
+                                  trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
         clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                    ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
                                    : -1.0);
@@ -9702,7 +9728,12 @@ void MainWindow::syncAudioEngine() {
             core::sampleGainLinear(graphLane.lane.sampleGainDb);
         spec.pan = std::clamp(item.layerGainPan - clip.pan + graphLane.lane.pan, -1.0f, 1.0f);
 
-        const core::ClipAudioEdit& edit = graphLane.audioEdit;
+        core::ClipAudioEdit syncedEdit = graphLane.audioEdit;
+        if (syncedEdit.warp_markers.size() >= 2) {
+            core::audioWarpSyncWindowToTrim(syncedEdit);
+            syncedEdit.clip_length_beats = core::audioWarpPlayLen(syncedEdit);
+        }
+        const core::ClipAudioEdit& edit = syncedEdit;
         spec.adsr = edit.adsr;
         spec.volumeEnvelope = edit.volume_envelope;
         spec.panEnvelope = edit.pan_envelope;
@@ -9787,7 +9818,12 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
-        const core::ClipAudioEdit* activeAudioEdit = &item.clip->audio_edit;
+        core::ClipAudioEdit syncedAudioEdit = item.clip->audio_edit;
+        if (syncedAudioEdit.warp_markers.size() >= 2) {
+            core::audioWarpSyncWindowToTrim(syncedAudioEdit);
+            syncedAudioEdit.clip_length_beats = core::audioWarpPlayLen(syncedAudioEdit);
+        }
+        const core::ClipAudioEdit* activeAudioEdit = &syncedAudioEdit;
         {
             const core::ClipAudioEdit& edit = *activeAudioEdit;
             spec.adsr = edit.adsr;
@@ -9809,7 +9845,8 @@ void MainWindow::syncAudioEngine() {
         spec.volume = item.volume;
         spec.pan = item.pan;
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
-        spec.clockMode = static_cast<int>(item.clip->play_mode);
+        spec.clockMode = static_cast<int>(
+            syntetika::media::clockModeFor(core::toMediaPlayMode(item.clip->play_mode)));
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
@@ -11019,6 +11056,9 @@ void MainWindow::scheduleTrimSnap() {
 void MainWindow::ensureProxyForClip(uint64_t clipId, const std::string& path) {
     if (clipId == 0 || path.empty()) return;
     if (isAudioFile(QString::fromStdString(path))) return;
+    // HAP is already intra-frame; a keyframe-dense H.264 proxy would only waste CPU/disk
+    // and throw away the HAP playback benefit.
+    if (media::HapConvertJob::isHapVideoFile(path)) return;
     if (status_) setStatusNotice(QStringLiteral("Building proxy for clip %1...").arg(clipId), 2.0);
     const QPointer<MainWindow> guard(this);
     const uint64_t token = proxyToken_;
@@ -11244,6 +11284,78 @@ void MainWindow::resetProject() {
         quantiseBox_->setCurrentIndex(static_cast<int>(comp_.launch_quantise));
     }
     resetUndoHistory();
+    if (!recoveringAutosave_) clearAutosaveFiles();
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
+}
+
+void MainWindow::clearAutosaveFiles() {
+    const QString dir = Paths::autosaveDir();
+    QFile::remove(dir + QStringLiteral("/pending.rona"));
+    QFile::remove(dir + QStringLiteral("/pending.tmp.rona"));
+    refreshRecoverAutosaveAction();
+}
+
+void MainWindow::refreshRecoverAutosaveAction() {
+    if (recoverAutosaveAction_)
+        recoverAutosaveAction_->setEnabled(
+            QFile::exists(Paths::autosaveDir() + QStringLiteral("/pending.rona")));
+}
+
+void MainWindow::autosaveTick() {
+    if (recoveringAutosave_ || !autosaveBaselineValid_) return;
+    if (QApplication::activeModalWidget()) return;
+
+    core::Composition snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (comp_ == autosaveBaseline_) return;
+        syncCurrentDeckSnapshotLocked();
+        syncConvertedClipGraphsLocked();
+        snapshot = comp_;
+    }
+    core::ThumbnailMap thumbnails;
+    for (const auto& [clipId, png] : thumbPng_) {
+        if (png.isEmpty()) continue;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(png.constData());
+        thumbnails[clipId] = std::vector<uint8_t>(bytes, bytes + png.size());
+    }
+    const QString dir = Paths::autosaveDir();
+    if (!QDir().mkpath(dir)) return;
+    const QString tmp = dir + QStringLiteral("/pending.tmp.rona");
+    const QString dst = dir + QStringLiteral("/pending.rona");
+    QFile::remove(tmp);
+    const auto result = core::saveProject(tmp.toStdString(), snapshot,
+                                          thumbnails.empty() ? nullptr : &thumbnails);
+    if (!result.ok) {
+        QFile::remove(tmp);
+        return;
+    }
+    QFile::remove(dst);
+    if (!QFile::rename(tmp, dst)) {
+        QFile::remove(tmp);
+        return;
+    }
+    autosaveBaseline_ = snapshot;
+    autosaveBaselineValid_ = true;
+    refreshRecoverAutosaveAction();
+}
+
+void MainWindow::recoverAutosave() {
+    const QString pending = Paths::autosaveDir() + QStringLiteral("/pending.rona");
+    if (!QFile::exists(pending)) {
+        refreshRecoverAutosaveAction();
+        return;
+    }
+    recoveringAutosave_ = true;
+    openProjectPath(pending);
+    recoveringAutosave_ = false;
+    // The recovered file lives in the cache; force a Save As so the user picks a real path.
+    projectPath_.clear();
+    setWindowTitle(QStringLiteral("Rona - Recovered Autosave"));
+    setStatusNotice(QStringLiteral("Autosave dipulihkan. Gunakan Save As... untuk menyimpan."),
+                    6.0);
+    refreshRecoverAutosaveAction();
 }
 
 void MainWindow::openProject() {
@@ -11278,9 +11390,15 @@ void MainWindow::openProjectPath(const QString& path) {
         liveMidiPreviewData_.reset();
         for (auto& layer : comp_.layers)
             for (auto& slot : layer.clips)
-                if (slot)
+                if (slot) {
                     core::applyCanvasSize(*slot, static_cast<int>(comp_.width),
                                           static_cast<int>(comp_.height));
+                    core::applyWarpTransportRule(*slot);
+                }
+        for (auto& deck : comp_.decks)
+            for (auto& column : deck.clips)
+                for (auto& slot : column)
+                    if (slot) core::applyWarpTransportRule(*slot);
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
@@ -11388,6 +11506,9 @@ void MainWindow::openProjectPath(const QString& path) {
     setStatusNotice(QStringLiteral("Opened %1").arg(QFileInfo(path).fileName()));
     // A freshly opened project starts with a clean history.
     resetUndoHistory();
+    if (!recoveringAutosave_) clearAutosaveFiles();
+    autosaveBaseline_ = comp_;
+    autosaveBaselineValid_ = true;
 
     // Test hook: start the first clip of the project immediately, so playback paths can be
     // exercised without driving the grid by hand.
@@ -11999,6 +12120,9 @@ void MainWindow::saveProject(bool saveAs) {
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona â€” %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+    clearAutosaveFiles();
+    autosaveBaseline_ = snapshot;
+    autosaveBaselineValid_ = true;
 }
 
 void MainWindow::openPreferences() {
@@ -12150,6 +12274,368 @@ bool MainWindow::convertClipToNode(int layer, int column) {
     setStatusNotice(
         QStringLiteral("Converted to node composition. Right-click the cell -> Edit Nodes."),
         3.0);
+    return true;
+}
+
+void MainWindow::convertClipToHap(int layer, int column) {
+    std::string sourcePath;
+    uint64_t clipId = 0;
+    double duration = 0.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        const core::Clip& clip = *clips[column];
+        const std::string sid = clip.source.value("id", std::string());
+        const std::string type = clip.source.value("type", std::string());
+        const bool mediaSource =
+            sid == "ffmpeg_source" || sid == "vlc_source" || sid == "rona_media" ||
+            type == "video";
+        sourcePath = core::clipEngineVideoFile(clip);
+        if (!mediaSource || sourcePath.empty() ||
+            !syntetika::media::isHapVideoPath(sourcePath) ||
+            core::isAudioOnlyMediaFile(sourcePath))
+            return;
+        clipId = clip.id;
+        duration = clip.media_secs.value_or(clip.duration.value_or(0.0));
+    }
+    beginHapConversion(QString::fromStdString(sourcePath), duration, clipId,
+                       [this, layer, column, clipId](const std::string& output) {
+                           return applyConvertedHapAsset(layer, column, clipId, output);
+                       });
+}
+
+void MainWindow::convertFileToHap(const QString& path) {
+    const QString inputQ = path.trimmed();
+    if (inputQ.isEmpty()) return;
+    const std::string sourcePath = inputQ.toStdString();
+    if (!syntetika::media::isHapVideoPath(sourcePath) ||
+        core::isAudioOnlyMediaFile(sourcePath))
+        return;
+    if (!QFileInfo::exists(inputQ)) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("File video tidak ditemukan:\n%1").arg(inputQ));
+        return;
+    }
+    // Use the clip's known duration for a determinate progress bar when this file is
+    // already used by a clip in the project; plain files get an indeterminate bar.
+    double duration = 0.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const QString normalized = QFileInfo(inputQ).absoluteFilePath();
+        auto checkClip = [&](const core::Clip& clip) {
+            if (duration > 0.0) return;
+            const std::string file = core::clipEngineVideoFile(clip);
+            if (file.empty()) return;
+            if (QFileInfo(QString::fromStdString(file))
+                    .absoluteFilePath()
+                    .compare(normalized, Qt::CaseInsensitive) == 0)
+                duration = clip.media_secs.value_or(clip.duration.value_or(0.0));
+        };
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips)
+                if (slot) checkClip(*slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& columnSlots : deck.clips)
+                for (const auto& slot : columnSlots)
+                    if (slot) checkClip(*slot);
+    }
+    beginHapConversion(inputQ, duration, 0, {});
+}
+
+void MainWindow::beginHapConversion(const QString& inputQ, double durationSeconds,
+                                    uint64_t ownerClipId,
+                                    std::function<bool(const std::string&)> onConverted) {
+    const std::string sourcePath = inputQ.toStdString();
+    const QString ffmpeg = media::HapConvertJob::ffmpegExecutable();
+    if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("ffmpeg.exe tidak ditemukan di samping rona.exe."));
+        return;
+    }
+    if (media::HapConvertJob::isHapVideoFile(sourcePath)) {
+        QMessageBox::information(
+            this, QStringLiteral("Convert to HAP"),
+            QStringLiteral("File video ini sudah memakai codec HAP. Konversi ulang tetap "
+                           "bisa dilakukan untuk mengganti preset/ukuran."));
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Convert to HAP"));
+    dialog.setMinimumWidth(560);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout();
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(8);
+    auto* presetCombo = new QComboBox(&dialog);
+    presetCombo->addItem(QStringLiteral("HAP Q \u2014 Standard (Recommended)"),
+                         static_cast<int>(syntetika::media::HapPreset::HapQ));
+    presetCombo->addItem(QStringLiteral("HAP \u2014 Performance (smaller file)"),
+                         static_cast<int>(syntetika::media::HapPreset::Hap));
+    auto* outputEdit = new QLineEdit(&dialog);
+    auto* browse = new QPushButton(QStringLiteral("Browse..."), &dialog);
+    auto* outputRow = new QHBoxLayout();
+    outputRow->addWidget(outputEdit, 1);
+    outputRow->addWidget(browse);
+    form->addRow(QStringLiteral("Preset"), presetCombo);
+    form->addRow(QStringLiteral("Output MOV"), outputRow);
+    layout->addLayout(form);
+    auto* info = new QLabel(
+        QStringLiteral("Sumber: %1\nOriginal tidak dihapus. HAP membuat file lebih besar; "
+                       "gunakan SSD/NVMe. Resolusi > 1920\u00d71080 di-downscale ke 1080p, "
+                       "audio 48 kHz stereo AAC.")
+            .arg(QFileInfo(inputQ).fileName()),
+        &dialog);
+    info->setWordWrap(true);
+    info->setStyleSheet(ui::themedCss(QStringLiteral("color:#9AA4B2;font-size:11px;")));
+    layout->addWidget(info);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Convert"));
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    auto currentPreset = [&]() {
+        return static_cast<syntetika::media::HapPreset>(
+            presetCombo->currentData().toInt());
+    };
+    QString lastDefault = QString::fromStdString(
+        syntetika::media::makeHapOutputPath(sourcePath, currentPreset()));
+    outputEdit->setText(lastDefault);
+    QPointer<QLineEdit> outputGuard(outputEdit);
+    connect(presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+            [&] {
+                if (!outputGuard) return;
+                const QString nextDefault = QString::fromStdString(
+                    syntetika::media::makeHapOutputPath(sourcePath, currentPreset()));
+                if (outputGuard->text().trimmed().isEmpty() ||
+                    outputGuard->text() == lastDefault)
+                    outputGuard->setText(nextDefault);
+                lastDefault = nextDefault;
+            });
+    connect(browse, &QPushButton::clicked, &dialog, [&] {
+        QString path = QFileDialog::getSaveFileName(
+            &dialog, QStringLiteral("Save HAP movie"), outputEdit->text(),
+            QStringLiteral("QuickTime HAP (*.mov)"));
+        if (!path.isEmpty()) outputEdit->setText(path);
+    });
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QString outputPath = outputEdit->text().trimmed();
+    if (outputPath.isEmpty()) return;
+    if (!outputPath.endsWith(QStringLiteral(".mov"), Qt::CaseInsensitive))
+        outputPath += QStringLiteral(".mov");
+    if (QFileInfo(outputPath).absoluteFilePath().compare(QFileInfo(inputQ).absoluteFilePath(),
+                                                        Qt::CaseInsensitive) == 0) {
+        QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                             QStringLiteral("Output tidak boleh sama dengan file input."));
+        return;
+    }
+    {
+        // Two sources can map to the same default name (clip.mp4 and clip.mov both produce
+        // clip_hapq.mov). Never overwrite a file another clip is playing.
+        const QString normalizedOut = QFileInfo(outputPath).absoluteFilePath();
+        bool usedByOtherClip = false;
+        QString otherName;
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto checkClip = [&](const core::Clip& other) {
+            if (usedByOtherClip || (ownerClipId != 0 && other.id == ownerClipId)) return;
+            const std::string otherFile = core::clipEngineVideoFile(other);
+            if (otherFile.empty()) return;
+            const QString otherQ = QString::fromStdString(otherFile);
+            if (QFileInfo(otherQ).absoluteFilePath().compare(normalizedOut,
+                                                             Qt::CaseInsensitive) == 0) {
+                usedByOtherClip = true;
+                otherName = QString::fromStdString(other.name);
+            }
+        };
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips)
+                if (slot) checkClip(*slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& columnSlots : deck.clips)
+                for (const auto& slot : columnSlots)
+                    if (slot) checkClip(*slot);
+        if (usedByOtherClip) {
+            QMessageBox::warning(
+                this, QStringLiteral("Convert to HAP"),
+                QStringLiteral("File output ini dipakai clip lain (%1):\n%2\nPilih nama file lain.")
+                    .arg(otherName.isEmpty() ? QStringLiteral("tanpa nama") : otherName,
+                         outputPath));
+            return;
+        }
+    }
+    if (QFileInfo::exists(outputPath)) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Convert to HAP"),
+            QStringLiteral("File output sudah ada:\n%1\nTimpa?").arg(outputPath));
+        if (answer != QMessageBox::Yes) return;
+    }
+
+    syntetika::media::HapTranscodeOptions options;
+    options.inputPath = sourcePath;
+    options.outputPath = outputPath.toStdString();
+    options.preset = currentPreset();
+
+    auto* job = new media::HapConvertJob(options, durationSeconds, this);
+    auto* progress = new QProgressDialog(
+        QStringLiteral("Mengonversi %1 ke %2...")
+            .arg(QFileInfo(inputQ).fileName(),
+                 QString::fromStdString(syntetika::media::hapPresetName(options.preset))),
+        QStringLiteral("Cancel"), 0, 100, this);
+    progress->setWindowTitle(QStringLiteral("Convert to HAP"));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->setValue(0);
+    connect(progress, &QProgressDialog::canceled, job, [job] { job->cancel(); });
+    job->onProgress = [progress, durationSeconds, inputQ, options](double seconds,
+                                                                   bool knownDuration) {
+        if (!progress) return;
+        if (!knownDuration || durationSeconds <= 0.0) {
+            progress->setRange(0, 0);
+            return;
+        }
+        if (progress->maximum() == 0) progress->setRange(0, 100);
+        const double fraction = std::clamp(seconds / durationSeconds, 0.0, 1.0);
+        progress->setValue(static_cast<int>(std::lround(fraction * 100.0)));
+        progress->setLabelText(
+            QStringLiteral("Mengonversi %1 ke %2... %3%")
+                .arg(QFileInfo(inputQ).fileName(),
+                     QString::fromStdString(syntetika::media::hapPresetName(options.preset)))
+                .arg(static_cast<int>(std::lround(fraction * 100.0))));
+    };
+    job->onFinished = [this, job, progress, onConverted = std::move(onConverted)](
+                          bool ok, const std::string& error, const std::string& output) {
+        if (progress) {
+            progress->close();
+            progress->deleteLater();
+        }
+        if (job) job->deleteLater();
+        if (ok) {
+            bool applied = true;
+            if (onConverted) applied = onConverted(output);
+            if (applied) {
+                setStatusNotice(QStringLiteral("Converted to HAP: %1")
+                                    .arg(QFileInfo(QString::fromStdString(output)).fileName()),
+                                5.0);
+            } else {
+                QMessageBox::information(
+                    this, QStringLiteral("Convert to HAP"),
+                    QStringLiteral("File HAP berhasil dibuat:\n%1\nNamun clip sudah berubah "
+                                   "atau dihapus, jadi clip tidak diperbarui.")
+                        .arg(QString::fromStdString(output)));
+            }
+        } else if (error == "Dibatalkan") {
+            setStatusNotice(QStringLiteral("Konversi HAP dibatalkan"), 3.0);
+        } else {
+            QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
+                                 QString::fromStdString(error));
+        }
+    };
+    progress->show();
+    job->start();
+}
+
+bool MainWindow::applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+                                        const std::string& newPath) {
+    if (clipId == 0 || newPath.empty()) return false;
+    bool found = false;
+    bool sendUpdate = false;
+    render::SourceUpdate update;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto patchClip = [&](core::Clip& clip) -> bool {
+            if (clip.id != clipId) return false;
+            const core::json oldSource = clip.source;
+            if (clip.clip_graph && core::clipHasSplitMediaGraph(clip)) {
+                if (!core::clipGraphSetMediaAsset(clip, false, newPath)) return false;
+            } else {
+                if (!clip.source.is_object()) clip.source = core::json::object();
+                if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
+                    clip.source["settings"]["local_file"] = newPath;
+                } else {
+                    clip.source["path"] = newPath;
+                }
+                if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+            }
+            const std::string sourceType = clip.source.value("type", std::string());
+            std::string sourceId = clip.source.value("id", std::string());
+            // Legacy `type: video` clips have no `id` but are rendered through ffmpeg_source.
+            if (sourceId.empty() && sourceType == "video") sourceId = "ffmpeg_source";
+            if (!sourceId.empty() &&
+                (clip.source != oldSource || sourceId == "ffmpeg_source")) {
+                const bool hadSettings = clip.source.contains("settings") &&
+                                         clip.source["settings"].is_object();
+                core::json settings = hadSettings ? clip.source["settings"]
+                                                  : core::json::object();
+                if (!hadSettings && sourceType == "video") {
+                    // buildSourceSettings() supplies these for legacy video sources; an
+                    // update without them would flip obs-ffmpeg out of local-file mode.
+                    settings["is_local_file"] = true;
+                    settings["looping"] = true;
+                    settings["restart_on_activate"] = false;
+                    settings["close_when_inactive"] = false;
+                    settings["clear_on_media_end"] = false;
+                    settings["hw_decode"] = true;
+                }
+                settings["local_file"] = newPath;
+                settings["bpm"] = comp_.bpm;
+                settings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
+                update.clip_id = clipId;
+                update.id = sourceId;
+                update.settings = std::move(settings);
+                sendUpdate = true;
+            }
+            if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = clip;
+            return true;
+        };
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+            auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                clips[column]->id == clipId)
+                found = patchClip(*clips[column]);
+        }
+        if (!found) {
+            for (core::Layer& lay : comp_.layers) {
+                for (auto& slot : lay.clips) {
+                    if (slot && patchClip(*slot)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+            }
+        }
+        if (!found) {
+            for (core::Deck& deck : comp_.decks) {
+                for (auto& columnSlots : deck.clips) {
+                    for (auto& slot : columnSlots) {
+                        if (slot && patchClip(*slot)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (found) break;
+            }
+        }
+    }
+    if (!found) return false;
+    render::setProxy(clipId, "");
+    if (sendUpdate) render::sendSourceUpdate(mix_, std::move(update));
+    videoSync_.erase(clipId);
+    speedChangedAt_.erase(clipId);
+    speedBefore_.erase(clipId);
+    refreshGrid();
+    applyPreviewSource();
+    refreshAudioClipPanel();
+    rebuildInspector();
+    commitUndo(true);
     return true;
 }
 
@@ -13758,6 +14244,60 @@ void MainWindow::openCompositionAudioFxEditor(int fxIndex) {
     }
 }
 
+void MainWindow::syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds,
+                                               double outSeconds) {
+    if (clipId == 0) return;
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    for (core::Layer& layer : comp_.layers) {
+        for (auto& slot : layer.clips) {
+            if (!slot || slot->id != clipId) continue;
+            core::ClipAudioEdit& edit = slot->audio_edit;
+            if (!core::clipUsesAudioEditor(edit)) return;
+            if (edit.source_frames <= 0) return;
+            const double sr = edit.source_sample_rate > 0.0 ? edit.source_sample_rate : 48000.0;
+            const double total = static_cast<double>(edit.source_frames);
+            double start = std::clamp(inSeconds * sr, 0.0, total);
+            double end = std::clamp(outSeconds * sr, start, total);
+            if (!(end > start + 0.5)) end = std::min(total, start + 1.0);
+            if (!(end > start)) return;
+            edit.source_offset_frames = start;
+            edit.source_length_frames =
+                std::max<int64_t>(1, static_cast<int64_t>(std::llround(end - start)));
+            core::normalizeClipAudioEdit(edit);
+            if (edit.warp_markers.size() >= 2) {
+                core::audioWarpSyncWindowToTrim(edit);
+                if (edit.warp_loop_beats > 0.0 &&
+                    core::audioWarpQuantizeLoopToBeats(edit)) {
+                    core::audioWarpSyncTrimToWindow(edit);
+                    // The loop window snaps to whole beats; mirror the snapped frames back
+                    // into the legacy seconds trim so both views stay consistent.
+                    const double startSnap = edit.source_offset_frames / sr;
+                    const double endSnap =
+                        (edit.source_offset_frames +
+                         static_cast<double>(edit.source_length_frames)) / sr;
+                    const double totalSnap = static_cast<double>(edit.source_frames) / sr;
+                    slot->in_point =
+                        startSnap > 0.005 ? static_cast<float>(startSnap) : -1.0f;
+                    slot->out_point =
+                        endSnap < totalSnap - 0.005 ? static_cast<float>(endSnap) : -1.0f;
+                    if (slot->cue_point >= 0.0f)
+                        slot->cue_point = static_cast<float>(std::clamp(
+                            static_cast<double>(slot->cue_point), startSnap, endSnap));
+                }
+                edit.clip_length_beats = core::audioWarpPlayLen(edit);
+            } else {
+                edit.clip_length_beats =
+                    (static_cast<double>(edit.source_length_frames) / sr) *
+                    std::clamp(static_cast<double>(comp_.bpm), 1.0, 400.0) / 60.0;
+            }
+            core::applyWarpTransportRule(*slot);
+            if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = *slot;
+            return;
+        }
+    }
+}
+
 void MainWindow::buildMediaClipPanel(
     int layer, int column, const core::Clip& clip, const core::json& settings, bool audioOnly,
     const std::function<void(const std::function<void(core::Clip&)>&)>& updateClipProps) {
@@ -13777,6 +14317,7 @@ void MainWindow::buildMediaClipPanel(
     double duration = clip.media_secs.value_or(0.0);
     if (duration <= 0.0) duration = clip.duration.value_or(0.0);
     if (duration <= 0.0) duration = 1.0;
+    const bool warped = core::audioWarpValid(clip.audio_edit);
     // Never query the OBS media source synchronously from the UI thread here: opening or
     // restarting a decoder holds the source mutex and would freeze the inspector build.
     double playhead = 0.0;
@@ -14072,7 +14613,7 @@ void MainWindow::buildMediaClipPanel(
     clipTrimBar_->setDuration(duration);
     clipTrimBar_->setRange(trimIn, trimOut);
     clipTrimBar_->setSnapGrid(trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
-                              trimBpmSnap_);
+                              trimBpmSnap_ && !core::audioWarpValid(clip.audio_edit));
     clipTrimBar_->setPlayhead(playhead);
     clipTrimBar_->setStart(clip.cue_point >= 0.0f
                                ? std::clamp(static_cast<double>(clip.cue_point), trimIn, trimOut)
@@ -14141,7 +14682,7 @@ void MainWindow::buildMediaClipPanel(
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer, column,
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, layer, column, clipId,
                                         pushEngineLoopRange, clip](double in, double out,
                                                                    bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
@@ -14151,6 +14692,7 @@ void MainWindow::buildMediaClipPanel(
                     c.cue_point = static_cast<float>(
                         std::clamp(static_cast<double>(c.cue_point), in, out));
             });
+            syncAudioEditTrimFromSeconds(clipId, in, out);
             double cue = -1.0;
             {
                 std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -14170,7 +14712,9 @@ void MainWindow::buildMediaClipPanel(
             pushEngineLoopRange(in, out);
             // rona_media decodes frame-accurately; the OBS keyframe probe only applies to
             // ffmpeg_source clips and would pull a BPM-snapped In off the beat grid.
-            if (inChanged && !core::clipNeedsPreciseTrimLoop(clip)) scheduleTrimSnap();
+            if (inChanged && !core::clipNeedsPreciseTrimLoop(clip) &&
+                !core::audioWarpValid(clip.audio_edit))
+                scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, clipTrimBar = clipTrimBar_,
                                       layer, column](double seconds) {
@@ -14253,8 +14797,6 @@ void MainWindow::buildMediaClipPanel(
                                  clipTrimBar_->setSnapGrid(
                                      trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                                      trimBpmSnap_);
-                             if (audioClipPanel_)
-                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
                          });
         QObject::connect(snapGridBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
                          this, [this, snapGridBox, clip](int) {
@@ -14263,8 +14805,6 @@ void MainWindow::buildMediaClipPanel(
                                  clipTrimBar_->setSnapGrid(
                                      trimSnapBeats_ * core::clipBeatSeconds(clip, comp_.bpm),
                                      trimBpmSnap_);
-                             if (audioClipPanel_)
-                                 audioClipPanel_->setTrimSnap(trimBpmSnap_, trimSnapBeats_);
                          });
     }
 
@@ -14509,14 +15049,14 @@ void MainWindow::buildMediaClipPanel(
             [applySpeedSetting, clip](double value) {
                 applySpeedSetting(static_cast<float>(value), clip.bpm_multiplier, true);
             });
-        speedRow.row->setVisible(clip.transport_mode == 0);
+        speedRow.row->setVisible(clip.transport_mode == 0 && !warped);
 
         CompactRow bpmRow = addCompactRow(
             transport, QStringLiteral("Multiplier"), clip.bpm_multiplier, 0.0, 2.0, 0.01,
             QString(), true, [applySpeedSetting, clip](double value) {
                 applySpeedSetting(clip.speed, static_cast<float>(value), false);
             });
-        bpmRow.row->setVisible(clip.transport_mode == 1);
+        bpmRow.row->setVisible(clip.transport_mode == 1 && !warped);
 
         auto* durationWrap = new QWidget(clipBody_);
         auto* grid = new QGridLayout(durationWrap);
@@ -14527,6 +15067,7 @@ void MainWindow::buildMediaClipPanel(
         label->setFixedWidth(64);
         ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
         const double beatSecondsAtBuild = core::clipBeatSeconds(clip, comp_.bpm);
+        const double projectBpmAtBuild = std::max(1.0, static_cast<double>(comp_.bpm));
         auto durationText = [beatSecondsAtBuild](double seconds) {
             if (beatSecondsAtBuild > 1e-6)
                 return QStringLiteral("%1 s \u00b7 %2 bt")
@@ -14534,11 +15075,32 @@ void MainWindow::buildMediaClipPanel(
                     .arg(seconds / beatSecondsAtBuild, 0, 'f', 2);
             return QStringLiteral("%1 s").arg(seconds, 0, 'f', 2);
         };
-        auto* valueLabel = new QLabel(durationText(trimOut - trimIn), durationWrap);
+        auto warpDurationText = [projectBpmAtBuild](double beats) {
+            const double seconds = beats * 60.0 / projectBpmAtBuild;
+            const double bars = beats / core::kWarpBarBeats;
+            if (beats >= core::kWarpBarBeats - 1e-6 &&
+                std::fabs(bars - std::round(bars)) < 1e-6)
+                return QStringLiteral("%1 bar \u00b7 %2 s")
+                    .arg(bars, 0, 'f', 0)
+                    .arg(seconds, 0, 'f', 2);
+            return QStringLiteral("%1 bt \u00b7 %2 s")
+                .arg(beats, 0, 'f', 0)
+                .arg(seconds, 0, 'f', 2);
+        };
+        const double initialDuration =
+            warped ? core::audioWarpPlayLen(clip.audio_edit) : (trimOut - trimIn);
+        auto* valueLabel = new QLabel(warped ? warpDurationText(initialDuration)
+                                             : durationText(initialDuration),
+                                      durationWrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(94);
-        valueLabel->setToolTip(QStringLiteral(
-            "Loop length in seconds and in beats at the current project BPM"));
+        valueLabel->setFixedWidth(warped ? 126 : 94);
+        valueLabel->setToolTip(warped
+                                   ? QStringLiteral(
+                                         "Warp loop cycle in bars/beats; wall time follows "
+                                         "the current project BPM")
+                                   : QStringLiteral(
+                                         "Loop length in seconds and in beats at the current "
+                                         "project BPM"));
         ui::applyStoredStyle(valueLabel, QStringLiteral("color:#E8E8EC;font-size:10px;"));
         auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
                                     QStringLiteral("Shorter (one snap step when BPM snap is on)"),
@@ -14547,11 +15109,26 @@ void MainWindow::buildMediaClipPanel(
                                    QStringLiteral("Longer (one snap step when BPM snap is on)"),
                                    smallButtonStyle);
         auto* half = compactButton(durationWrap, QStringLiteral("/2"),
-                                   QStringLiteral("Halve duration"), smallButtonStyle);
+                                   warped ? QStringLiteral(
+                                                "Warp terkunci ke BPM proyek; atur loop lewat "
+                                                "Warp loop / Tempo")
+                                          : QStringLiteral(
+                                                "Halve playback duration (2x speed, trim tetap)"),
+                                   smallButtonStyle);
         half->setFixedSize(24, 16);
         auto* twice = compactButton(durationWrap, QStringLiteral("x2"),
-                                    QStringLiteral("Double duration"), smallButtonStyle);
+                                    warped ? QStringLiteral(
+                                                 "Warp terkunci ke BPM proyek; atur loop lewat "
+                                                 "Warp loop / Tempo")
+                                           : QStringLiteral(
+                                                 "Double playback duration (0.5x speed, trim "
+                                                 "tetap)"),
+                                    smallButtonStyle);
         twice->setFixedSize(24, 16);
+        if (warped) {
+            half->setEnabled(false);
+            twice->setEnabled(false);
+        }
         grid->addWidget(label, 0, 0);
         grid->addWidget(valueLabel, 0, 1);
         grid->addWidget(minus, 0, 2);
@@ -14559,10 +15136,45 @@ void MainWindow::buildMediaClipPanel(
         grid->addWidget(half, 0, 4);
         grid->addWidget(twice, 0, 5);
         grid->setColumnStretch(6, 1);
-        auto currentDuration = std::make_shared<double>(trimOut - trimIn);
+        auto currentDuration = std::make_shared<double>(initialDuration);
+        auto applyWarpDuration = [this, updateClipProps, valueLabel, currentDuration,
+                                  warpDurationText, pushEngineLoopRange,
+                                  clipId](double requestedBeats) {
+            const double req = std::max(1.0, requestedBeats);
+            updateClipProps([req](core::Clip& c) { core::applyWarpLoopToClip(c, req); });
+            double beats = *currentDuration;
+            double in = 0.0;
+            double out = 0.0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (const auto& lay : comp_.layers) {
+                    bool found = false;
+                    for (const auto& slot : lay.clips) {
+                        if (!slot || slot->id != clipId) continue;
+                        beats = core::audioWarpPlayLen(slot->audio_edit);
+                        const double d = slot->media_secs.value_or(0.0);
+                        in = core::clipTrimInSeconds(*slot, d);
+                        out = core::clipTrimOutSeconds(*slot, d);
+                        found = true;
+                        break;
+                    }
+                    if (found) break;
+                }
+            }
+            *currentDuration = beats;
+            valueLabel->setText(warpDurationText(beats));
+            if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+            pushEngineLoopRange(in, out);
+            QTimer::singleShot(0, this, [this] {
+                commitUndo(true);
+                refreshGrid();
+                rebuildInspector();
+                refreshAudioClipPanel();
+            });
+        };
         auto applyDuration = [this, updateClipProps, valueLabel, trimIn, duration,
                               secondsText, currentDuration, durationText, beatSecondsAtBuild,
-                              pushEngineLoopRange](double seconds) {
+                              pushEngineLoopRange, clipId](double seconds) {
             const double maxDur = std::max(0.05, duration - trimIn);
             double next = std::clamp(seconds, 0.05, maxDur);
             if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6) {
@@ -14588,27 +15200,73 @@ void MainWindow::buildMediaClipPanel(
             valueLabel->setText(durationText(*currentDuration));
             if (clipTrimBar_) clipTrimBar_->setRange(trimIn, next);
             pushEngineLoopRange(trimIn, next);
+            syncAudioEditTrimFromSeconds(clipId, trimIn, next);
         };
         auto durationStep = [this, beatSecondsAtBuild]() {
             if (trimBpmSnap_ && trimSnapBeats_ > 0.0 && beatSecondsAtBuild > 1e-6)
                 return trimSnapBeats_ * beatSecondsAtBuild;
             return 0.5;
         };
+        // /2 and x2 change playback speed while leaving the trim window untouched:
+        // Timeline scales clip.speed, BPM scales clip.bpm_multiplier. rateFactor is the
+        // speed multiplier applied (2.0 halves the duration, 0.5 doubles it).
+        auto applySpeedFactor = [this, applySpeedSetting, layer, column](double rateFactor) {
+            float currentSpeed = 1.0f;
+            float currentMultiplier = 1.0f;
+            int transportMode = 0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                const auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                const core::Clip& current = *clips[column];
+                currentSpeed = current.speed;
+                currentMultiplier = current.bpm_multiplier;
+                transportMode = current.transport_mode;
+            }
+            if (transportMode == 1) {
+                const double base = currentMultiplier > 0.0f ? currentMultiplier : 1.0;
+                const double next = std::clamp(base * rateFactor, 0.0625, 2.0);
+                if (std::fabs(next - base) < 1e-6) return;
+                applySpeedSetting(currentSpeed, static_cast<float>(next), false);
+            } else {
+                const double base = static_cast<double>(currentSpeed);
+                const double next = std::clamp(base * rateFactor, 0.01, 2.0);
+                if (std::fabs(next - base) < 1e-6) return;
+                applySpeedSetting(static_cast<float>(next), currentMultiplier, true);
+            }
+            QTimer::singleShot(0, this, [this] {
+                commitUndo(true);
+                refreshGrid();
+                rebuildInspector();
+            });
+        };
         QObject::connect(minus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn, durationStep] {
-                             applyDuration(trimIn + *currentDuration - durationStep());
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn,
+                          durationStep, warped] {
+                             if (warped)
+                                 applyWarpDuration(std::max(1.0, *currentDuration - 1.0));
+                             else
+                                 applyDuration(trimIn + *currentDuration - durationStep());
                          });
         QObject::connect(plus, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn, durationStep] {
-                             applyDuration(trimIn + *currentDuration + durationStep());
+                         [applyWarpDuration, applyDuration, currentDuration, trimIn,
+                          durationStep, warped] {
+                             if (warped)
+                                 applyWarpDuration(*currentDuration + 1.0);
+                             else
+                                 applyDuration(trimIn + *currentDuration + durationStep());
                          });
         QObject::connect(half, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration * 0.5);
+                         [applySpeedFactor, warped] {
+                             if (warped) return;
+                             applySpeedFactor(2.0); // halve duration -> double speed
                          });
         QObject::connect(twice, &QToolButton::clicked, durationWrap,
-                         [applyDuration, currentDuration, trimIn] {
-                             applyDuration(trimIn + *currentDuration * 2.0);
+                         [applySpeedFactor, warped] {
+                             if (warped) return;
+                             applySpeedFactor(0.5); // double duration -> half speed
                          });
         transport->addWidget(durationWrap);
     }
@@ -16885,8 +17543,9 @@ void MainWindow::rebuildInspector() {
                 });
             }
         };
-        clipTrimBar_->onRangeChanged = [this, updateClipProps](double in, double out,
-                                                              bool inChanged) {
+        clipTrimBar_->onRangeChanged = [this, updateClipProps, trimClipId, clip](double in,
+                                                                                double out,
+                                                                                bool inChanged) {
             updateClipProps([in, out](core::Clip& c) {
                 c.in_point = static_cast<float>(in);
                 c.out_point = static_cast<float>(out);
@@ -16894,7 +17553,8 @@ void MainWindow::rebuildInspector() {
                     c.cue_point = static_cast<float>(
                         std::clamp(static_cast<double>(c.cue_point), in, out));
             });
-            if (inChanged) scheduleTrimSnap();
+            syncAudioEditTrimFromSeconds(trimClipId, in, out);
+            if (inChanged && !core::audioWarpValid(clip.audio_edit)) scheduleTrimSnap();
         };
         clipTrimBar_->onCueToggled = [this, updateClipProps, layer, column,
                                       refreshCues](double seconds) {
@@ -17224,6 +17884,7 @@ void MainWindow::rebuildInspector() {
             refreshCues(cues);
         });
 
+        const bool warped = core::audioWarpValid(clip.audio_edit);
         auto* transportMode = new QComboBox(clipBody_);
         transportMode->addItem(QStringLiteral("Timeline"));
         transportMode->addItem(QStringLiteral("BPM"));
@@ -17232,7 +17893,13 @@ void MainWindow::rebuildInspector() {
             "Timeline uses Speed. BPM follows RONA's tempo: playback rate = multiplier Ã— "
             "RONA BPM / 120 (pitch-locked audio), with beat loop sized in beats. "
             "Manual holds the frame for scrubbing."));
-        transportMode->setCurrentIndex(std::clamp(clip.transport_mode, 0, 2));
+        transportMode->setCurrentIndex(warped ? 1 : std::clamp(clip.transport_mode, 0, 2));
+        if (warped) {
+            transportMode->setEnabled(false);
+            transportMode->setToolTip(QStringLiteral(
+                "Warp aktif: clock otomatis BPM. Video dan audio mengikuti tempo RONA; "
+                "pilih loop cycle di Warp loop."));
+        }
         addRow(mediaLayout, QStringLiteral("Clock"), transportMode);
 
         auto* cycle = new QDoubleSpinBox(clipBody_);
@@ -17257,7 +17924,7 @@ void MainWindow::rebuildInspector() {
         cycleLayout->addWidget(cycleLabel);
         cycleLayout->addWidget(cycle, 1);
         mediaLayout->addWidget(cycleRow);
-        cycleRow->setVisible(clip.transport_mode == 1 || clip.beat_loop > 0);
+        cycleRow->setVisible(!warped && (clip.transport_mode == 1 || clip.beat_loop > 0));
 
         auto applyRateUpdate = [this, applySetting, trimClipId] {
             const double before = clipMediaPosition(trimClipId);
@@ -17347,7 +18014,7 @@ void MainWindow::rebuildInspector() {
         bpmLayout->addWidget(nudgeUp);
         mediaLayout->addWidget(bpmRow);
         clipMultiplierCombo_ = multiplier;
-        bpmRow->setVisible(clip.transport_mode == 1);
+        bpmRow->setVisible(clip.transport_mode == 1 && !warped);
 
         connect(multiplier, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this, updateClipProps, applyRateUpdate, trimClipId](int index) {
@@ -17422,20 +18089,22 @@ void MainWindow::rebuildInspector() {
             speedSlider = speed;
             clipSpeedSlider_ = speed;
             mediaLayout->addWidget(speed);
-            speed->setVisible(clip.transport_mode == 0);
+            speed->setVisible(clip.transport_mode == 0 && !warped);
         }
 
         connect(transportMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this, updateClipProps, cycleRow, speedSlider, bpmRow,
-                 applyRateUpdate](int index) {
+                [this, updateClipProps, cycleRow, speedSlider, bpmRow, applyRateUpdate,
+                 warped](int index) {
+                    if (warped) return;
                     updateClipProps([index](core::Clip& c) { c.transport_mode = index; });
                     auto* loop = clipBody_
                                      ? clipBody_->findChild<QComboBox*>(
                                            QStringLiteral("transportBeatLoop"))
                                      : nullptr;
-                    cycleRow->setVisible(index == 1 || (loop && loop->currentIndex() > 0));
-                    bpmRow->setVisible(index == 1);
-                    if (speedSlider) speedSlider->setVisible(index == 0);
+                    cycleRow->setVisible(!warped &&
+                                         (index == 1 || (loop && loop->currentIndex() > 0)));
+                    bpmRow->setVisible(index == 1 && !warped);
+                    if (speedSlider) speedSlider->setVisible(index == 0 && !warped);
                     if (index == 0 || index == 1) applyRateUpdate();
                 });
 
@@ -17509,12 +18178,99 @@ void MainWindow::rebuildInspector() {
         beatLoop->addItem(QStringLiteral("1/8"));
         beatLoop->addItem(QStringLiteral("1/16"));
         beatLoop->setCurrentIndex(std::clamp(clip.beat_loop, 0, 5));
+        if (warped) {
+            beatLoop->setEnabled(false);
+            beatLoop->setToolTip(QStringLiteral(
+                "Warp aktif: gunakan Warp loop (Whole / 1/4 / 1/2 / 1 / 2 / 4 / 8 bar)."));
+        }
         connect(beatLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps, cycleRow, transportMode](int index) {
+                [updateClipProps, cycleRow, transportMode, warped](int index) {
+                    if (warped) return;
                     updateClipProps([index](core::Clip& c) { c.beat_loop = index; });
-                    cycleRow->setVisible(index > 0 || transportMode->currentIndex() == 1);
+                    cycleRow->setVisible(!warped &&
+                                         (index > 0 || transportMode->currentIndex() == 1));
                 });
         addRow(mediaLayout, QStringLiteral("Beat loop"), beatLoop);
+
+        if (warped) {
+            auto* warpLoopRow = new QWidget(clipBody_);
+            auto* warpLoopLayout = new QHBoxLayout(warpLoopRow);
+            warpLoopLayout->setContentsMargins(0, 0, 0, 0);
+            warpLoopLayout->setSpacing(5);
+            auto* warpLoopLabel = new QLabel(QStringLiteral("Warp loop"), warpLoopRow);
+            warpLoopLabel->setFixedWidth(76);
+            ui::applyStoredStyle(warpLoopLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
+            auto* warpLoop = new QComboBox(warpLoopRow);
+            warpLoop->setObjectName(QStringLiteral("transportWarpLoop"));
+            warpLoop->addItem(QStringLiteral("Whole window"), 0.0);
+            warpLoop->addItem(QStringLiteral("1/4 bar \u00b7 1 beat"), 1.0);
+            warpLoop->addItem(QStringLiteral("1/2 bar \u00b7 2 beat"), 2.0);
+            warpLoop->addItem(QStringLiteral("1 bar \u00b7 4 beat"), 4.0);
+            warpLoop->addItem(QStringLiteral("2 bar \u00b7 8 beat"), 8.0);
+            warpLoop->addItem(QStringLiteral("4 bar \u00b7 16 beat"), 16.0);
+            warpLoop->addItem(QStringLiteral("8 bar \u00b7 32 beat"), 32.0);
+            const double loopBeats = core::audioWarpPlayLen(clip.audio_edit);
+            int loopMatch = -1;
+            if (clip.audio_edit.warp_loop_beats <= 0.0) {
+                loopMatch = warpLoop->findData(0.0);
+            } else {
+                for (int i = 0; i < warpLoop->count(); ++i) {
+                    if (std::fabs(warpLoop->itemData(i).toDouble() -
+                                  clip.audio_edit.warp_loop_beats) < 1e-6) {
+                        loopMatch = i;
+                        break;
+                    }
+                }
+                if (loopMatch < 0) {
+                    const bool wholeBeats =
+                        std::fabs(loopBeats - std::round(loopBeats)) < 1e-6;
+                    warpLoop->addItem(
+                        wholeBeats
+                            ? QStringLiteral("Custom \u00b7 %1 beat").arg(loopBeats, 0, 'f', 0)
+                            : QStringLiteral("Custom \u00b7 %1 bt").arg(loopBeats, 0, 'f', 2),
+                        loopBeats);
+                    loopMatch = warpLoop->count() - 1;
+                }
+            }
+            warpLoop->setCurrentIndex(std::max(0, loopMatch));
+            warpLoop->setToolTip(QStringLiteral(
+                "Loop cycle in bars (4/4, 1 bar = 4 beats), always snapped to whole beats "
+                "and following the project BPM."));
+            connect(warpLoop, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                    [this, updateClipProps, warpLoop, trimClipId](int index) {
+                        const double requested = warpLoop->itemData(index).toDouble();
+                        updateClipProps([requested](core::Clip& c) {
+                            core::applyWarpLoopToClip(c, requested);
+                        });
+                        double in = 0.0;
+                        double out = 0.0;
+                        {
+                            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                            for (const auto& lay : comp_.layers) {
+                                bool found = false;
+                                for (const auto& slot : lay.clips) {
+                                    if (!slot || slot->id != trimClipId) continue;
+                                    const double d = slot->media_secs.value_or(0.0);
+                                    in = core::clipTrimInSeconds(*slot, d);
+                                    out = core::clipTrimOutSeconds(*slot, d);
+                                    found = true;
+                                    break;
+                                }
+                                if (found) break;
+                            }
+                        }
+                        if (clipTrimBar_) clipTrimBar_->setRange(in, out);
+                        QTimer::singleShot(0, this, [this] {
+                            commitUndo(true);
+                            refreshGrid();
+                            rebuildInspector();
+                            refreshAudioClipPanel();
+                        });
+                    });
+            warpLoopLayout->addWidget(warpLoopLabel);
+            warpLoopLayout->addWidget(warpLoop, 1);
+            mediaLayout->addWidget(warpLoopRow);
+        }
 
         auto* transitionDuration = new QDoubleSpinBox(clipBody_);
         transitionDuration->setRange(-1.0, 10.0);

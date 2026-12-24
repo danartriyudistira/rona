@@ -127,7 +127,8 @@ target_compile_features(syntetika-core INTERFACE cxx_std_20)
 
 add_library(syntetika-media-core STATIC
     src/syntetika/media/media_deck.cpp
-    src/syntetika/media/clip_runtime.cpp)
+    src/syntetika/media/clip_runtime.cpp
+    src/syntetika/media/hap_transcode.cpp)
 target_include_directories(syntetika-media-core PUBLIC src)
 target_link_libraries(syntetika-media-core PUBLIC syntetika-core)
 target_compile_features(syntetika-media-core PUBLIC cxx_std_20)
@@ -208,6 +209,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/nodes/modules/visual/source/hypercube.cpp
     src/nodes/modules/visual/source/hypercube.h
     src/media/proxy.cpp
+    src/media/hap_convert.cpp
+    src/media/hap_convert.h
     src/rona/ui/audio_clip_panel.cpp
     src/rona/ui/audio_clip_panel.h
     src/rona/ui/clip_cell.cpp
@@ -378,6 +381,10 @@ add_executable(rona-tests
 )
 target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
 target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
+
+# Headless micro-benchmark for module load analysis (see docs/performance.md).
+add_executable(rona-bench benchmarks/rona_bench.cpp)
+target_link_libraries(rona-bench PRIVATE rona-core rona-audio)
 
 enable_testing()
 add_test(NAME core-tests COMMAND rona-tests)

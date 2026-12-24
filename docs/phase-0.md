@@ -19,7 +19,7 @@ libobs, baru pertimbangkan build dari source di disk lain.
 ## Langkah
 
 ```powershell
-cd C:\Users\holut\Documents\SYNTETIKA\rona
+cd <repo>
 
 # 1. OBS runtime + header + obs.lib
 .\scripts\bootstrap-obs.ps1

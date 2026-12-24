@@ -1,0 +1,13 @@
+Bespoke Synth - 808 drum sample attribution
+===========================================
+
+The 808 drum samples under resources/drums/808kit/ were obtained via Syntetika Engine,
+which sourced them from Bespoke Synth.
+
+Project: https://github.com/BespokeSynth/BespokeSynth
+License: GNU General Public License v3.0 (GPL-3.0)
+License text: licenses/GPL-3.0.txt
+
+Bespoke Synth is Copyright (c) Ryan Challinor and contributors.
+RONA is also licensed under GPL-3.0; this notice records the provenance and attribution
+of the drum samples included in the RONA release package.

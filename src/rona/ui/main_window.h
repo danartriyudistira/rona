@@ -287,6 +287,9 @@ private:
     /// Publishes the clips that need time-stretching to the audio engine and keeps the
     /// native source muted while the engine owns the sound.
     void syncAudioEngine();
+    /// Keeps ClipAudioEdit sample trim frames + warped played window in sync with the
+    /// Clip panel's legacy In/Out seconds trim.
+    void syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds, double outSeconds);
     void clearClipAudioPlanCache() { clipAudioPlanCache_.clear(); }
     /// Mutes native audio for clips that just left the output, so switching a layer clip
     /// cannot leave the previous clip's audio running.
@@ -330,6 +333,21 @@ private:
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);
+    /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg.exe and
+    /// swap the clip's video asset while preserving trim/cue/warp/audio edit state.
+    void convertClipToHap(int layer, int column);
+    /// Convert-to-HAP entry point from the in-app file browser (converts the file only,
+    /// without rebinding a clip).
+    void convertFileToHap(const QString& path);
+    /// Shared HAP conversion dialog/progress/job runner. ownerClipId is 0 for a plain file
+    /// conversion; onConverted returns false when the clip disappeared before completion.
+    void beginHapConversion(const QString& inputPath, double durationSeconds,
+                            uint64_t ownerClipId,
+                            std::function<bool(const std::string&)> onConverted);
+    /// Applies a finished HAP transcode to the clip. Returns false when the clip no longer
+    /// exists (deleted or replaced while ffmpeg was running).
+    bool applyConvertedHapAsset(int layer, int column, uint64_t clipId,
+                                const std::string& newPath);
     /// Applies an edit to a converted split-clip graph, syncs the legacy mirror and pushes
     /// the resulting source/media updates. Returns false when the clip is not converted.
     bool editConvertedClip(int layer, int column,
@@ -395,6 +413,11 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
+    /// Periodic crash-recovery snapshot in the cache dir while a project has unsaved edits.
+    void autosaveTick();
+    void recoverAutosave();
+    void clearAutosaveFiles();
+    void refreshRecoverAutosaveAction();
     int firstLayerWithEmptySlot() const;
     int firstEmptyColumn(int layer) const;
 
@@ -432,6 +455,11 @@ private:
     /// Clip whose inspector is on screen; used to move to the Clip tab only on a change.
     uint64_t inspectorClipId_ = 0;
     std::string projectPath_;
+    QTimer* autosaveTimer_ = nullptr;
+    QAction* recoverAutosaveAction_ = nullptr;
+    bool recoveringAutosave_ = false;
+    bool autosaveBaselineValid_ = false;
+    core::Composition autosaveBaseline_;
 
     QDockWidget* previewDock_ = nullptr;
     QDockWidget* programDock_ = nullptr;

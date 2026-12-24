@@ -1,5 +1,5 @@
 param(
-    [string]$ShaderDir = 'C:\Users\holut\Documents\SYNTETIKA\syntetika-visual\shaders',
+    [string]$ShaderDir = '<path-to-shaders>',
     [int]$Limit = 0,
     [string]$Report = '',
     [string]$Only = '',

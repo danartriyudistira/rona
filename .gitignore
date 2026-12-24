@@ -1,5 +1,7 @@
 # Build output
 build/
+build-*/
+dist/
 out/
 *.obj
 *.pdb
@@ -12,8 +14,15 @@ cache/
 # Test / demo media and recordings
 artifacts/
 
-# Vendored binaries (fetched, never committed)
-vendor/
+# Vendored downloaded runtimes/toolchains (fetched, never committed).
+# Small source libraries required to compile/tests are tracked explicitly below.
+vendor/*
+!vendor/miniz/
+!vendor/miniz/**
+!vendor/nlohmann/
+!vendor/nlohmann/**
+!vendor/catch2/
+!vendor/catch2/**
 
 # IDE
 .vs/

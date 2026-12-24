@@ -83,7 +83,7 @@ SplashScreen::SplashScreen(QWidget* parent, QScreen* screen) : QWidget(parent) {
     setAttribute(Qt::WA_QuitOnClose, false);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
-    setWindowTitle(QStringLiteral("RONA AV Sequencer"));
+    setWindowTitle(QStringLiteral("RONA - Live VJ Mixer"));
 
     if (qEnvironmentVariableIsSet("RONA_SPLASH_MIN_MS"))
         minDisplayMs_ = std::max(0, qEnvironmentVariableIntValue("RONA_SPLASH_MIN_MS"));
@@ -337,9 +337,9 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
     seqFont.setLetterSpacing(QFont::AbsoluteSpacing, 5.0);
     p.setFont(seqFont);
     p.setPen(QColor(22, 255, 113, 60));
-    p.drawText(QPointF(49, 195.5), QStringLiteral("AV SEQUENCER"));
+    p.drawText(QPointF(49, 195.5), QStringLiteral("LIVE VJ MIXER"));
     p.setPen(QColor(22, 255, 113, 255));
-    p.drawText(QPointF(48, 194), QStringLiteral("AV SEQUENCER"));
+    p.drawText(QPointF(48, 194), QStringLiteral("LIVE VJ MIXER"));
 
     const QFont byFont = inter(22, QFont::Medium);
     const QFontMetricsF byFm(byFont);

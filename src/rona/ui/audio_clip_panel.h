@@ -77,13 +77,16 @@ public:
     /// BPM snap for the audio editor: trim In/Out brackets (Sample/Warp) and the warped
     /// loop window snap to the beat grid so loop lengths stay whole beats.
     void setTrimSnap(bool enabled, double beats);
+    /// Grid step (in beats) currently drawn in the audio editor for this zoom/scroll/mode.
+    /// BPM Snap "Auto" snaps to this visible grid.
+    double visibleGridBeats() const;
+    /// Effective BPM Snap step (beats): explicit grid or Auto -> visible editor grid.
+    double effectiveSnapBeats() const;
 
     uint64_t currentClipId() const { return ctx_.clipId; }
 
     // Wired by MainWindow. `commitUndo` is true at the end of a gesture / discrete edit.
     std::function<void(uint64_t clipId, const Edit& edit, bool commitUndo)> onEdit;
-    /// Fired when the audio editor's own BPM Snap toggle / grid selector changes.
-    std::function<void(bool enabled, double beats)> onTrimSnapChanged;
 
 private:
     struct LoadResult {
@@ -122,13 +125,15 @@ private:
     void applyWarpMode(int index);
     void applyWarpBpm(bool commitUndo);
     void applyWarpWindow(bool commitUndo);
+    void applyWarpLoop();
     void resetWarpWindow();
     void syncWarpControls();
+    void syncRegionFramesFromWarpEdit();
     void fillRegionFields(core::ClipAudioEdit& edit) const;
     void requestAnalysis(int kind);
     void consumeAnalysisResult();
     void emitCurrentEdit(bool audio, bool sampleGain, bool pitch, bool direction,
-                         bool commitUndo);
+                         bool commitUndo, bool regionChanged = false);
     void setControlsEnabled(bool enabled);
     void setMode(int mode);
     void syncModeUi();
@@ -175,7 +180,7 @@ private:
     QPushButton* modeWarpBtn_ = nullptr;
     // Shared trim snap state (kept in sync with the Clip panel Transport controls).
     bool snapEnabled_ = true;
-    double snapBeats_ = 1.0;
+    double snapBeats_ = 0.0; ///< 0 = Auto: follow the grid step visible in the editor
     QPushButton* snapToggleBtn_ = nullptr;
     QComboBox* snapGridCombo_ = nullptr;
     QScrollBar* hScroll_ = nullptr;
@@ -201,6 +206,7 @@ private:
     QDoubleSpinBox* warpBpmSpin_ = nullptr;
     QPushButton* detectTempoBtn_ = nullptr;
     QPushButton* transientsBtn_ = nullptr;
+    QComboBox* warpLoopCombo_ = nullptr;
     QDoubleSpinBox* warpStartSpin_ = nullptr;
     QDoubleSpinBox* warpEndSpin_ = nullptr;
     QPushButton* resetWarpWindowBtn_ = nullptr;

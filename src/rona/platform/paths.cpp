@@ -32,6 +32,14 @@ QString Paths::cacheDir() {
     return base("LOCALAPPDATA", fallback) + QStringLiteral("/Cache");
 }
 
+QString Paths::autosaveDir() {
+    return cacheDir() + QStringLiteral("/autosave");
+}
+
+QString Paths::crashLogPath() {
+    return cacheDir() + QStringLiteral("/logs/crash.log");
+}
+
 QString Paths::contentDir() {
     return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
            QLatin1Char('/') + QLatin1String(kBrand);

@@ -5,8 +5,14 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <memory>
+#include <string>
+
+#include <QDir>
 
 #include "rona/platform/obs_host.h"
 #include "rona/platform/paths.h"
@@ -23,6 +29,85 @@
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #endif
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+/// Minimal crash log: one append-only file under the active cache dir. Crash handlers
+/// avoid Qt/allocations and only use stdio/time so they still work after heap corruption.
+std::string g_crashLogPath;
+
+void writeCrashLine(const char* kind, unsigned long code, void* address) {
+    if (g_crashLogPath.empty()) return;
+    std::FILE* file = std::fopen(g_crashLogPath.c_str(), "ab");
+    if (!file) return;
+    const std::time_t now = std::time(nullptr);
+    char stamp[64] = "unknown-time";
+    if (const std::tm* tm = std::localtime(&now))
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", tm);
+    std::fprintf(file, "%s %s code=0x%08lX address=%p\n", stamp, kind, code, address);
+    std::fflush(file);
+    std::fclose(file);
+}
+
+void appendCrashLogMessage(const char* message) {
+    if (g_crashLogPath.empty()) return;
+    std::FILE* file = std::fopen(g_crashLogPath.c_str(), "ab");
+    if (!file) return;
+    const std::time_t now = std::time(nullptr);
+    char stamp[64] = "unknown-time";
+    if (const std::tm* tm = std::localtime(&now))
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", tm);
+    std::fprintf(file, "%s %s\n", stamp, message);
+    std::fflush(file);
+    std::fclose(file);
+}
+
+void crashSignalHandler(int sig) {
+    writeCrashLine("signal", static_cast<unsigned long>(sig), nullptr);
+    std::_Exit(128 + sig);
+}
+
+#if defined(_WIN32)
+LONG WINAPI crashExceptionFilter(EXCEPTION_POINTERS* info) {
+    unsigned long code = 0;
+    void* address = nullptr;
+    if (info && info->ExceptionRecord) {
+        code = static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode);
+        address = info->ExceptionRecord->ExceptionAddress;
+    }
+    writeCrashLine("unhandled-exception", code, address);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+struct CrashLogSession {
+    ~CrashLogSession() { appendCrashLogMessage("session end"); }
+};
+
+void initCrashLog() {
+    const QString logDir = rona::Paths::cacheDir() + QStringLiteral("/logs");
+    QDir().mkpath(logDir);
+    g_crashLogPath = (logDir + QStringLiteral("/crash.log")).toStdString();
+    std::signal(SIGSEGV, crashSignalHandler);
+    std::signal(SIGILL, crashSignalHandler);
+    std::signal(SIGFPE, crashSignalHandler);
+    std::signal(SIGABRT, crashSignalHandler);
+#if defined(_WIN32)
+    SetUnhandledExceptionFilter(crashExceptionFilter);
+#endif
+    const std::string header = std::string("session start version=") + RONA_VERSION +
+                               " commit=" + RONA_GIT_COMMIT;
+    appendCrashLogMessage(header.c_str());
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -43,6 +128,9 @@ int main(int argc, char** argv) {
     }
 
     rona::Paths::ensure();
+    initCrashLog();
+    CrashLogSession crashLogSession;
+    if (qEnvironmentVariableIsSet("RONA_TEST_CRASH")) std::abort(); // crash-log test hook
     rona::Preferences::instance().load();
     rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
     rona::platform::SpoutSender::instance().configure(

@@ -182,6 +182,7 @@ void to_json(json& j, const ClipAudioEdit& v) {
              {"warp_beats", v.warp_beats},
              {"warp_play_start", v.warp_play_start},
              {"warp_play_end", v.warp_play_end},
+             {"warp_loop_beats", v.warp_loop_beats},
              {"warp_markers", v.warp_markers},
              {"adsr", v.adsr},
              {"volume_envelope", v.volume_envelope},
@@ -202,6 +203,7 @@ void from_json(const json& j, ClipAudioEdit& v) {
     v.warp_beats = value_or<double>(j, "warp_beats", 0.0);
     v.warp_play_start = value_or<double>(j, "warp_play_start", 0.0);
     v.warp_play_end = value_or<double>(j, "warp_play_end", 0.0);
+    v.warp_loop_beats = value_or<double>(j, "warp_loop_beats", 0.0);
     if (const auto it = j.find("warp_markers"); it != j.end() && it->is_array()) {
         for (const auto& marker : *it) {
             if (marker.is_object()) v.warp_markers.push_back(marker.get<AudioWarpMarker>());

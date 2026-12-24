@@ -13,7 +13,7 @@ namespace rona::ui {
 
 /// Frameless branded splash screen shown while RONA boots.
 ///
-/// It paints the splash artwork full-bleed, overlays the "RONA AV Sequencer by Syntetika"
+/// It paints the splash artwork full-bleed, overlays the "RONA - Live VJ Mixer by Syntetika"
 /// wordmark on the empty left side, and renders a software-update card whose content
 /// comes live from the GitHub repository (see platform::UpdateChecker).
 ///

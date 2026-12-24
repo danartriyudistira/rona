@@ -1,63 +1,148 @@
-# Rona
+﻿# RONA — Live VJ Mixer
 
-Standalone VJ mixer built on **libobs** with a **Qt 6** interface. C++20.
+RONA adalah aplikasi **Live VJ Mixer** untuk live performance dan eksperimen audio visual:
+clip grid gaya VJ, monitor Preview/Program, Live/Studio, pemutar video/audio, Node Editor,
+efek, MIDI/Dashboard, dan output layar penuh atau Spout.
 
-Rona is a rewrite of Syntetika Visual (Rust + wgpu + Slint) keeping its features and
-workflow, not its pixels. The old tree stays at `../syntetika-visual` as reference.
+RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen di
+wilayah audio visual. Software ini dibuka untuk publik agar bisa dipelajari, dicoba, dan
+dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**.
 
-Full plan: `C:\Users\holut\.opencode\plan\rona-migration-plan.md`.
+> **Status:** v0.1.0 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
+> dan perilaku node/ClipGraph masih bisa berubah.
 
-## Status
+![RONA - Live VJ Mixer](docs/assets/rona-screenshot.png)
 
-Foundation v1 is in: clip grid, preview and output monitors, playback (retrigger, play
-modes, autopilot, quantise), scene compositor (opacity/blend/fit/crossfade), and
-`.syntetika` project save/load with media. Core tests: 6040 assertions in 104 cases
-(`scripts/test.ps1`). Next: clip inspector, effects, audio reactivity.
+## Video demo
 
-## Splash screen & update info
+- [Video warp & trim](https://www.youtube.com/watch?v=lJZu8kGBsfI)
+- [MIDI Sequencer](https://www.youtube.com/watch?v=KLLbj3Xn5AE)
+- [Node Editor & SVG Tools](https://www.youtube.com/watch?v=D-jH1LOLoGA)
 
-An interactive launch shows a splash screen (`src/rona/ui/splash_screen.cpp`) over the
-artwork in `resources/branding/splash.jpg`: the "RONA AV Sequencer by Syntetika" wordmark, a startup
-status line, and a software-update card fed live from GitHub. The splash is sized to
-30% of the screen's available work area (`min(availW*0.30/1376, availH*0.30/768)`),
-keeping the artwork's aspect ratio, and centered on that screen (e.g. 376×210 on a
-1920×1040 work area). While the app is running, **View → About RONA...** reopens the
-same 30% splash in About mode: it shows the live update card with a static footer
-marker, stays open without auto-fading, and closes on click or Esc (clicking the
-repository button still opens GitHub).
+## Disclaimer
 
-`platform::UpdateChecker` reads the latest commit on `main` from
-`https://github.com/danartriyudistira/rona` (there are no tagged releases yet) and
-compares it with the `RONA_GIT_COMMIT` hash baked in at configure time; the splash shows
-"Sudah versi terbaru" or "Update tersedia" (with the commit subject and date).
+RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen di
+wilayah audio visual. Software ini disediakan **apa adanya (as-is)**, tanpa jaminan
+tersurat maupun tersirat.
 
-- Token: `RONA_GITHUB_TOKEN` (or `GH_TOKEN` / `GITHUB_TOKEN`). Without one the checker
-  tries `gh auth token`; the repository is private, so anonymous requests get 404 and the
-  card reports that update info is unavailable.
-- Transport: Qt Network first, then the system `curl.exe` if the Qt socket cannot reach
-  GitHub (IPv6 timeouts on some networks).
-- Overrides: `RONA_NO_SPLASH=1` skips the splash for scripted launches;
-  `RONA_SPLASH_MIN_MS` / `RONA_SPLASH_MAX_MS` tune its timing; `RONA_UPDATE_REPO`,
-  `RONA_UPDATE_API_BASE`, `RONA_UPDATE_NO_GH`, `RONA_UPDATE_NO_CURL` exist for tests.
-- `RONA_SPLASH_CAPTURE=<png>` (with `RONA_SPLASH_CAPTURE_DELAY_MS`) renders the real
-  splash and its live update state to a PNG and exits, for visual checks.
+Saya tidak bertanggung jawab atas penggunaan di luar kapasitas atau kebutuhan saya,
+termasuk tetapi tidak terbatas pada kerugian, kehilangan data/project, gangguan
+perangkat, masalah performa saat live, atau konsekuensi hukum dari penggunaan,
+penggandaan, atau distribusi pihak lain. Gunakan dengan risiko sendiri dan selalu backup
+project penting Anda.
 
-## Build
+*English summary: RONA is a personal audio-visual tool shared publicly for learning and
+experimentation. It is provided as-is, without warranty, and the author is not responsible
+for uses outside its intended personal capacity.*
 
-Requires MSVC 2022, CMake, Ninja, Qt 6.
+## Fitur utama
+
+- **Clip grid & trigger:** cell clip, trigger kolom (`1`–`9`), trigger per cell, eject
+  layer lewat cell kosong.
+- **Preview & Program Monitor:** Live dan Studio dengan `Take`.
+- **Media video/audio:** trim, cue point, loop, speed, pitch, arah playback, dan
+  time-stretch.
+- **Audio:** volume, pan, mute/solo layer, audio bus, mixing beberapa lane `media.audio`.
+- **Node Editor:** graph visual/audio/MIDI, preview node, undo/redo, copy/paste, palette
+  (`Tab`), Convert to Node untuk clip media.
+- **Convert to HAP:** klik kanan clip video, atau klik kanan file video di panel Files
+  (file explorer) → `Convert to HAP...` untuk mengubah ke MOV HAP Q / HAP yang stabil
+  untuk trim, warp, dan reverse.
+- **Efek:** efek shader clip/layer/composition + modulation.
+- **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
+- **Output:** monitor layar penuh, multi-output, Spout2.
+- **Project `.rona`:** paket project + media, autosave, recovery, crash log.
+
+## Kebutuhan sistem
+
+- Windows 10/11 64-bit.
+- CPU dengan dukungan **AVX2** untuk build Release resmi (Intel Core gen 4+ / AMD Ryzen).
+  Untuk CPU lama, build sendiri dengan `-DRONA_NATIVE_OPT=OFF`.
+- RAM minimal 8 GB (16 GB disarankan, terutama untuk source Website/browser).
+- GPU/driver dengan Direct3D 11.
+- Opsional: penerima Spout2, device audio/MIDI.
+
+## Download & menjalankan
+
+1. Download ZIP rilis `Rona-v0.1.0-win64.zip` dari GitHub Releases.
+2. Ekstrak ke folder mana pun (tidak perlu installer).
+3. Jalankan `rona.exe`.
+4. Buka contoh project: `Project\Rona Demo.rona`.
+5. Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device audio jika perlu.
+
+Paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
+dan lisensi pihak ketiga. Windows SmartScreen bisa menampilkan peringatan karena binary
+belum ditandatangani secara digital.
+
+## Mulai cepat
+
+1. Drag file video/audio ke cell grid, atau klik kanan cell → `Add source`.
+2. Klik thumbnail cell untuk trigger clip.
+3. Klik header kolom atau tekan `1`–`9` untuk trigger seluruh kolom.
+4. Klik cell kosong di layer yang sama untuk meng-eject clip yang sedang aktif.
+5. Klik kanan clip media → `Convert to Node` → `Edit Nodes...` untuk mengedit graph
+   `media.video` + `media.audio`.
+6. Simpan project dengan `File > Save` (`.rona`). Autosave ada di
+   `File > Recover Autosave`.
+
+Panduan lengkap: [docs/user-guide.md](docs/user-guide.md).
+
+Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
+
+## Shortcut penting
+
+| Aksi | Shortcut |
+|---|---|
+| Trigger kolom 1–9 | `1`–`9` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` atau `Ctrl+Shift+Z` |
+| New / Open / Save / Save As | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
+| Take (Studio) | `Ctrl+Enter` |
+| Preferences | `Ctrl+,` |
+| Node Editor palette | `Tab` atau double-click kanvas kosong |
+
+## Privasi & jaringan
+
+- Tidak ada telemetry atau analytics.
+- Splash/About hanya memeriksa commit terbaru repo GitHub publik untuk info update;
+  tidak mengirim data project/pribadi. Lewati dengan `RONA_NO_SPLASH=1`.
+- Server lokal (HTML browser-source, Dashboard, MCP) hanya bind ke `127.0.0.1`;
+  MCP default `127.0.0.1:17890` (`RONA_MCP_PORT`).
+- Settings, autosave, dan log tersimpan di `%APPDATA%\Rona` dan
+  `%LOCALAPPDATA%\Rona\Cache`.
+
+## Batasan versi Early Alpha
+
+- Format `.rona`, node graph, dan perilaku ClipGraph masih bisa berubah.
+- Node visual/effect graph dan source Node memakai render CPU; graph berat atau banyak
+  layer 1080p bisa menurunkan FPS.
+- Source Website/browser memakai CEF dan bisa memakan RAM besar.
+- Node audio-FX di dalam ClipGraph belum dieksekusi penuh; lane `media.audio` sudah di-mix
+  dan effect visual sudah berjalan.
+- Build rilis publik tidak menyertakan ASIO (opsional untuk build lokal dengan lisensi
+  Steinberg sendiri).
+- Belum ada installer/uninstaller otomatis dan belum ada code signing bawaan.
+
+## Build dari source
+
+Kebutuhan: Windows 10/11 x64, Visual Studio 2022 Build Tools (MSVC), CMake ≥ 3.24, Ninja,
+Python (untuk bootstrap Qt) atau Qt 6.8.x yang sudah terpasang.
 
 ```powershell
-.\scripts\bootstrap-obs.ps1   # once: fetch OBS runtime + headers, generate obs.lib
+.\scripts\bootstrap-audio.ps1
+.\scripts\fetch-ffmpeg.ps1
+.\scripts\bootstrap-ffmpeg-dev.ps1
+.\scripts\bootstrap-obs.ps1
+.\scripts\bootstrap-qt.ps1
 .\scripts\build.ps1
 ```
 
-Without a prepared `vendor/obs`, the shell still builds with `-DRONA_WITH_OBS=OFF`.
-
-Optional external SDKs:
+Perintah lain:
 
 ```powershell
-# ASIO (audio):            -DRONA_ASIO_SDK=<ASIOSDK 2.3.5 root>
-# Spout2 (video output):   -DRONA_SPOUT_SDK=<Spout2 root>   see docs/spout.md
+.\scripts\test.ps1                 # build + test inti
+.\run-rona.cmd                     # jalankan dari build tree
+.\scripts\smoke-release.ps1        # smoke test build
+.\scripts\package-release.ps1      # buat ZIP rilis bersih + SHA-256
 ```
 
 ### macOS (Apple Silicon)
@@ -72,19 +157,19 @@ See `docs/macos-port.md`. Short version:
 ./scripts/package-macos.sh       # dist/Rona.app
 ```
 
-## Layout
+Catatan build:
+- `RONA_WITH_OBS=OFF` untuk build UI shell tanpa OBS.
+- `-DRONA_NATIVE_OPT=OFF` untuk CPU tanpa AVX2.
+- `-DRONA_SPOUT_SDK=<Spout2>` untuk mengaktifkan Spout2.
+- `-DRONA_ASIO_SDK=<ASIOSDK>` hanya untuk build lokal dengan lisensi Steinberg.
 
-```
-src/rona/          Core Rona: domain, project, engine, platform, app UI
-src/nodes/core/    Core Node: graph model, compiler, node type registry
-src/nodes/runtime/ node graph visual/audio/MIDI runtime
-src/nodes/editor/  Node Editor window/canvas UI
-src/nodes/modules/ node implementations grouped by category (visual, audio, midi)
-src/extensions/    Source catalog, effects, future plugin/template registry
-src/media/         media engine: ffmpeg, audio analysis/cache/proxy
-resources/         runtime assets: branding, dashboard, fonts, drums, shaders
-media/             demo/tutorial media assets (audio, images, midi, svg, video)
-library/           demo projects, per-node demos, templates, example plugins
-docs/              architecture notes and phase history
-tests/             Catch2 suites
-```
+## Lisensi & kredit
+
+- Kode RONA: **GPL-3.0** — lihat [LICENSE](LICENSE).
+- Notices lengkap: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) dan
+  [licenses/](licenses/).
+- RONA memakai/menyertakan OBS Studio, Qt 6, FFmpeg, CEF, Bungee, Eigen, PFFFT, Spout2,
+  dan komponen lain sesuai lisensi masing-masing.
+- Sample drum 808 (`resources/drums/808kit/`): dari **Syntetika Engine** → **Bespoke
+  Synth** (GPL-3.0); lihat `licenses/BespokeSynth-NOTICE.txt`.
+- Checklist rilis & verifikasi: [docs/release-checklist.md](docs/release-checklist.md).
