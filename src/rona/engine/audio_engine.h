@@ -91,8 +91,12 @@ struct Playhead {
 };
 
 /// A producer rendered synchronously on the AudioEngine mixer thread. The callback must not
-/// block or allocate; it adds its stereo output into the supplied mix buffers.
-using NodeGraphAudioRenderFn = void (*)(void* user, float* mixLeft, float* mixRight, int frames);
+/// block or allocate; it adds its stereo output into the supplied mix buffers. `masterBeat`
+/// is the sample-accurate master transport beat at the first sample of the block, `masterBpm`
+/// is the current transport tempo and `transportPaused` freezes transport-driven producers.
+using NodeGraphAudioRenderFn = void (*)(void* user, float* mixLeft, float* mixRight, int frames,
+                                        double masterBeat, double masterBpm,
+                                        bool transportPaused);
 
 struct NodeGraphAudioProducer {
     void* user = nullptr;
@@ -153,7 +157,12 @@ public:
     /// Enables the audible transport metronome click on the 48 kHz audio bus.
     void setMetronomeEnabled(bool enabled);
     bool metronomeEnabled() const;
+    /// Master transport tempo (also drives the audible metronome click phase).
     void setMetronomeBpm(double bpm);
+    /// Sample-accurate master transport beat published once per audio block.
+    double transportBeat() const;
+    /// Freezes/unfreezes the master transport beat (global Transport Pause).
+    void setTransportPaused(bool paused);
     /// Sets the metronome / visual FFT response gain in normalized UI units (0..2).
     void setFftGain(float gain);
     float fftGain() const;

@@ -16,6 +16,8 @@ public:
     }
 
     double beat() const { return beat_; }
+    /// Anchors the phase to an external sample-accurate transport clock.
+    void setBeat(double beat) { beat_ = std::max(0.0, beat); }
 
     /// Records a tap at `now` (seconds, monotonic). Returns the updated BPM.
     float tap(double now) {

@@ -6664,8 +6664,22 @@ void MainWindow::tick() {
     dt = std::clamp(dt, 0.0, 0.25);
 
     time_ += dt;
-    // Global transport pause freezes the BPM clock (queued launches and autopilot wait too).
-    if (!transportPaused_) clock_.advance(dt);
+    // Master transport beat: the 48 kHz audio thread owns the sample-accurate beat shared by
+    // the audible metronome and every node-graph AV template. Mirror it into the UI clock so
+    // queued launches, autopilot and on-screen beat indicators use the same phase; only fall
+    // back to wall-clock integration while the audio engine is unavailable. Push tempo and
+    // pause every tick so project load, undo/redo and BPM restore can never leave the
+    // metronome or AV producers on a stale tempo.
+    {
+        auto& audioEngine = render::AudioEngine::instance();
+        audioEngine.setMetronomeBpm(clock_.bpm());
+        audioEngine.setTransportPaused(transportPaused_);
+        if (audioEngine.running()) {
+            clock_.setBeat(audioEngine.transportBeat());
+        } else if (!transportPaused_) {
+            clock_.advance(dt);
+        }
+    }
     flushPendingNodeMidiGraphUpdate();
     updateMonitorAspect();
 
@@ -19674,6 +19688,7 @@ void MainWindow::globalTransportPlay() {
         transportPaused_ = false;
         mix_.transportPaused = false;
     }
+    render::AudioEngine::instance().setTransportPaused(false);
     // After a stop (no active layer) Play launches the selected column again, like before.
     // While paused it only resumes: active clips keep their playhead instead of restarting.
     if (!wasPaused && !anyActive)
@@ -19706,12 +19721,14 @@ void MainWindow::globalTransportPause() {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         mix_.transportPaused = true;
     }
+    render::AudioEngine::instance().setTransportPaused(true);
     setStatusNotice(QStringLiteral("All clips paused"), 1.5);
     updateTransportButtons();
 }
 
 void MainWindow::globalTransportStop() {
     transportPaused_ = false;
+    render::AudioEngine::instance().setTransportPaused(false);
     bool hadClip = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);

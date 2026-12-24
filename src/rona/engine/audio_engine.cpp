@@ -394,6 +394,14 @@ public:
         metronomeBpm_.store(std::clamp(bpm, 20.0, 300.0), std::memory_order_relaxed);
     }
 
+    void setTransportPaused(bool paused) {
+        transportPaused_.store(paused, std::memory_order_relaxed);
+    }
+
+    double transportBeat() const {
+        return transportBeatPublished_.load(std::memory_order_acquire);
+    }
+
     void setFftGain(float gain) {
         fftGain_.store(std::clamp(gain, 0.0f, 2.0f), std::memory_order_relaxed);
     }
@@ -778,6 +786,60 @@ private:
 
     // --- mixing -----------------------------------------------------------
 
+    /// One audible click on the same sample-accurate transport beat as node graph AV
+    /// templates. `blockStartBeat` is the master beat at sample 0 of this block. Clicks land
+    /// on integer beats 0, 1, 2, 3... with beat 0 (and every 4th) accented, and the next click
+    /// is tracked in beat units so a tempo change never shifts or drops a click.
+    void renderTransportMetronome(float* mixL, float* mixR, int frames, double blockStartBeat,
+                                  double bpm, bool paused) {
+        if (!metronomeEnabled_.load(std::memory_order_relaxed)) {
+            metronomeSamplesLeft_ = 0;
+            metronomeEnabledPrev_ = false;
+            return;
+        }
+        if (paused) {
+            metronomeSamplesLeft_ = 0;
+            if (!metronomeEnabledPrev_) {
+                // Enabled while transport is paused: anchor to the next beat at/after the
+                // frozen phase instead of replaying missed clicks on resume.
+                const double next = std::ceil(blockStartBeat - 1e-9);
+                nextClickBeat_ = next > 0.0 ? next : 0.0;
+            }
+            metronomeEnabledPrev_ = true;
+            return;
+        }
+        if (!metronomeEnabledPrev_) {
+            // Start on the next integer beat at or after the current transport phase.
+            const double next = std::ceil(blockStartBeat - 1e-9);
+            nextClickBeat_ = next > 0.0 ? next : 0.0;
+            metronomeEnabledPrev_ = true;
+        }
+        const double beatsPerSample = (bpm / 60.0) / kSampleRate;
+        const float gain = std::clamp(metronomeGain_.load(std::memory_order_relaxed), 0.0f, 2.0f) *
+                           0.12f;
+        double beat = blockStartBeat;
+        for (int i = 0; i < frames; ++i) {
+            while (beat + 1e-12 >= nextClickBeat_) {
+                const long long step = static_cast<long long>(std::llround(nextClickBeat_));
+                metronomeSamplesLeft_ = static_cast<int>(kSampleRate * 0.045);
+                metronomePhase_ = 0.0;
+                metronomeAccent_ = (step % 4) == 0;
+                nextClickBeat_ += 1.0;
+            }
+            if (metronomeSamplesLeft_ > 0) {
+                const float env = static_cast<float>(metronomeSamplesLeft_) /
+                                  static_cast<float>(kSampleRate * 0.045);
+                const double hz = metronomeAccent_ ? 1850.0 : 1250.0;
+                const float sample = static_cast<float>(std::sin(metronomePhase_) * env * gain);
+                metronomePhase_ += 2.0 * std::numbers::pi * hz / kSampleRate;
+                --metronomeSamplesLeft_;
+                mixL[i] += sample;
+                mixR[i] += sample;
+            }
+            beat += beatsPerSample;
+        }
+    }
+
     void threadMain() {
 #if defined(_WIN32)
         timeBeginPeriod(1);
@@ -805,6 +867,12 @@ private:
             const bool perfOn = perf::perf().enabled();
             std::chrono::steady_clock::time_point blockStart{};
             if (perfOn) blockStart = std::chrono::steady_clock::now();
+            const double transportBpm =
+                std::clamp(metronomeBpm_.load(std::memory_order_relaxed), 20.0, 300.0);
+            const bool transportPaused =
+                transportPaused_.load(std::memory_order_relaxed);
+            const double blockStartBeat = transportBeat_;
+
             const Scene* scene = sceneRaw_.load(std::memory_order_acquire);
             if (scene) {
                 renderScene(*scene, mixL.data(), mixR.data(), frames, voiceL.data(),
@@ -819,8 +887,17 @@ private:
                 }
             }
 
-            renderNodeGraphProducers(mixL.data(), mixR.data(), frames);
+            renderTransportMetronome(mixL.data(), mixR.data(), frames, blockStartBeat,
+                                     transportBpm, transportPaused);
+            renderNodeGraphProducers(mixL.data(), mixR.data(), frames, blockStartBeat,
+                                     transportBpm, transportPaused);
             consumeNodeGraphAudio(mixL.data(), mixR.data(), frames);
+            if (!transportPaused) {
+                transportBeat_ =
+                    blockStartBeat +
+                    static_cast<double>(frames) * (transportBpm / 60.0) / kSampleRate;
+            }
+            transportBeatPublished_.store(transportBeat_, std::memory_order_release);
 
             // Preference "Test" tone: one second of 440 Hz added after the normal mix so it
             // is audible even when no clip is playing.
@@ -915,36 +992,6 @@ private:
         for (size_t pair = 0; pair < kMaxDirectOutputPairs; ++pair) {
             directStems[pair] = {static_cast<int>(pair), directL_[pair].data(),
                                  directR_[pair].data(), false};
-        }
-
-        // Audible transport metronome. It is generated on the audio thread, not the UI
-        // timer, so it remains sample-stable while the window is resized or busy.
-        if (metronomeEnabled_.load(std::memory_order_relaxed)) {
-            const double beatsPerSample =
-                (metronomeBpm_.load(std::memory_order_relaxed) / 60.0) / kSampleRate;
-            const float gain = std::clamp(metronomeGain_.load(std::memory_order_relaxed),
-                                          0.0f, 2.0f) * 0.12f;
-            for (int i = 0; i < frames; ++i) {
-                const double previousBeat = metronomeBeat_;
-                metronomeBeat_ += beatsPerSample;
-                const int previousStep = static_cast<int>(std::floor(previousBeat));
-                const int currentStep = static_cast<int>(std::floor(metronomeBeat_));
-                if (currentStep != previousStep) {
-                    metronomeSamplesLeft_ = static_cast<int>(kSampleRate * 0.045);
-                    metronomePhase_ = 0.0;
-                    metronomeAccent_ = (currentStep % 4) == 0;
-                }
-                if (metronomeSamplesLeft_ > 0) {
-                    const float env = static_cast<float>(metronomeSamplesLeft_) /
-                                      static_cast<float>(kSampleRate * 0.045);
-                    const double hz = metronomeAccent_ ? 1850.0 : 1250.0;
-                    const float sample = static_cast<float>(std::sin(metronomePhase_) * env * gain);
-                    metronomePhase_ += 2.0 * std::numbers::pi * hz / kSampleRate;
-                    --metronomeSamplesLeft_;
-                    mixL[i] += sample;
-                    mixR[i] += sample;
-                }
-            }
         }
 
         const double blockSeconds =
@@ -1484,11 +1531,14 @@ private:
         if (!obs_source_audio_pending(bus_)) lastConsumed_.store(nowSecondsImpl());
     }
 
-    void renderNodeGraphProducers(float* left, float* right, int frames) {
+    void renderNodeGraphProducers(float* left, float* right, int frames, double masterBeat,
+                                  double masterBpm, bool transportPaused) {
         if (!left || !right || frames <= 0) return;
         for (auto& slot : nodeProducers_) {
             NodeGraphAudioProducer* producer = slot.load(std::memory_order_acquire);
-            if (producer && producer->render) producer->render(producer->user, left, right, frames);
+            if (producer && producer->render)
+                producer->render(producer->user, left, right, frames, masterBeat, masterBpm,
+                                 transportPaused);
         }
     }
 
@@ -1759,10 +1809,14 @@ private:
     std::atomic<double> metronomeBpm_{120.0};
     std::atomic<float> metronomeGain_{1.0f};
     std::atomic<float> fftGain_{1.0f};
-    double metronomeBeat_ = 0.0;
+    std::atomic<bool> transportPaused_{false};
+    std::atomic<double> transportBeatPublished_{0.0};
+    double transportBeat_ = 0.0; ///< audio thread only: continuous master beat phase
     double metronomePhase_ = 0.0;
+    double nextClickBeat_ = 0.0; ///< audio thread only: next integer beat due to click
     int metronomeSamplesLeft_ = 0;
     bool metronomeAccent_ = false;
+    bool metronomeEnabledPrev_ = false;
 
     std::FILE* dump_ = nullptr;          ///< RONA_AUDIO_DUMP: raw f32le stereo capture
     std::vector<float> dumpScratch_;
@@ -2007,6 +2061,22 @@ void AudioEngine::setMetronomeBpm(double bpm) {
     engine().setMetronomeBpm(bpm);
 #else
     (void)bpm;
+#endif
+}
+
+double AudioEngine::transportBeat() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().transportBeat();
+#else
+    return 0.0;
+#endif
+}
+
+void AudioEngine::setTransportPaused(bool paused) {
+#if defined(RONA_HAVE_OBS)
+    engine().setTransportPaused(paused);
+#else
+    (void)paused;
 #endif
 }
 

@@ -2376,6 +2376,8 @@ TEST_CASE("bassline generator templates cover all eight tutorial genres") {
         REQUIRE(graph.findNode(1) != nullptr);
         REQUIRE(graph.findNode(1)->params.value("genre", std::string()) == presetId);
         REQUIRE(hasCable(graph, 1, "audio", 2, "in"));
+        REQUIRE(hasCable(graph, 1, "mod", 3, "thickness"));
+        REQUIRE(hasCable(graph, 1, "mod", 3, "angle"));
         REQUIRE(hasCable(graph, 3, "out", 4, "in"));
         CompiledGraph compiled;
         std::string error;
@@ -3837,6 +3839,49 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         REQUIRE(ballEvents.size() >= 6);
         REQUIRE(ballMod > 0.1f);
 
+        // Grid/cycle alignment: starting mid-cycle must pre-roll to the same deterministic
+        // phase as evaluating continuously from cycle start, and every physics step/event
+        // must land on the fixed 16-tick beat-grid lattice (no block-boundary drift).
+        BouncingBallsEngine blocks;
+        std::vector<ScheduledMidiEvent> blockEvents;
+        float blockMod = 0.0f;
+        for (uint64_t t = 0; t < 3840; t += 47) {
+            std::vector<ScheduledMidiEvent> chunk;
+            blocks.evaluateTickRange(t, std::min<uint64_t>(3840, t + 47), 960, chunk,
+                                     blockMod);
+            blockEvents.insert(blockEvents.end(), chunk.begin(), chunk.end());
+        }
+        for (const ScheduledMidiEvent& ev : blockEvents) {
+            REQUIRE((ev.execute_tick % 16u) == 0u);
+        }
+        BouncingBallsEngine midCycle;
+        std::vector<ScheduledMidiEvent> midEvents;
+        float midMod = 0.0f;
+        midCycle.evaluateTickRange(1234, 3840, 960, midEvents, midMod);
+        // Ignore NoteOffs that release notes started before the mid-cycle trigger; a freshly
+        // triggered clip begins with deterministic ball state, not stale releases.
+        std::vector<ScheduledMidiEvent> expected;
+        for (const ScheduledMidiEvent& ev : blockEvents) {
+            if (ev.type == ScheduledMidiEvent::Type::NoteOff &&
+                ev.execute_tick < 1248u + 240u)
+                continue;
+            if (ev.execute_tick >= 1248) expected.push_back(ev);
+        }
+        REQUIRE_FALSE(expected.empty());
+        auto eventOrder = [](const ScheduledMidiEvent& a, const ScheduledMidiEvent& b) {
+            return std::tie(a.execute_tick, a.type, a.data1, a.data2) <
+                   std::tie(b.execute_tick, b.type, b.data1, b.data2);
+        };
+        std::sort(expected.begin(), expected.end(), eventOrder);
+        std::sort(midEvents.begin(), midEvents.end(), eventOrder);
+        REQUIRE(midEvents.size() == expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+            REQUIRE(midEvents[i].execute_tick == expected[i].execute_tick);
+            REQUIRE(midEvents[i].type == expected[i].type);
+            REQUIRE(midEvents[i].data1 == expected[i].data1);
+            REQUIRE(midEvents[i].data2 == expected[i].data2);
+        }
+
         // Chorder expands a single NoteOn into 3+ chord tones
         ChorderEngine chorder;
         ChorderConfig cCfg;
@@ -3889,6 +3934,29 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
                 REQUIRE(err.empty());
                 REQUIRE_FALSE(nodeGraphIsStatic(g));
             }
+        }
+
+        // Acid Tunnel keeps its echo repeats on the master beat grid (no humanize jitter).
+        {
+            const SourceFamily* acid = findSourceFamily("acid_tunnel");
+            const NodeGraph acidGraph = NodeGraph::fromJson(
+                familySettings(*acid, "berlin-303", 120.0, 1280, 720)["graph"]);
+            const NodeGraphNode* echoNode = acidGraph.findNode(2);
+            REQUIRE(echoNode != nullptr);
+            REQUIRE(echoNode->type == "note_echo");
+            REQUIRE(echoNode->params.value("humanize", 1.0f) == 0.0f);
+        }
+
+        // Wavetable Bass keeps its generated notes on the exact 16th grid (no random micro
+        // timing offsets) so the sequencer stays locked to the master transport.
+        {
+            const SourceFamily* wt = findSourceFamily("wavetable_bass");
+            const NodeGraph wtGraph = NodeGraph::fromJson(
+                familySettings(*wt, wt->presets[0].id, 120.0, 1280, 720)["graph"]);
+            const NodeGraphNode* seqNode = wtGraph.findNode(1);
+            REQUIRE(seqNode != nullptr);
+            REQUIRE(seqNode->type == "sequencer");
+            REQUIRE(seqNode->params.value("micro_timing", 1.0f) == 0.0f);
         }
 
         // Verify Audio Visual sub-groups: Beat / Drum ("av_drum"), Bassline ("av_bassline"), Melody ("av_melody")

@@ -646,37 +646,32 @@ void BouncingBallsEngine::evaluateTickRange(uint64_t startTick, uint64_t endTick
     const float accel = -config_.gravity * 3.2f;
     const float rest = std::clamp(config_.bounciness, 0.30f, 0.96f);
 
-    for (uint64_t tick = startTick; tick < endTick; tick += stepSizeTicks) {
-        const uint64_t curCycle = tick / cycleTicks;
-        if (curCycle != last_cycle_index_) {
-            last_cycle_index_ = curCycle;
-            resetBalls();
-        }
+    // Advance one ball by one fixed physics step. Integrates on a beat-grid-aligned tick
+    // lattice so block boundaries never drop or duplicate integration steps; pre-roll steps
+    // update state without emitting MIDI events so the cycle phase stays deterministic.
+    auto stepBall = [&](BallState& bs, int b, uint64_t tick, bool emitEvents, float& maxY) {
+        bs.vy += accel * dtBeats;
+        bs.y += bs.vy * dtBeats;
 
-        float maxY = 0.0f;
-        for (int b = 0; b < activeBalls; ++b) {
-            BallState& bs = balls_[static_cast<size_t>(b)];
-            bs.vy += accel * dtBeats;
-            bs.y += bs.vy * dtBeats;
+        if (bs.y <= 0.0f) {
+            bs.y = 0.0f;
+            const float impactSpeed = std::fabs(bs.vy);
+            bs.vy = impactSpeed * rest;
 
-            if (bs.y <= 0.0f) {
-                bs.y = 0.0f;
-                const float impactSpeed = std::fabs(bs.vy);
-                bs.vy = impactSpeed * rest;
+            // Re-drop from ceiling if bounce energy is exhausted
+            if (bs.vy < 0.38f) {
+                bs.y = 0.45f + 0.55f * (static_cast<float>(b + 1) / activeBalls);
+                bs.vy = 0.0f;
+            }
 
-                // Re-drop from ceiling if bounce energy is exhausted
-                if (bs.vy < 0.38f) {
-                    bs.y = 0.45f + 0.55f * (static_cast<float>(b + 1) / activeBalls);
-                    bs.vy = 0.0f;
-                }
-
+            if (emitEvents) {
                 const float normVel = std::clamp(impactSpeed / 2.8f, 0.18f, 1.0f);
                 const uint8_t midiVel = static_cast<uint8_t>(
                     std::clamp<int>(static_cast<int>(std::lround(normVel * 127.0f)), 12, 127));
                 const uint8_t pitch = pitchForBall(b);
 
                 ScheduledMidiEvent onEv;
-                onEv.execute_tick = std::min(tick, endTick - 1);
+                onEv.execute_tick = tick;
                 onEv.type = ScheduledMidiEvent::Type::NoteOn;
                 onEv.channel = config_.drum_mode ? 9 : 0;
                 onEv.data1 = pitch;
@@ -691,8 +686,33 @@ void BouncingBallsEngine::evaluateTickRange(uint64_t startTick, uint64_t endTick
                 if (offEv.execute_tick < endTick) outEvents.push_back(offEv);
                 else pending_offs_.push_back(offEv);
             }
-            maxY = std::max(maxY, bs.y);
         }
+        maxY = std::max(maxY, bs.y);
+    };
+
+    // Physics runs on absolute multiples of stepSizeTicks. Both the step size (16) and the
+    // cycle length (sync_bars * 4 * ppq) divide evenly into the beat grid, so every cycle
+    // starts at the same phase relative to the master transport beat.
+    const uint64_t firstStep =
+        ((startTick + stepSizeTicks - 1u) / stepSizeTicks) * stepSizeTicks;
+    for (uint64_t tick = firstStep; tick < endTick; tick += stepSizeTicks) {
+        const uint64_t curCycle = tick / cycleTicks;
+        if (curCycle != last_cycle_index_) {
+            last_cycle_index_ = curCycle;
+            resetBalls();
+            // Pre-roll from the cycle boundary to this step (e.g. when the clip starts
+            // mid-cycle on a running master transport) so bar/cycle phase stays exact.
+            const uint64_t cycleStart = curCycle * cycleTicks;
+            float ignoredMax = 0.0f;
+            for (uint64_t pre = cycleStart; pre < tick; pre += stepSizeTicks) {
+                for (int b = 0; b < activeBalls; ++b)
+                    stepBall(balls_[static_cast<size_t>(b)], b, pre, false, ignoredMax);
+            }
+        }
+
+        float maxY = 0.0f;
+        for (int b = 0; b < activeBalls; ++b)
+            stepBall(balls_[static_cast<size_t>(b)], b, tick, true, maxY);
         last_mod_ = std::clamp(maxY, 0.0f, 1.0f);
     }
 

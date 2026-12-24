@@ -931,6 +931,8 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         echo.params["echoes"] = 2.0f;
         echo.params["interval"] = "8nt";
         echo.params["vel_decay"] = 0.62f;
+        // Keep echoes on the master beat grid so the visual/audio sync check is exact.
+        echo.params["humanize"] = 0.0f;
 
         NodeGraphNode moog = makeNode(3, "model_d", 650.0f, 60.0f);
         moog.params["cutoff"] = 950.0f;
@@ -1113,6 +1115,9 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         seq.params["pitch_max"] = 48.0f;
         seq.params["pad_x"] = 0.68f;
         seq.params["pad_y"] = 0.45f;
+        // Keep generated notes on the exact 16th grid (no random micro-timing offset) so
+        // the template locks tightly to the master transport / metronome.
+        seq.params["micro_timing"] = 0.0f;
 
         NodeGraphNode wt = makeNode(2, "wavetable", 400.0f, 60.0f);
         wt.params["table"] = (presetId == "fm-waterfall") ? "fm_metallic" : "digital_grit";
@@ -1161,7 +1166,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
     }
 
     if (family.id == "bassline_generator") {
-        // Bassline Generator -> Audio Output, plus Audio Ribbon -> Output for live visuals.
+        // Bassline Generator -> Audio Output, plus a beat-reactive Pattern Spiral -> Output.
         NodeGraphNode bass = makeNode(1, "bassline_generator", 60.0f, 80.0f);
         bass.params = familyPresetParams(family, presetId);
 
@@ -1182,6 +1187,8 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         graph.nodes = {bass, audOut, ribbon, out};
         graph.cables = {
             NodeGraphCable{1, "audio", 2, "in"},
+            NodeGraphCable{1, "mod", 3, "thickness"},
+            NodeGraphCable{1, "mod", 3, "angle"},
             NodeGraphCable{3, "out", 4, "in"},
         };
         graph.setExposed(1, "genre", true);

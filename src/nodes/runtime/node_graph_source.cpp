@@ -3332,8 +3332,13 @@ struct NodeGraphSource {
 
     std::atomic<double> videoTime{0.0};
     std::atomic<double> audioTime{0.0};
+    std::atomic<double> audioBeat{0.0};
     std::atomic<bool> audioClockValid{false};
     std::atomic<int64_t> audioLastNs{0};
+    // Video thread writes, media callbacks may reset: integrates musical seconds from the
+    // master beat so BPM changes stay phase-continuous for free-running visual nodes.
+    std::atomic<double> lastVideoBeat{0.0};
+    std::atomic<bool> videoBeatValid{false};
 
     std::atomic<uint64_t> graphVersion{0};
     std::atomic<bool> staticVisual{false};
@@ -3409,7 +3414,8 @@ void sendClockControl(NodeGraphSource* data, const uint8_t* bytes, size_t length
 }
 
 void audioThreadMain(NodeGraphSource* data);
-void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames);
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames,
+                                 double masterBeat, double masterBpm, bool transportPaused);
 
 std::shared_ptr<NodeAudioGraphSnapshot> makePreparedAudioSnapshot(
     const std::shared_ptr<const CompiledGraph>& compiled, uint64_t version) {
@@ -3633,8 +3639,10 @@ void* nodeCreate(obs_data_t* settings, obs_source_t* source) {
     }
     if (!data->compiled) compileAndStore(data, std::string(), true);
     data->audioProducer.user = data;
-    data->audioProducer.render = +[](void* user, float* mixLeft, float* mixRight, int frames) {
-        nodeGraphAudioProducerThunk(user, mixLeft, mixRight, frames);
+    data->audioProducer.render = +[](void* user, float* mixLeft, float* mixRight, int frames,
+                                    double masterBeat, double masterBpm, bool transportPaused) {
+        nodeGraphAudioProducerThunk(user, mixLeft, mixRight, frames, masterBeat, masterBpm,
+                                    transportPaused);
     };
     data->audioScratchL.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
     data->audioScratchR.assign(static_cast<size_t>(kNodeGraphAudioBlockFrames), 0.0f);
@@ -3690,9 +3698,22 @@ void nodeTick(void* p, float seconds) {
                              now - lastAudio < 200000000ll;
     double time = data->videoTime.load();
     if (audioRecent) {
-        time = data->audioTime.load();
+        // Follow the audio thread's master-beat phase; integrate musical seconds so a live
+        // BPM change changes tempo without jumping free-running visual time.
+        const double beat = data->audioBeat.load(std::memory_order_relaxed);
+        const double bpm = std::max(20.0, data->bpm.load(std::memory_order_relaxed));
+        const double lastBeat = data->lastVideoBeat.load(std::memory_order_relaxed);
+        const bool wasValid = data->videoBeatValid.load(std::memory_order_relaxed);
+        const double delta = beat - lastBeat;
+        if (wasValid && delta >= 0.0 && delta < 4.0)
+            time += delta * 60.0 / bpm;
+        else
+            time = beat * 60.0 / bpm;
+        data->lastVideoBeat.store(beat, std::memory_order_relaxed);
+        data->videoBeatValid.store(true, std::memory_order_relaxed);
         data->videoTime.store(time);
     } else {
+        data->videoBeatValid.store(false, std::memory_order_relaxed);
         time += static_cast<double>(seconds) * rate;
         data->videoTime.store(time);
     }
@@ -3722,12 +3743,14 @@ void nodeRender(void* p, gs_effect_t*) {
         }
         if (compiled) {
             const double time = data->videoTime.load();
-            const double beat = time * data->bpm.load() / 60.0;
+            const double bpm = std::max(20.0, data->bpm.load());
             const int64_t nowNs = static_cast<int64_t>(os_gettime_ns());
             const int64_t lastAudioNs = data->audioLastNs.load(std::memory_order_relaxed);
             const bool telemetryActive =
                 data->audioClockValid.load(std::memory_order_relaxed) && lastAudioNs > 0 &&
                 (nowNs - lastAudioNs) < 200000000ll;
+            const double beat = telemetryActive ? data->audioBeat.load(std::memory_order_relaxed)
+                                                : time * bpm / 60.0;
 
             ClipVectorTransform clipXform;
             clipXform.posXNorm = data->clipPosXNorm.load(std::memory_order_relaxed);
@@ -3797,7 +3820,8 @@ void pushAudioBlock(NodeGraphSource* data, const float* left, const float* right
 /// Renders one block (up to 512 frames) into the source-owned scratch buffers using only
 /// lock-free snapshots whose runtime plan was prebuilt off the audio thread. Returns true
 /// when the graph produced audio on this block.
-bool renderNodeGraphScratch(NodeGraphSource* data, int frames) {
+bool renderNodeGraphScratch(NodeGraphSource* data, int frames, double masterBeat = -1.0,
+                           double masterBpm = 0.0, bool transportPaused = false) {
     if (!data || frames <= 0) return false;
     const int blockFrames = std::min(frames, kNodeGraphAudioBlockFrames);
     const bool sourceLive = !data->source || obs_source_showing(data->source) ||
@@ -3812,18 +3836,38 @@ bool renderNodeGraphScratch(NodeGraphSource* data, int frames) {
 
     const double rate = data->rate.load(std::memory_order_relaxed);
     if (!data->playing.load(std::memory_order_relaxed) || rate <= 0.0) return false;
+    if (transportPaused) {
+        // Transport Pause freezes the master beat; the host also pauses the source so the
+        // visual clock holds its last frame.
+        return false;
+    }
     const CompiledGraph& compiled = *snapshot->compiled;
     const core::MidiClipData* clipMidi = data->audioClipMidiRaw.load(std::memory_order_acquire);
+    const bool synced = masterBeat >= 0.0 && masterBpm > 1.0;
+    double bpm = data->bpm.load(std::memory_order_relaxed);
     double time = data->audioTime.load(std::memory_order_relaxed);
-    if (!data->audioClockValid.load(std::memory_order_relaxed))
-        time = data->videoTime.load(std::memory_order_relaxed);
-    const double bpm = data->bpm.load(std::memory_order_relaxed);
+    double localBeat = 0.0;
+    if (synced) {
+        // AV templates (and every node graph with audio) run on the sample-accurate master
+        // beat grid: beat N always lands on master beat N, regardless of trigger time.
+        bpm = masterBpm;
+        data->bpm.store(bpm, std::memory_order_relaxed);
+        localBeat = std::max(0.0, masterBeat) * rate;
+        time = localBeat * 60.0 / bpm;
+    } else {
+        if (!data->audioClockValid.load(std::memory_order_relaxed))
+            time = data->videoTime.load(std::memory_order_relaxed);
+        localBeat = time * bpm / 60.0;
+    }
     renderAudioBlock(compiled, snapshot->version, snapshot->states, snapshot->plan, time, bpm,
                      rate, 48000, static_cast<size_t>(blockFrames), data->audioScratchL,
                      data->audioScratchR, &data->audioTelemetry, clipMidi);
-    data->audioTime.store(
-        time + static_cast<double>(blockFrames) * rate / 48000.0,
-        std::memory_order_relaxed);
+    const double endTime =
+        time + static_cast<double>(blockFrames) * rate / 48000.0;
+    const double endBeat =
+        localBeat + static_cast<double>(blockFrames) * rate * (bpm / 60.0) / 48000.0;
+    data->audioTime.store(endTime, std::memory_order_relaxed);
+    data->audioBeat.store(endBeat, std::memory_order_relaxed);
     data->audioClockValid.store(true, std::memory_order_relaxed);
     data->audioLastNs.store(static_cast<int64_t>(os_gettime_ns()), std::memory_order_relaxed);
     return true;
@@ -3883,14 +3927,16 @@ void recordNodeAudioPerf(const std::chrono::steady_clock::time_point& start, boo
 
 /// Called synchronously on the AudioEngine mixer thread: renders the node graph and adds
 /// its gain/pan-scaled output directly into the shared mix block.
-void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames) {
+void nodeGraphAudioProducerThunk(void* user, float* mixLeft, float* mixRight, int frames,
+                                 double masterBeat, double masterBpm, bool transportPaused) {
     auto* data = static_cast<NodeGraphSource*>(user);
     if (!data || !mixLeft || !mixRight || frames <= 0) return;
     const int n = std::min(frames, kNodeGraphAudioBlockFrames);
     const bool perfOn = perf::perf().enabled();
     const auto start =
         perfOn ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const bool produced = renderNodeGraphScratch(data, n);
+    const bool produced =
+        renderNodeGraphScratch(data, n, masterBeat, masterBpm, transportPaused);
     recordNodeAudioPerf(start, produced, data->audioScratchL, data->audioScratchR, n);
     if (produced) logNodeAudioBlockIfRequested(data->audioScratchL, n);
     if (produced && data->audioMixActive.load(std::memory_order_relaxed)) {
@@ -3955,11 +4001,18 @@ void audioThreadMain(NodeGraphSource* data) {
     }
 }
 
+void resetNodeGraphBeatClock(NodeGraphSource* data) {
+    data->audioBeat.store(0.0);
+    data->lastVideoBeat.store(0.0, std::memory_order_relaxed);
+    data->videoBeatValid.store(false, std::memory_order_relaxed);
+}
+
 void nodeRestart(void* p) {
     auto* data = static_cast<NodeGraphSource*>(p);
     if (!data) return;
     data->videoTime.store(0.0);
     data->audioTime.store(0.0);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     data->audioLastNs.store(0);
     resetNodeGraphAudioRuntime(data);
@@ -3989,6 +4042,7 @@ void nodeStop(void* p) {
     }
     data->videoTime.store(0.0);
     data->audioTime.store(0.0);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     resetNodeGraphAudioRuntime(data);
 }
@@ -4007,6 +4061,7 @@ void nodeSetTime(void* p, int64_t milliseconds) {
     const double seconds = static_cast<double>(milliseconds) / 1000.0;
     data->videoTime.store(seconds);
     data->audioTime.store(seconds);
+    resetNodeGraphBeatClock(data);
     data->audioClockValid.store(false);
     resetNodeGraphAudioRuntime(data);
 
