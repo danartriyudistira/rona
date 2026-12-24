@@ -11955,7 +11955,9 @@ void MainWindow::openProjectPath(const QString& path) {
         }
     }
 
-    // Rebuild/attach proxies for media clips from the loaded project.
+    // Attach already-built proxies from the persistent cache. Missing proxies are built
+    // lazily when a clip is added, pasted or its trim is edited: eagerly transcoding every
+    // media clip on project open would compete with live playback on 4-core laptops.
     std::vector<std::pair<uint64_t, std::string>> media;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -11975,7 +11977,15 @@ void MainWindow::openProjectPath(const QString& path) {
             }
         }
     }
-    for (const auto& [id, file] : media) ensureProxyForClip(id, file);
+    const std::string cacheDir = Paths::cacheDir().toStdString();
+    for (const auto& [id, file] : media) {
+        if (file.empty() || media::HapConvertJob::isHapVideoFile(file)) continue;
+        const std::string existing = media::proxyPathFor(file, cacheDir);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(existing, ec) &&
+            std::filesystem::file_size(existing, ec) > 1024)
+            render::setProxy(id, existing);
+    }
 }
 
 void MainWindow::saveProject(bool saveAs) {

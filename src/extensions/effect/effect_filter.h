@@ -35,6 +35,11 @@ void forgetClipEffects(obs_source_t* source);
 gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
                                const std::vector<core::Effect>& effects, uint32_t width,
                                uint32_t height);
+
+/// Drop-shadow specialisation for a normal-blend layer: blurs the shadow and composites the
+/// finished layer over `base` in one full-canvas pass. `target` receives opaque RGBA.
+bool applyDropShadowOverAccum(gs_texrender_t* target, gs_texture_t* base, gs_texture_t* source,
+                              const core::Effect& effect, uint32_t width, uint32_t height);
 #endif
 
 } // namespace rona::render

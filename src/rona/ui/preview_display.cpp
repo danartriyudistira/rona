@@ -14,14 +14,17 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #include "rona/domain/transform.h"
 #include "rona/engine/composition_source.h"
+#include "rona/ui/raw_presenter.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <obs-interaction.h>
 #include <graphics/graphics.h>
+#include <graphics/vec4.h>
 
 namespace {
 
@@ -38,6 +41,44 @@ uint32_t obsModifiers(Qt::KeyboardModifiers modifiers) {
 
 namespace rona {
 
+#if defined(RONA_HAVE_OBS)
+namespace {
+/// Every monitor window is presented by its own non-blocking flip-model swap chain. The
+/// libobs video tick drives composition + presentation directly on the graphics thread, so
+/// window focus, occlusion or multiple monitors can never serialize vblank waits.
+std::vector<PreviewDisplay*> gRawDisplays;
+bool gDriverRunning = false;
+
+void renderAllRawDisplays() {
+    obs_enter_graphics();
+    for (PreviewDisplay* display : gRawDisplays) {
+        if (display) display->renderRawFrame();
+    }
+    // Keep the live composition (and therefore Spout/output) advancing even when a monitor
+    // dock is hidden or the UI only shows the clip Selection preview. This is a cache hit
+    // whenever a visible monitor already asked for the Composition canvas this frame.
+    render::renderCanvasTexture(render::CanvasKind::Composition);
+    obs_leave_graphics();
+}
+
+void onObsTick(void*, float) {
+    if (!gRawDisplays.empty()) renderAllRawDisplays();
+}
+
+void ensureDriverStarted() {
+    if (gDriverRunning) return;
+    gDriverRunning = true;
+    obs_add_tick_callback(&onObsTick, nullptr);
+}
+
+void stopDriverIfIdle() {
+    if (!gRawDisplays.empty() || !gDriverRunning) return;
+    gDriverRunning = false;
+    obs_remove_tick_callback(&onObsTick, nullptr);
+}
+} // namespace
+#endif
+
 PreviewDisplay::PreviewDisplay(QWidget* parent) : QWidget(parent) {
     // libobs owns the pixels of this window; Qt must not paint over them.
     setAttribute(Qt::WA_NativeWindow);
@@ -48,7 +89,7 @@ PreviewDisplay::PreviewDisplay(QWidget* parent) : QWidget(parent) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
-PreviewDisplay::~PreviewDisplay() { releaseDisplay(); }
+PreviewDisplay::~PreviewDisplay() { releaseRaw(); }
 
 void PreviewDisplay::setSource(void* source) { source_ = source; }
 
@@ -72,7 +113,7 @@ bool PreviewDisplay::event(QEvent* event) {
     // Qt recreates the native window when the widget is reparented or a dock is rebuilt.
     // The old libobs display would keep rendering into the destroyed window (offset/black),
     // so the swap chain is recreated on the next event-loop turn.
-    if (event->type() == QEvent::WinIdChange && display_) {
+    if (event->type() == QEvent::WinIdChange && raw_) {
         QTimer::singleShot(0, this, [this] { restartDisplay(); });
     }
     return handled;
@@ -80,20 +121,20 @@ bool PreviewDisplay::event(QEvent* event) {
 
 void PreviewDisplay::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
+    rawVisible_ = true;
     updateViewSize();
     ensureDisplay();
-#if defined(RONA_HAVE_OBS)
-    if (display_) {
-        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
-                           static_cast<uint32_t>(viewH_));
-        obs_display_set_enabled(display_, true);
+    if (raw_) {
+        obs_enter_graphics();
+        raw_->resize(viewW_, viewH_);
+        obs_leave_graphics();
     }
-#endif
 }
 
 void PreviewDisplay::hideEvent(QHideEvent* event) {
-    // Keep the display enabled: disabling it for a moment can race with a dock move and
-    // leave a monitor black because no later show event re-enables it.
+    // Hidden monitors skip presenting their swap chain; the shared composition pass keeps
+    // running from the libobs tick callback so Spout/output stay live.
+    rawVisible_ = false;
     QWidget::hideEvent(event);
 }
 
@@ -101,12 +142,16 @@ void PreviewDisplay::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     updateViewSize();
     ensureDisplay();
-#if defined(RONA_HAVE_OBS)
-    if (display_) {
-        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
-                           static_cast<uint32_t>(viewH_));
+    if (raw_) {
+        bool ok = false;
+        obs_enter_graphics();
+        ok = raw_->resize(viewW_, viewH_);
+        obs_leave_graphics();
+        if (!ok) {
+            releaseRaw();
+            ensureRaw();
+        }
     }
-#endif
 }
 
 void PreviewDisplay::updateViewSize() {
@@ -208,111 +253,124 @@ void PreviewDisplay::paintEvent(QPaintEvent*) {
     // Nothing: the swap chain attached to this HWND is painted by libobs.
 }
 
+void PreviewDisplay::setBackgroundColor(uint32_t argb) { background_ = argb; }
+
 void PreviewDisplay::ensureDisplay() {
 #if defined(RONA_HAVE_OBS)
-    if (display_ || !isVisible() || width() <= 0 || height() <= 0) return;
-
-    const qreal dpr = devicePixelRatioF();
-
-    gs_init_data info{};
-    info.window.hwnd = reinterpret_cast<void*>(winId());
-    info.cx = static_cast<uint32_t>(width() * dpr);
-    info.cy = static_cast<uint32_t>(height() * dpr);
-    info.num_backbuffers = 1;
-    info.format = GS_BGRA;
-    info.zsformat = GS_ZS_NONE;
-    info.adapter = 0;
-
-    display_ = obs_display_create(&info, background_);
-    if (display_) {
-        obs_display_add_draw_callback(display_, &PreviewDisplay::drawCallback, this);
-    }
+    ensureRaw();
 #endif
 }
 
-void PreviewDisplay::setBackgroundColor(uint32_t argb) {
-    background_ = argb;
+void PreviewDisplay::ensureRaw() {
 #if defined(RONA_HAVE_OBS)
-    if (display_) obs_display_set_background_color(display_, background_);
+    if (raw_ || !isVisible() || width() <= 0 || height() <= 0) return;
+    obs_enter_graphics();
+    auto* presenter = new ui::RawWindowPresenter();
+    const bool created = presenter->create(reinterpret_cast<void*>(winId()), viewW_, viewH_);
+    if (created) {
+        raw_ = presenter;
+        gRawDisplays.push_back(this);
+    } else {
+        delete presenter;
+    }
+    obs_leave_graphics();
+    if (created) ensureDriverStarted();
+#endif
+}
+
+void PreviewDisplay::releaseRaw() {
+    if (!raw_) return;
+#if defined(RONA_HAVE_OBS)
+    obs_enter_graphics();
+    gRawDisplays.erase(std::remove(gRawDisplays.begin(), gRawDisplays.end(), this),
+                       gRawDisplays.end());
+    raw_->release();
+    delete raw_;
+    raw_ = nullptr;
+    if (rawViewTr_) {
+        gs_texrender_destroy(static_cast<gs_texrender_t*>(rawViewTr_));
+        rawViewTr_ = nullptr;
+    }
+    const bool empty = gRawDisplays.empty();
+    obs_leave_graphics();
+    if (empty) stopDriverIfIdle();
+#else
+    delete raw_;
+    raw_ = nullptr;
 #endif
 }
 
 void PreviewDisplay::restartDisplay() {
-    releaseDisplay();
+    releaseRaw();
+    rawVisible_ = isVisible();
     updateViewSize();
     ensureDisplay();
-#if defined(RONA_HAVE_OBS)
-    if (display_) {
-        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
-                           static_cast<uint32_t>(viewH_));
-        obs_display_set_enabled(display_, true);
-    }
-#endif
 }
 
-void PreviewDisplay::releaseDisplay() {
+void PreviewDisplay::renderRawFrame() {
 #if defined(RONA_HAVE_OBS)
-    if (!display_) return;
-    obs_display_remove_draw_callback(display_, &PreviewDisplay::drawCallback, this);
-    obs_display_destroy(display_);
-#endif
-    display_ = nullptr;
-}
+    if (!raw_ || !raw_->valid() || !source_ || !rawVisible_) return;
+    if (viewW_ <= 0 || viewH_ <= 0) return;
 
-void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
-#if defined(RONA_HAVE_OBS)
-    auto* self = static_cast<PreviewDisplay*>(param);
-    if (!self->source_) return;
-    if (self->drawSourceOnly_) {
-        auto* source = static_cast<obs_source_t*>(self->source_);
-        const int sourceW = std::max(1, static_cast<int>(obs_source_get_width(source)));
-        const int sourceH = std::max(1, static_cast<int>(obs_source_get_height(source)));
-        const core::FitRegion region = core::fitRegion(
-            static_cast<float>(sourceW), static_cast<float>(sourceH),
-            static_cast<float>(self->viewW_), static_cast<float>(self->viewH_),
-            core::FitMode::Fit);
-        if (region.valid())
-            render::drawSourceFrame(source, region, self->viewW_, self->viewH_);
+    // Interactive source view and transform guides are drawn with libobs into an offscreen
+    // view-sized target, then copied to the window like any other frame.
+    if (drawSourceOnly_ || transformEditing_) {
+        if (!rawViewTr_) rawViewTr_ = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        auto* viewTr = static_cast<gs_texrender_t*>(rawViewTr_);
+        if (!viewTr) return;
+        gs_texrender_reset(viewTr);
+        if (!gs_texrender_begin(viewTr, viewW_, viewH_)) return;
+        vec4 bg;
+        vec4_set(&bg, static_cast<float>((background_ >> 16) & 0xFFu) / 255.0f,
+                 static_cast<float>((background_ >> 8) & 0xFFu) / 255.0f,
+                 static_cast<float>(background_ & 0xFFu) / 255.0f, 1.0f);
+        gs_clear(GS_CLEAR_COLOR, &bg, 1.0f, 0);
+        gs_ortho(0.0f, static_cast<float>(viewW_), 0.0f, static_cast<float>(viewH_), -100.0f,
+                 100.0f);
+        if (drawSourceOnly_) {
+            auto* source = static_cast<obs_source_t*>(source_);
+            const int sourceW = std::max(1, static_cast<int>(obs_source_get_width(source)));
+            const int sourceH = std::max(1, static_cast<int>(obs_source_get_height(source)));
+            const core::FitRegion region = core::fitRegion(
+                static_cast<float>(sourceW), static_cast<float>(sourceH),
+                static_cast<float>(viewW_), static_cast<float>(viewH_), core::FitMode::Fit);
+            if (region.valid()) render::drawSourceFrame(source, region, viewW_, viewH_);
+        } else if (compW_ > 0 && compH_ > 0) {
+            const core::FitRegion region =
+                canvasRegion(static_cast<float>(viewW_), static_cast<float>(viewH_));
+            if (region.valid()) {
+                const render::CanvasKind kind =
+                    selectionCanvas_
+                        ? render::CanvasKind::Selection
+                        : (programCanvas_ ? render::CanvasKind::Program
+                                          : render::CanvasKind::Composition);
+                if (render::drawCompositionFrame(region, viewW_, viewH_, kind)) {
+                    render::drawCanvasGuide(region, viewW_, viewH_, showSafeArea_);
+                    render::drawTransformOverlay(region, viewW_, viewH_, false);
+                }
+            }
+        }
+        gs_texrender_end(viewTr);
+        gs_texture_t* viewTex = gs_texrender_get_texture(viewTr);
+        if (viewTex) {
+            raw_->present(viewTex, 0.0f, 0.0f, static_cast<float>(viewW_),
+                          static_cast<float>(viewH_), viewW_, viewH_, background_);
+        }
         return;
     }
-    if (self->compW_ <= 0 || self->compH_ <= 0) return;
 
-    // The composition is composed at the project resolution; this callback only presents the
-    // finished frame. Resizing the widget changes the destination rectangle, never the image.
-    const core::FitRegion region = self->canvasRegion(static_cast<float>(self->viewW_),
-                                                      static_cast<float>(self->viewH_));
+    if (compW_ <= 0 || compH_ <= 0) return;
+    const core::FitRegion region =
+        canvasRegion(static_cast<float>(viewW_), static_cast<float>(viewH_));
     if (!region.valid()) return;
-    if (std::getenv("RONA_FIT_DEBUG") &&
-        (self->fitLogW_ != self->viewW_ || self->fitLogH_ != self->viewH_ ||
-         self->fitLogCanvasW_ != self->compW_ || self->fitLogCanvasH_ != self->compH_)) {
-        self->fitLogW_ = self->viewW_;
-        self->fitLogH_ = self->viewH_;
-        self->fitLogCanvasW_ = self->compW_;
-        self->fitLogCanvasH_ = self->compH_;
-        std::fprintf(stderr, "rona-fit view=%dx%d canvas=%dx%d region=%.1f,%.1f %.1fx%.1f\n",
-                     self->viewW_, self->viewH_, self->compW_, self->compH_,
-                     static_cast<double>(region.x), static_cast<double>(region.y),
-                     static_cast<double>(region.w), static_cast<double>(region.h));
-    }
-    if (std::getenv("RONA_FIT_DEBUG")) {
-        static int logged = 0;
-        if (++logged % 60 == 0)
-            std::fprintf(stderr, "rona-fit %p zoom=%.2f pan=%.1f,%.1f region=%.0f,%.0f %.0fx%.0f\n",
-                         static_cast<void*>(self), static_cast<double>(self->zoom_),
-                         static_cast<double>(self->panX_), static_cast<double>(self->panY_),
-                         static_cast<double>(region.x), static_cast<double>(region.y),
-                         static_cast<double>(region.w), static_cast<double>(region.h));
-    }
-    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_,
-                                      self->selectionCanvas_
-                                          ? render::CanvasKind::Selection
-                                          : (self->programCanvas_ ? render::CanvasKind::Program
-                                                                  : render::CanvasKind::Composition)))
-        return;
-    if (self->transformEditing_) {
-        render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
-        render::drawTransformOverlay(region, self->viewW_, self->viewH_, false);
-    }
+    const render::CanvasKind kind =
+        selectionCanvas_ ? render::CanvasKind::Selection
+                         : (programCanvas_ ? render::CanvasKind::Program
+                                           : render::CanvasKind::Composition);
+    void* texture = render::renderCanvasTexture(
+        kind, kind == render::CanvasKind::Selection ? viewW_ : 0);
+    if (!texture) return;
+    raw_->present(texture, region.x, region.y, region.w, region.h, viewW_, viewH_, background_);
 #endif
 }
 

@@ -6,7 +6,7 @@
 
 #include "rona/domain/transform.h"
 
-struct obs_display;
+namespace rona::ui { class RawWindowPresenter; }
 
 class QContextMenuEvent;
 
@@ -107,6 +107,9 @@ public:
         clipFitSetter_ = std::move(callback);
     }
 
+    /// Called by the display driver thread with the libobs graphics context active.
+    void renderRawFrame();
+
 protected:
     bool event(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
@@ -127,15 +130,17 @@ protected:
 
 private:
     void ensureDisplay();
-    void releaseDisplay();
+    void ensureRaw();
+    void releaseRaw();
     void updateViewSize();
-    static void drawCallback(void* param, uint32_t cx, uint32_t cy);
 
     bool mapToSource(const QPoint& point, int32_t& x, int32_t& y) const;
     void sendButton(QMouseEvent* event, bool up);
     void sendKey(QKeyEvent* event, bool up);
 
-    obs_display* display_ = nullptr;
+    ui::RawWindowPresenter* raw_ = nullptr;
+    void* rawViewTr_ = nullptr;
+    bool rawVisible_ = false;
     void* source_ = nullptr;
     void* interaction_ = nullptr;
     bool interactionFitted_ = true;

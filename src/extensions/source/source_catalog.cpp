@@ -363,25 +363,9 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(param3d);
 
-        SourceFamily particles;
-        particles.id = "particle_sparks";
-        particles.name = "Particle 3D";
-        particles.section = "video";
-        particles.engine = "nodes";
-        particles.generator = "points_generator";
-        particles.defaults = json{{"shape", "sphere"},
-                                  {"count", 1500.0f},
-                                  {"radius", 1.35f},
-                                  {"spread", 0.55f},
-                                  {"lifetime", 4.5f}};
-        particles.presets = {
-            preset("sparks-gold", "Sparks Gold", json::object()),
-            preset("galaxy-swarm", "Neon Galaxy Swarm", json::object()),
-            preset("ember-vortex", "Ember Vortex", json::object()),
-            preset("pulsing-sparks", "Pulsing Sparks (Timer + Math)", json::object()),
-            preset("texture-pointcloud", "Texture Point Cloud", json::object()),
-        };
-        out.push_back(particles);
+        // Particle 3D / particle pipeline source templates are temporarily hidden from the
+        // catalog together with their heavy visual nodes; they return once that renderer is
+        // rebuilt. Legacy projects still load their saved node graphs.
 
         SourceFamily voronoiFam;
         voronoiFam.id = "voronoi_plexus";
@@ -1023,8 +1007,10 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         NodeGraphNode audOut = makeNode(5, "audio_output", 1160.0f, 60.0f);
         audOut.params["gain"] = 0.88f;
 
-        NodeGraphNode ribbon = makeNode(6, "audio_ribbon", 400.0f, 300.0f);
-        ribbon.params = familyPresetParams(family, presetId);
+        NodeGraphNode ribbon = makeNode(6, "shape", 400.0f, 300.0f);
+        ribbon.params["shape"] = "circle";
+        ribbon.params["color"] = "#80FFD2";
+        ribbon.params["size"] = 0.32f;
 
         NodeGraphNode meta = makeNode(7, "metaballs", 400.0f, 480.0f);
         meta.params["outline_only"] = true;
@@ -1042,8 +1028,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
             NodeGraphCable{2, "midi", 3, "in"},
             NodeGraphCable{3, "out", 4, "in"},
             NodeGraphCable{4, "out", 5, "in"},
-            NodeGraphCable{4, "out", 6, "audio"},
-            NodeGraphCable{3, "env", 6, "amp"},
+            NodeGraphCable{3, "env", 6, "size"},
             NodeGraphCable{1, "mod", 7, "pulse"},
             NodeGraphCable{6, "out", 8, "a"},
             NodeGraphCable{7, "out", 8, "b"},
@@ -1053,7 +1038,7 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         graph.setExposed(1, "bounciness", true);
         graph.setExposed(3, "feedback", true);
         graph.setExposed(4, "wet", true);
-        graph.setExposed(6, "mode", true);
+        graph.setExposed(6, "size", true);
 
         return json{{"graph", graph.toJson()},
                     {"width", width},
@@ -1183,21 +1168,20 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         NodeGraphNode audOut = makeNode(2, "audio_output", 470.0f, 80.0f);
         audOut.params["gain"] = 0.86f;
 
-        NodeGraphNode ribbon = makeNode(3, "audio_ribbon", 470.0f, 360.0f);
-        ribbon.params["mode"] = "ribbon_3d";
-        ribbon.params["color_a"] = "#80FFD2";
-        ribbon.params["color_b"] = "#FF2E93";
-        ribbon.params["layers"] = 6.0f;
-        ribbon.params["amp"] = 1.1f;
-        ribbon.params["backdrop_opacity"] = 1.0f;
+        NodeGraphNode ribbon = makeNode(3, "pattern", 470.0f, 360.0f);
+        ribbon.params["mode"] = "spiral";
+        ribbon.params["color"] = "#80FFD2";
         ribbon.params["background"] = "#05070B";
+        ribbon.params["backdrop_opacity"] = 1.0f;
+        ribbon.params["count"] = 28.0f;
+        ribbon.params["thickness"] = 0.035f;
+        ribbon.params["speed"] = 0.12f;
 
         NodeGraphNode out = makeNode(4, "output", 820.0f, 360.0f);
 
         graph.nodes = {bass, audOut, ribbon, out};
         graph.cables = {
             NodeGraphCable{1, "audio", 2, "in"},
-            NodeGraphCable{1, "audio", 3, "audio"},
             NodeGraphCable{3, "out", 4, "in"},
         };
         graph.setExposed(1, "genre", true);

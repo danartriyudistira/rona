@@ -135,6 +135,7 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          colorParam("backdrop", "Backdrop", "#000000"),
          floatParam("backdrop_opacity", "Backdrop alpha", 0.0f, 1.0f, 0.0f),
          floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
+    out.back().hidden = true; // hidden while the particle renderer is rebuilt
 
     out.push_back(visualNode(
         "hypercube", "Hyper Cube", {}, {{"out", NodePortType::Texture}},
@@ -230,6 +231,7 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("glow", "Neon Glow", 0.0f, 1.0f, 0.55f),
          floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 0.0f),
          colorParam("background", "Background", "#08090C")}));
+    out.back().hidden = true; // heavy audio-ribbon visual is hidden while it is rebuilt
 
     out.push_back(visualNode(
         "reaction_diffusion", "Reaction Diffusion",
