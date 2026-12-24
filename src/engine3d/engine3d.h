@@ -55,6 +55,12 @@ struct MaterialDesc {
     bool unlit = false;
     bool useTexture = true;
     TextureDesc texture{};
+    /// Embedded glTF material reference. When gltfPath is non-empty the renderer takes the
+    /// base color texture from that asset (selected by mesh/primitive) while using the
+    /// factor fields above, so nodes can expose, tweak and re-wire glTF materials.
+    std::string gltfPath;
+    int gltfMeshIndex = 0;
+    int gltfPrimitiveIndex = 0;
 };
 
 struct GeometryDesc {
@@ -112,6 +118,12 @@ struct RenderRequest {
 /// when the engine is unavailable (e.g. no D3D11 device). Must be called from one thread.
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight);
+
+/// Reads the embedded glTF material of a mesh primitive into `out` (including its
+/// gltfPath/texture reference) so nodes can expose it as a Material port. Returns false
+/// when the asset, mesh or primitive cannot be loaded.
+bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                       MaterialDesc& out);
 
 /// Releases every cached D3D11 resource (device, shaders, mesh buffers, textures).
 void shutdown();

@@ -24,7 +24,7 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
 
     out.push_back(visualNode(
         "gltf_mesh", "3D glTF / GLB Mesh", {},
-        {{"out", NodePortType::Mesh}},
+        {{"out", NodePortType::Mesh}, {"material", NodePortType::Material}},
         {textParam("path", "glTF Path", ""),
          floatParam("mesh_index", "Mesh Index", 0.0f, 256.0f, 0.0f),
          floatParam("primitive_index", "Primitive Index", 0.0f, 64.0f, 0.0f)}));
@@ -32,7 +32,7 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
 
     out.push_back(visualNode(
         "material3d", "3D Material",
-        {{"texture", NodePortType::Texture}},
+        {{"base", NodePortType::Material}, {"texture", NodePortType::Texture}},
         {{"out", NodePortType::Material}},
         {colorParam("color", "Base Color", "#D8DDE4"),
          floatParam("metallic", "Metallic", 0.0f, 1.0f, 0.1f),
@@ -40,7 +40,13 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("emission", "Emission", 0.0f, 4.0f, 0.0f),
          floatParam("opacity", "Opacity", 0.05f, 1.0f, 1.0f),
          boolParam("unlit", "Unlit", false),
-         boolParam("use_texture", "Use Texture", true)}));
+         boolParam("use_texture", "Use Texture", true),
+         boolParam("override_color", "Override Color", false),
+         boolParam("override_metallic", "Override Metallic", false),
+         boolParam("override_roughness", "Override Roughness", false),
+         boolParam("override_emission", "Override Emission", false),
+         boolParam("override_opacity", "Override Opacity", false),
+         boolParam("override_unlit", "Override Unlit", false)}));
     mark3D("material3d");
 
     out.push_back(visualNode(

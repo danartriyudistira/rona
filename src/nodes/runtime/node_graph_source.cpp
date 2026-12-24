@@ -1466,24 +1466,60 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             st.mesh.primitiveIndex = std::max(
                 0, static_cast<int>(std::lround(evalParam("primitive_index", 0.0f))));
             st.meshValid = !st.mesh.assetPath.empty();
+            // Expose the embedded glTF material on the node's `material` output port.
+            engine3d::MaterialDesc embedded;
+            if (st.meshValid &&
+                engine3d::queryGltfMaterial(st.mesh.assetPath, st.mesh.meshIndex,
+                                            st.mesh.primitiveIndex, embedded)) {
+                st.material = std::move(embedded);
+                st.materialValid = true;
+            }
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
             continue;
         }
         if (node.type == "material3d") {
             Visual3DNodeState& st = pool.threeD[index];
-            const QColor base = paramColor(params, "color", "#D8DDE4");
-            st.material.baseColor = {static_cast<float>(base.redF()),
-                                     static_cast<float>(base.greenF()),
-                                     static_cast<float>(base.blueF()),
-                                     static_cast<float>(base.alphaF())};
-            st.material.metallic = clamp(evalParam("metallic", 0.1f), 0.0f, 1.0f);
-            st.material.roughness = clamp(evalParam("roughness", 0.45f), 0.04f, 1.0f);
-            st.material.emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
-            st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
-            st.material.unlit = paramBool(params, "unlit", false);
-            st.material.useTexture = paramBool(params, "use_texture", true);
-            st.texture = inputWiredImagePtr("texture");
+            bool hasBase = false;
+            if (step.inputs) {
+                const auto it = step.inputs->find("base");
+                if (it != step.inputs->end() && it->second < numNodes) {
+                    const Visual3DNodeState& bs = pool.threeD[it->second];
+                    if (bs.materialValid) {
+                        st.material = bs.material;
+                        st.texture = bs.texture;
+                        hasBase = true;
+                    }
+                }
+            }
+            auto overrideField = [&](const char* key) {
+                return !hasBase || paramBool(params, key, false);
+            };
+            if (overrideField("override_color")) {
+                const QColor base = paramColor(params, "color", "#D8DDE4");
+                st.material.baseColor = {static_cast<float>(base.redF()),
+                                         static_cast<float>(base.greenF()),
+                                         static_cast<float>(base.blueF()),
+                                         static_cast<float>(base.alphaF())};
+            }
+            if (overrideField("override_metallic"))
+                st.material.metallic = clamp(evalParam("metallic", 0.1f), 0.0f, 1.0f);
+            if (overrideField("override_roughness"))
+                st.material.roughness = clamp(evalParam("roughness", 0.45f), 0.04f, 1.0f);
+            if (overrideField("override_emission"))
+                st.material.emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+            if (overrideField("override_opacity"))
+                st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
+            if (overrideField("override_unlit"))
+                st.material.unlit = paramBool(params, "unlit", false);
+            const QImage* wiredTexture = inputWiredImagePtr("texture");
+            if (wiredTexture) {
+                st.texture = wiredTexture;
+                st.material.gltfPath.clear();
+                st.material.useTexture = true;
+            } else if (!hasBase) {
+                st.material.useTexture = paramBool(params, "use_texture", true);
+            }
             st.materialValid = true;
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;

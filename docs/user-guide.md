@@ -98,8 +98,21 @@ Modul 3D yang tersedia untuk tahap primitif ini:
   `Primitive Index` untuk multi-mesh; drag-drop file `.glb`/`.gltf` ke kanvas Node Editor
   untuk membuat node ini otomatis. Jika input `material` pada `geo3d` tidak disambung,
   material embedded glTF dipakai; sambungkan `material3d` untuk override.
+
+Mengeluarkan material dari glTF/GLB:
+
+- Node `3D glTF / GLB Mesh` punya dua output: `out` (Mesh) dan `material` (Material).
+  Output `material` membawa material embedded glTF (base color factor + texture,
+  metallic, roughness, emissive, alpha/unlit) sesuai `Mesh Index` / `Primitive Index`.
+- Sambungkan `material` langsung ke `geo3d.material` untuk memakai material asli glTF.
+- Untuk mengubah sebagian nilainya, sambungkan `material` ke `material3d.base`, centang
+  `Override ...` untuk field yang ingin diubah, lalu `material3d.out ? geo3d.material`.
 - `3D Material` ? base color, metallic, roughness, emission, opacity, unlit, texture
   (bisa menerima output node 2D seperti `checker`, `gradient`, `image`, `media.video`).
+  Input `base` menerima Material lain (mis. material glTF): semua field diwarisi dari
+  `base`, lalu tiap field hanya dioverride jika checkbox `Override ...` (color/metallic/
+  roughness/emission/opacity/unlit) dicentang. Texture input yang disambung akan
+  menggantikan texture `base`.
 - `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
 - `3D Camera` ? posisi, target, FOV, near/far.
 - `3D Light` ? directional, point, spot, ambient; color + intensity.

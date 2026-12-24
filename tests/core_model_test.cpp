@@ -2891,7 +2891,16 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     const NodeTypeSpec* gltfMesh = findNodeType("gltf_mesh");
     REQUIRE(gltfMesh != nullptr);
     REQUIRE(gltfMesh->category == NodeCategory::Visual3D);
+    REQUIRE(gltfMesh->outputs.size() == 2);
     REQUIRE(gltfMesh->outputs[0].type == NodePortType::Mesh);
+    REQUIRE(gltfMesh->outputs[1].name == "material");
+    REQUIRE(gltfMesh->outputs[1].type == NodePortType::Material);
+    const NodeTypeSpec* mat3d = findNodeType("material3d");
+    REQUIRE(mat3d != nullptr);
+    bool hasBaseInput = false;
+    for (const NodePortSpec& port : mat3d->inputs)
+        if (port.name == "base" && port.type == NodePortType::Material) hasBaseInput = true;
+    REQUIRE(hasBaseInput);
     REQUIRE(findNodeType("material3d")->outputs[0].type == NodePortType::Material);
     REQUIRE(findNodeType("geo3d")->outputs[0].type == NodePortType::Geometry);
     REQUIRE(findNodeType("camera3d")->outputs[0].type == NodePortType::Camera);

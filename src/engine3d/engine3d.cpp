@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -366,6 +367,7 @@ struct GltfAsset {
     bool ok = false;
     std::vector<std::vector<GltfPrimitiveData>> meshes;
     std::vector<MaterialDesc> materials;
+    std::vector<int> materialTextures;
     std::vector<GltfTextureData> textures;
 };
 
@@ -631,12 +633,26 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
             asset->meshes[mi][pi] = std::move(out);
         }
     }
+    asset->materialTextures = std::move(materialTextures);
     asset->ok = true;
     std::fprintf(stderr, "rona-3d: loaded glTF %s (%zu meshes, %zu materials, %zu textures)\n",
                  path.c_str(), data->meshes_count, data->materials_count,
                  asset->textures.size());
     cgltf_free(data);
     return asset;
+}
+
+std::mutex gGltfMutex;
+std::unordered_map<std::string, std::shared_ptr<GltfAsset>> gGltfCache;
+
+std::shared_ptr<GltfAsset> getGltfAsset(const std::string& path) {
+    if (path.empty()) return nullptr;
+    std::lock_guard<std::mutex> lock(gGltfMutex);
+    auto it = gGltfCache.find(path);
+    if (it != gGltfCache.end()) return it->second;
+    auto loaded = loadGltfAsset(path);
+    gGltfCache.emplace(path, loaded);
+    return loaded;
 }
 
 struct alignas(16) CBData {
@@ -804,7 +820,6 @@ struct EngineState {
     int rtW = 0;
     int rtH = 0;
     std::unordered_map<uint64_t, MeshGpu> meshes;
-    std::unordered_map<std::string, std::shared_ptr<GltfAsset>> gltfAssets;
 
     bool createDevice() {
         if (dev) return true;
@@ -987,12 +1002,7 @@ struct EngineState {
         int gltfMesh = -1, gltfPrim = -1;
         if (desc.shape == MeshShape::Gltf) {
             if (desc.assetPath.empty()) return nullptr;
-            auto ait = gltfAssets.find(desc.assetPath);
-            if (ait == gltfAssets.end()) {
-                auto loaded = loadGltfAsset(desc.assetPath);
-                ait = gltfAssets.emplace(desc.assetPath, std::move(loaded)).first;
-            }
-            gltf = ait->second;
+            gltf = getGltfAsset(desc.assetPath);
             if (!gltf || !gltf->ok) return nullptr;
             if (desc.meshIndex < 0 || desc.meshIndex >= static_cast<int>(gltf->meshes.size()))
                 return nullptr;
@@ -1044,14 +1054,17 @@ struct EngineState {
             mesh.gltf.reset();
         }
         meshes.clear();
-        for (auto& [path, asset] : gltfAssets) {
-            if (!asset) continue;
-            for (GltfTextureData& tex : asset->textures) {
-                if (tex.srv) { tex.srv->Release(); tex.srv = nullptr; }
-                if (tex.tex) { tex.tex->Release(); tex.tex = nullptr; }
+        {
+            std::lock_guard<std::mutex> lock(gGltfMutex);
+            for (auto& [path, asset] : gGltfCache) {
+                if (!asset) continue;
+                for (GltfTextureData& tex : asset->textures) {
+                    if (tex.srv) { tex.srv->Release(); tex.srv = nullptr; }
+                    if (tex.tex) { tex.tex->Release(); tex.tex = nullptr; }
+                }
             }
+            gGltfCache.clear();
         }
-        gltfAssets.clear();
         if (whiteSrv) { whiteSrv->Release(); whiteSrv = nullptr; }
         if (whiteTex) { whiteTex->Release(); whiteTex = nullptr; }
         if (sampler) { sampler->Release(); sampler = nullptr; }
@@ -1104,6 +1117,38 @@ void matToFloat(const Mat4& m, float* out) {
 #endif // _WIN32
 
 } // namespace
+
+bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
+                       MaterialDesc& out) {
+#if defined(_WIN32)
+    auto asset = getGltfAsset(assetPath);
+    if (!asset || !asset->ok) return false;
+    if (meshIndex < 0 || meshIndex >= static_cast<int>(asset->meshes.size())) return false;
+    const auto& prims = asset->meshes[static_cast<size_t>(meshIndex)];
+    if (primitiveIndex < 0 || primitiveIndex >= static_cast<int>(prims.size())) return false;
+    const GltfPrimitiveData& prim = prims[static_cast<size_t>(primitiveIndex)];
+    if (prim.materialIndex >= 0 &&
+        prim.materialIndex < static_cast<int>(asset->materials.size())) {
+        out = asset->materials[static_cast<size_t>(prim.materialIndex)];
+    } else {
+        out = MaterialDesc{};
+        out.metallic = 0.0f;
+        out.roughness = 0.8f;
+        out.useTexture = false;
+    }
+    out.useTexture = prim.textureIndex >= 0;
+    out.gltfPath = assetPath;
+    out.gltfMeshIndex = meshIndex;
+    out.gltfPrimitiveIndex = primitiveIndex;
+    return true;
+#else
+    (void)assetPath;
+    (void)meshIndex;
+    (void)primitiveIndex;
+    (void)out;
+    return false;
+#endif
+}
 
 void shutdown() {
 #if defined(_WIN32)
@@ -1222,6 +1267,26 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                 assetSrv = s.ensureGltfTexture(
                     mesh->gltf->textures[static_cast<size_t>(prim.textureIndex)]);
                 assetTexture = assetSrv != nullptr;
+            }
+        }
+        // Material carrying an embedded glTF reference (from gltf_mesh.material or a
+        // material3d with gltf base): resolve the base color texture from that asset.
+        if (!assetTexture && !mat.gltfPath.empty()) {
+            auto asset = getGltfAsset(mat.gltfPath);
+            if (asset && asset->ok && !asset->meshes.empty()) {
+                const int mi = std::clamp(mat.gltfMeshIndex, 0,
+                                          static_cast<int>(asset->meshes.size()) - 1);
+                const auto& prims = asset->meshes[static_cast<size_t>(mi)];
+                if (!prims.empty()) {
+                    const int pi = std::clamp(mat.gltfPrimitiveIndex, 0,
+                                              static_cast<int>(prims.size()) - 1);
+                    const int ti = prims[static_cast<size_t>(pi)].textureIndex;
+                    if (ti >= 0 && ti < static_cast<int>(asset->textures.size())) {
+                        assetSrv = s.ensureGltfTexture(
+                            asset->textures[static_cast<size_t>(ti)]);
+                        assetTexture = assetSrv != nullptr;
+                    }
+                }
             }
         }
 
