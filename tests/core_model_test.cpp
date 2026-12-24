@@ -2812,7 +2812,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
     REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
-    REQUIRE(visual3D == 6);
+    REQUIRE(visual3D == 7);
     REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);
     REQUIRE(utilities == 9);
@@ -2888,6 +2888,10 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     const NodeTypeSpec* mesh = findNodeType("mesh_primitive");
     REQUIRE(mesh != nullptr);
     REQUIRE(mesh->outputs[0].type == NodePortType::Mesh);
+    const NodeTypeSpec* gltfMesh = findNodeType("gltf_mesh");
+    REQUIRE(gltfMesh != nullptr);
+    REQUIRE(gltfMesh->category == NodeCategory::Visual3D);
+    REQUIRE(gltfMesh->outputs[0].type == NodePortType::Mesh);
     REQUIRE(findNodeType("material3d")->outputs[0].type == NodePortType::Material);
     REQUIRE(findNodeType("geo3d")->outputs[0].type == NodePortType::Geometry);
     REQUIRE(findNodeType("camera3d")->outputs[0].type == NodePortType::Camera);

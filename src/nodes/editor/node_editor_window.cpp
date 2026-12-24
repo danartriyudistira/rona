@@ -6986,6 +6986,24 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         const QString path = url.toLocalFile();
         if (path.isEmpty()) continue;
         const QString suffix = QFileInfo(path).suffix().toLower();
+        if (suffix == QStringLiteral("glb") || suffix == QStringLiteral("gltf")) {
+            const core::NodeTypeSpec* spec = core::findNodeType("gltf_mesh");
+            if (!spec) continue;
+            core::NodeGraphNode node;
+            node.id = canvas_->graph().nextNodeId();
+            node.type = "gltf_mesh";
+            node.width = static_cast<float>(defaultNodeWidth(node.type));
+            node.height = static_cast<float>(defaultNodeHeight(node.type));
+            node.x = static_cast<float>(dropAt.x() + placed * 36.0);
+            node.y = static_cast<float>(dropAt.y() + placed * 28.0);
+            node.params = core::defaultParams(*spec);
+            node.params["path"] = QDir::fromNativeSeparators(path).toStdString();
+            lastId = node.id;
+            canvas_->graph().nodes.push_back(std::move(node));
+            ++placed;
+            rememberNodeType(QStringLiteral("gltf_mesh"));
+            continue;
+        }
         static const QStringList kAudioExt = {
             QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("ogg"),
             QStringLiteral("aac"), QStringLiteral("flac"), QStringLiteral("m4a"),

@@ -131,6 +131,7 @@ target_compile_features(syntetika-media-core PUBLIC cxx_std_20)
 if(RONA_WITH_3D AND WIN32)
     add_library(rona-engine3d STATIC src/engine3d/engine3d.cpp)
     target_include_directories(rona-engine3d PUBLIC src)
+    target_include_directories(rona-engine3d PRIVATE vendor/cgltf vendor/stb)
     target_link_libraries(rona-engine3d PUBLIC d3d11 dxgi d3dcompiler)
 endif()
 

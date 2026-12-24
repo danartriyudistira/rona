@@ -5,6 +5,7 @@
 // an independent, testable subsystem that can be enabled or disabled as a whole.
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace rona::engine3d {
@@ -22,6 +23,7 @@ enum class MeshShape : int {
     Torus = 2,
     Plane = 3,
     Cylinder = 4,
+    Gltf = 5,
 };
 
 struct MeshDesc {
@@ -29,6 +31,10 @@ struct MeshDesc {
     float size = 1.0f;
     int segments = 24;
     int rings = 12;
+    /// glTF/GLB source used when shape == Gltf (the loader is cached per file path).
+    std::string assetPath;
+    int meshIndex = 0;
+    int primitiveIndex = 0;
 };
 
 /// RGBA/BGRA texture uploaded to the 3D material. `bgra` points to tightly packed BGRA8
@@ -54,6 +60,9 @@ struct MaterialDesc {
 struct GeometryDesc {
     MeshDesc mesh{};
     MaterialDesc material{};
+    /// When true (and mesh.shape == Gltf) the glTF material (base color factor + texture,
+    /// metallic/roughness, alpha) overrides `material`.
+    bool useAssetMaterial = false;
     float position[3] = {0.0f, 0.0f, 0.0f};
     float rotationDeg[3] = {0.0f, 0.0f, 0.0f};
     float scale = 1.0f;

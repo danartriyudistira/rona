@@ -93,6 +93,11 @@ Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D
 Modul 3D yang tersedia untuk tahap primitif ini:
 
 - `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
+- `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
+  external image, base color texture, node transform). Pilih `Mesh Index` dan
+  `Primitive Index` untuk multi-mesh; drag-drop file `.glb`/`.gltf` ke kanvas Node Editor
+  untuk membuat node ini otomatis. Jika input `material` pada `geo3d` tidak disambung,
+  material embedded glTF dipakai; sambungkan `material3d` untuk override.
 - `3D Material` ? base color, metallic, roughness, emission, opacity, unlit, texture
   (bisa menerima output node 2D seperti `checker`, `gradient`, `image`, `media.video`).
 - `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
@@ -115,7 +120,7 @@ Gunakan **Render Scale** pada `render3d` (0.25?1.0) untuk menurunkan biaya GPU/r
 mesin hemat daya. Semua parameter Float (rotasi, FOV, intensity, metallic, dll.) dapat
 dimodulasi oleh node audio/LFO seperti node visual lain.
 
-Tahap berikutnya: loader glTF/FBX dan texture dari output komposisi RONA.
+Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
 
 ## MIDI Clip Editor: seleksi & pindah note
 

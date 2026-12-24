@@ -900,9 +900,9 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         const NodeTypeSpec* spec = pool.nodeSpecs[idx];
         bool dep = core::nodeIsDirectlyTimeDependent(node);
         if (spec && spec->domain == core::NodeDomain::Audio) dep = true;
-        if (node.type == "mesh_primitive" || node.type == "material3d" ||
-            node.type == "geo3d" || node.type == "camera3d" || node.type == "light3d" ||
-            node.type == "render3d")
+        if (node.type == "mesh_primitive" || node.type == "gltf_mesh" ||
+            node.type == "material3d" || node.type == "geo3d" || node.type == "camera3d" ||
+            node.type == "light3d" || node.type == "render3d")
             dep = true;
         const auto inIt = compiled.inputs.find(idx);
         if (inIt != compiled.inputs.end()) {
@@ -1457,6 +1457,19 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             lastVisualPtr = &pool.emptyImage;
             continue;
         }
+        if (node.type == "gltf_mesh") {
+            Visual3DNodeState& st = pool.threeD[index];
+            st.mesh.shape = engine3d::MeshShape::Gltf;
+            st.mesh.assetPath = paramString(params, "path", "").toStdString();
+            st.mesh.meshIndex =
+                std::max(0, static_cast<int>(std::lround(evalParam("mesh_index", 0.0f))));
+            st.mesh.primitiveIndex = std::max(
+                0, static_cast<int>(std::lround(evalParam("primitive_index", 0.0f))));
+            st.meshValid = !st.mesh.assetPath.empty();
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
         if (node.type == "material3d") {
             Visual3DNodeState& st = pool.threeD[index];
             const QColor base = paramColor(params, "color", "#D8DDE4");
@@ -1494,8 +1507,13 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const Visual3DNodeState& ms = pool.threeD[static_cast<size_t>(matSrc)];
                 st.geometry.material = ms.material;
                 st.texture = ms.texture;
+                st.geometry.useAssetMaterial = false;
             } else {
                 st.geometry.material = engine3d::MaterialDesc{};
+                // glTF meshes keep their embedded base color material when no node
+                // material is wired into geo3d.
+                st.geometry.useAssetMaterial =
+                    st.geometryValid && st.geometry.mesh.shape == engine3d::MeshShape::Gltf;
             }
             st.geometry.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
             st.geometry.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);

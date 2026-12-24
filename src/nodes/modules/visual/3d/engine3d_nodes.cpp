@@ -23,6 +23,14 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
     mark3D("mesh_primitive");
 
     out.push_back(visualNode(
+        "gltf_mesh", "3D glTF / GLB Mesh", {},
+        {{"out", NodePortType::Mesh}},
+        {textParam("path", "glTF Path", ""),
+         floatParam("mesh_index", "Mesh Index", 0.0f, 256.0f, 0.0f),
+         floatParam("primitive_index", "Primitive Index", 0.0f, 64.0f, 0.0f)}));
+    mark3D("gltf_mesh");
+
+    out.push_back(visualNode(
         "material3d", "3D Material",
         {{"texture", NodePortType::Texture}},
         {{"out", NodePortType::Material}},
