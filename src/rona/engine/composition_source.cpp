@@ -683,6 +683,21 @@ bool isShaderCustomBlend(core::BlendMode mode) {
     return mode == core::BlendMode::Overlay || mode == core::BlendMode::Difference;
 }
 
+/// Custom composition shaders (cloner/effects, custom layer blends, solid clips, preview
+/// backdrop) sample and write plain 8-bit RGBA textures, so they must run with the hardware
+/// framebuffer sRGB encode disabled. On macOS/Metal the canvas is drawn from the display
+/// render pass where OBS enables sRGB encoding for the swap chain; leaving it on applied an
+/// extra gamma encode per pass and turned effected clips washed-out white.
+struct RawColorPass {
+    bool previous = false;
+    RawColorPass() : previous(gs_framebuffer_srgb_enabled()) {
+        gs_enable_framebuffer_srgb(false);
+    }
+    ~RawColorPass() { gs_enable_framebuffer_srgb(previous); }
+    RawColorPass(const RawColorPass&) = delete;
+    RawColorPass& operator=(const RawColorPass&) = delete;
+};
+
 constexpr const char* kCustomLayerBlendSource = R"(
 uniform float4x4 ViewProj;
 uniform texture2d base_image;
@@ -1319,6 +1334,7 @@ void drawSolidClip(CompositionStub* ctx, const core::Clip& clip, const matrix4& 
     if (!ctx->solidFx) return;
     const core::TransformRect rect = clipTransformRect(ctx, clip, nullptr, nullptr);
     if (rect.w <= 0.0f || rect.h <= 0.0f) return;
+    RawColorPass rawColor;
 
     gs_effect_set_matrix4(gs_effect_get_param_by_name(ctx->solidFx, "ViewProj"), &ortho);
     gs_effect_set_vec4(gs_effect_get_param_by_name(ctx->solidFx, "color"), &color);
@@ -1370,6 +1386,7 @@ void drawTopOverBlack(CompositionStub* ctx, gs_texrender_t* target, gs_texture_t
     if (!target || !top) return;
     const CustomBlendHandles& cb = customBlendShader();
     if (!cb.fx) return;
+    RawColorPass rawColor;
     gs_texrender_reset(target);
     if (!gs_texrender_begin(target, w, h)) return;
     vec4 black;
@@ -1399,6 +1416,7 @@ void compositeLayerTop(CompositionStub* ctx, gs_texrender_t*& accum, gs_texrende
     const CustomBlendHandles& cb = customBlendShader();
     gs_texture_t* base = gs_texrender_get_texture(accum);
     if (!cb.fx || !base) return;
+    RawColorPass rawColor;
     gs_texrender_reset(scratch);
     if (!gs_texrender_begin(scratch, w, h)) return;
     vec4 black;
@@ -2938,6 +2956,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 gs_texture_t* baseTex = gs_texrender_get_texture(accumTr);
                 gs_texture_t* topTex = gs_texrender_get_texture(ctx->customBlendLayerTr);
                 if (baseTex && topTex) {
+                    RawColorPass rawColor;
                     gs_texrender_reset(scratchTr);
                     if (gs_texrender_begin(scratchTr, canvasW, canvasH)) {
                         gs_ortho(0.0f, static_cast<float>(canvasW), 0.0f,

@@ -1,6 +1,7 @@
 #pragma once
 
-// Standalone lightweight Direct3D 11 3D renderer used by the RONA Node Editor 3D modules.
+// Standalone lightweight Direct3D 11 (Windows) / Metal (macOS) 3D renderer used by the
+// RONA Node Editor 3D modules.
 // This module intentionally has no Qt, OBS or NodeGraph dependency so the 3D engine remains
 // an independent, testable subsystem that can be enabled or disabled as a whole.
 
@@ -135,7 +136,8 @@ struct RenderRequest {
     std::vector<LightDesc> lights;
 };
 
-/// Renders the scene off-screen with the standalone D3D11 device and returns tightly packed
+/// Renders the scene off-screen with the standalone GPU device (D3D11 or Metal) and
+/// returns tightly packed
 /// premultiplied BGRA8 pixels usable as QImage::Format_ARGB32_Premultiplied. Returns false
 /// when the engine is unavailable (e.g. no D3D11 device). Calls are serialized internally
 /// so the OBS output thread and Node Editor thumbnail previews can both call it safely.

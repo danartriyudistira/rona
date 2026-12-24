@@ -31,6 +31,21 @@ namespace {
 constexpr const char* kEffectId = "rona_fx";
 constexpr const char* kEffectName = "Rona FX";
 
+/// Runs a custom shader pass with raw sRGB-encoded values: the shared effects sample and
+/// write plain 8-bit textures without sRGB views, so the hardware framebuffer sRGB encode
+/// must be off. On Metal the main composition can be drawn during an OBS display pass where
+/// sRGB encoding is enabled; leaving it on brightened every effected clip twice (washed-out
+/// white video). Restores the caller's state on every exit path.
+struct RawColorPass {
+    bool previous = false;
+    RawColorPass() : previous(gs_framebuffer_srgb_enabled()) {
+        gs_enable_framebuffer_srgb(false);
+    }
+    ~RawColorPass() { gs_enable_framebuffer_srgb(previous); }
+    RawColorPass(const RawColorPass&) = delete;
+    RawColorPass& operator=(const RawColorPass&) = delete;
+};
+
 /// One shared fragment shader; `fx_kind` selects the branch. A single effect avoids
 /// recompiling shaders when the chain changes, and every kind has its own uniform branch.
 // Split into chunks: MSVC limits a single string literal to 16 KB.
@@ -1223,6 +1238,7 @@ bool renderDropShadowPasses(gs_texrender_t* target, uint32_t targetW, uint32_t t
     if (!target || !source || width == 0 || height == 0) return false;
     const DropShadowHandles& h = dropShadowHandles();
     if (!h.fx || !h.blurTech || !h.compositeTech) return false;
+    RawColorPass rawColor;
     if (!g_shadowBlurA) g_shadowBlurA = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!g_shadowBlurB) g_shadowBlurB = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     if (!g_shadowBlurA || !g_shadowBlurB) return false;
@@ -1349,6 +1365,7 @@ gs_texture_t* applyEffectChain(gs_texrender_t** targets, gs_texture_t* input,
     static const bool debug = std::getenv("RONA_FX_DEBUG") != nullptr;
     if (debug) std::fprintf(stderr, "rona-fx: chain %zu effects %ux%u\n", effects.size(),
                             width, height);
+    RawColorPass rawColor;
     gs_texture_t* source = input;
     int slot = 0;
     for (const core::Effect& effect : effects) {

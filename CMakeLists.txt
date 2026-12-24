@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
 project(rona VERSION 0.1.0 LANGUAGES C CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -135,11 +139,18 @@ target_link_libraries(syntetika-media-core PUBLIC syntetika-core)
 target_compile_features(syntetika-media-core PUBLIC cxx_std_20)
 
 # --- Standalone 3D renderer (optional, enabled by default) ---------------------
-if(RONA_WITH_3D AND WIN32)
+# Windows uses Direct3D 11; macOS uses the Metal backend in engine3d_metal.ipp.
+if(RONA_WITH_3D AND (WIN32 OR APPLE))
     add_library(rona-engine3d STATIC src/engine3d/engine3d.cpp)
     target_include_directories(rona-engine3d PUBLIC src)
     target_include_directories(rona-engine3d PRIVATE vendor/cgltf vendor/stb)
-    target_link_libraries(rona-engine3d PUBLIC d3d11 dxgi d3dcompiler)
+    if(APPLE)
+        set_target_properties(rona-engine3d PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+        set_source_files_properties(src/engine3d/engine3d.cpp PROPERTIES LANGUAGE OBJCXX)
+        target_link_libraries(rona-engine3d PUBLIC "-framework Foundation" "-framework Metal")
+    else()
+        target_link_libraries(rona-engine3d PUBLIC d3d11 dxgi d3dcompiler)
+    endif()
 endif()
 
 # --- Rona's own media source (P1): needs the FFmpeg dev files ----------------
@@ -283,7 +294,7 @@ if(APPLE)
     target_compile_definitions(rona PRIVATE RONA_UPDATE_BRANCH="macos")
 endif()
 target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
-if(RONA_WITH_3D AND WIN32)
+if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_link_libraries(rona PRIVATE rona-engine3d)
     target_compile_definitions(rona PRIVATE RONA_HAVE_3D=1)
 endif()
@@ -387,19 +398,29 @@ add_library(rona-core STATIC
 )
 target_include_directories(rona-core PUBLIC src vendor vendor/miniz)
 target_compile_features(rona-core PUBLIC cxx_std_20)
-if(RONA_WITH_3D AND WIN32)
+if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_compile_definitions(rona-core PUBLIC RONA_HAVE_3D=1)
 endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
-add_executable(rona-tests
+set(RONA_TEST_SOURCES
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
     tests/clip_graph_test.cpp
+)
+if(RONA_WITH_3D AND (WIN32 OR APPLE))
+    list(APPEND RONA_TEST_SOURCES tests/engine3d_test.cpp)
+endif()
+add_executable(rona-tests
+    ${RONA_TEST_SOURCES}
     vendor/catch2/catch_amalgamated.cpp
 )
 target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
+if(RONA_WITH_3D AND (WIN32 OR APPLE))
+    target_link_libraries(rona-tests PRIVATE rona-engine3d)
+    target_compile_definitions(rona-tests PRIVATE RONA_HAVE_3D=1)
+endif()
 target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 
 # Headless micro-benchmark for module load analysis (see docs/performance.md).

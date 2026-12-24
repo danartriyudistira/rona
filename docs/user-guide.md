@@ -81,7 +81,8 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
 
 ## 3D Engine di Node Editor (PBR Lite)
 
-RONA memiliki engine 3D Direct3D 11 mandiri (`rona-engine3d`) untuk modul 3D di Node Editor.
+RONA memiliki engine 3D mandiri (`rona-engine3d`) untuk modul 3D di Node Editor: Direct3D 11
+di Windows dan Metal di macOS (Apple Silicon).
 Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D Engine
 (Node Editor 3D modules)**:
 

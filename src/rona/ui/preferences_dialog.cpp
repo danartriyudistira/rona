@@ -313,7 +313,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     enable3D_ = new QCheckBox(
         QStringLiteral("Enable 3D Engine (Node Editor 3D modules)"), videoPage_);
     enable3D_->setToolTip(QStringLiteral(
-        "Enable the standalone Direct3D 11 3D engine used by the 3D nodes. When disabled, "
+        "Enable the standalone Direct3D 11 / Metal 3D engine used by the 3D nodes. When disabled, "
         "3D nodes are hidden from the Node Editor palette and render3d outputs transparent."));
     videoLayout->addWidget(enable3D_);
     auto* enable3DNote = new QLabel(

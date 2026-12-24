@@ -218,3 +218,29 @@ Dependencies are staged under `vendor/` (git-ignored):
   now passes and the extracted ZIP validates cleanly.
 - `scripts/package-release-macos.sh`: builds `dist/Rona-v<ver>-macos-arm64.zip` +
   `.sha256` with app, docs, licenses, tracked demo project and library examples.
+
+### Effect chain colour fix (white/washed-out video)
+
+- Symptom: applying any visual effect to a video clip made the output look almost white
+  (mean pixel ~208 instead of ~110). On macOS/Metal the composition canvas is drawn from the
+  display render pass, where OBS enables the hardware framebuffer sRGB encode for the swap
+  chain. The custom effect-chain and blend shaders sample/write plain RGBA8 textures without
+  sRGB views, so each pass applied an extra gamma encode; the cloner/blend pipeline encoded
+  twice.
+- Fix: RAII `RawColorPass` guards disable `gs_enable_framebuffer_srgb` around
+  `applyEffectChain`/drop-shadow passes in `effect_filter.cpp` and around the custom blend,
+  preview backdrop and solid clip passes in `composition_source.cpp`, restoring the previous
+  state afterwards. Verified with the autosaved `cloner` clip: output mean returned to the
+  unfiltered baseline (~107-113) with the effect correctly applied.
+
+### 3D engine Metal backend (Windows feature parity)
+
+- `src/engine3d/engine3d_metal.ipp` implements the Metal backend for `rona-engine3d`:
+  same PBR-lite shader as the D3D11 HLSL (metallic-roughness, normal map, occlusion,
+  emissive, alpha mask, up to 4 directional/point/spot lights, ambient, exposure), geometry
+  primitives, `gltf_mesh` PBR materials/textures, node hierarchy animation, skinning and
+  morph targets. `engine3d.cpp` now compiles its shared glTF/GLB loader on macOS too, so
+  `queryGltfMaterial`/`queryGltfMaterialInfo`/`queryGltfAnimations` and the Node Editor clip
+  picker work. CMake enables `RONA_WITH_3D` and `RONA_HAVE_3D=1` on Apple.
+- Added `tests/engine3d_test.cpp` (lit primitive render, glTF material/animation queries,
+  animated mesh centroid movement) so `rona-tests` covers the renderer on Windows and macOS.

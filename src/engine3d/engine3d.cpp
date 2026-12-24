@@ -29,6 +29,9 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
+#elif defined(__APPLE__)
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #endif
 
 namespace rona::engine3d {
@@ -343,18 +346,24 @@ uint64_t meshKey(const MeshDesc& d) {
     return h;
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
 
+#if defined(_WIN32)
 bool createTextureFromDesc(const TextureDesc& td, ID3D11Texture2D** outTex,
                            ID3D11ShaderResourceView** outSrv);
+#endif
 
 // --- glTF / GLB asset loader ---------------------------------------------------------
 struct GltfTextureData {
     int width = 0;
     int height = 0;
     std::vector<uint8_t> bgra;
+#if defined(_WIN32)
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
+#elif defined(__APPLE__)
+    id<MTLTexture> metalTexture = nil;
+#endif
 };
 
 struct GltfPrimitiveData {
@@ -684,19 +693,30 @@ std::string percentDecode(const std::string& in) {
 }
 
 FILE* openFileUtf8(const std::string& path, const wchar_t* mode) {
+#if defined(_WIN32)
     const int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
     if (n <= 0) return nullptr;
     std::wstring wide(static_cast<size_t>(n), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), n);
     return _wfopen(wide.c_str(), mode);
+#else
+    (void)mode;
+    return std::fopen(path.c_str(), "rb");
+#endif
 }
 
 bool readFileBytesUtf8(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = openFileUtf8(path, L"rb");
     if (!f) return false;
+#if defined(_WIN32)
     _fseeki64(f, 0, SEEK_END);
     const long long size = _ftelli64(f);
     _fseeki64(f, 0, SEEK_SET);
+#else
+    fseeko(f, 0, SEEK_END);
+    const long long size = static_cast<long long>(ftello(f));
+    fseeko(f, 0, SEEK_SET);
+#endif
     if (size <= 0) {
         fclose(f);
         return false;
@@ -1140,6 +1160,8 @@ std::shared_ptr<GltfAsset> getGltfAsset(const std::string& path) {
     return loaded;
 }
 
+#endif // _WIN32 || __APPLE__
+
 struct alignas(16) CBData {
     float world[16];
     float viewProj[16];
@@ -1159,6 +1181,7 @@ struct alignas(16) CBData {
 
 static_assert(sizeof(CBData) % 16 == 0, "CBData must stay 16-byte aligned");
 
+#if defined(_WIN32)
 const char* kShaderSource = R"(
 cbuffer CB : register(b0) {
     row_major float4x4 World;
@@ -1716,11 +1739,15 @@ void matToFloat(const Mat4& m, float* out) {
 
 #endif // _WIN32
 
+#if defined(__APPLE__)
+#include "engine3d_metal.ipp"
+#endif
+
 } // namespace
 
 bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
                        MaterialDesc& out) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     auto asset = getGltfAsset(assetPath);
     if (!asset || !asset->ok) return false;
     if (meshIndex < 0 || meshIndex >= static_cast<int>(asset->meshes.size())) return false;
@@ -1750,7 +1777,7 @@ bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiv
 
 bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int primitiveIndex,
                            GltfMaterialInfo& out) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     out = GltfMaterialInfo{};
     auto asset = getGltfAsset(assetPath);
     if (!asset || !asset->ok) return false;
@@ -1802,7 +1829,7 @@ bool queryGltfMaterialInfo(const std::string& assetPath, int meshIndex, int prim
 
 bool queryGltfAnimations(const std::string& assetPath,
                          std::vector<GltfAnimationInfo>& out) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     out.clear();
     auto asset = getGltfAsset(assetPath);
     if (!asset || !asset->ok) return false;
@@ -1826,18 +1853,14 @@ void shutdown() {
 #if defined(_WIN32)
     std::lock_guard<std::mutex> lock(renderMutex());
     state().release();
+#elif defined(__APPLE__)
+    shutdownMetal();
 #endif
 }
 
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight) {
-#if !defined(_WIN32)
-    (void)request;
-    (void)outBgra;
-    (void)outWidth;
-    (void)outHeight;
-    return false;
-#else
+#if defined(_WIN32)
     if (request.width <= 0 || request.height <= 0) return false;
     std::lock_guard<std::mutex> lock(renderMutex());
     EngineState& s = state();
@@ -2263,6 +2286,14 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         }
     }
     return true;
+#elif defined(__APPLE__)
+    return renderMetal(request, outBgra, outWidth, outHeight);
+#else
+    (void)request;
+    (void)outBgra;
+    (void)outWidth;
+    (void)outHeight;
+    return false;
 #endif
 }
 
