@@ -1,5 +1,7 @@
 #include "rona/engine/layer_synth_engine.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -204,9 +206,11 @@ struct LayerSynthEngine::Impl {
         }
     }
 
-    // UI-thread VST cache keyed by slotKey + "|" + pluginPath
+    // UI-thread VST cache keyed by slotKey + "|" + pluginPath. Failed loads are cached
+    // too (with their error message) so a bad plug-in is not retried 60x/s by the UI tick.
     std::mutex uiVstMutex;
     std::unordered_map<std::string, std::shared_ptr<VstPluginInstance>> uiVstCache;
+    std::unordered_map<std::string, std::string> uiVstFailures;
 
     // Lock-free audition ring (UI -> Audio thread)
     static constexpr size_t kAudRingSize = 128;
@@ -568,26 +572,50 @@ double LayerSynthEngine::layerClipBeat(size_t layerIndex) const {
 }
 
 std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
-    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64) {
+    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64,
+    std::string* outError, bool forceReload) {
     if (pluginPath.empty()) return nullptr;
     const std::string cacheKey = slotKey + "|" + pluginPath;
+    const std::string slotPrefix = slotKey + "|";
     std::lock_guard<std::mutex> lock(impl_->uiVstMutex);
-    const auto it = impl_->uiVstCache.find(cacheKey);
-    if (it != impl_->uiVstCache.end()) return it->second;
+    if (forceReload) {
+        for (auto cit = impl_->uiVstCache.begin(); cit != impl_->uiVstCache.end();) {
+            if (cit->first.rfind(slotPrefix, 0) == 0) cit = impl_->uiVstCache.erase(cit);
+            else ++cit;
+        }
+        for (auto fit = impl_->uiVstFailures.begin(); fit != impl_->uiVstFailures.end();) {
+            if (fit->first.rfind(slotPrefix, 0) == 0) fit = impl_->uiVstFailures.erase(fit);
+            else ++fit;
+        }
+    }
+    if (const auto it = impl_->uiVstCache.find(cacheKey); it != impl_->uiVstCache.end())
+        return it->second;
+    if (const auto fit = impl_->uiVstFailures.find(cacheKey);
+        fit != impl_->uiVstFailures.end()) {
+        if (outError) *outError = fit->second;
+        return nullptr;
+    }
 
-    // Remove stale plugin loaded previously in this exact slotKey
+    std::string error;
+    const std::string* initial = initialStateB64.empty() ? nullptr : &initialStateB64;
+    auto loaded = VstPluginInstance::load(pluginPath, static_cast<double>(impl_->sampleRate),
+                                          impl_->maxBlock, &error, initial);
+    if (!loaded || !loaded->valid()) {
+        if (error.empty()) error = "Unknown VST load error";
+        impl_->uiVstFailures[cacheKey] = error;
+        if (outError) *outError = error;
+        std::fprintf(stderr, "rona-vst: load failed slot=%s path=%s error=%s\n",
+                     slotKey.c_str(), pluginPath.c_str(), error.c_str());
+        return nullptr;
+    }
+    // Success: drop stale entries for this slot (old plugin path or older failures).
     for (auto cit = impl_->uiVstCache.begin(); cit != impl_->uiVstCache.end();) {
-        if (cit->first.rfind(slotKey + "|", 0) == 0) cit = impl_->uiVstCache.erase(cit);
+        if (cit->first.rfind(slotPrefix, 0) == 0) cit = impl_->uiVstCache.erase(cit);
         else ++cit;
     }
-
-    auto loaded = VstPluginInstance::load(pluginPath, static_cast<double>(impl_->sampleRate),
-                                          impl_->maxBlock);
-    if (!loaded || !loaded->valid()) {
-        return nullptr; // Do not cache failed loads so retries or replaced binaries work cleanly
-    }
-    if (!initialStateB64.empty()) {
-        loaded->loadStateBase64(initialStateB64);
+    for (auto fit = impl_->uiVstFailures.begin(); fit != impl_->uiVstFailures.end();) {
+        if (fit->first.rfind(slotPrefix, 0) == 0) fit = impl_->uiVstFailures.erase(fit);
+        else ++fit;
     }
     impl_->uiVstCache[cacheKey] = loaded;
     return loaded;
@@ -757,8 +785,15 @@ int LayerSynthEngine::renderBlock(
             d.sampleMidiScratch.push_back(core::SampleMidiEvent{sampleOff, sev});
 
             VstMidiNoteEvent vev;
+            const int clipViewModeForVst =
+                tr.midiClip ? tr.midiClip->view_mode : 0;
+            const int vstChannel =
+                (tr.instrument.midi_channel >= 1 && tr.instrument.midi_channel <= 16)
+                    ? (tr.instrument.midi_channel - 1)
+                    : (clipViewModeForVst == 1 ? 9 : 0);
             vev.sampleOffset = sampleOff;
-            vev.status = static_cast<uint8_t>((noteOn && vel7 > 0) ? 0x90u : 0x80u);
+            vev.status = static_cast<uint8_t>(
+                ((noteOn && vel7 > 0) ? 0x90u : 0x80u) | static_cast<uint8_t>(vstChannel & 0x0F));
             vev.data1 = static_cast<uint8_t>(pitch);
             vev.data2 = static_cast<uint8_t>(noteOn ? vel7 : 0);
             d.vstMidiScratch.push_back(vev);

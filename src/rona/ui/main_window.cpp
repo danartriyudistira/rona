@@ -3567,6 +3567,22 @@ void MainWindow::buildUi() {
                     }
                     const int layerIdx = selectedLayer_;
                     const int columnIdx = selectedColumn_;
+                    if (token.startsWith(QStringLiteral("vst:"))) {
+                        std::string loadError;
+                        auto probe = render::AudioEngine::instance().acquireUiVstPlugin(
+                            "layer_inst_" + std::to_string(layerIdx), token.mid(4).toStdString(),
+                            std::string(), &loadError, true);
+                        if (!probe || !probe->valid()) {
+                            setStatusNotice(
+                                QStringLiteral("Failed to load VST: %1")
+                                    .arg(QString::fromStdString(loadError.empty()
+                                                                    ? std::string("unknown error")
+                                                                    : loadError)),
+                                6.0);
+                            refreshLayerPanel();
+                            return;
+                        }
+                    }
                     editLayer([&](core::Layer& l) {
                         if (token.startsWith(QStringLiteral("vst:"))) {
                             l.instrument.kind = "vst";
@@ -4093,6 +4109,32 @@ void MainWindow::buildUi() {
     midiClipPanel_->onLayerInstrumentChanged = [this](
                                                    int layer, int column,
                                                    const core::LayerInstrumentSpec& spec) {
+        if (spec.kind == "vst" && !spec.plugin_path.empty()) {
+            bool pathChanged = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer >= 0 && layer < static_cast<int>(comp_.layers.size()))
+                    pathChanged =
+                        comp_.layers[layer].instrument.plugin_path != spec.plugin_path;
+            }
+            if (pathChanged) {
+                std::string loadError;
+                auto probe = render::AudioEngine::instance().acquireUiVstPlugin(
+                    "layer_inst_" + std::to_string(layer), spec.plugin_path, spec.state_b64,
+                    &loadError, true);
+                if (!probe || !probe->valid()) {
+                    setStatusNotice(
+                        QStringLiteral("Failed to load VST: %1")
+                            .arg(QString::fromStdString(loadError.empty()
+                                                            ? std::string("unknown error")
+                                                            : loadError)),
+                        6.0);
+                    refreshMidiClipPanel();
+                    refreshLayerPanel();
+                    return;
+                }
+            }
+        }
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -20249,19 +20291,30 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
 
 void MainWindow::browseLayerVstInstrument(int layer) {
     if (layer < 0) return;
-    const QString file = QFileDialog::getOpenFileName(
+    QString file = QFileDialog::getOpenFileName(
         this, QStringLiteral("Load Layer VST Instrument"),
         QStringLiteral("C:/Program Files/Common Files/VST3"),
         QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+    // Windows VST3 bundles are directories; the file dialog cannot pick a folder, so offer
+    // the directory picker as a fallback (same flow as VST Audio FX browse).
+    if (file.isEmpty())
+        file = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("Select VST3 bundle"),
+            QStringLiteral("C:/Program Files/Common Files/VST3"));
     if (file.isEmpty()) return;
 
-    const std::string stdPath = file.toStdString();
+    const std::string stdPath = QDir::fromNativeSeparators(file).toStdString();
     const std::string dispName = QFileInfo(file).completeBaseName().toStdString();
+    std::string loadError;
     auto loaded = render::AudioEngine::instance().acquireUiVstPlugin(
-        "layer_inst_" + std::to_string(layer), stdPath, std::string());
+        "layer_inst_" + std::to_string(layer), stdPath, std::string(), &loadError, true);
     if (!loaded || !loaded->valid()) {
         setStatusNotice(
-            QStringLiteral("Failed to load VST plugin: %1").arg(QFileInfo(file).fileName()), 5.0);
+            QStringLiteral("Failed to load VST plugin: %1 (%2)")
+                .arg(QFileInfo(file).fileName(),
+                     QString::fromStdString(loadError.empty() ? std::string("unknown error")
+                                                              : loadError)),
+            7.0);
         return;
     }
 
@@ -20298,10 +20351,15 @@ void MainWindow::openLayerVstGui(int layer) {
         pluginPath = inst.plugin_path;
         stateB64 = inst.state_b64;
     }
+    std::string loadError;
     auto plugin = render::AudioEngine::instance().acquireUiVstPlugin(
-        "layer_inst_" + std::to_string(layer), pluginPath, stateB64);
+        "layer_inst_" + std::to_string(layer), pluginPath, stateB64, &loadError);
     if (!plugin || !plugin->valid()) {
-        setStatusNotice(QStringLiteral("Could not load VST Instrument"), 4.0);
+        setStatusNotice(
+            QStringLiteral("Could not load VST Instrument: %1")
+                .arg(QString::fromStdString(loadError.empty() ? std::string("unknown error")
+                                                              : loadError)),
+            6.0);
         return;
     }
     if (!VstHostManager::instance().openEditorWindow(

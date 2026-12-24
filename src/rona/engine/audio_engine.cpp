@@ -2321,13 +2321,17 @@ double AudioEngine::layerClipBeat(size_t layerIndex) const {
 }
 
 std::shared_ptr<VstPluginInstance> AudioEngine::acquireUiVstPlugin(
-    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64) {
+    const std::string& slotKey, const std::string& pluginPath, const std::string& initialStateB64,
+    std::string* outError, bool forceReload) {
 #if defined(RONA_HAVE_OBS)
-    return engine().layerSynth().acquireUiVstPlugin(slotKey, pluginPath, initialStateB64);
+    return engine().layerSynth().acquireUiVstPlugin(slotKey, pluginPath, initialStateB64,
+                                                    outError, forceReload);
 #else
     (void)slotKey;
     (void)pluginPath;
     (void)initialStateB64;
+    (void)outError;
+    (void)forceReload;
     return nullptr;
 #endif
 }

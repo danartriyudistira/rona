@@ -221,7 +221,9 @@ public:
     double layerClipBeat(size_t layerIndex) const;
     std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
                                                           const std::string& pluginPath,
-                                                          const std::string& initialStateB64);
+                                                          const std::string& initialStateB64,
+                                                          std::string* outError = nullptr,
+                                                          bool forceReload = false);
 
 private:
     AudioEngine() = default;

@@ -96,9 +96,13 @@ public:
     double layerClipBeat(size_t layerIndex) const;
 
     /// Acquires or loads a cached VST plugin instance on the UI thread for `(slotKey, pluginPath)`.
+    /// `forceReload` clears cached success/failure for the slot (used when the user picks a
+    /// plugin again). `outError` receives the loader error when loading fails.
     std::shared_ptr<VstPluginInstance> acquireUiVstPlugin(const std::string& slotKey,
                                                           const std::string& pluginPath,
-                                                          const std::string& initialStateB64);
+                                                          const std::string& initialStateB64,
+                                                          std::string* outError = nullptr,
+                                                          bool forceReload = false);
 
     /// Renders all active Layer Instruments + Layer Audio FX for `frames` samples at 48 kHz
     /// and accumulates into `ioMixL` / `ioMixR` (applying `masterGain`).
