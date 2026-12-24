@@ -70,7 +70,7 @@ for uses outside its intended personal capacity.*
 4. Buka contoh project: `Project\Rona Demo.rona`.
 5. Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device audio jika perlu.
 
-paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
+Paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
 dan lisensi pihak ketiga. Windows SmartScreen bisa menampilkan peringatan karena binary
 belum ditandatangani secara digital.
 
