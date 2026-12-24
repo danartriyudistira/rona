@@ -93,6 +93,24 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
 5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
 
+### Opsi tampilan & performa Node Editor
+
+Tombol **Options ?** di pojok kiri bawah kanvas membuka popup checkbox untuk menyesuaikan
+tampilan editor sesuai kebutuhan tanpa mengubah graph:
+
+- **Hide cables while dragging nodes** ? sembunyikan kabel statis saat node dipindah;
+  kabel digambar ulang saat mouse dilepas. Kabel bantu saat menarik kabel baru tetap muncul.
+- **Disable live node previews** ? matikan thumbnail node ber-flag `V` dan timer preview.
+- **Disable card animations** ? kartu audio/sequencer berhenti beranimasi; preview hanya
+  diperbarui saat graph berubah.
+- **Labels only on hover/selected** ? label port hanya tampil pada node yang dipilih/di-hover.
+- **Show grid** ? tampilkan/sembunyikan grid kanvas.
+- **Compact cards** ? kartu node diringkas ke tinggi minimum port.
+- **Reset to defaults** ? kembalikan semua opsi ke default.
+
+Semua opsi disimpan sebagai preferensi global Node Editor (`QSettings`), bukan di file
+`.rona`, dan tidak memicu rebuild/source update graph.
+
 ## Convert to HAP (disarankan untuk trim/warp/reverse)
 
 Untuk video yang akan sering di-trim, di-warp, di-reverse, atau diubah tempo, format paling

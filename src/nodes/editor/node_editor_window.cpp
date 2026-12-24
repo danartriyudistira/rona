@@ -56,6 +56,7 @@
 #include <QPainterPathStroker>
 #include <QPushButton>
 #include <QHideEvent>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
 #include <QDir>
@@ -744,11 +745,35 @@ public:
         });
         // Live previews only run while at least one node has the View (V) flag enabled;
         // the default graph stays completely static and lightweight.
+        loadViewOptions();
         previewTimer_ = new QTimer(this);
         previewTimer_->setInterval(150);
         connect(previewTimer_, &QTimer::timeout, this, [this] { tickPreviews(); });
         rebuildStatuses();
         syncPreviewTimer();
+
+        // Floating Options button at the bottom-left of the canvas. The popup exposes
+        // editor-only display/performance toggles without taking layout space from the patch.
+        optionsButton_ = new QPushButton(QStringLiteral("Options \u25BE"), this);
+        optionsButton_->setObjectName(QStringLiteral("nodeCanvasOptionsButton"));
+        optionsButton_->setToolTip(QStringLiteral("Canvas and performance options"));
+        optionsButton_->setFocusPolicy(Qt::NoFocus);
+        optionsButton_->setCursor(Qt::PointingHandCursor);
+        const QColor optBg = ui::token("control.bg");
+        const QColor optText = ui::token("text.value");
+        const QColor optBorder = ui::token("border");
+        const QColor optHover = ui::token("bg.sectionHover");
+        const QColor optAccent = ui::token("accent");
+        ui::applyStoredStyle(
+            optionsButton_,
+            QStringLiteral(
+                "QPushButton{background:%1;color:%2;border:1px solid %3;"
+                "padding:4px 10px;border-radius:3px;font-size:10px;}"
+                "QPushButton:hover{background:%4;color:%5;border-color:%5;}")
+                .arg(optBg.name(), optText.name(), optBorder.name(), optHover.name(),
+                     optAccent.name()));
+        connect(optionsButton_, &QPushButton::clicked, this, [this] { showOptionsMenu(); });
+        layoutOptionsButton();
     }
 
     core::NodeGraph& graph() { return graph_; }
@@ -812,6 +837,51 @@ public:
         update();
     }
     bool orthogonalCables() const { return orthogonalCables_; }
+
+    // Editor-only display/performance options. These never mutate the graph or call
+    // changed(); they only change how the canvas is painted and are persisted globally
+    // under QSettings so every Node Editor window opens with the same preferences.
+    void setHideCablesWhileDragging(bool on) {
+        hideCablesWhileDragging_ = on;
+        saveViewOption("hideCablesWhileDragging", on);
+        update();
+    }
+    bool hideCablesWhileDragging() const { return hideCablesWhileDragging_; }
+    void setLivePreviewsEnabled(bool on) {
+        livePreviewsEnabled_ = on;
+        saveViewOption("livePreviews", on);
+        if (!on) nodeThumbs_.clear();
+        previewsDirty_ = true;
+        syncPreviewTimer();
+        update();
+    }
+    bool livePreviewsEnabled() const { return livePreviewsEnabled_; }
+    void setCardAnimationsEnabled(bool on) {
+        cardAnimationsEnabled_ = on;
+        saveViewOption("cardAnimations", on);
+        previewsDirty_ = true;
+        syncPreviewTimer();
+        update();
+    }
+    bool cardAnimationsEnabled() const { return cardAnimationsEnabled_; }
+    void setLabelsOnlyOnHover(bool on) {
+        labelsOnlyOnHover_ = on;
+        saveViewOption("labelsOnlyOnHover", on);
+        update();
+    }
+    bool labelsOnlyOnHover() const { return labelsOnlyOnHover_; }
+    void setShowGrid(bool on) {
+        showGrid_ = on;
+        saveViewOption("showGrid", on);
+        update();
+    }
+    bool showGrid() const { return showGrid_; }
+    void setCompactCards(bool on) {
+        compactCards_ = on;
+        saveViewOption("compactCards", on);
+        update();
+    }
+    bool compactCards() const { return compactCards_; }
     void nudgeSelection(float dx, float dy) { nudgeSelected(dx, dy); }
     void alignSelection(AlignMode mode) { applyAlignment(mode); }
     void groupSelectedInFrame() { createFrameAroundSelection(); }
@@ -896,6 +966,11 @@ public:
 
 protected:
     void paintEvent(QPaintEvent*) override { paint(); }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        layoutOptionsButton();
+    }
 
     void beginPan(const QPoint& screen) {
         panning_ = true;
@@ -1735,6 +1810,7 @@ protected:
             }
             draggingNode_ = nodeIndex;
             dragMoved_ = false;
+            pausePreviewsForDrag();
             update();
             return;
         }
@@ -2046,6 +2122,7 @@ protected:
             dragNodes_.clear();
             if (dragMoved_) changed();
             dragMoved_ = false;
+            resumePreviewsAfterDrag();
             return;
         }
     }
@@ -2250,6 +2327,12 @@ private:
         const auto visIn = visibleInputs(index);
         const size_t rows =
             spec ? std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())) : 1;
+        if (compactCards_ && node.type != "frame") {
+            const int compactHeight =
+                kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + kNodeFooter;
+            return QRect(static_cast<int>(node.x), static_cast<int>(node.y), width,
+                         compactHeight);
+        }
         const int defaultHeight = defaultNodeHeight(node.type);
         const bool viewOn = node.data.is_object() && node.data.value("view", false);
         const int viewExtra = viewOn ? 54 : 0;
@@ -2479,6 +2562,140 @@ private:
     }
 
 
+    static bool defaultHideCablesWhileDragging() { return true; }
+    static bool defaultLivePreviews() { return true; }
+    static bool defaultCardAnimations() { return true; }
+    static bool defaultLabelsOnlyOnHover() { return false; }
+    static bool defaultShowGrid() { return true; }
+    static bool defaultCompactCards() { return false; }
+
+    void loadViewOptions() {
+        QSettings settings;
+        hideCablesWhileDragging_ = settings
+            .value(QStringLiteral("nodes/view/hideCablesWhileDragging"),
+                   defaultHideCablesWhileDragging())
+            .toBool();
+        livePreviewsEnabled_ = settings
+            .value(QStringLiteral("nodes/view/livePreviews"), defaultLivePreviews())
+            .toBool();
+        cardAnimationsEnabled_ = settings
+            .value(QStringLiteral("nodes/view/cardAnimations"), defaultCardAnimations())
+            .toBool();
+        labelsOnlyOnHover_ = settings
+            .value(QStringLiteral("nodes/view/labelsOnlyOnHover"), defaultLabelsOnlyOnHover())
+            .toBool();
+        showGrid_ =
+            settings.value(QStringLiteral("nodes/view/showGrid"), defaultShowGrid()).toBool();
+        compactCards_ = settings
+            .value(QStringLiteral("nodes/view/compactCards"), defaultCompactCards())
+            .toBool();
+    }
+
+    static void saveViewOption(const char* key, bool value) {
+        QSettings settings;
+        settings.setValue(QStringLiteral("nodes/view/") + QLatin1String(key), value);
+    }
+
+    void resetViewOptions() {
+        hideCablesWhileDragging_ = defaultHideCablesWhileDragging();
+        livePreviewsEnabled_ = defaultLivePreviews();
+        cardAnimationsEnabled_ = defaultCardAnimations();
+        labelsOnlyOnHover_ = defaultLabelsOnlyOnHover();
+        showGrid_ = defaultShowGrid();
+        compactCards_ = defaultCompactCards();
+        saveViewOption("hideCablesWhileDragging", hideCablesWhileDragging_);
+        saveViewOption("livePreviews", livePreviewsEnabled_);
+        saveViewOption("cardAnimations", cardAnimationsEnabled_);
+        saveViewOption("labelsOnlyOnHover", labelsOnlyOnHover_);
+        saveViewOption("showGrid", showGrid_);
+        saveViewOption("compactCards", compactCards_);
+        if (!livePreviewsEnabled_) nodeThumbs_.clear();
+        previewsDirty_ = true;
+        syncPreviewTimer();
+        update();
+    }
+
+    void layoutOptionsButton() {
+        if (!optionsButton_) return;
+        optionsButton_->adjustSize();
+        optionsButton_->move(12, std::max(8, height() - optionsButton_->height() - 12));
+        optionsButton_->raise();
+    }
+
+    void showOptionsMenu() {
+        if (!optionsButton_) return;
+        QMenu menu(this);
+        const QColor menuBg = ui::token("bg.menu");
+        const QColor menuText = ui::token("text.primary");
+        const QColor menuBorder = ui::token("border");
+        const QColor menuSel = ui::token("bg.sectionHover");
+        const QColor menuAccent = ui::token("accent");
+        const QColor menuMuted = ui::token("text.muted");
+        ui::applyStoredStyle(
+            &menu,
+            QStringLiteral(
+                "QMenu{background:%1;color:%2;border:1px solid %3;padding:4px;}"
+                "QMenu::item{padding:5px 18px 5px 8px;}"
+                "QMenu::item:selected{background:%4;color:%5;}"
+                "QMenu::item:disabled{color:%6;}"
+                "QMenu::indicator{width:11px;height:11px;margin-left:6px;"
+                "border:1px solid %3;background:%1;}"
+                "QMenu::indicator:checked{background:%5;border:1px solid %5;}"
+                "QMenu::separator{height:1px;background:%3;margin:4px 6px;}")
+                .arg(menuBg.name(), menuText.name(), menuBorder.name(), menuSel.name(),
+                     menuAccent.name(), menuMuted.name()));
+
+        auto addSection = [&](const QString& title) {
+            QAction* header = menu.addAction(title);
+            header->setEnabled(false);
+        };
+        auto addToggle = [&](const QString& label, bool checked,
+                             std::function<void(bool)> onChange) {
+            QAction* action = menu.addAction(label);
+            action->setCheckable(true);
+            action->setChecked(checked);
+            connect(action, &QAction::toggled, this, [onChange](bool on) { onChange(on); });
+            return action;
+        };
+
+        addSection(QStringLiteral("PERFORMANCE"));
+        addToggle(QStringLiteral("Hide cables while dragging nodes"), hideCablesWhileDragging_,
+                  [this](bool on) { setHideCablesWhileDragging(on); });
+        addToggle(QStringLiteral("Disable live node previews"), !livePreviewsEnabled_,
+                  [this](bool off) { setLivePreviewsEnabled(!off); });
+        addToggle(QStringLiteral("Disable card animations"), !cardAnimationsEnabled_,
+                  [this](bool off) { setCardAnimationsEnabled(!off); });
+        addToggle(QStringLiteral("Labels only on hover/selected"), labelsOnlyOnHover_,
+                  [this](bool on) { setLabelsOnlyOnHover(on); });
+        menu.addSeparator();
+        addSection(QStringLiteral("CANVAS"));
+        addToggle(QStringLiteral("Show grid"), showGrid_,
+                  [this](bool on) { setShowGrid(on); });
+        addToggle(QStringLiteral("Compact cards"), compactCards_,
+                  [this](bool on) { setCompactCards(on); });
+        menu.addSeparator();
+        QAction* reset = menu.addAction(QStringLiteral("Reset to defaults"));
+        connect(reset, &QAction::triggered, this, [this] { resetViewOptions(); });
+
+        const QPoint anchor = optionsButton_->mapToGlobal(QPoint(0, 0));
+        const QSize hint = menu.sizeHint();
+        menu.exec(QPoint(anchor.x(), std::max(0, anchor.y() - hint.height())));
+    }
+
+    void pausePreviewsForDrag() {
+        if (previewTimer_ && previewTimer_->isActive()) {
+            previewTimer_->stop();
+            previewPausedForDrag_ = true;
+        }
+    }
+
+    void resumePreviewsAfterDrag() {
+        if (!previewPausedForDrag_) return;
+        previewPausedForDrag_ = false;
+        syncPreviewTimer();
+        update();
+    }
+
     void changed() {
         ++cardCacheRev_;
         previewsDirty_ = true;
@@ -2500,7 +2717,14 @@ private:
 
     void syncPreviewTimer() {
         if (!previewTimer_) return;
-        if (hasVisualViewNode()) {
+        if (!livePreviewsEnabled_ || previewPausedForDrag_) {
+            if (previewTimer_->isActive()) previewTimer_->stop();
+            return;
+        }
+        const bool hasPreview = hasVisualViewNode();
+        const bool needsRefresh =
+            cardAnimationsEnabled_ || previewsDirty_ || nodeThumbs_.empty();
+        if (hasPreview && needsRefresh) {
             previewsDirty_ = true;
             if (!previewTimer_->isActive()) {
                 previewTimer_->start();
@@ -2733,11 +2957,23 @@ private:
     }
 
     void tickPreviews() {
+        if (!livePreviewsEnabled_) {
+            if (previewTimer_ && previewTimer_->isActive()) previewTimer_->stop();
+            return;
+        }
         if (!isVisible() || zoom_ < 0.55) return;
         ensureCardCache();
-        if (cachedGraphStatic_ && !previewsDirty_ && !nodeThumbs_.empty()) return;
+        if (!previewsDirty_ && !cardAnimationsEnabled_) {
+            if (previewTimer_ && previewTimer_->isActive()) previewTimer_->stop();
+            return;
+        }
+        if (cachedGraphStatic_ && !previewsDirty_ && !nodeThumbs_.empty()) {
+            if (!cardAnimationsEnabled_ && previewTimer_ && previewTimer_->isActive())
+                previewTimer_->stop();
+            return;
+        }
 
-        previewPhase_ += 0.12;
+        if (cardAnimationsEnabled_) previewPhase_ += 0.12;
         if (!cachedCompiledOk_) return;
 
         // Node cards show the real renderer's output, not an approximation: every visual
@@ -2775,6 +3011,8 @@ private:
             if (rendered) {
                 nodeThumbs_.swap(images);
                 previewsDirty_ = false;
+                if (!cardAnimationsEnabled_ && previewTimer_ && previewTimer_->isActive())
+                    previewTimer_->stop();
                 update();
                 return;
             }
@@ -3151,6 +3389,8 @@ private:
 
         nodeThumbs_.swap(imgs);
         previewsDirty_ = false;
+        if (!cardAnimationsEnabled_ && previewTimer_ && previewTimer_->isActive())
+            previewTimer_->stop();
         update();
     }
 
@@ -3965,7 +4205,7 @@ private:
             for (double y = offset; y < height(); y += step)
                 painter.drawLine(QPointF(0.0, y), QPointF(width(), y));
         };
-        drawGrid(24.0, ui::themedColor("#1B1E22"));
+        if (showGrid_) drawGrid(24.0, ui::themedColor("#1B1E22"));
 
         painter.save();
         painter.setTransform(viewTransform());
@@ -4032,34 +4272,41 @@ private:
                 ? &graph_.cables[static_cast<size_t>(hoverCable_)]
                 : nullptr;
 
-        for (size_t i = 0; i < graph_.cables.size(); ++i) {
-            const core::NodeGraphCable& cable = graph_.cables[i];
-            QPoint from;
-            QPoint to;
-            QPainterPath path;
-            core::NodePortType type = core::NodePortType::Float;
-            if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
-            if (!QRect(from, to).normalized().adjusted(-48, -48, 48, 48).intersects(
-                    visibleAligned))
-                continue;
-            const bool hovered = static_cast<int>(i) == hoverCable_;
-            const bool selected = static_cast<int>(i) == selectedCable_;
-            const bool nodePathLit =
-                hoveredNodeId != 0 && (cable.from == hoveredNodeId || cable.to == hoveredNodeId);
-            const bool invalid = invalidCables_.count(i) != 0;
-            const QColor base = invalid ? ui::themedColor("#FF453A") : portColor(type);
+        // While a node is dragged, hidden-cable mode skips every static wire; the cables
+        // return on mouse release. The temporary wire for a live cable drag is drawn below
+        // so wiring feedback is never lost.
+        const bool hideCablesForDrag =
+            hideCablesWhileDragging_ && draggingNode_ >= 0 && dragMoved_;
+        if (!hideCablesForDrag) {
+            for (size_t i = 0; i < graph_.cables.size(); ++i) {
+                const core::NodeGraphCable& cable = graph_.cables[i];
+                QPoint from;
+                QPoint to;
+                QPainterPath path;
+                core::NodePortType type = core::NodePortType::Float;
+                if (!cableGeometry(cable, &from, &to, &path, &type)) continue;
+                if (!QRect(from, to).normalized().adjusted(-48, -48, 48, 48).intersects(
+                        visibleAligned))
+                    continue;
+                const bool hovered = static_cast<int>(i) == hoverCable_;
+                const bool selected = static_cast<int>(i) == selectedCable_;
+                const bool nodePathLit =
+                    hoveredNodeId != 0 && (cable.from == hoveredNodeId || cable.to == hoveredNodeId);
+                const bool invalid = invalidCables_.count(i) != 0;
+                const QColor base = invalid ? ui::themedColor("#FF453A") : portColor(type);
 
-            QColor line = base;
-            if (selected) line = ui::themedColor("#F4FFFC");
-            else if (hovered || nodePathLit) line = base.lighter(125);
-            QPen pen(line, selected ? 2.4 : type == core::NodePortType::Float ? 1.4 : 1.9);
-            if ((type == core::NodePortType::Float || invalid) && !selected)
-                pen.setStyle(Qt::DashLine);
-            painter.setBrush(Qt::NoBrush);
-            painter.setPen(pen);
-            painter.drawPath(path);
-            painter.fillRect(QRect(from.x() - 2, from.y() - 2, 5, 5), line);
-            painter.fillRect(QRect(to.x() - 2, to.y() - 2, 5, 5), line);
+                QColor line = base;
+                if (selected) line = ui::themedColor("#F4FFFC");
+                else if (hovered || nodePathLit) line = base.lighter(125);
+                QPen pen(line, selected ? 2.4 : type == core::NodePortType::Float ? 1.4 : 1.9);
+                if ((type == core::NodePortType::Float || invalid) && !selected)
+                    pen.setStyle(Qt::DashLine);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(pen);
+                painter.drawPath(path);
+                painter.fillRect(QRect(from.x() - 2, from.y() - 2, 5, 5), line);
+                painter.fillRect(QRect(to.x() - 2, to.y() - 2, 5, 5), line);
+            }
         }
 
         if (cableDrag_) {
@@ -4258,9 +4505,11 @@ private:
                         viewFont.setBold(false);
                         painter.setFont(viewFont);
                         painter.setPen(ui::themedColor("#8A9097"));
-                        painter.drawText(viewRect, Qt::AlignCenter,
-                                         bypass ? QStringLiteral("BYPASSED")
-                                                : QStringLiteral("No visual preview"));
+                        painter.drawText(
+                            viewRect, Qt::AlignCenter,
+                            bypass ? QStringLiteral("BYPASSED")
+                                   : (!livePreviewsEnabled_ ? QStringLiteral("Previews off")
+                                                            : QStringLiteral("No visual preview")));
                     }
                 }
             }
@@ -4283,6 +4532,8 @@ private:
             font.setBold(false);
             font.setPixelSize(9);
             painter.setFont(font);
+            const bool showPortLabels =
+                !collapsed && (!labelsOnlyOnHover_ || selected || hovered);
             const QFontMetrics labelMetrics = painter.fontMetrics();
             const int labelLeft = rect.left() + 12;
             const int labelRight = rect.right() - 12;
@@ -4322,7 +4573,7 @@ private:
                                     (portLit || compatible) ? 2.0 : 1.2));
                 painter.setBrush(connected ? pcolor : ui::themedColor("#101214"));
                 painter.drawRect(socket);
-                if (!collapsed) {
+                if (showPortLabels) {
                     const QColor labelColor =
                         incompatible ? ui::themedColor("#737980")
                                      : (connected ? ui::themedColor("#D6DAE0")
@@ -4341,7 +4592,7 @@ private:
                 painter.setPen(QPen(pcolor, portLit ? 2.0 : 1.2));
                 painter.setBrush(connected ? pcolor : ui::themedColor("#101214"));
                 painter.drawRect(socket);
-                if (!collapsed) {
+                if (showPortLabels) {
                     drawPortLabel(spec->outputs[p].name, static_cast<int>(p), true,
                                   connected ? ui::themedColor("#D6DAE0")
                                             : ui::themedColor("#B4B9C0"),
@@ -4431,6 +4682,14 @@ private:
     double zoom_ = 1.0;
     QTimer* viewSaveTimer_ = nullptr;
     QTimer* previewTimer_ = nullptr;
+    QPushButton* optionsButton_ = nullptr;
+    bool hideCablesWhileDragging_ = true;
+    bool livePreviewsEnabled_ = true;
+    bool cardAnimationsEnabled_ = true;
+    bool labelsOnlyOnHover_ = false;
+    bool showGrid_ = true;
+    bool compactCards_ = false;
+    bool previewPausedForDrag_ = false;
     double previewPhase_ = 0.0;
     bool previewsDirty_ = true;
     uint64_t cardCacheRev_ = 1;
@@ -6154,6 +6413,62 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                          "previews=%d\n",
                          ok ? "ok" : "FAIL", emptyBadge ? 1 : 0, missingBadge ? 1 : 0,
                          clearedBadge ? 1 : 0, previews);
+        });
+    }
+
+    // Test hook: verify canvas display/performance options can be toggled, persist through
+    // QSettings, and paint without errors. RONA_NODES_OPTIONS=1
+    if (qEnvironmentVariableIsSet("RONA_NODES_OPTIONS")) {
+        QTimer::singleShot(1500, this, [this] {
+            if (!canvas_) return;
+            const bool savedHide = canvas_->hideCablesWhileDragging();
+            const bool savedPreviews = canvas_->livePreviewsEnabled();
+            const bool savedAnim = canvas_->cardAnimationsEnabled();
+            const bool savedLabels = canvas_->labelsOnlyOnHover();
+            const bool savedGrid = canvas_->showGrid();
+            const bool savedCompact = canvas_->compactCards();
+
+            canvas_->setHideCablesWhileDragging(false);
+            const bool hideOff = !canvas_->hideCablesWhileDragging();
+            canvas_->setLivePreviewsEnabled(false);
+            const bool previewsOff = !canvas_->livePreviewsEnabled();
+            canvas_->setCardAnimationsEnabled(false);
+            const bool animOff = !canvas_->cardAnimationsEnabled();
+            canvas_->setLabelsOnlyOnHover(true);
+            const bool labelsOn = canvas_->labelsOnlyOnHover();
+            canvas_->setShowGrid(false);
+            const bool gridOff = !canvas_->showGrid();
+            canvas_->setCompactCards(true);
+            const bool compactOn = canvas_->compactCards();
+
+            QImage scratch(std::max(1, canvas_->width()), std::max(1, canvas_->height()),
+                           QImage::Format_ARGB32_Premultiplied);
+            {
+                QPainter p(&scratch);
+                canvas_->paintWith(p);
+            }
+
+            canvas_->setHideCablesWhileDragging(savedHide);
+            canvas_->setLivePreviewsEnabled(savedPreviews);
+            canvas_->setCardAnimationsEnabled(savedAnim);
+            canvas_->setLabelsOnlyOnHover(savedLabels);
+            canvas_->setShowGrid(savedGrid);
+            canvas_->setCompactCards(savedCompact);
+
+            const bool restored =
+                canvas_->hideCablesWhileDragging() == savedHide &&
+                canvas_->livePreviewsEnabled() == savedPreviews &&
+                canvas_->cardAnimationsEnabled() == savedAnim &&
+                canvas_->labelsOnlyOnHover() == savedLabels &&
+                canvas_->showGrid() == savedGrid && canvas_->compactCards() == savedCompact;
+            const bool ok = hideOff && previewsOff && animOff && labelsOn && gridOff &&
+                            compactOn && restored;
+            std::fprintf(stderr,
+                         "rona-nodes options %s hide=%d previews=%d anim=%d labels=%d grid=%d "
+                         "compact=%d restored=%d\n",
+                         ok ? "ok" : "FAIL", hideOff ? 1 : 0, previewsOff ? 1 : 0,
+                         animOff ? 1 : 0, labelsOn ? 1 : 0, gridOff ? 1 : 0,
+                         compactOn ? 1 : 0, restored ? 1 : 0);
         });
     }
 
