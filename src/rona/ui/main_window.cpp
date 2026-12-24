@@ -2336,6 +2336,52 @@ void MainWindow::buildUi() {
     auto* doubleBpm = makeTransportButton(QStringLiteral("\u00d72"), QStringLiteral("Double BPM"));
     bar->addWidget(halfBpm);
     bar->addWidget(doubleBpm);
+
+    // Tempo jogwheel: hold < or > to bend the master BPM smoothly (accelerating while held);
+    // releasing restores the BPM that was active before the press.
+    auto* jogDown = makeTransportButton(
+        QStringLiteral("<"),
+        QStringLiteral("Hold to slow down tempo (jogwheel) - release restores BPM"));
+    auto* jogUp = makeTransportButton(
+        QStringLiteral(">"),
+        QStringLiteral("Hold to speed up tempo (jogwheel) - release restores BPM"));
+    jogDown->setFixedWidth(26);
+    jogUp->setFixedWidth(26);
+    bar->addWidget(jogDown);
+    bar->addWidget(jogUp);
+    tempoJogTimer_ = new QTimer(this);
+    tempoJogTimer_->setInterval(30);
+    connect(tempoJogTimer_, &QTimer::timeout, this, [this] {
+        if (!bpmBox_ || tempoJogDirection_ == 0) return;
+        const double elapsed = static_cast<double>(tempoJogClock_.elapsed()) / 1000.0;
+        // BPM/sec accel: starts gentle, ramps with hold time, capped for control.
+        const double rate = 4.0 + std::min(elapsed, 3.0) * 14.0;
+        const double delta = tempoJogDirection_ * rate * 0.03;
+        const double next = std::clamp(bpmBox_->value() + delta, 20.0, 300.0);
+        if (std::fabs(next - bpmBox_->value()) > 1e-6)
+            bpmBox_->setValue(next);
+    });
+    auto startTempoJog = [this](int direction) {
+        if (!bpmBox_ || tempoJogDirection_ != 0) return;
+        tempoJogDirection_ = direction;
+        tempoJogSavedBpm_ = bpmBox_->value();
+        tempoJogClock_.restart();
+        tempoJogTimer_->start();
+    };
+    auto stopTempoJog = [this](int direction) {
+        if (tempoJogDirection_ != direction) return;
+        tempoJogTimer_->stop();
+        tempoJogDirection_ = 0;
+        if (bpmBox_) {
+            bpmBox_->setValue(tempoJogSavedBpm_);
+            setStatusNotice(
+                QStringLiteral("Tempo restored: %1 BPM").arg(bpmBox_->value(), 0, 'f', 1), 1.2);
+        }
+    };
+    connect(jogDown, &QToolButton::pressed, this, [startTempoJog] { startTempoJog(-1); });
+    connect(jogDown, &QToolButton::released, this, [stopTempoJog] { stopTempoJog(-1); });
+    connect(jogUp, &QToolButton::pressed, this, [startTempoJog] { startTempoJog(1); });
+    connect(jogUp, &QToolButton::released, this, [stopTempoJog] { stopTempoJog(1); });
     connect(halfBpm, &QToolButton::clicked, this, [this] {
         if (bpmBox_) bpmBox_->setValue(bpmBox_->value() * 0.5);
     });

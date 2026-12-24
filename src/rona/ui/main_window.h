@@ -447,7 +447,11 @@ private:
     double statusNoticeUntil_ = 0.0;
     QTimer* timer_ = nullptr;
     QTimer* inspectorRebuildTimer_ = nullptr;
+    QTimer* tempoJogTimer_ = nullptr;
     QElapsedTimer elapsed_;
+    QElapsedTimer tempoJogClock_;
+    double tempoJogSavedBpm_ = 120.0;
+    int tempoJogDirection_ = 0;
     double time_ = 0.0;
     double lastTick_ = 0.0;
     std::vector<std::optional<size_t>> errorColumn_;
