@@ -397,19 +397,31 @@ protected:
             const int nh = std::max(4, std::min(rowH_ - 2, velTop - ny - 1));
             const QRectF nRect(x0, ny, nw, nh);
 
-            QColor fill = isDrum ? ui::themedColor("#FF9F0A") : ui::themedColor("#53D8B2");
-            if (ghost) fill = ui::themedColor("#E5A93B");
-            fill = fill.darker(static_cast<int>(145 - n.velocity * 50));
-            if (sel) fill = ui::themedColor("#9CFFE0");
+            // Note colours: selected notes are solid white; unselected notes are a clearly
+            // readable light grey. Generated preview "ghost" notes keep their amber hint
+            // (still turning white while selected) so previews stay distinguishable.
+            QColor fill;
+            if (sel) {
+                fill = ui::themedColor("#FFFFFF");
+            } else if (ghost) {
+                fill = ui::themedColor("#E5A93B");
+                fill = fill.darker(static_cast<int>(145 - n.velocity * 50));
+            } else {
+                fill = ui::themedColor("#C6CBD2");
+                fill = fill.darker(
+                    100 + static_cast<int>(std::lround((1.0f - std::clamp(n.velocity, 0.0f, 1.0f)) * 16.0f)));
+            }
 
             if (ghost) {
                 QColor wash = fill;
-                wash.setAlpha(150);
+                wash.setAlpha(sel ? 235 : 150);
                 p.setBrush(wash);
-                p.setPen(QPen(ui::themedColor("#FFD479"), 1.6));
+                p.setPen(QPen(sel ? ui::themedColor("#FFFFFF") : ui::themedColor("#FFD479"),
+                              sel ? 1.5 : 1.6));
             } else {
                 p.setBrush(fill);
-                p.setPen(QPen(sel ? ui::themedColor("#FFFFFF") : ui::themedColor("#0B0E11"), sel ? 1.5 : 0.9));
+                p.setPen(QPen(sel ? ui::themedColor("#FFFFFF") : ui::themedColor("#0B0E11"),
+                              sel ? 1.5 : 0.9));
             }
             p.drawRoundedRect(nRect, isDrum ? 3.0 : 2.2, isDrum ? 3.0 : 2.2);
 
