@@ -83,6 +83,38 @@
 namespace rona::ui {
 namespace {
 
+/// Popup menu for editor toggles: clicking a checkable option toggles it but keeps the
+/// popup open so several options can be changed in one visit. Normal actions (Reset) and
+/// clicks outside still close the menu as usual.
+class StayOpenMenu : public QMenu {
+public:
+    explicit StayOpenMenu(QWidget* parent = nullptr) : QMenu(parent) {}
+
+protected:
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        QAction* action = actionAt(event->pos());
+        if (action && (!action->isEnabled() || action->isCheckable())) {
+            if (action->isEnabled()) action->trigger();
+            event->accept();
+            return;
+        }
+        QMenu::mouseReleaseEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
+            event->key() == Qt::Key_Space) {
+            QAction* action = activeAction();
+            if (action && action->isCheckable() && action->isEnabled()) {
+                action->trigger();
+                event->accept();
+                return;
+            }
+        }
+        QMenu::keyPressEvent(event);
+    }
+};
+
 constexpr int kCanvasWidth = 1500;
 constexpr int kCanvasHeight = 950;
 constexpr int kNodeWidth = 184;
@@ -2624,7 +2656,7 @@ private:
 
     void showOptionsMenu() {
         if (!optionsButton_) return;
-        QMenu menu(this);
+        StayOpenMenu menu(this);
         const QColor menuBg = ui::token("bg.menu");
         const QColor menuText = ui::token("text.primary");
         const QColor menuBorder = ui::token("border");
