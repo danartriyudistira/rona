@@ -1,4 +1,5 @@
 #include "rona/ui/preferences_dialog.h"
+#include "nodes/core/node_graph.h"
 
 #include <vector>
 #include <algorithm>
@@ -292,6 +293,20 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
     videoLayout->addLayout(videoForm);
 
+    enable3D_ = new QCheckBox(
+        QStringLiteral("Enable 3D Engine (Node Editor 3D modules)"), videoPage_);
+    enable3D_->setToolTip(QStringLiteral(
+        "Enable the standalone Direct3D 11 3D engine used by the 3D nodes. When disabled, "
+        "3D nodes are hidden from the Node Editor palette and render3d outputs transparent."));
+    videoLayout->addWidget(enable3D_);
+    auto* enable3DNote = new QLabel(
+        QStringLiteral("Disable to keep 3D rendering inactive on low-power machines. Existing "
+                       "graphs with 3D nodes still open safely until re-enabled."),
+        videoPage_);
+    enable3DNote->setWordWrap(true);
+    ui::applyStoredStyle(enable3DNote, QStringLiteral("color:#6E6E73;font-size:10px;"));
+    videoLayout->addWidget(enable3DNote);
+
     spoutStatus_ = new QLabel(videoPage_);
     spoutStatus_->setWordWrap(true);
     ui::applyStoredStyle(spoutStatus_, QStringLiteral("color:#80FFD2;font-size:11px;"));
@@ -338,6 +353,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     refreshDevices();
     if (spoutEnabled_) {
         const auto& videoPrefs = Preferences::instance().video;
+        if (enable3D_) enable3D_->setChecked(videoPrefs.enable3D);
         spoutEnabled_->setChecked(videoPrefs.spoutEnabled);
         spoutName_->setText(QString::fromStdString(videoPrefs.spoutSenderName));
         spoutName_->setEnabled(videoPrefs.spoutEnabled);
@@ -544,6 +560,10 @@ void PreferencesDialog::refreshSpoutStatus() {
 bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
     if (spoutEnabled_) {
+        if (enable3D_) {
+            preferences.video.enable3D = enable3D_->isChecked();
+            rona::core::setEngine3DEnabled(preferences.video.enable3D);
+        }
         preferences.video.spoutEnabled = spoutEnabled_->isChecked();
         const QString name = spoutName_->text().trimmed();
         preferences.video.spoutSenderName =

@@ -171,6 +171,11 @@ QString portLabel(core::NodePortType type) {
         case core::NodePortType::Texture: return QStringLiteral("video");
         case core::NodePortType::Audio: return QStringLiteral("audio");
         case core::NodePortType::Midi: return QStringLiteral("midi");
+        case core::NodePortType::Mesh: return QStringLiteral("mesh");
+        case core::NodePortType::Material: return QStringLiteral("material");
+        case core::NodePortType::Geometry: return QStringLiteral("geometry");
+        case core::NodePortType::Camera: return QStringLiteral("camera");
+        case core::NodePortType::Light: return QStringLiteral("light");
         case core::NodePortType::Float:
         default: return QStringLiteral("float");
     }
@@ -183,6 +188,11 @@ QColor portColor(core::NodePortType type) {
         case core::NodePortType::Texture: return QColor("#2EE59D");
         case core::NodePortType::Audio: return QColor("#FFB020");
         case core::NodePortType::Midi: return QColor("#D07CFF");
+        case core::NodePortType::Mesh: return QColor("#FF8FB8");
+        case core::NodePortType::Material: return QColor("#FFB86B");
+        case core::NodePortType::Geometry: return QColor("#5CE1FF");
+        case core::NodePortType::Camera: return QColor("#9AA7FF");
+        case core::NodePortType::Light: return QColor("#FFE66B");
         case core::NodePortType::Float:
         default: return QColor("#AEB8C4");
     }
@@ -196,6 +206,7 @@ QColor categoryColor(core::NodeCategory category) {
     switch (category) {
         case core::NodeCategory::VisualSource: return QColor("#FF8A3D");
         case core::NodeCategory::VisualEffect: return QColor("#FFD23D");
+        case core::NodeCategory::Visual3D: return QColor("#FF5C8A");
         case core::NodeCategory::AudioInstrument: return QColor("#3DA5FF");
         case core::NodeCategory::AudioEffect: return QColor("#2EE59D");
         case core::NodeCategory::Utility: return QColor("#AEB8C4");
@@ -208,6 +219,7 @@ QString categoryTitle(core::NodeCategory category) {
     switch (category) {
         case core::NodeCategory::VisualSource: return QStringLiteral("Visual Source");
         case core::NodeCategory::VisualEffect: return QStringLiteral("Visual FX");
+        case core::NodeCategory::Visual3D: return QStringLiteral("3D");
         case core::NodeCategory::AudioInstrument: return QStringLiteral("Audio Instrument");
         case core::NodeCategory::AudioEffect: return QStringLiteral("Audio FX");
         case core::NodeCategory::Utility: return QStringLiteral("Utility");
@@ -231,8 +243,9 @@ QIcon categoryDot(core::NodeCategory category) {
 
 constexpr core::NodeCategory kCategoryOrder[] = {
     core::NodeCategory::VisualSource,    core::NodeCategory::VisualEffect,
-    core::NodeCategory::AudioInstrument, core::NodeCategory::AudioEffect,
-    core::NodeCategory::Utility,         core::NodeCategory::Midi};
+    core::NodeCategory::Visual3D,        core::NodeCategory::AudioInstrument,
+    core::NodeCategory::AudioEffect,     core::NodeCategory::Utility,
+    core::NodeCategory::Midi};
 
 QString readableOn(const QString& color) {
     const QColor parsed(color);
@@ -5949,6 +5962,69 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         {"Afro House Groove Bassline (AV)", "bassline_generator", "afro_house"},
         {"Hard Dance Drive Bassline (AV)", "bassline_generator", "hard_dance"},
     };
+    // Node-driven basic 3D scene using the standalone 3D engine modules:
+    // sphere -> geo3d -> render3d (with material, camera, directional light) -> output -> blend.
+    // A generated checker texture feeds the material so the workflow exercises the full graph.
+    tplMenu->addAction(QStringLiteral("Basic 3D Scene (PBR Lite + Blend)"), this, [this] {
+        core::NodeGraph g;
+        g.version = 1;
+        auto add = [&g](const char* type, float x, float y, const char* name) -> uint32_t {
+            const core::NodeTypeSpec* spec = core::findNodeType(type);
+            if (!spec) return 0;
+            core::NodeGraphNode n;
+            n.id = g.nextNodeId();
+            n.type = type;
+            n.x = x;
+            n.y = y;
+            n.params = core::defaultParams(*spec);
+            g.nodes.push_back(std::move(n));
+            return g.nodes.back().id;
+        };
+        const uint32_t mesh = add("mesh_primitive", 40.0f, 60.0f, "Sphere");
+        const uint32_t checker = add("checker", 40.0f, 240.0f, "Texture");
+        const uint32_t material = add("material3d", 300.0f, 240.0f, "Material");
+        const uint32_t geo = add("geo3d", 600.0f, 100.0f, "Geometry");
+        const uint32_t camera = add("camera3d", 600.0f, 320.0f, "Camera");
+        const uint32_t light = add("light3d", 600.0f, 520.0f, "Light");
+        const uint32_t render = add("render3d", 900.0f, 160.0f, "Render 3D");
+        const uint32_t blend = add("blend", 1180.0f, 180.0f, "Blend");
+        const uint32_t output = add("output", 1460.0f, 200.0f, "Output");
+        if (!mesh || !checker || !material || !geo || !camera || !light || !render || !blend ||
+            !output)
+            return;
+        auto setParam = [&g](uint32_t id, const char* key, const core::json& value) {
+            if (core::NodeGraphNode* node = g.findNode(id)) node->params[key] = value;
+        };
+        setParam(mesh, "shape", std::string("sphere"));
+        setParam(mesh, "size", 1.6f);
+        setParam(material, "color", std::string("#E6ECF2"));
+        setParam(material, "metallic", 0.35f);
+        setParam(material, "roughness", 0.32f);
+        setParam(geo, "pos_x", 0.0f);
+        setParam(geo, "pos_y", 0.15f);
+        setParam(geo, "pos_z", 0.0f);
+        setParam(camera, "pos_z", 4.5f);
+        setParam(camera, "fov", 40.0f);
+        setParam(light, "type", std::string("directional"));
+        setParam(light, "intensity", 2.2f);
+        setParam(render, "clear_alpha", 0.0f);
+        setParam(render, "ambient", 0.18f);
+        g.cables = {
+            core::NodeGraphCable{checker, "out", material, "texture"},
+            core::NodeGraphCable{mesh, "out", geo, "mesh"},
+            core::NodeGraphCable{material, "out", geo, "material"},
+            core::NodeGraphCable{geo, "out", render, "geo1"},
+            core::NodeGraphCable{camera, "out", render, "camera"},
+            core::NodeGraphCable{light, "out", render, "light1"},
+            core::NodeGraphCable{render, "out", blend, "a"},
+            core::NodeGraphCable{blend, "out", output, "in"},
+        };
+        canvas_->applyGraphContent(g);
+        canvas_->frameAllNodes();
+        canvas_->notify();
+        refreshNodePanel();
+    });
+    tplMenu->addSeparator();
     for (size_t s = 0; s < sizeof(kStarters) / sizeof(kStarters[0]); ++s) {
         if (s == 5 || s == 10) tplMenu->addSeparator();
         const StarterDef& sd = kStarters[s];

@@ -1,0 +1,110 @@
+#pragma once
+
+// Standalone lightweight Direct3D 11 3D renderer used by the RONA Node Editor 3D modules.
+// This module intentionally has no Qt, OBS or NodeGraph dependency so the 3D engine remains
+// an independent, testable subsystem that can be enabled or disabled as a whole.
+
+#include <cstdint>
+#include <vector>
+
+namespace rona::engine3d {
+
+struct Color {
+    float r = 1.0f;
+    float g = 1.0f;
+    float b = 1.0f;
+    float a = 1.0f;
+};
+
+enum class MeshShape : int {
+    Box = 0,
+    Sphere = 1,
+    Torus = 2,
+    Plane = 3,
+    Cylinder = 4,
+};
+
+struct MeshDesc {
+    MeshShape shape = MeshShape::Sphere;
+    float size = 1.0f;
+    int segments = 24;
+    int rings = 12;
+};
+
+/// RGBA/BGRA texture uploaded to the 3D material. `bgra` points to tightly packed BGRA8
+/// bytes (the in-memory layout of QImage::Format_ARGB32_Premultiplied on little-endian).
+struct TextureDesc {
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    const uint8_t* bgra = nullptr;
+};
+
+struct MaterialDesc {
+    Color baseColor{0.82f, 0.85f, 0.90f, 1.0f};
+    float metallic = 0.1f;
+    float roughness = 0.45f;
+    float emission = 0.0f;
+    float opacity = 1.0f;
+    bool unlit = false;
+    bool useTexture = true;
+    TextureDesc texture{};
+};
+
+struct GeometryDesc {
+    MeshDesc mesh{};
+    MaterialDesc material{};
+    float position[3] = {0.0f, 0.0f, 0.0f};
+    float rotationDeg[3] = {0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+};
+
+enum class LightType : int {
+    Directional = 0,
+    Point = 1,
+    Spot = 2,
+    Ambient = 3,
+};
+
+struct LightDesc {
+    LightType type = LightType::Directional;
+    Color color{1.0f, 1.0f, 1.0f, 1.0f};
+    float intensity = 1.5f;
+    float position[3] = {3.0f, 4.0f, 4.0f};
+    float direction[3] = {-0.35f, -1.0f, -0.45f};
+    float range = 12.0f;
+    float coneInnerDeg = 24.0f;
+    float coneOuterDeg = 40.0f;
+};
+
+struct CameraDesc {
+    float position[3] = {0.0f, 0.0f, 4.0f};
+    float target[3] = {0.0f, 0.0f, 0.0f};
+    float fovDeg = 45.0f;
+    float nearZ = 0.1f;
+    float farZ = 100.0f;
+};
+
+struct RenderRequest {
+    int width = 1280;
+    int height = 720;
+    float internalScale = 1.0f;
+    Color clearColor{0.0f, 0.0f, 0.0f, 0.0f};
+    float ambient = 0.15f;
+    float exposure = 1.0f;
+    CameraDesc camera{};
+    std::vector<GeometryDesc> geometries;
+    /// Up to four direct lights; Ambient lights fold into the ambient term.
+    std::vector<LightDesc> lights;
+};
+
+/// Renders the scene off-screen with the standalone D3D11 device and returns tightly packed
+/// premultiplied BGRA8 pixels usable as QImage::Format_ARGB32_Premultiplied. Returns false
+/// when the engine is unavailable (e.g. no D3D11 device). Must be called from one thread.
+bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
+            int& outHeight);
+
+/// Releases every cached D3D11 resource (device, shaders, mesh buffers, textures).
+void shutdown();
+
+} // namespace rona::engine3d

@@ -1,0 +1,935 @@
+#include "engine3d.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <unordered_map>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+#endif
+
+namespace rona::engine3d {
+namespace {
+
+struct Vertex {
+    float x, y, z;
+    float nx, ny, nz;
+    float u, v;
+};
+
+struct MeshData {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
+struct Vec3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+
+Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 operator*(const Vec3& a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+Vec3 normalize(const Vec3& v) {
+    const float len = std::sqrt(dot(v, v));
+    if (len < 1e-8f) return {0.0f, 0.0f, 0.0f};
+    return {v.x / len, v.y / len, v.z / len};
+}
+
+struct Mat4 {
+    float m[4][4]{};
+};
+
+Mat4 identity() {
+    Mat4 r;
+    r.m[0][0] = r.m[1][1] = r.m[2][2] = r.m[3][3] = 1.0f;
+    return r;
+}
+
+Mat4 multiply(const Mat4& a, const Mat4& b) {
+    Mat4 r;
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) sum += a.m[i][k] * b.m[k][j];
+            r.m[i][j] = sum;
+        }
+    return r;
+}
+
+Mat4 translation(float x, float y, float z) {
+    Mat4 r = identity();
+    r.m[3][0] = x;
+    r.m[3][1] = y;
+    r.m[3][2] = z;
+    return r;
+}
+
+Mat4 scaling(float s) {
+    Mat4 r = identity();
+    r.m[0][0] = r.m[1][1] = r.m[2][2] = s;
+    return r;
+}
+
+Mat4 rotationX(float deg) {
+    const float a = deg * 0.01745329252f;
+    const float c = std::cos(a), s = std::sin(a);
+    Mat4 r = identity();
+    r.m[1][1] = c; r.m[1][2] = s;
+    r.m[2][1] = -s; r.m[2][2] = c;
+    return r;
+}
+
+Mat4 rotationY(float deg) {
+    const float a = deg * 0.01745329252f;
+    const float c = std::cos(a), s = std::sin(a);
+    Mat4 r = identity();
+    r.m[0][0] = c; r.m[0][2] = s;
+    r.m[2][0] = -s; r.m[2][2] = c;
+    return r;
+}
+
+Mat4 rotationZ(float deg) {
+    const float a = deg * 0.01745329252f;
+    const float c = std::cos(a), s = std::sin(a);
+    Mat4 r = identity();
+    r.m[0][0] = c; r.m[0][1] = s;
+    r.m[1][0] = -s; r.m[1][1] = c;
+    return r;
+}
+
+Mat4 lookAtRH(const Vec3& eye, const Vec3& target, const Vec3& up) {
+    Vec3 f = normalize(target - eye);
+    if (dot(f, f) < 1e-8f) f = {0.0f, 0.0f, -1.0f};
+    Vec3 s = normalize(cross(f, up));
+    if (dot(s, s) < 1e-8f) s = normalize(cross(f, Vec3{0.0f, 0.0f, 1.0f}));
+    Vec3 u = cross(s, f);
+    Mat4 r;
+    r.m[0][0] = s.x; r.m[0][1] = u.x; r.m[0][2] = -f.x;
+    r.m[1][0] = s.y; r.m[1][1] = u.y; r.m[1][2] = -f.y;
+    r.m[2][0] = s.z; r.m[2][1] = u.z; r.m[2][2] = -f.z;
+    r.m[3][0] = -dot(s, eye);
+    r.m[3][1] = -dot(u, eye);
+    r.m[3][2] = dot(f, eye);
+    r.m[3][3] = 1.0f;
+    return r;
+}
+
+Mat4 perspectiveRH(float fovDeg, float aspect, float nearZ, float farZ) {
+    const float f = 1.0f / std::tan(std::clamp(fovDeg, 5.0f, 150.0f) * 0.5f * 0.01745329252f);
+    const float a = std::max(0.01f, aspect);
+    const float n = std::max(0.001f, nearZ);
+    const float fa = std::max(n + 0.01f, farZ);
+    Mat4 r;
+    r.m[0][0] = f / a;
+    r.m[1][1] = f;
+    r.m[2][2] = fa / (n - fa);
+    r.m[2][3] = -1.0f;
+    r.m[3][2] = (n * fa) / (n - fa);
+    return r;
+}
+
+MeshData makeBox() {
+    MeshData m;
+    const float h = 0.5f;
+    auto face = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n) {
+        const uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        const Vec3 pts[4] = {a, b, c, d};
+        const float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+        for (int i = 0; i < 4; ++i)
+            m.vertices.push_back({pts[i].x, pts[i].y, pts[i].z, n.x, n.y, n.z, uvs[i][0], uvs[i][1]});
+        const uint32_t idx[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
+        m.indices.insert(m.indices.end(), idx, idx + 6);
+    };
+    face({h, -h, -h}, {h, h, -h}, {h, h, h}, {h, -h, h}, {1, 0, 0});
+    face({-h, -h, h}, {-h, h, h}, {-h, h, -h}, {-h, -h, -h}, {-1, 0, 0});
+    face({-h, h, -h}, {-h, h, h}, {h, h, h}, {h, h, -h}, {0, 1, 0});
+    face({-h, -h, h}, {-h, -h, -h}, {h, -h, -h}, {h, -h, h}, {0, -1, 0});
+    face({-h, -h, h}, {h, -h, h}, {h, h, h}, {-h, h, h}, {0, 0, 1});
+    face({h, -h, -h}, {-h, -h, -h}, {-h, h, -h}, {h, h, -h}, {0, 0, -1});
+    return m;
+}
+
+MeshData makeSphere(int segments, int rings) {
+    MeshData m;
+    segments = std::clamp(segments, 3, 96);
+    rings = std::clamp(rings, 2, 48);
+    const float radius = 0.5f;
+    for (int i = 0; i <= rings; ++i) {
+        const float v = static_cast<float>(i) / rings;
+        const float theta = v * 3.14159265359f;
+        const float y = std::cos(theta);
+        const float r = std::sin(theta);
+        for (int j = 0; j <= segments; ++j) {
+            const float u = static_cast<float>(j) / segments;
+            const float phi = u * 6.28318530718f;
+            const float x = r * std::cos(phi);
+            const float z = r * std::sin(phi);
+            const Vec3 n = normalize({x, y, z});
+            m.vertices.push_back(
+                {x * radius, y * radius, z * radius, n.x, n.y, n.z, u, 1.0f - v});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(segments + 1);
+    for (int i = 0; i < rings; ++i) {
+        for (int j = 0; j < segments; ++j) {
+            const uint32_t a = static_cast<uint32_t>(i) * stride + static_cast<uint32_t>(j);
+            const uint32_t b = a + stride;
+            m.indices.push_back(a);
+            m.indices.push_back(b);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(b);
+            m.indices.push_back(b + 1);
+        }
+    }
+    return m;
+}
+
+MeshData makeTorus(int segments, int rings) {
+    MeshData m;
+    segments = std::clamp(segments, 6, 96);
+    rings = std::clamp(rings, 4, 48);
+    const float R = 0.34f;
+    const float r = 0.16f;
+    for (int i = 0; i <= segments; ++i) {
+        const float u = static_cast<float>(i) / segments * 6.28318530718f;
+        const float cu = std::cos(u), su = std::sin(u);
+        for (int j = 0; j <= rings; ++j) {
+            const float v = static_cast<float>(j) / rings * 6.28318530718f;
+            const float cv = std::cos(v), sv = std::sin(v);
+            const Vec3 normal = normalize({cu * cv, sv, su * cv});
+            const Vec3 center = {cu * R, 0.0f, su * R};
+            const Vec3 pos = center + normal * r;
+            m.vertices.push_back({pos.x, pos.y, pos.z, normal.x, normal.y, normal.z,
+                                  static_cast<float>(i) / segments,
+                                  static_cast<float>(j) / rings});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(rings + 1);
+    for (int i = 0; i < segments; ++i) {
+        for (int j = 0; j < rings; ++j) {
+            const uint32_t a = static_cast<uint32_t>(i) * stride + static_cast<uint32_t>(j);
+            const uint32_t b = a + stride;
+            m.indices.push_back(a);
+            m.indices.push_back(b);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(b);
+            m.indices.push_back(b + 1);
+        }
+    }
+    return m;
+}
+
+MeshData makePlane() {
+    MeshData m;
+    const float h = 0.5f;
+    const Vec3 n = {0.0f, 1.0f, 0.0f};
+    m.vertices.push_back({-h, 0.0f, -h, n.x, n.y, n.z, 0.0f, 1.0f});
+    m.vertices.push_back({h, 0.0f, -h, n.x, n.y, n.z, 1.0f, 1.0f});
+    m.vertices.push_back({h, 0.0f, h, n.x, n.y, n.z, 1.0f, 0.0f});
+    m.vertices.push_back({-h, 0.0f, h, n.x, n.y, n.z, 0.0f, 0.0f});
+    const uint32_t idx[6] = {0, 1, 2, 0, 2, 3};
+    m.indices.insert(m.indices.end(), idx, idx + 6);
+    return m;
+}
+
+MeshData makeCylinder(int segments, int /*rings*/) {
+    MeshData m;
+    segments = std::clamp(segments, 3, 96);
+    const float r = 0.5f;
+    const float h = 0.5f;
+    // Side wall.
+    for (int i = 0; i <= segments; ++i) {
+        const float u = static_cast<float>(i) / segments;
+        const float phi = u * 6.28318530718f;
+        const float cx = std::cos(phi), cz = std::sin(phi);
+        m.vertices.push_back({cx * r, -h, cz * r, cx, 0.0f, cz, u, 1.0f});
+        m.vertices.push_back({cx * r, h, cz * r, cx, 0.0f, cz, u, 0.0f});
+    }
+    for (int i = 0; i < segments; ++i) {
+        const uint32_t a = static_cast<uint32_t>(i * 2);
+        const uint32_t b = a + 1;
+        const uint32_t c = a + 2;
+        const uint32_t d = a + 3;
+        m.indices.push_back(a);
+        m.indices.push_back(c);
+        m.indices.push_back(b);
+        m.indices.push_back(b);
+        m.indices.push_back(c);
+        m.indices.push_back(d);
+    }
+    // Top cap.
+    const uint32_t topBase = static_cast<uint32_t>(m.vertices.size());
+    m.vertices.push_back({0.0f, h, 0.0f, 0.0f, 1.0f, 0.0f, 0.5f, 0.5f});
+    for (int i = 0; i <= segments; ++i) {
+        const float phi = static_cast<float>(i) / segments * 6.28318530718f;
+        m.vertices.push_back({std::cos(phi) * r, h, std::sin(phi) * r, 0.0f, 1.0f, 0.0f,
+                              0.5f + std::cos(phi) * 0.5f, 0.5f + std::sin(phi) * 0.5f});
+    }
+    for (int i = 0; i < segments; ++i) {
+        m.indices.push_back(topBase);
+        m.indices.push_back(topBase + 1 + static_cast<uint32_t>(i));
+        m.indices.push_back(topBase + 2 + static_cast<uint32_t>(i));
+    }
+    // Bottom cap.
+    const uint32_t botBase = static_cast<uint32_t>(m.vertices.size());
+    m.vertices.push_back({0.0f, -h, 0.0f, 0.0f, -1.0f, 0.0f, 0.5f, 0.5f});
+    for (int i = 0; i <= segments; ++i) {
+        const float phi = static_cast<float>(i) / segments * 6.28318530718f;
+        m.vertices.push_back({std::cos(phi) * r, -h, std::sin(phi) * r, 0.0f, -1.0f, 0.0f,
+                              0.5f + std::cos(phi) * 0.5f, 0.5f - std::sin(phi) * 0.5f});
+    }
+    for (int i = 0; i < segments; ++i) {
+        m.indices.push_back(botBase);
+        m.indices.push_back(botBase + 2 + static_cast<uint32_t>(i));
+        m.indices.push_back(botBase + 1 + static_cast<uint32_t>(i));
+    }
+    return m;
+}
+
+MeshData makeMesh(const MeshDesc& desc) {
+    switch (desc.shape) {
+        case MeshShape::Box: return makeBox();
+        case MeshShape::Sphere: return makeSphere(desc.segments, desc.rings);
+        case MeshShape::Torus: return makeTorus(desc.segments, desc.rings);
+        case MeshShape::Plane: return makePlane();
+        case MeshShape::Cylinder: return makeCylinder(desc.segments, desc.rings);
+    }
+    return makeSphere(desc.segments, desc.rings);
+}
+
+uint64_t meshKey(const MeshDesc& d) {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    };
+    mix(static_cast<uint64_t>(d.shape));
+    mix(static_cast<uint64_t>(std::clamp(d.segments, 3, 96)));
+    mix(static_cast<uint64_t>(std::clamp(d.rings, 2, 48)));
+    return h;
+}
+
+#if defined(_WIN32)
+
+struct alignas(16) CBData {
+    float world[16];
+    float viewProj[16];
+    float baseColor[4];
+    float emissive[4];
+    float matParams[4]; // metallic, roughness, opacity, unlit
+    float cameraPos[4];
+    float ambient[4];
+    float frameParams[4]; // exposure, lightCount, useTexture, unused
+    float lightPosType[4][4];
+    float lightDirRange[4][4];
+    float lightColorIntensity[4][4];
+    float lightCone[4][4];
+};
+
+static_assert(sizeof(CBData) % 16 == 0, "CBData must stay 16-byte aligned");
+
+const char* kShaderSource = R"(
+cbuffer CB : register(b0) {
+    row_major float4x4 World;
+    row_major float4x4 ViewProj;
+    float4 BaseColor;
+    float4 Emissive;
+    float4 MatParams;
+    float4 CameraPos;
+    float4 Ambient;
+    float4 FrameParams;
+    float4 LightPosType[4];
+    float4 LightDirRange[4];
+    float4 LightColorIntensity[4];
+    float4 LightCone[4];
+};
+
+Texture2D albedoTex : register(t0);
+SamplerState samp : register(s0);
+
+struct VSIn {
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+    float2 uv : TEXCOORD0;
+};
+
+struct VSOut {
+    float4 pos : SV_POSITION;
+    float3 wpos : TEXCOORD0;
+    float3 nrm : TEXCOORD1;
+    float2 uv : TEXCOORD2;
+};
+
+VSOut VS(VSIn v) {
+    VSOut o;
+    float4 wp = mul(float4(v.pos, 1.0), World);
+    o.pos = mul(wp, ViewProj);
+    o.wpos = wp.xyz;
+    o.nrm = mul(float4(v.nrm, 0.0), World).xyz;
+    o.uv = v.uv;
+    return o;
+}
+
+float4 PS(VSOut i) : SV_TARGET {
+    float3 base = BaseColor.rgb;
+    float alpha = BaseColor.a * MatParams.z;
+    if (FrameParams.z > 0.5) {
+        float4 t = albedoTex.Sample(samp, i.uv);
+        if (t.a > 0.001) base *= (t.rgb / t.a);
+        alpha *= t.a;
+    }
+    alpha = saturate(alpha);
+    base = pow(max(base, 0.0001), 2.2);
+    if (MatParams.w > 0.5) {
+        float3 unlit = pow(saturate(base), 1.0);
+        unlit = pow(max(unlit, 0.0), 1.0 / 2.2);
+        return float4(unlit.b * alpha, unlit.g * alpha, unlit.r * alpha, alpha);
+    }
+    float3 V = normalize(CameraPos.xyz - i.wpos);
+    float3 N = normalize(i.nrm);
+    float metallic = saturate(MatParams.x);
+    float rough = clamp(MatParams.y, 0.04, 1.0);
+    float3 diffuseColor = base * (1.0 - metallic);
+    float3 F0 = lerp(float3(0.04, 0.04, 0.04), base, metallic);
+    float3 Lo = float3(0.0, 0.0, 0.0);
+    const int count = (int)(FrameParams.y + 0.5);
+    for (int li = 0; li < 4; ++li) {
+        if (li >= count) break;
+        int type = (int)(LightPosType[li].w + 0.5);
+        float3 L = float3(0.0, 1.0, 0.0);
+        float atten = 1.0;
+        if (type == 0) {
+            L = normalize(-LightDirRange[li].xyz);
+        } else if (type == 1 || type == 2) {
+            float3 toLight = LightPosType[li].xyz - i.wpos;
+            float dist = length(toLight);
+            L = toLight / max(dist, 0.0001);
+            float range = max(LightDirRange[li].w, 0.01);
+            float x = saturate(dist / range);
+            atten = (1.0 - x * x);
+            atten *= atten;
+            if (type == 2) {
+                float cosOuter = LightCone[li].x;
+                float cosInner = LightCone[li].y;
+                float cd = dot(-L, normalize(LightDirRange[li].xyz));
+                atten *= smoothstep(cosOuter, cosInner, cd);
+            }
+        } else {
+            continue;
+        }
+        float3 radiance = LightColorIntensity[li].rgb * LightColorIntensity[li].a * atten;
+        float NdotL = saturate(dot(N, L));
+        if (NdotL <= 0.0) continue;
+        float3 H = normalize(V + L);
+        float NdotV = max(dot(N, V), 0.001);
+        float NdotH = saturate(dot(N, H));
+        float VdotH = saturate(dot(V, H));
+        float a = rough * rough;
+        float a2 = a * a;
+        float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+        float D = a2 / max(3.14159265 * denom * denom, 0.0001);
+        float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+        float G = (NdotV / (NdotV * (1.0 - k) + k)) *
+                  (NdotL / (NdotL * (1.0 - k) + k));
+        float3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+        float3 spec = D * G * F / max(4.0 * NdotV * NdotL, 0.001);
+        float3 diff = diffuseColor / 3.14159265;
+        Lo += (diff + spec) * radiance * NdotL;
+    }
+    float3 ambient = base * Ambient.rgb;
+    float3 color = ambient + Lo + Emissive.rgb * base;
+    color = saturate(color * FrameParams.x);
+    color = pow(color, 1.0 / 2.2);
+    return float4(color.b * alpha, color.g * alpha, color.r * alpha, alpha);
+}
+
+)";
+
+struct MeshGpu {
+    ID3D11Buffer* vb = nullptr;
+    ID3D11Buffer* ib = nullptr;
+    UINT indexCount = 0;
+    ~MeshGpu() = default;
+};
+
+struct EngineState {
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11InputLayout* layout = nullptr;
+    ID3D11Buffer* cb = nullptr;
+    ID3D11RasterizerState* raster = nullptr;
+    ID3D11DepthStencilState* depthState = nullptr;
+    ID3D11BlendState* blend = nullptr;
+    ID3D11SamplerState* sampler = nullptr;
+    ID3D11Texture2D* whiteTex = nullptr;
+    ID3D11ShaderResourceView* whiteSrv = nullptr;
+    ID3D11Texture2D* rt = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11Texture2D* ds = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    ID3D11Texture2D* staging = nullptr;
+    int rtW = 0;
+    int rtH = 0;
+    std::unordered_map<uint64_t, MeshGpu> meshes;
+
+    bool createDevice() {
+        if (dev) return true;
+        D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                                      D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+        D3D_FEATURE_LEVEL chosen{};
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                       D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4,
+                                       D3D11_SDK_VERSION, &dev, &chosen, &ctx);
+        if (FAILED(hr) || !dev) {
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4,
+                                   D3D11_SDK_VERSION, &dev, &chosen, &ctx);
+        }
+        if (FAILED(hr) || !dev || !ctx) {
+            std::fprintf(stderr, "rona-3d: D3D11 device creation failed (0x%08lx)\n",
+                         static_cast<unsigned long>(hr));
+            dev = nullptr;
+            ctx = nullptr;
+            return false;
+        }
+
+        ID3DBlob* vsBlob = nullptr;
+        ID3DBlob* psBlob = nullptr;
+        ID3DBlob* err = nullptr;
+        hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "rona3d.hlsl", nullptr,
+                        nullptr, "VS", "vs_5_0", 0, 0, &vsBlob, &err);
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "rona-3d: VS compile failed: %s\n",
+                         err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+            if (err) err->Release();
+            release();
+            return false;
+        }
+        if (err) { err->Release(); err = nullptr; }
+        hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "rona3d.hlsl", nullptr,
+                        nullptr, "PS", "ps_5_0", 0, 0, &psBlob, &err);
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "rona-3d: PS compile failed: %s\n",
+                         err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+            if (err) err->Release();
+            if (vsBlob) vsBlob->Release();
+            release();
+            return false;
+        }
+        if (err) { err->Release(); err = nullptr; }
+        hr = dev->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs);
+        if (SUCCEEDED(hr))
+            hr = dev->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps);
+        if (SUCCEEDED(hr)) {
+            D3D11_INPUT_ELEMENT_DESC elems[] = {
+                {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            };
+            hr = dev->CreateInputLayout(elems, 3, vsBlob->GetBufferPointer(),
+                                        vsBlob->GetBufferSize(), &layout);
+        }
+        vsBlob->Release();
+        psBlob->Release();
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "rona-3d: shader/input-layout creation failed\n");
+            release();
+            return false;
+        }
+
+        D3D11_BUFFER_DESC cbd{};
+        cbd.ByteWidth = sizeof(CBData);
+        cbd.Usage = D3D11_USAGE_DEFAULT;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(dev->CreateBuffer(&cbd, nullptr, &cb))) { release(); return false; }
+
+        D3D11_RASTERIZER_DESC rd{};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        if (FAILED(dev->CreateRasterizerState(&rd, &raster))) { release(); return false; }
+
+        D3D11_DEPTH_STENCIL_DESC dd{};
+        dd.DepthEnable = TRUE;
+        dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        if (FAILED(dev->CreateDepthStencilState(&dd, &depthState))) { release(); return false; }
+
+        D3D11_BLEND_DESC bd{};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(dev->CreateBlendState(&bd, &blend))) { release(); return false; }
+
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(dev->CreateSamplerState(&sd, &sampler))) { release(); return false; }
+
+        const uint32_t white = 0xFFFFFFFFu;
+        D3D11_TEXTURE2D_DESC wd{};
+        wd.Width = wd.Height = 1;
+        wd.MipLevels = wd.ArraySize = 1;
+        wd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        wd.SampleDesc.Count = 1;
+        wd.Usage = D3D11_USAGE_IMMUTABLE;
+        wd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA winit{};
+        winit.pSysMem = &white;
+        winit.SysMemPitch = 4;
+        if (FAILED(dev->CreateTexture2D(&wd, &winit, &whiteTex))) { release(); return false; }
+        if (FAILED(dev->CreateShaderResourceView(whiteTex, nullptr, &whiteSrv))) {
+            release();
+            return false;
+        }
+        return true;
+    }
+
+    void releaseTarget() {
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        if (rt) { rt->Release(); rt = nullptr; }
+        if (dsv) { dsv->Release(); dsv = nullptr; }
+        if (ds) { ds->Release(); ds = nullptr; }
+        if (staging) { staging->Release(); staging = nullptr; }
+        rtW = rtH = 0;
+    }
+
+    bool ensureTarget(int w, int h) {
+        if (rt && rtW == w && rtH == h) return true;
+        releaseTarget();
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = static_cast<UINT>(w);
+        td.Height = static_cast<UINT>(h);
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) return false;
+        if (FAILED(dev->CreateRenderTargetView(rt, nullptr, &rtv))) return false;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        D3D11_TEXTURE2D_DESC dd = td;
+        dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        if (FAILED(dev->CreateTexture2D(&dd, nullptr, &ds))) return false;
+        if (FAILED(dev->CreateDepthStencilView(ds, nullptr, &dsv))) return false;
+        D3D11_TEXTURE2D_DESC sdsc = td;
+        sdsc.BindFlags = 0;
+        sdsc.Usage = D3D11_USAGE_STAGING;
+        sdsc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(dev->CreateTexture2D(&sdsc, nullptr, &staging))) return false;
+        rtW = w;
+        rtH = h;
+        return true;
+    }
+
+    MeshGpu* getMesh(const MeshDesc& desc) {
+        const uint64_t key = meshKey(desc);
+        auto it = meshes.find(key);
+        if (it != meshes.end()) return &it->second;
+        MeshData data = makeMesh(desc);
+        if (data.vertices.empty() || data.indices.empty()) return nullptr;
+        D3D11_BUFFER_DESC vbd{};
+        vbd.ByteWidth = static_cast<UINT>(data.vertices.size() * sizeof(Vertex));
+        vbd.Usage = D3D11_USAGE_IMMUTABLE;
+        vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA vinit{};
+        vinit.pSysMem = data.vertices.data();
+        MeshGpu gpu;
+        if (FAILED(dev->CreateBuffer(&vbd, &vinit, &gpu.vb))) return nullptr;
+        D3D11_BUFFER_DESC ibd{};
+        ibd.ByteWidth = static_cast<UINT>(data.indices.size() * sizeof(uint32_t));
+        ibd.Usage = D3D11_USAGE_IMMUTABLE;
+        ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA iinit{};
+        iinit.pSysMem = data.indices.data();
+        if (FAILED(dev->CreateBuffer(&ibd, &iinit, &gpu.ib))) {
+            gpu.vb->Release();
+            return nullptr;
+        }
+        gpu.indexCount = static_cast<UINT>(data.indices.size());
+        return &meshes.emplace(key, gpu).first->second;
+    }
+
+    void release() {
+        releaseTarget();
+        for (auto& [key, mesh] : meshes) {
+            if (mesh.vb) mesh.vb->Release();
+            if (mesh.ib) mesh.ib->Release();
+        }
+        meshes.clear();
+        if (whiteSrv) { whiteSrv->Release(); whiteSrv = nullptr; }
+        if (whiteTex) { whiteTex->Release(); whiteTex = nullptr; }
+        if (sampler) { sampler->Release(); sampler = nullptr; }
+        if (blend) { blend->Release(); blend = nullptr; }
+        if (depthState) { depthState->Release(); depthState = nullptr; }
+        if (raster) { raster->Release(); raster = nullptr; }
+        if (cb) { cb->Release(); cb = nullptr; }
+        if (layout) { layout->Release(); layout = nullptr; }
+        if (ps) { ps->Release(); ps = nullptr; }
+        if (vs) { vs->Release(); vs = nullptr; }
+        if (ctx) { ctx->Release(); ctx = nullptr; }
+        if (dev) { dev->Release(); dev = nullptr; }
+    }
+};
+
+EngineState& state() {
+    static EngineState s;
+    return s;
+}
+
+bool createTextureFromDesc(const TextureDesc& td, ID3D11Texture2D** outTex,
+                           ID3D11ShaderResourceView** outSrv) {
+    EngineState& s = state();
+    if (!s.dev || td.width <= 0 || td.height <= 0 || !td.bgra) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(td.width);
+    desc.Height = static_cast<UINT>(td.height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem = td.bgra;
+    init.SysMemPitch = static_cast<UINT>(td.stride > 0 ? td.stride : td.width * 4);
+    if (FAILED(s.dev->CreateTexture2D(&desc, &init, outTex))) return false;
+    if (FAILED(s.dev->CreateShaderResourceView(*outTex, nullptr, outSrv))) {
+        (*outTex)->Release();
+        *outTex = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void matToFloat(const Mat4& m, float* out) {
+    std::memcpy(out, m.m, sizeof(m.m));
+}
+
+#endif // _WIN32
+
+} // namespace
+
+void shutdown() {
+#if defined(_WIN32)
+    state().release();
+#endif
+}
+
+bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
+            int& outHeight) {
+#if !defined(_WIN32)
+    (void)request;
+    (void)outBgra;
+    (void)outWidth;
+    (void)outHeight;
+    return false;
+#else
+    if (request.width <= 0 || request.height <= 0) return false;
+    EngineState& s = state();
+    if (!s.createDevice()) return false;
+
+    const float scale = std::clamp(request.internalScale, 0.25f, 1.0f);
+    const int rw = std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
+    const int rh = std::clamp(static_cast<int>(std::lround(request.height * scale)), 16, 4096);
+    if (!s.ensureTarget(rw, rh)) return false;
+
+    ID3D11RenderTargetView* rtv = s.rtv;
+    s.ctx->OMSetRenderTargets(1, &rtv, s.dsv);
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(rw);
+    vp.Height = static_cast<float>(rh);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+    s.ctx->RSSetViewports(1, &vp);
+
+    const float ca = std::clamp(request.clearColor.a, 0.0f, 1.0f);
+    const float clear[4] = {std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca,
+                            std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
+                            std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca, ca};
+    s.ctx->ClearRenderTargetView(s.rtv, clear);
+    s.ctx->ClearDepthStencilView(s.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+
+    s.ctx->IASetInputLayout(s.layout);
+    s.ctx->VSSetShader(s.vs, nullptr, 0);
+    s.ctx->PSSetShader(s.ps, nullptr, 0);
+    ID3D11SamplerState* samp = s.sampler;
+    s.ctx->PSSetSamplers(0, 1, &samp);
+    s.ctx->RSSetState(s.raster);
+    s.ctx->OMSetDepthStencilState(s.depthState, 0);
+    const float blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    s.ctx->OMSetBlendState(s.blend, blendFactor, 0xFFFFFFFFu);
+
+    const Vec3 camPos{request.camera.position[0], request.camera.position[1],
+                      request.camera.position[2]};
+    const Vec3 camTarget{request.camera.target[0], request.camera.target[1],
+                         request.camera.target[2]};
+    const float aspect = static_cast<float>(rw) / static_cast<float>(rh);
+    const Mat4 view = lookAtRH(camPos, camTarget, {0.0f, 1.0f, 0.0f});
+    const Mat4 proj = perspectiveRH(request.camera.fovDeg, aspect, request.camera.nearZ,
+                                    request.camera.farZ);
+    const Mat4 viewProj = multiply(view, proj);
+
+    float ambient[3] = {request.ambient, request.ambient, request.ambient};
+    float lightPosType[4][4]{};
+    float lightDirRange[4][4]{};
+    float lightColorIntensity[4][4]{};
+    float lightCone[4][4]{};
+    int lightCount = 0;
+    for (const LightDesc& light : request.lights) {
+        if (light.type == LightType::Ambient) {
+            for (int k = 0; k < 3; ++k)
+                ambient[k] += std::clamp(light.intensity, 0.0f, 8.0f) *
+                              (k == 0 ? light.color.r : (k == 1 ? light.color.g : light.color.b));
+            continue;
+        }
+        if (lightCount >= 4) break;
+        const int li = lightCount++;
+        lightPosType[li][0] = light.position[0];
+        lightPosType[li][1] = light.position[1];
+        lightPosType[li][2] = light.position[2];
+        lightPosType[li][3] = static_cast<float>(static_cast<int>(light.type));
+        const Vec3 dir = normalize({light.direction[0], light.direction[1], light.direction[2]});
+        lightDirRange[li][0] = dir.x;
+        lightDirRange[li][1] = dir.y;
+        lightDirRange[li][2] = dir.z;
+        lightDirRange[li][3] = std::max(0.01f, light.range);
+        lightColorIntensity[li][0] = light.color.r;
+        lightColorIntensity[li][1] = light.color.g;
+        lightColorIntensity[li][2] = light.color.b;
+        lightColorIntensity[li][3] = std::clamp(light.intensity, 0.0f, 16.0f);
+        const float inner = std::clamp(light.coneInnerDeg, 1.0f, 89.0f) * 0.01745329252f;
+        const float outer = std::clamp(light.coneOuterDeg, inner + 1.0f, 89.9f) * 0.01745329252f;
+        lightCone[li][0] = std::cos(outer);
+        lightCone[li][1] = std::cos(inner);
+    }
+
+    for (const GeometryDesc& geo : request.geometries) {
+        MeshGpu* mesh = s.getMesh(geo.mesh);
+        if (!mesh) continue;
+        const float objectScale = std::max(0.001f, geo.scale * std::max(0.001f, geo.mesh.size));
+        const Mat4 world = multiply(
+            multiply(multiply(multiply(scaling(objectScale), rotationZ(geo.rotationDeg[2])),
+                              rotationY(geo.rotationDeg[1])),
+                     rotationX(geo.rotationDeg[0])),
+            translation(geo.position[0], geo.position[1], geo.position[2]));
+
+        CBData cb{};
+        matToFloat(world, cb.world);
+        matToFloat(viewProj, cb.viewProj);
+        cb.baseColor[0] = geo.material.baseColor.r;
+        cb.baseColor[1] = geo.material.baseColor.g;
+        cb.baseColor[2] = geo.material.baseColor.b;
+        cb.baseColor[3] = geo.material.baseColor.a;
+        cb.emissive[0] = geo.material.baseColor.r * std::max(0.0f, geo.material.emission);
+        cb.emissive[1] = geo.material.baseColor.g * std::max(0.0f, geo.material.emission);
+        cb.emissive[2] = geo.material.baseColor.b * std::max(0.0f, geo.material.emission);
+        cb.emissive[3] = 1.0f;
+        cb.matParams[0] = std::clamp(geo.material.metallic, 0.0f, 1.0f);
+        cb.matParams[1] = std::clamp(geo.material.roughness, 0.04f, 1.0f);
+        cb.matParams[2] = std::clamp(geo.material.opacity, 0.01f, 1.0f);
+        cb.matParams[3] = geo.material.unlit ? 1.0f : 0.0f;
+        cb.cameraPos[0] = camPos.x;
+        cb.cameraPos[1] = camPos.y;
+        cb.cameraPos[2] = camPos.z;
+        cb.cameraPos[3] = 1.0f;
+        cb.ambient[0] = ambient[0];
+        cb.ambient[1] = ambient[1];
+        cb.ambient[2] = ambient[2];
+        cb.ambient[3] = 1.0f;
+        cb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+        cb.frameParams[1] = static_cast<float>(lightCount);
+        const bool hasTexture = geo.material.useTexture && geo.material.texture.width > 0 &&
+                                geo.material.texture.height > 0 && geo.material.texture.bgra;
+        cb.frameParams[2] = hasTexture ? 1.0f : 0.0f;
+        std::memcpy(cb.lightPosType, lightPosType, sizeof(lightPosType));
+        std::memcpy(cb.lightDirRange, lightDirRange, sizeof(lightDirRange));
+        std::memcpy(cb.lightColorIntensity, lightColorIntensity, sizeof(lightColorIntensity));
+        std::memcpy(cb.lightCone, lightCone, sizeof(lightCone));
+        s.ctx->UpdateSubresource(s.cb, 0, nullptr, &cb, 0, 0);
+
+        ID3D11Buffer* cbs[1] = {s.cb};
+        s.ctx->VSSetConstantBuffers(0, 1, cbs);
+        s.ctx->PSSetConstantBuffers(0, 1, cbs);
+
+        ID3D11Texture2D* tempTex = nullptr;
+        ID3D11ShaderResourceView* tempSrv = nullptr;
+        ID3D11ShaderResourceView* srv = s.whiteSrv;
+        if (hasTexture) {
+            if (createTextureFromDesc(geo.material.texture, &tempTex, &tempSrv)) srv = tempSrv;
+        }
+        s.ctx->PSSetShaderResources(0, 1, &srv);
+
+        UINT stride = sizeof(Vertex);
+        UINT offset = 0;
+        s.ctx->IASetVertexBuffers(0, 1, &mesh->vb, &stride, &offset);
+        s.ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R32_UINT, 0);
+        s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
+
+        if (tempSrv) tempSrv->Release();
+        if (tempTex) tempTex->Release();
+    }
+
+    s.ctx->CopyResource(s.staging, s.rt);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(s.ctx->Map(s.staging, 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    outWidth = rw;
+    outHeight = rh;
+    outBgra.resize(static_cast<size_t>(rw) * static_cast<size_t>(rh) * 4);
+    for (int y = 0; y < rh; ++y) {
+        const uint8_t* src = static_cast<const uint8_t*>(mapped.pData) +
+                             static_cast<size_t>(y) * mapped.RowPitch;
+        std::memcpy(outBgra.data() + static_cast<size_t>(y) * rw * 4, src,
+                    static_cast<size_t>(rw) * 4);
+    }
+    s.ctx->Unmap(s.staging, 0);
+    if (std::getenv("RONA_3D_DEBUG")) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            size_t nonzero = 0;
+            for (size_t i = 0; i + 3 < outBgra.size(); i += 4) {
+                if (outBgra[i] || outBgra[i + 1] || outBgra[i + 2] || outBgra[i + 3]) ++nonzero;
+            }
+            const size_t mid = (static_cast<size_t>(rh / 2) * rw + rw / 2) * 4;
+            std::fprintf(stderr, "rona-3d: rendered %dx%d pixels_nonzero=%zu mid=(%u,%u,%u,%u)\n",
+                         rw, rh, nonzero, outBgra[mid], outBgra[mid + 1], outBgra[mid + 2],
+                         outBgra[mid + 3]);
+        }
+    }
+    return true;
+#endif
+}
+
+} // namespace rona::engine3d

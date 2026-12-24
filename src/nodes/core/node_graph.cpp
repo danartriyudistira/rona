@@ -2,6 +2,7 @@
 #include "nodes/core/node_registry.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -35,15 +36,41 @@ uint32_t jsonUInt(const json& object, const char* key, uint32_t fallback) {
 
 } // namespace
 
-const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
-    static const std::vector<NodeTypeSpec> visible = [] {
+namespace {
+
+std::atomic<bool>& engine3DEnabledFlag() {
+    static std::atomic<bool> flag{true};
+    return flag;
+}
+
+const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D) {
+    static const std::vector<NodeTypeSpec> with3D = [] {
         std::vector<NodeTypeSpec> out;
         for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
             if (!spec.hidden) out.push_back(spec);
         }
         return out;
     }();
-    return visible;
+    static const std::vector<NodeTypeSpec> without3D = [] {
+        std::vector<NodeTypeSpec> out;
+        for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
+            if (!spec.hidden && spec.category != NodeCategory::Visual3D) out.push_back(spec);
+        }
+        return out;
+    }();
+    return include3D ? with3D : without3D;
+}
+
+} // namespace
+
+bool engine3DEnabled() { return engine3DEnabledFlag().load(std::memory_order_relaxed); }
+
+void setEngine3DEnabled(bool enabled) {
+    engine3DEnabledFlag().store(enabled, std::memory_order_relaxed);
+}
+
+const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
+    return visibleNodeSpecs(engine3DEnabled());
 }
 
 const NodeTypeSpec* findNodeType(const std::string& type) {
@@ -54,6 +81,7 @@ const char* nodeCategoryLabel(NodeCategory category) {
     switch (category) {
         case NodeCategory::VisualSource: return "VIS";
         case NodeCategory::VisualEffect: return "VFX";
+        case NodeCategory::Visual3D: return "3D";
         case NodeCategory::AudioInstrument: return "INST";
         case NodeCategory::AudioEffect: return "AFX";
         case NodeCategory::Utility: return "UTIL";

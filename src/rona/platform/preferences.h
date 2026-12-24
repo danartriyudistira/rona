@@ -30,6 +30,9 @@ struct AudioPreferences {
 struct VideoPreferences {
     bool spoutEnabled = false;
     std::string spoutSenderName = "Rona Output";
+    /// Enables the standalone 3D engine and the Node Editor 3D modules. Disabling hides
+    /// the 3D palette group and makes render3d a transparent no-op without breaking graphs.
+    bool enable3D = true;
 };
 
 /// RONA-as-master Resolume Link settings (machine-local, not stored in the project).

@@ -1,0 +1,101 @@
+﻿#include "nodes/core/node_spec_builder.h"
+
+namespace rona::core {
+
+void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
+    auto mark3D = [&out](const char* type) {
+        for (NodeTypeSpec& spec : out) {
+            if (spec.type == type) {
+                spec.category = NodeCategory::Visual3D;
+                break;
+            }
+        }
+    };
+
+    out.push_back(visualNode(
+        "mesh_primitive", "3D Mesh Primitive", {},
+        {{"out", NodePortType::Mesh}},
+        {choiceParam("shape", "Shape", {"box", "sphere", "torus", "plane", "cylinder"},
+                     "sphere"),
+         floatParam("size", "Size", 0.05f, 8.0f, 1.0f),
+         floatParam("segments", "Segments", 3.0f, 96.0f, 24.0f),
+         floatParam("rings", "Rings", 2.0f, 48.0f, 12.0f)}));
+    mark3D("mesh_primitive");
+
+    out.push_back(visualNode(
+        "material3d", "3D Material",
+        {{"texture", NodePortType::Texture}},
+        {{"out", NodePortType::Material}},
+        {colorParam("color", "Base Color", "#D8DDE4"),
+         floatParam("metallic", "Metallic", 0.0f, 1.0f, 0.1f),
+         floatParam("roughness", "Roughness", 0.04f, 1.0f, 0.45f),
+         floatParam("emission", "Emission", 0.0f, 4.0f, 0.0f),
+         floatParam("opacity", "Opacity", 0.05f, 1.0f, 1.0f),
+         boolParam("unlit", "Unlit", false),
+         boolParam("use_texture", "Use Texture", true)}));
+    mark3D("material3d");
+
+    out.push_back(visualNode(
+        "geo3d", "3D Object",
+        {{"mesh", NodePortType::Mesh}, {"material", NodePortType::Material}},
+        {{"out", NodePortType::Geometry}},
+        {floatParam("pos_x", "Position X", -10.0f, 10.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -10.0f, 10.0f, 0.0f),
+         floatParam("pos_z", "Position Z", -10.0f, 10.0f, 0.0f),
+         floatParam("rot_x", "Rotation X (deg)", -360.0f, 360.0f, 0.0f),
+         floatParam("rot_y", "Rotation Y (deg)", -360.0f, 360.0f, 0.0f),
+         floatParam("rot_z", "Rotation Z (deg)", -360.0f, 360.0f, 0.0f),
+         floatParam("scale", "Scale", 0.05f, 8.0f, 1.0f)}));
+    mark3D("geo3d");
+
+    out.push_back(visualNode(
+        "camera3d", "3D Camera", {}, {{"out", NodePortType::Camera}},
+        {floatParam("pos_x", "Position X", -20.0f, 20.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -20.0f, 20.0f, 0.0f),
+         floatParam("pos_z", "Position Z", -20.0f, 20.0f, 4.0f),
+         floatParam("target_x", "Target X", -20.0f, 20.0f, 0.0f),
+         floatParam("target_y", "Target Y", -20.0f, 20.0f, 0.0f),
+         floatParam("target_z", "Target Z", -20.0f, 20.0f, 0.0f),
+         floatParam("fov", "Field of View", 10.0f, 120.0f, 45.0f),
+         floatParam("near_z", "Near Clip", 0.01f, 5.0f, 0.1f),
+         floatParam("far_z", "Far Clip", 1.0f, 300.0f, 100.0f)}));
+    mark3D("camera3d");
+
+    out.push_back(visualNode(
+        "light3d", "3D Light", {}, {{"out", NodePortType::Light}},
+        {choiceParam("type", "Type", {"directional", "point", "spot", "ambient"},
+                     "directional"),
+         colorParam("color", "Color", "#FFFFFF"),
+         floatParam("intensity", "Intensity", 0.0f, 8.0f, 1.6f),
+         floatParam("pos_x", "Position X", -20.0f, 20.0f, 3.0f),
+         floatParam("pos_y", "Position Y", -20.0f, 20.0f, 4.0f),
+         floatParam("pos_z", "Position Z", -20.0f, 20.0f, 4.0f),
+         floatParam("dir_x", "Direction X", -1.0f, 1.0f, -0.35f),
+         floatParam("dir_y", "Direction Y", -1.0f, 1.0f, -1.0f),
+         floatParam("dir_z", "Direction Z", -1.0f, 1.0f, -0.45f),
+         floatParam("range", "Range", 0.25f, 40.0f, 12.0f),
+         floatParam("cone_inner", "Spot Inner Angle", 1.0f, 85.0f, 24.0f),
+         floatParam("cone_outer", "Spot Outer Angle", 2.0f, 89.0f, 40.0f)}));
+    mark3D("light3d");
+
+    out.push_back(visualNode(
+        "render3d", "3D Render",
+        {{"geo1", NodePortType::Geometry},
+         {"geo2", NodePortType::Geometry},
+         {"geo3", NodePortType::Geometry},
+         {"geo4", NodePortType::Geometry},
+         {"light1", NodePortType::Light},
+         {"light2", NodePortType::Light},
+         {"light3", NodePortType::Light},
+         {"light4", NodePortType::Light},
+         {"camera", NodePortType::Camera}},
+        {{"out", NodePortType::Texture}},
+        {colorParam("clear_color", "Clear Color", "#000000"),
+         floatParam("clear_alpha", "Clear Alpha", 0.0f, 1.0f, 0.0f),
+         floatParam("ambient", "Ambient", 0.0f, 2.0f, 0.15f),
+         floatParam("exposure", "Exposure", 0.05f, 5.0f, 1.0f),
+         floatParam("render_scale", "Render Scale", 0.25f, 1.0f, 1.0f)}));
+    mark3D("render3d");
+}
+
+} // namespace rona::core

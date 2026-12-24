@@ -43,6 +43,7 @@ extern "C" {
 #endif
 
 #include "nodes/runtime/svg_animation.h"
+#include "engine3d/engine3d.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -68,6 +69,7 @@ using core::CompiledGraph;
 using core::NodeGraph;
 using core::NodeTypeSpec;
 using namespace rona::nodes;
+namespace engine3d = rona::engine3d;
 
 constexpr int kDefaultWidth = 1280;
 constexpr int kDefaultHeight = 720;
@@ -632,6 +634,20 @@ struct VisualPlanStep {
     uint8_t cacheable = 0;
 };
 
+struct Visual3DNodeState {
+    bool meshValid = false;
+    rona::engine3d::MeshDesc mesh{};
+    bool materialValid = false;
+    rona::engine3d::MaterialDesc material{};
+    bool geometryValid = false;
+    rona::engine3d::GeometryDesc geometry{};
+    const QImage* texture = nullptr;
+    bool cameraValid = false;
+    rona::engine3d::CameraDesc camera{};
+    bool lightValid = false;
+    rona::engine3d::LightDesc light{};
+};
+
 /// Persistent frame-buffer and plan pool owned by the OBS video thread on `NodeGraphSource`.
 /// Keeps `QImage` reference counts strictly at 1 via raw `const QImage*` output pointers,
 /// eliminating ~1.3–2.0 GB/s of full-HD `QImage` allocation/page-fault churn at 60 FPS.
@@ -662,6 +678,7 @@ struct VisualRenderPool {
     std::vector<uint8_t> hasFloatOutput;
     std::vector<QPointF> pointScratch;
     std::vector<ParticleState> particleStates;
+    std::vector<Visual3DNodeState> threeD;
     std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
     uint8_t pureVectorFinal = 0;
 };
@@ -701,6 +718,8 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         st.points.clear();
         st.camera = OrbitCameraState{};
     }
+    if (pool.threeD.size() != n) pool.threeD.resize(n);
+    for (Visual3DNodeState& st : pool.threeD) st = Visual3DNodeState{};
 
     if (pool.planVersion != graphVersion || pool.nodeSpecs.size() != n ||
         pool.planPreviewAll != previewBit) {
@@ -881,6 +900,10 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         const NodeTypeSpec* spec = pool.nodeSpecs[idx];
         bool dep = core::nodeIsDirectlyTimeDependent(node);
         if (spec && spec->domain == core::NodeDomain::Audio) dep = true;
+        if (node.type == "mesh_primitive" || node.type == "material3d" ||
+            node.type == "geo3d" || node.type == "camera3d" || node.type == "light3d" ||
+            node.type == "render3d")
+            dep = true;
         const auto inIt = compiled.inputs.find(idx);
         if (inIt != compiled.inputs.end()) {
             for (const auto& kv : inIt->second) {
@@ -1408,6 +1431,200 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             resultPtr = (inPtr && !inPtr->isNull()) ? inPtr : &pool.emptyImage;
             pool.nodeOutputs[index] = resultPtr;
             foundOutput = true;
+            continue;
+        }
+
+        // --- Standalone 3D engine nodes ------------------------------------------------
+        // Descriptor nodes (mesh/material/geo/camera/light) store CPU descriptors in the
+        // render pool; render3d consumes them and returns a normal Texture (QImage) so the
+        // existing blend/output pipeline can composite it without extra node types.
+        if (node.type == "mesh_primitive") {
+            Visual3DNodeState& st = pool.threeD[index];
+            const QString shape = paramString(params, "shape", "sphere");
+            st.mesh.shape = shape == QStringLiteral("box")     ? engine3d::MeshShape::Box
+                            : shape == QStringLiteral("torus") ? engine3d::MeshShape::Torus
+                            : shape == QStringLiteral("plane") ? engine3d::MeshShape::Plane
+                            : shape == QStringLiteral("cylinder")
+                                ? engine3d::MeshShape::Cylinder
+                                : engine3d::MeshShape::Sphere;
+            st.mesh.size = clamp(evalParam("size", 1.0f), 0.05f, 8.0f);
+            st.mesh.segments =
+                std::clamp(static_cast<int>(std::lround(evalParam("segments", 24.0f))), 3, 96);
+            st.mesh.rings =
+                std::clamp(static_cast<int>(std::lround(evalParam("rings", 12.0f))), 2, 48);
+            st.meshValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "material3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            const QColor base = paramColor(params, "color", "#D8DDE4");
+            st.material.baseColor = {static_cast<float>(base.redF()),
+                                     static_cast<float>(base.greenF()),
+                                     static_cast<float>(base.blueF()),
+                                     static_cast<float>(base.alphaF())};
+            st.material.metallic = clamp(evalParam("metallic", 0.1f), 0.0f, 1.0f);
+            st.material.roughness = clamp(evalParam("roughness", 0.45f), 0.04f, 1.0f);
+            st.material.emission = clamp(evalParam("emission", 0.0f), 0.0f, 4.0f);
+            st.material.opacity = clamp(evalParam("opacity", 1.0f), 0.05f, 1.0f);
+            st.material.unlit = paramBool(params, "unlit", false);
+            st.material.useTexture = paramBool(params, "use_texture", true);
+            st.texture = inputWiredImagePtr("texture");
+            st.materialValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "geo3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            auto sourceOf = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            const int meshSrc = sourceOf("mesh");
+            const int matSrc = sourceOf("material");
+            if (meshSrc >= 0 && pool.threeD[static_cast<size_t>(meshSrc)].meshValid) {
+                st.geometry.mesh = pool.threeD[static_cast<size_t>(meshSrc)].mesh;
+                st.geometryValid = true;
+            }
+            if (matSrc >= 0 && pool.threeD[static_cast<size_t>(matSrc)].materialValid) {
+                const Visual3DNodeState& ms = pool.threeD[static_cast<size_t>(matSrc)];
+                st.geometry.material = ms.material;
+                st.texture = ms.texture;
+            } else {
+                st.geometry.material = engine3d::MaterialDesc{};
+            }
+            st.geometry.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
+            st.geometry.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);
+            st.geometry.position[2] = clamp(evalParam("pos_z", 0.0f), -100.0f, 100.0f);
+            st.geometry.rotationDeg[0] = evalParam("rot_x", 0.0f);
+            st.geometry.rotationDeg[1] = evalParam("rot_y", 0.0f);
+            st.geometry.rotationDeg[2] = evalParam("rot_z", 0.0f);
+            st.geometry.scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "camera3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            st.camera.position[0] = clamp(evalParam("pos_x", 0.0f), -100.0f, 100.0f);
+            st.camera.position[1] = clamp(evalParam("pos_y", 0.0f), -100.0f, 100.0f);
+            st.camera.position[2] = clamp(evalParam("pos_z", 4.0f), -100.0f, 100.0f);
+            st.camera.target[0] = clamp(evalParam("target_x", 0.0f), -100.0f, 100.0f);
+            st.camera.target[1] = clamp(evalParam("target_y", 0.0f), -100.0f, 100.0f);
+            st.camera.target[2] = clamp(evalParam("target_z", 0.0f), -100.0f, 100.0f);
+            st.camera.fovDeg = clamp(evalParam("fov", 45.0f), 10.0f, 120.0f);
+            st.camera.nearZ = clamp(evalParam("near_z", 0.1f), 0.01f, 5.0f);
+            st.camera.farZ = clamp(evalParam("far_z", 100.0f), 1.0f, 300.0f);
+            st.cameraValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "light3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            const QString kind = paramString(params, "type", "directional");
+            st.light.type = kind == QStringLiteral("point")   ? engine3d::LightType::Point
+                            : kind == QStringLiteral("spot")  ? engine3d::LightType::Spot
+                            : kind == QStringLiteral("ambient")
+                                ? engine3d::LightType::Ambient
+                                : engine3d::LightType::Directional;
+            const QColor col = paramColor(params, "color", "#FFFFFF");
+            st.light.color = {static_cast<float>(col.redF()),
+                              static_cast<float>(col.greenF()),
+                              static_cast<float>(col.blueF()), 1.0f};
+            st.light.intensity = clamp(evalParam("intensity", 1.6f), 0.0f, 16.0f);
+            st.light.position[0] = clamp(evalParam("pos_x", 3.0f), -100.0f, 100.0f);
+            st.light.position[1] = clamp(evalParam("pos_y", 4.0f), -100.0f, 100.0f);
+            st.light.position[2] = clamp(evalParam("pos_z", 4.0f), -100.0f, 100.0f);
+            st.light.direction[0] = clamp(evalParam("dir_x", -0.35f), -1.0f, 1.0f);
+            st.light.direction[1] = clamp(evalParam("dir_y", -1.0f), -1.0f, 1.0f);
+            st.light.direction[2] = clamp(evalParam("dir_z", -0.45f), -1.0f, 1.0f);
+            st.light.range = clamp(evalParam("range", 12.0f), 0.25f, 40.0f);
+            st.light.coneInnerDeg = clamp(evalParam("cone_inner", 24.0f), 1.0f, 85.0f);
+            st.light.coneOuterDeg = clamp(evalParam("cone_outer", 40.0f), 2.0f, 89.0f);
+            st.lightValid = true;
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "render3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            engine3d::RenderRequest req;
+            req.width = width;
+            req.height = height;
+            req.internalScale = clamp(evalParam("render_scale", 1.0f), 0.25f, 1.0f);
+            const QColor clear = paramColor(params, "clear_color", "#000000");
+            req.clearColor = {static_cast<float>(clear.redF()),
+                              static_cast<float>(clear.greenF()),
+                              static_cast<float>(clear.blueF()),
+                              clamp(evalParam("clear_alpha", 0.0f), 0.0f, 1.0f)};
+            req.ambient = clamp(evalParam("ambient", 0.15f), 0.0f, 2.0f);
+            req.exposure = clamp(evalParam("exposure", 1.0f), 0.05f, 5.0f);
+            auto sourceIndex = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            for (const char* geoPort : {"geo1", "geo2", "geo3", "geo4"}) {
+                const int src = sourceIndex(geoPort);
+                if (src < 0) continue;
+                const Visual3DNodeState& gs = pool.threeD[static_cast<size_t>(src)];
+                if (!gs.geometryValid) continue;
+                engine3d::GeometryDesc g = gs.geometry;
+                if (gs.texture && !gs.texture->isNull()) {
+                    const QImage& tex = *gs.texture;
+                    g.material.texture.width = tex.width();
+                    g.material.texture.height = tex.height();
+                    g.material.texture.stride = static_cast<int>(tex.bytesPerLine());
+                    g.material.texture.bgra = tex.constBits();
+                } else {
+                    g.material.texture = {};
+                }
+                req.geometries.push_back(g);
+            }
+            for (const char* lightPort : {"light1", "light2", "light3", "light4"}) {
+                const int src = sourceIndex(lightPort);
+                if (src < 0) continue;
+                const Visual3DNodeState& ls = pool.threeD[static_cast<size_t>(src)];
+                if (ls.lightValid) req.lights.push_back(ls.light);
+            }
+            const int camSrc = sourceIndex("camera");
+            if (camSrc >= 0) {
+                const Visual3DNodeState& cs = pool.threeD[static_cast<size_t>(camSrc)];
+                if (cs.cameraValid) req.camera = cs.camera;
+            }
+            QImage& output = pool.slotImages[index];
+            if (output.width() != width || output.height() != height ||
+                output.format() != QImage::Format_ARGB32_Premultiplied) {
+                output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+            }
+            output.fill(Qt::transparent);
+#if defined(RONA_HAVE_3D)
+            if (!previewAll && core::engine3DEnabled()) {
+                std::vector<uint8_t> pixels;
+                int ow = 0, oh = 0;
+                if (engine3d::render(req, pixels, ow, oh) && ow > 0 && oh > 0 &&
+                    pixels.size() >= static_cast<size_t>(ow) * static_cast<size_t>(oh) * 4) {
+                    const QImage rendered(pixels.data(), ow, oh, ow * 4,
+                                          QImage::Format_ARGB32_Premultiplied);
+                    if (ow == width && oh == height) {
+                        output = rendered.copy();
+                    } else {
+                        output = rendered.scaled(width, height, Qt::IgnoreAspectRatio,
+                                                 Qt::SmoothTransformation);
+                    }
+                }
+            }
+#else
+            (void)st;
+#endif
+            pool.nodeOutputs[index] = &output;
+            lastVisualPtr = &output;
             continue;
         }
 

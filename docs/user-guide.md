@@ -79,6 +79,44 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
   tetap berlaku di dalam window loop.
 - Tombol Duration `/2` dan `x2` pada clip biasa mengubah speed (2x / 0.5x) tanpa memotong trim; pada clip Warp tombol ini nonaktif karena tempo dikunci ke BPM proyek.
 
+## 3D Engine di Node Editor (PBR Lite)
+
+RONA memiliki engine 3D Direct3D 11 mandiri (`rona-engine3d`) untuk modul 3D di Node Editor.
+Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D Engine
+(Node Editor 3D modules)**:
+
+- Saat **aktif**, kategori **3D** muncul di palette Node Editor dan node `render3d`
+  merender scene dengan PBR-lite + hingga 4 direct light.
+- Saat **nonaktif**, modul 3D disembunyikan dari palette dan `render3d` menjadi transparan;
+  graph lama yang berisi node 3D tetap aman dibuka dan bisa diaktifkan lagi.
+
+Modul 3D yang tersedia untuk tahap primitif ini:
+
+- `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
+- `3D Material` ? base color, metallic, roughness, emission, opacity, unlit, texture
+  (bisa menerima output node 2D seperti `checker`, `gradient`, `image`, `media.video`).
+- `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
+- `3D Camera` ? posisi, target, FOV, near/far.
+- `3D Light` ? directional, point, spot, ambient; color + intensity.
+- `3D Render` (`render3d`) ? input `geo1..geo4`, `light1..light4`, `camera`; output
+  `Texture` dengan background transparan (`clear_alpha`) agar bisa masuk ke node `blend`.
+
+Workflow dasar:
+
+```text
+mesh_primitive ? geo3d ??
+material3d (dari checker/image) ? geo3d ?? render3d ? blend ? output
+camera3d ? render3d                     ?
+light3d ? render3d light1..4 ????????????
+```
+
+Template siap pakai: di Node Editor pilih **Templates ? ? Basic 3D Scene (PBR Lite + Blend)**.
+Gunakan **Render Scale** pada `render3d` (0.25?1.0) untuk menurunkan biaya GPU/readback di
+mesin hemat daya. Semua parameter Float (rotasi, FOV, intensity, metallic, dll.) dapat
+dimodulasi oleh node audio/LFO seperti node visual lain.
+
+Tahap berikutnya: loader glTF/FBX dan texture dari output komposisi RONA.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

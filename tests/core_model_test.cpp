@@ -2781,13 +2781,15 @@ TEST_CASE("utility node modules evaluate timer and math functions") {
 TEST_CASE("node types are grouped by category with unique ids") {
     std::set<std::string> ids;
     std::set<NodeCategory> categories;
-    int visualSources = 0, visualEffects = 0, audioInstruments = 0, audioEffects = 0;
+    int visualSources = 0, visualEffects = 0, visual3D = 0, audioInstruments = 0,
+        audioEffects = 0;
     int utilities = 0, midi = 0;
     for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
         REQUIRE(ids.insert(spec.type).second);
         if (spec.domain == NodeDomain::Visual) {
             REQUIRE((spec.category == NodeCategory::VisualSource ||
                      spec.category == NodeCategory::VisualEffect ||
+                     spec.category == NodeCategory::Visual3D ||
                      spec.category == NodeCategory::Utility));
         } else {
             REQUIRE((spec.category == NodeCategory::AudioInstrument ||
@@ -2799,16 +2801,18 @@ TEST_CASE("node types are grouped by category with unique ids") {
         switch (spec.category) {
         case NodeCategory::VisualSource: ++visualSources; break;
         case NodeCategory::VisualEffect: ++visualEffects; break;
+        case NodeCategory::Visual3D: ++visual3D; break;
         case NodeCategory::AudioInstrument: ++audioInstruments; break;
         case NodeCategory::AudioEffect: ++audioEffects; break;
         case NodeCategory::Utility: ++utilities; break;
         case NodeCategory::Midi: ++midi; break;
         }
     }
-    REQUIRE(categories.size() == 6);
+    REQUIRE(categories.size() == 7);
     // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
     REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
+    REQUIRE(visual3D == 6);
     REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);
     REQUIRE(utilities == 9);
@@ -2816,6 +2820,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualEffect)) == "VFX");
+    REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Visual3D)) == "3D");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioInstrument)) == "INST");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::AudioEffect)) == "AFX");
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::Utility)) == "UTIL");
@@ -2867,6 +2872,39 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(findNodeType("midi_clip")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_out")->category == NodeCategory::Midi);
     REQUIRE(findNodeType("midi_clock_out")->category == NodeCategory::Midi);
+}
+
+
+TEST_CASE("3D engine node specs are categorized and gated by the runtime switch") {
+    setEngine3DEnabled(true);
+    const NodeTypeSpec* render = findNodeType("render3d");
+    REQUIRE(render != nullptr);
+    REQUIRE(render->category == NodeCategory::Visual3D);
+    REQUIRE(render->domain == NodeDomain::Visual);
+    REQUIRE(render->outputs.size() == 1);
+    REQUIRE(render->outputs[0].type == NodePortType::Texture);
+    REQUIRE(render->inputs.size() >= 9);
+
+    const NodeTypeSpec* mesh = findNodeType("mesh_primitive");
+    REQUIRE(mesh != nullptr);
+    REQUIRE(mesh->outputs[0].type == NodePortType::Mesh);
+    REQUIRE(findNodeType("material3d")->outputs[0].type == NodePortType::Material);
+    REQUIRE(findNodeType("geo3d")->outputs[0].type == NodePortType::Geometry);
+    REQUIRE(findNodeType("camera3d")->outputs[0].type == NodePortType::Camera);
+    REQUIRE(findNodeType("light3d")->outputs[0].type == NodePortType::Light);
+
+    auto visibleContains3D = [] {
+        for (const NodeTypeSpec& spec : nodeTypeSpecs())
+            if (spec.category == NodeCategory::Visual3D) return true;
+        return false;
+    };
+    REQUIRE(visibleContains3D());
+    setEngine3DEnabled(false);
+    REQUIRE_FALSE(visibleContains3D());
+    // Legacy graphs still resolve/compile 3D nodes while the engine is disabled.
+    REQUIRE(findNodeType("render3d") != nullptr);
+    setEngine3DEnabled(true);
+    REQUIRE(visibleContains3D());
 }
 
 TEST_CASE("image node feeds pictures into the graph") {

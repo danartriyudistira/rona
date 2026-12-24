@@ -11,13 +11,13 @@ namespace rona::core {
 
 using json = nlohmann::json;
 
-enum class NodePortType { Texture, Audio, Float, Midi };
+enum class NodePortType { Texture, Audio, Float, Midi, Mesh, Material, Geometry, Camera, Light };
 enum class NodeDomain { Visual, Audio };
 
 /// Operator family shown in the Node Editor picker, menus and card footer. Visual modules
 /// are split into sources and FX, audio modules into instruments and FX, shared control /
 /// I/O modules live under Utility, and MIDI generators/FX keep their own group.
-enum class NodeCategory { VisualSource, VisualEffect, AudioInstrument, AudioEffect, Utility, Midi };
+enum class NodeCategory { VisualSource, VisualEffect, Visual3D, AudioInstrument, AudioEffect, Utility, Midi };
 
 struct NodePortSpec {
     std::string name;
@@ -54,6 +54,11 @@ struct NodeTypeSpec {
 /// runtime agree without duplicating metadata.
 const std::vector<NodeTypeSpec>& nodeTypeSpecs();
 const NodeTypeSpec* findNodeType(const std::string& type);
+
+/// Runtime switch for the standalone 3D engine. When disabled, 3D modules are hidden from
+/// palettes and render3d becomes a no-op; legacy graphs containing 3D nodes still compile.
+bool engine3DEnabled();
+void setEngine3DEnabled(bool enabled);
 
 /// Short label for a category ("VIS", "VFX", "INST", "AFX", "UTIL", "MIDI"), shared by
 /// the picker and the node cards so both always agree.
