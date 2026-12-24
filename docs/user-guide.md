@@ -228,6 +228,36 @@ hover/selected** nonaktif.
 Semua opsi disimpan sebagai preferensi global Node Editor (`QSettings`), bukan di file
 `.rona`, dan tidak memicu rebuild/source update graph.
 
+### Container Node (sub-graph / nested Container COMP)
+
+Node **Container** (kategori Utility) menyimpan graph node & wire internal di dalam satu
+node, mirip Container COMP. Container memiliki batas/ukuran sendiri (`x`, `y`, `width`,
+`height`), bisa di-collapse/expand lewat chevron header atau menu klik kanan, dan
+mendukung flag **B** (bypass), **V** (view preview), dan **L** (lock) seperti node lain.
+
+- **Membuat Container:** tambahkan node `Container` dari palette (`Tab` / double-click
+  kanvas kosong) atau tombol Add di toolbar Node Editor.
+- **Masuk ke dalam Container:**
+  - scroll-zoom ke arah node Container sampai zoom tinggi (>= 2x), atau
+  - double-click node Container, atau
+  - klik kanan node -> **Enter Container**, atau tombol **Enter** di panel properti.
+- **Navigasi level:** breadcrumb `Root / Container_A / ...` tampil di kiri atas kanvas.
+  Klik segmen breadcrumb untuk kembali ke level tersebut. `Esc` atau klik kanan kanvas
+  lalu **Exit Container (Up)** juga keluar satu level. ID node di level lain tidak berubah.
+- **Exposed In/Out Ports:** pilih node Container di level luar, lalu buka panel properti:
+  klik **+ Add Input Port** / **+ Add Output Port**, beri nama, dan pilih target node+port
+  internal lewat combo. Port input meneruskan wire luar ke port input child yang dipilih;
+  port output mengekspor output child yang dipilih ke wire luar. Mapping yang belum
+  lengkap ditandai peringatan di panel dan ditolak saat wire dihubungkan.
+- **Interaksi kanvas:** drag header/kartu memindahkan Container beserta socket dan wire
+  yang terhubung; resize dari sudut kanan bawah; collapse menyisakan header ringkas.
+  Klik vs drag dipisahkan sehingga tidak bentrok dengan pan, marquee, atau wire drag.
+- **Preview:** aktifkan flag **V** pada Container untuk menampilkan preview dari exposed
+  output pertama (atau node Output internal jika ada).
+- **Penyimpanan `.rona`:** hierarki Container, exposed port, bounds, collapse, dan state
+  bypass/aktif disimpan di data node Container dan ikut round-trip saat project dibuka
+  ulang. Menghapus Container atau reload graph membersihkan cache/preview seluruh child.
+
 ## Convert to HAP (disarankan untuk trim/warp/reverse)
 
 Untuk video yang akan sering di-trim, di-warp, di-reverse, atau diubah tempo, format paling
@@ -281,6 +311,8 @@ Catatan:
 | Node Editor: copy/cut/paste/duplicate | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` |
 | Node Editor: nudge node | Panah (1 px), `Shift+Panah` (10 px) |
 | Node Editor: frame all / selected | `F` / `H` |
+| Node Editor: masuk Container | scroll-zoom di atas node, double-click, atau klik kanan -> Enter Container |
+| Node Editor: keluar Container | klik breadcrumb, `Esc`, atau klik kanan -> Exit Container (Up) |
 
 ## Privasi & layanan lokal
 

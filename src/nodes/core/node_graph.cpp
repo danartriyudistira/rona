@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <optional>
 #include <queue>
 #include <sstream>
 #include <unordered_set>
@@ -102,6 +104,92 @@ json defaultParams(const NodeTypeSpec& spec) {
         }
     }
     return params;
+}
+
+namespace {
+
+std::string lowerAscii(std::string text) {
+    for (char& c : text)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+} // namespace
+
+const char* nodePortTypeName(NodePortType type) {
+    switch (type) {
+        case NodePortType::Texture: return "Texture";
+        case NodePortType::Audio: return "Audio";
+        case NodePortType::Float: return "Float";
+        case NodePortType::Midi: return "Midi";
+        case NodePortType::Mesh: return "Mesh";
+        case NodePortType::Material: return "Material";
+        case NodePortType::Geometry: return "Geometry";
+        case NodePortType::Camera: return "Camera";
+        case NodePortType::Light: return "Light";
+    }
+    return "Texture";
+}
+
+NodePortType nodePortTypeFromName(const std::string& name) {
+    const std::string key = lowerAscii(name);
+    if (key == "audio") return NodePortType::Audio;
+    if (key == "float") return NodePortType::Float;
+    if (key == "midi") return NodePortType::Midi;
+    if (key == "mesh") return NodePortType::Mesh;
+    if (key == "material") return NodePortType::Material;
+    if (key == "geometry") return NodePortType::Geometry;
+    if (key == "camera") return NodePortType::Camera;
+    if (key == "light") return NodePortType::Light;
+    return NodePortType::Texture;
+}
+
+bool isContainerType(const std::string& type) { return type == "container"; }
+
+std::vector<ContainerPortBinding> containerPortBindings(const NodeGraphNode& node,
+                                                         bool outputs) {
+    std::vector<ContainerPortBinding> result;
+    if (!isContainerType(node.type) || !node.data.is_object()) return result;
+    const char* key = outputs ? "outputs" : "inputs";
+    const auto arrayIt = node.data.find(key);
+    if (arrayIt == node.data.end() || !arrayIt->is_array()) return result;
+    for (const json& item : *arrayIt) {
+        if (!item.is_object()) continue;
+        ContainerPortBinding binding;
+        binding.name = jsonString(item, "name", std::string());
+        if (binding.name.empty()) continue;
+        binding.type = nodePortTypeFromName(jsonString(item, "type", "Texture"));
+        uint32_t refNode = jsonUInt(item, "node", 0);
+        if (refNode == 0) refNode = jsonUInt(item, outputs ? "source_node" : "target_node", 0);
+        binding.node = refNode;
+        binding.port = jsonString(item, "port", std::string());
+        if (binding.port.empty())
+            binding.port = jsonString(item, outputs ? "source_port" : "target_port", std::string());
+        result.push_back(std::move(binding));
+    }
+    return result;
+}
+
+std::vector<NodePortSpec> nodeInputPorts(const NodeGraphNode& node) {
+    if (isContainerType(node.type)) {
+        std::vector<NodePortSpec> out;
+        for (const ContainerPortBinding& binding : containerPortBindings(node, false))
+            out.push_back(NodePortSpec{binding.name, binding.type});
+        return out;
+    }
+    if (const NodeTypeSpec* spec = findNodeType(node.type)) return spec->inputs;
+    return {};
+}
+
+std::vector<NodePortSpec> nodeOutputPorts(const NodeGraphNode& node) {
+    if (isContainerType(node.type)) {
+        std::vector<NodePortSpec> out;
+        for (const ContainerPortBinding& binding : containerPortBindings(node, true))
+            out.push_back(NodePortSpec{binding.name, binding.type});
+        return out;
+    }
+    if (const NodeTypeSpec* spec = findNodeType(node.type)) return spec->outputs;
+    return {};
 }
 
 NodeGraph NodeGraph::fromJson(const json& value, std::string* error) {
@@ -264,9 +352,38 @@ NodeGraphNode* NodeGraph::findNode(uint32_t id) {
     return nullptr;
 }
 
+namespace {
+
+void collectGraphNodeMaxId(const json& graphJson, uint32_t& maxId) {
+    if (!graphJson.is_object()) return;
+    const auto nodesIt = graphJson.find("nodes");
+    if (nodesIt == graphJson.end() || !nodesIt->is_array()) return;
+    for (const json& item : *nodesIt) {
+        if (!item.is_object()) continue;
+        const auto idIt = item.find("id");
+        if (idIt != item.end() && idIt->is_number_integer()) {
+            const long long id = idIt->get<long long>();
+            if (id > 0) maxId = std::max(maxId, static_cast<uint32_t>(id));
+        }
+        const auto dataIt = item.find("data");
+        if (dataIt == item.end() || !dataIt->is_object()) continue;
+        const auto graphIt = dataIt->find("graph");
+        if (graphIt != dataIt->end() && graphIt->is_object())
+            collectGraphNodeMaxId(*graphIt, maxId);
+    }
+}
+
+} // namespace
+
 uint32_t NodeGraph::nextNodeId() const {
     uint32_t maxId = 0;
-    for (const NodeGraphNode& node : nodes) maxId = std::max(maxId, node.id);
+    for (const NodeGraphNode& node : nodes) {
+        maxId = std::max(maxId, node.id);
+        if (!isContainerType(node.type) || !node.data.is_object()) continue;
+        const auto graphIt = node.data.find("graph");
+        if (graphIt != node.data.end() && graphIt->is_object())
+            collectGraphNodeMaxId(*graphIt, maxId);
+    }
     return maxId + 1;
 }
 
@@ -615,6 +732,14 @@ bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
         node.type == "frame") {
         return false;
     }
+    if (node.type == "container") {
+        if (node.data.is_object() && node.data.value("bypass", false)) return false;
+        if (!node.data.is_object()) return false;
+        const auto graphIt = node.data.find("graph");
+        if (graphIt == node.data.end() || !graphIt->is_object()) return false;
+        const NodeGraph nested = NodeGraph::fromJson(*graphIt);
+        return !nodeGraphIsStatic(nested);
+    }
     if (node.type == "animation_transform") {
         if (node.data.is_object()) {
             const auto animIt = node.data.find("animation");
@@ -652,23 +777,234 @@ bool nodeGraphIsStatic(const NodeGraph& graph) {
 bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* error) {
     if (error) error->clear();
     out = CompiledGraph{};
-    out.graph = graph;
 
-    std::unordered_set<uint32_t> ids;
-    for (size_t i = 0; i < graph.nodes.size(); ++i) {
-        const NodeGraphNode& node = graph.nodes[i];
-        if (node.id == 0) {
-            if (error) *error = "node id 0";
+    // 1. Validate the whole hierarchy first: IDs are globally unique across every Container
+    //    level, node types are known, and each nested graph is parsed once for expansion.
+    std::unordered_set<uint32_t> globalIds;
+    std::unordered_map<uint32_t, NodeGraph> childGraphs;
+    std::function<bool(const NodeGraph&, int)> collectHierarchy =
+        [&](const NodeGraph& level, int depth) -> bool {
+        if (depth > 64) {
+            if (error) *error = "container nesting too deep";
             return false;
         }
-        if (!ids.insert(node.id).second) {
-            if (error) *error = "duplicate node id " + std::to_string(node.id);
+        for (const NodeGraphNode& node : level.nodes) {
+            if (node.id == 0) {
+                if (error) *error = "node id 0";
+                return false;
+            }
+            if (!globalIds.insert(node.id).second) {
+                if (error) *error = "duplicate node id " + std::to_string(node.id);
+                return false;
+            }
+            if (!findNodeType(node.type)) {
+                if (error) *error = "unknown node type " + node.type;
+                return false;
+            }
+            if (!isContainerType(node.type)) continue;
+            NodeGraph child;
+            if (node.data.is_object()) {
+                const auto graphIt = node.data.find("graph");
+                if (graphIt != node.data.end() && graphIt->is_object())
+                    child = NodeGraph::fromJson(*graphIt);
+            }
+            const uint32_t childId = node.id;
+            childGraphs.emplace(childId, child);
+            if (!collectHierarchy(childGraphs.at(childId), depth + 1)) return false;
+        }
+        return true;
+    };
+    if (!collectHierarchy(graph, 0)) return false;
+
+    enum class ResolveStatus { Ok, Drop, Invalid };
+    struct Endpoint {
+        uint32_t node = 0;
+        std::string port;
+    };
+    auto portTypeOf = [](const std::vector<NodePortSpec>& ports, const std::string& name,
+                         NodePortType* type) {
+        for (const NodePortSpec& port : ports) {
+            if (port.name == name) {
+                if (type) *type = port.type;
+                return true;
+            }
+        }
+        return false;
+    };
+    auto isBypassedContainer = [](const NodeGraphNode* node) {
+        return node && isContainerType(node->type) && node->data.is_object() &&
+               node->data.value("bypass", false);
+    };
+
+    std::function<ResolveStatus(const NodeGraph&, uint32_t, const std::string&, bool, bool,
+                                Endpoint&)>
+        resolveEndpoint;
+    std::function<ResolveStatus(const NodeGraph&, uint32_t, const std::string&, bool,
+                                Endpoint&)>
+        resolveSourceAtLevel;
+
+    resolveEndpoint = [&](const NodeGraph& level, uint32_t nodeId, const std::string& port,
+                          bool output, bool rootLevel, Endpoint& endpoint) -> ResolveStatus {
+        const NodeGraphNode* node = level.findNode(nodeId);
+        if (!node) return ResolveStatus::Invalid;
+        if (isContainerType(node->type)) {
+            if (isBypassedContainer(node) && output)
+                return resolveSourceAtLevel(level, nodeId, port, rootLevel, endpoint);
+            const std::vector<ContainerPortBinding> bindings =
+                containerPortBindings(*node, output);
+            const ContainerPortBinding* binding = nullptr;
+            for (const ContainerPortBinding& candidate : bindings)
+                if (candidate.name == port) {
+                    binding = &candidate;
+                    break;
+                }
+            if (!binding) return ResolveStatus::Invalid;
+            if (binding->node == 0 || binding->port.empty()) return ResolveStatus::Invalid;
+            const auto childIt = childGraphs.find(nodeId);
+            if (childIt == childGraphs.end()) return ResolveStatus::Invalid;
+            return resolveEndpoint(childIt->second, binding->node, binding->port, output, false,
+                                   endpoint);
+        }
+        if (!rootLevel && node->type == "output") {
+            if (!output) return ResolveStatus::Drop; // internal visual sink
+            // A nested Output node is a pass-through: expose what feeds its `in` port.
+            const NodeGraphCable* incoming = nullptr;
+            for (const NodeGraphCable& cable : level.cables) {
+                if (cable.to == nodeId && cable.to_port == "in") {
+                    incoming = &cable;
+                    break;
+                }
+            }
+            if (!incoming) return ResolveStatus::Drop;
+            return resolveSourceAtLevel(level, incoming->from, incoming->from_port, rootLevel,
+                                        endpoint);
+        }
+        endpoint = Endpoint{nodeId, port};
+        return ResolveStatus::Ok;
+    };
+
+    resolveSourceAtLevel = [&](const NodeGraph& level, uint32_t nodeId, const std::string& port,
+                               bool rootLevel, Endpoint& endpoint) -> ResolveStatus {
+        const NodeGraphNode* node = level.findNode(nodeId);
+        if (!node) return ResolveStatus::Invalid;
+        if (isBypassedContainer(node)) {
+            // A bypassed Container passes a matching outer input straight through to its
+            // output; nested children do not execute.
+            NodePortType outType = NodePortType::Float;
+            bool outFound = false;
+            const std::vector<NodePortSpec> outPorts = nodeOutputPorts(*node);
+            outFound = portTypeOf(outPorts, port, &outType);
+            if (!outFound) return ResolveStatus::Invalid;
+            const std::vector<NodePortSpec> inPorts = nodeInputPorts(*node);
+            std::string match;
+            for (const NodePortSpec& candidate : inPorts) {
+                if (candidate.name == port && candidate.type == outType) {
+                    match = candidate.name;
+                    break;
+                }
+            }
+            if (match.empty()) {
+                for (const NodePortSpec& candidate : inPorts) {
+                    if (candidate.type == outType) {
+                        match = candidate.name;
+                        break;
+                    }
+                }
+            }
+            if (match.empty()) return ResolveStatus::Drop;
+            const NodeGraphCable* incoming = nullptr;
+            for (const NodeGraphCable& cable : level.cables) {
+                if (cable.to == nodeId && cable.to_port == match) {
+                    incoming = &cable;
+                    break;
+                }
+            }
+            if (!incoming) return ResolveStatus::Drop;
+            return resolveSourceAtLevel(level, incoming->from, incoming->from_port, rootLevel,
+                                        endpoint);
+        }
+        return resolveEndpoint(level, nodeId, port, true, rootLevel, endpoint);
+    };
+
+    NodeGraph flat;
+    flat.version = graph.version;
+    flat.view = graph.view;
+
+    std::function<bool(const NodeGraph&, bool, int)> emitGraph =
+        [&](const NodeGraph& level, bool rootLevel, int depth) -> bool {
+        if (depth > 64) {
+            if (error) *error = "container nesting too deep";
             return false;
         }
-        if (!findNodeType(node.type)) {
-            if (error) *error = "unknown node type " + node.type;
-            return false;
+        // Emit ordinary nodes of this level. Internal Output sinks are kept out of the
+        // flattened graph; boundary mappings resolve through their input instead.
+        for (const NodeGraphNode& node : level.nodes) {
+            if (isContainerType(node.type)) continue;
+            if (!rootLevel && node.type == "output") continue;
+            flat.nodes.push_back(node);
         }
+        // Recurse into active Container children.
+        for (const NodeGraphNode& node : level.nodes) {
+            if (!isContainerType(node.type) || isBypassedContainer(&node)) continue;
+            const auto childIt = childGraphs.find(node.id);
+            if (childIt == childGraphs.end()) continue;
+            if (!emitGraph(childIt->second, false, depth + 1)) return false;
+        }
+        // Rewrite this level's cables through Container boundaries and nested Output
+        // pass-throughs before handing them to the flat graph compiler.
+        for (const NodeGraphCable& cable : level.cables) {
+            const NodeGraphNode* fromNode = level.findNode(cable.from);
+            const NodeGraphNode* toNode = level.findNode(cable.to);
+            if (!fromNode || !toNode) {
+                if (error) *error = "cable references a missing node";
+                return false;
+            }
+            NodePortType fromType = NodePortType::Float;
+            NodePortType toType = NodePortType::Float;
+            if (!portTypeOf(nodeOutputPorts(*fromNode), cable.from_port, &fromType)) {
+                if (error) *error = "cable references a missing port";
+                return false;
+            }
+            if (!portTypeOf(nodeInputPorts(*toNode), cable.to_port, &toType)) {
+                if (error) *error = "cable references a missing port";
+                return false;
+            }
+            if (fromType != toType) {
+                if (error) *error = "cable type mismatch";
+                return false;
+            }
+            if (isBypassedContainer(toNode)) continue; // input consumed by pass-through only
+            Endpoint source;
+            Endpoint target;
+            const ResolveStatus sourceStatus =
+                resolveSourceAtLevel(level, cable.from, cable.from_port, rootLevel, source);
+            if (sourceStatus == ResolveStatus::Invalid) {
+                if (error)
+                    *error = "container output port is not mapped: " +
+                             std::to_string(cable.from) + "/" + cable.from_port;
+                return false;
+            }
+            if (sourceStatus == ResolveStatus::Drop) continue;
+            const ResolveStatus targetStatus = resolveEndpoint(level, cable.to, cable.to_port,
+                                                               false, rootLevel, target);
+            if (targetStatus == ResolveStatus::Invalid) {
+                if (error)
+                    *error = "container input port is not mapped: " +
+                             std::to_string(cable.to) + "/" + cable.to_port;
+                return false;
+            }
+            if (targetStatus == ResolveStatus::Drop) continue;
+            flat.cables.push_back(
+                NodeGraphCable{source.node, source.port, target.node, target.port});
+        }
+        return true;
+    };
+    if (!emitGraph(graph, true, 0)) return false;
+
+    out.graph = std::move(flat);
+    const NodeGraph& compiledGraph = out.graph;
+    for (size_t i = 0; i < compiledGraph.nodes.size(); ++i) {
+        const NodeGraphNode& node = compiledGraph.nodes[i];
         out.index_by_id[node.id] = i;
     }
 
@@ -680,29 +1016,24 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
     };
     std::unordered_set<std::string> occupiedInputs;
     std::vector<RawCable> rawCables;
-    rawCables.reserve(graph.cables.size());
-    for (const NodeGraphCable& cable : graph.cables) {
+    rawCables.reserve(compiledGraph.cables.size());
+    for (const NodeGraphCable& cable : compiledGraph.cables) {
         const auto fromIt = out.index_by_id.find(cable.from);
         const auto toIt = out.index_by_id.find(cable.to);
         if (fromIt == out.index_by_id.end() || toIt == out.index_by_id.end()) {
             if (error) *error = "cable references a missing node";
             return false;
         }
-        const NodeGraphNode& fromNode = graph.nodes[fromIt->second];
-        const NodeGraphNode& toNode = graph.nodes[toIt->second];
-        const NodeTypeSpec* fromSpec = findNodeType(fromNode.type);
-        const NodeTypeSpec* toSpec = findNodeType(toNode.type);
-        const NodePortSpec* fromPort = nullptr;
-        for (const NodePortSpec& port : fromSpec->outputs)
-            if (port.name == cable.from_port) fromPort = &port;
-        const NodePortSpec* toPort = nullptr;
-        for (const NodePortSpec& port : toSpec->inputs)
-            if (port.name == cable.to_port) toPort = &port;
-        if (!fromPort || !toPort) {
+        const NodeGraphNode& fromNode = compiledGraph.nodes[fromIt->second];
+        const NodeGraphNode& toNode = compiledGraph.nodes[toIt->second];
+        NodePortType fromType = NodePortType::Float;
+        NodePortType toType = NodePortType::Float;
+        if (!portTypeOf(nodeOutputPorts(fromNode), cable.from_port, &fromType) ||
+            !portTypeOf(nodeInputPorts(toNode), cable.to_port, &toType)) {
             if (error) *error = "cable references a missing port";
             return false;
         }
-        if (fromPort->type != toPort->type) {
+        if (fromType != toType) {
             if (error) *error = "cable type mismatch";
             return false;
         }
@@ -715,10 +1046,11 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
         rawCables.push_back({fromIt->second, cable.from_port, toIt->second, cable.to_port});
     }
 
-    const size_t nodeCount = graph.nodes.size();
+    const NodeGraph& graphRef = compiledGraph;
+    const size_t nodeCount = graphRef.nodes.size();
     out.bypassed.assign(nodeCount, 0);
     for (size_t i = 0; i < nodeCount; ++i) {
-        const NodeGraphNode& node = graph.nodes[i];
+        const NodeGraphNode& node = graphRef.nodes[i];
         if (node.type != "frame" && node.data.is_object() &&
             node.data.value("bypass", false))
             out.bypassed[i] = 1;
@@ -732,19 +1064,19 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
     std::unordered_map<std::string, std::pair<size_t, std::string>> incoming;
     incoming.reserve(rawCables.size());
     for (const RawCable& cable : rawCables) {
-        incoming[portKey(graph.nodes[cable.to].id, cable.to_port)] = {cable.from, cable.from_port};
+        incoming[portKey(graphRef.nodes[cable.to].id, cable.to_port)] = {cable.from, cable.from_port};
     }
     auto resolveSource = [&](size_t source, std::string sourcePort) -> std::optional<size_t> {
         for (size_t guard = 0; guard <= nodeCount; ++guard) {
             if (source >= nodeCount) return std::nullopt;
             if (!out.bypassed[source]) return source;
-            const NodeGraphNode& node = graph.nodes[source];
+            const NodeGraphNode& node = graphRef.nodes[source];
             if (node.type == "output") return std::nullopt; // bypassed sink = empty
-            const NodeTypeSpec* spec = findNodeType(node.type);
-            if (!spec) return std::nullopt;
+            const std::vector<NodePortSpec> outputs = nodeOutputPorts(node);
+            const std::vector<NodePortSpec> inputs = nodeInputPorts(node);
             NodePortType outputType = NodePortType::Float;
             bool outputFound = false;
-            for (const NodePortSpec& p : spec->outputs) {
+            for (const NodePortSpec& p : outputs) {
                 if (p.name == sourcePort) {
                     outputType = p.type;
                     outputFound = true;
@@ -753,14 +1085,14 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
             }
             if (!outputFound) return std::nullopt;
             std::string inputName;
-            for (const NodePortSpec& p : spec->inputs) {
+            for (const NodePortSpec& p : inputs) {
                 if (p.name == "in" && p.type == outputType) {
                     inputName = p.name;
                     break;
                 }
             }
             if (inputName.empty()) {
-                for (const NodePortSpec& p : spec->inputs) {
+                for (const NodePortSpec& p : inputs) {
                     if (p.name == "a" && p.type == outputType) {
                         inputName = p.name;
                         break;
@@ -768,7 +1100,7 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
                 }
             }
             if (inputName.empty()) {
-                for (const NodePortSpec& p : spec->inputs) {
+                for (const NodePortSpec& p : inputs) {
                     if (p.type == outputType) {
                         inputName = p.name;
                         break;
@@ -804,7 +1136,7 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
         for (size_t next : edges[index])
             if (--indegree[next] == 0) ready.push(next);
     }
-    if (out.order.size() != graph.nodes.size()) {
+    if (out.order.size() != graphRef.nodes.size()) {
         if (error) *error = "graph contains a cycle";
         return false;
     }

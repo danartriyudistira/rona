@@ -67,6 +67,7 @@ const char* nodeCategoryLabel(NodeCategory category);
 /// Builds the default parameter object for a node type.
 json defaultParams(const NodeTypeSpec& spec);
 
+
 struct NodeGraphNode {
     uint32_t id = 0;
     std::string type;
@@ -80,6 +81,27 @@ struct NodeGraphNode {
     json data = json::object();
     bool operator==(const NodeGraphNode&) const = default;
 };
+
+/// Stable text form of a port type used by Container boundary port definitions.
+const char* nodePortTypeName(NodePortType type);
+NodePortType nodePortTypeFromName(const std::string& name);
+
+/// One exposed boundary port of a Container node. `node` and `port` identify the internal
+/// child node/port the boundary is wired to: an input forwards the outer cable into the
+/// internal input port, an output exports the internal output port to outer consumers.
+struct ContainerPortBinding {
+    std::string name;
+    NodePortType type = NodePortType::Texture;
+    uint32_t node = 0;
+    std::string port;
+};
+
+bool isContainerType(const std::string& type);
+std::vector<ContainerPortBinding> containerPortBindings(const NodeGraphNode& node,
+                                                         bool outputs);
+/// Effective ports of any node (Container nodes expose their dynamic boundary ports).
+std::vector<NodePortSpec> nodeInputPorts(const NodeGraphNode& node);
+std::vector<NodePortSpec> nodeOutputPorts(const NodeGraphNode& node);
 
 struct NodeGraphCable {
     uint32_t from = 0;

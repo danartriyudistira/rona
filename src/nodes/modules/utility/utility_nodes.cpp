@@ -74,6 +74,14 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
          colorParam("color", "Color", "#3A7F6E"),
          textParam("comment", "Comment", "")}));
 
+    // Nested Container COMP: owns a child NodeGraph in data["graph"], exposes dynamic
+    // In/Out boundary ports from data["inputs"] / data["outputs"], and persists its bounds,
+    // collapse state and flags like any other editor node.
+    out.push_back(visualNode(
+        "container", "Container", {}, {},
+        {textParam("title", "Title", "Container"),
+         colorParam("color", "Color", "#4DA3FF")}));
+
     // Refined picker taxonomy: sources vs FX, audio instruments vs audio FX, shared utility.
     auto assignCategory = [&out](NodeCategory category, std::initializer_list<const char*> types) {
         for (const char* type : types) {
@@ -97,7 +105,7 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
                     "pumper", "transient_shaper"});
     assignCategory(NodeCategory::Utility,
                    {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
-                    "output", "frame"});
+                    "output", "frame", "container"});
 
 }
 

@@ -34,7 +34,7 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                     "pumper", "transient_shaper"});
     assignCategory(out, NodeCategory::Utility,
                    {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
-                    "output", "clip_output", "frame"});
+                    "output", "clip_output", "frame", "container"});
     assignCategory(out, NodeCategory::Midi,
                    {"drum_sequencer", "bouncing_balls", "chorder", "arpeggiator", "note_echo",
                     "sequencer", "midi_in", "midi_layer", "midi_clip", "euclidean_sequencer",

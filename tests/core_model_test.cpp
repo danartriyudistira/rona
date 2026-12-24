@@ -2815,7 +2815,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(visual3D == 7);
     REQUIRE(audioInstruments == 11);
     REQUIRE(audioEffects == 8);
-    REQUIRE(utilities == 9);
+    REQUIRE(utilities == 10);
     REQUIRE(midi == 13);
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");
@@ -2854,7 +2854,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
         REQUIRE(findNodeType(t)->category == NodeCategory::AudioEffect);
     }
     for (const char* t : {"timer", "math_op", "envelope", "lfo", "audio_output",
-                          "audio_analyze", "output", "frame"}) {
+                          "audio_analyze", "output", "frame", "container"}) {
         INFO("utility " << t);
         REQUIRE(findNodeType(t)->category == NodeCategory::Utility);
     }
@@ -5806,4 +5806,257 @@ TEST_CASE("Warp loop window quantizes to whole beats and scales with clip tempo"
     REQUIRE(fine.warp_play_start == Catch::Approx(0.0));
     REQUIRE(fine.warp_loop_beats == Catch::Approx(2.0));
     REQUIRE(fine.warp_play_end == Catch::Approx(2.0));
+}
+
+
+TEST_CASE("container nested graph round-trips with bounds flags and recursive ids") {
+    NodeGraph leaf;
+    NodeGraphNode leafNode;
+    leafNode.id = 40;
+    leafNode.type = "solid";
+    leafNode.params = json{{"color", "#FF00AA"}};
+    leaf.nodes.push_back(leafNode);
+
+    NodeGraphNode nested;
+    nested.id = 20;
+    nested.type = "container";
+    nested.x = 30.0f;
+    nested.y = 40.0f;
+    nested.width = 260.0f;
+    nested.height = 170.0f;
+    nested.data = json{{"graph", leaf.toJson()},
+                       {"inputs", json::array()},
+                       {"outputs", json::array()},
+                       {"collapsed", false}};
+
+    NodeGraph child;
+    NodeGraphNode transform;
+    transform.id = 10;
+    transform.type = "transform";
+    transform.x = 150.0f;
+    transform.y = 80.0f;
+    transform.params = defaultParams(*findNodeType("transform"));
+    NodeGraphNode solid;
+    solid.id = 11;
+    solid.type = "solid";
+    solid.params = json{{"color", "#112233"}};
+    child.nodes = {solid, transform, nested};
+    child.cables = {NodeGraphCable{11, "out", 10, "in"}};
+    child.view = NodeGraphView{12.0f, -8.0f, 1.25f};
+
+    NodeGraph root;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    source.x = 20.0f;
+    source.y = 40.0f;
+    source.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.x = 180.0f;
+    container.y = 90.0f;
+    container.width = 420.0f;
+    container.height = 260.0f;
+    container.params = defaultParams(*findNodeType("container"));
+    container.params["title"] = "Container_A";
+    container.data = json{
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})},
+        {"collapsed", true},
+        {"bypass", false},
+        {"view", true},
+        {"lock", false}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    output.x = 640.0f;
+    output.y = 120.0f;
+    root.nodes = {source, container, output};
+    root.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+
+    const json encoded = root.toJson();
+    std::string error = "unexpected";
+    const NodeGraph decoded = NodeGraph::fromJson(encoded, &error);
+    REQUIRE(error.empty());
+    REQUIRE(decoded == root);
+
+    const NodeGraphNode* decodedContainer = decoded.findNode(3);
+    REQUIRE(decodedContainer != nullptr);
+    REQUIRE(decodedContainer->type == "container");
+    REQUIRE(decodedContainer->width == Catch::Approx(420.0f));
+    REQUIRE(decodedContainer->height == Catch::Approx(260.0f));
+    REQUIRE(decodedContainer->data.value("collapsed", false));
+    REQUIRE(decodedContainer->data.value("view", false));
+    REQUIRE_FALSE(decodedContainer->data.value("bypass", true));
+    REQUIRE(decodedContainer->params.value("title", std::string()) == "Container_A");
+    REQUIRE(nodeInputPorts(*decodedContainer).size() == 1);
+    REQUIRE(nodeInputPorts(*decodedContainer)[0].name == "in");
+    REQUIRE(nodeOutputPorts(*decodedContainer).size() == 1);
+    REQUIRE(nodeOutputPorts(*decodedContainer)[0].name == "out");
+    const auto bindings = containerPortBindings(*decodedContainer, false);
+    REQUIRE(bindings.size() == 1);
+    REQUIRE(bindings[0].node == 10);
+    REQUIRE(bindings[0].port == "in");
+    REQUIRE(bindings[0].type == NodePortType::Texture);
+
+    // Recursive nextNodeId sees ids 40 (nested leaf) and 20 (nested container) as well.
+    REQUIRE(decoded.nextNodeId() == 41);
+}
+
+TEST_CASE("container boundaries flatten into the compiled graph deterministically") {
+    NodeGraph child;
+    NodeGraphNode transform;
+    transform.id = 10;
+    transform.type = "transform";
+    transform.params = defaultParams(*findNodeType("transform"));
+    child.nodes.push_back(transform);
+
+    NodeGraph root;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    source.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.params = defaultParams(*findNodeType("container"));
+    container.data = json{
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    root.nodes = {source, container, output};
+    root.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(root, compiled, &error));
+    REQUIRE(error.empty());
+    REQUIRE(compiled.graph.nodes.size() == 3);
+    REQUIRE(compiled.graph.findNode(3) == nullptr); // container is flattened away
+    REQUIRE(compiled.graph.findNode(1) != nullptr);
+    REQUIRE(compiled.graph.findNode(10) != nullptr); // child id is preserved
+    REQUIRE(compiled.graph.findNode(2) != nullptr);
+    REQUIRE(compiled.order.size() == 3);
+    const size_t sourceIdx = compiled.index_by_id.at(1);
+    const size_t transformIdx = compiled.index_by_id.at(10);
+    const size_t outputIdx = compiled.index_by_id.at(2);
+    REQUIRE(compiled.inputs.at(transformIdx).at("in") == sourceIdx);
+    REQUIRE(compiled.inputs.at(outputIdx).at("in") == transformIdx);
+    auto orderPos = [&](size_t idx) {
+        for (size_t i = 0; i < compiled.order.size(); ++i)
+            if (compiled.order[i] == idx) return i;
+        return compiled.order.size();
+    };
+    REQUIRE(orderPos(sourceIdx) < orderPos(transformIdx));
+    REQUIRE(orderPos(transformIdx) < orderPos(outputIdx));
+}
+
+TEST_CASE("container output pass-through bypass and invalid mapping behaviour") {
+    // Internal Output node is a pass-through: container output mapped to it exports its input.
+    NodeGraph child;
+    NodeGraphNode solid;
+    solid.id = 10;
+    solid.type = "solid";
+    NodeGraphNode innerOutput;
+    innerOutput.id = 11;
+    innerOutput.type = "output";
+    child.nodes = {solid, innerOutput};
+    child.cables = {NodeGraphCable{10, "out", 11, "in"}};
+
+    NodeGraph root;
+    NodeGraphNode container;
+    container.id = 3;
+    container.type = "container";
+    container.params = defaultParams(*findNodeType("container"));
+    container.data = json{
+        {"graph", child.toJson()},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 11}, {"port", "out"}}})}};
+    NodeGraphNode output;
+    output.id = 2;
+    output.type = "output";
+    root.nodes = {container, output};
+    root.cables = {NodeGraphCable{3, "out", 2, "in"}};
+
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(root, compiled, &error));
+    REQUIRE(compiled.graph.nodes.size() == 2);
+    REQUIRE(compiled.graph.findNode(11) == nullptr);
+    REQUIRE(compiled.inputs.at(compiled.index_by_id.at(2)).at("in") == compiled.index_by_id.at(10));
+
+    // Bypassed container passes a matching input straight through and skips its children.
+    NodeGraph bypassRoot;
+    NodeGraphNode source;
+    source.id = 1;
+    source.type = "solid";
+    NodeGraphNode bypassContainer;
+    bypassContainer.id = 3;
+    bypassContainer.type = "container";
+    bypassContainer.params = defaultParams(*findNodeType("container"));
+    bypassContainer.data = json{
+        {"bypass", true},
+        {"graph", child.toJson()},
+        {"inputs", json::array({json{{"name", "in"}, {"type", "Texture"}, {"node", 10}, {"port", "in"}}})},
+        {"outputs", json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 10}, {"port", "out"}}})}};
+    NodeGraphNode bypassOutput;
+    bypassOutput.id = 2;
+    bypassOutput.type = "output";
+    bypassRoot.nodes = {source, bypassContainer, bypassOutput};
+    bypassRoot.cables = {NodeGraphCable{1, "out", 3, "in"}, NodeGraphCable{3, "out", 2, "in"}};
+    CompiledGraph bypassCompiled;
+    REQUIRE(compileNodeGraph(bypassRoot, bypassCompiled, &error));
+    REQUIRE(bypassCompiled.graph.nodes.size() == 2);
+    REQUIRE(bypassCompiled.graph.findNode(10) == nullptr);
+    REQUIRE(bypassCompiled.inputs.at(bypassCompiled.index_by_id.at(2)).at("in") ==
+            bypassCompiled.index_by_id.at(1));
+
+    // A wired but unmapped boundary is reported instead of silently disappearing.
+    NodeGraph invalid = root;
+    NodeGraphNode* invalidContainer = invalid.findNode(3);
+    REQUIRE(invalidContainer != nullptr);
+    invalidContainer->data["outputs"] =
+        json::array({json{{"name", "out"}, {"type", "Texture"}, {"node", 0}, {"port", ""}}});
+    CompiledGraph invalidCompiled;
+    REQUIRE_FALSE(compileNodeGraph(invalid, invalidCompiled, &error));
+    REQUIRE_FALSE(error.empty());
+
+    // Duplicate ids across container levels are rejected.
+    NodeGraph duplicateRoot;
+    duplicateRoot.nodes.push_back(container);
+    duplicateRoot.nodes.push_back(solid); // id 10 also exists inside the child graph
+    CompiledGraph duplicateCompiled;
+    REQUIRE_FALSE(compileNodeGraph(duplicateRoot, duplicateCompiled, &error));
+    REQUIRE(error.find("duplicate") != std::string::npos);
+}
+
+TEST_CASE("container preview static detection follows nested child activity") {
+    NodeGraphNode staticContainer;
+    staticContainer.id = 3;
+    staticContainer.type = "container";
+    staticContainer.params = defaultParams(*findNodeType("container"));
+    NodeGraph staticChild;
+    NodeGraphNode solid;
+    solid.id = 10;
+    solid.type = "solid";
+    staticChild.nodes.push_back(solid);
+    staticContainer.data = json{{"graph", staticChild.toJson()}};
+    NodeGraph graph;
+    graph.nodes.push_back(staticContainer);
+    REQUIRE(nodeGraphIsStatic(graph));
+
+    NodeGraph dynamicChild;
+    NodeGraphNode checker;
+    checker.id = 11;
+    checker.type = "checker";
+    checker.params = defaultParams(*findNodeType("checker"));
+    checker.params["speed"] = 2.0f;
+    dynamicChild.nodes.push_back(checker);
+    staticContainer.data["graph"] = dynamicChild.toJson();
+    graph.nodes = {staticContainer};
+    REQUIRE_FALSE(nodeGraphIsStatic(graph));
 }

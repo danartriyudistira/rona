@@ -127,6 +127,7 @@ constexpr int kNodeMinHeight = 70;
 
 int defaultNodeWidth(const std::string& type) {
     if (type == "frame") return 340;
+    if (type == "container") return 280;
     if (type == "drum_sequencer") return 320;
     if (type == "sequencer" || type == "euclidean_sequencer" || type == "m185_sequencer")
         return 300;
@@ -144,6 +145,7 @@ int defaultNodeWidth(const std::string& type) {
 
 int defaultNodeHeight(const std::string& type) {
     if (type == "frame") return 220;
+    if (type == "container") return 180;
     if (type == "drum_sequencer" || type == "euclidean_sequencer") return 190;
     if (type == "sequencer" || type == "m185_sequencer") return 175;
     if (type == "drum_player") return 185;
@@ -774,6 +776,15 @@ private:
 };
 
 class NodeCanvas : public QWidget {
+    struct NavFrame {
+        core::NodeGraph parentGraph;
+        uint32_t containerId = 0;
+    };
+    struct BreadcrumbHit {
+        QRect rect;
+        size_t level = 0;
+    };
+
 public:
     NodeCanvas(const core::NodeGraph& graph, QWidget* parent = nullptr)
         : QWidget(parent), graph_(graph) {
@@ -789,7 +800,12 @@ public:
         viewSaveTimer_->setSingleShot(true);
         connect(viewSaveTimer_, &QTimer::timeout, this, [this] {
             syncView();
-            changed();
+            // Nested viewport changes persist inside the Container graph when the editor
+            // saves/closes; they should not create one undo entry per pan gesture.
+            if (navStack_.empty())
+                changed();
+            else
+                update();
         });
         // Live previews only run while at least one node has the View (V) flag enabled;
         // the default graph stays completely static and lightweight.
@@ -824,9 +840,35 @@ public:
         layoutOptionsButton();
     }
 
-    core::NodeGraph& graph() { return graph_; }
-    const core::NodeGraph& graph() const { return graph_; }
+    /// Whole project graph (root level with every Container's nested graph embedded).
+    core::NodeGraph graph() const { return rootGraph(); }
+    /// Currently displayed graph level (root, or the inside of a Container).
+    core::NodeGraph& activeGraph() { return graph_; }
+    const core::NodeGraph& activeGraph() const { return graph_; }
+    uint32_t rootNextNodeId() const { return rootGraph().nextNodeId(); }
     uint32_t selectedId() const { return selected_; }
+    bool inContainer() const { return !navStack_.empty(); }
+    size_t containerDepth() const { return navStack_.size(); }
+    uint32_t activeContainerId() const {
+        return navStack_.empty() ? 0u : navStack_.back().containerId;
+    }
+    QStringList breadcrumbLabels() const {
+        QStringList labels;
+        labels << QStringLiteral("Root");
+        for (const NavFrame& frame : navStack_) {
+            QString title = QStringLiteral("Container");
+            if (const core::NodeGraphNode* node = frame.parentGraph.findNode(frame.containerId)) {
+                if (node->params.is_object()) {
+                    const auto it = node->params.find("title");
+                    if (it != node->params.end() && it->is_string() &&
+                        !it->get<std::string>().empty())
+                        title = QString::fromStdString(it->get<std::string>());
+                }
+            }
+            labels << title;
+        }
+        return labels;
+    }
     QPointF lastMouseGraph() const { return lastMouseGraph_; }
     void setOnChanged(std::function<void()> callback) { onChanged_ = std::move(callback); }
     void setOnEditGroup(std::function<void(bool)> callback) {
@@ -952,15 +994,30 @@ public:
         tickPreviews();
     }
     void paintWith(QPainter& painter) { paintOn(painter); }
+    core::NodeGraph rootGraph() const {
+        core::NodeGraph assembled = graph_;
+        assembled.view.pan_x = static_cast<float>(pan_.x());
+        assembled.view.pan_y = static_cast<float>(pan_.y());
+        assembled.view.zoom = static_cast<float>(zoom_);
+        for (auto it = navStack_.rbegin(); it != navStack_.rend(); ++it) {
+            core::NodeGraph parent = it->parentGraph;
+            if (core::NodeGraphNode* container = parent.findNode(it->containerId)) {
+                if (!container->data.is_object()) container->data = core::json::object();
+                container->data["graph"] = assembled.toJson();
+            }
+            assembled = std::move(parent);
+        }
+        return assembled;
+    }
     void setGraph(const core::NodeGraph& graph) {
+        navStack_.clear();
         graph_ = graph;
         pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
         zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
         selection_.clear();
         selected_ = 0;
-        nodeThumbs_.clear();
-        ++cardCacheRev_;
-        previewsDirty_ = true;
+        clearInteractionState();
+        clearNodeResources();
         rebuildStatuses();
         syncPreviewTimer();
         if (onSelection_) onSelection_();
@@ -969,6 +1026,7 @@ public:
     /// Undo/redo: replace the content but keep the current pan and zoom, and keep the
     /// selection for every node that still exists.
     void applyGraphContent(const core::NodeGraph& graph) {
+        navStack_.clear();
         graph_ = graph;
         syncView();
         for (auto it = selection_.begin(); it != selection_.end();) {
@@ -980,8 +1038,8 @@ public:
         selectedCable_ = -1;
         selectedNoteNode_ = 0;
         selectedNote_ = -1;
-        ++cardCacheRev_;
-        previewsDirty_ = true;
+        clearInteractionState();
+        clearNodeResources();
         rebuildStatuses();
         syncPreviewTimer();
         if (onSelection_) onSelection_();
@@ -993,6 +1051,46 @@ public:
     void deleteSelectedNodes() { deleteSelected(); }
     void frameAllNodes() { frameAll(); }
     void frameSelectedNodes() { frameSelected(); }
+
+    void enterContainerById(uint32_t id) {
+        for (size_t i = 0; i < graph_.nodes.size(); ++i) {
+            if (graph_.nodes[i].id == id && graph_.nodes[i].type == "container") {
+                enterContainerAt(i);
+                return;
+            }
+        }
+    }
+    void enterContainerAt(size_t index) {
+        if (index >= graph_.nodes.size() || graph_.nodes[index].type != "container") return;
+        syncView();
+        const uint32_t containerId = graph_.nodes[index].id;
+        core::NodeGraph child;
+        const core::json& data = graph_.nodes[index].data;
+        if (data.is_object()) {
+            const auto graphIt = data.find("graph");
+            if (graphIt != data.end() && graphIt->is_object())
+                child = core::NodeGraph::fromJson(*graphIt);
+        }
+        navStack_.push_back(NavFrame{graph_, containerId});
+        graph_ = std::move(child);
+        pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
+        zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
+        clearInteractionState();
+        clearNodeResources();
+        rebuildStatuses();
+        syncPreviewTimer();
+        update();
+        if (onSelection_) onSelection_();
+    }
+    void exitContainer() {
+        if (!navStack_.empty()) exitContainerOne();
+    }
+    void exitToRoot() {
+        while (!navStack_.empty()) exitContainerOne();
+    }
+    void exitToLevel(size_t level) {
+        while (navStack_.size() > level) exitContainerOne();
+    }
 
     QPointF toGraph(const QPoint& screen) const {
         return (QPointF(screen) - pan_) / zoom_;
@@ -1089,6 +1187,119 @@ protected:
         return QRect(nodeRect.left() + 6, nodeRect.top() + 8, 12, 14);
     }
 
+    void clearInteractionState() {
+        hoverNode_ = -1;
+        hoverCable_ = -1;
+        selectedCable_ = -1;
+        selectedNoteNode_ = 0;
+        selectedNote_ = -1;
+        panning_ = false;
+        marqueeActive_ = false;
+        rightPending_ = false;
+        rightMoved_ = false;
+        middlePanning_ = false;
+        middleCable_ = -1;
+        draggingNode_ = -1;
+        dragNodes_.clear();
+        dragMoved_ = false;
+        resizingNode_ = -1;
+        midiDragNode_ = -1;
+        midiDragNote_ = -1;
+        cableDrag_ = false;
+        cableDragMoved_ = false;
+        cableRewire_ = -1;
+        cableDragTarget_ = PortHit{};
+        palettePending_ = false;
+    }
+
+    void clearNodeResources() {
+        nodeThumbs_.clear();
+        cardCache_.clear();
+        imageFileCache_.clear();
+        nodeErrors_.clear();
+        invalidCables_.clear();
+        connectedInputs_.clear();
+        connectedOutputs_.clear();
+        nodeIndexById_.clear();
+        ++cardCacheRev_;
+        cachedCardRev_ = 0;
+        cachedCompiledOk_ = false;
+        cachedCompiled_ = core::CompiledGraph{};
+        previewsDirty_ = true;
+    }
+
+    void purgeNodeResources(uint32_t nodeId) {
+        nodeThumbs_.erase(nodeId);
+        cardCache_.erase(nodeId);
+        nodeErrors_.erase(nodeId);
+        if (const core::NodeGraphNode* node = graph_.findNode(nodeId)) {
+            if (node->type != "container" || !node->data.is_object()) return;
+            const auto graphIt = node->data.find("graph");
+            if (graphIt == node->data.end() || !graphIt->is_object()) return;
+            const core::NodeGraph child = core::NodeGraph::fromJson(*graphIt);
+            for (const core::NodeGraphNode& childNode : child.nodes)
+                purgeNestedNodeResources(childNode);
+        }
+    }
+
+    void purgeNestedNodeResources(const core::NodeGraphNode& node) {
+        nodeThumbs_.erase(node.id);
+        cardCache_.erase(node.id);
+        nodeErrors_.erase(node.id);
+        if (node.type != "container" || !node.data.is_object()) return;
+        const auto graphIt = node.data.find("graph");
+        if (graphIt == node.data.end() || !graphIt->is_object()) return;
+        const core::NodeGraph child = core::NodeGraph::fromJson(*graphIt);
+        for (const core::NodeGraphNode& childNode : child.nodes)
+            purgeNestedNodeResources(childNode);
+    }
+
+    void exitContainerOne() {
+        if (navStack_.empty()) return;
+        syncView();
+        NavFrame frame = std::move(navStack_.back());
+        navStack_.pop_back();
+        core::NodeGraph parent = std::move(frame.parentGraph);
+        if (core::NodeGraphNode* container = parent.findNode(frame.containerId)) {
+            if (!container->data.is_object()) container->data = core::json::object();
+            container->data["graph"] = graph_.toJson();
+        }
+        graph_ = std::move(parent);
+        pan_ = QPointF(graph_.view.pan_x, graph_.view.pan_y);
+        zoom_ = std::clamp(static_cast<double>(graph_.view.zoom), 0.25, 2.5);
+        clearInteractionState();
+        selection_.clear();
+        if (graph_.findNode(frame.containerId)) {
+            selection_.insert(frame.containerId);
+            selected_ = frame.containerId;
+        } else {
+            selected_ = 0;
+        }
+        clearNodeResources();
+        rebuildStatuses();
+        syncPreviewTimer();
+        update();
+        if (onSelection_) onSelection_();
+    }
+
+    static int childNodeCount(const core::NodeGraphNode& node) {
+        if (node.type != "container" || !node.data.is_object()) return 0;
+        const auto graphIt = node.data.find("graph");
+        if (graphIt == node.data.end() || !graphIt->is_object()) return 0;
+        const auto nodesIt = graphIt->find("nodes");
+        if (nodesIt == graphIt->end() || !nodesIt->is_array()) return 0;
+        return static_cast<int>(nodesIt->size());
+    }
+
+    static int childCableCount(const core::NodeGraphNode& node) {
+        if (node.type != "container" || !node.data.is_object()) return 0;
+        const auto graphIt = node.data.find("graph");
+        if (graphIt == node.data.end() || !graphIt->is_object()) return 0;
+        const auto cablesIt = graphIt->find("cables");
+        if (cablesIt == graphIt->end() || !cablesIt->is_array()) return 0;
+        return static_cast<int>(cablesIt->size());
+    }
+
     void createFrameAroundSelection() {
         const std::unordered_set<uint32_t> ids = activeSelectionIds();
         QRectF bounds;
@@ -1107,7 +1318,7 @@ protected:
         const core::NodeTypeSpec* spec = core::findNodeType("frame");
         if (!spec) return;
         core::NodeGraphNode frame;
-        frame.id = graph_.nextNodeId();
+        frame.id = rootNextNodeId();
         frame.type = "frame";
         frame.x = static_cast<float>(bounds.x());
         frame.y = static_cast<float>(bounds.y());
@@ -1236,6 +1447,68 @@ protected:
         if (any) changed();
     }
 
+    /// Gives every node inside a copied Container a fresh globally unique id, remapping
+    /// internal cables, exposed parameters and nested boundary port references.
+    void remapContainerGraphIds(core::json& data, uint32_t& nextId) {
+        if (!data.is_object()) return;
+        const auto graphIt = data.find("graph");
+        if (graphIt == data.end() || !graphIt->is_object()) return;
+        core::json& graph = *graphIt;
+        const auto nodesIt = graph.find("nodes");
+        if (nodesIt == graph.end() || !nodesIt->is_array()) return;
+        std::unordered_map<uint32_t, uint32_t> idMap;
+        for (core::json& nodeJson : *nodesIt) {
+            if (!nodeJson.is_object()) continue;
+            uint32_t oldId = 0;
+            if (const auto idIt = nodeJson.find("id");
+                idIt != nodeJson.end() && idIt->is_number_integer())
+                oldId = static_cast<uint32_t>(idIt->get<long long>());
+            const uint32_t newId = nextId++;
+            nodeJson["id"] = newId;
+            if (oldId != 0) idMap[oldId] = newId;
+            if (const auto dataIt = nodeJson.find("data");
+                dataIt != nodeJson.end() && dataIt->is_object() &&
+                nodeJson.value("type", std::string()) == "container")
+                remapContainerGraphIds(*dataIt, nextId);
+        }
+        if (const auto cablesIt = graph.find("cables");
+            cablesIt != graph.end() && cablesIt->is_array()) {
+            for (core::json& cable : *cablesIt) {
+                if (!cable.is_object()) continue;
+                for (const char* key : {"from", "to"}) {
+                    const auto it = cable.find(key);
+                    if (it == cable.end() || !it->is_number_integer()) continue;
+                    const uint32_t oldId = static_cast<uint32_t>(it->get<long long>());
+                    const auto mapped = idMap.find(oldId);
+                    if (mapped != idMap.end()) *it = mapped->second;
+                }
+            }
+        }
+        if (const auto exposedIt = graph.find("exposed");
+            exposedIt != graph.end() && exposedIt->is_array()) {
+            for (core::json& exposed : *exposedIt) {
+                if (!exposed.is_object()) continue;
+                const auto it = exposed.find("node");
+                if (it == exposed.end() || !it->is_number_integer()) continue;
+                const uint32_t oldId = static_cast<uint32_t>(it->get<long long>());
+                const auto mapped = idMap.find(oldId);
+                if (mapped != idMap.end()) *it = mapped->second;
+            }
+        }
+        for (const char* key : {"inputs", "outputs"}) {
+            const auto bindingsIt = data.find(key);
+            if (bindingsIt == data.end() || !bindingsIt->is_array()) continue;
+            for (core::json& binding : *bindingsIt) {
+                if (!binding.is_object()) continue;
+                const auto it = binding.find("node");
+                if (it == binding.end() || !it->is_number_integer()) continue;
+                const uint32_t oldId = static_cast<uint32_t>(it->get<long long>());
+                const auto mapped = idMap.find(oldId);
+                if (mapped != idMap.end()) *it = mapped->second;
+            }
+        }
+    }
+
     void copySelection() {
         const std::unordered_set<uint32_t> ids = activeSelectionIds();
         if (ids.empty()) return;
@@ -1277,11 +1550,13 @@ protected:
             dy = static_cast<float>(anchorPos->y()) - minY;
         }
 
-        uint32_t nextId = graph_.nextNodeId();
+        uint32_t nextId = rootNextNodeId();
         std::unordered_map<uint32_t, uint32_t> idMap;
         for (const core::NodeGraphNode& src : clipboard_.nodes) {
             core::NodeGraphNode copy = src;
             copy.id = nextId++;
+            if (copy.type == "container" && copy.data.is_object())
+                remapContainerGraphIds(copy.data, nextId);
             copy.x += dx;
             copy.y += dy;
             idMap[src.id] = copy.id;
@@ -1319,13 +1594,15 @@ protected:
     void duplicateSelection() {
         const std::unordered_set<uint32_t> ids = activeSelectionIds();
         if (ids.empty()) return;
-        uint32_t nextId = graph_.nextNodeId();
+        uint32_t nextId = rootNextNodeId();
         std::unordered_map<uint32_t, uint32_t> copies;
         std::vector<core::NodeGraphNode> pending;
         for (const core::NodeGraphNode& node : graph_.nodes) {
             if (!ids.count(node.id)) continue;
             core::NodeGraphNode copy = node;
             copy.id = nextId++;
+            if (copy.type == "container" && copy.data.is_object())
+                remapContainerGraphIds(copy.data, nextId);
             copy.x += 28.0f;
             copy.y += 28.0f;
             copies[node.id] = copy.id;
@@ -1373,6 +1650,7 @@ protected:
             if (node && !nodeLocked(*node)) ids.insert(id);
         }
         if (ids.empty()) return;
+        for (uint32_t id : ids) purgeNodeResources(id);
         graph_.nodes.erase(std::remove_if(graph_.nodes.begin(), graph_.nodes.end(),
                                           [&](const core::NodeGraphNode& n) {
                                               return ids.count(n.id) != 0;
@@ -1406,37 +1684,37 @@ protected:
         const auto fromIndex = nodeIndexFor(cable.from);
         const auto toIndex = nodeIndexFor(cable.to);
         if (!nodeSpec || !fromIndex || !toIndex) return;
-        const core::NodeTypeSpec* fromSpec =
-            core::findNodeType(graph_.nodes[*fromIndex].type);
-        const core::NodeTypeSpec* toSpec =
-            core::findNodeType(graph_.nodes[*toIndex].type);
-        if (!fromSpec || !toSpec) return;
+        if (!core::findNodeType(graph_.nodes[*fromIndex].type) ||
+            !core::findNodeType(graph_.nodes[*toIndex].type))
+            return;
 
         core::NodePortType sourceType = core::NodePortType::Float;
-        for (const core::NodePortSpec& port : fromSpec->outputs)
+        for (const core::NodePortSpec& port : visibleOutputs(*fromIndex))
             if (port.name == cable.from_port) sourceType = port.type;
         core::NodePortType targetType = core::NodePortType::Float;
-        for (const core::NodePortSpec& port : toSpec->inputs)
+        for (const core::NodePortSpec& port : visibleInputs(*toIndex))
             if (port.name == cable.to_port) targetType = port.type;
 
-        const core::NodePortSpec* input = nullptr;
-        for (const core::NodePortSpec& port : nodeSpec->inputs)
+        const std::vector<core::NodePortSpec> nodeInputs = core::nodeInputPorts(node);
+        const std::vector<core::NodePortSpec> nodeOutputs = core::nodeOutputPorts(node);
+        std::string inputName;
+        for (const core::NodePortSpec& port : nodeInputs)
             if (port.type == sourceType) {
-                input = &port;
+                inputName = port.name;
                 break;
             }
-        const core::NodePortSpec* output = nullptr;
-        for (const core::NodePortSpec& port : nodeSpec->outputs)
+        std::string outputName;
+        for (const core::NodePortSpec& port : nodeOutputs)
             if (port.type == targetType) {
-                output = &port;
+                outputName = port.name;
                 break;
             }
-        if (!input || !output) return;
+        if (inputName.empty() || outputName.empty()) return;
 
         graph_.cables.erase(graph_.cables.begin() + cableIndex);
         graph_.cables.push_back(core::NodeGraphCable{cable.from, cable.from_port, node.id,
-                                                     input->name});
-        graph_.cables.push_back(core::NodeGraphCable{node.id, output->name, cable.to,
+                                                     inputName});
+        graph_.cables.push_back(core::NodeGraphCable{node.id, outputName, cable.to,
                                                      cable.to_port});
     }
 
@@ -1470,6 +1748,13 @@ protected:
             const QString multiSuffix =
                 selectedCount > 1 ? QStringLiteral(" (%1 selected)").arg(selectedCount)
                                   : QString();
+            if (node.type == "container") {
+                QAction* enter = menu.addAction(QStringLiteral("Enter Container"));
+                connect(enter, &QAction::triggered, this, [this, id] {
+                    enterContainerById(id);
+                });
+                menu.addSeparator();
+            }
             QAction* bypass = menu.addAction(QStringLiteral("Bypass") + multiSuffix);
             bypass->setCheckable(true);
             bypass->setChecked(node.data.is_object() && node.data.value("bypass", false));
@@ -1551,6 +1836,11 @@ protected:
                 changed();
             });
         } else {
+            if (!navStack_.empty()) {
+                QAction* exit = menu.addAction(QStringLiteral("Exit Container (Up)"));
+                connect(exit, &QAction::triggered, this, [this] { exitContainerOne(); });
+                menu.addSeparator();
+            }
             QMenu* add = menu.addMenu(QStringLiteral("Add node"));
             std::unordered_map<core::NodeCategory, QMenu*> groups;
             for (const core::NodeCategory category : kCategoryOrder) {
@@ -1586,6 +1876,14 @@ protected:
         setFocus(Qt::MouseFocusReason);
         const QPoint screen = event->pos();
         const QPoint pos = toGraph(screen).toPoint();
+        if (event->button() == Qt::LeftButton) {
+            for (const BreadcrumbHit& hit : breadcrumbHits_) {
+                if (hit.rect.contains(screen)) {
+                    exitToLevel(hit.level);
+                    return;
+                }
+            }
+        }
 
         if (event->button() == Qt::RightButton) {
             rightPending_ = true;
@@ -1887,7 +2185,19 @@ protected:
             return;
         }
         const QPoint pos = toGraph(event->position().toPoint()).toPoint();
-        if (hitNode(pos) >= 0 || cableAt(pos) >= 0 || !onOpenPalette_) {
+        const int hit = hitNode(pos);
+        if (hit >= 0 && hit < static_cast<int>(graph_.nodes.size()) &&
+            graph_.nodes[static_cast<size_t>(hit)].type == "container") {
+            const QRect rect = nodeRect(static_cast<size_t>(hit));
+            bool onHeaderControl = collapseRect(rect).contains(pos) || hitPort(pos).valid;
+            for (int f = 0; f < 3 && !onHeaderControl; ++f)
+                onHeaderControl = flagRect(rect, f).contains(pos);
+            if (!onHeaderControl) {
+                enterContainerAt(static_cast<size_t>(hit));
+                return;
+            }
+        }
+        if (hit >= 0 || cableAt(pos) >= 0 || !onOpenPalette_) {
             QWidget::mouseDoubleClickEvent(event);
             return;
         }
@@ -2178,7 +2488,20 @@ protected:
     void wheelEvent(QWheelEvent* event) override {
         const QPoint screen = event->position().toPoint();
         const QPointF anchor = toGraph(screen);
-        const double factor = std::pow(1.0016, static_cast<double>(event->angleDelta().y()));
+        const int wheelDelta = event->angleDelta().y();
+        const double factor = std::pow(1.0016, static_cast<double>(wheelDelta));
+        if (wheelDelta > 0) {
+            // Zooming in over a Container card at high zoom enters its nested graph.
+            const QPoint pos = anchor.toPoint();
+            const int hover = hitNode(pos);
+            if (hover >= 0 && hover < static_cast<int>(graph_.nodes.size()) &&
+                graph_.nodes[static_cast<size_t>(hover)].type == "container" &&
+                zoom_ >= 2.0) {
+                enterContainerAt(static_cast<size_t>(hover));
+                event->accept();
+                return;
+            }
+        }
         zoom_ = std::clamp(zoom_ * factor, 0.25, 2.5);
         pan_ = QPointF(screen) - anchor * zoom_;
         syncView();
@@ -2188,6 +2511,11 @@ protected:
     }
 
     void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Escape && !navStack_.empty()) {
+            exitContainerOne();
+            event->accept();
+            return;
+        }
         if (event->key() == Qt::Key_Space) {
             spaceHeld_ = true;
             setCursor(Qt::OpenHandCursor);
@@ -2356,11 +2684,22 @@ private:
 
     std::vector<core::NodePortSpec> visibleInputs(size_t index) const {
         // Every declared input port is always shown (including Float modulation inputs).
-        // Hiding them made labels/sockets disappear and users had to guess where to wire.
+        // Container nodes expose their dynamic boundary inputs instead of static spec ports.
         if (index >= graph_.nodes.size()) return {};
-        const core::NodeTypeSpec* spec = core::findNodeType(graph_.nodes[index].type);
+        const core::NodeGraphNode& node = graph_.nodes[index];
+        if (node.type == "container") return core::nodeInputPorts(node);
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         if (!spec) return {};
         return spec->inputs;
+    }
+
+    std::vector<core::NodePortSpec> visibleOutputs(size_t index) const {
+        if (index >= graph_.nodes.size()) return {};
+        const core::NodeGraphNode& node = graph_.nodes[index];
+        if (node.type == "container") return core::nodeOutputPorts(node);
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec) return {};
+        return spec->outputs;
     }
 
     QRect nodeRect(size_t index) const {
@@ -2373,8 +2712,9 @@ private:
         }
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         const auto visIn = visibleInputs(index);
+        const auto visOut = visibleOutputs(index);
         const size_t rows =
-            spec ? std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())) : 1;
+            spec ? std::max<size_t>(1, std::max(visIn.size(), visOut.size())) : 1;
         if (compactCards_ && node.type != "frame") {
             const int compactHeight =
                 kNodeHeader + 7 + static_cast<int>(rows) * kPortRow + kNodeFooter;
@@ -2456,18 +2796,17 @@ private:
         const auto fromIndex = nodeIndexFor(cable.from);
         const auto toIndex = nodeIndexFor(cable.to);
         if (!fromIndex || !toIndex) return false;
-        const core::NodeTypeSpec* fromSpec =
-            core::findNodeType(graph_.nodes[*fromIndex].type);
-        const core::NodeTypeSpec* toSpec =
-            core::findNodeType(graph_.nodes[*toIndex].type);
-        if (!fromSpec || !toSpec) return false;
+        if (!core::findNodeType(graph_.nodes[*fromIndex].type) ||
+            !core::findNodeType(graph_.nodes[*toIndex].type))
+            return false;
         int fromRow = 0;
         int toRow = 0;
         core::NodePortType foundType = core::NodePortType::Float;
-        for (size_t i = 0; i < fromSpec->outputs.size(); ++i) {
-            if (fromSpec->outputs[i].name == cable.from_port) {
+        const auto fromOut = visibleOutputs(*fromIndex);
+        for (size_t i = 0; i < fromOut.size(); ++i) {
+            if (fromOut[i].name == cable.from_port) {
                 fromRow = static_cast<int>(i);
-                foundType = fromSpec->outputs[i].type;
+                foundType = fromOut[i].type;
             }
         }
         const auto visIn = visibleInputs(*toIndex);
@@ -2489,9 +2828,10 @@ private:
         const core::NodeTypeSpec* spec = core::findNodeType(node.type);
         if (!spec) return {};
         int row = 0;
+        const auto visOut = visibleOutputs(hit.nodeIndex);
         if (hit.output) {
-            for (size_t i = 0; i < spec->outputs.size(); ++i)
-                if (spec->outputs[i].name == hit.port) row = static_cast<int>(i);
+            for (size_t i = 0; i < visOut.size(); ++i)
+                if (visOut[i].name == hit.port) row = static_cast<int>(i);
         } else {
             const auto visIn = visibleInputs(hit.nodeIndex);
             for (size_t i = 0; i < visIn.size(); ++i)
@@ -2559,11 +2899,11 @@ private:
                 if ((pos - center).manhattanLength() <= tolerance)
                     return PortHit{true, false, i, visIn[p].name, visIn[p].type};
             }
-            for (size_t p = 0; p < spec->outputs.size(); ++p) {
+            const auto visOut = visibleOutputs(i);
+            for (size_t p = 0; p < visOut.size(); ++p) {
                 const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
                 if ((pos - center).manhattanLength() <= tolerance)
-                    return PortHit{true, true, i, spec->outputs[p].name,
-                                   spec->outputs[p].type};
+                    return PortHit{true, true, i, visOut[p].name, visOut[p].type};
             }
         }
         return PortHit{};
@@ -2577,9 +2917,9 @@ private:
         const PortHit from = [&] {
             for (size_t i = 0; i < graph_.nodes.size(); ++i) {
                 if (graph_.nodes[i].id != cableFromNode_) continue;
-                const core::NodeTypeSpec* spec = core::findNodeType(graph_.nodes[i].type);
-                if (!spec) return PortHit{};
-                for (const core::NodePortSpec& port : spec->outputs)
+                if (!core::findNodeType(graph_.nodes[i].type)) return PortHit{};
+                const auto outPorts = visibleOutputs(i);
+                for (const core::NodePortSpec& port : outPorts)
                     if (port.name == cableFromPort_)
                         return PortHit{true, true, i, port.name, port.type};
             }
@@ -2813,18 +3153,14 @@ private:
                 if (toNode) nodeErrors_[toNode->id] = QStringLiteral("Invalid wire endpoint");
                 continue;
             }
-            const core::NodeTypeSpec* fromSpec = core::findNodeType(fromNode->type);
-            const core::NodeTypeSpec* toSpec = core::findNodeType(toNode->type);
+            const std::vector<core::NodePortSpec> fromPorts = core::nodeOutputPorts(*fromNode);
+            const std::vector<core::NodePortSpec> toPorts = core::nodeInputPorts(*toNode);
             const core::NodePortSpec* outPort = nullptr;
             const core::NodePortSpec* inPort = nullptr;
-            if (fromSpec) {
-                for (const core::NodePortSpec& p : fromSpec->outputs)
-                    if (p.name == cable.from_port) outPort = &p;
-            }
-            if (toSpec) {
-                for (const core::NodePortSpec& p : toSpec->inputs)
-                    if (p.name == cable.to_port) inPort = &p;
-            }
+            for (const core::NodePortSpec& p : fromPorts)
+                if (p.name == cable.from_port) outPort = &p;
+            for (const core::NodePortSpec& p : toPorts)
+                if (p.name == cable.to_port) inPort = &p;
             if (!outPort || !inPort || outPort->type != inPort->type) {
                 invalidCables_.insert(i);
                 nodeErrors_[toNode->id] = QStringLiteral("Incompatible or unknown wire port");
@@ -2903,6 +3239,46 @@ private:
                         : QString();
                 if (dev.trimmed().isEmpty())
                     nodeErrors_[node.id] = QStringLiteral("No MIDI output device selected");
+            } else if (node.type == "container") {
+                core::NodeGraph child;
+                if (node.data.is_object()) {
+                    const auto graphIt = node.data.find("graph");
+                    if (graphIt != node.data.end() && graphIt->is_object())
+                        child = core::NodeGraph::fromJson(*graphIt);
+                }
+                auto checkBindings = [&](bool outputs) {
+                    for (const core::ContainerPortBinding& binding :
+                         core::containerPortBindings(node, outputs)) {
+                        bool wired = false;
+                        for (const core::NodeGraphCable& cable : graph_.cables) {
+                            if (outputs && cable.from == node.id && cable.from_port == binding.name)
+                                wired = true;
+                            if (!outputs && cable.to == node.id && cable.to_port == binding.name)
+                                wired = true;
+                        }
+                        if (binding.node == 0 || binding.port.empty()) {
+                            if (wired)
+                                nodeErrors_[node.id] =
+                                    QStringLiteral("Container port '%1' is not mapped")
+                                        .arg(QString::fromStdString(binding.name));
+                            continue;
+                        }
+                        const core::NodeGraphNode* childNode = child.findNode(binding.node);
+                        const std::vector<core::NodePortSpec> ports =
+                            childNode ? (outputs ? core::nodeOutputPorts(*childNode)
+                                                 : core::nodeInputPorts(*childNode))
+                                      : std::vector<core::NodePortSpec>{};
+                        bool found = false;
+                        for (const core::NodePortSpec& port : ports)
+                            if (port.name == binding.port && port.type == binding.type) found = true;
+                        if (!found && nodeErrors_.find(node.id) == nodeErrors_.end())
+                            nodeErrors_[node.id] =
+                                QStringLiteral("Container port '%1' target is missing")
+                                    .arg(QString::fromStdString(binding.name));
+                    }
+                };
+                checkBindings(false);
+                checkBindings(true);
             }
         }
     }
@@ -3018,6 +3394,77 @@ private:
         }
     }
 
+    uint32_t resolvePreviewSourceInGraph(const core::NodeGraph& level, uint32_t nodeId,
+                                         const std::string& port, int depth) const {
+        if (depth > 16) return 0;
+        const core::NodeGraphNode* node = level.findNode(nodeId);
+        if (!node) return 0;
+        if (node->type == "container") {
+            const std::vector<core::ContainerPortBinding> bindings =
+                core::containerPortBindings(*node, true);
+            const core::ContainerPortBinding* binding = nullptr;
+            for (const core::ContainerPortBinding& candidate : bindings)
+                if (candidate.name == port) {
+                    binding = &candidate;
+                    break;
+                }
+            if (!binding && port.empty() && !bindings.empty()) binding = &bindings.front();
+            if (binding && node->data.is_object()) {
+                const auto graphIt = node->data.find("graph");
+                if (graphIt != node->data.end() && graphIt->is_object()) {
+                    const core::NodeGraph child = core::NodeGraph::fromJson(*graphIt);
+                    const uint32_t resolved =
+                        resolvePreviewSourceInGraph(child, binding->node, binding->port, depth + 1);
+                    if (resolved != 0) return resolved;
+                }
+            }
+            return 0;
+        }
+        if (node->type == "output") {
+            for (const core::NodeGraphCable& cable : level.cables) {
+                if (cable.to != nodeId || cable.to_port != "in") continue;
+                return resolvePreviewSourceInGraph(level, cable.from, cable.from_port, depth + 1);
+            }
+            return 0;
+        }
+        return nodeId;
+    }
+
+    uint32_t containerPreviewSourceId(const core::NodeGraphNode& container) const {
+        if (container.type != "container" || !container.data.is_object()) return 0;
+        const auto graphIt = container.data.find("graph");
+        if (graphIt == container.data.end() || !graphIt->is_object()) return 0;
+        const core::NodeGraph child = core::NodeGraph::fromJson(*graphIt);
+        for (const core::ContainerPortBinding& binding :
+             core::containerPortBindings(container, true)) {
+            const uint32_t id =
+                resolvePreviewSourceInGraph(child, binding.node, binding.port, 0);
+            if (id != 0) return id;
+        }
+        for (const core::NodeGraphNode& node : child.nodes) {
+            if (node.type != "output") continue;
+            const uint32_t id = resolvePreviewSourceInGraph(child, node.id, "out", 0);
+            if (id != 0) return id;
+        }
+        for (auto it = child.nodes.rbegin(); it != child.nodes.rend(); ++it) {
+            if (it->type == "frame" || it->type == "container") continue;
+            const core::NodeTypeSpec* spec = core::findNodeType(it->type);
+            if (spec && spec->domain == core::NodeDomain::Visual) return it->id;
+        }
+        return 0;
+    }
+
+    void attachContainerThumbs(std::unordered_map<uint32_t, QImage>& images) const {
+        for (const core::NodeGraphNode& node : graph_.nodes) {
+            if (node.type != "container") continue;
+            const uint32_t sourceId = containerPreviewSourceId(node);
+            if (sourceId == 0) continue;
+            const auto source = images.find(sourceId);
+            if (source != images.end() && !source->second.isNull())
+                images[node.id] = source->second;
+        }
+    }
+
     void tickPreviews() {
         if (!livePreviewsEnabled_) {
             if (previewTimer_ && previewTimer_->isActive()) previewTimer_->stop();
@@ -3081,6 +3528,7 @@ private:
                 }
             }
             if (rendered) {
+                attachContainerThumbs(images);
                 nodeThumbs_.swap(images);
                 previewsDirty_ = false;
                 if (cachedGraphStatic_ && !cardAnimationsEnabled_ && previewTimer_ &&
@@ -3460,6 +3908,7 @@ private:
             imgs[node.id] = std::move(out);
         }
 
+        attachContainerThumbs(imgs);
         nodeThumbs_.swap(imgs);
         previewsDirty_ = false;
         if (!cardAnimationsEnabled_ && previewTimer_ && previewTimer_->isActive())
@@ -4258,6 +4707,53 @@ private:
         paintOn(painter);
     }
 
+    void paintBreadcrumb(QPainter& painter) {
+        const QStringList labels = breadcrumbLabels();
+        breadcrumbHits_.clear();
+        QFont font = painter.font();
+        font.setPixelSize(10);
+        font.setBold(false);
+        painter.setFont(font);
+        const QFontMetrics metrics(font);
+        constexpr int kPad = 9;
+        constexpr int kSeparator = 14;
+        constexpr int kTop = 10;
+        constexpr int kHeight = 22;
+        int totalWidth = 14;
+        for (int i = 0; i < labels.size(); ++i) {
+            totalWidth += metrics.horizontalAdvance(labels[i]) + kPad * 2;
+            if (i + 1 < labels.size()) totalWidth += kSeparator;
+        }
+        const QRect bar(8, kTop, totalWidth, kHeight);
+        painter.fillRect(bar, ui::themedColor("#121517"));
+        painter.setPen(QPen(ui::themedColor("#2B3138"), 1.0));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(bar);
+        int x = bar.left() + 7;
+        for (int i = 0; i < labels.size(); ++i) {
+            const int textWidth = metrics.horizontalAdvance(labels[i]);
+            const QRect item(x, bar.top() + 1, textWidth + kPad * 2, bar.height() - 2);
+            const bool active = (i == labels.size() - 1);
+            if (active) {
+                QColor fill = ui::token("accent");
+                fill.setAlpha(34);
+                painter.fillRect(item.adjusted(1, 1, -1, -1), fill);
+            }
+            painter.setPen(active ? ui::token("accent") : ui::themedColor("#A7ADB4"));
+            painter.drawText(item, Qt::AlignCenter, labels[i]);
+            breadcrumbHits_.push_back(BreadcrumbHit{QRect(x, bar.top(), textWidth + kPad * 2,
+                                                          bar.height()),
+                                                    static_cast<size_t>(i)});
+            x += textWidth + kPad * 2;
+            if (i + 1 < labels.size()) {
+                painter.setPen(ui::themedColor("#5A6068"));
+                painter.drawText(QRect(x, bar.top(), kSeparator, bar.height()),
+                                 Qt::AlignCenter, QStringLiteral("/"));
+                x += kSeparator;
+            }
+        }
+    }
+
     void paintOn(QPainter& painter) {
         // Flat, lightweight canvas: no antialiasing/glow/shadow passes. Cards, flags and
         // sockets are plain rectangles; only one subtle grid is drawn.
@@ -4385,16 +4881,14 @@ private:
         if (cableDrag_) {
             const auto fromIndex = nodeIndexFor(cableFromNode_);
             if (fromIndex) {
-                const core::NodeTypeSpec* spec =
-                    core::findNodeType(graph_.nodes[*fromIndex].type);
                 int row = 0;
                 core::NodePortType type = core::NodePortType::Float;
-                if (spec)
-                    for (size_t i = 0; i < spec->outputs.size(); ++i)
-                        if (spec->outputs[i].name == cableFromPort_) {
-                            row = static_cast<int>(i);
-                            type = spec->outputs[i].type;
-                        }
+                const auto fromOuts = visibleOutputs(*fromIndex);
+                for (size_t i = 0; i < fromOuts.size(); ++i)
+                    if (fromOuts[i].name == cableFromPort_) {
+                        row = static_cast<int>(i);
+                        type = fromOuts[i].type;
+                    }
                 const QRect rect = nodeRect(*fromIndex);
                 const QPoint a(rect.right(), portCenterY(*fromIndex, row));
                 const QPainterPath path = buildWirePath(a, cableTo_, orthogonalCables_);
@@ -4411,14 +4905,12 @@ private:
         core::NodePortType cableDragType = core::NodePortType::Float;
         if (cableDrag_) {
             if (const auto fromIndex = nodeIndexFor(cableFromNode_)) {
-                if (const core::NodeTypeSpec* fromSpec =
-                        core::findNodeType(graph_.nodes[*fromIndex].type)) {
-                    for (const core::NodePortSpec& out : fromSpec->outputs) {
-                        if (out.name == cableFromPort_) {
-                            cableDragActive = true;
-                            cableDragType = out.type;
-                            break;
-                        }
+                const auto fromOuts = visibleOutputs(*fromIndex);
+                for (const core::NodePortSpec& out : fromOuts) {
+                    if (out.name == cableFromPort_) {
+                        cableDragActive = true;
+                        cableDragType = out.type;
+                        break;
                     }
                 }
             }
@@ -4438,7 +4930,9 @@ private:
             const bool collapsed = nodeCollapsed(node);
             const auto errIt = nodeErrors_.find(node.id);
             const bool hasError = (errIt != nodeErrors_.end());
-            const QColor accent = categoryColor(spec->category);
+            const bool isContainer = node.type == "container";
+            const QColor accent = isContainer ? thumbColor(node.params, "color", "#4DA3FF")
+                                              : categoryColor(spec->category);
 
             painter.save();
             if (bypass) painter.setOpacity(0.55);
@@ -4495,8 +4989,13 @@ private:
             font.setBold(true);
             painter.setFont(font);
             painter.setPen(bypass ? ui::themedColor("#8A8F96") : ui::themedColor("#E4E7EA"));
+            QString rawTitle = nodeTitle(*spec);
+            if (isContainer) {
+                rawTitle = thumbStr(node.params, "title", "Container");
+                if (rawTitle.trimmed().isEmpty()) rawTitle = QStringLiteral("Container");
+            }
             const QString title = painter.fontMetrics().elidedText(
-                nodeTitle(*spec), Qt::ElideRight, rect.width() - 76);
+                rawTitle, Qt::ElideRight, rect.width() - 76);
             painter.drawText(QRect(rect.left() + 20, rect.top(), rect.width() - 68,
                                    kNodeHeader),
                              Qt::AlignVCenter | Qt::AlignLeft, title);
@@ -4520,8 +5019,9 @@ private:
             }
 
             const auto visIn = visibleInputs(i);
+            const auto visOut = visibleOutputs(i);
             const int portRows =
-                static_cast<int>(std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size())));
+                static_cast<int>(std::max<size_t>(1, std::max(visIn.size(), visOut.size())));
             if (!collapsed && node.type == "midi_clip") paintMidiEditor(painter, node, rect);
             if (!collapsed && node.type == "sequencer") paintSequencerCard(painter, node, rect);
             if (!collapsed && node.type == "drum_sequencer")
@@ -4546,13 +5046,41 @@ private:
                  node.type == "midi_layer"))
                 paintSyntetikaAudioCard(painter, node, rect, portRows);
 
+            // Container body hint: shows the nested graph summary when no live preview is
+            // expanded. The exposed boundary ports are ordinary sockets above this strip.
+            const bool viewOn = node.data.is_object() && node.data.value("view", false);
+            if (isContainer && !collapsed && !viewOn) {
+                const int bodyTop = rect.top() + kNodeHeader + 8 + portRows * kPortRow;
+                const QRect bodyRect(rect.left() + 10, bodyTop, rect.width() - 20,
+                                     rect.bottom() - kNodeFooter - 6 - bodyTop);
+                if (bodyRect.height() >= 16) {
+                    painter.fillRect(bodyRect, ui::themedColor("#101419"));
+                    painter.setPen(QPen(ui::themedColor("#26303A"), 1.0));
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawRect(bodyRect);
+                    QFont hintFont = font;
+                    hintFont.setPixelSize(8);
+                    hintFont.setBold(false);
+                    painter.setFont(hintFont);
+                    painter.setPen(ui::themedColor("#8FA3B8"));
+                    const QString summary =
+                        QStringLiteral("%1 nodes \u00b7 %2 wires\nScroll in or double-click to enter")
+                            .arg(childNodeCount(node))
+                            .arg(childCableCount(node));
+                    painter.drawText(bodyRect.adjusted(4, 2, -4, -2),
+                                     Qt::AlignCenter | Qt::TextWordWrap, summary);
+                    font.setBold(true);
+                    font.setPixelSize(11);
+                    painter.setFont(font);
+                }
+            }
+
             // V flag (View): enlarge the live preview area on the card. Visual nodes show
             // the rendered thumbnail; non-visual nodes/empty previews show a flat
             // placeholder (or BYPASSED) so the flag always has a visible effect.
-            const bool viewOn = node.data.is_object() && node.data.value("view", false);
             if (!collapsed && viewOn && zoom_ >= 0.55) {
                 const size_t rows =
-                    std::max<size_t>(1, std::max(visIn.size(), spec->outputs.size()));
+                    std::max<size_t>(1, std::max(visIn.size(), visOut.size()));
                 const int topY = rect.top() + kNodeHeader + 4 +
                                  static_cast<int>(rows) * kPortRow;
                 const int availH = rect.bottom() - kNodeFooter - 4 - topY;
@@ -4615,7 +5143,7 @@ private:
                                      const QColor& color, bool bright) {
                 const bool both = output
                                       ? (row < static_cast<int>(visIn.size()))
-                                      : (row < static_cast<int>(spec->outputs.size()));
+                                      : (row < static_cast<int>(visOut.size()));
                 int width = labelTotal;
                 int left = labelLeft;
                 if (both) {
@@ -4655,18 +5183,18 @@ private:
                                   portLit || compatible);
                 }
             }
-            for (size_t p = 0; p < spec->outputs.size(); ++p) {
+            for (size_t p = 0; p < visOut.size(); ++p) {
                 const QPoint center(rect.right(), portCenterY(i, static_cast<int>(p)));
-                const bool connected = portConnected(node.id, spec->outputs[p].name, true);
+                const bool connected = portConnected(node.id, visOut[p].name, true);
                 const bool portLit = hoveredCablePtr && hoveredCablePtr->from == node.id &&
-                                     hoveredCablePtr->from_port == spec->outputs[p].name;
-                const QColor pcolor = portColor(spec->outputs[p].type);
+                                     hoveredCablePtr->from_port == visOut[p].name;
+                const QColor pcolor = portColor(visOut[p].type);
                 const QRect socket(center.x() - 4, center.y() - 4, 8, 8);
                 painter.setPen(QPen(pcolor, portLit ? 2.0 : 1.2));
                 painter.setBrush(connected ? pcolor : ui::themedColor("#101214"));
                 painter.drawRect(socket);
                 if (showPortLabels) {
-                    drawPortLabel(spec->outputs[p].name, static_cast<int>(p), true,
+                    drawPortLabel(visOut[p].name, static_cast<int>(p), true,
                                   connected ? ui::themedColor("#D6DAE0")
                                             : ui::themedColor("#B4B9C0"),
                                   portLit);
@@ -4679,8 +5207,9 @@ private:
                 badgeFont.setPixelSize(6);
                 badgeFont.setBold(true);
                 painter.setFont(badgeFont);
-                const QString badge =
-                    QString::fromLatin1(core::nodeCategoryLabel(spec->category));
+                const QString badge = isContainer
+                                           ? QStringLiteral("CONT")
+                                           : QString::fromLatin1(core::nodeCategoryLabel(spec->category));
                 const QRect badgeRect(rect.left() + 7, rect.bottom() - kNodeFooter + 3,
                                       painter.fontMetrics().horizontalAdvance(badge) + 8,
                                       kNodeFooter - 6);
@@ -4702,18 +5231,25 @@ private:
                                        rect.right() - typeLeft - 62, kNodeFooter - 1),
                                  Qt::AlignVCenter | Qt::AlignLeft,
                                  QString::fromStdString(node.type));
+                const QString footerCount =
+                    isContainer
+                        ? QStringLiteral("%1 nodes / %2 wires")
+                              .arg(childNodeCount(node))
+                              .arg(childCableCount(node))
+                        : QStringLiteral("%1 in / %2 out")
+                              .arg(static_cast<int>(visIn.size()))
+                              .arg(static_cast<int>(visOut.size()));
                 painter.drawText(QRect(rect.left() + rect.width() / 2,
                                        rect.bottom() - kNodeFooter + 1,
                                        rect.width() / 2 - 22, kNodeFooter - 1),
-                                 Qt::AlignVCenter | Qt::AlignRight,
-                                 QStringLiteral("%1 in / %2 out")
-                                     .arg(static_cast<int>(spec->inputs.size()))
-                                     .arg(static_cast<int>(spec->outputs.size())));
+                                 Qt::AlignVCenter | Qt::AlignRight, footerCount);
 
             }
             painter.restore();
         }
         painter.restore();
+
+        paintBreadcrumb(painter);
 
         if (marqueeActive_) {
             const QRectF selectionRect =
@@ -4742,6 +5278,8 @@ private:
     };
 
     core::NodeGraph graph_;
+    std::vector<NavFrame> navStack_;
+    std::vector<BreadcrumbHit> breadcrumbHits_;
     Clipboard clipboard_;
     uint32_t selected_ = 0;
     std::unordered_set<uint32_t> selection_;
@@ -5184,8 +5722,8 @@ public:
             "QComboBox QAbstractItemView{background:#1B1C1D;color:#D8D8D8;}"
             "QCheckBox{color:#C8C8CC;font-size:11px;}"));
 
-        if (canvas_ && canvas_->graph().findNode(nodeId_)) {
-            const core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        if (canvas_ && canvas_->activeGraph().findNode(nodeId_)) {
+            const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId_);
             if (node->data.is_object()) {
                 const auto it = node->data.find("animation");
                 if (it != node->data.end()) anim_ = core::nodeAnimationFromJson(*it);
@@ -5427,7 +5965,7 @@ private:
 
     void writeAnimation() {
         if (!canvas_) return;
-        core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId_);
         if (!node) return;
         if (!node->data.is_object()) node->data = core::json::object();
         const core::json animation = core::nodeAnimationToJson(anim_);
@@ -5445,7 +5983,7 @@ private:
 
     double baseParam(const char* key, double fallback) const {
         if (!canvas_) return fallback;
-        const core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId_);
         if (!node || !node->params.is_object()) return fallback;
         const auto it = node->params.find(key);
         if (it == node->params.end() || !it->is_number()) return fallback;
@@ -5482,7 +6020,7 @@ private:
 
     void setBaseParam(const char* key, double value) {
         if (!canvas_) return;
-        core::NodeGraphNode* node = canvas_->graph().findNode(nodeId_);
+        core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId_);
         if (!node) return;
         const std::string keyStr(key);
         const std::string track = trackForKey(keyStr);
@@ -5587,13 +6125,13 @@ private:
 
     void updatePreview() {
         if (!preview_ || !canvas_) return;
-        if (!canvas_->graph().findNode(nodeId_)) {
+        if (!canvas_->activeGraph().findNode(nodeId_)) {
             preview_->setImage(QImage());
             return;
         }
         if (previewDirty_) {
             previewCompiled_ = core::CompiledGraph{};
-            previewCompiledOk_ = core::compileNodeGraph(canvas_->graph(), previewCompiled_);
+            previewCompiledOk_ = core::compileNodeGraph(canvas_->rootGraph(), previewCompiled_);
             ++previewVersion_;
             previewDirty_ = false;
         }
@@ -6160,7 +6698,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (qEnvironmentVariableIsSet("RONA_NODES_ANIM")) {
         QTimer::singleShot(700, this, [this] {
             if (!canvas_) return;
-            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+            for (const core::NodeGraphNode& node : canvas_->activeGraph().nodes) {
                 if (node.type == "animation_transform") {
                     openNodeAnimation(node.id);
                     break;
@@ -6197,7 +6735,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
 
     canvas_->setOnChanged([this] {
         recordHistory();
-        if (onChanged_) onChanged_(canvas_->graph());
+        if (onChanged_) onChanged_(canvas_->rootGraph());
     });
     canvas_->setOnEditGroup([this](bool begin) {
         if (begin) beginHistoryGroup();
@@ -6253,8 +6791,8 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     connect(duplicateShortcut, &QShortcut::activated, this, [this, textFieldHasFocus] {
         if (!textFieldHasFocus() && canvas_) canvas_->duplicateSelectedNodes();
     });
-    if (!canvas_->graph().nodes.empty())
-        canvas_->selectNode(canvas_->graph().nodes.front().id);
+    if (!canvas_->activeGraph().nodes.empty())
+        canvas_->selectNode(canvas_->activeGraph().nodes.front().id);
     else
         refreshNodePanel();
 
@@ -6294,7 +6832,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             } else if (auto* edit = findChild<QLineEdit*>(name)) {
                 edit->setText(value);
                 QMetaObject::invokeMethod(edit, "editingFinished");
-            } else if (core::NodeGraphNode* node = canvas_->graph().findNode(id)) {
+            } else if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(id)) {
                 node->params[key.toStdString()] = value.toStdString();
                 refreshNodePanel();
                 canvas_->notify();
@@ -6305,7 +6843,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     // Test hook: import a MIDI file into the first MIDI Clip node without the file dialog.
     if (const QByteArray midi = qgetenv("RONA_NODES_IMPORT_MIDI"); !midi.isEmpty()) {
         QTimer::singleShot(1500, this, [this, midi] {
-            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+            for (const core::NodeGraphNode& node : canvas_->activeGraph().nodes) {
                 if (node.type != "midi_clip") continue;
                 canvas_->selectNode(node.id);
                 applyMidiFile(node.id, QString::fromUtf8(midi));
@@ -6319,7 +6857,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     // and redo forward, with no duplicate ids. RONA_NODES_HISTORY=1
     if (qEnvironmentVariableIsSet("RONA_NODES_HISTORY")) {
         QTimer::singleShot(1200, this, [this] {
-            const core::NodeGraph start = canvas_->graph();
+            const core::NodeGraph start = canvas_->activeGraph();
             std::vector<std::string> types;
             for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs())
                 if (spec.category == core::NodeCategory::VisualSource ||
@@ -6333,10 +6871,10 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             for (int i = 0; i < 6; ++i) {
                 addNodeAt(QString::fromStdString(types[static_cast<size_t>(i) % types.size()]),
                           QPointF(50.0 + i * 40.0, 60.0 + i * 30.0));
-                if (i == 0 && !canvas_->graph().nodes.empty())
-                    movedId = canvas_->graph().nodes.back().id;
+                if (i == 0 && !canvas_->activeGraph().nodes.empty())
+                    movedId = canvas_->activeGraph().nodes.back().id;
             }
-            if (core::NodeGraphNode* moved = canvas_->graph().findNode(movedId)) {
+            if (core::NodeGraphNode* moved = canvas_->activeGraph().findNode(movedId)) {
                 moved->x += 75.0f;
                 moved->y += 40.0f;
             }
@@ -6345,7 +6883,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             // One slider drag = twenty value ticks = one entry.
             uint32_t targetId = 0;
             std::string floatKey;
-            for (const core::NodeGraphNode& node : canvas_->graph().nodes) {
+            for (const core::NodeGraphNode& node : canvas_->activeGraph().nodes) {
                 const core::NodeTypeSpec* spec = core::findNodeType(node.type);
                 if (!spec) continue;
                 for (const core::NodeParamSpec& param : spec->params) {
@@ -6360,7 +6898,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             if (!floatKey.empty()) {
                 beginHistoryGroup();
                 for (int i = 0; i < 20; ++i) {
-                    if (core::NodeGraphNode* node = canvas_->graph().findNode(targetId))
+                    if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(targetId))
                         node->params[floatKey] = 0.05 * i;
                     canvas_->notify();
                 }
@@ -6369,11 +6907,11 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             const bool grouped =
                 !floatKey.empty() && undoStack_.size() == beforeGroup + 1;
 
-            if (!canvas_->graph().nodes.empty()) {
-                canvas_->selectNode(canvas_->graph().nodes.back().id);
+            if (!canvas_->activeGraph().nodes.empty()) {
+                canvas_->selectNode(canvas_->activeGraph().nodes.back().id);
                 canvas_->deleteSelectedNodes();
             }
-            const core::NodeGraph finish = canvas_->graph();
+            const core::NodeGraph finish = canvas_->activeGraph();
             const size_t total = undoStack_.size();
 
             std::unordered_set<uint32_t> ids;
@@ -6387,18 +6925,18 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 undo();
                 ++steps;
             }
-            const bool undone = sameContent(canvas_->graph(), start);
+            const bool undone = sameContent(canvas_->activeGraph(), start);
             size_t redone = 0;
             while (!redoStack_.empty()) {
                 redo();
                 ++redone;
             }
-            const bool forward = sameContent(canvas_->graph(), finish);
+            const bool forward = sameContent(canvas_->activeGraph(), finish);
 
             // A fresh edit after an undo must discard the redo branch.
             undo();
-            if (!canvas_->graph().nodes.empty()) {
-                canvas_->graph().nodes.front().x += 3.0f;
+            if (!canvas_->activeGraph().nodes.empty()) {
+                canvas_->activeGraph().nodes.front().x += 3.0f;
                 canvas_->notify();
             }
             const bool redoCleared = redoStack_.empty();
@@ -6420,41 +6958,41 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (qEnvironmentVariableIsSet("RONA_NODES_CLIPBOARD")) {
         QTimer::singleShot(1200, this, [this] {
             addNodeAt(QStringLiteral("solid"), QPointF(100.0, 100.0));
-            const uint32_t id1 = canvas_->graph().nodes.back().id;
+            const uint32_t id1 = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("gradient"), QPointF(260.0, 100.0));
-            const uint32_t id2 = canvas_->graph().nodes.back().id;
+            const uint32_t id2 = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("blend"), QPointF(420.0, 100.0));
-            const uint32_t id3 = canvas_->graph().nodes.back().id;
+            const uint32_t id3 = canvas_->activeGraph().nodes.back().id;
 
-            canvas_->graph().cables.push_back(core::NodeGraphCable{id1, "out", id3, "a"});
-            canvas_->graph().cables.push_back(core::NodeGraphCable{id2, "out", id3, "b"});
-            canvas_->graph().setExposed(id3, "opacity", true);
+            canvas_->activeGraph().cables.push_back(core::NodeGraphCable{id1, "out", id3, "a"});
+            canvas_->activeGraph().cables.push_back(core::NodeGraphCable{id2, "out", id3, "b"});
+            canvas_->activeGraph().setExposed(id3, "opacity", true);
             canvas_->notify();
 
-            const size_t baseNodes = canvas_->graph().nodes.size();
-            const size_t baseCables = canvas_->graph().cables.size();
-            const size_t baseExposed = canvas_->graph().exposed.size();
+            const size_t baseNodes = canvas_->activeGraph().nodes.size();
+            const size_t baseCables = canvas_->activeGraph().cables.size();
+            const size_t baseExposed = canvas_->activeGraph().exposed.size();
 
             canvas_->setSelection({id1, id2, id3});
             canvas_->copySelectedNodes();
             canvas_->pasteClipboardNodes();
 
-            const size_t afterPasteNodes = canvas_->graph().nodes.size();
-            const size_t afterPasteCables = canvas_->graph().cables.size();
-            const size_t afterPasteExposed = canvas_->graph().exposed.size();
+            const size_t afterPasteNodes = canvas_->activeGraph().nodes.size();
+            const size_t afterPasteCables = canvas_->activeGraph().cables.size();
+            const size_t afterPasteExposed = canvas_->activeGraph().exposed.size();
             const auto pastedSel = canvas_->selection();
 
             // Cut the pasted 3-node subgraph, then paste it back.
             canvas_->cutSelectedNodes();
-            const size_t afterCutNodes = canvas_->graph().nodes.size();
-            const size_t afterCutCables = canvas_->graph().cables.size();
-            const size_t afterCutExposed = canvas_->graph().exposed.size();
+            const size_t afterCutNodes = canvas_->activeGraph().nodes.size();
+            const size_t afterCutCables = canvas_->activeGraph().cables.size();
+            const size_t afterCutExposed = canvas_->activeGraph().exposed.size();
             canvas_->pasteClipboardNodes();
 
             core::CompiledGraph compiled;
             std::string compileErr;
             const bool compiledOk =
-                core::compileNodeGraph(canvas_->graph(), compiled, &compileErr);
+                core::compileNodeGraph(canvas_->activeGraph(), compiled, &compileErr);
 
             const bool ok = (afterPasteNodes == baseNodes + 3) &&
                             (afterPasteCables == baseCables + 2) &&
@@ -6482,19 +7020,19 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             const float rawY[5] = {60.0f, 145.0f, 92.0f, 210.0f, 128.0f};
             for (int i = 0; i < 5; ++i) {
                 addNodeAt(QStringLiteral("solid"), QPointF(rawX[i], rawY[i]));
-                fiveIds.insert(canvas_->graph().nodes.back().id);
+                fiveIds.insert(canvas_->activeGraph().nodes.back().id);
             }
             canvas_->setSelection(fiveIds);
             canvas_->alignSelection(NodeCanvas::AlignMode::Top);
             bool topAligned = true;
             for (uint32_t id : fiveIds) {
-                const core::NodeGraphNode* n = canvas_->graph().findNode(id);
+                const core::NodeGraphNode* n = canvas_->activeGraph().findNode(id);
                 if (!n || std::fabs(n->y - 60.0f) > 0.01f) topAligned = false;
             }
             canvas_->alignSelection(NodeCanvas::AlignMode::DistributeH);
             std::vector<float> xs;
             for (uint32_t id : fiveIds) {
-                if (const core::NodeGraphNode* n = canvas_->graph().findNode(id))
+                if (const core::NodeGraphNode* n = canvas_->activeGraph().findNode(id))
                     xs.push_back(n->x);
             }
             std::sort(xs.begin(), xs.end());
@@ -6507,7 +7045,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             canvas_->nudgeSelection(0.0f, 10.0f);
             bool nudged = true;
             for (uint32_t id : fiveIds) {
-                const core::NodeGraphNode* n = canvas_->graph().findNode(id);
+                const core::NodeGraphNode* n = canvas_->activeGraph().findNode(id);
                 if (!n || std::fabs(n->y - 70.0f) > 0.01f) nudged = false;
             }
             const bool ok = topAligned && distributed && nudged;
@@ -6523,11 +7061,11 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (qEnvironmentVariableIsSet("RONA_NODES_STATUS")) {
         QTimer::singleShot(1200, this, [this] {
             addNodeAt(QStringLiteral("image"), QPointF(120.0, 220.0));
-            const uint32_t imgId = canvas_->graph().nodes.back().id;
+            const uint32_t imgId = canvas_->activeGraph().nodes.back().id;
             const QString imgErr = canvas_->nodeError(imgId);
             const bool emptyBadge = !imgErr.isEmpty();
 
-            if (core::NodeGraphNode* imgNode = canvas_->graph().findNode(imgId)) {
+            if (core::NodeGraphNode* imgNode = canvas_->activeGraph().findNode(imgId)) {
                 imgNode->data["path"] = "C:/nonexistent_rona_image_12345.png";
                 canvas_->notify();
             }
@@ -6535,7 +7073,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 canvas_->nodeError(imgId).contains(QStringLiteral("Missing image"));
 
             // Point at the real bundled icon so the error clears.
-            if (core::NodeGraphNode* imgNode = canvas_->graph().findNode(imgId)) {
+            if (core::NodeGraphNode* imgNode = canvas_->activeGraph().findNode(imgId)) {
                 imgNode->data["path"] =
                     (QApplication::applicationDirPath() + QStringLiteral("/resources/branding/icon.png"))
                         .toStdString();
@@ -6620,9 +7158,9 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
                 const int row = i / 8;
                 addNodeAt(QStringLiteral("transform"),
                           QPointF(60.0 + col * 210.0, 60.0 + row * 120.0));
-                const uint32_t curId = canvas_->graph().nodes.back().id;
+                const uint32_t curId = canvas_->activeGraph().nodes.back().id;
                 if (prevId != 0) {
-                    canvas_->graph().cables.push_back(
+                    canvas_->activeGraph().cables.push_back(
                         core::NodeGraphCable{prevId, "out", curId, "in"});
                 }
                 prevId = curId;
@@ -6649,11 +7187,11 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             const double msBezier =
                 std::chrono::duration<double, std::milli>(t2 - t1).count() / 30.0;
             const bool ok =
-                orthoOn && canvas_->graph().nodes.size() >= 50 && msOrtho < 16.6 && msBezier < 16.6;
+                orthoOn && canvas_->activeGraph().nodes.size() >= 50 && msOrtho < 16.6 && msBezier < 16.6;
             std::fprintf(stderr,
                          "rona-nodes cables %s nodes=%zu cables=%zu ortho_ms=%.2f bezier_ms=%.2f\n",
-                         ok ? "ok" : "FAIL", canvas_->graph().nodes.size(),
-                         canvas_->graph().cables.size(), msOrtho, msBezier);
+                         ok ? "ok" : "FAIL", canvas_->activeGraph().nodes.size(),
+                         canvas_->activeGraph().cables.size(), msOrtho, msBezier);
         });
     }
 
@@ -6662,32 +7200,32 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     if (qEnvironmentVariableIsSet("RONA_NODES_FRAME_GROUP")) {
         QTimer::singleShot(1200, this, [this] {
             addNodeAt(QStringLiteral("solid"), QPointF(200.0, 200.0));
-            const uint32_t idA = canvas_->graph().nodes.back().id;
+            const uint32_t idA = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("gradient"), QPointF(380.0, 220.0));
-            const uint32_t idB = canvas_->graph().nodes.back().id;
+            const uint32_t idB = canvas_->activeGraph().nodes.back().id;
 
             canvas_->setSelection({idA, idB});
             canvas_->groupSelectedInFrame();
             const uint32_t frameId = canvas_->selectedId();
-            const core::NodeGraphNode* frameNode = canvas_->graph().findNode(frameId);
+            const core::NodeGraphNode* frameNode = canvas_->activeGraph().findNode(frameId);
             const bool frameCreated = (frameNode && frameNode->type == "frame");
 
             // Nudging the selected frame must move contained nodes idA and idB with it.
             canvas_->nudgeSelection(30.0f, 15.0f);
-            const core::NodeGraphNode* nodeA = canvas_->graph().findNode(idA);
-            const core::NodeGraphNode* nodeB = canvas_->graph().findNode(idB);
+            const core::NodeGraphNode* nodeA = canvas_->activeGraph().findNode(idA);
+            const core::NodeGraphNode* nodeB = canvas_->activeGraph().findNode(idB);
             const bool childrenMoved =
                 nodeA && nodeB && std::fabs(nodeA->x - 230.0f) < 0.1f &&
                 std::fabs(nodeA->y - 215.0f) < 0.1f && std::fabs(nodeB->x - 410.0f) < 0.1f &&
                 std::fabs(nodeB->y - 235.0f) < 0.1f;
 
             // Collapsing a node hides its body visually without removing its parameters.
-            if (core::NodeGraphNode* mutA = canvas_->graph().findNode(idA)) {
+            if (core::NodeGraphNode* mutA = canvas_->activeGraph().findNode(idA)) {
                 if (!mutA->data.is_object()) mutA->data = core::json::object();
                 mutA->data["collapsed"] = true;
                 canvas_->notify();
             }
-            const core::NodeGraphNode* checkA = canvas_->graph().findNode(idA);
+            const core::NodeGraphNode* checkA = canvas_->activeGraph().findNode(idA);
             const bool collapsedPreserved =
                 checkA && checkA->data.value("collapsed", false) &&
                 checkA->params.contains("color");
@@ -6706,25 +7244,25 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         QTimer::singleShot(1200, this, [this] {
             canvas_->setGraph(core::NodeGraph::createDefault());
             addNodeAt(QStringLiteral("lfo"), QPointF(100.0, 140.0));
-            const uint32_t lfoId = canvas_->graph().nodes.back().id;
+            const uint32_t lfoId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("shape"), QPointF(300.0, 140.0));
-            const uint32_t shapeId = canvas_->graph().nodes.back().id;
+            const uint32_t shapeId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("transform"), QPointF(500.0, 140.0));
-            const uint32_t xformId = canvas_->graph().nodes.back().id;
+            const uint32_t xformId = canvas_->activeGraph().nodes.back().id;
 
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{lfoId, "out", shapeId, "size"});
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{lfoId, "out", xformId, "rotation"});
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{shapeId, "out", xformId, "in"});
             canvas_->notify();
 
             core::CompiledGraph compiled;
             std::string err;
             const bool compiledOk =
-                core::compileNodeGraph(canvas_->graph(), compiled, &err);
-            const bool nonStatic = !core::nodeGraphIsStatic(canvas_->graph());
+                core::compileNodeGraph(canvas_->activeGraph(), compiled, &err);
+            const bool nonStatic = !core::nodeGraphIsStatic(canvas_->activeGraph());
             canvas_->refreshPreviewsNow();
             const int previews = canvas_->previewCount();
             const bool ok = compiledOk && nonStatic && previews >= 3;
@@ -6741,30 +7279,30 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         QTimer::singleShot(1200, this, [this] {
             canvas_->setGraph(core::NodeGraph::createDefault());
             addNodeAt(QStringLiteral("sequencer"), QPointF(80.0, 220.0));
-            const uint32_t seqId = canvas_->graph().nodes.back().id;
+            const uint32_t seqId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("synth"), QPointF(420.0, 120.0));
-            const uint32_t synthId = canvas_->graph().nodes.back().id;
+            const uint32_t synthId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("drum_synth"), QPointF(420.0, 300.0));
-            const uint32_t drumId = canvas_->graph().nodes.back().id;
+            const uint32_t drumId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("audio_output"), QPointF(680.0, 180.0));
-            const uint32_t audOutId = canvas_->graph().nodes.back().id;
+            const uint32_t audOutId = canvas_->activeGraph().nodes.back().id;
             addNodeAt(QStringLiteral("shape"), QPointF(680.0, 340.0));
-            const uint32_t shapeId = canvas_->graph().nodes.back().id;
+            const uint32_t shapeId = canvas_->activeGraph().nodes.back().id;
 
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{seqId, "midi", synthId, "in"});
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{seqId, "midi", drumId, "in"});
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{drumId, "out", audOutId, "in"});
-            canvas_->graph().cables.push_back(
+            canvas_->activeGraph().cables.push_back(
                 core::NodeGraphCable{drumId, "env", shapeId, "size"});
             canvas_->notify();
 
             // Cycle through all 4 modes with Lock Rhythm enabled
             bool modesOk = true;
             for (const char* m : {"drum", "bassline", "melody", "experimental"}) {
-                if (core::NodeGraphNode* seq = canvas_->graph().findNode(seqId)) {
+                if (core::NodeGraphNode* seq = canvas_->activeGraph().findNode(seqId)) {
                     seq->params["lock_rhythm"] = true;
                     seq->params["mode"] = m;
                     seq->params["scale"] = "pelog";
@@ -6777,7 +7315,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             core::CompiledGraph compiled;
             std::string err;
             const bool compiledOk =
-                core::compileNodeGraph(canvas_->graph(), compiled, &err);
+                core::compileNodeGraph(canvas_->activeGraph(), compiled, &err);
             canvas_->refreshPreviewsNow();
             const int previews = canvas_->previewCount();
             const bool ok = compiledOk && modesOk && previews >= 3;
@@ -6958,7 +7496,7 @@ void NodeEditorWindow::onOutputSizeChanged() {
     applyOutputControls();
 }
 
-core::NodeGraph NodeEditorWindow::graph() const { return canvas_->graph(); }
+core::NodeGraph NodeEditorWindow::graph() const { return canvas_->rootGraph(); }
 
 void NodeEditorWindow::setGraph(const core::NodeGraph& graph) {
     canvas_->setGraph(graph);
@@ -7017,7 +7555,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             const core::NodeTypeSpec* spec = core::findNodeType("gltf_mesh");
             if (!spec || !core::engine3DEnabled()) continue;
             core::NodeGraphNode node;
-            node.id = canvas_->graph().nextNodeId();
+            node.id = canvas_->rootNextNodeId();
             node.type = "gltf_mesh";
             node.width = static_cast<float>(defaultNodeWidth(node.type));
             node.height = static_cast<float>(defaultNodeHeight(node.type));
@@ -7026,7 +7564,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             node.params = core::defaultParams(*spec);
             node.params["path"] = QDir::fromNativeSeparators(path).toStdString();
             lastId = node.id;
-            canvas_->graph().nodes.push_back(std::move(node));
+            canvas_->activeGraph().nodes.push_back(std::move(node));
             ++placed;
             rememberNodeType(QStringLiteral("gltf_mesh"));
             continue;
@@ -7044,7 +7582,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         // (or drop multiple audio files) to add extra media.audio mixer lanes.
         core::NodeGraphNode* existing = nullptr;
         if (!(audio && (addAudioLanes || audioPlaced > 0))) {
-            for (core::NodeGraphNode& candidate : canvas_->graph().nodes)
+            for (core::NodeGraphNode& candidate : canvas_->activeGraph().nodes)
                 if (candidate.type == type.toStdString()) {
                     existing = &candidate;
                     break;
@@ -7071,7 +7609,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
         }
 
         core::NodeGraphNode node;
-        node.id = canvas_->graph().nextNodeId();
+        node.id = canvas_->rootNextNodeId();
         node.type = type.toStdString();
         node.width = static_cast<float>(defaultNodeWidth(node.type));
         node.height = static_cast<float>(defaultNodeHeight(node.type));
@@ -7089,13 +7627,13 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
                                                        {"clear_on_media_end", false}}}}},
                                 {"view", true}};
         const uint32_t id = node.id;
-        canvas_->graph().nodes.push_back(std::move(node));
+        canvas_->activeGraph().nodes.push_back(std::move(node));
 
         // Auto-wire to the existing Clip Output port (or the legacy Output for video).
         uint32_t destination = 0;
         std::string destinationPort;
         const std::string inputPort = audio ? "audio" : "video";
-        for (const core::NodeGraphNode& candidate : canvas_->graph().nodes) {
+        for (const core::NodeGraphNode& candidate : canvas_->activeGraph().nodes) {
             if (candidate.id == id) continue;
             if (candidate.type == "clip_output") {
                 destination = candidate.id;
@@ -7108,7 +7646,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             }
         }
         if (destination != 0) {
-            auto& cables = canvas_->graph().cables;
+            auto& cables = canvas_->activeGraph().cables;
             cables.erase(std::remove_if(cables.begin(), cables.end(),
                                         [destination, &destinationPort](
                                             const core::NodeGraphCable& cable) {
@@ -7236,8 +7774,8 @@ bool NodeEditorWindow::eventFilter(QObject* watched, QEvent* event) {
 
 void NodeEditorWindow::addNode(const QString& type) {
     // Toolbar fallback: keep the old stagger so repeated Add clicks spread out.
-    const QPointF pos(40.0 + static_cast<double>(canvas_->graph().nodes.size() % 5) * 28.0,
-                      40.0 + static_cast<double>(canvas_->graph().nodes.size() % 4) * 92.0);
+    const QPointF pos(40.0 + static_cast<double>(canvas_->activeGraph().nodes.size() % 5) * 28.0,
+                      40.0 + static_cast<double>(canvas_->activeGraph().nodes.size() % 4) * 92.0);
     addNodeAt(type, pos);
 }
 
@@ -7245,7 +7783,7 @@ void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
     const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
     if (!spec) return;
     core::NodeGraphNode node;
-    node.id = canvas_->graph().nextNodeId();
+    node.id = canvas_->rootNextNodeId();
     node.type = type.toStdString();
     node.width = static_cast<float>(defaultNodeWidth(node.type));
     node.height = static_cast<float>(defaultNodeHeight(node.type));
@@ -7268,25 +7806,29 @@ void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
                                {"loop_end", 1.0}};
     else if (node.type == "midi_out" || node.type == "midi_clock_out")
         node.data = core::json{{"device", ""}};
+    else if (node.type == "container")
+        node.data = core::json{{"graph", core::NodeGraph{}.toJson()},
+                               {"inputs", core::json::array()},
+                               {"outputs", core::json::array()}};
     const uint32_t newId = node.id;
-    canvas_->graph().nodes.push_back(std::move(node));
+    canvas_->activeGraph().nodes.push_back(std::move(node));
     // A new visual source should be immediately visible in the common default graph. Do not
     // disturb an existing connection if the graph already has an Output input wired.
     if (type == QStringLiteral("svg")) {
         uint32_t outputId = 0;
-        for (const auto& candidate : canvas_->graph().nodes)
+        for (const auto& candidate : canvas_->activeGraph().nodes)
             if (candidate.type == "output") outputId = candidate.id;
         if (outputId != 0) {
             const bool outputOccupied = std::any_of(
-                canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+                canvas_->activeGraph().cables.begin(), canvas_->activeGraph().cables.end(),
                 [outputId](const core::NodeGraphCable& cable) {
                     return cable.to == outputId && cable.to_port == "in";
                 });
             if (!outputOccupied)
-                canvas_->graph().cables.push_back(core::NodeGraphCable{newId, "out", outputId, "in"});
+                canvas_->activeGraph().cables.push_back(core::NodeGraphCable{newId, "out", outputId, "in"});
         }
     }
-    canvas_->selectNode(canvas_->graph().nodes.back().id);
+    canvas_->selectNode(canvas_->activeGraph().nodes.back().id);
     refreshNodePanel();
     canvas_->notify();
     rememberNodeType(type);
@@ -7315,7 +7857,7 @@ void NodeEditorWindow::refreshNodePanel() {
         delete item;
     }
     const core::NodeGraphNode* node =
-        canvas_->graph().findNode(canvas_->selectedId());
+        canvas_->activeGraph().findNode(canvas_->selectedId());
     if (!node) {
         nodeTitle_->setText(QStringLiteral("Select a node"));
         return;
@@ -7333,6 +7875,259 @@ void NodeEditorWindow::refreshNodePanel() {
             "QLabel{background:#301514;color:#FF8B84;border:1px solid #C3382B;"
             "padding:4px 6px;font-size:10px;font-weight:600;}"));
         paramForm_->addRow(banner);
+    }
+
+    // Container COMP inspector: enter/collapse controls plus deterministic exposed In/Out
+    // boundary port mappings to child nodes in the nested graph.
+    if (node->type == "container") {
+        const uint32_t containerId = node->id;
+        auto* actionsRow = new QWidget(this);
+        auto* actionsLayout = new QHBoxLayout(actionsRow);
+        actionsLayout->setContentsMargins(0, 0, 0, 2);
+        actionsLayout->setSpacing(4);
+        auto* enterButton = new QPushButton(QStringLiteral("Enter"), actionsRow);
+        enterButton->setToolTip(QStringLiteral("Open this Container's nested graph (or scroll in / double-click)"));
+        ui::applyStoredStyle(enterButton, QStringLiteral(
+            "QPushButton{background:#18303F;color:#BFE4FF;border:1px solid #3A6E91;"
+            "padding:3px 7px;font-size:10px;font-weight:600;}"
+            "QPushButton:hover{background:#204058;color:#FFFFFF;}"));
+        connect(enterButton, &QPushButton::clicked, this,
+                [this, containerId] { canvas_->enterContainerById(containerId); });
+        actionsLayout->addWidget(enterButton, 1);
+        const bool collapsed = node->data.is_object() && node->data.value("collapsed", false);
+        auto* collapseButton =
+            new QPushButton(collapsed ? QStringLiteral("Expand") : QStringLiteral("Collapse"), actionsRow);
+        ui::applyStoredStyle(collapseButton, QStringLiteral(
+            "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+            "padding:3px 7px;font-size:10px;}QPushButton:hover{background:#262829;}"));
+        connect(collapseButton, &QPushButton::clicked, this, [this, containerId] {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(containerId)) {
+                if (!target->data.is_object()) target->data = core::json::object();
+                const bool now = target->data.value("collapsed", false);
+                target->data["collapsed"] = !now;
+                canvas_->notify();
+                refreshNodePanel();
+            }
+        });
+        actionsLayout->addWidget(collapseButton, 1);
+        paramForm_->addRow(actionsRow);
+        auto* hint = new QLabel(
+            QStringLiteral("Exposed ports forward outer wires into child inputs and export child "
+                           "outputs. Scroll in, double-click, or use the canvas breadcrumb to "
+                           "enter/exit."),
+            this);
+        hint->setWordWrap(true);
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
+        paramForm_->addRow(hint);
+
+        struct PortChoice {
+            QString label;
+            uint32_t node = 0;
+            std::string port;
+            core::NodePortType type = core::NodePortType::Texture;
+        };
+        auto collectChoices = [this, containerId](bool outputs) {
+            std::vector<PortChoice> choices;
+            const core::NodeGraphNode* container = canvas_->activeGraph().findNode(containerId);
+            if (!container || !container->data.is_object()) return choices;
+            const auto graphIt = container->data.find("graph");
+            if (graphIt == container->data.end() || !graphIt->is_object()) return choices;
+            const core::NodeGraph child = core::NodeGraph::fromJson(*graphIt);
+            for (const core::NodeGraphNode& childNode : child.nodes) {
+                if (childNode.type == "frame") continue;
+                const core::NodeTypeSpec* childSpec = core::findNodeType(childNode.type);
+                if (!childSpec) continue;
+                QString display = QString::fromStdString(childSpec->label);
+                if (childNode.type == "container" && childNode.params.is_object()) {
+                    const auto titleIt = childNode.params.find("title");
+                    if (titleIt != childNode.params.end() && titleIt->is_string() &&
+                        !titleIt->get<std::string>().empty())
+                        display = QString::fromStdString(titleIt->get<std::string>());
+                }
+                display += QStringLiteral(" #%1").arg(childNode.id);
+                const std::vector<core::NodePortSpec> ports =
+                    outputs ? core::nodeOutputPorts(childNode) : core::nodeInputPorts(childNode);
+                for (const core::NodePortSpec& port : ports) {
+                    PortChoice choice;
+                    choice.label = QStringLiteral("%1 \\u00b7 %2 (%3)")
+                                       .arg(display, QString::fromStdString(port.name),
+                                            QString::fromLatin1(core::nodePortTypeName(port.type)));
+                    choice.node = childNode.id;
+                    choice.port = port.name;
+                    choice.type = port.type;
+                    choices.push_back(std::move(choice));
+                }
+            }
+            return choices;
+        };
+
+        auto appendPortSection = [this, containerId, collectChoices](bool outputs) {
+            const char* key = outputs ? "outputs" : "inputs";
+            const QString sectionTitle = outputs ? QStringLiteral("Output Ports") : QStringLiteral("Input Ports");
+            auto* sectionLabel = new QLabel(sectionTitle, this);
+            ui::applyStoredStyle(sectionLabel, QStringLiteral(
+                "color:#7DB8E8;font-size:10px;font-weight:700;padding-top:5px;"));
+            paramForm_->addRow(sectionLabel);
+            const core::NodeGraphNode* container = canvas_->activeGraph().findNode(containerId);
+            if (!container) return;
+            const std::vector<PortChoice> choices = collectChoices(outputs);
+            core::json bindings = core::json::array();
+            if (container->data.is_object()) {
+                const auto it = container->data.find(key);
+                if (it != container->data.end() && it->is_array()) bindings = *it;
+            }
+            for (size_t b = 0; b < bindings.size(); ++b) {
+                if (!bindings[b].is_object()) continue;
+                const std::string bindingName =
+                    bindings[b].value("name", std::string(outputs ? "out" : "in"));
+                const uint32_t bindingNode = bindings[b].value("node", 0u);
+                const std::string bindingPort = bindings[b].value("port", std::string());
+                auto* row = new QWidget(this);
+                auto* rowLayout = new QHBoxLayout(row);
+                rowLayout->setContentsMargins(0, 0, 0, 0);
+                rowLayout->setSpacing(3);
+                auto* nameEdit = new QLineEdit(QString::fromStdString(bindingName), row);
+                nameEdit->setFixedWidth(54);
+                nameEdit->setToolTip(QStringLiteral("Exposed port name"));
+                nameEdit->setObjectName(QStringLiteral("container_port_name_%1_%2")
+                                            .arg(outputs ? QStringLiteral("out") : QStringLiteral("in"))
+                                            .arg(b));
+                rowLayout->addWidget(nameEdit);
+                auto* combo = new QComboBox(row);
+                combo->setObjectName(QStringLiteral("container_port_target_%1_%2")
+                                         .arg(outputs ? QStringLiteral("out") : QStringLiteral("in"))
+                                         .arg(b));
+                combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                int matchIndex = -1;
+                for (size_t c = 0; c < choices.size(); ++c) {
+                    QVariantMap data;
+                    data.insert(QStringLiteral("node"), static_cast<uint>(choices[c].node));
+                    data.insert(QStringLiteral("port"), QString::fromStdString(choices[c].port));
+                    data.insert(QStringLiteral("type"), static_cast<int>(choices[c].type));
+                    combo->addItem(choices[c].label, data);
+                    if (choices[c].node == bindingNode && choices[c].port == bindingPort)
+                        matchIndex = static_cast<int>(c);
+                }
+                if (matchIndex < 0) {
+                    combo->insertItem(0, QStringLiteral("(unmapped)"));
+                    combo->setCurrentIndex(0);
+                } else {
+                    combo->setCurrentIndex(matchIndex);
+                }
+                rowLayout->addWidget(combo, 1);
+                auto* removeButton = new QPushButton(QStringLiteral("x"), row);
+                removeButton->setFixedWidth(20);
+                removeButton->setToolTip(QStringLiteral("Remove this exposed port"));
+                ui::applyStoredStyle(removeButton, QStringLiteral(
+                    "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+                    "padding:1px 3px;font-size:10px;}QPushButton:hover{background:#3A2020;}"));
+                rowLayout->addWidget(removeButton);
+
+                connect(nameEdit, &QLineEdit::editingFinished, this,
+                        [this, containerId, key, b, nameEdit, bindingName] {
+                            core::NodeGraphNode* target =
+                                canvas_->activeGraph().findNode(containerId);
+                            if (!target || !target->data.is_object()) return;
+                            auto it = target->data.find(key);
+                            if (it == target->data.end() || !it->is_array() || b >= it->size() ||
+                                !(*it)[b].is_object())
+                                return;
+                            QString text = nameEdit->text().trimmed();
+                            if (text.isEmpty()) text = QString::fromStdString(bindingName);
+                            (*it)[b]["name"] = text.toStdString();
+                            canvas_->notify();
+                            refreshNodePanel();
+                        });
+                connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                        [this, containerId, key, b, combo](int index) {
+                            if (index < 0) return;
+                            const QVariantMap data = combo->itemData(index).toMap();
+                            if (!data.contains(QStringLiteral("node"))) return;
+                            core::NodeGraphNode* target =
+                                canvas_->activeGraph().findNode(containerId);
+                            if (!target || !target->data.is_object()) return;
+                            auto it = target->data.find(key);
+                            if (it == target->data.end() || !it->is_array() || b >= it->size() ||
+                                !(*it)[b].is_object())
+                                return;
+                            (*it)[b]["node"] =
+                                static_cast<uint32_t>(data.value(QStringLiteral("node")).toUInt());
+                            (*it)[b]["port"] =
+                                data.value(QStringLiteral("port")).toString().toStdString();
+                            (*it)[b]["type"] = core::nodePortTypeName(
+                                static_cast<core::NodePortType>(
+                                    data.value(QStringLiteral("type")).toInt()));
+                            canvas_->notify();
+                        });
+                connect(removeButton, &QPushButton::clicked, this,
+                        [this, containerId, key, b] {
+                            core::NodeGraphNode* target =
+                                canvas_->activeGraph().findNode(containerId);
+                            if (!target || !target->data.is_object()) return;
+                            auto it = target->data.find(key);
+                            if (it == target->data.end() || !it->is_array() || b >= it->size())
+                                return;
+                            it->erase(it->begin() + static_cast<std::ptrdiff_t>(b));
+                            canvas_->notify();
+                            refreshNodePanel();
+                        });
+                paramForm_->addRow(row);
+            }
+
+            auto* addButton =
+                new QPushButton(outputs ? QStringLiteral("+ Add Output Port")
+                                        : QStringLiteral("+ Add Input Port"),
+                                this);
+            ui::applyStoredStyle(addButton, QStringLiteral(
+                "QPushButton{background:#1E2524;color:#80FFD2;border:1px solid #3A6B60;"
+                "padding:3px 7px;font-size:10px;font-weight:600;}"
+                "QPushButton:hover{background:#253330;color:#FFFFFF;}"));
+            connect(addButton, &QPushButton::clicked, this,
+                    [this, containerId, key, outputs, collectChoices] {
+                        core::NodeGraphNode* target =
+                            canvas_->activeGraph().findNode(containerId);
+                        if (!target) return;
+                        if (!target->data.is_object()) target->data = core::json::object();
+                        if (!target->data.contains(key) || !target->data[key].is_array())
+                            target->data[key] = core::json::array();
+                        core::json& array = target->data[key];
+                        std::string base = outputs ? "out" : "in";
+                        std::string name = base;
+                        for (int suffix = 1; suffix < 1000; ++suffix) {
+                            bool taken = false;
+                            for (const core::json& existing : array) {
+                                if (existing.is_object() &&
+                                    existing.value("name", std::string()) == name) {
+                                    taken = true;
+                                    break;
+                                }
+                            }
+                            if (!taken) break;
+                            name = base + std::to_string(suffix + 1);
+                        }
+                        core::json binding = {{"name", name}, {"type", "Texture"}, {"node", 0u}, {"port", ""}};
+                        const std::vector<PortChoice> choices = collectChoices(outputs);
+                        if (!choices.empty()) {
+                            binding["type"] = core::nodePortTypeName(choices.front().type);
+                            binding["node"] = choices.front().node;
+                            binding["port"] = choices.front().port;
+                        }
+                        array.push_back(std::move(binding));
+                        canvas_->notify();
+                        refreshNodePanel();
+                    });
+            paramForm_->addRow(addButton);
+            if (bindings.empty()) {
+                auto* empty = new QLabel(QStringLiteral("No exposed %1 ports yet.")
+                                             .arg(outputs ? QStringLiteral("output")
+                                                          : QStringLiteral("input")),
+                                         this);
+                ui::applyStoredStyle(empty, QStringLiteral("color:#6E7378;font-size:9px;"));
+                paramForm_->addRow(empty);
+            }
+        };
+        appendPortSection(false);
+        appendPortSection(true);
     }
 
     // Multi-Mode Sequencer segmented mode selector + Lock/Freeze bar at the top of the panel.
@@ -7364,7 +8159,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
             connect(btn, &QPushButton::clicked, this,
                     [this, id = node->id, modeKey = std::string(m.key)] {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                             target->params["mode"] = modeKey;
                         }
                         canvas_->notify();
@@ -7397,7 +8192,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 "QPushButton:checked{background:#17302B;border-color:#80FFD2;color:#80FFD2;}"));
             connect(lBtn, &QPushButton::toggled, this,
                     [this, id = node->id, lockKey = std::string(l.key)](bool on) {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                             target->params[lockKey] = on;
                         }
                         canvas_->notify();
@@ -7413,7 +8208,7 @@ void NodeEditorWindow::refreshNodePanel() {
             "color:#D8D8DC;font-size:9px;padding:1px 6px;}"
             "QPushButton:hover{border-color:#80FFD2;color:#FFFFFF;}"));
         connect(regenBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 const int cur = static_cast<int>(target->params.value("seed", 1.0f));
                 target->params["seed"] = static_cast<float>((cur % 9998) + 1);
             }
@@ -7452,7 +8247,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 "QPushButton:checked{background:#2A1F3D;border-color:#B18CFF;color:#E6D8FF;}"));
             connect(pBtn, &QPushButton::clicked, this,
                     [this, id = node->id, partKey = std::string(pd.key)] {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                             target->params["groove_part"] = partKey;
                             if (target->params.value("pattern_style", std::string()) ==
                                 "custom_grid") {
@@ -7486,7 +8281,7 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* shiftLBtn = new QPushButton(QStringLiteral("< Shift"), actionBar);
         styleBtn(shiftLBtn);
         connect(shiftLBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 core::DrumSequencerConfig cfg =
                     core::drumSequencerConfigFromJson(target->params, target->data);
                 core::DrumSequencerEngine eng;
@@ -7503,7 +8298,7 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* shiftRBtn = new QPushButton(QStringLiteral("Shift >"), actionBar);
         styleBtn(shiftRBtn);
         connect(shiftRBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 core::DrumSequencerConfig cfg =
                     core::drumSequencerConfigFromJson(target->params, target->data);
                 core::DrumSequencerEngine eng;
@@ -7520,7 +8315,7 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* randBtn = new QPushButton(QStringLiteral("Randomize"), actionBar);
         styleBtn(randBtn);
         connect(randBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 const int curSeed = static_cast<int>(target->params.value("seed", 1.0f));
                 const int nextSeed = (curSeed % 9998) + 1;
                 target->params["seed"] = static_cast<float>(nextSeed);
@@ -7540,7 +8335,7 @@ void NodeEditorWindow::refreshNodePanel() {
         auto* clearBtn = new QPushButton(QStringLiteral("Clear"), actionBar);
         styleBtn(clearBtn);
         connect(clearBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 core::DrumSequencerConfig cfg =
                     core::drumSequencerConfigFromJson(target->params, target->data);
                 core::DrumSequencerEngine eng;
@@ -7591,7 +8386,7 @@ void NodeEditorWindow::refreshNodePanel() {
                     "QPushButton:hover{border-color:#80FFD2;}")
                                            .arg(bg));
                 connect(cellBtn, &QPushButton::clicked, this, [this, id = node->id, r, c] {
-                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                         core::DrumSequencerConfig cfg =
                             core::drumSequencerConfigFromJson(target->params, target->data);
                         core::DrumSequencerEngine eng;
@@ -7640,7 +8435,7 @@ void NodeEditorWindow::refreshNodePanel() {
             "color:#FFE4B5;font-size:10px;font-weight:600;padding:1px 8px;}"
             "QPushButton:hover{background:#3D2B14;color:#FFFFFF;}"));
         connect(shuffleBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 const int curSeed = static_cast<int>(target->params.value("kit_seed", 0.0f));
                 const int nextSeed = (curSeed + 1) % 64;
                 target->params["kit_seed"] = static_cast<float>(nextSeed);
@@ -7663,7 +8458,7 @@ void NodeEditorWindow::refreshNodePanel() {
         }
 
         auto stepPadSample = [this, id = node->id, selectedPad](int delta) {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 core::DrumPlayerConfig cfg =
                     core::drumPlayerConfigFromJson(target->params, target->data);
                 core::DrumHitConfig& hitCfg = cfg.pads[static_cast<size_t>(selectedPad)];
@@ -7684,7 +8479,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 this, QStringLiteral("Load Drum Pad WAV Sample"), QString(),
                 QStringLiteral("WAV Audio (*.wav *.WAV)"));
             if (file.isEmpty()) return;
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 core::DrumPlayerConfig cfg =
                     core::drumPlayerConfigFromJson(target->params, target->data);
                 cfg.pads[static_cast<size_t>(selectedPad)].custom_path = file.toStdString();
@@ -7729,7 +8524,7 @@ void NodeEditorWindow::refreshNodePanel() {
                     "QPushButton:hover{border-color:#FF9F0A;color:#FFFFFF;}"
                     "QPushButton:checked{background:#33210A;border-color:#FF9F0A;color:#FFE4B5;}"));
                 connect(padBtn, &QPushButton::clicked, this, [this, id = node->id, padIdx] {
-                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                         if (!target->data.is_object()) target->data = core::json::object();
                         target->data["selected_pad"] = padIdx;
                     }
@@ -7756,7 +8551,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 "color:#D8D8DC;font-size:9px;font-weight:600;padding:1px 5px;}"
                 "QPushButton:hover{border-color:#B18CFF;color:#FFFFFF;}"));
             connect(stBtn, &QPushButton::clicked, this, [this, id = node->id, st] {
-                if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+                if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                     core::EuclideanSequencerEngine eng;
                     eng.configure(core::euclideanSequencerConfigFromJson(target->params));
                     eng.applyInitialState(st);
@@ -7780,7 +8575,7 @@ void NodeEditorWindow::refreshNodePanel() {
             "color:#E6D8FF;font-size:9px;font-weight:600;padding:1px 6px;}"
             "QPushButton:hover{color:#FFFFFF;}"));
         connect(rndBtn, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id)) {
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                 const int curSeed = static_cast<int>(target->params.value("seed", 1.0f));
                 const int nextSeed = (curSeed % 9998) + 1;
                 target->params["seed"] = static_cast<float>(nextSeed);
@@ -7831,7 +8626,7 @@ void NodeEditorWindow::refreshNodePanel() {
         labelLayout->setSpacing(4);
         auto* pin = new QToolButton(label);
         pin->setCheckable(true);
-        pin->setChecked(canvas_->graph().isExposed(node->id, param.key));
+        pin->setChecked(canvas_->activeGraph().isExposed(node->id, param.key));
         pin->setFixedSize(13, 13);
         pin->setCursor(Qt::PointingHandCursor);
         pin->setToolTip(QStringLiteral("Show this parameter in the Clip panel"));
@@ -7841,7 +8636,7 @@ void NodeEditorWindow::refreshNodePanel() {
             "QToolButton:checked{background:#80FFD2;border-color:#80FFD2;}"));
         connect(pin, &QToolButton::toggled, this,
                 [this, id = node->id, key = param.key](bool on) {
-                    canvas_->graph().setExposed(id, key, on);
+                    canvas_->activeGraph().setExposed(id, key, on);
                     canvas_->notify();
                 });
         auto* labelText = new QLabel(QString::fromStdString(param.label), label);
@@ -7853,7 +8648,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 this, param.minimum, param.maximum,
                 params.value(param.key, param.default_value), param.default_value,
                 [this, id = node->id, key = param.key](double value) {
-                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                         target->params[key] = value;
                     canvas_->notify();
                 });
@@ -7877,7 +8672,7 @@ void NodeEditorWindow::refreshNodePanel() {
                                                           : QStringLiteral("off")));
             connect(check, &QCheckBox::toggled, this,
                     [this, id = node->id, key = param.key](bool value) {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = value;
                         canvas_->notify();
                     });
@@ -7886,7 +8681,7 @@ void NodeEditorWindow::refreshNodePanel() {
                     [this, check, id = node->id, key = param.key,
                      fallback = param.default_bool](const QPoint&) {
                         check->setChecked(fallback);
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = fallback;
                         canvas_->notify();
                     });
@@ -7902,7 +8697,7 @@ void NodeEditorWindow::refreshNodePanel() {
             combo->setCurrentText(current);
             connect(combo, &QComboBox::currentTextChanged, this,
                     [this, id = node->id, key = param.key](const QString& value) {
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = value.toStdString();
                         canvas_->notify();
                     });
@@ -7912,7 +8707,7 @@ void NodeEditorWindow::refreshNodePanel() {
                      fallback = param.default_text](const QPoint&) {
                         const QString text = QString::fromStdString(fallback);
                         combo->setCurrentText(text);
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = fallback;
                         canvas_->notify();
                     });
@@ -7931,7 +8726,7 @@ void NodeEditorWindow::refreshNodePanel() {
                     "padding:2px 6px;font-size:11px;}"));
                 connect(fonts, &QFontComboBox::currentFontChanged, this,
                         [this, id = node->id, key = param.key](const QFont& chosen) {
-                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                                 target->params[key] = chosen.family().toStdString();
                             canvas_->notify();
                         });
@@ -7940,7 +8735,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         [this, fonts, id = node->id, key = param.key,
                          fallback = param.default_text](const QPoint&) {
                             fonts->setCurrentFont(QFont(QString::fromStdString(fallback)));
-                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                                 target->params[key] = fallback;
                             canvas_->notify();
                         });
@@ -7955,7 +8750,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 connect(edit, &QLineEdit::editingFinished, this,
                         [this, edit, id = node->id, key = param.key] {
                             if (core::NodeGraphNode* target =
-                                    canvas_->graph().findNode(id))
+                                    canvas_->activeGraph().findNode(id))
                                 target->params[key] = edit->text().toStdString();
                             canvas_->notify();
                         });
@@ -7964,7 +8759,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         [this, edit, id = node->id, key = param.key,
                          fallback = param.default_text](const QPoint&) {
                             edit->setText(QString::fromStdString(fallback));
-                            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                                 target->params[key] = fallback;
                             canvas_->notify();
                         });
@@ -7991,7 +8786,7 @@ void NodeEditorWindow::refreshNodePanel() {
                                                   "border:1px solid #444;"
                                                   "padding:3px;}")
                                                   .arg(text, readableOn(text)));
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = text.toStdString();
                         canvas_->notify();
                     });
@@ -8006,7 +8801,7 @@ void NodeEditorWindow::refreshNodePanel() {
                                                   "border:1px solid #444;"
                                                   "padding:3px;}")
                                                   .arg(text, readableOn(text)));
-                        if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                        if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                             target->params[key] = fallback;
                         canvas_->notify();
                     });
@@ -8155,7 +8950,7 @@ void NodeEditorWindow::refreshNodePanel() {
         connect(clipCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this, id = node->id, clipCombo](int index) {
                     if (index < 0) return;
-                    core::NodeGraphNode* target = canvas_->graph().findNode(id);
+                    core::NodeGraphNode* target = canvas_->activeGraph().findNode(id);
                     if (!target) return;
                     const int clip = clipCombo->itemData(index).toInt();
                     target->params["animation"] = static_cast<double>(clip);
@@ -8185,7 +8980,7 @@ void NodeEditorWindow::refreshNodePanel() {
                 this, QStringLiteral("Choose glTF / GLB model"), startDir,
                 QStringLiteral("glTF / GLB (*.glb *.gltf);;All files (*)"));
             if (file.isEmpty()) return;
-            core::NodeGraphNode* target = canvas_->graph().findNode(id);
+            core::NodeGraphNode* target = canvas_->activeGraph().findNode(id);
             if (!target) return;
             target->params["path"] =
                 QDir::fromNativeSeparators(file).toStdString();
@@ -8204,9 +8999,9 @@ void NodeEditorWindow::refreshNodePanel() {
 
     if (node->type == "material3d") {
         const core::NodeGraphNode* gltfSource = nullptr;
-        for (const core::NodeGraphCable& cable : canvas_->graph().cables) {
+        for (const core::NodeGraphCable& cable : canvas_->activeGraph().cables) {
             if (cable.to != node->id || cable.to_port != "base") continue;
-            const core::NodeGraphNode* source = canvas_->graph().findNode(cable.from);
+            const core::NodeGraphNode* source = canvas_->activeGraph().findNode(cable.from);
             if (source && source->type == "gltf_mesh") gltfSource = source;
             break;
         }
@@ -8285,7 +9080,7 @@ void NodeEditorWindow::refreshNodePanel() {
         }
         connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this, device, id = node->id](int) {
-                    if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                         target->data["device"] =
                             device->currentData().toString().toStdString();
                     canvas_->notify();
@@ -8301,7 +9096,7 @@ void NodeEditorWindow::refreshNodePanel() {
 
         auto* clear = new QPushButton(QStringLiteral("Clear notes"), this);
         connect(clear, &QPushButton::clicked, this, [this, id = node->id] {
-            if (core::NodeGraphNode* target = canvas_->graph().findNode(id))
+            if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
                 target->data["notes"] = core::json::array();
             canvas_->notify();
             refreshNodePanel();
@@ -8327,7 +9122,7 @@ void NodeEditorWindow::importSvg(uint32_t nodeId) {
                              QStringLiteral("The SVG document is invalid or unsupported."));
         return;
     }
-    if (core::NodeGraphNode* node = canvas_->graph().findNode(nodeId)) {
+    if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId)) {
         if (!node->data.is_object()) node->data = core::json::object();
         node->data["svg_document"] = document.toStdString();
         node->data["svg_path"] = path.toStdString();
@@ -8338,7 +9133,7 @@ void NodeEditorWindow::importSvg(uint32_t nodeId) {
 }
 
 void NodeEditorWindow::editSvg(uint32_t nodeId) {
-    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
     if (!node) return;
     if (!node->data.is_object()) node->data = core::json::object();
 
@@ -8385,7 +9180,7 @@ void NodeEditorWindow::editSvg(uint32_t nodeId) {
 
 void NodeEditorWindow::openNodeAnimation(uint32_t nodeId) {
     if (!canvas_) return;
-    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
     if (!node || node->type != "animation_transform") return;
     if (animationDialog_) {
         animationDialog_->close();
@@ -8402,23 +9197,23 @@ void NodeEditorWindow::openNodeAnimation(uint32_t nodeId) {
 void NodeEditorWindow::ensureSvgOutput(uint32_t nodeId) {
     if (!canvas_) return;
     uint32_t outputId = 0;
-    for (const auto& candidate : canvas_->graph().nodes)
+    for (const auto& candidate : canvas_->activeGraph().nodes)
         if (candidate.type == "output") outputId = candidate.id;
     if (outputId == 0) return;
     const bool alreadyConnected = std::any_of(
-        canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+        canvas_->activeGraph().cables.begin(), canvas_->activeGraph().cables.end(),
         [nodeId, outputId](const core::NodeGraphCable& cable) {
             return cable.from == nodeId && cable.from_port == "out" &&
                    cable.to == outputId && cable.to_port == "in";
         });
     if (alreadyConnected) return;
     const bool outputOccupied = std::any_of(
-        canvas_->graph().cables.begin(), canvas_->graph().cables.end(),
+        canvas_->activeGraph().cables.begin(), canvas_->activeGraph().cables.end(),
         [outputId](const core::NodeGraphCable& cable) {
             return cable.to == outputId && cable.to_port == "in";
         });
     if (!outputOccupied)
-        canvas_->graph().cables.push_back(core::NodeGraphCable{nodeId, "out", outputId, "in"});
+        canvas_->activeGraph().cables.push_back(core::NodeGraphCable{nodeId, "out", outputId, "in"});
 }
 
 void NodeEditorWindow::chooseImage(uint32_t nodeId) {
@@ -8426,7 +9221,7 @@ void NodeEditorWindow::chooseImage(uint32_t nodeId) {
         this, QStringLiteral("Choose image"), QString(),
         QStringLiteral("Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"));
     if (path.isEmpty()) return;
-    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
     if (!node || node->type != "image") return;
     if (!node->data.is_object()) node->data = core::json::object();
     node->data["path"] = path.toStdString();
@@ -8457,7 +9252,7 @@ bool NodeEditorWindow::applyMidiFile(uint32_t nodeId, const QString& path) {
         return false;
     }
 
-    core::NodeGraphNode* node = canvas_->graph().findNode(nodeId);
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
     if (!node || node->type != "midi_clip") return false;
 
     core::json notes = core::json::array();
@@ -8480,7 +9275,7 @@ bool NodeEditorWindow::applyMidiFile(uint32_t nodeId, const QString& path) {
 }
 
 void NodeEditorWindow::notifyChanged() {
-    if (onChanged_) onChanged_(canvas_->graph());
+    if (onChanged_) onChanged_(canvas_->rootGraph());
 }
 
 bool NodeEditorWindow::sameContent(const core::NodeGraph& a, const core::NodeGraph& b) {
@@ -8492,7 +9287,7 @@ bool NodeEditorWindow::sameContent(const core::NodeGraph& a, const core::NodeGra
 void NodeEditorWindow::resetHistory() {
     undoStack_.clear();
     redoStack_.clear();
-    historyBaseline_ = canvas_ ? canvas_->graph() : core::NodeGraph{};
+    historyBaseline_ = canvas_ ? canvas_->rootGraph() : core::NodeGraph{};
     historyBaselineValid_ = canvas_ != nullptr;
     applyingHistory_ = false;
     historyGroupDepth_ = 0;
@@ -8511,7 +9306,7 @@ void NodeEditorWindow::recordHistory() {
     // During a group (a slider drag) and while restoring a snapshot, the stack stays put:
     // the whole gesture becomes one entry when the group closes.
     if (!canvas_ || applyingHistory_ || historyGroupDepth_ > 0) return;
-    const core::NodeGraph current = canvas_->graph();
+    const core::NodeGraph current = canvas_->rootGraph();
     if (!historyBaselineValid_) {
         historyBaseline_ = current;
         historyBaselineValid_ = true;
@@ -8530,7 +9325,7 @@ void NodeEditorWindow::endHistoryGroup() {
     if (historyGroupDepth_ == 0) return;
     if (--historyGroupDepth_ > 0) return;
     if (!canvas_ || applyingHistory_ || !historyBaselineValid_) return;
-    const core::NodeGraph current = canvas_->graph();
+    const core::NodeGraph current = canvas_->rootGraph();
     if (sameContent(historyBaseline_, current)) return;
     pushHistoryBaseline(current);
 }
@@ -8541,10 +9336,10 @@ void NodeEditorWindow::applyHistory(const core::NodeGraph& state) {
     canvas_->applyGraphContent(state);
     // Keep the live pan/zoom that applyGraphContent preserved, and treat the applied
     // content as the new baseline so the next edit chains from here.
-    historyBaseline_ = canvas_->graph();
+    historyBaseline_ = canvas_->rootGraph();
     historyBaselineValid_ = true;
     refreshNodePanel();
-    if (onChanged_) onChanged_(canvas_->graph());
+    if (onChanged_) onChanged_(canvas_->rootGraph());
     applyingHistory_ = false;
     updateHistoryButtons();
 }
