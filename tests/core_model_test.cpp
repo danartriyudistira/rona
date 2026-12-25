@@ -3250,7 +3250,7 @@ TEST_CASE("node graph source settings survive project save/load") {
     const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
     REQUIRE(graph.nodes.size() == 2);
     REQUIRE(graph.cables.size() == 1);
-    REQUIRE(graph.findNode(1)->type == "solid");
+    REQUIRE(graph.findNode(1)->type == "color_field");
     REQUIRE(settings.value("width", 0) == 640);
 }
 

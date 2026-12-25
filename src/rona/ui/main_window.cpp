@@ -481,11 +481,21 @@ bool isLegacySource(const char* id) {
     return QLatin1String(id) == QLatin1String("text_ft2_source_v2");
 }
 
-/// Catalogue offered in Sources and the Add-source menu. File-loaded sources are skipped.
+/// Superseded curated entries: old clips keep loading/rendering, but new clips use the
+/// unified Video Source families instead (Color -> color_field, Text -> text generator).
+bool isDeprecatedCuratedSource(const char* id) {
+    return QLatin1String(id) == QLatin1String("color_source") ||
+           QLatin1String(id) == QLatin1String("rona_text");
+}
+
+/// Catalogue offered in Sources and the Add-source menu. File-loaded, legacy and
+/// superseded entries are skipped so generated Video Sources have one canonical path.
 std::vector<CuratedSource> availableSources() {
     std::vector<CuratedSource> sources;
     for (const CuratedSource& entry : kCuratedSources) {
-        if (isFileLoadedSource(entry.id) || isLegacySource(entry.id)) continue;
+        if (isFileLoadedSource(entry.id) || isLegacySource(entry.id) ||
+            isDeprecatedCuratedSource(entry.id))
+            continue;
         sources.push_back(entry);
     }
     return sources;

@@ -389,18 +389,21 @@ uint32_t NodeGraph::nextNodeId() const {
 
 NodeGraph NodeGraph::createDefault() {
     NodeGraph graph;
-    NodeGraphNode solid;
-    solid.id = 1;
-    solid.type = "solid";
-    solid.x = 80.0f;
-    solid.y = 80.0f;
-    solid.params = json{{"color", "#80FFD2"}};
+    NodeGraphNode field;
+    field.id = 1;
+    field.type = "color_field";
+    field.x = 80.0f;
+    field.y = 80.0f;
+    if (const NodeTypeSpec* spec = findNodeType("color_field"))
+        field.params = defaultParams(*spec);
+    else
+        field.params = json{{"mode", "solid"}, {"color", "#80FFD2"}};
     NodeGraphNode output;
     output.id = 2;
     output.type = "output";
     output.x = 400.0f;
     output.y = 120.0f;
-    graph.nodes = {solid, output};
+    graph.nodes = {field, output};
     graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
     return graph;
 }
