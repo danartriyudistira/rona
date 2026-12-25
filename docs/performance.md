@@ -316,3 +316,48 @@ Verifikasi:
   tepat di grid tick yang diharapkan; penempatan sampel dalam blok <= 0.21 ms.
 - Live benchmark demo HAP tetap **PASS** (60.1 fps, `frame` p95 18.31 ms, `audio` p95 1.03 ms,
   `xrun` 0).
+
+
+## Tahap A - ClipGraph v3 measurement & stabilization (25 Des 2026)
+
+Lingkungan: Intel Core i5-10310U (4 core / 8 thread), 15.7 GB RAM, Intel UHD Graphics,
+Windows 11 Pro, build Release `4a2727a` + benchmark tambahan.
+
+### Smoke test
+
+- Headless `RONA_SMOKE=1`: `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- App smoke `library/projects/rona-complete-av-demo.rona`: frames `0 -> 67`, 1920x1080.
+- App smoke project uji 8x16 ClipGraph v3 (`clipgraph-8x16.rona`, media + MIDI + clip
+  instrument): frames `2 -> 152`, 1280x720; trigger layer 0 col 0/1/3 (video, MIDI,
+  MIDI + clip instrument) berhasil, audio peak nonzero, `xrun=0`, `fps=60`,
+  `lat=10.7 ms`, `audio p95 0.29 ms`.
+
+### Headless 8 layer x 16 kolom (128 clip)
+
+| Ukuran / operasi | Hasil |
+|---|---:|
+| JSON Composition (128 clip graph v3 + MIDI + clip instrument) | 706 KB (5.5 KB/clip) |
+| JSON roundtrip 8x16 | 56-68 ms |
+| Copy 40 undo snapshot (benchmark) | 292-355 ms (~7-9 ms/snapshot) |
+| Estimasi JSON 40 snapshot | ~28 MB |
+| `syncClipGraphFromClip` 1 pass 128 clip | ~10 ms |
+| Save + load project 8x16 (media kecil) | 152-163 ms |
+| Ukuran `.rona` terkompresi 8x16 | 43-54 KB |
+
+Temuan & tindakan:
+- `commitUndo` sebelumnya menyalin Composition penuh dua kali per edit (capture current +
+  copy baseline ke stack). Sekarang baseline di-move ke undo stack dan current di-move ke
+  baseline; undo/redo juga memindahkan snapshot, bukan menyalin ulang.
+- `syncConvertedClipGraphsLocked` tidak lagi menyinkronkan graph v3 (canonical) saat
+  autosave/save; hanya graph legacy v2/wrapper.
+- Snapshot undo tetap menjadi risiko RAM pada project besar; pantau sebelum Layer Graph.
+  Jika perlu, mitigasi berikutnya adalah shared immutable ClipGraph atau batas undo adaptif.
+
+### Live benchmark `rona-complete-av-demo.rona`
+
+- `ui` p50 0.22-0.29 ms, p95 4.51-7.84 ms (spike UI existing).
+- `audio` p50 1.61-1.85 ms, p95 3.30-4.15 ms, max 6.3 ms, `xrun=0`, `lat=10.7 ms`.
+- `wake` p95 1.95-2.00 ms; `nodeaudio` p95 0.64-0.66 ms.
+- Idle app dengan project demo: ~1.5% total CPU (8 thread), working set ~160 MB.
+- Catatan: `comp`/`node`/`frame` masih FAIL budget di iGPU i5-10310U seperti baseline
+  sebelumnya; bukan regresi dari ClipGraph (project benchmark memakai node graph visual).

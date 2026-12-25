@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "rona/domain/model.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/transform.h"
+#include "rona/project/project.h"
 #include "nodes/core/node_graph.h"
 #include "nodes/modules/midi/midi_sequencer.h"
 #include "media/audio_analysis.h"
@@ -125,9 +127,15 @@ std::string cpuName() {
 
 int main(int argc, char** argv) {
     std::string jsonPath;
+    std::string writeProjectPath;
+    std::string videoAssetOverride;
+    std::string audioAssetOverride;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--json" && i + 1 < argc) jsonPath = argv[++i];
+        else if (arg == "--write-project" && i + 1 < argc) writeProjectPath = argv[++i];
+        else if (arg == "--video-asset" && i + 1 < argc) videoAssetOverride = argv[++i];
+        else if (arg == "--audio-asset" && i + 1 < argc) audioAssetOverride = argv[++i];
     }
 
     std::vector<Result> results;
@@ -325,6 +333,130 @@ int main(int argc, char** argv) {
             }
         }));
         (void)decoded;
+    }
+
+    // 7. Auto ClipGraph v3 8x16 project: JSON size, undo snapshot cost, save/load.
+    {
+        rona::core::Composition comp = rona::core::Composition::create_default();
+        while (comp.columns.size() < 16)
+            comp.columns.push_back(rona::core::Column{
+                "Column " + std::to_string(comp.columns.size() + 1)});
+        while (comp.layers.size() < 8) {
+            rona::core::Layer layer;
+            layer.name = "Layer " + std::to_string(comp.layers.size() + 1);
+            comp.layers.push_back(std::move(layer));
+        }
+        for (auto& layer : comp.layers) layer.clips.assign(16, std::nullopt);
+
+        const std::filesystem::path tmp =
+            std::filesystem::temp_directory_path() / "rona-bench-clipgraph";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp, ec);
+        const std::filesystem::path mediaVideo = tmp / "video.mp4";
+        const std::filesystem::path mediaAudio = tmp / "audio.wav";
+        { std::ofstream out(mediaVideo, std::ios::binary); out << "video"; }
+        { std::ofstream out(mediaAudio, std::ios::binary); out << "audio"; }
+        const std::string videoPath =
+            videoAssetOverride.empty() ? mediaVideo.generic_string() : videoAssetOverride;
+        const std::string audioPath =
+            audioAssetOverride.empty() ? mediaAudio.generic_string() : audioAssetOverride;
+
+        uint64_t nextId = 1;
+        for (size_t l = 0; l < comp.layers.size(); ++l) {
+            for (size_t c = 0; c < comp.layers[l].clips.size(); ++c) {
+                rona::core::Clip clip;
+                clip.id = nextId++;
+                clip.name = "Clip " + std::to_string(clip.id);
+                const bool midiClip = ((l + c) % 2) == 1;
+                if (midiClip) {
+                    clip.source = rona::core::makePureMidiClipSource();
+                    clip.midi_clip.length_beats = 8.0f;
+                    clip.midi_clip.notes.reserve(16);
+                    for (int n = 0; n < 16; ++n) {
+                        clip.midi_clip.notes.push_back(
+                            {36 + (n % 12) * 2, n * 0.5, 0.25, 0.8f, 1.0f});
+                    }
+                } else {
+                    clip.source = json{
+                        {"type", "obs"},
+                        {"id", "ffmpeg_source"},
+                        {"settings", json{{"is_local_file", true},
+                                          {"local_file", videoPath},
+                                          {"looping", true}}}};
+                    clip.media_secs = 12.0;
+                    clip.in_point = 0.5f;
+                    clip.out_point = 8.5f;
+                    if ((l + c) % 4 == 0) {
+                        clip.audio_edit.warp_enabled = true;
+                        clip.audio_edit.warp_loop_beats = 4.0;
+                        clip.audio_edit.warp_markers = {{0.0, 0.0}, {48000.0, 4.0}};
+                    }
+                }
+                rona::core::ensureClipGraph(clip);
+                if (midiClip && (l + c) % 4 == 3)
+                    rona::core::clipGraphAddClipInstrument(clip, "synth");
+                comp.layers[l].clips[c] = std::move(clip);
+            }
+        }
+        comp.next_id = nextId;
+
+        if (!writeProjectPath.empty()) {
+            const auto saved = rona::core::saveProject(writeProjectPath, comp);
+            std::printf("MEASURE write_project path=%s ok=%d bytes=%zu\n",
+                        writeProjectPath.c_str(), saved.ok ? 1 : 0,
+                        std::filesystem::exists(writeProjectPath)
+                            ? static_cast<size_t>(std::filesystem::file_size(writeProjectPath))
+                            : 0u);
+            std::fflush(stdout);
+        }
+
+        const std::string encoded = json(comp).dump();
+        std::printf("MEASURE clipgraph_v3_8x16 json_bytes=%zu per_clip_bytes=%zu\n",
+                    encoded.size(), encoded.size() / 128);
+        std::fflush(stdout);
+
+        results.push_back(measure("core.clipgraph_v3_json_roundtrip", "core",
+                                  "8x16 graph roundtrip", 5, [&] {
+            json j = comp;
+            rona::core::Composition decoded = j.get<rona::core::Composition>();
+            (void)decoded;
+        }));
+
+        size_t snapshotCount = 0;
+        results.push_back(measure("core.clipgraph_v3_snapshot40", "core",
+                                  "40 undo snapshots", 5, [&] {
+            std::vector<rona::core::Composition> snaps;
+            snaps.reserve(40);
+            for (int i = 0; i < 40; ++i) snaps.push_back(comp);
+            snapshotCount = snaps.size();
+        }));
+        (void)snapshotCount;
+        std::printf("MEASURE clipgraph_v3_snapshot40 json_bytes_est=%zu\n",
+                    encoded.size() * 40);
+        std::fflush(stdout);
+
+        results.push_back(measure("core.clipgraph_v3_sync_8x16", "core",
+                                  "1 pass 128 clips", 5, [&] {
+            for (auto& layer : comp.layers)
+                for (auto& slot : layer.clips)
+                    if (slot) rona::core::syncClipGraphFromClip(*slot);
+        }));
+
+        const std::filesystem::path projectPath = tmp / "bench-8x16.rona";
+        rona::core::Composition loaded;
+        results.push_back(measure("core.clipgraph_v3_save_load", "core",
+                                  "8x16 project save+load", 3, [&] {
+            const auto saved = rona::core::saveProject(projectPath.string(), comp);
+            if (!saved.ok) std::printf("BENCH_SAVE_ERROR %s\n", saved.error.c_str());
+            const auto opened = rona::core::loadProject(projectPath.string(), loaded);
+            if (!opened.ok) std::printf("BENCH_LOAD_ERROR %s\n", opened.error.c_str());
+        }));
+        const auto projectBytes = std::filesystem::file_size(projectPath, ec);
+        std::printf("MEASURE clipgraph_v3_project file_bytes=%llu\n",
+                    static_cast<unsigned long long>(ec ? 0 : projectBytes));
+        std::fflush(stdout);
+        std::filesystem::remove_all(tmp, ec);
     }
 
     std::printf("BENCH_DONE cases=%zu\n", results.size());

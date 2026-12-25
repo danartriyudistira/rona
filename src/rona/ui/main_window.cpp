@@ -13762,7 +13762,9 @@ void MainWindow::commitUndo(bool force, bool pollOnly) {
     if (current.comp == undoBaseline_.comp) return;
 
     const bool structural = !sameStructure(undoBaseline_.comp, current.comp);
-    UndoState entry = undoBaseline_;
+    // Move the previous baseline into the undo stack instead of deep-copying the whole
+    // Composition (all clip graphs/JSON) a second time on every edit.
+    UndoState entry = std::move(undoBaseline_);
     if (!structural) {
         // A property edit does not rewind playback: keep the current transport mapping.
         entry.layers = current.layers;
@@ -13779,7 +13781,7 @@ void MainWindow::commitUndo(bool force, bool pollOnly) {
     }
     redoStack_.clear();
     redoLabels_.clear();
-    undoBaseline_ = current;
+    undoBaseline_ = std::move(current);
     updateUndoActions();
 }
 
@@ -13893,10 +13895,10 @@ void MainWindow::undo() {
         if (previous.comp == current.comp) continue; // nothing to revert (no-op entry)
         redoStack_.push_back(std::move(current));
         redoLabels_.push_back(label);
-        undoBaseline_ = previous;
         undoBaselineValid_ = true;
         applyingUndo_ = true;
         restoreUndoState(previous);
+        undoBaseline_ = std::move(previous);
         applyingUndo_ = false;
         setStatusNotice(QStringLiteral("Undo: %1").arg(label), 1.5);
         updateUndoActions();
@@ -13917,10 +13919,10 @@ void MainWindow::redo() {
         if (next.comp == current.comp) continue;
         undoStack_.push_back(std::move(current));
         undoLabels_.push_back(label);
-        undoBaseline_ = next;
         undoBaselineValid_ = true;
         applyingUndo_ = true;
         restoreUndoState(next);
+        undoBaseline_ = std::move(next);
         applyingUndo_ = false;
         setStatusNotice(QStringLiteral("Redo: %1").arg(label), 1.5);
         updateUndoActions();
