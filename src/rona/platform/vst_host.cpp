@@ -1753,8 +1753,12 @@ bool VstPluginInstance::loadStateBase64(const std::string& base64State) {
         }
         return ok;
     } else if (d.vst2 && (d.vst2->flags & kEffFlagsProgramChunks)) {
-        return d.vst2->dispatcher(d.vst2, kEffSetChunk, 0, decoded.size(),
-                                  const_cast<char*>(decoded.constData()), 0.0f) != 0;
+        // VST 2.4 has no meaningful success return for effSetChunk (the SDK's AudioEffect
+        // base class returns 0 after calling setChunk); do not report a restored state as
+        // failed just because the plugin returned 0.
+        d.vst2->dispatcher(d.vst2, kEffSetChunk, 0, decoded.size(),
+                           const_cast<char*>(decoded.constData()), 0.0f);
+        return true;
     }
 #endif
     return false;

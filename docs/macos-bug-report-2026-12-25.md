@@ -41,7 +41,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-13 | Build `--no-obs` (dipakai CI `macos-core`) gagal: `compositionCanvasIdle()` tanpa guard `RONA_HAVE_OBS` | Sedang (CI/build) | **Diperbaiki** |
 | BUG-14 | Build `--no-obs` gagal lebih lanjut: `spout_sender.mm` include `graphics/graphics.h` tanpa guard, `main_window.cpp` memakai `obs_source_t` tanpa guard, stub `releaseNodeGraphPreviewFeeds()` hilang | Sedang (CI/build) | **Diperbaiki** |
 | BUG-15 | `NodeGraphSource::destroy` memanggil `gs_texture_destroy()` tanpa graphics context → texture 1280×720 (2 GPU texture) bocor tiap ganti project setelah clip pernah aktif; log `gs_texture_destroy: called while not in a graphics context` | Sedang (kebocoran memori GPU) | **Diperbaiki** |
-| RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
+| BUG-16 | `VstPluginInstance::loadStateBase64()` VST2 menganggap state gagal di-restore bila plugin mengembalikan 0 dari `effSetChunk` (konvensi VST2 SDK) padahal state sudah diterapkan | Rendah (API state VST2) | **Diperbaiki** |
+| RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
 Tidak ditemukan crash/memory corruption pada smoke test aplikasi terpaket. Semua unit test
@@ -311,3 +312,31 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
   callback.
 - **Catatan:** test suite tetap **7401 assertions / 152 test cases**, `ctest` 2/2; build
   Debug/Release/`--no-obs` dan smoke diverifikasi ulang setelah perbaikan.
+
+
+## Pass 5 — verifikasi jalur VST2 macOS (26 Des 2026, `3d740ea`)
+
+Pertanyaan tim: apakah VST2 dianggap tidak didukung? **Tidak** — host macOS tetap
+mendukung VST2 2.4 (`.vst` bundle): `VSTPluginMain`/`main_macho` via `dlopen`, `AEffect`
+`dispatcher`/`processReplacing`, MIDI events (`effProcessEvents`), parameter, chunk state,
+dan editor NSView. Yang belum adalah verifikasi dengan plugin VST2 nyata.
+
+- **Harness verifikasi:** dibuat test synth VST2 2.4 mandiri (tanpa SDK Steinberg; struct
+  `AEffect` publik) sebagai bundle macOS arm64 `TestSynth.vst`, lalu diuji lewat
+  `VstPluginInstance` (object host + Qt 6.11.1, sama seperti aplikasi):
+  - `load("/tmp/vst2_test/TestSynth.vst")` → valid, `name='Rona VST2 Test Synth'`,
+    `instrument=1`, `editor=0`, `params=2` (`Gain`, `Waveform`).
+  - `setParameter/getParameter` bekerja (gain 0.5 → 1.0, wave 0.0).
+  - `processAudio` dengan NoteOn (layers 0..9, 512 frame): `rms=0.3564` (bersuara);
+    NoteOff + blok berikutnya: `rms=0.00000` (hening).
+  - `saveStateBase64()` (12 char, 8 byte chunk) → ubah gain → `loadStateBase64()` →
+    gain kembali `1.000`.
+- **BUG-16 ditemukan & diperbaiki:** `loadStateBase64()` VST2 mengembalikan
+  `dispatcher(effSetChunk) != 0`; padahal VST2 SDK `AudioEffect` mengembalikan 0 setelah
+  `setChunk` berhasil, jadi state yang sudah diterapkan dilaporkan gagal. Kini dispatcher
+  dipanggil lalu `return true` (plugin sudah divalidasi punya `kEffFlagsProgramChunks`);
+  harness berubah dari `load=0` → `load=1`, `VST2_TEST PASS`.
+- **Catatan:** perubahan `vst_host.cpp` berlaku untuk Windows juga. Belum teruji: plugin
+  VST2 pihak ketiga nyata (mis. Dexed v1 tidak menyertakan VST2 di rilis 1.1.1 macOS),
+  plugin x86_64-only via Rosetta, editor VST2 NSView nyata, dan crash isolation plugin.
+  `rona-tests` tetap 7401 assertions / 152 test cases; `ctest` 2/2.

@@ -398,3 +398,15 @@ Verifikasi di macOS:
   pergantian project. Diperbaiki dengan `obs_enter_graphics()` / `obs_leave_graphics()`
   di sekitar `gs_texture_destroy`. RSS stabil ~252 MB di 8 siklus (sebelumnya 241→298 MB
   di 12 siklus); warning hilang. Perbaikan ini juga berlaku untuk build Windows.
+
+### Verifikasi VST2 macOS (26 Des 2026)
+
+- Jalur VST2 2.4 macOS tetap didukung (`.vst` bundle: `VSTPluginMain`/`main_macho`,
+  `processReplacing`, `effProcessEvents`, parameter, chunk state, editor NSView).
+  Diverifikasi dengan test synth VST2 2.4 mandiri (bundle arm64) lewat
+  `VstPluginInstance`: load, 2 parameter, NoteOn rms 0.356 / NoteOff hening, state
+  chunk restore `load=1`.
+- `loadStateBase64()` VST2 diperbaiki: tidak lagi menganggap `effSetChunk` yang
+  mengembalikan 0 sebagai kegagalan (konvensi VST2 SDK). Berlaku juga untuk Windows.
+- Belum teruji: plugin VST2 pihak ketiga nyata, plugin x86_64 via Rosetta, editor VST2
+  NSView nyata, dan crash isolation plugin (tetap residual).
