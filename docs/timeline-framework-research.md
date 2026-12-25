@@ -285,6 +285,9 @@ Riset ini memperkuat rekomendasi sebelumnya dan menambah beberapa poin:
    saat split/quantize/round-trip, lalu dikonversi ke `double` hanya di boundary
    scheduler. Putuskan di M0 (double beat tetap bisa, asalkan ada toleransi `epsilon`
    dan pembulatan eksplisit saat validasi).
+   **Keputusan 25 Des 2026:** dipakai `int64 ticks` dengan `PPQ = 1920` untuk
+   `Timeline`/`Placement` (lihat `roadmap-v0.3-timeline.md` 5.1); double beat hanya di
+   boundary scheduler/UI.
 3. **Struktur modul di `rona-core`** — tiru pemisahan FrameTrellis:
    `timeline` (model, placement, snap, validasi) dan `editing` (command + history)
    sebagai library headless yang diuji tanpa Qt/OBS; UI hanya memanggil command.

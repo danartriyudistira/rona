@@ -54,7 +54,7 @@ Qt/RONA — tetapi **checklist dan prinsipnya** layak diadopsi.
 | Undo tanpa batas + History panel | Kepercayaan | **Ambil**: undo/redo (sudah ada); History panel nanti |
 | Effect Controls dengan keyframe lane + grafik value/velocity | Standar Premiere | **Tunda** ke automation lane (v0.4+) |
 | **Everything is a command** (>650 command: id, label, shortcut, enabled+alasan, run; UI/CLI/JSON/MCP satu jalur) | Mengunci familiarity & membuka ekosistem agen | **Ambil polanya** untuk aksi timeline — lihat §5.6 |
-| **Ticks integer** (254.016.000.000/detik, frame rate rasional) | Edit tidak drift; familiar bagi editor presisi | **Adopsi polanya** untuk `Placement` (lihat riset §5) |
+| **Ticks integer** (PPQ 1920; FilmCraft memakai 254.016.000.000/detik, frame rate rasional) | Edit tidak drift; familiar bagi editor presisi | **Diadopsi** untuk `Placement`: `startTick`/`lengthTicks`/`offsetTick` int64, dikonversi ke double beat di boundary scheduler (lihat riset 5) |
 | Interchange: FCP7 XML, FCPXML, OTIO, EDL, AAF, OMF | Timeline bisa pindah editor | **Tunda** (v0.4+); ikuti OpenTimelineIO |
 | Recovery journal + atomic save + schema migration bertingkat | Tidak kehilangan kerja | **Ambil idenya** setelah v0.3 stabil |
 
@@ -222,7 +222,7 @@ opsional; panel dapat ditutup/di-resize tanpa mengubah data.
 | **Arrange** | Session (kiri, lebih ramping) + Timeline (bawah, utama) + Program (kanan) + Clip panel | Menyusun karya (pola NLE) |
 | **Design** | Node Editor + Program/Preview | Merancang source/efek (pola TouchDesigner) |
 
-Implementasi: memanfaatkan `saveLayout`/`restoreLayout` yang sudah ada; tombol
+Implementasi: memanfaatkan `saveLayout`/`restoreLayout` yang sudah ada; tombol workspace di toolbar/menu `View` -> `Workspace`; berpindah workspace hanya mengubah visibilitas/dock, **tidak menghentikan playback dan tidak mengubah proyek** (sejalan dengan prinsip "panel, bukan mode"). Menyembunyikan Timeline di workspace Live hanya visibilitas: playback Timeline yang sedang berjalan tetap lanjut dan state tidak berubah.
 workspace di toolbar/menu `View → Workspace`; berpindah workspace hanya mengubah
 visibilitas/dock, **tidak menghentikan playback dan tidak mengubah proyek**
 (sejalan dengan prinsip "panel, bukan mode").

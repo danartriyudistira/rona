@@ -70,6 +70,15 @@ panel, kategori Visual/Audio/MIDI.
   dapat memodulasi parameter visual secara langsung di dalam graph (visibilitas port pintar
   saat tarik kabel `Float`, hover node kompak, atau toggle klik kanan **Show parameter ports**).
 
+- **Container Node (nested sub-graph) - SELESAI (commit `615e537`)**: node `container`
+  menyimpan graph node & wire internal di `data.graph`, exposed In/Out ports dinamis dengan
+  mapping deterministik ke node+port child, breadcrumb `Root / Container / ...`, zoom-enter
+  (scroll di atas Container), double-click/Enter/Exit, collapse/expand, drag/resize dengan
+  wire mengikuti, preview dari exposed output, serta persistensi bounds/flag/exposed ports
+  di `.rona`. Compile me-flatten Container aktif ke graph runtime; Container bypass
+  menjadi pass-through. Copy/paste/duplicate me-remap ID child; delete/reload membersihkan
+  cache child.
+
 ### Efek (GPU)
 - Enam efek shader: Bright.Contrast, Blur, Bloom, Delay RGB, Displace, Colorize.
 - Scope **clip**, **layer**, dan **composition**.
