@@ -166,13 +166,6 @@ Mengeluarkan material dari glTF/GLB:
 
 Editing scene 3D interaktif di Node Editor:
 
-- Panel kanan Node Editor dibagi dua bagian: **SCENE VIEWPORT** di atas dan **PROPERTIES** di bawah.
-  Scene Viewport merender output `render3d` dari graph (mengikuti kamera, material, light,
-  shadow, environment, dan animasi glTF yang sama dengan output komposisi).
-- **Klik objek / light / camera di viewport** untuk langsung memilih node 3D terkait di kanvas
-  (node ter-highlight dan panel Properties menampilkan parameternya). Klik area kosong memilih
-  node `render3d`. Objek terpilih ditandai lingkaran + label, light ditandai diamond kuning,
-  camera ditandai ikon camera biru.
 - **Klik kanan node `camera3d` -> Open Camera View...** membuka window sudut pandang camera:
   drag untuk orbit mengelilingi target, Shift+drag untuk pan, wheel untuk dolly (maju/mundur),
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan

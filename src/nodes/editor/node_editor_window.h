@@ -25,7 +25,6 @@ class QWidget;
 namespace rona::ui {
 
 class NodeCanvas;
-class SceneViewportWidget;
 class SearchPalette;
 
 /// Floating node editor for one `rona_nodes` clip. Edits a local graph and reports every
@@ -103,7 +102,6 @@ private:
     static bool sameContent(const core::NodeGraph& a, const core::NodeGraph& b);
 
     NodeCanvas* canvas_ = nullptr;
-    SceneViewportWidget* sceneViewport_ = nullptr;
     SearchPalette* palette_ = nullptr;
     QComboBox* typeCombo_ = nullptr;
     QLabel* nodeTitle_ = nullptr;

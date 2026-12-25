@@ -5099,17 +5099,8 @@ bool renderScene3DPreview(const core::CompiledGraph& compiled, uint64_t graphVer
     scene.valid = true;
     scene.renderNodeId = compiled.graph.nodes[renderIdx].id;
 
-    std::unordered_set<size_t> connected;
     const auto inputsIt = compiled.inputs.find(renderIdx);
     if (inputsIt != compiled.inputs.end()) {
-        for (const auto& [port, sourceIdx] : inputsIt->second) {
-            if (sourceIdx >= n) continue;
-            const std::string& type = compiled.graph.nodes[sourceIdx].type;
-            if (port.rfind("geo", 0) == 0 || port.rfind("light", 0) == 0 ||
-                port == "camera")
-                connected.insert(sourceIdx);
-            (void)type;
-        }
         const auto camIt = inputsIt->second.find("camera");
         if (camIt != inputsIt->second.end() && camIt->second < n &&
             camIt->second < preview.pool.threeD.size()) {
@@ -5123,48 +5114,6 @@ bool renderScene3DPreview(const core::CompiledGraph& compiled, uint64_t graphVer
                 scene.nearZ = camState.camera.nearZ;
                 scene.farZ = camState.camera.farZ;
             }
-        }
-    }
-
-    auto geometryRadius = [](const engine3d::GeometryDesc& g) {
-        const float s = g.mesh.size * g.scale *
-                        std::max({g.scaleXYZ[0], g.scaleXYZ[1], g.scaleXYZ[2]});
-        return std::max(0.25f, s * 0.75f);
-    };
-    auto addGeometry = [&](uint32_t nodeId, const engine3d::GeometryDesc& g) {
-        Preview3DObject object;
-        object.nodeId = nodeId;
-        object.kind = 0;
-        for (int k = 0; k < 3; ++k) object.center[k] = g.position[k];
-        object.radius = geometryRadius(g);
-        scene.objects.push_back(object);
-    };
-
-    for (const size_t srcIdx : connected) {
-        if (srcIdx >= preview.pool.threeD.size()) continue;
-        const core::NodeGraphNode& node = compiled.graph.nodes[srcIdx];
-        const Visual3DNodeState& st = preview.pool.threeD[srcIdx];
-        if (node.type == "geo3d" || node.type == "geo_instancer3d") {
-            if (!st.geometryValid) continue;
-            if (st.instancesValid && !st.instances.empty()) {
-                for (const engine3d::GeometryDesc& g : st.instances) addGeometry(node.id, g);
-            } else {
-                addGeometry(node.id, st.geometry);
-            }
-        } else if (node.type == "light3d" && st.lightValid) {
-            Preview3DObject object;
-            object.nodeId = node.id;
-            object.kind = 1;
-            for (int k = 0; k < 3; ++k) object.center[k] = st.light.position[k];
-            object.radius = 0.25f;
-            scene.objects.push_back(object);
-        } else if (node.type == "camera3d" && st.cameraValid) {
-            Preview3DObject object;
-            object.nodeId = node.id;
-            object.kind = 2;
-            for (int k = 0; k < 3; ++k) object.center[k] = st.camera.position[k];
-            object.radius = 0.25f;
-            scene.objects.push_back(object);
         }
     }
     return true;
