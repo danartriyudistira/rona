@@ -223,8 +223,10 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
     out.push_back(visualNode(
         "audio_analyzer", "Audio Analyzer",
         {},
-        {{"out", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}, {"frequency", NodePortType::Float}},
         {choiceParam("style", "Analyzer Style", {"bars", "octave", "line", "radial"}, "bars"),
+         choiceParam("output_band", "Frequency Output",
+                     {"low", "low_mid", "mid", "high", "level"}, "low"),
          floatParam("bands", "Band Count", 8.0f, 96.0f, 48.0f),
          floatParam("min_freq", "Min Frequency (Hz)", 20.0f, 1000.0f, 20.0f),
          floatParam("max_freq", "Max Frequency (Hz)", 1000.0f, 22000.0f, 20000.0f),

@@ -642,6 +642,7 @@ struct SpectrumNodeState {
     int bandCount = 0;
     std::array<float, 96> levels{};
     std::array<float, 96> peaks{};
+    float outputValue = 0.0f;
     double lastTime = -1.0;
 };
 
@@ -3191,6 +3192,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 if (maxDb <= minDb) maxDb = std::min(0.0f, minDb + 5.0f);
                 const float sensitivity = std::clamp(evalParam("sensitivity", 1.0f), 0.25f, 4.0f);
                 const float smoothing = std::clamp(evalParam("smoothing", 0.72f), 0.0f, 0.95f);
+                const QString outputBand = paramString(params, "output_band", "low");
                 const bool showPeaks = paramBool(params, "peaks", true);
                 const bool ledBars = paramBool(params, "led", false);
                 const QString mirror = paramString(params, "mirror", "none");
@@ -3255,6 +3257,34 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     else
                         peak = std::max(smoothed, peak - 0.55f * static_cast<float>(dt));
                 }
+
+                // Float modulation output selectable by band, using the same dB scale,
+                // sensitivity, smoothing and live snapshot as the visual bars.
+                float outLo = 20.0f;
+                float outHi = 250.0f;
+                if (outputBand == QStringLiteral("low_mid")) {
+                    outLo = 250.0f;
+                    outHi = 1000.0f;
+                } else if (outputBand == QStringLiteral("mid")) {
+                    outLo = 1000.0f;
+                    outHi = 4000.0f;
+                } else if (outputBand == QStringLiteral("high")) {
+                    outLo = 4000.0f;
+                    outHi = 20000.0f;
+                } else if (outputBand == QStringLiteral("level")) {
+                    outLo = 20.0f;
+                    outHi = 20000.0f;
+                }
+                outLo = std::max(outLo, minFreq);
+                outHi = std::min(outHi, maxFreq);
+                if (outHi <= outLo) outHi = std::min(maxFreq, outLo + 20.0f);
+                const float outDb = averageSpectrumBandDb(rawDb, outLo, outHi);
+                const float outTarget =
+                    std::clamp((outDb - minDb) / dbSpan * sensitivity, 0.0f, 1.0f);
+                st.outputValue += (outTarget - st.outputValue) * alpha;
+                st.outputValue = std::clamp(st.outputValue, 0.0f, 1.0f);
+                pool.floatOutputs[index] = st.outputValue;
+                pool.hasFloatOutput[index] = 1;
 
                 std::array<SpectrumColorStop, 8> stops{};
                 const int stopCount = buildSpectrumStops(gradientName, customA, customB, stops);

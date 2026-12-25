@@ -59,6 +59,7 @@ AudioEngine master mix (L/R, 48 kHz)
 | Parameter | Nilai | Keterangan |
 |---|---|---|
 | Style | `bars`, `octave`, `line`, `radial` | Tampilan analyzer |
+| Frequency Output (`output_band`) | `low` (20-250 Hz), `low_mid` (250-1k), `mid` (1k-4k), `high` (4k-20k), `level` (20-20k) | Band yang dikirim ke output port `frequency` |
 | Band Count | 8..96 | Jumlah band untuk bars/line/radial |
 | Min/Max Frequency | 20..22000 Hz | Rentang frekuensi log-spaced |
 | Min/Max dB | -110..0 dB | Skala sensitivitas |
@@ -73,12 +74,24 @@ AudioEngine master mix (L/R, 48 kHz)
 | Bar Gap | 0..0.6 | Jarak antar bar |
 | Line Width | 0.5..8 px | Lebar garis/peak/segmen |
 
+## Output modul
+
+- `out` (Texture): gambar spectrum analyzer.
+- `frequency` (Float, 0..1): nilai band yang dipilih lewat parameter `output_band`,
+  memakai skala dB, sensitivity, dan smoothing yang sama dengan tampilan. Output ini dapat
+  di-wire ke parameter Float node visual lain (misalnya `transform.rotation`,
+  `transform.scale`, `blend.opacity`, `cloner.clones`, atau `math_op`) sebagai sinyal
+  modulasi audio-reaktif. Untuk beberapa band sekaligus, tambahkan beberapa node Audio
+  Analyzer dengan `output_band` berbeda.
+
 ## Cara memakai
 
 1. Buka Node Editor, tekan `Tab`, cari **Audio Analyzer**, tambahkan ke kanvas.
 2. Hubungkan output `out` ke node `Output` (atau campurkan lewat `blend` dengan source lain).
 3. Putar audio composition; bar mengikuti master mix secara real-time.
-4. Atur style/gradient/peaks/mirror/radial sesuai kebutuhan. Preview Node Editor tetap
+4. Untuk modulasi, hubungkan output `frequency` ke input parameter Float node lain dan pilih
+   band di parameter **Frequency Output**.
+5. Atur style/gradient/peaks/mirror/radial sesuai kebutuhan. Preview Node Editor tetap
    menampilkan animasi sintetis saat tidak ada audio master yang aktif.
 
 ## Verifikasi

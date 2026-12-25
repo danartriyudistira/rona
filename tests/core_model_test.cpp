@@ -2851,6 +2851,12 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(findNodeType("audio_analyzer") != nullptr);
     REQUIRE(findNodeType("audio_analyzer")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("audio_analyzer")->domain == NodeDomain::Visual);
+    bool hasFrequencyOutput = false;
+    for (const NodePortSpec& port : findNodeType("audio_analyzer")->outputs) {
+        if (port.name == "frequency" && port.type == NodePortType::Float)
+            hasFrequencyOutput = true;
+    }
+    REQUIRE(hasFrequencyOutput);
     REQUIRE(findNodeType("transform")->category == NodeCategory::VisualEffect);
     REQUIRE(findNodeType("blend")->category == NodeCategory::VisualEffect);
     REQUIRE(findNodeType("color_map")->category == NodeCategory::VisualEffect);
