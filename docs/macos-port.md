@@ -340,9 +340,9 @@ Dependencies are staged under `vendor/` (git-ignored):
   saat token GitHub memiliki scope `workflow`.
 - Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
 
-### Sinkronisasi perubahan Windows (25 Des 2026, `07fbaf1`)
+### Sinkronisasi perubahan Windows (25–26 Des 2026, `604a50e`)
 
-Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`07fbaf1`):
+Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`604a50e`):
 rencana sprint v0.2 (`docs/rencana-jangka-pendek.md`), video looping memakai decoder native
 yang digerakkan engine (`usesEngineLoopVideo` — mencegah drift loop audio/video), satu
 launcher `run-rona.cmd` di root (menghapus `run-rona.sh`), node native **Audio Spectrum
@@ -358,8 +358,9 @@ dengan sel terpilih (`e7064ee`), penyatuan Solid/Gradient/Checker menjadi **colo
 (`996050b`), penghapusan entri sumber duplikat Color/Text + default node graph ke
 `color_field` (`b156123`), dan penyederhanaan menu sumber: AUDIO VISUAL disembunyikan
 sementara, **New Node** di Video Source, "New MIDI Clip (DAW)" → **MIDI Source**,
-"Add source" → **Add device** (`4a222ab`), serta **Scene Viewport interaktif** +
-editor kamera/light 3D di Node Editor (`07fbaf1`).
+"Add source" → **Add device** (`4a222ab`), editor 3D Node Editor: Scene Viewport
+interaktif + editor kamera/light (`07fbaf1`) lalu panel Scene Viewport kanan dihapus dan
+editor kamera/light lewat klik-kanan dipertahankan (`604a50e`).
 
 Verifikasi di macOS:
 
