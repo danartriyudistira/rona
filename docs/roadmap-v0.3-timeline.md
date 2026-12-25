@@ -1,0 +1,407 @@
+# RONA v0.3 — Timeline / Arrange: Visi & Rencana
+
+> **Status:** draft visi — 25 Desember 2026
+> **Rilis saat ini:** v0.1.0 (Early Alpha)
+> **Rilis 2:** v0.2.0 — penyempurnaan + 3D
+> **Rilis 3:** v0.3.0 — fokus **Timeline / Arrange**
+>
+> Dokumen ini adalah arah pengembangan, bukan spesifikasi beku. Detail teknis
+> (nama field, signature) boleh berubah selama prinsip di bagian 3 tidak dilanggar.
+
+---
+
+## 1. Visi
+
+RONA adalah live VJ mixer dengan **Session grid** sebagai permukaan pertunjukan.
+Mulai v0.3, RONA mendapat **panel Timeline (Arrange)** yang berdampingan dengan Session:
+tempat clip dari Session disusun menjadi karya linear yang bisa diputar, diedit, dan
+diulang — dengan rasa **sequence editor video (Premiere)** untuk gambar dan **track
+DAW** untuk audio/MIDI.
+
+Timeline **bukan mode terpisah**. Tidak ada tombol "switch to Arrange". Selama
+pertunjukan, grid Session tetap hidup dan bisa di-klik; saat menyusun karya, panel
+Timeline terbuka di sampingnya dan memakai clip yang sama. Satu proyek `.rona`, satu
+master clock, satu mesin playback, dua cara memandangnya:
+
+- **Session** = clip sebagai *sumber* dan permukaan live.
+- **Timeline** = *penempatan* clip pada waktu, per layer, dengan aturan musik.
+
+Visi jangka panjangnya: RONA menjadi satu-satunya alat yang dibutuhkan untuk
+*menyusun* pertunjukan audio-visual (timeline) sekaligus *menjalankannya* (session) —
+tanpa berpindah aplikasi dan tanpa menduplikasi clip.
+
+---
+
+## 2. Peta rilis
+
+| Rilis | Tema | Isi pokok | Bukan isi rilis |
+|---|---|---|---|
+| **v0.1.0** *(sekarang)* | Pondasi | Clip grid, Live/Studio, clip panel, efek, Node Editor (source/efek/3D awal), audio/MIDI, proyek `.rona` | Timeline |
+| **v0.2.0** | Penyempurnaan + 3D | Perbaikan UX/stabilitas, engine 3D + node glTF/GLB PBR/animasi, penyelesaian utang P1 (lihat §9) | Timeline, recording, automation lane |
+| **v0.3.0** | **Timeline / Arrange** | Panel Timeline berdampingan dengan Session; drag clip Session → Timeline; edit sequence; playback song; save/undo — lihat §4 | Recording, automation lane, tempo map, export (→ v0.4+) |
+
+**Aturan antar-rilis:** v0.2.0 tidak boleh menambah asumsi baru yang mengunci model
+clip ke grid (mis. menyimpan referensi clip hanya sebagai indeks kolom) atau
+menambah jalur launch baru di UI. Fitur 3D dan polish di v0.2.0 harus tetap berada di
+dalam batas `framework-boundaries` (core headless tanpa Qt/OBS).
+
+---
+
+## 3. Prinsip desain
+
+1. **Clip Session adalah sumber; Timeline adalah penempatan.**
+   Edit clip di Session otomatis berlaku ke semua penempatannya. Tidak ada salinan
+   definisi clip di Timeline; bila perlu variasi, buat clip turunan ("Make unique").
+2. **Panel, bukan mode.**
+   Timeline adalah dock/tab panel. Grid Session tetap terlihat dan dapat dipakai.
+3. **Satu master clock, satu mesin playback.**
+   Timeline hanya *penjadwal* (fungsi murni + antrean boundary), bukan mesin kedua.
+   Audio dan video tetap memakai `TransportClock`, `ClipRuntime`, dan `AudioEngine`
+   yang sama dengan Session.
+4. **`clipId` = identitas sumber, `placementId` = identitas instance.**
+   Cache renderer, voice audio, dan runtime layer memakai `placementId` agar satu
+   clip bisa dipakai di beberapa tempat — termasuk tumpang tindih.
+5. **Beat adalah waktu kanonik.**
+   Posisi dan panjang placement disimpan dalam beat (`double`); detik hanyalah
+   tampilan turunan dari BPM. Perubahan BPM menggeser semuanya secara musikal.
+6. **Satu layer = satu track audio-visual.**
+   Tidak ada pemisahan track V dan A ala Premiere. Karakter DAW melekat pada perilaku
+   clip (loop, warp, fade, MIDI, automation) dan header track (mixer, bus, routing).
+7. **Non-destruktif dan dapat di-undo.**
+   Semua edit Timeline masuk undo stack yang sama dengan edit Session, ikut autosave
+   dan riwayat versi, dan `.rona` tetap satu file.
+8. **Batasi cakupan.**
+   Tiru Premiere dan DAW hanya pada perilaku yang dibutuhkan RONA; setiap fitur baru
+   harus lolos pertanyaan: *apakah ini memperkuat session→timeline, atau membuat
+   proyek kedua?*
+9. **Familiar untuk creator, khas RONA.**
+   Creator yang pernah memakai editor video (Premiere/CapCut/DaVinci/FilmCraft)
+   harus langsung mengenali tampilan & perilaku Timeline (ruler, playhead, baris
+   track, blok clip, razor, snap, Space, Ctrl/Cmd+Z), sementara pembedanya jelas dan
+   terlihat: Session + Timeline hidup bersama, ruler beat-first, satu layer = satu
+   track AV, klip visual-first. Arah lengkap: [timeline-ux-vision.md](timeline-ux-vision.md).
+
+---
+
+## 4. Ruang lingkup v0.3
+
+### 4.1 Masuk (target v0.3.0)
+
+- **Panel Timeline** (dock) berdampingan dengan Session: ruler bar/beat + detik,
+  baris = layer, playhead, loop region, zoom/scroll, follow playhead.
+- **Drag & drop** sel Session (non-kosong) ke baris Timeline pada beat tertentu;
+  alternatif menu: *Add to timeline at playhead*, *Add scene/column to timeline*.
+- **Render clip di Timeline** sesuai isi: filmstrip video, waveform audio, blok note
+  MIDI, dengan badge loop dan indikator sumber.
+- **Editing inti:** select/multi-select, move, trim head/tail, loop-extend, split
+  (razor) di playhead, duplicate, delete (tanpa ripple), nudge keyboard.
+- **Snap** ke beat/bar, tepi placement lain, playhead, dan marker; tombol magnet.
+- **Marker & section** (memakai nama `Column`/scene bila ada).
+- **Playback song:** play/stop/seek/scrub dari Timeline, loop region, audio–video
+  sinkron di boundary, transisi mengikuti pengaturan layer/clip yang sudah ada.
+- **Aturan Session ↔ Timeline** yang deterministik (lihat §6.3).
+- **Persistence:** `Timeline` tersimpan additif di `visuals/composition.json`;
+  proyek `.rona` lama tanpa timeline tetap terbuka; undo/redo, autosave, recovery.
+- **Kontrol live tetap jalan:** klik clip Session saat Timeline berjalan
+  menggantikan layer itu (aturan override), Studio/Take tidak berubah.
+
+### 4.2 Ditunda (v0.4+)
+
+- Recording audio/MIDI ke Timeline, capture/print performa Session ke Timeline
+  (boleh jadi stretch v0.3 bila waktu cukup).
+- Automation lane (fade, gain, parameter) — otomatisasi parameter sebagai sumber
+  modulasi berbasis playhead song.
+- Tempo map / time signature change; export/bounce audio-video.
+- Ripple/roll/slip/slide lanjutan, nesting, multicam, multi-timeline per deck.
+- Integrasi timeline dengan Node Editor selain sebagai clip biasa.
+
+### 4.3 Di luar cakupan tanpa batas waktu
+
+Semua yang membuat Timeline menjadi produk terpisah: DAW rekaman penuh, NLE
+profesional, scoring, kolaborasi online.
+
+---
+
+## 5. Model data
+
+### 5.1 Clip pool dan Placement
+
+Perlu diputuskan di M0/M1: definisi `Clip` dipindah dari sel grid ke **pool
+composition-level** (`Composition.clips`, map `id → Clip`). Sel Session
+(`Layer::clips`, `Deck::clips`) dan `Placement` hanya menyimpan referensi `clipId`.
+Selama masa transisi, pool dapat dibentuk dari data lama saat load (id sudah unik
+se-composition).
+
+```text
+Composition
+├── clips:        pool Clip (sumber kebenaran definisi clip)        [baru]
+├── layers[]      → clips[col] = clipId + metadata sel              [diubah]
+├── decks[]       → clips[row][col] = clipId                        [diubah]
+└── timeline:     Timeline                                          [baru]
+
+Timeline
+├── version:      1
+├── loop:         { enabled, startBeat, endBeat }
+├── markers:      [ { id, beat, name, color } ]
+└── placements:   [ Placement ]
+
+Placement (satu-satunya identitas instance runtime)
+├── id              uint64 unik (dari next_id composition)
+├── clipId          referensi ke pool
+├── layer           indeks baris Timeline (= layer)
+├── startBeat       double ≥ 0
+├── lengthBeats     double > 0
+├── offsetBeats     double ≥ 0 — titik mulai di dalam clip (trim head)
+├── loop            bool — perpanjang dengan loop bila melewati sumber
+├── label           opsional, teks di blok
+└── (fase lanjut)   gainDb/fade/overrides — minimal dulu, lihat §12
+```
+
+**Invarian:** `placementId` unik & stabil; `clipId` harus ada di pool selama
+dirujuk; placement tidak boleh berada di deck (deck hanya filter Session); validasi
+dan repair id mengikuti pola yang sudah ada di `model.cpp`.
+
+### 5.2 Kompatibilitas format
+
+- `manifest.json` tetap `formatVersion: 2`, `minReader: 2`; timeline bersifat
+  aditif di `visuals/composition.json` (kunci `timeline`).
+- Proyek lama tanpa `timeline` → timeline kosong.
+- Proyek baru dibuka build lama → timeline diabaikan, clip grid tetap utuh
+  (clip yang hanya dipakai timeline tidak boleh hilang dari pool saat save oleh
+  build lama; ini konsekuensi yang harus diuji).
+- Sertakan tes: roundtrip JSON, load proyek lama, load proyek berisi timeline,
+  undo/redo, autosave/recovery, dan save/load `.rona` penuh.
+
+### 5.3 Perubahan runtime
+
+| Sekarang (v0.1) | v0.3 |
+|---|---|
+| `LayerRuntime.active` = indeks kolom | instance aktif per layer: `placementId` + `clipId` + posisi lokal |
+| `activeClipFor()` cari clip lewat kolom/deck | resolusi lewat pool untuk clip & placement |
+| cache renderer & `AudioClipSpec.voiceId` per `clipId` | kunci instance `placementId` (cache media tetap boleh per `clipId`/aset) |
+| `Layer::clips[col]` tertanam `Clip` | pool `Clip` + referensi |
+
+---
+
+## 6. Arsitektur waktu & playback
+
+### 6.1 Song clock & scheduler
+
+- **Satu master clock** (beat sample-accurate di audio thread seperti sekarang).
+  Timeline menambah **posisi song**: playhead linear yang membawa `songBeat`
+  (bisa dimulai/dihentikan/di-seek, dengan loop region).
+- **Scheduler headless** (`rona-core`, tanpa Qt/OBS): menerima daftar placement
+  yang sudah dievaluasi dan menghasilkan event `START(placement, offset)` /
+  `STOP(placement)` pada beat boundary. Event dieksekusi di engine pada block
+  audio — **bukan** di `MainWindow::tick()` (timer UI 33 ms).
+- **Snapshot murni** untuk seek/scrub: `timelineSnapshot(songBeat)` → per layer
+  placement aktif + posisi lokal; dipakai juga oleh scrub UI dan test.
+- Setelah placement aktif, pemutaran di dalamnya tetap memakai `TransportClock`
+  + `ClipRuntime`/jalur media yang sudah ada.
+
+### 6.2 Aturan boundary
+
+- Boundary dievaluasi pada resolusi block audio; jitter maksimal 1 block.
+- `START` di tengah clip (karena seek/loop) memakai `offsetBeats` dari snapshot.
+- `STOP` pada `startBeat + lengthBeats`; perilaku clip setelah habis mengikuti
+  `play_mode` clip, kecuali di-override placement (`loop`).
+- Perpindahan state Studio/Program tetap memakai mekanisme yang ada.
+
+### 6.3 Session ↔ Timeline (satu clock, dua sumber perintah)
+
+- Saat Timeline diputar, placement menjadi perintah terjadwal.
+- **Override manual:** launch clip dari Session menggantikan isi layer itu sampai
+  boundary placement berikutnya pada layer tersebut, atau sampai pengguna menekan
+  *Return to Timeline* untuk layer itu. Override harus terlihat di UI (header layer
+  / badge pada placement).
+- **Stop timeline** menghentikan seluruh layer yang sedang diputar oleh timeline
+  (manual override dihentikan juga, atau mengikuti aturan yang ditulis di dokumen
+  desain — diputuskan di M0).
+- **Deck:** untuk v0.3 timeline adalah milik composition (satu timeline). Switching
+  deck tidak menghentikan/mengubah playback timeline; placement merujuk clip
+  berdasarkan `clipId` lintas deck.
+- **Tanpa audio engine:** bila `AudioEngine` tidak berjalan, clock jatuh ke
+  wall-clock seperti perilaku sekarang; playback timeline tetap berfungsi untuk
+  visual (dengan catatan sinkronisasi audio tidak dijamin).
+
+---
+
+## 7. UI / UX panel Timeline
+
+> **Arah UX lengkap:** [timeline-ux-vision.md](timeline-ux-vision.md) — prinsip
+> *Familiar by default, RONA by design*: anatomi panel, perilaku & shortcut,
+> enam pembeda RONA, bahasa visual, workspace (Live/Arrange/Design), batas cakupan,
+> dan kriteria keberhasilan UX.
+
+**Anatomi (dock, mis. tab di area bawah bersama Clip panel):**
+
+- **Ruler** di atas: bar/beat utama + detik sekunder, marker, loop brace,
+  playhead.
+- **Baris = layer**, urutan sama dengan grid Session. Header baris memakai kontrol
+  layer yang ada (nama, M/A, solo/bypass, volume) atau tombol untuk mengembangkannya.
+- **Blok clip**: filmstrip (video), waveform (audio), blok note (MIDI), label nama,
+  badge loop; highlight bila clip sumbernya sedang dipilih/diputar di Session.
+- **Playhead song** + kontrol zoom (Ctrl+wheel), scroll horizontal, zoom-to-fit,
+  follow playhead.
+- **Status kosong:** ajakan "Drag clip dari Session ke sini".
+
+**Alur drag Session → Timeline:**
+
+1. Tekan sel Session non-kosong → drag mengangkat clip (ghost + nama).
+2. Hover baris Timeline → sorot baris target; garis snap ke beat/tepi placement/
+   playhead.
+3. Lepas → satu `Placement` baru (`layer` = baris drop, `startBeat` = hasil snap,
+   `lengthBeats` = panjang natural clip, `loop = false`).
+4. Semua jalur (drag, menu *Add to timeline at playhead*, *Add scene to timeline*)
+   memakai satu undo command yang sama.
+
+**Operasi edit:**
+
+| Operasi | Pemicu | Catatan |
+|---|---|---|
+| Move | drag blok | snap; boleh pindah baris (ganti `layer`) |
+| Trim head/tail | tarik ujung | mengubah `startBeat`/`offsetBeats`/`lengthBeats` |
+| Loop-extend | tarik ujung kanan melewati panjang sumber | hanya bila sumber loop-able |
+| Split (razor) | `Ctrl/Cmd+E` atau alat razor | dua placement, `clipId` sama, offset berbeda |
+| Duplicate | `Alt`-drag / `Ctrl/Cmd+D` | placement baru, id baru |
+| Delete | `Del`/`Backspace` | tanpa ripple; clip sumber tetap |
+| Nudge | panah (`Shift` ×10) | snap-aware |
+| Make unique | menu klik kanan | turunkan clip sumber baru bila perlu variasi |
+
+**Shortcut kandidat:** `Space` play/stop (konteks transport yang sama), `L` loop
+region, `S` snap, `Home`/`End`, `+`/`-` zoom, `F` zoom-to-fit.
+
+**Bahasa UI:** Indonesia, konsisten dengan panel lain (hindari campur ID/EN).
+
+---
+
+## 8. Milestone menuju v0.3.0
+
+| M | Nama | Isi | Kriteria lulus |
+|---|---|---|---|
+| **M0** | Keputusan & desain | `docs/arrangement-mode.md` final: clip pool vs embedded, `placementId`, aturan override, deck×timeline, semantik edit | Dokumen disetujui; daftar pertanyaan §12 terjawab |
+| **M1** | Model & data | Struct `Timeline`/`Placement`, clip pool, serialisasi additif, repair/validasi, `timelineSnapshot()` murni | Unit test Catch2: roundtrip JSON, load proyek lama, repair id, snapshot; `framework-boundaries` tetap lulus |
+| **M2** | Playback | Song clock, scheduler boundary sample-accurate, seek/scrub/loop, integrasi `AudioEngine` + renderer, aturan override | Benchmark boundary jitter ≤ 1 blok audio; 0 xrun; beda A/V start ≤ 1 frame; smoke playback lulus di CI |
+| **M3** | Panel read-only + drag | Dock Timeline: ruler, baris, blok clip, playhead, zoom; drag Session→Timeline; *Add at playhead*; save/load | Proyek bisa disusun lewat drag, disimpan, dibuka ulang, diputar dari Timeline |
+| **M4** | Editing | Move, trim, loop-extend, split, duplicate, delete, nudge, snap, multi-select, marker/loop region; undo/redo | Unit test tiap operasi; undo satu langkah; tidak ada placement yatim |
+| **M5** | Polish & rilis | Shortcut, empty states, waveform/filmstrip cache, performa, dokumentasi pengguna, release notes, paket rilis | Kriteria penerimaan §10 terpenuhi |
+
+**Prasyarat (lihat §9)** harus selesai sebelum M1/M2 — dikerjakan di v0.1.x patch
+dan v0.2.0.
+
+---
+
+## 9. Fondasi yang harus selesai sebelum v0.3 (gate)
+
+Kondisi awal per 25 Des 2026 (snapshot): branch `macos` 153 commit di depan `main`;
+CI hanya Windows/Qt 6.8.3/`RONA_WITH_OBS=OFF`; launch dieksekusi di UI `tick()` 33 ms;
+clip tertanam di sel grid & runtime memakai `clipId`/indeks kolom; 139 test case /
+6.918 assertion lulus; `main_window.cpp` 22.196 baris.
+
+> **Update setelah `205b332`:** `main` sudah maju ke `205b332` (fast-forward dari `macos`;
+> G1.1), build/paket macOS memakai Qt 6.11.1 (G1.2 lokal), workflow CI macOS disiapkan di
+> `scripts/ci-macos-workflow.yml` (G1.4; `.github/workflows/ci.yml` masih Qt 6.8.3 +
+> `RONA_WITH_OBS=OFF`), test 141 kasus / 6.935 assertion. G2–G7 belum dikerjakan.
+
+> Daftar task per gate (checklist v0.2.0): [roadmap-v0.2-tasks.md](roadmap-v0.2-tasks.md).
+
+| Gate | Pekerjaan | Kapan | Bukti selesai |
+|---|---|---|---|
+| **G1** | Merge `macos` → `main`; CI menguji OBS-ON + macOS + Release; versi Qt seragam | v0.1.x | Branch tunggal; CI hijau |
+| **G2** | `SongScheduler`/scheduler boundary headless + pindahkan eksekusi launch/stop dari `MainWindow::tick()` ke engine; ukur jitter | v0.2.0 (boleh dimulai di v0.1.x) | Test + benchmark; jitter ≤ 1 blok |
+| **G3** | Clip pool/registry + `placementId` sebagai kunci runtime (cache, voice, layer runtime) + proteksi hapus | v0.2.0 | Migrasi `.rona` lama lulus; unit test |
+| **G4** | Ekstrak `SessionController`/transport dari `MainWindow` (22 ribu baris) jadi unit yang bisa diuji | v0.2.0 | Unit test controller; `tick()` tinggal wiring |
+| **G5** | Matriks regression `audio idle fast-path` & edge transport (idle→start terjadwal, stop→idle, pause/resume, boundary) | v0.2.0 | Test lulus; bug `f6dfa05` tercakup |
+| **G6** | Perbaiki efek layer/crossfade (saat ini efek layer ditempel per clip aktif) & putuskan nasib `LayerGroup::effects` | v0.2.0 | Test render/efek; perilaku terdokumentasi |
+| **G7** | Smoke/integration test playback multi-layer melewati boundary + masuk CI | v0.2.0 | LOLOS di CI Windows + macOS |
+
+Bila salah satu gate belum selesai saat v0.2.0 dirilis, M1 hanya boleh menyentuh
+model murni (tanpa runtime), dan M2 ditahan sampai gate terkait selesai.
+
+---
+
+## 10. Kriteria sukses v0.3.0
+
+1. **Fungsional:** pengguna dapat menyusun proyek ±2 menit dari clip Session (audio
+   + video) lewat drag ke Timeline, memutar, mengedit (move/trim/loop/split), lalu
+   menyimpan dan membuka ulang tanpa kehilangan data.
+2. **Sinkron:** boundary launch dalam 1 blok audio; audio dan video mulai bersamaan
+   dalam 1 frame; 0 xrun pada beban uji.
+3. **Koeksistensi:** selama Timeline berjalan, klik clip Session meng-override layer
+   sesuai aturan; Stop/Play konsisten; Studio/Take tetap bekerja.
+4. **Kompatibilitas:** semua proyek `.rona` v0.1/v0.2 terbuka; save/load roundtrip
+   identik; autosave/recovery mencakup timeline.
+5. **Kualitas:** tidak ada regresi pada suite yang ada; smoke playback di CI;
+   `framework-boundaries` lulus; dokumentasi pengguna (`docs/user-guide.md`,
+   `docs/arrangement-mode.md`) diperbarui.
+6. **Performa dasar:** timeline dengan ≥ 100 placement dan 8 layer tetap responsif
+   di mesin referensi; tidak menurunkan fps playback Session.
+
+---
+
+## 11. Risiko & mitigasi
+
+| Risiko | Dampak | Mitigasi |
+|---|---|---|
+| Scheduler masih bergantung UI tick | Jitter boundary, audio/video tidak sinkron | Gate G2 sebelum M2; benchmark |
+| Clip tertanam / cache per `clipId` | Placement yatim, dua instance berebut decoder | G3/M1: pool + `placementId` |
+| `MainWindow` membengkak | Bug undo/sinkron, sulit diuji | G4: ekstrak controller; UI timeline file terpisah |
+| Scope creep ala Premiere | v0.3 molor | §4.2 non-goals; tiap fitur harus lolos prinsip §3.8 |
+| BPM berubah menggeser segalanya | Video non-beat terasa "melompat" | Beat kanonik + aturan clip non-sync di M0; opsi lock-seconds ditunda |
+| Clip hanya-dipakai-timeline hilang | Data hilang | Pool + referensi; tes build lama membuka proyek baru |
+| Performa node CPU / CEF | Timeline menambah beban | Guard budget; jalur GPU & cap CEF sudah masuk rencana v0.2 |
+| Dua proses besar berjalan (v0.2 3D & fondasi v0.3) | Fokus pecah | Gate G1–G7 dijadwalkan di v0.2; tidak ada fitur timeline di v0.2 |
+
+---
+
+## 12. Pertanyaan terbuka (harus dijawab di M0)
+
+1. **Clip pool:** pindah penuh ke `Composition.clips` (rekomendasi) atau tetap
+   tertanam + lookup + proteksi hapus?
+2. **Deck × timeline:** satu timeline per composition lintas deck (rekomendasi),
+   atau timeline per deck?
+3. **Override manual:** sampai boundary placement berikutnya di layer itu, atau
+   sampai pengguna melepas override? Apa yang dilakukan saat Stop timeline?
+4. **Boleh tidak placement merujuk clip dari layer/deck lain?** (rekomendasi: ya,
+   `placement.layer` yang menentukan tampil di mana).
+5. **Semantik tarik ujung kanan:** trim sampai habis sumber lalu berlanjut jadi
+   loop (rekomendasi), atau butuh modifier terpisah?
+6. **Clip sumber diganti di sel Session** (clip lama keluar dari grid): placement
+   tetap memakai clip lama via pool, atau ikut berubah? (rekomendasi: tetap, dengan
+   *Replace source* eksplisit).
+7. **Marker/section:** cukup marker bebas, atau `Column`/scene otomatis menjadi
+   section?
+8. **Export/capture:** apakah *print session ke timeline* masuk v0.3 sebagai
+   stretch, atau ditunda penuh ke v0.4?
+
+---
+
+## 13. Backlog setelah v0.3 (v0.4+)
+
+- Automation lane (parameter, gain, fade) sebagai sumber modulasi playhead song;
+  fade in/out per placement.
+- Recording audio/MIDI ke timeline; count-in; loop recording.
+- Capture/print performa Session ke Timeline (dan sebaliknya: *Copy section to
+  Session*).
+- Tempo map & time signature; export/bounce audio-video; export stems.
+- Ripple/roll/slip/slide, nesting, multiple timeline per deck.
+- Timeline untuk clip Node Editor tingkat lanjut; integrasi 3D/scene.
+
+---
+
+## Lampiran — Rujukan kode & dokumen
+
+- `docs/roadmap.md`, `docs/framework-architecture.md`, `docs/audio-video-architecture.md`,
+  `docs/performance.md`, `docs/macos-port.md`, `docs/macos-bug-report-2026-12-25.md`
+- `docs/timeline-framework-research.md` — riset framework & referensi untuk Timeline
+  (FrameTrellis, LMMS, Kdenlive, Shotcut, OpenTimelineIO, MLT, Tracktion, FilmCraft, dll)
+- `docs/timeline-ux-vision.md` — arah UX Timeline: familiar untuk creator, pembeda RONA
+- `src/rona/domain/model.h` (`Composition`, `Layer`, `Clip`, `Deck`, `Column`)
+- `src/syntetika/core/transport_clock.h`, `src/syntetika/media/clip_runtime.h`
+- `src/rona/engine/audio_engine.h`, `src/rona/engine/mix_state.h`
+- `src/rona/ui/main_window.cpp` (`tick()`, `syncAudioEngine()`)
+- `src/rona/project/project.cpp` (`formatVersion: 2`)
+- `tests/core_model_test.cpp`, `tests/clip_graph_test.cpp`,
+  `tests/syntetika_media_test.cpp`, `tests/audio_stretch_test.cpp`,
+  `tests/engine3d_test.cpp`
+- `.github/workflows/ci.yml`

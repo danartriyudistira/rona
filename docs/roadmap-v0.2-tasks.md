@@ -1,0 +1,255 @@
+# RONA v0.2.0 — Daftar Task Gate (Fondasi menuju v0.3 Timeline)
+
+> **Status:** rencana task — 25 Desember 2026 (belum ada yang dikerjakan)
+> **Rujukan:** [roadmap-v0.3-timeline.md](roadmap-v0.3-timeline.md) §9
+> **Rilis:** v0.2.0 = penyempurnaan + 3D **+ gate fondasi G1–G7 di bawah ini**
+>
+> Gate adalah prasyarat teknis agar Timeline/Arrange (v0.3.0) bisa dibangun tanpa
+> membongkar asumsi inti. Gate dikerjakan di jalur "fondasi"; fitur 3D + polish
+> berjalan paralel sebagai jalur "v0.2" dan tidak boleh mengubah kontrak yang
+> ditetapkan gate.
+
+---
+
+## Cara pakai
+
+- **1 Gate = 1 issue/epic** di GitHub (`gate/G1` … `gate/G7`) dengan sub-task checklist
+  di body issue. Atau seluruh checklist di bawah dijadikan satu milestone `v0.2.0`.
+- **Judul issue:** `[G2] Scheduler boundary sample-accurate — <task>`.
+- **Label:** `v0.2`, `gate/G1..G7`, `area/ci|transport|model|audio|render|ui|docs`,
+  `size/S|M|L|XL`.
+- **Ukuran relatif:** S ≤ 0,5 hari · M = 1–2 hari · L = 3–4 hari · XL ≥ 5 hari
+  (perkiraan kasar satu pengembang; belum termasuk review/regresi).
+- Task bertanda **[W]** = wajib untuk gate; **[C]** = conditional/stretch (boleh
+  dipindah ke M1 v0.3 tanpa membatalkan gate).
+- Urutan pengerjaan yang disarankan ada di bagian akhir.
+
+**Kondisi awal (25 Des 2026):** HEAD `f6dfa05`, branch aktif `macos` (153 commit di
+depan `main`, working tree bersih); CI hanya Windows + Qt 6.8.3 + `RONA_WITH_OBS=OFF`
+dan hanya trigger di `main`; `rona-tests` 139 kasus / 6.918 assertion lulus; launch
+masih dieksekusi di `MainWindow::tick()` (QTimer 33 ms); clip tertanam di sel grid;
+`main_window.cpp` 22.196 baris; `Project/Rona Demo.rona` tersedia sebagai fixture.
+
+> **Update status setelah `205b332` (25 Des 2026):**
+> - **G1.1 selesai sebagian:** `main` sudah di-fast-forward ke `macos` (`205b332`, 154
+>   commit) dan di-push; branch `macos` belum dibekukan/dihapus.
+> - **G1.2 selesai lokal:** build & paket macOS memakai Qt **6.11.1**; `.github/workflows/ci.yml`
+>   masih Qt 6.8.3 + `RONA_WITH_OBS=OFF` (perlu diperbarui untuk CI).
+> - **G1.4 disiapkan:** workflow macOS (bootstrap + build `--no-obs` + test + CTest) ada di
+>   `scripts/ci-macos-workflow.yml`; belum aktif di `.github/workflows/` karena token push
+>   GitHub saat ini belum punya scope `workflow`.
+> - **Test:** `rona-tests` kini 141 kasus / 6.935 assertion lulus; `main_window.cpp` 22.201 baris.
+> - Gate lain (G2–G6, G7) belum dikerjakan.
+
+---
+
+## Ringkasan gate
+
+| Gate | Epic | Prioritas | Estimasi | Depends on |
+|---|---|---|---:|---|
+| **G1** | Konsolidasi `main` + CI menguji OBS, macOS, Release | P0 | 2–4 hari | — |
+| **G2** | Scheduler boundary sample-accurate (pindah dari UI tick) | P0 | 5–8 hari | G1 (CI), G4 (sebagian) |
+| **G3** | Identitas clip & instance runtime (`clipId` vs `placementId`) | P0 | 4–7 hari | G1 |
+| **G4** | Ekstraksi `SessionController` dari `MainWindow` | P0 | 4–6 hari | G1 |
+| **G5** | Regression `audio idle fast-path` & edge transport | P1 | 2–4 hari | G2/G4 (harness) |
+| **G6** | Efek layer/crossfade per-layer + keputusan `LayerGroup::effects` | P1 | 4–8 hari | G1 |
+| **G7** | Smoke/integration playback di CI | P0 | 3–5 hari | G1–G5 |
+
+**Definition of Done v0.2.0 (jalur fondasi):** G1–G5 dan G7 **[W]** selesai; G6
+minimal item [W]-nya selesai; semua gate lulus di CI; `docs/framework-architecture.md`
++ `docs/arrangement-mode.md` (bagian identitas & scheduler) diperbarui; v0.2.0
+dirilis dengan 3D + penyempurnaan tanpa regresi test/smoke.
+
+---
+
+## G1 — Konsolidasi `main` + CI
+
+**Tujuan:** satu branch utama, satu versi Qt, dan CI yang benar-benar menguji apa yang
+dirilis (OBS aktif, macOS, Release) — jaring pengaman sebelum perubahan besar.
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G1.1 **[W]** | Merge `macos` → `main`, push, jadikan `main` satu-satunya branch pengembangan | S | Branch `macos` dibekukan/dihapus setelah verifikasi |
+| G1.2 **[W]** | Tetapkan Qt toolchain tunggal (**6.11.1**) untuk build lokal + CI; perbarui `.github/workflows/ci.yml` dan README bagian build | S | Saat ini CI 6.8.3, lokal 6.8.x/6.11.1 |
+| G1.3 **[W]** | Rapikan job `windows-core` (parse jalan): cache Qt, target `rona-tests`, jalankan `ctest` (termasuk `framework-boundaries`) | S | Sudah ada; pastikan juga jalan di PR |
+| G1.4 **[W]** | Tambah job **`macos-app`**: runner Apple Silicon, bootstrap vendor (Qt, OBS frameworks/plugins, CEF, ffmpeg) dengan cache, build target `rona` **OBS ON**, jalankan `RONA_SMOKE=1`, unggah log saat gagal | L | Bootstrap bisa berat; cache `vendor/` |
+| G1.5 **[W]** | Tambah job **`windows-app`**: MSVC, `RONA_WITH_OBS=ON`, build `rona`, `RONA_SMOKE=1` | M | Bisa menyusul setelah 1.4 stabil |
+| G1.6 **[C]** | Proteksi `main`: wajib check CI, workflow juga `pull_request` | S | — |
+
+**Kriteria lulus G1:** `git rev-list --left-right --count main...macos` = `0 0`; CI
+hijau di `main` untuk core tests + app build/smoke Windows & macOS; Qt satu versi;
+pekerjaan v0.2 dimulai dari `main`.
+
+---
+
+## G2 — Scheduler boundary sample-accurate
+
+**Tujuan:** keputusan mulai/berhenti clip tidak lagi bergantung QTimer UI 33 ms;
+boundary dieksekusi di engine pada resolusi blok audio. Rujukan: `main_window.cpp`
+`tick()` (~baris 6792–6880: `clock_.setBeat(audioEngine.transportBeat())`, cek
+`queued_beat`), `audio_engine.h/.cpp`, `mix_state.h` (`LayerRuntime::queued*`).
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G2.1 **[W]** | Tulis desain scheduler di `docs/arrangement-mode.md` (atau `docs/transport-scheduler.md`): jenis event (`Launch`, `LaunchColumn`, `Stop`, `Clear`, `Seek`), posisi beat absolut, eksekusi pada offset sampel dalam blok, pemilik antrean, perilaku pause/seek/resync, fallback tanpa audio engine | S | Kontrak ini jadi dasar M2 v0.3 |
+| G2.2 **[W]** | Modul murni `TransportScheduler` di `src/syntetika/core/` (tanpa Qt/OBS): antrean perintah `{atBeat, kind, layer, target}`, `collectDue(blockStartBeat, blockBeats)` → event + offset blok; batalkan/geser antrean | M | Unit test: tepat di boundary, di tengah blok, terlewat, dobel, cancel, pause |
+| G2.3 **[W]** | Integrasi audio engine: audio callback mengambil event due sebelum mix blok; voice/Instrument/ClipGraph audio mulai atau berhenti pada offset sampel; tambah API `AudioEngine` untuk menerima jadwal (mis. `scheduleTransportEvent`, `drainDueTransportEvents`) | L | Mulai/stop sample-accurate; tidak ada alokasi di audio thread |
+| G2.4 **[W]** | Pindahkan eksekusi `queued`, `queuedClear`, `queuedColumn` dari `MainWindow::tick()` ke scheduler + event handler; UI hanya menampilkan status antrean; autopilot `Ended` konsisten | L | Termasuk `launchColumn()` dan trigger manual tetap memakai jalur antrean yang sama |
+| G2.5 **[W]** | Video/source start mengikuti event yang sama; dokumentasikan presisi video (≤ 1 frame) dan verifikasi lewat log timestamp | M | — |
+| G2.6 **[W]** | Harness pengukuran jitter boundary: telemetry/log `boundary_error_ms`, skenario buffer 512 & 64; target ≤ 1 blok audio (10,67 ms @512) dan 0 xrun | M | Bisa memakai `RONA_PERF=1` + log |
+
+**Kriteria lulus G2:** unit test scheduler lulus; `rona-tests` lama tetap hijau;
+skenario launch terukur jitter ≤ 1 blok audio di kedua buffer; tidak ada xrun; log
+menunjukkan tidak ada eksekusi launch dari `tick()`.
+
+---
+
+## G3 — Identitas clip & instance runtime
+
+**Tujuan:** memisahkan identitas *sumber* (`clipId`) dari identitas *instance*
+(`placementId`) sejak sekarang, tanpa mengubah perilaku Session. Rujukan:
+`model.h` (`Clip`, `Layer::clips`, `Deck::clips`), `model.cpp` (repair id unik ~630–660),
+`mix_state.h` (`LayerRuntime`, `activeClipFor`), `audio_engine.h` (`voiceId`),
+cache sumber di `composition_source.cpp`.
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G3.1 **[W]** | Finalisasi model identitas di `docs/arrangement-mode.md`: `clipId` (sumber), `placementId` (instance), `slot` (kolom Session), aturan umur/penghapusan | S | — |
+| G3.2 **[W]** | `ClipIndex`/registry in-memory di `rona-core`: `findClipById`, `collectClipRefs`, `uniqueClipId`; dipakai internal menggantikan pencarian ad-hoc; repair `model.cpp` tetap | M | Tanpa perubahan skema JSON |
+| G3.3 **[W]** | `InstanceKey`/`playbackId` di runtime: `LayerRuntime` menyimpan kunci instance; cache renderer & `AudioClipSpec::voiceId`/peta voice layer synth memakai kunci itu (Session: turunan `clipId`; siap `placementId`); perilaku identik | L | Refactor mekanis + test; tidak boleh mengubah output |
+| G3.4 **[W]** | Proteksi siklus hidup clip: hitung referensi (grid/deck/pool); hapus/timpa sel yang masih direferensikan ditolak atau minta konfirmasi; API siap dipakai Timeline | M | Unit test: hapus sel yang direferensikan, undo mengembalikan |
+| G3.5 **[C]** | Pool clip additif di JSON (`composition.clips`) + dual-read (proyek lama) + roundtrip; baru disimpan bila semua jalur sudah membaca pool | L | Bila belum aman, **pindah ke M1 v0.3**; gate tetap lulus dengan G3.1–G3.4 |
+
+**Kriteria lulus G3:** test roundtrip proyek lama identik; test `ClipIndex`/refcount;
+test delete-guard; 139 test lama + test baru lulus; smoke app mac + windows lulus.
+
+---
+
+## G4 — Ekstraksi `SessionController`
+
+**Tujuan:** memindahkan logika transport/launch/autopilot dari `MainWindow::tick()`
+ke unit headless yang bisa diuji, sehingga timeline nanti tinggal menjadi sumber
+perintah kedua bagi controller yang sama. Rujukan: `main_window.cpp` (22.196 baris;
+`tick()` di ~6769, `launchColumn`, `applyColumnLocked`, `handleEndedLocked`,
+`syncAudioEngine` ~9380), `mix_state.h`.
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G4.1 **[W]** | Peta tanggung jawab `tick()`: transport, antrean/quantise, autopilot/ended, event error, preview selection, error column, beat indicators — klasifikasikan mana yang pindah ke controller, mana tetap UI | S | Output: tabel di issue |
+| G4.2 **[W]** | Buat `SessionController` headless di `src/rona/domain/session_controller.{h,cpp}` (target `rona-core`): state (layer runtime, quantise, `transportPaused`), command API (`launchColumn`, `triggerCell`, `scheduleAt`, `stopAll`, `clearLayer`), `advance(beat)` + emit event (`Launched`, `Ended`, `Error`, `Queued`) | L | Tanpa Qt/OBS; waktu dari luar (beat/dt) agar deterministik |
+| G4.3 **[W]** | Pindahkan logika `applyColumnLocked`, pengecekan antrean, `handleEndedLocked`, perhitungan beat quantise ke controller; `MainWindow` hanya menerapkan event ke UI/preview | L | Bisa bertahap per fungsi; tidak mengubah perilaku |
+| G4.4 **[W]** | Unit test controller: launch manual/beat/bar, empty column eject, autopilot off, stop/stop-all, error clip, antrean ganda, override hook (disiapkan untuk timeline) | M | — |
+| G4.5 **[W]** | Kurangi `main_window.cpp` (target ≥ 1.000–1.500 baris pindah) & perbarui `docs/framework-architecture.md` | M | Ukur dengan `wc -l` sebelum/sesudah |
+
+**Kriteria lulus G4:** controller test lulus; smoke app identik dengan baseline;
+`main_window.cpp` menyusut; tidak ada perilaku launch yang berubah.
+
+---
+
+## G5 — Regression `audio idle fast-path` & edge transport
+
+**Tujuan:** memastikan jalur idle (yang baru diperbaiki di `f6dfa05`) tidak pernah
+melewatkan producer baru — pondasi wajib untuk clip terjadwal timeline. Rujukan:
+`audio_engine.cpp` ~899 (`engineIdle = ...`), `layer_synth_engine.cpp` ~514–520 &
+`needsRender()`.
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G5.1 **[W]** | Karakterisasi kondisi idle: daftar semua kondisi skip vs bangun (scene kosong, layer synth tracks, master FX, metronome, test tone, ASIO, node audio producer, clip audio native) | S | Dokumentasikan di issue |
+| G5.2 **[W]** | Ekstrak predikat murni `shouldSkipAudioBlock(...)` (atau setara) + unit test semua kondisi, termasuk regresi `needsRender` (bila baris fix di-revert, test gagal) | M | Bisa diletakkan di `rona-core`/modul engine headless |
+| G5.3 **[W]** | Skenario runtime idle: idle → clip audio terjadwal → bunyi; idle → node MIDI clip baru → bunyi; stop → idle → start lagi; pause/resume | M | Bisa berupa bagian dari harness G7 |
+| G5.4 **[W]** | Audit `transportPaused_` & fallback wall-clock saat audio engine tidak berjalan; log peringatan jelas; test pause/resume | S | — |
+
+**Kriteria lulus G5:** test baru ada dan gagal pada kode pra-`f6dfa05` (atau setara);
+lulus di CI; skenario idle→start terdokumentasi.
+
+---
+
+## G6 — Efek layer/crossfade per-layer & `LayerGroup::effects`
+
+**Tujuan:** memperbaiki bug lama yang akan langsung terlihat di timeline (transisi
+antar-clip): saat ini efek layer ditempel ke clip aktif sehingga selama crossfade
+efek berjalan pada masing-masing clip, bukan sekali pada hasil campuran layer.
+Rujukan: `composition_source.cpp` ~1554–1565 (`chain = postClip + layer.effects`
+di dalam `if (layer.clip && slot.source)`).
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G6.1 **[W]** | Test reproduksi: 1 layer, 2 clip dengan transisi + efek layer (mis. brightness/contrast); capture frame saat crossfade; target = efek diterapkan sekali pada hasil campuran | M | Perlu harness render (pixel probe) — bisa memanfaatkan `RONA_PERF`/test render |
+| G6.2 **[W]** | Refactor compositor: render layer (scene + crossfade) ke offscreen, terapkan `layer.effects` sekali pada tekstur layer, lalu blend ke accumulator; jaga jalur cepat bila `layer.effects` kosong | L | Mengubah `composition_source.cpp`; hati-hati budget pass |
+| G6.3 **[C]** | `LayerGroup::effects`: putuskan — implementasi render group **atau** sembunyikan dari UI + dokumentasikan `passthrough` (data tetap tersimpan) | M | Implementasi penuh boleh ditunda ke v0.4 |
+| G6.4 **[W]** | Cek performa setelah refactor (benchmark effect scope) — tidak regresi di luar budget | S | Bandingkan dengan baseline `docs/performance.md` |
+
+**Kriteria lulus G6:** test G6.1 lulus; efek layer + crossfade benar; benchmark
+tidak regresi berarti; keputusan group terdokumentasi.
+
+---
+
+## G7 — Smoke / integration playback di CI
+
+**Tujuan:** jaring pengaman otomatis untuk playback nyata (launch audio+video
+melewati boundary) di Windows dan macOS. Saat ini test kuat di model murni, belum ada
+assert otomatis untuk runtime.
+
+| ID | Task | Ukuran | Alternatif / catatan |
+|---|---|---|---|
+| G7.1 **[W]** | Definisikan skenario: muat `Project/Rona Demo.rona`, launch quantised beberapa layer, jalankan ≥ 15 dtk, kumpulkan fps, xrun/dropout, peak audio > ambang, error log, (jika ada) boundary jitter; verdict JSON + exit code | S | Fixture sudah ada di repo |
+| G7.2 **[W]** | Implementasi: mode smoke di `src/main.cpp` (mis. `RONA_SMOKE_PLAYBACK=1`) atau skrip `scripts/smoke-playback.{sh,ps1}` yang mem-parse log | L | Harus jalan di kedua OS |
+| G7.3 **[W]** | Pasang di CI (job G1.4/G1.5) sebagai check wajib; simpan artifact log | S | — |
+| G7.4 **[W]** | Dokumentasi cara menjalankan lokal & menambah skenario di `docs/release-checklist.md` / `docs/performance.md` | S | — |
+
+**Kriteria lulus G7:** smoke playback hijau di CI macOS + Windows; sengaja merusak
+launch/audio (uji negatif) membuat smoke gagal; log tersimpan.
+
+---
+
+## Urutan & jadwal yang disarankan
+
+| Tahap | Isi | Hasil |
+|---|---|---|
+| **Minggu 1** | G1.1–G1.5 (konsolidasi + CI), G2.1 + G3.1 + G4.1 (desain), G2.2 | `main` tunggal + CI app hijau; modul scheduler murni |
+| **Minggu 2** | G2.3–G2.4, G3.2–G3.3, G4.2–G4.3, G6.1 | Eksekusi boundary pindah ke engine; registry & instance key; controller lahir; test reproduksi efek layer |
+| **Minggu 3** | G2.5–G2.6, G3.4, G4.4–G4.5, G5.1–G5.3, G6.2–G6.4 | Test & verifikasi tiap gate; efek layer diperbaiki |
+| **Minggu 4** | G5.4, G7.1–G7.4, dokumentasi, rilis v0.2.0 (+3D & polish) | Semua gate di CI; v0.2.0 rilis; **v0.3 M1 siap dimulai** |
+
+**Paralel:** jalur 3D + penyempurnaan v0.2.0 (engine 3D/glTF, polish UX) berjalan
+di luar gate; batasnya: tidak mengubah kontrak scheduler/identitas yang ditetapkan
+G2.1/G3.1, dan tidak menambah launch path baru di UI.
+
+**Stop condition:** bila salah satu gate [W] belum selesai saat v0.2.0 dirilis,
+M1 v0.3 hanya boleh menyentuh model murni (struct + serialisasi + test), dan M2
+(playback) ditahan sampai G2/G3/G4/G7 selesai.
+
+---
+
+## Peta task → file utama
+
+| Gate | File yang paling sering disentuh |
+|---|---|
+| G1 | `.github/workflows/ci.yml`, `scripts/bootstrap-macos.sh`, `scripts/build-macos.sh`, `README.md` |
+| G2 | `src/syntetika/core/transport_scheduler.{h,cpp}` (baru), `src/rona/engine/audio_engine.{h,cpp}`, `src/rona/ui/main_window.cpp`, `src/rona/engine/mix_state.h` |
+| G3 | `src/rona/domain/model.{h,cpp}`, `src/rona/domain/clip_index` (baru), `src/rona/engine/mix_state.h`, `src/rona/engine/composition_source.cpp`, `src/rona/engine/audio_engine.{h,cpp}` |
+| G4 | `src/rona/domain/session_controller.{h,cpp}` (baru), `src/rona/ui/main_window.{h,cpp}`, `CMakeLists.txt`, `tests/core_model_test.cpp` |
+| G5 | `src/rona/engine/audio_engine.cpp`, `src/rona/engine/layer_synth_engine.{h,cpp}` |
+| G6 | `src/rona/engine/composition_source.cpp`, test render/pixel probe |
+| G7 | `src/main.cpp`, `scripts/smoke-playback.*`, `.github/workflows/ci.yml`, `docs/release-checklist.md` |
+
+---
+
+## Lampiran — Checklist ringkas (salin ke issue)
+
+```text
+G1 [ ] G1.1 merge macos→main  [ ] G1.2 Qt 6.11.1 seragam  [ ] G1.3 windows-core
+   [ ] G1.4 macos-app OBS+smoke  [ ] G1.5 windows-app OBS+smoke  [ ] G1.6 proteksi main
+G2 [ ] G2.1 desain scheduler  [ ] G2.2 TransportScheduler murni  [ ] G2.3 integrasi audio
+   [ ] G2.4 pindah antrean dari tick()  [ ] G2.5 video/event  [ ] G2.6 harness jitter
+G3 [ ] G3.1 desain identitas  [ ] G3.2 ClipIndex  [ ] G3.3 InstanceKey runtime
+   [ ] G3.4 proteksi hapus  [ ] G3.5 (C) pool JSON
+G4 [ ] G4.1 peta tanggung jawab  [ ] G4.2 SessionController  [ ] G4.3 pindahkan logika
+   [ ] G4.4 unit test  [ ] G4.5 main_window menyusut + docs
+G5 [ ] G5.1 karakterisasi idle  [ ] G5.2 predikat murni + test  [ ] G5.3 skenario runtime
+   [ ] G5.4 pause/fallback audit
+G6 [ ] G6.1 test reproduksi  [ ] G6.2 refactor compositor  [ ] G6.3 (C) group effects
+   [ ] G6.4 cek performa
+G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 dokumentasi
+```

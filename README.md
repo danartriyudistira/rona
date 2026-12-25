@@ -134,6 +134,20 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
   Steinberg sendiri).
 - Belum ada installer/uninstaller otomatis dan belum ada code signing bawaan.
 
+## Rencana pengembangan
+
+- **v0.1.0** *(sekarang)* — pondasi: clip grid, Live/Studio, clip panel, Node Editor,
+  efek, proyek `.rona`.
+- **v0.2.0** — penyempurnaan + 3D: perbaikan UX/stabilitas, engine 3D + node glTF/GLB
+  PBR, dan gate fondasi teknis menuju timeline.
+- **v0.3.0** — **Timeline / Arrange**: panel Timeline berdampingan dengan Session;
+  clip dari grid Session di-drag ke Timeline untuk disusun sebagai sequence
+  audio-visual dengan perilaku track DAW.
+
+Detail visi, model data, milestone, dan gate v0.2.0:
+[roadmap-v0.3-timeline.md](docs/roadmap-v0.3-timeline.md) ·
+[roadmap-v0.2-tasks.md](docs/roadmap-v0.2-tasks.md).
+
 ## Build dari source
 
 Kebutuhan: Windows 10/11 x64, Visual Studio 2022 Build Tools (MSVC), CMake ≥ 3.24, Ninja,
