@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QImage>
 #include <QPointF>
+#include <QPointer>
 
 #include "nodes/core/node_graph.h"
 
@@ -24,6 +25,7 @@ class QWidget;
 namespace rona::ui {
 
 class NodeCanvas;
+class SceneViewportWidget;
 class SearchPalette;
 
 /// Floating node editor for one `rona_nodes` clip. Edits a local graph and reports every
@@ -76,6 +78,8 @@ private:
     void importSvg(uint32_t nodeId);
     void editSvg(uint32_t nodeId);
     void openNodeAnimation(uint32_t nodeId);
+    void openCamera3DEditor(uint32_t nodeId);
+    void openLight3DEditor(uint32_t nodeId);
     void ensureSvgOutput(uint32_t nodeId);
     bool applyMidiFile(uint32_t nodeId, const QString& path);
     QString outputFormatFromSize(int width, int height) const;
@@ -99,6 +103,7 @@ private:
     static bool sameContent(const core::NodeGraph& a, const core::NodeGraph& b);
 
     NodeCanvas* canvas_ = nullptr;
+    SceneViewportWidget* sceneViewport_ = nullptr;
     SearchPalette* palette_ = nullptr;
     QComboBox* typeCombo_ = nullptr;
     QLabel* nodeTitle_ = nullptr;
@@ -115,6 +120,9 @@ private:
     bool syncingOutput_ = false;
     bool clipGraphMode_ = false;
     QDialog* animationDialog_ = nullptr;
+    QPointer<QDialog> camera3dEditor_;
+    QPointer<QDialog> light3dEditor_;
+    uint64_t scenePreviewVersion_ = 0;
     ChangeCallback onChanged_;
     OutputChangeCallback onOutputChanged_;
     EditCallback onEditAudio_;

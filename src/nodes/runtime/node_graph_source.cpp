@@ -5046,6 +5046,130 @@ bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphV
     return true;
 }
 
+bool renderScene3DPreview(const core::CompiledGraph& compiled, uint64_t graphVersion,
+                          double time, double beat, int width, int height,
+                          uint32_t preferredRenderNodeId, QImage& output,
+                          Preview3DScene& scene) {
+    output = QImage();
+    scene = Preview3DScene{};
+    if (width <= 0 || height <= 0 || compiled.graph.nodes.empty()) return false;
+
+    uint64_t topology = 1469598103934665603ull;
+    auto mix = [&](uint64_t value) {
+        topology ^= value + 0x9E3779B97F4A7C15ull + (topology << 6) + (topology >> 2);
+    };
+    mix(compiled.graph.nodes.size());
+    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
+        mix(node.id);
+        for (unsigned char ch : node.type) mix(ch);
+    }
+    for (const core::NodeGraphCable& cable : compiled.graph.cables) {
+        mix(cable.from);
+        mix(cable.to);
+    }
+    const uint64_t planVersion =
+        graphVersion ^ topology ^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
+
+    std::lock_guard<std::mutex> lock(sharedPreviewGraphicsPoolMutex());
+    PreviewGraphicsPool& preview = sharedPreviewGraphicsPool();
+    const ClipVectorTransform identity;
+    renderVisual(compiled, planVersion, time, beat, width, height, preview.noiseTile,
+                 preview.pool, identity, nullptr, false, true);
+
+    const size_t n = compiled.graph.nodes.size();
+    size_t renderIdx = SIZE_MAX;
+    if (preferredRenderNodeId != 0) {
+        const auto it = compiled.index_by_id.find(preferredRenderNodeId);
+        if (it != compiled.index_by_id.end() && it->second < n &&
+            compiled.graph.nodes[it->second].type == "render3d")
+            renderIdx = it->second;
+    }
+    if (renderIdx == SIZE_MAX) {
+        for (size_t i = 0; i < n; ++i) {
+            if (compiled.graph.nodes[i].type == "render3d") {
+                renderIdx = i;
+                break;
+            }
+        }
+    }
+    if (renderIdx == SIZE_MAX || renderIdx >= preview.pool.nodeOutputs.size()) return false;
+    const QImage* image = preview.pool.nodeOutputs[renderIdx];
+    if (!image || image->isNull()) return false;
+    output = image->copy();
+    scene.valid = true;
+    scene.renderNodeId = compiled.graph.nodes[renderIdx].id;
+
+    std::unordered_set<size_t> connected;
+    const auto inputsIt = compiled.inputs.find(renderIdx);
+    if (inputsIt != compiled.inputs.end()) {
+        for (const auto& [port, sourceIdx] : inputsIt->second) {
+            if (sourceIdx >= n) continue;
+            const std::string& type = compiled.graph.nodes[sourceIdx].type;
+            if (port.rfind("geo", 0) == 0 || port.rfind("light", 0) == 0 ||
+                port == "camera")
+                connected.insert(sourceIdx);
+            (void)type;
+        }
+        const auto camIt = inputsIt->second.find("camera");
+        if (camIt != inputsIt->second.end() && camIt->second < n &&
+            camIt->second < preview.pool.threeD.size()) {
+            const Visual3DNodeState& camState = preview.pool.threeD[camIt->second];
+            if (camState.cameraValid) {
+                for (int k = 0; k < 3; ++k) {
+                    scene.cameraPos[k] = camState.camera.position[k];
+                    scene.cameraTarget[k] = camState.camera.target[k];
+                }
+                scene.fovDeg = camState.camera.fovDeg;
+                scene.nearZ = camState.camera.nearZ;
+                scene.farZ = camState.camera.farZ;
+            }
+        }
+    }
+
+    auto geometryRadius = [](const engine3d::GeometryDesc& g) {
+        const float s = g.mesh.size * g.scale *
+                        std::max({g.scaleXYZ[0], g.scaleXYZ[1], g.scaleXYZ[2]});
+        return std::max(0.25f, s * 0.75f);
+    };
+    auto addGeometry = [&](uint32_t nodeId, const engine3d::GeometryDesc& g) {
+        Preview3DObject object;
+        object.nodeId = nodeId;
+        object.kind = 0;
+        for (int k = 0; k < 3; ++k) object.center[k] = g.position[k];
+        object.radius = geometryRadius(g);
+        scene.objects.push_back(object);
+    };
+
+    for (const size_t srcIdx : connected) {
+        if (srcIdx >= preview.pool.threeD.size()) continue;
+        const core::NodeGraphNode& node = compiled.graph.nodes[srcIdx];
+        const Visual3DNodeState& st = preview.pool.threeD[srcIdx];
+        if (node.type == "geo3d" || node.type == "geo_instancer3d") {
+            if (!st.geometryValid) continue;
+            if (st.instancesValid && !st.instances.empty()) {
+                for (const engine3d::GeometryDesc& g : st.instances) addGeometry(node.id, g);
+            } else {
+                addGeometry(node.id, st.geometry);
+            }
+        } else if (node.type == "light3d" && st.lightValid) {
+            Preview3DObject object;
+            object.nodeId = node.id;
+            object.kind = 1;
+            for (int k = 0; k < 3; ++k) object.center[k] = st.light.position[k];
+            object.radius = 0.25f;
+            scene.objects.push_back(object);
+        } else if (node.type == "camera3d" && st.cameraValid) {
+            Preview3DObject object;
+            object.nodeId = node.id;
+            object.kind = 2;
+            for (int k = 0; k < 3; ++k) object.center[k] = st.camera.position[k];
+            object.radius = 0.25f;
+            scene.objects.push_back(object);
+        }
+    }
+    return true;
+}
+
 void setNodeGraphClipTransform(void* source, float posXNorm, float posYNorm, float scaleX,
                                float scaleY, float rotationDeg, float anchorX, float anchorY) {
     if (!source) return;
@@ -5119,6 +5243,10 @@ namespace rona::render {
 void registerNodeGraphSource() {}
 bool renderNodeGraphPreview(const core::CompiledGraph&, uint64_t, double, double, int, int,
                             QImage&, std::unordered_map<uint32_t, QImage>&) {
+    return false;
+}
+bool renderScene3DPreview(const core::CompiledGraph&, uint64_t, double, double, int, int,
+                          uint32_t, QImage&, Preview3DScene&) {
     return false;
 }
 void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}

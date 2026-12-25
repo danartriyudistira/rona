@@ -43,6 +43,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QLineF>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
@@ -61,6 +62,8 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
+#include <QShowEvent>
+#include <QPolygonF>
 #include <QDir>
 #include <QSplitter>
 #include <QSignalBlocker>
@@ -912,6 +915,9 @@ public:
     }
     void setOnOpenPalette(std::function<void(const QPointF&)> callback) {
         onOpenPalette_ = std::move(callback);
+    }
+    void setOnOpen3DEditor(std::function<void(const std::string&, uint32_t)> callback) {
+        onOpen3DEditor_ = std::move(callback);
     }
     void selectNode(uint32_t id) {
         selection_.clear();
@@ -1775,6 +1781,16 @@ protected:
                 QAction* enter = menu.addAction(QStringLiteral("Enter Container"));
                 connect(enter, &QAction::triggered, this, [this, id] {
                     enterContainerById(id);
+                });
+                menu.addSeparator();
+            }
+            if (node.type == "camera3d" || node.type == "light3d") {
+                QAction* openEditor = menu.addAction(
+                    node.type == "camera3d" ? QStringLiteral("Open Camera View...")
+                                            : QStringLiteral("Open Light Editor..."));
+                const std::string nodeType = node.type;
+                connect(openEditor, &QAction::triggered, this, [this, id, nodeType] {
+                    if (onOpen3DEditor_) onOpen3DEditor_(nodeType, id);
                 });
                 menu.addSeparator();
             }
@@ -5430,6 +5446,1057 @@ private:
     std::function<void()> onSelection_;
     std::function<void(const QString&, const QPointF&)> onAddNode_;
     std::function<void(const QPointF&)> onOpenPalette_;
+    std::function<void(const std::string&, uint32_t)> onOpen3DEditor_;
+};
+
+namespace {
+
+struct SvVec3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+SvVec3 svSub(const SvVec3& a, const SvVec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+SvVec3 svAdd(const SvVec3& a, const SvVec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+SvVec3 svMul(const SvVec3& a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float svDot(const SvVec3& a, const SvVec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+SvVec3 svCross(const SvVec3& a, const SvVec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+SvVec3 svNormalize(const SvVec3& v) {
+    const float len = std::sqrt(svDot(v, v));
+    if (len < 1e-8f) return {0.0f, 0.0f, 0.0f};
+    return {v.x / len, v.y / len, v.z / len};
+}
+
+} // namespace
+
+/// Interactive 3D scene viewport shown in the Node Editor side panel. It renders the
+/// graph's active `render3d` node through the real node graph pipeline and lets the user
+/// click objects, lights or the camera in the viewport to select the corresponding node.
+class SceneViewportWidget : public QWidget {
+public:
+    explicit SceneViewportWidget(QWidget* parent = nullptr) : QWidget(parent) {
+        setMouseTracking(true);
+        setMinimumHeight(150);
+        setFixedHeight(168);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setAttribute(Qt::WA_OpaquePaintEvent, true);
+        setCursor(Qt::ArrowCursor);
+        clock_.start();
+        refreshTimer_ = new QTimer(this);
+        refreshTimer_->setSingleShot(true);
+        connect(refreshTimer_, &QTimer::timeout, this, [this] { refreshNow(); });
+        animTimer_ = new QTimer(this);
+        animTimer_->setInterval(130);
+        connect(animTimer_, &QTimer::timeout, this, [this] {
+            if (isVisible() && animated_) refreshNow();
+        });
+        animTimer_->start();
+    }
+
+    void setOnSelectNode(std::function<void(uint32_t)> callback) {
+        onSelectNode_ = std::move(callback);
+    }
+
+    void setSceneGraph(const core::NodeGraph& graph, uint32_t selectedNode) {
+        const bool sameContent = compiledValid_ && graph_.nodes == graph.nodes &&
+                                 graph_.cables == graph.cables;
+        graph_ = graph;
+        selectedNode_ = selectedNode;
+        if (!sameContent) {
+            labels_.clear();
+            for (const core::NodeGraphNode& node : graph.nodes) {
+                QString label = QString::fromStdString(node.type);
+                if (const core::NodeTypeSpec* spec = core::findNodeType(node.type))
+                    label = QString::fromStdString(spec->label);
+                labels_[node.id] = label;
+            }
+            std::string error;
+            compiledValid_ = core::compileNodeGraph(graph, compiled_, &error);
+            animated_ = isGraphAnimated(graph);
+            graphDirty_ = true;
+        }
+        const uint32_t preferred = chooseRenderNode(graph, selectedNode);
+        if (preferred != preferredRenderNodeId_) {
+            preferredRenderNodeId_ = preferred;
+            graphDirty_ = true;
+        }
+        if (graphDirty_) scheduleRefresh(25);
+        update();
+    }
+
+    void setSelectedNode(uint32_t nodeId) {
+        if (selectedNode_ == nodeId) return;
+        selectedNode_ = nodeId;
+        const uint32_t preferred = chooseRenderNode(graph_, nodeId);
+        if (preferred != preferredRenderNodeId_) {
+            preferredRenderNodeId_ = preferred;
+            graphDirty_ = true;
+            scheduleRefresh(25);
+        }
+        update();
+    }
+
+    void requestRefresh() {
+        graphDirty_ = true;
+        scheduleRefresh(25);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRect area = rect();
+        painter.fillRect(area, QColor("#0B0C0E"));
+        if (!image_.isNull()) {
+            painter.drawImage(area, image_);
+        } else {
+            painter.setPen(QColor("#6E6E73"));
+            painter.setFont(QFont(QStringLiteral("Segoe UI"), 9));
+            painter.drawText(area, Qt::AlignCenter,
+                             scene_.valid ? QStringLiteral("Rendering...")
+                                          : QStringLiteral("No 3D Render node"));
+        }
+        if (scene_.valid) paintOverlay(painter);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor("#2A2C2E"), 1.0));
+        painter.drawRect(area.adjusted(0, 0, -1, -1));
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        scheduleRefresh(40);
+    }
+
+    void showEvent(QShowEvent* event) override {
+        QWidget::showEvent(event);
+        scheduleRefresh(10);
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        const uint32_t hovered = pickAt(event->position());
+        if (hovered != hoverNode_) {
+            hoverNode_ = hovered;
+            setCursor(hovered ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            update();
+        }
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            uint32_t picked = pickAt(event->position());
+            if (picked == 0 && scene_.valid) picked = scene_.renderNodeId;
+            if (picked != 0 && onSelectNode_) onSelectNode_(picked);
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void leaveEvent(QEvent* event) override {
+        if (hoverNode_ != 0) {
+            hoverNode_ = 0;
+            setCursor(Qt::ArrowCursor);
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
+private:
+    void scheduleRefresh(int delayMs) {
+        if (!refreshTimer_) return;
+        refreshTimer_->start(std::max(0, delayMs));
+    }
+
+    static bool isGraphAnimated(const core::NodeGraph& graph) {
+        for (const core::NodeGraphNode& node : graph.nodes) {
+            if (node.type != "gltf_mesh") continue;
+            const std::string path = node.params.value("path", std::string());
+            if (path.empty()) continue;
+            const double animation = node.params.value("animation", 0.0);
+            if (animation >= 0.0) return true;
+        }
+        return false;
+    }
+
+    static uint32_t chooseRenderNode(const core::NodeGraph& graph, uint32_t selectedNode) {
+        const core::NodeGraphNode* selected = graph.findNode(selectedNode);
+        if (selected && selected->type == "render3d") return selected->id;
+        auto portFeedsRender = [](const std::string& port) {
+            return port.rfind("geo", 0) == 0 || port.rfind("light", 0) == 0 ||
+                   port == "camera";
+        };
+        if (selected) {
+            for (const core::NodeGraphNode& render : graph.nodes) {
+                if (render.type != "render3d") continue;
+                for (const core::NodeGraphCable& cable : graph.cables) {
+                    if (cable.to == render.id && cable.from == selected->id &&
+                        portFeedsRender(cable.to_port))
+                        return render.id;
+                }
+                // Allow mesh/material/gltf selection to resolve through one geo3d hop.
+                for (const core::NodeGraphCable& first : graph.cables) {
+                    if (first.from != selected->id) continue;
+                    for (const core::NodeGraphCable& second : graph.cables) {
+                        if (second.from == first.to && second.to == render.id &&
+                            portFeedsRender(second.to_port))
+                            return render.id;
+                    }
+                }
+            }
+        }
+        for (const core::NodeGraphNode& node : graph.nodes)
+            if (node.type == "render3d") return node.id;
+        return 0;
+    }
+
+    void refreshNow() {
+        if (!compiledValid_ || compiled_.graph.nodes.empty()) {
+            image_ = QImage();
+            scene_ = render::Preview3DScene{};
+            graphDirty_ = false;
+            update();
+            return;
+        }
+        if (!graphDirty_ && !image_.isNull()) {
+            update();
+            return;
+        }
+        const int rw = std::max(240, width());
+        const int rh = std::max(135, height());
+        const double time = clock_.isValid() ? static_cast<double>(clock_.elapsed()) / 1000.0 : 0.0;
+        QImage image;
+        render::Preview3DScene scene;
+        ++version_;
+        if (render::renderScene3DPreview(compiled_, version_, time, time * 2.0, rw, rh,
+                                         preferredRenderNodeId_, image, scene)) {
+            image_ = std::move(image);
+            scene_ = std::move(scene);
+        } else {
+            image_ = QImage();
+            scene_ = render::Preview3DScene{};
+        }
+        graphDirty_ = false;
+        update();
+    }
+
+    void cameraBasis(SvVec3& pos, SvVec3& forward, SvVec3& right, SvVec3& up, float& aspect,
+                     float& tanHalf) const {
+        pos = {scene_.cameraPos[0], scene_.cameraPos[1], scene_.cameraPos[2]};
+        const SvVec3 target{scene_.cameraTarget[0], scene_.cameraTarget[1],
+                            scene_.cameraTarget[2]};
+        forward = svNormalize(svSub(target, pos));
+        if (svDot(forward, forward) < 1e-8f) forward = {0.0f, 0.0f, -1.0f};
+        right = svNormalize(svCross(forward, {0.0f, 1.0f, 0.0f}));
+        if (svDot(right, right) < 1e-8f)
+            right = svNormalize(svCross(forward, {0.0f, 0.0f, 1.0f}));
+        up = svCross(right, forward);
+        aspect = static_cast<float>(std::max(1, width())) /
+                 static_cast<float>(std::max(1, height()));
+        const float fov = std::clamp(scene_.fovDeg, 5.0f, 150.0f);
+        tanHalf = std::tan(fov * 0.5f * 0.01745329252f);
+    }
+
+    bool projectPoint(const SvVec3& world, QPointF& out, float& depth) const {
+        SvVec3 pos, forward, right, up;
+        float aspect = 1.0f, tanHalf = 1.0f;
+        cameraBasis(pos, forward, right, up, aspect, tanHalf);
+        const SvVec3 rel = svSub(world, pos);
+        depth = svDot(rel, forward);
+        if (depth <= 1e-4f) return false;
+        const float xv = svDot(rel, right);
+        const float yv = svDot(rel, up);
+        const float focal = 1.0f / std::max(tanHalf, 1e-4f);
+        const float ndcX = xv * focal / (aspect * depth);
+        const float ndcY = yv * focal / depth;
+        out = QPointF((ndcX * 0.5f + 0.5f) * width(), (0.5f - ndcY * 0.5f) * height());
+        return true;
+    }
+
+    float projectedRadius(const SvVec3& center, float radius, const SvVec3& pos,
+                          const SvVec3& forward, float tanHalf) const {
+        const float depth = svDot(svSub(center, pos), forward);
+        if (depth <= 1e-3f) return 0.0f;
+        const float focal = (height() * 0.5f) / std::max(tanHalf, 1e-4f);
+        return std::clamp(radius * focal / depth, 6.0f, static_cast<float>(width()) * 1.5f);
+    }
+
+    QString nodeLabel(uint32_t nodeId, const QString& fallback) const {
+        const auto it = labels_.find(nodeId);
+        return it != labels_.end() ? it->second : fallback;
+    }
+
+    uint32_t pickAt(const QPointF& pos) const {
+        if (!scene_.valid || width() <= 0 || height() <= 0) return 0;
+        SvVec3 camPos, forward, right, up;
+        float aspect = 1.0f, tanHalf = 1.0f;
+        cameraBasis(camPos, forward, right, up, aspect, tanHalf);
+        const float ndcX = static_cast<float>(pos.x() / width()) * 2.0f - 1.0f;
+        const float ndcY = 1.0f - static_cast<float>(pos.y() / height()) * 2.0f;
+        SvVec3 dir = svNormalize(svAdd(
+            svAdd(forward, svMul(right, ndcX * aspect * tanHalf)),
+            svMul(up, ndcY * tanHalf)));
+        float bestT = 1e30f;
+        uint32_t bestNode = 0;
+        for (const render::Preview3DObject& obj : scene_.objects) {
+            const SvVec3 center{obj.center[0], obj.center[1], obj.center[2]};
+            const SvVec3 oc = svSub(center, camPos);
+            const float tca = svDot(oc, dir);
+            float hitT = -1.0f;
+            if (tca > 0.0f) {
+                const float d2 = svDot(oc, oc) - tca * tca;
+                const float r = std::max(obj.radius, 0.05f);
+                if (d2 <= r * r) {
+                    const float thc = std::sqrt(std::max(0.0f, r * r - d2));
+                    hitT = tca - thc;
+                    if (hitT < 0.0f) hitT = tca;
+                }
+            }
+            if (hitT < 0.0f) {
+                QPointF screen;
+                float depth = 0.0f;
+                if (projectPoint(center, screen, depth)) {
+                    const float dx = static_cast<float>(screen.x() - pos.x());
+                    const float dy = static_cast<float>(screen.y() - pos.y());
+                    const float screenDist = std::sqrt(dx * dx + dy * dy);
+                    const float tolerance = obj.kind == 0 ? 9.0f : 14.0f;
+                    if (screenDist <= tolerance) hitT = tca > 0.0f ? tca : depth;
+                }
+            }
+            if (hitT >= 0.0f && hitT < bestT) {
+                bestT = hitT;
+                bestNode = obj.nodeId;
+            }
+        }
+        return bestNode;
+    }
+
+    void paintOverlay(QPainter& painter) {
+        SvVec3 camPos, forward, right, up;
+        float aspect = 1.0f, tanHalf = 1.0f;
+        cameraBasis(camPos, forward, right, up, aspect, tanHalf);
+        const float focal = (height() * 0.5f) / std::max(tanHalf, 1e-4f);
+        const QRect area = rect();
+        painter.setFont(QFont(QStringLiteral("Segoe UI"), 8));
+        for (const render::Preview3DObject& obj : scene_.objects) {
+            const SvVec3 center{obj.center[0], obj.center[1], obj.center[2]};
+            QPointF screen;
+            float depth = 0.0f;
+            if (!projectPoint(center, screen, depth)) continue;
+            if (screen.x() < -80 || screen.y() < -80 || screen.x() > width() + 80 ||
+                screen.y() > height() + 80)
+                continue;
+            const bool selected = selectedNode_ != 0 && obj.nodeId == selectedNode_;
+            const bool hovered = hoverNode_ != 0 && obj.nodeId == hoverNode_;
+            if (obj.kind == 0) {
+                if (!selected && !hovered) continue;
+                const float sr = projectedRadius(center, obj.radius, camPos, forward, tanHalf);
+                const QColor color = selected ? QColor("#FFD23D") : QColor("#80FFD2");
+                QPen pen(color, selected ? 1.8 : 1.2);
+                if (!selected) pen.setStyle(Qt::DashLine);
+                painter.setPen(pen);
+                painter.setBrush(Qt::NoBrush);
+                painter.drawEllipse(screen, sr, sr);
+                if (selected) {
+                    const QString label = nodeLabel(obj.nodeId, QStringLiteral("3D Object"));
+                    const QFontMetrics fm(painter.font());
+                    const int tw = fm.horizontalAdvance(label) + 10;
+                    const int th = fm.height() + 4;
+                    QRect chip(static_cast<int>(screen.x() - tw * 0.5),
+                               static_cast<int>(screen.y() - sr - th - 6), tw, th);
+                    chip.moveLeft(std::clamp(chip.left(), area.left() + 3, area.right() - tw - 3));
+                    chip.moveTop(std::clamp(chip.top(), area.top() + 3, area.bottom() - th - 3));
+                    painter.setPen(QPen(color, 1.0));
+                    painter.setBrush(QColor(16, 18, 20, 220));
+                    painter.drawRoundedRect(chip, 3, 3);
+                    painter.setPen(QColor("#F5F5F5"));
+                    painter.drawText(chip, Qt::AlignCenter, label);
+                }
+            } else if (obj.kind == 1) {
+                const QColor color = (selected || hovered) ? QColor("#FFE66B")
+                                                           : QColor(255, 210, 61, 190);
+                painter.setPen(QPen(color, selected ? 1.6 : 1.0));
+                painter.setBrush(selected ? QColor(255, 230, 107, 90) : Qt::NoBrush);
+                const float r = 5.5f;
+                QPolygonF diamond;
+                diamond << QPointF(screen.x(), screen.y() - r)
+                        << QPointF(screen.x() + r, screen.y())
+                        << QPointF(screen.x(), screen.y() + r)
+                        << QPointF(screen.x() - r, screen.y());
+                painter.drawPolygon(diamond);
+                if (selected) {
+                    const QString label = nodeLabel(obj.nodeId, QStringLiteral("3D Light"));
+                    const QFontMetrics fm(painter.font());
+                    const int tw = fm.horizontalAdvance(label) + 10;
+                    const int th = fm.height() + 4;
+                    QRect chip(static_cast<int>(screen.x() - tw * 0.5),
+                               static_cast<int>(screen.y() - 24), tw, th);
+                    chip.moveLeft(std::clamp(chip.left(), area.left() + 3, area.right() - tw - 3));
+                    chip.moveTop(std::clamp(chip.top(), area.top() + 3, area.bottom() - th - 3));
+                    painter.setPen(QPen(color, 1.0));
+                    painter.setBrush(QColor(16, 18, 20, 220));
+                    painter.drawRoundedRect(chip, 3, 3);
+                    painter.setPen(QColor("#F5F5F5"));
+                    painter.drawText(chip, Qt::AlignCenter, label);
+                }
+            } else {
+                const QColor color = (selected || hovered) ? QColor("#B7C2FF")
+                                                           : QColor(154, 167, 255, 190);
+                painter.setPen(QPen(color, selected ? 1.6 : 1.0));
+                painter.setBrush(selected ? QColor(154, 167, 255, 90) : Qt::NoBrush);
+                QPolygonF camIcon;
+                camIcon << QPointF(screen.x() - 6, screen.y() - 4)
+                        << QPointF(screen.x() + 2, screen.y() - 4)
+                        << QPointF(screen.x() + 7, screen.y() - 7)
+                        << QPointF(screen.x() + 7, screen.y() + 7)
+                        << QPointF(screen.x() + 2, screen.y() + 4)
+                        << QPointF(screen.x() - 6, screen.y() + 4);
+                painter.drawPolygon(camIcon);
+                if (selected) {
+                    const QString label = nodeLabel(obj.nodeId, QStringLiteral("3D Camera"));
+                    const QFontMetrics fm(painter.font());
+                    const int tw = fm.horizontalAdvance(label) + 10;
+                    const int th = fm.height() + 4;
+                    QRect chip(static_cast<int>(screen.x() - tw * 0.5),
+                               static_cast<int>(screen.y() - 26), tw, th);
+                    chip.moveLeft(std::clamp(chip.left(), area.left() + 3, area.right() - tw - 3));
+                    chip.moveTop(std::clamp(chip.top(), area.top() + 3, area.bottom() - th - 3));
+                    painter.setPen(QPen(color, 1.0));
+                    painter.setBrush(QColor(16, 18, 20, 220));
+                    painter.drawRoundedRect(chip, 3, 3);
+                    painter.setPen(QColor("#F5F5F5"));
+                    painter.drawText(chip, Qt::AlignCenter, label);
+                }
+            }
+        }
+        (void)focal;
+    }
+
+    QImage image_;
+    render::Preview3DScene scene_;
+    core::NodeGraph graph_;
+    core::CompiledGraph compiled_;
+    bool compiledValid_ = false;
+    bool graphDirty_ = true;
+    bool animated_ = false;
+    uint64_t version_ = 0;
+    uint32_t selectedNode_ = 0;
+    uint32_t preferredRenderNodeId_ = 0;
+    uint32_t hoverNode_ = 0;
+    std::unordered_map<uint32_t, QString> labels_;
+    QElapsedTimer clock_;
+    QTimer* refreshTimer_ = nullptr;
+    QTimer* animTimer_ = nullptr;
+    std::function<void(uint32_t)> onSelectNode_;
+};
+
+namespace {
+
+float editorJsonFloat(const core::json& params, const char* key, float fallback) {
+    const auto it = params.find(key);
+    return it != params.end() && it->is_number() ? it->get<float>() : fallback;
+}
+std::string editorJsonString(const core::json& params, const char* key, const char* fallback) {
+    const auto it = params.find(key);
+    return it != params.end() && it->is_string() ? it->get<std::string>() : std::string(fallback);
+}
+bool editorJsonBool(const core::json& params, const char* key, bool fallback) {
+    const auto it = params.find(key);
+    return it != params.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
+} // namespace
+
+/// Floating interactive editor opened by right-clicking a camera3d or light3d node. Shows
+/// the scene through the graph's render3d node and edits camera/light parameters live while
+/// dragging in the preview (orbit/pan/dolly for camera; move/aim/intensity for lights).
+class Scene3DEditorDialog : public QDialog {
+public:
+    enum class Mode { Camera, Light };
+    struct Callbacks {
+        std::function<core::json()> readParams;
+        std::function<void(const core::json&)> writeParams;
+        std::function<void(bool)> editGroup;
+        std::function<QImage(int, int, double, render::Preview3DScene&)> renderScene;
+    };
+
+    Scene3DEditorDialog(Mode mode, uint32_t nodeId, Callbacks callbacks, QWidget* parent = nullptr)
+        : QDialog(parent), mode_(mode), nodeId_(nodeId), cb_(std::move(callbacks)) {
+        setAttribute(Qt::WA_DeleteOnClose, true);
+        setModal(false);
+        setWindowTitle(mode == Mode::Camera ? QStringLiteral("3D Camera View")
+                                            : QStringLiteral("3D Light Editor"));
+        setMinimumSize(520, 430);
+        resize(660, 540);
+        ui::applyStoredStyle(this, QStringLiteral(
+            "QDialog{background:#141516;color:#D8D8D8;}"
+            "QDoubleSpinBox,QComboBox{background:#1B1C1D;color:#D8D8D8;"
+            "border:1px solid #343638;padding:2px 4px;}"
+            "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+            "padding:4px 10px;}"
+            "QPushButton:hover{background:#262829;}"
+            "QCheckBox{color:#D8D8D8;spacing:6px;}"));
+
+        params_ = readParams();
+        if (!params_.is_object()) params_ = core::json::object();
+
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(10, 10, 10, 10);
+        root->setSpacing(7);
+        auto* header = new QLabel(
+            mode == Mode::Camera ? QStringLiteral("CAMERA VIEW") : QStringLiteral("LIGHTING"),
+            this);
+        ui::applyStoredStyle(header,
+            QStringLiteral("color:#8E8E93;font-size:9px;font-weight:700;letter-spacing:1px;"));
+        root->addWidget(header);
+
+        preview_ = new PreviewCanvas(this);
+        root->addWidget(preview_, 1);
+
+        auto* hint = new QLabel(
+            mode == Mode::Camera
+                ? QStringLiteral("Drag: orbit around target  ?  Shift+drag: pan  ?  "
+                                 "Wheel: dolly")
+                : QStringLiteral("Drag: move light / aim directional  ?  Shift+drag: aim spot  ?  "
+                                 "Wheel: intensity (Ctrl: range)"),
+            this);
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:9px;"));
+        hint->setWordWrap(true);
+        root->addWidget(hint);
+
+        auto* form = new QFormLayout();
+        form->setLabelAlignment(Qt::AlignLeft);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setHorizontalSpacing(10);
+        form->setVerticalSpacing(5);
+        buildControls(form);
+        root->addLayout(form);
+
+        refreshTimer_ = new QTimer(this);
+        refreshTimer_->setSingleShot(true);
+        connect(refreshTimer_, &QTimer::timeout, this, [this] { refreshPreview(); });
+        clock_.start();
+        syncControls();
+        QTimer::singleShot(0, this, [this] { refreshPreview(); });
+    }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QDialog::showEvent(event);
+        scheduleRefresh(10);
+    }
+
+private:
+    class PreviewCanvas : public QWidget {
+    public:
+        explicit PreviewCanvas(Scene3DEditorDialog* owner) : QWidget(owner), owner_(owner) {
+            setMinimumHeight(260);
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            setAttribute(Qt::WA_OpaquePaintEvent, true);
+            setMouseTracking(true);
+            setCursor(Qt::CrossCursor);
+        }
+        void setScene(const QImage& image, const render::Preview3DScene& scene) {
+            image_ = image;
+            scene_ = scene;
+            update();
+        }
+        const QImage& image() const { return image_; }
+        const render::Preview3DScene& scene() const { return scene_; }
+
+    protected:
+        void paintEvent(QPaintEvent*) override {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            owner_->paintCanvas(painter, rect(), image_, scene_);
+        }
+        void resizeEvent(QResizeEvent* event) override {
+            QWidget::resizeEvent(event);
+            owner_->scheduleRefresh(35);
+        }
+        void mousePressEvent(QMouseEvent* event) override {
+            owner_->canvasPress(event->position(), event->button(), event->modifiers());
+            event->accept();
+        }
+        void mouseMoveEvent(QMouseEvent* event) override {
+            owner_->canvasMove(event->position());
+            event->accept();
+        }
+        void mouseReleaseEvent(QMouseEvent* event) override {
+            owner_->canvasRelease(event->button());
+            event->accept();
+        }
+        void wheelEvent(QWheelEvent* event) override {
+            owner_->canvasWheel(event->angleDelta().y(), event->modifiers());
+            event->accept();
+        }
+
+    private:
+        Scene3DEditorDialog* owner_ = nullptr;
+        QImage image_;
+        render::Preview3DScene scene_;
+    };
+
+    core::json readParams() const {
+        core::json params = cb_.readParams ? cb_.readParams() : core::json::object();
+        if (!params.is_object()) params = core::json::object();
+        return params;
+    }
+
+    void buildControls(QFormLayout* form) {
+        auto makeSpin = [this](double minV, double maxV, double step, int decimals,
+                               const QString& suffix = QString()) {
+            auto* spin = new QDoubleSpinBox(this);
+            spin->setRange(minV, maxV);
+            spin->setSingleStep(step);
+            spin->setDecimals(decimals);
+            if (!suffix.isEmpty()) spin->setSuffix(suffix);
+            spin->setKeyboardTracking(false);
+            return spin;
+        };
+        auto styleLabel = [](QLabel* label) {
+            ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
+        };
+        if (mode_ == Mode::Camera) {
+            auto* fovLabel = new QLabel(QStringLiteral("Field of View"), this);
+            styleLabel(fovLabel);
+            fovSpin_ = makeSpin(10.0, 120.0, 1.0, 1, QStringLiteral(" deg"));
+            connect(fovSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("fov", value); });
+            form->addRow(fovLabel, fovSpin_);
+
+            auto* nearLabel = new QLabel(QStringLiteral("Near Clip"), this);
+            styleLabel(nearLabel);
+            nearSpin_ = makeSpin(0.01, 5.0, 0.05, 2);
+            connect(nearSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("near_z", value); });
+            form->addRow(nearLabel, nearSpin_);
+
+            auto* farLabel = new QLabel(QStringLiteral("Far Clip"), this);
+            styleLabel(farLabel);
+            farSpin_ = makeSpin(1.0, 300.0, 1.0, 1);
+            connect(farSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("far_z", value); });
+            form->addRow(farLabel, farSpin_);
+
+            auto* reset = new QPushButton(QStringLiteral("Look at Origin"), this);
+            connect(reset, &QPushButton::clicked, this, [this] {
+                params_ = readParams();
+                params_["target_x"] = 0.0;
+                params_["target_y"] = 0.0;
+                params_["target_z"] = 0.0;
+                writeParams();
+                syncControls();
+            });
+            form->addRow(QString(), reset);
+        } else {
+            auto* typeLabel = new QLabel(QStringLiteral("Type"), this);
+            styleLabel(typeLabel);
+            typeCombo_ = new QComboBox(this);
+            typeCombo_->addItems({QStringLiteral("directional"), QStringLiteral("point"),
+                                  QStringLiteral("spot"), QStringLiteral("ambient")});
+            connect(typeCombo_, &QComboBox::currentTextChanged, this, [this](const QString& value) {
+                if (syncingControls_) return;
+                params_ = readParams();
+                params_["type"] = value.toStdString();
+                writeParams();
+                syncControls();
+            });
+            form->addRow(typeLabel, typeCombo_);
+
+            auto* intensityLabel = new QLabel(QStringLiteral("Intensity"), this);
+            styleLabel(intensityLabel);
+            intensitySpin_ = makeSpin(0.0, 8.0, 0.1, 2);
+            connect(intensitySpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("intensity", value); });
+            form->addRow(intensityLabel, intensitySpin_);
+
+            auto* rangeLabel = new QLabel(QStringLiteral("Range"), this);
+            styleLabel(rangeLabel);
+            rangeSpin_ = makeSpin(0.25, 40.0, 0.1, 2);
+            connect(rangeSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("range", value); });
+            form->addRow(rangeLabel, rangeSpin_);
+
+            auto* coneInnerLabel = new QLabel(QStringLiteral("Spot Inner"), this);
+            styleLabel(coneInnerLabel);
+            coneInnerSpin_ = makeSpin(1.0, 85.0, 1.0, 1, QStringLiteral(" deg"));
+            connect(coneInnerSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("cone_inner", value); });
+            form->addRow(coneInnerLabel, coneInnerSpin_);
+
+            auto* coneOuterLabel = new QLabel(QStringLiteral("Spot Outer"), this);
+            styleLabel(coneOuterLabel);
+            coneOuterSpin_ = makeSpin(2.0, 89.0, 1.0, 1, QStringLiteral(" deg"));
+            connect(coneOuterSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this](double value) { setParamNumber("cone_outer", value); });
+            form->addRow(coneOuterLabel, coneOuterSpin_);
+
+            shadowCheck_ = new QCheckBox(QStringLiteral("Cast Shadow"), this);
+            connect(shadowCheck_, &QCheckBox::toggled, this, [this](bool on) {
+                if (syncingControls_) return;
+                params_ = readParams();
+                params_["cast_shadow"] = on;
+                writeParams();
+            });
+            form->addRow(QString(), shadowCheck_);
+
+            auto* aim = new QPushButton(QStringLiteral("Aim at Origin"), this);
+            connect(aim, &QPushButton::clicked, this, [this] {
+                params_ = readParams();
+                const float px = editorJsonFloat(params_, "pos_x", 3.0f);
+                const float py = editorJsonFloat(params_, "pos_y", 4.0f);
+                const float pz = editorJsonFloat(params_, "pos_z", 4.0f);
+                const float len = std::sqrt(px * px + py * py + pz * pz);
+                if (len > 1e-4f) {
+                    params_["dir_x"] = static_cast<double>(-px / len);
+                    params_["dir_y"] = static_cast<double>(-py / len);
+                    params_["dir_z"] = static_cast<double>(-pz / len);
+                } else {
+                    params_["dir_x"] = 0.0;
+                    params_["dir_y"] = -1.0;
+                    params_["dir_z"] = 0.0;
+                }
+                writeParams();
+                syncControls();
+            });
+            aimButton_ = aim;
+            form->addRow(QString(), aim);
+        }
+    }
+
+    void setParamNumber(const char* key, double value) {
+        if (syncingControls_) return;
+        params_ = readParams();
+        params_[key] = value;
+        writeParams();
+    }
+
+    void writeParams() {
+        if (cb_.writeParams) cb_.writeParams(params_);
+        scheduleRefresh(30);
+    }
+
+    void scheduleRefresh(int ms) {
+        if (!refreshTimer_) return;
+        refreshTimer_->start(std::max(0, ms));
+    }
+
+    void syncControls() {
+        syncingControls_ = true;
+        if (mode_ == Mode::Camera) {
+            if (fovSpin_) fovSpin_->setValue(editorJsonFloat(params_, "fov", 45.0f));
+            if (nearSpin_) nearSpin_->setValue(editorJsonFloat(params_, "near_z", 0.1f));
+            if (farSpin_) farSpin_->setValue(editorJsonFloat(params_, "far_z", 100.0f));
+        } else {
+            const QString type = QString::fromStdString(
+                editorJsonString(params_, "type", "directional"));
+            if (typeCombo_) {
+                const int idx = typeCombo_->findText(type);
+                if (idx >= 0) typeCombo_->setCurrentIndex(idx);
+            }
+            if (intensitySpin_) intensitySpin_->setValue(editorJsonFloat(params_, "intensity", 1.6f));
+            if (rangeSpin_) rangeSpin_->setValue(editorJsonFloat(params_, "range", 12.0f));
+            if (coneInnerSpin_) coneInnerSpin_->setValue(editorJsonFloat(params_, "cone_inner", 24.0f));
+            if (coneOuterSpin_) coneOuterSpin_->setValue(editorJsonFloat(params_, "cone_outer", 40.0f));
+            if (shadowCheck_) shadowCheck_->setChecked(editorJsonBool(params_, "cast_shadow", true));
+            const bool positional = type == QStringLiteral("point") || type == QStringLiteral("spot");
+            const bool spot = type == QStringLiteral("spot");
+            if (rangeSpin_) rangeSpin_->setEnabled(positional);
+            if (coneInnerSpin_) coneInnerSpin_->setEnabled(spot);
+            if (coneOuterSpin_) coneOuterSpin_->setEnabled(spot);
+            if (aimButton_) aimButton_->setEnabled(type == QStringLiteral("directional") || spot);
+            if (shadowCheck_) shadowCheck_->setEnabled(type != QStringLiteral("ambient"));
+        }
+        syncingControls_ = false;
+    }
+
+    void refreshPreview() {
+        if (!isVisible() || !preview_ || !cb_.renderScene) return;
+        const int w = std::max(320, preview_->width());
+        const int h = std::max(180, preview_->height());
+        const double time = clock_.isValid() ? static_cast<double>(clock_.elapsed()) / 1000.0 : 0.0;
+        render::Preview3DScene scene;
+        QImage image = cb_.renderScene(w, h, time, scene);
+        preview_->setScene(image, scene);
+    }
+
+    static bool projectInRect(const core::json& params, const QRect& rect, const SvVec3& world,
+                              QPointF& out, float& depth) {
+        const SvVec3 pos{editorJsonFloat(params, "pos_x", 0.0f),
+                         editorJsonFloat(params, "pos_y", 0.0f),
+                         editorJsonFloat(params, "pos_z", 4.0f)};
+        const SvVec3 target{editorJsonFloat(params, "target_x", 0.0f),
+                            editorJsonFloat(params, "target_y", 0.0f),
+                            editorJsonFloat(params, "target_z", 0.0f)};
+        SvVec3 forward = svNormalize(svSub(target, pos));
+        if (svDot(forward, forward) < 1e-8f) forward = {0.0f, 0.0f, -1.0f};
+        SvVec3 right = svNormalize(svCross(forward, {0.0f, 1.0f, 0.0f}));
+        if (svDot(right, right) < 1e-8f)
+            right = svNormalize(svCross(forward, {0.0f, 0.0f, 1.0f}));
+        const SvVec3 up = svCross(right, forward);
+        const float fov = std::clamp(editorJsonFloat(params, "fov", 45.0f), 5.0f, 150.0f);
+        const float tanHalf = std::tan(fov * 0.5f * 0.01745329252f);
+        const float aspect = static_cast<float>(std::max(1, rect.width())) /
+                             static_cast<float>(std::max(1, rect.height()));
+        const SvVec3 rel = svSub(world, pos);
+        depth = svDot(rel, forward);
+        if (depth <= 1e-4f) return false;
+        const float focal = 1.0f / std::max(tanHalf, 1e-4f);
+        const float ndcX = svDot(rel, right) * focal / (aspect * depth);
+        const float ndcY = svDot(rel, up) * focal / depth;
+        out = QPointF(rect.left() + (ndcX * 0.5f + 0.5f) * rect.width(),
+                      rect.top() + (0.5f - ndcY * 0.5f) * rect.height());
+        return true;
+    }
+
+    void paintCanvas(QPainter& painter, const QRect& area, const QImage& image,
+                     const render::Preview3DScene& scene) {
+        painter.fillRect(area, QColor("#0B0C0E"));
+        if (!image.isNull()) {
+            painter.drawImage(area, image);
+        } else {
+            painter.setPen(QColor("#6E6E73"));
+            painter.drawText(area, Qt::AlignCenter, QStringLiteral("No 3D Render output"));
+        }
+        if (mode_ == Mode::Camera) {
+            painter.setPen(QPen(QColor(255, 255, 255, 28), 1.0));
+            for (int i = 1; i <= 2; ++i) {
+                const int x = area.left() + area.width() * i / 3;
+                const int y = area.top() + area.height() * i / 3;
+                painter.drawLine(x, area.top(), x, area.bottom());
+                painter.drawLine(area.left(), y, area.right(), y);
+            }
+            const SvVec3 target{editorJsonFloat(params_, "target_x", 0.0f),
+                                editorJsonFloat(params_, "target_y", 0.0f),
+                                editorJsonFloat(params_, "target_z", 0.0f)};
+            QPointF pt;
+            float depth = 0.0f;
+            if (projectInRect(params_, area, target, pt, depth)) {
+                painter.setPen(QPen(QColor("#FFD23D"), 1.4));
+                painter.drawLine(QPointF(pt.x() - 7, pt.y()), QPointF(pt.x() + 7, pt.y()));
+                painter.drawLine(QPointF(pt.x(), pt.y() - 7), QPointF(pt.x(), pt.y() + 7));
+                painter.drawEllipse(pt, 4.0, 4.0);
+            }
+        } else {
+            const std::string type = editorJsonString(params_, "type", "directional");
+            const SvVec3 pos{editorJsonFloat(params_, "pos_x", 3.0f),
+                             editorJsonFloat(params_, "pos_y", 4.0f),
+                             editorJsonFloat(params_, "pos_z", 4.0f)};
+            SvVec3 dir = svNormalize({editorJsonFloat(params_, "dir_x", -0.35f),
+                                      editorJsonFloat(params_, "dir_y", -1.0f),
+                                      editorJsonFloat(params_, "dir_z", -0.45f)});
+            if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+            SvVec3 start = pos;
+            QPointF startPt, endPt;
+            float depth = 0.0f;
+            bool startOk = projectInRect(params_, area, start, startPt, depth);
+            if (!startOk || !area.adjusted(-20, -20, 20, 20).contains(startPt.toPoint())) {
+                start = {0.0f, 0.0f, 0.0f};
+                startOk = projectInRect(params_, area, start, startPt, depth);
+            }
+            const SvVec3 end = svAdd(start, svMul(dir, type == "point" ? 0.8f : 1.8f));
+            if (startOk && projectInRect(params_, area, end, endPt, depth)) {
+                painter.setPen(QPen(QColor("#FFE66B"), 1.6));
+                painter.drawLine(startPt, endPt);
+                const QLineF line(startPt, endPt);
+                if (line.length() > 4.0) {
+                    const double angle = std::atan2(line.dy(), line.dx());
+                    for (double a : {-0.5, 0.5}) {
+                        const QPointF tip(endPt.x() - 9.0 * std::cos(angle + a),
+                                          endPt.y() - 9.0 * std::sin(angle + a));
+                        painter.drawLine(endPt, tip);
+                    }
+                }
+                painter.setBrush(QColor(255, 230, 107, 110));
+                QPolygonF diamond;
+                diamond << QPointF(startPt.x(), startPt.y() - 7)
+                        << QPointF(startPt.x() + 7, startPt.y())
+                        << QPointF(startPt.x(), startPt.y() + 7)
+                        << QPointF(startPt.x() - 7, startPt.y());
+                painter.drawPolygon(diamond);
+            }
+        }
+        (void)scene;
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor("#2A2C2E"), 1.0));
+        painter.drawRect(area.adjusted(0, 0, -1, -1));
+    }
+
+    void canvasPress(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
+        if (button != Qt::LeftButton) return;
+        params_ = readParams();
+        dragStart_ = pos;
+        dragBase_ = params_;
+        panning_ = modifiers.testFlag(Qt::ShiftModifier);
+        dragging_ = true;
+        if (cb_.editGroup) cb_.editGroup(true);
+    }
+
+    void canvasMove(const QPointF& pos) {
+        if (!dragging_) return;
+        const float dx = static_cast<float>(pos.x() - dragStart_.x());
+        const float dy = static_cast<float>(pos.y() - dragStart_.y());
+        core::json q = dragBase_;
+        if (mode_ == Mode::Camera) {
+            SvVec3 posV{editorJsonFloat(q, "pos_x", 0.0f), editorJsonFloat(q, "pos_y", 0.0f),
+                        editorJsonFloat(q, "pos_z", 4.0f)};
+            SvVec3 targetV{editorJsonFloat(q, "target_x", 0.0f),
+                           editorJsonFloat(q, "target_y", 0.0f),
+                           editorJsonFloat(q, "target_z", 0.0f)};
+            if (panning_) {
+                SvVec3 forward = svNormalize(svSub(targetV, posV));
+                if (svDot(forward, forward) < 1e-8f) forward = {0.0f, 0.0f, -1.0f};
+                SvVec3 right = svNormalize(svCross(forward, {0.0f, 1.0f, 0.0f}));
+                if (svDot(right, right) < 1e-8f)
+                    right = svNormalize(svCross(forward, {0.0f, 0.0f, 1.0f}));
+                const SvVec3 up = svCross(right, forward);
+                const float dist = std::max(0.2f, std::sqrt(svDot(svSub(targetV, posV),
+                                                                  svSub(targetV, posV))));
+                const float scale = dist * 0.0025f;
+                const SvVec3 delta = svAdd(svMul(right, -dx * scale), svMul(up, dy * scale));
+                posV = svAdd(posV, delta);
+                targetV = svAdd(targetV, delta);
+            } else {
+                SvVec3 offset = svSub(posV, targetV);
+                float radius = std::sqrt(svDot(offset, offset));
+                if (radius < 0.2f) {
+                    radius = 0.2f;
+                    offset = {0.0f, 0.0f, radius};
+                }
+                float yaw = std::atan2(offset.x, offset.z);
+                float pitch = std::asin(std::clamp(offset.y / radius, -1.0f, 1.0f));
+                yaw -= dx * 0.008f;
+                pitch = std::clamp(pitch + dy * 0.008f, -1.45f, 1.45f);
+                posV = svAdd(targetV, {radius * std::sin(yaw) * std::cos(pitch),
+                                       radius * std::sin(pitch),
+                                       radius * std::cos(yaw) * std::cos(pitch)});
+            }
+            q["pos_x"] = static_cast<double>(posV.x);
+            q["pos_y"] = static_cast<double>(posV.y);
+            q["pos_z"] = static_cast<double>(posV.z);
+            q["target_x"] = static_cast<double>(targetV.x);
+            q["target_y"] = static_cast<double>(targetV.y);
+            q["target_z"] = static_cast<double>(targetV.z);
+        } else {
+            const std::string type = editorJsonString(q, "type", "directional");
+            SvVec3 posV{editorJsonFloat(q, "pos_x", 3.0f), editorJsonFloat(q, "pos_y", 4.0f),
+                        editorJsonFloat(q, "pos_z", 4.0f)};
+            SvVec3 dir{editorJsonFloat(q, "dir_x", -0.35f),
+                       editorJsonFloat(q, "dir_y", -1.0f),
+                       editorJsonFloat(q, "dir_z", -0.45f)};
+            dir = svNormalize(dir);
+            if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+            const bool aimDirection = type == "directional" || (type == "spot" && panning_);
+            if (aimDirection) {
+                float yaw = std::atan2(dir.x, dir.z);
+                float pitch = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
+                yaw -= dx * 0.008f;
+                pitch = std::clamp(pitch + dy * 0.008f, -1.5f, 1.5f);
+                dir = {std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+                       std::cos(yaw) * std::cos(pitch)};
+                q["dir_x"] = static_cast<double>(dir.x);
+                q["dir_y"] = static_cast<double>(dir.y);
+                q["dir_z"] = static_cast<double>(dir.z);
+            } else if (type == "point" || type == "spot") {
+                float radius = std::sqrt(svDot(posV, posV));
+                if (radius < 0.5f) {
+                    radius = 0.5f;
+                    posV = {0.0f, radius, 0.0f};
+                }
+                float yaw = std::atan2(posV.x, posV.z);
+                float pitch = std::asin(std::clamp(posV.y / radius, -1.0f, 1.0f));
+                yaw -= dx * 0.008f;
+                pitch = std::clamp(pitch + dy * 0.008f, -1.45f, 1.45f);
+                posV = {radius * std::sin(yaw) * std::cos(pitch), radius * std::sin(pitch),
+                        radius * std::cos(yaw) * std::cos(pitch)};
+                q["pos_x"] = static_cast<double>(posV.x);
+                q["pos_y"] = static_cast<double>(posV.y);
+                q["pos_z"] = static_cast<double>(posV.z);
+                if (type == "spot") {
+                    const float len = std::max(0.001f, radius);
+                    q["dir_x"] = static_cast<double>(-posV.x / len);
+                    q["dir_y"] = static_cast<double>(-posV.y / len);
+                    q["dir_z"] = static_cast<double>(-posV.z / len);
+                }
+            }
+        }
+        params_ = std::move(q);
+        if (cb_.writeParams) cb_.writeParams(params_);
+        scheduleRefresh(25);
+    }
+
+    void canvasRelease(Qt::MouseButton button) {
+        if (button != Qt::LeftButton || !dragging_) return;
+        dragging_ = false;
+        if (cb_.editGroup) cb_.editGroup(false);
+        scheduleRefresh(0);
+    }
+
+    void canvasWheel(int deltaY, Qt::KeyboardModifiers modifiers) {
+        if (deltaY == 0) return;
+        params_ = readParams();
+        const float steps = static_cast<float>(deltaY) / 120.0f;
+        if (mode_ == Mode::Camera) {
+            SvVec3 posV{editorJsonFloat(params_, "pos_x", 0.0f),
+                        editorJsonFloat(params_, "pos_y", 0.0f),
+                        editorJsonFloat(params_, "pos_z", 4.0f)};
+            const SvVec3 targetV{editorJsonFloat(params_, "target_x", 0.0f),
+                                 editorJsonFloat(params_, "target_y", 0.0f),
+                                 editorJsonFloat(params_, "target_z", 0.0f)};
+            SvVec3 offset = svSub(posV, targetV);
+            float radius = std::sqrt(svDot(offset, offset));
+            if (radius < 0.2f) {
+                radius = 0.2f;
+                offset = {0.0f, 0.0f, radius};
+            }
+            radius = std::clamp(radius * std::exp(-steps * 0.12f), 0.2f, 100.0f);
+            const SvVec3 dir = svNormalize(offset);
+            posV = svAdd(targetV, svMul(dir, radius));
+            params_["pos_x"] = static_cast<double>(posV.x);
+            params_["pos_y"] = static_cast<double>(posV.y);
+            params_["pos_z"] = static_cast<double>(posV.z);
+        } else {
+            if (modifiers.testFlag(Qt::ControlModifier)) {
+                const float range = std::clamp(
+                    editorJsonFloat(params_, "range", 12.0f) + steps * 0.6f, 0.25f, 40.0f);
+                params_["range"] = static_cast<double>(range);
+            } else {
+                const float intensity = std::clamp(
+                    editorJsonFloat(params_, "intensity", 1.6f) + steps * 0.15f, 0.0f, 8.0f);
+                params_["intensity"] = static_cast<double>(intensity);
+            }
+        }
+        if (cb_.editGroup) cb_.editGroup(true);
+        if (cb_.writeParams) cb_.writeParams(params_);
+        if (cb_.editGroup) cb_.editGroup(false);
+        syncControls();
+        scheduleRefresh(0);
+    }
+
+    Mode mode_;
+    uint32_t nodeId_ = 0;
+    Callbacks cb_;
+    core::json params_;
+    PreviewCanvas* preview_ = nullptr;
+    QTimer* refreshTimer_ = nullptr;
+    QElapsedTimer clock_;
+    bool hasClock_ = false;
+    bool dragging_ = false;
+    bool panning_ = false;
+    QPointF dragStart_;
+    core::json dragBase_;
+    bool syncingControls_ = false;
+    QDoubleSpinBox* fovSpin_ = nullptr;
+    QDoubleSpinBox* nearSpin_ = nullptr;
+    QDoubleSpinBox* farSpin_ = nullptr;
+    QComboBox* typeCombo_ = nullptr;
+    QDoubleSpinBox* intensitySpin_ = nullptr;
+    QDoubleSpinBox* rangeSpin_ = nullptr;
+    QDoubleSpinBox* coneInnerSpin_ = nullptr;
+    QDoubleSpinBox* coneOuterSpin_ = nullptr;
+    QCheckBox* shadowCheck_ = nullptr;
+    QPushButton* aimButton_ = nullptr;
 };
 
 namespace {
@@ -6773,6 +7840,29 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
             }
         });
     }
+    // Test hooks: open the interactive camera/light editor on the first matching node.
+    if (qEnvironmentVariableIsSet("RONA_NODES_CAMERA_EDITOR")) {
+        QTimer::singleShot(700, this, [this] {
+            if (!canvas_) return;
+            for (const core::NodeGraphNode& node : canvas_->activeGraph().nodes) {
+                if (node.type == "camera3d") {
+                    openCamera3DEditor(node.id);
+                    break;
+                }
+            }
+        });
+    }
+    if (qEnvironmentVariableIsSet("RONA_NODES_LIGHT_EDITOR")) {
+        QTimer::singleShot(700, this, [this] {
+            if (!canvas_) return;
+            for (const core::NodeGraphNode& node : canvas_->activeGraph().nodes) {
+                if (node.type == "light3d") {
+                    openLight3DEditor(node.id);
+                    break;
+                }
+            }
+        });
+    }
 
     // Test hook: open the search palette with a query already typed in, so filtering
     // can be checked without clicking. RONA_NODES_PALETTE="blu".
@@ -6785,23 +7875,70 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
 
     auto* side = new QWidget(this);
     side->setObjectName(QStringLiteral("nodeSide"));
-    side->setFixedWidth(270);
+    side->setFixedWidth(300);
     auto* sideLayout = new QVBoxLayout(side);
     sideLayout->setContentsMargins(4, 4, 4, 4);
-    nodeTitle_ = new QLabel(QStringLiteral("Select a node"), side);
-    ui::applyStoredStyle(nodeTitle_, 
+    sideLayout->setSpacing(5);
+
+    auto sectionStyle = QStringLiteral(
+        "color:#8E8E93;font-size:9px;font-weight:700;letter-spacing:1px;");
+
+    // Section 1: interactive Scene Viewport (renders the graph's render3d node and lets
+    // the user click objects/lights/camera to select the matching node).
+    auto* viewportHeader = new QLabel(QStringLiteral("SCENE VIEWPORT"), side);
+    ui::applyStoredStyle(viewportHeader, sectionStyle);
+    sideLayout->addWidget(viewportHeader);
+    sceneViewport_ = new SceneViewportWidget(side);
+    sceneViewport_->setOnSelectNode([this](uint32_t nodeId) {
+        if (canvas_ && nodeId != 0) canvas_->selectNode(nodeId);
+    });
+    sideLayout->addWidget(sceneViewport_);
+    auto* viewportHint = new QLabel(
+        QStringLiteral("Click an object, light or camera to select its node"), side);
+    ui::applyStoredStyle(viewportHint, QStringLiteral("color:#6E6E73;font-size:9px;"));
+    viewportHint->setWordWrap(true);
+    sideLayout->addWidget(viewportHint);
+
+    auto* sectionLine = new QFrame(side);
+    sectionLine->setFrameShape(QFrame::HLine);
+    sectionLine->setFixedHeight(1);
+    ui::applyStoredStyle(sectionLine, QStringLiteral("background:#2A2C2E;border:none;"));
+    sideLayout->addWidget(sectionLine);
+
+    // Section 2: node properties (existing parameter inspector), scrollable so long 3D
+    // material/light panels stay reachable below the viewport.
+    auto* propsHeader = new QLabel(QStringLiteral("PROPERTIES"), side);
+    ui::applyStoredStyle(propsHeader, sectionStyle);
+    sideLayout->addWidget(propsHeader);
+    auto* propsScroll = new QScrollArea(side);
+    propsScroll->setWidgetResizable(true);
+    propsScroll->setFrameShape(QFrame::NoFrame);
+    propsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ui::applyStoredStyle(propsScroll,
+        QStringLiteral("QScrollArea{background:transparent;border:none;}"));
+    auto* propsContent = new QWidget(propsScroll);
+    propsContent->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* propsLayout = new QVBoxLayout(propsContent);
+    propsLayout->setContentsMargins(0, 0, 0, 0);
+    propsLayout->setSpacing(4);
+    nodeTitle_ = new QLabel(QStringLiteral("Select a node"), propsContent);
+    ui::applyStoredStyle(nodeTitle_,
         QStringLiteral("color:#D8D8D8;font-size:12px;font-weight:600;"));
-    sideLayout->addWidget(nodeTitle_);
+    propsLayout->addWidget(nodeTitle_);
     paramForm_ = new QFormLayout();
     paramForm_->setLabelAlignment(Qt::AlignLeft);
     paramForm_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    sideLayout->addLayout(paramForm_);
-    sideLayout->addStretch();
+    propsLayout->addLayout(paramForm_);
+    propsLayout->addStretch();
+    propsScroll->setWidget(propsContent);
+    sideLayout->addWidget(propsScroll, 1);
     body->addWidget(side);
     root->addLayout(body, 1);
 
     canvas_->setOnChanged([this] {
         recordHistory();
+        if (sceneViewport_)
+            sceneViewport_->setSceneGraph(canvas_->rootGraph(), canvas_->selectedId());
         if (onChanged_) onChanged_(canvas_->rootGraph());
     });
     canvas_->setOnEditGroup([this](bool begin) {
@@ -6812,6 +7949,12 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     canvas_->setOnAddNode(
         [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); });
     canvas_->setOnOpenPalette([this](const QPointF& pos) { openPalette(pos, QString()); });
+    canvas_->setOnOpen3DEditor([this](const std::string& type, uint32_t nodeId) {
+        if (type == "camera3d")
+            openCamera3DEditor(nodeId);
+        else if (type == "light3d")
+            openLight3DEditor(nodeId);
+    });
 
     // Tab as a window shortcut: Qt routes plain Tab to focus navigation before the
     // canvas ever sees the key, so the palette opener has to live at shortcut level.
@@ -7393,6 +8536,108 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     }
 }
 
+void NodeEditorWindow::openCamera3DEditor(uint32_t nodeId) {
+    if (!canvas_) return;
+    if (camera3dEditor_) camera3dEditor_->close();
+    Scene3DEditorDialog::Callbacks cb;
+    cb.readParams = [this, nodeId]() -> core::json {
+        if (!canvas_) return core::json::object();
+        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId))
+            return node->params;
+        return core::json::object();
+    };
+    cb.writeParams = [this, nodeId](const core::json& params) {
+        if (!canvas_) return;
+        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId)) {
+            node->params = params;
+            canvas_->notify();
+        }
+    };
+    cb.editGroup = [this](bool begin) {
+        if (begin) beginHistoryGroup();
+        else endHistoryGroup();
+    };
+    cb.renderScene = [this, nodeId](int w, int h, double time,
+                                    render::Preview3DScene& scene) -> QImage {
+        if (!canvas_) return QImage();
+        const core::NodeGraph graph = canvas_->rootGraph();
+        core::CompiledGraph compiled;
+        std::string error;
+        if (!core::compileNodeGraph(graph, compiled, &error)) return QImage();
+        uint32_t preferred = 0;
+        for (const core::NodeGraphCable& cable : graph.cables) {
+            if (cable.from != nodeId) continue;
+            const core::NodeGraphNode* target = graph.findNode(cable.to);
+            if (target && target->type == "render3d") {
+                preferred = target->id;
+                break;
+            }
+        }
+        QImage image;
+        scene = render::Preview3DScene{};
+        if (!render::renderScene3DPreview(compiled, ++scenePreviewVersion_, time, time * 2.0,
+                                          w, h, preferred, image, scene))
+            return QImage();
+        return image;
+    };
+    auto* dialog = new Scene3DEditorDialog(Scene3DEditorDialog::Mode::Camera, nodeId,
+                                           std::move(cb), this);
+    camera3dEditor_ = dialog;
+    connect(dialog, &QDialog::finished, this, [this] { refreshNodePanel(); });
+    dialog->show();
+}
+
+void NodeEditorWindow::openLight3DEditor(uint32_t nodeId) {
+    if (!canvas_) return;
+    if (light3dEditor_) light3dEditor_->close();
+    Scene3DEditorDialog::Callbacks cb;
+    cb.readParams = [this, nodeId]() -> core::json {
+        if (!canvas_) return core::json::object();
+        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId))
+            return node->params;
+        return core::json::object();
+    };
+    cb.writeParams = [this, nodeId](const core::json& params) {
+        if (!canvas_) return;
+        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId)) {
+            node->params = params;
+            canvas_->notify();
+        }
+    };
+    cb.editGroup = [this](bool begin) {
+        if (begin) beginHistoryGroup();
+        else endHistoryGroup();
+    };
+    cb.renderScene = [this, nodeId](int w, int h, double time,
+                                    render::Preview3DScene& scene) -> QImage {
+        if (!canvas_) return QImage();
+        const core::NodeGraph graph = canvas_->rootGraph();
+        core::CompiledGraph compiled;
+        std::string error;
+        if (!core::compileNodeGraph(graph, compiled, &error)) return QImage();
+        uint32_t preferred = 0;
+        for (const core::NodeGraphCable& cable : graph.cables) {
+            if (cable.from != nodeId) continue;
+            const core::NodeGraphNode* target = graph.findNode(cable.to);
+            if (target && target->type == "render3d") {
+                preferred = target->id;
+                break;
+            }
+        }
+        QImage image;
+        scene = render::Preview3DScene{};
+        if (!render::renderScene3DPreview(compiled, ++scenePreviewVersion_, time, time * 2.0,
+                                          w, h, preferred, image, scene))
+            return QImage();
+        return image;
+    };
+    auto* dialog = new Scene3DEditorDialog(Scene3DEditorDialog::Mode::Light, nodeId,
+                                           std::move(cb), this);
+    light3dEditor_ = dialog;
+    connect(dialog, &QDialog::finished, this, [this] { refreshNodePanel(); });
+    dialog->show();
+}
+
 void NodeEditorWindow::setOnChanged(ChangeCallback callback) {
     onChanged_ = std::move(callback);
 }
@@ -7948,6 +9193,8 @@ void NodeEditorWindow::deleteSelected() {
 }
 
 void NodeEditorWindow::refreshNodePanel() {
+    if (sceneViewport_ && canvas_)
+        sceneViewport_->setSceneGraph(canvas_->rootGraph(), canvas_->selectedId());
     while (QLayoutItem* item = paramForm_->takeAt(0)) {
         if (QWidget* widget = item->widget()) widget->deleteLater();
         delete item;
