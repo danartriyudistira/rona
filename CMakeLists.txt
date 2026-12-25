@@ -363,6 +363,7 @@ add_library(rona-core STATIC
     src/rona/platform/perf_metrics.cpp
     src/rona/domain/types.cpp
     src/rona/domain/model.cpp
+    src/rona/domain/undo_snapshot.cpp
     src/rona/domain/clip_graph.cpp
     src/rona/domain/dashboard.cpp
     src/rona/domain/resolume_osc.cpp

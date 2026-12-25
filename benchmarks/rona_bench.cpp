@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
+#include <unordered_set>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "rona/domain/model.h"
+#include "rona/domain/undo_snapshot.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/transform.h"
 #include "rona/project/project.h"
@@ -434,6 +437,42 @@ int main(int argc, char** argv) {
         (void)snapshotCount;
         std::printf("MEASURE clipgraph_v3_snapshot40 json_bytes_est=%zu\n",
                     encoded.size() * 40);
+        std::fflush(stdout);
+
+        size_t sharedHistoryBytes = 0;
+        results.push_back(measure("core.undo_shared_edit40", "core",
+                                  "40 shared undo snapshots", 5, [&] {
+            rona::core::UndoSnapshot baseline = rona::core::UndoSnapshot::capture(comp);
+            rona::core::Composition live = comp;
+            std::deque<rona::core::UndoSnapshot> history;
+            for (int i = 0; i < 40; ++i) {
+                if (live.layers.empty() || live.layers[0].clips.empty() ||
+                    !live.layers[0].clips[0])
+                    break;
+                live.layers[0].clips[0]->name = "Edit " + std::to_string(i);
+                const rona::core::UndoSnapshot* previous =
+                    history.empty() ? &baseline : &history.back();
+                history.push_back(rona::core::UndoSnapshot::capture(live, previous));
+                if (history.size() > 40) history.pop_front();
+            }
+            std::unordered_set<const rona::core::Clip*> seen;
+            std::vector<const rona::core::Clip*> ptrs;
+            size_t total = baseline.metadataBytes();
+            auto addSnapshot = [&](const rona::core::UndoSnapshot& snap) {
+                total += snap.metadataBytes();
+                ptrs.clear();
+                snap.collectClipPointers(ptrs);
+                for (const rona::core::Clip* clip : ptrs)
+                    if (seen.insert(clip).second)
+                        total += rona::core::estimateClipBytes(*clip);
+            };
+            addSnapshot(baseline);
+            for (const auto& snap : history) addSnapshot(snap);
+            sharedHistoryBytes = total;
+        }));
+        std::printf("MEASURE undo_shared_edit40 history_bytes=%zu "
+                    "naive_copy_bytes_est=%zu\n",
+                    sharedHistoryBytes, encoded.size() * 41);
         std::fflush(stdout);
 
         results.push_back(measure("core.clipgraph_v3_sync_8x16", "core",

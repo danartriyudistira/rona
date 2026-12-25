@@ -18,6 +18,7 @@
 #include "rona/ui/clip_cell.h"
 #include "nodes/modules/midi/midi_clip_tools.h"
 #include "rona/domain/model.h"
+#include "rona/domain/undo_snapshot.h"
 #include "nodes/core/node_graph.h"
 #include "rona/domain/tempo.h"
 #include "rona/domain/transform.h"
@@ -390,18 +391,20 @@ private:
     /// Undo/redo: snapshots of the document plus the playback mapping. The editor commits a
     /// snapshot when a gesture ends (mouse release) and on a timer, so a drag is one step.
     struct UndoState {
-        core::Composition comp;
+        core::UndoSnapshot snapshot;
         std::vector<render::LayerRuntime> layers;
         std::optional<std::pair<int, int>> lastCell;
         int selectedLayer = -1;
         int selectedColumn = -1;
     };
-    UndoState captureUndoState();
+    UndoState captureUndoState(const core::UndoSnapshot* previous = nullptr);
     void commitUndo(bool force = false, bool pollOnly = false);
     void resetUndoHistory();
     void undo();
     void redo();
     void restoreUndoState(const UndoState& state);
+    void trimUndoHistory();
+    size_t undoHistoryBytes() const;
     void updateUndoActions();
     /// Keeps an internally probed value (media duration) out of the undo history: it is not a
     /// user edit, so the baseline copy absorbs it without pushing a snapshot.
@@ -409,7 +412,6 @@ private:
     /// Drops per-clip runtime/UI state when the clip is deleted or replaced, so long
     /// sessions cannot accumulate entries for ids that no longer exist.
     void forgetClipState(uint64_t clipId);
-    static bool sameStructure(const core::Composition& a, const core::Composition& b);
     void keyPressEvent(QKeyEvent* event) override;
     void openProject();
     void resetProject();

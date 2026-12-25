@@ -338,8 +338,10 @@ Windows 11 Pro, build Release `4a2727a` + benchmark tambahan.
 |---|---:|
 | JSON Composition (128 clip graph v3 + MIDI + clip instrument) | 706 KB (5.5 KB/clip) |
 | JSON roundtrip 8x16 | 56-68 ms |
-| Copy 40 undo snapshot (benchmark) | 292-355 ms (~7-9 ms/snapshot) |
-| Estimasi JSON 40 snapshot | ~28 MB |
+| Copy 40 undo snapshot penuh (baseline benchmark) | 292-426 ms (~7-11 ms/snapshot) |
+| Estimasi JSON 40 snapshot penuh | ~28-29 MB |
+| Undo snapshot structural sharing, 40 edit berurutan | 96 ms total (~2.4 ms/edit) |
+| Estimasi memori history 40 edit (unik) | 3.6 MB (~8x lebih kecil) |
 | `syncClipGraphFromClip` 1 pass 128 clip | ~10 ms |
 | Save + load project 8x16 (media kecil) | 152-163 ms |
 | Ukuran `.rona` terkompresi 8x16 | 43-54 KB |
@@ -350,10 +352,21 @@ Temuan & tindakan:
   baseline; undo/redo juga memindahkan snapshot, bukan menyalin ulang.
 - `syncConvertedClipGraphsLocked` tidak lagi menyinkronkan graph v3 (canonical) saat
   autosave/save; hanya graph legacy v2/wrapper.
-- Snapshot undo tetap menjadi risiko RAM pada project besar; pantau sebelum Layer Graph.
-  Jika perlu, mitigasi berikutnya adalah shared immutable ClipGraph atau batas undo adaptif.
-  **Backlog wajib sebelum tahap lanjutan (Layer Graph): mitigasi RAM undo snapshot dan
-  ukur ulang setelah perbaikan.**
+- **Mitigasi RAM undo snapshot (selesai):**
+  - Snapshot undo/redo memakai structural sharing (`core::UndoSnapshot`,
+    `src/rona/domain/undo_snapshot.{h,cpp}`): metadata Composition disalin, sedangkan tiap
+    clip disimpan sebagai `shared_ptr<const Clip>` immutable. Snapshot berikutnya memakai
+    ulang pointer clip yang tidak berubah, jadi satu edit hanya menyalin clip yang berubah
+    (bukan seluruh dokumen).
+  - Anggaran RAM adaptif di `MainWindow::trimUndoHistory()`: maksimal 40 langkah dan
+    64 MB estimasi unik (metadata + clip unik lintas snapshot undo/redo). Entri tertua
+    dibuang lebih dulu; minimal satu langkah undo selalu dipertahankan.
+  - Hasil ukur ulang 8x16 (128 clip ClipGraph v3, 40 edit berurutan): capture 40 snapshot
+    96 ms (vs 426 ms untuk 40 salinan penuh), estimasi memori history 3.6 MB vs 29.0 MB
+    salinan penuh (~8x lebih kecil). Benchmark: `core.undo_shared_edit40` vs
+    `core.clipgraph_v3_snapshot40`.
+  - Test: `undo snapshot shares unchanged clips and materializes edits` (pointer sharing,
+    materialize, absorb media duration, structural change, deck clips).
 
 ### Live benchmark `rona-complete-av-demo.rona`
 

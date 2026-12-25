@@ -9,6 +9,7 @@
 #include "rona/domain/gain.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "rona/domain/model.h"
+#include "rona/domain/undo_snapshot.h"
 #include "rona/domain/platform_sources.h"
 #include "rona/project/code_document.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
@@ -38,6 +39,74 @@
 #include "rona/engine/mix_state.h"
 
 using namespace rona::core;
+
+TEST_CASE("undo snapshot shares unchanged clips and materializes edits") {
+    Composition comp = Composition::create_default();
+    while (comp.layers.size() < 2) comp.layers.push_back(Layer{});
+    while (comp.columns.size() < 4) comp.columns.push_back(Column{"Column"});
+    for (Layer& layer : comp.layers) layer.clips.assign(comp.columns.size(), std::nullopt);
+
+    Clip clipA;
+    clipA.id = 1;
+    clipA.name = "Clip A";
+    clipA.source = json{{"type", "obs"},
+                        {"id", "ffmpeg_source"},
+                        {"settings", {{"local_file", "C:/media/clip.mp4"}}}};
+    clipA.media_secs = 12.0;
+    clipA.midi_clip.notes.push_back({60, 0.0, 0.25, 0.8f, 1.0f});
+    ensureClipGraph(clipA);
+    Clip clipB = clipA;
+    clipB.id = 2;
+    clipB.name = "Clip B";
+    comp.layers[0].clips[0] = clipA;
+    comp.layers[0].clips[1] = clipB;
+
+    comp.decks.clear();
+    Deck deck;
+    deck.name = "Deck 1";
+    deck.columns = comp.columns;
+    deck.clips.assign(comp.layers.size(),
+                      std::vector<std::optional<Clip>>(comp.columns.size()));
+    deck.clips[0][0] = clipA;
+    comp.decks.push_back(deck);
+
+    UndoSnapshot s0 = UndoSnapshot::capture(comp);
+    REQUIRE(s0.clipCount() == 3);
+    CHECK(s0.materialize() == comp);
+    CHECK(s0.metadataBytes() > 0);
+    CHECK(estimateClipBytes(*s0.layerClips[0][0]) > sizeof(Clip));
+
+    // Unchanged snapshot capture reuses every clip pointer.
+    UndoSnapshot same = UndoSnapshot::capture(comp, &s0);
+    CHECK(same.equals(s0));
+    CHECK(same.layerClips[0][0].get() == s0.layerClips[0][0].get());
+    CHECK(same.deckClips[0][0][0].get() == s0.deckClips[0][0][0].get());
+
+    // Editing one clip copies only that clip; the other slot stays shared.
+    comp.layers[0].clips[0]->name = "Clip A Edited";
+    UndoSnapshot s1 = UndoSnapshot::capture(comp, &s0);
+    CHECK_FALSE(s1.equals(s0));
+    CHECK(s1.sameStructure(s0));
+    CHECK(s1.layerClips[0][0].get() != s0.layerClips[0][0].get());
+    CHECK(s1.layerClips[0][1].get() == s0.layerClips[0][1].get());
+    CHECK(s1.deckClips[0][0][0].get() == s0.deckClips[0][0][0].get());
+    CHECK(s0.materialize().layers[0].clips[0]->name == "Clip A");
+    CHECK(s1.materialize().layers[0].clips[0]->name == "Clip A Edited");
+
+    // Internally probed media duration is absorbed without creating a new edit.
+    comp.layers[0].clips[1]->media_secs = 42.0;
+    UndoSnapshot s2 = UndoSnapshot::capture(comp, &s1);
+    CHECK_FALSE(s2.equals(s1));
+    CHECK(s2.absorbMediaSecs(2, 42.0));
+    CHECK(s2.materialize().layers[0].clips[1]->media_secs == Catch::Approx(42.0));
+
+    // Removing a clip is a structural change.
+    comp.layers[0].clips[0].reset();
+    UndoSnapshot s3 = UndoSnapshot::capture(comp, &s2);
+    CHECK_FALSE(s3.sameStructure(s2));
+    CHECK(s3.clipCount() == 2);
+    CHECK_FALSE(s3.equals(s2));
+}
 
 TEST_CASE("beat clock advances at the tempo") {
     BeatClock clock;

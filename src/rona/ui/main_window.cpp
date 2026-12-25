@@ -13707,10 +13707,12 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     dialog->show();
 }
 
-MainWindow::UndoState MainWindow::captureUndoState() {
+MainWindow::UndoState MainWindow::captureUndoState(const core::UndoSnapshot* previous) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     UndoState state;
-    state.comp = comp_;
+    // Clips are shared immutably with the previous snapshot; only clips that changed are
+    // copied, which keeps undo capture cheap and bounds history RAM on large projects.
+    state.snapshot = core::UndoSnapshot::capture(comp_, previous);
     state.layers = mix_.layers;
     state.lastCell = lastCell_;
     state.selectedLayer = selectedLayer_;
@@ -13718,19 +13720,52 @@ MainWindow::UndoState MainWindow::captureUndoState() {
     return state;
 }
 
-bool MainWindow::sameStructure(const core::Composition& a, const core::Composition& b) {
-    if (a.layers.size() != b.layers.size() || a.columns.size() != b.columns.size())
-        return false;
-    for (size_t i = 0; i < a.layers.size(); ++i) {
-        const auto& clipsA = a.layers[i].clips;
-        const auto& clipsB = b.layers[i].clips;
-        if (clipsA.size() != clipsB.size()) return false;
-        for (size_t c = 0; c < clipsA.size(); ++c) {
-            if (static_cast<bool>(clipsA[c]) != static_cast<bool>(clipsB[c])) return false;
-            if (clipsA[c] && clipsB[c] && clipsA[c]->id != clipsB[c]->id) return false;
+size_t MainWindow::undoHistoryBytes() const {
+    std::unordered_set<const core::Clip*> seen;
+    size_t total = 0;
+    std::vector<const core::Clip*> ptrs;
+    auto addSnapshot = [&](const core::UndoSnapshot& snapshot) {
+        total += snapshot.metadataBytes();
+        ptrs.clear();
+        snapshot.collectClipPointers(ptrs);
+        for (const core::Clip* clip : ptrs) {
+            if (!clip) continue;
+            // Shared clip pointers are counted once across every undo/redo snapshot.
+            if (seen.insert(clip).second) total += core::estimateClipBytes(*clip);
         }
+    };
+    for (const UndoState& state : undoStack_) addSnapshot(state.snapshot);
+    for (const UndoState& state : redoStack_) addSnapshot(state.snapshot);
+    return total;
+}
+
+void MainWindow::trimUndoHistory() {
+    constexpr size_t kMaxUndoSteps = 40;
+    // Adaptive RAM budget for the undo/redo history. Structural sharing keeps snapshots
+    // small for typical edits; the cap is the safety net for huge projects or large
+    // per-edit payloads. At least one undo step is always kept.
+    constexpr size_t kUndoMemoryBudget = 64ull * 1024 * 1024;
+    while (undoStack_.size() > kMaxUndoSteps) {
+        undoStack_.pop_front();
+        undoLabels_.pop_front();
     }
-    return true;
+    while (redoStack_.size() > kMaxUndoSteps) {
+        redoStack_.pop_front();
+        redoLabels_.pop_front();
+    }
+    while (undoHistoryBytes() > kUndoMemoryBudget) {
+        if (undoStack_.size() > 1) {
+            undoStack_.pop_front();
+            undoLabels_.pop_front();
+            continue;
+        }
+        if (!redoStack_.empty()) {
+            redoStack_.pop_front();
+            redoLabels_.pop_front();
+            continue;
+        }
+        break;
+    }
 }
 
 void MainWindow::resetUndoHistory() {
@@ -13760,21 +13795,16 @@ void MainWindow::commitUndo(bool force, bool pollOnly) {
         return;
     }
     lastUndoPollEpoch_ = uiActivityEpoch_;
-    // Cheap idle check first: a full snapshot copies every clip (and its JSON). Most timer
-    // ticks happen while nothing is being edited, so do not allocate in that case.
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (undoBaselineValid_ && comp_ == undoBaseline_.comp) return;
-    }
-    UndoState current = captureUndoState();
+    UndoState current = captureUndoState(undoBaselineValid_ ? &undoBaseline_.snapshot
+                                                            : nullptr);
     if (!undoBaselineValid_) {
-        undoBaseline_ = current;
+        undoBaseline_ = std::move(current);
         undoBaselineValid_ = true;
         return;
     }
-    if (current.comp == undoBaseline_.comp) return;
+    if (current.snapshot.equals(undoBaseline_.snapshot)) return;
 
-    const bool structural = !sameStructure(undoBaseline_.comp, current.comp);
+    const bool structural = !undoBaseline_.snapshot.sameStructure(current.snapshot);
     // Move the previous baseline into the undo stack instead of deep-copying the whole
     // Composition (all clip graphs/JSON) a second time on every edit.
     UndoState entry = std::move(undoBaseline_);
@@ -13788,12 +13818,9 @@ void MainWindow::commitUndo(bool force, bool pollOnly) {
     undoStack_.push_back(std::move(entry));
     undoLabels_.push_back(structural ? QStringLiteral("Layout")
                                      : QStringLiteral("Properties"));
-    while (undoStack_.size() > 40) {
-        undoStack_.pop_front();
-        undoLabels_.pop_front();
-    }
     redoStack_.clear();
     redoLabels_.clear();
+    trimUndoHistory();
     undoBaseline_ = std::move(current);
     updateUndoActions();
 }
@@ -13802,7 +13829,7 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     std::vector<render::SourceUpdate> nodeUpdates;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_ = state.comp;
+        comp_ = state.snapshot.materialize();
         if (state.layers.size() == comp_.layers.size())
             mix_.layers = state.layers;
         else
@@ -13899,15 +13926,17 @@ void MainWindow::restoreUndoState(const UndoState& state) {
 void MainWindow::undo() {
     if (applyingUndo_) return;
     closeNodeEditor();
-    UndoState current = captureUndoState();
+    UndoState current = captureUndoState(undoBaselineValid_ ? &undoBaseline_.snapshot
+                                                            : nullptr);
     while (!undoStack_.empty()) {
         UndoState previous = std::move(undoStack_.back());
         undoStack_.pop_back();
         const QString label = undoLabels_.back();
         undoLabels_.pop_back();
-        if (previous.comp == current.comp) continue; // nothing to revert (no-op entry)
+        if (previous.snapshot.equals(current.snapshot)) continue; // no-op entry
         redoStack_.push_back(std::move(current));
         redoLabels_.push_back(label);
+        trimUndoHistory();
         undoBaselineValid_ = true;
         applyingUndo_ = true;
         restoreUndoState(previous);
@@ -13923,15 +13952,17 @@ void MainWindow::undo() {
 void MainWindow::redo() {
     if (applyingUndo_) return;
     closeNodeEditor();
-    UndoState current = captureUndoState();
+    UndoState current = captureUndoState(undoBaselineValid_ ? &undoBaseline_.snapshot
+                                                            : nullptr);
     while (!redoStack_.empty()) {
         UndoState next = std::move(redoStack_.back());
         redoStack_.pop_back();
         const QString label = redoLabels_.back();
         redoLabels_.pop_back();
-        if (next.comp == current.comp) continue;
+        if (next.snapshot.equals(current.snapshot)) continue;
         undoStack_.push_back(std::move(current));
         undoLabels_.push_back(label);
+        trimUndoHistory();
         undoBaselineValid_ = true;
         applyingUndo_ = true;
         restoreUndoState(next);
@@ -13946,14 +13977,7 @@ void MainWindow::redo() {
 
 void MainWindow::absorbUndoMetadata(uint64_t clipId, double mediaSecs) {
     if (!undoBaselineValid_ || clipId == 0) return;
-    for (core::Layer& layer : undoBaseline_.comp.layers) {
-        for (auto& slot : layer.clips) {
-            if (!slot || slot->id != clipId) continue;
-            const auto current = slot->media_secs;
-            if (!current || std::fabs(*current - mediaSecs) > 0.001) slot->media_secs = mediaSecs;
-            return;
-        }
-    }
+    undoBaseline_.snapshot.absorbMediaSecs(clipId, mediaSecs);
 }
 
 void MainWindow::forgetClipState(uint64_t clipId) {
