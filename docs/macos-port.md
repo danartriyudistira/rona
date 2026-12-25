@@ -10,7 +10,7 @@ scripts after pointing `OBS_ARCH=Intel` when bootstrapping OBS, but are untested
 ./scripts/bootstrap-macos.sh     # once: Qt 6 via aqt, OBS dmg + headers, DSP deps, ffmpeg
 ./scripts/build-macos.sh Debug   # build/bin/rona + build/bin/rona-tests
 ./scripts/test-macos.sh          # Catch2 unit tests
-./run-rona.sh [project.rona]     # dev run with cache/ inside the repo
+RONA_CACHE_DIR="$PWD/cache" ./build/bin/rona [project.rona]   # dev run with cache/ inside the repo
 ./scripts/package-macos.sh       # dist/Rona.app (universal self-contained bundle)
 ```
 
