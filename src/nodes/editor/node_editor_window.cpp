@@ -691,7 +691,8 @@ private:
                 for (const QString& type : recent)
                     if (const core::NodeTypeSpec* spec =
                             core::findNodeType(type.toStdString()))
-                        if ((spec->category != core::NodeCategory::Visual3D ||
+                        if (!spec->hidden &&
+                            (spec->category != core::NodeCategory::Visual3D ||
                              core::engine3DEnabled()) &&
                             (!filter_ || filter_(*spec)))
                             group.specs.push_back(spec);
@@ -3691,6 +3692,38 @@ private:
 
             if (node.type == "solid") {
                 p.fillRect(out.rect(), thumbColor(params, "color", "#80FFD2"));
+            } else if (node.type == "color_field") {
+                const QString mode = thumbStr(params, "mode", "solid");
+                if (mode == QStringLiteral("gradient")) {
+                    const double angle = evalThumbParam("angle", 0.0f) * 3.14159265 / 180.0;
+                    const double dx = std::cos(angle) * kThumbW * 0.5;
+                    const double dy = std::sin(angle) * kThumbH * 0.5;
+                    QLinearGradient grad(kThumbW * 0.5 - dx, kThumbH * 0.5 - dy,
+                                         kThumbW * 0.5 + dx, kThumbH * 0.5 + dy);
+                    grad.setColorAt(0.0, thumbColor(params, "color_a", "#101314"));
+                    grad.setColorAt(1.0, thumbColor(params, "color_b", "#80FFD2"));
+                    p.fillRect(out.rect(), grad);
+                } else if (mode == QStringLiteral("checker")) {
+                    const double cells =
+                        std::clamp(evalThumbParam("cells", 8.0f), 2.0f, 16.0f);
+                    const double cell = std::max(3.0, kThumbH / cells);
+                    const double scroll =
+                        std::fmod(previewPhase_ * evalThumbParam("speed", 0.0f) * cell,
+                                  cell * 2.0);
+                    const QColor a = thumbColor(params, "color_a", "#0E1012");
+                    const QColor b = thumbColor(params, "color_b", "#80FFD2");
+                    const int cols = static_cast<int>(std::ceil(kThumbW / cell)) + 2;
+                    const int rows = static_cast<int>(std::ceil(kThumbH / cell)) + 2;
+                    for (int r = 0; r < rows; ++r) {
+                        for (int c = -1; c < cols; ++c) {
+                            p.fillRect(QRectF(c * cell + scroll, r * cell, cell + 1.0,
+                                              cell + 1.0),
+                                       ((c + r) & 1) ? b : a);
+                        }
+                    }
+                } else {
+                    p.fillRect(out.rect(), thumbColor(params, "color", "#80FFD2"));
+                }
             } else if (node.type == "gradient") {
                 const double angle = evalThumbParam("angle", 0.0f) * 3.14159265 / 180.0;
                 const double dx = std::cos(angle) * kThumbW * 0.5;

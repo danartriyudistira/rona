@@ -2564,6 +2564,14 @@ TEST_CASE("static graphs are detected for frame caching") {
     const json solid = defaultParams(*findNodeType("solid"));
     REQUIRE(nodeGraphIsStatic(graphWith("solid", solid)));
     REQUIRE(nodeGraphIsStatic(graphWith("gradient", defaultParams(*findNodeType("gradient")))));
+    json colorField = defaultParams(*findNodeType("color_field"));
+    REQUIRE(nodeGraphIsStatic(graphWith("color_field", colorField)));
+    colorField["mode"] = "gradient";
+    REQUIRE(nodeGraphIsStatic(graphWith("color_field", colorField)));
+    colorField["mode"] = "checker";
+    REQUIRE(nodeGraphIsStatic(graphWith("color_field", colorField)));
+    colorField["speed"] = 0.5f;
+    REQUIRE_FALSE(nodeGraphIsStatic(graphWith("color_field", colorField)));
     REQUIRE(nodeGraphIsStatic(graphWith("testcard", defaultParams(*findNodeType("testcard")))));
 
     // Generators default to motion; zero speed makes them cacheable.
@@ -2823,8 +2831,9 @@ TEST_CASE("node types are grouped by category with unique ids") {
         }
     }
     REQUIRE(categories.size() == 7);
-    // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
-    REQUIRE(visualSources == 20);
+    // 26 built-in visual sources minus 6 hidden heavy nodes and 3 legacy fill nodes
+    // (solid/gradient/checker unified into the visible color_field module).
+    REQUIRE(visualSources == 18);
     REQUIRE(visualEffects == 13);
     REQUIRE(visual3D == 7);
     REQUIRE(audioInstruments == 12);
@@ -2850,6 +2859,11 @@ TEST_CASE("node types are grouped by category with unique ids") {
 
     // Visual sources vs visual FX, and audio instruments vs audio FX / utility.
     REQUIRE(findNodeType("solid")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("color_field") != nullptr);
+    REQUIRE_FALSE(findNodeType("color_field")->hidden);
+    REQUIRE(findNodeType("solid")->hidden);
+    REQUIRE(findNodeType("gradient")->hidden);
+    REQUIRE(findNodeType("checker")->hidden);
     REQUIRE(findNodeType("pattern")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("particle_morph")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("particle_render")->category == NodeCategory::VisualSource);

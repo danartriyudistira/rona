@@ -2143,7 +2143,8 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
             }
             if (node.type != "solid" && node.type != "gradient" &&
-                node.type != "checker" && node.type != "strobe") {
+                node.type != "checker" && node.type != "color_field" &&
+                node.type != "strobe") {
                 output.fill(Qt::transparent);
             }
             QPainter painter(&output);
@@ -2151,6 +2152,40 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
 
             if (node.type == "solid") {
                 painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
+            } else if (node.type == "color_field") {
+                const QString mode = paramString(params, "mode", "solid");
+                if (mode == QStringLiteral("gradient")) {
+                    const double angle = evalParam("angle", 0.0f) * 3.14159265358979 / 180.0;
+                    const double dx = std::cos(angle) * width * 0.5;
+                    const double dy = std::sin(angle) * height * 0.5;
+                    QLinearGradient gradient(width * 0.5 - dx, height * 0.5 - dy,
+                                             width * 0.5 + dx, height * 0.5 + dy);
+                    gradient.setColorAt(0.0, paramColor(params, "color_a", "#101314"));
+                    gradient.setColorAt(1.0, paramColor(params, "color_b", "#80FFD2"));
+                    painter.fillRect(output.rect(), gradient);
+                } else if (mode == QStringLiteral("checker")) {
+                    const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
+                    const double cell = std::max(4.0, std::min(width, height) / cells);
+                    const double scroll =
+                        evalParam("offset", 0.0f) * cell +
+                        std::fmod(time * evalParam("speed", 0.0f) * cell, cell * 2.0);
+                    const QColor a = paramColor(params, "color_a", "#0E1012");
+                    const QColor b = paramColor(params, "color_b", "#80FFD2");
+                    const int cols = static_cast<int>(std::ceil(width / cell)) + 2;
+                    const int rows = static_cast<int>(std::ceil(height / cell)) + 2;
+                    const int startCol = static_cast<int>(std::floor(-scroll / cell)) - 1;
+                    for (int row = 0; row < rows; ++row) {
+                        for (int col = 0; col < cols; ++col) {
+                            const int cx = startCol + col;
+                            const QColor& color = ((cx - 1 + row) & 1) ? b : a;
+                            painter.fillRect(QRectF(cx * cell + scroll, (row - 1) * cell,
+                                                    cell + 1.0, cell + 1.0),
+                                             color);
+                        }
+                    }
+                } else {
+                    painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
+                }
             } else if (node.type == "gradient") {
                 const double angle = evalParam("angle", 0.0f) * 3.14159265358979 / 180.0;
                 const double dx = std::cos(angle) * width * 0.5;

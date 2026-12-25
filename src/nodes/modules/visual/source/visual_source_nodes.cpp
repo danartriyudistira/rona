@@ -4,9 +4,24 @@
 namespace rona::core {
 
 void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
+    // Unified fill module: one node can render a solid color, a linear gradient or a
+    // checkerboard. Legacy solid/gradient/checker nodes stay loadable (hidden from the
+    // palette) so old projects keep rendering unchanged.
+    out.push_back(visualNode(
+        "color_field", "Solid / Gradient / Checker", {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"solid", "gradient", "checker"}, "solid"),
+         colorParam("color", "Color", "#80FFD2"),
+         colorParam("color_a", "Color A", "#101314"),
+         colorParam("color_b", "Color B", "#80FFD2"),
+         floatParam("angle", "Angle", 0.0f, 360.0f, 0.0f),
+         floatParam("cells", "Cells", 2.0f, 64.0f, 8.0f),
+         floatParam("offset", "Offset", 0.0f, 1.0f, 0.0f),
+         floatParam("speed", "Scroll", 0.0f, 4.0f, 0.0f)}));
     out.push_back(visualNode("solid", "Solid", {},
                              {{"out", NodePortType::Texture}},
                              {colorParam("color", "Color", "#80FFD2")}));
+    out.back().hidden = true;
 
     // AV node-composition sources: one video lane and/or one audio lane, wired into
     // ClipOutput and sharing the clip transport owned by the host runtime.
@@ -90,6 +105,7 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
         {{"out", NodePortType::Texture}},
         {colorParam("color_a", "Color A", "#101314"), colorParam("color_b", "Color B", "#80FFD2"),
          floatParam("angle", "Angle", 0.0f, 360.0f, 0.0f)}));
+    out.back().hidden = true;
 
     out.push_back(visualNode(
         "noise", "Noise", {},
@@ -186,6 +202,7 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("cells", "Cells", 2.0f, 64.0f, 8.0f),
          floatParam("offset", "Offset", 0.0f, 1.0f, 0.0f),
          floatParam("speed", "Scroll", 0.0f, 4.0f, 0.0f)}));
+    out.back().hidden = true;
 
     out.push_back(visualNode(
         "testcard", "Test Card", {}, {{"out", NodePortType::Texture}},

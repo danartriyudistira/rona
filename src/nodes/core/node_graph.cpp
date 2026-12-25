@@ -725,6 +725,13 @@ bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
         node.type == "synth" || node.type == "drum_synth" || node.type == "audio_loop") {
         return true;
     }
+    if (node.type == "color_field") {
+        const auto it = params.find("mode");
+        const std::string mode =
+            it != params.end() && it->is_string() ? it->get<std::string>() : "solid";
+        if (mode == "checker") return !paramIsStaticSpeed(params, "speed");
+        return false;
+    }
     if (node.type == "solid" || node.type == "gradient" || node.type == "shape" ||
         node.type == "testcard" || node.type == "image" || node.type == "blend" ||
         node.type == "transform" || node.type == "color_map" ||

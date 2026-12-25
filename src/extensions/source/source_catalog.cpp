@@ -99,56 +99,58 @@ const std::vector<SourceFamily>& sourceFamilies() {
     static const std::vector<SourceFamily> families = [] {
         std::vector<SourceFamily> out;
 
-        SourceFamily solid;
-        solid.id = "solid";
-        solid.name = "Solid Color";
-        solid.section = "video";
-        solid.engine = "nodes";
-        solid.generator = "solid";
-        solid.defaults = color("#0E1012");
-        solid.presets = {
-            preset("mint", "Mint", color("#80FFD2")),
-            preset("white", "White", color("#FFFFFF")),
-            preset("pink", "Neon Pink", color("#FF4FA3")),
+        SourceFamily colorField;
+        colorField.id = "color_field";
+        colorField.name = "Solid / Gradient / Checker";
+        colorField.section = "video";
+        colorField.engine = "nodes";
+        colorField.generator = "color_field";
+        colorField.defaults = json{{"mode", "solid"},
+                                   {"color", "#0E1012"},
+                                   {"color_a", "#101314"},
+                                   {"color_b", "#80FFD2"},
+                                   {"angle", 0.0f},
+                                   {"cells", 8.0f},
+                                   {"offset", 0.0f},
+                                   {"speed", 0.0f}};
+        colorField.presets = {
+            preset("solid-mint", "Solid Mint", json{{"mode", "solid"}, {"color", "#80FFD2"}}),
+            preset("solid-white", "Solid White", json{{"mode", "solid"}, {"color", "#FFFFFF"}}),
+            preset("solid-pink", "Solid Neon Pink",
+                   json{{"mode", "solid"}, {"color", "#FF4FA3"}}),
+            preset("gradient-mint", "Gradient Mint Fade",
+                   json{{"mode", "gradient"},
+                        {"angle", 0.0f},
+                        {"color_a", "#101314"},
+                        {"color_b", "#80FFD2"}}),
+            preset("gradient-sunset", "Gradient Sunset",
+                   json{{"mode", "gradient"},
+                        {"angle", 120.0f},
+                        {"color_a", "#FF6B35"},
+                        {"color_b", "#7A1FA2"}}),
+            preset("gradient-ice", "Gradient Ice",
+                   json{{"mode", "gradient"},
+                        {"angle", 45.0f},
+                        {"color_a", "#0A1A2F"},
+                        {"color_b", "#6EC6FF"}}),
+            preset("checker-fine", "Checker Fine",
+                   json{{"mode", "checker"},
+                        {"color_a", "#0E1012"},
+                        {"color_b", "#3E5A55"},
+                        {"cells", 24.0f}}),
+            preset("checker-bold", "Checker Bold",
+                   json{{"mode", "checker"},
+                        {"color_a", "#0E1012"},
+                        {"color_b", "#80FFD2"},
+                        {"cells", 4.0f}}),
+            preset("checker-scroll", "Checker Scroll",
+                   json{{"mode", "checker"},
+                        {"color_a", "#0E1012"},
+                        {"color_b", "#6EC6FF"},
+                        {"cells", 10.0f},
+                        {"speed", 0.25f}}),
         };
-        out.push_back(solid);
-
-        SourceFamily gradient;
-        gradient.id = "gradient";
-        gradient.name = "Gradient";
-        gradient.section = "video";
-        gradient.engine = "nodes";
-        gradient.generator = "gradient";
-        gradient.defaults = json{{"angle", 0.0f},
-                                 {"color_a", "#101314"},
-                                 {"color_b", "#80FFD2"}};
-        gradient.presets = {
-            preset("mint-fade", "Mint Fade", json{{"angle", 0.0f}}),
-            preset("sunset", "Sunset",
-                   json{{"angle", 120.0f}, {"color_a", "#FF6B35"}, {"color_b", "#7A1FA2"}}),
-            preset("ice", "Ice",
-                   json{{"angle", 45.0f}, {"color_a", "#0A1A2F"}, {"color_b", "#6EC6FF"}}),
-        };
-        out.push_back(gradient);
-
-        SourceFamily checker;
-        checker.id = "checker";
-        checker.name = "Checker";
-        checker.section = "video";
-        checker.engine = "nodes";
-        checker.generator = "checker";
-        checker.defaults = json{{"color_a", "#0E1012"},
-                                {"color_b", "#80FFD2"},
-                                {"cells", 8.0f},
-                                {"offset", 0.0f},
-                                {"speed", 0.0f}};
-        checker.presets = {
-            preset("fine", "Fine", json{{"cells", 24.0f}, {"color_b", "#3E5A55"}}),
-            preset("bold", "Bold", json{{"cells", 4.0f}}),
-            preset("scroll", "Scroll",
-                   json{{"cells", 10.0f}, {"speed", 0.25f}, {"color_b", "#6EC6FF"}}),
-        };
-        out.push_back(checker);
+        out.push_back(colorField);
 
         SourceFamily lines;
         lines.id = "lines";
