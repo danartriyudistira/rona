@@ -2045,6 +2045,11 @@ TEST_CASE("source family settings build a wired generator graph") {
     REQUIRE(graph.nodes[0].type == "pattern");
     REQUIRE(graph.nodes[0].params.value("mode", std::string()) == "lines");
     REQUIRE(graph.nodes[0].params.value("color", std::string()) == "#FF4FA3");
+    const NodeTypeSpec* patternSpec = findNodeType("pattern");
+    REQUIRE(patternSpec != nullptr);
+    REQUIRE(graph.exposed.size() == patternSpec->params.size());
+    for (const NodeParamSpec& param : patternSpec->params)
+        REQUIRE(graph.isExposed(1, param.key));
     REQUIRE(graph.cables.size() == 1);
     REQUIRE(graph.cables[0].from == graph.nodes[0].id);
     REQUIRE(graph.cables[0].to == graph.nodes[1].id);

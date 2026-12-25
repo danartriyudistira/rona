@@ -352,6 +352,8 @@ Temuan & tindakan:
   autosave/save; hanya graph legacy v2/wrapper.
 - Snapshot undo tetap menjadi risiko RAM pada project besar; pantau sebelum Layer Graph.
   Jika perlu, mitigasi berikutnya adalah shared immutable ClipGraph atau batas undo adaptif.
+  **Backlog wajib sebelum tahap lanjutan (Layer Graph): mitigasi RAM undo snapshot dan
+  ukur ulang setelah perbaikan.**
 
 ### Live benchmark `rona-complete-av-demo.rona`
 

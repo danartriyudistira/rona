@@ -1465,6 +1465,14 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
     output.y = 120.0f;
     graph.nodes = {generator, output};
     graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    if (family.section == "video") {
+        // Video Source category: expose every generator parameter in the Clip Panel so
+        // the experience after dropping/picking a source matches the full source controls.
+        if (const NodeTypeSpec* generatorSpec = findNodeType(generator.type)) {
+            for (const NodeParamSpec& param : generatorSpec->params)
+                graph.setExposed(1, param.key, true);
+        }
+    }
     return json{{"graph", graph.toJson()},
                 {"width", width},
                 {"height", height},

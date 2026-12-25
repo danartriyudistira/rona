@@ -7341,6 +7341,23 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     QMenu menu(this);
 
     if (empty) {
+        auto populateFamilyMenu = [](QMenu* targetMenu, const char* secName) {
+            for (const core::SourceFamily& family : core::sourceFamilies()) {
+                if (family.section != secName) continue;
+                QMenu* familyMenu = targetMenu->addMenu(QString::fromStdString(family.name));
+                QAction* plain = familyMenu->addAction(QStringLiteral("Default"));
+                plain->setData(QStringLiteral("family:") + QString::fromStdString(family.id));
+                for (const core::SourceFamilyPreset& preset : family.presets) {
+                    QAction* action = familyMenu->addAction(QString::fromStdString(preset.name));
+                    action->setData(QStringLiteral("family:") + QString::fromStdString(family.id) +
+                                    QLatin1Char('/') + QString::fromStdString(preset.id));
+                }
+            }
+        };
+        // Topmost source choice: the same Video Source families/presets as the Sources panel.
+        QMenu* videoSourceMenu = menu.addMenu(QStringLiteral("Video Source"));
+        populateFamilyMenu(videoSourceMenu, "video");
+        menu.addSeparator();
         QAction* newNodeClip = menu.addAction(QStringLiteral("New Node Clip"));
         newNodeClip->setToolTip(QStringLiteral("Create a visual/audio Node Editor clip"));
         newNodeClip->setData(QStringLiteral("rona_nodes"));
@@ -7365,26 +7382,10 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             QAction* action = add->addAction(QString::fromLatin1(entry.label));
             action->setData(QString::fromLatin1(entry.id));
         }
-        auto populateFamilyMenu = [](QMenu* targetMenu, const char* secName) {
-            for (const core::SourceFamily& family : core::sourceFamilies()) {
-                if (family.section != secName) continue;
-                QMenu* familyMenu = targetMenu->addMenu(QString::fromStdString(family.name));
-                QAction* plain = familyMenu->addAction(QStringLiteral("Default"));
-                plain->setData(QStringLiteral("family:") + QString::fromStdString(family.id));
-                for (const core::SourceFamilyPreset& preset : family.presets) {
-                    QAction* action = familyMenu->addAction(QString::fromStdString(preset.name));
-                    action->setData(QStringLiteral("family:") + QString::fromStdString(family.id) +
-                                    QLatin1Char('/') + QString::fromStdString(preset.id));
-                }
-            }
-        };
         QMenu* avMenu = add->addMenu(QStringLiteral("Audio Visual"));
         populateFamilyMenu(avMenu->addMenu(QStringLiteral("Beat / Drum")), "av_drum");
         populateFamilyMenu(avMenu->addMenu(QStringLiteral("Bassline")), "av_bassline");
         populateFamilyMenu(avMenu->addMenu(QStringLiteral("Melody")), "av_melody");
-
-        QMenu* families = add->addMenu(QStringLiteral("Video sources"));
-        populateFamilyMenu(families, "video");
         menu.addSeparator();
         if (clipboard_) {
             QAction* paste = menu.addAction(QStringLiteral("Paste clip"));
@@ -16789,7 +16790,7 @@ void MainWindow::rebuildInspector() {
     QVBoxLayout* src = sourceSection->body();
     // Node parameters pinned in the editor show up here, so they can be edited and
     // modulated from the clip panel without opening the Node Editor.
-    InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), false);
+    InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), true);
     paramSection->setVisible(false);
     QVBoxLayout* paramBody = paramSection->body();
 
