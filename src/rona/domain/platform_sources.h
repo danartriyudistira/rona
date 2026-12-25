@@ -13,8 +13,7 @@ inline constexpr const char* kCamera = "macos-avcapture";
 inline constexpr const char* kAudioInput = "coreaudio_input_capture";
 inline constexpr const char* kAudioOutput = "coreaudio_output_capture";
 inline constexpr const char* kMonitorCapture = "screen_capture";
-// obs-browser (CEF) is not part of the macOS staging yet.
-inline constexpr bool kHasBrowser = false;
+inline constexpr bool kHasBrowser = true;
 inline constexpr bool kHasWindowCapture = false;
 inline constexpr bool kHasGameCapture = false;
 #else

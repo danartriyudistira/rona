@@ -31,7 +31,8 @@ struct VstParamInfo {
     float value = 0.0f;
 };
 
-/// Live instance of a hosted Windows x64 VST3 (.vst3) or VST 2.4 (.dll) Instrument or Audio FX.
+/// Live instance of a hosted VST3 (.vst3) or VST 2.4 (.dll/.vst) Instrument or Audio FX
+/// (Windows x64 and macOS).
 /// Pre-allocates all audio & MIDI buffers at load time so `processAudio()` is 100% lock-free and
 /// allocation-free on the 48 kHz real-time audio thread.
 class VstPluginInstance {
@@ -71,7 +72,7 @@ public:
     std::string saveStateBase64() const;
     bool loadStateBase64(const std::string& base64State);
 
-    // Native HWND GUI attachment (called on Qt UI thread)
+    // Native HWND (Windows) / NSView (macOS) GUI attachment (called on Qt UI thread)
     bool attachEditorToHwnd(void* hwnd, int& outWidth, int& outHeight);
     void detachEditor();
     void editorIdle();
@@ -82,13 +83,13 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// Fast directory scanner for installed VST3 and VST2 plugins on Windows, plus non-modal
-/// native plugin GUI editor window management.
+/// Fast directory scanner for installed VST3 and VST2 plugins on Windows/macOS, plus
+/// non-modal native plugin GUI editor window management.
 class VstHostManager {
 public:
     static VstHostManager& instance();
 
-    /// Scans standard Windows VST3 / VST2 folders (cached after first scan unless `rescan = true`).
+    /// Scans standard VST3/VST2 folders for the platform (cached after first scan unless `rescan = true`).
     std::vector<VstScannedPlugin> availablePlugins(bool rescan = false);
 
     /// Opens (or brings to front) a floating Qt dialog hosting the native GUI of `plugin`.

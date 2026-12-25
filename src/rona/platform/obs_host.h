@@ -27,6 +27,13 @@ public:
     /// smoke test to prove a module actually loaded.
     static bool hasSource(const char* id);
 
+    /// macOS: obs-browser drives CEF's message loop through Qt's main-thread event
+    /// dispatcher (ENABLE_BROWSER_QT_LOOP). Composition sources are created lazily on the
+    /// OBS video thread, so CEF must be initialized on the Qt main thread before the first
+    /// browser_source is created; otherwise no renderer process is spawned. Safe to call
+    /// repeatedly from any thread.
+    static void ensureBrowserReady();
+
 private:
     bool running_ = false;
 };

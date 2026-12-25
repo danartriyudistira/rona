@@ -5,6 +5,7 @@
 #   vendor/obs/Frameworks        libobs.framework, libobs-metal, FFmpeg dylibs (official OBS dmg)
 #   vendor/obs/PlugIns           OBS core plugin bundles
 #   vendor/obs/include           libobs headers (pinned OBS source tag)
+#   vendor/obs-browser-macos     obs-browser + CEF + helper apps + OBS Qt runtime
 #   vendor/bungee, eigen, pffft  audio time-stretch DSP
 #   vendor/miniz, catch2         zip + unit-test framework
 #
@@ -102,7 +103,7 @@ if [ ! -d "$OBS_ROOT/Frameworks/libobs.framework" ]; then
     C="$MOUNT/OBS.app/Contents"
     rm -rf "$OBS_ROOT/Frameworks" "$OBS_ROOT/PlugIns" "$OBS_ROOT/include"
     mkdir -p "$OBS_ROOT/Frameworks" "$OBS_ROOT/PlugIns" "$OBS_ROOT/include"
-    # Frameworks without CEF / OBS's own Qt / Sparkle (not used: obs-browser stays disabled)
+    # Core OBS frameworks (browser + Qt runtime are staged in vendor/obs-browser-macos)
     for f in libobs.framework libobs-metal.dylib libobs-opengl.dylib libavcodec.dylib \
              libavdevice.dylib libavfilter.dylib libavformat.dylib libavutil.dylib \
              libswresample.dylib libswscale.dylib libx264.dylib librist.dylib libsrt.dylib \
@@ -133,6 +134,33 @@ if [ ! -d "$OBS_ROOT/Frameworks/libobs.framework" ]; then
 #define OBS_RELEASE_CANDIDATE 0
 #define OBS_BETA 0
 EOF
+fi
+
+# --- obs-browser runtime (macOS): obs-browser + CEF + helpers + Qt runtime ---
+BROWSER_ROOT="$VENDOR/obs-browser-macos"
+if [ ! -d "$BROWSER_ROOT/PlugIns/obs-browser.plugin" ]; then
+    fetch "https://github.com/obsproject/obs-studio/releases/download/$OBS_VERSION/OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg" "OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg"
+    MOUNT="$DL/obs-browser-mount"; rm -rf "$MOUNT"; mkdir -p "$MOUNT"
+    hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DL/OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg" >/dev/null
+    C="$MOUNT/OBS.app/Contents"
+    rm -rf "$BROWSER_ROOT"
+    mkdir -p "$BROWSER_ROOT/Frameworks/helpers" "$BROWSER_ROOT/Qt/Frameworks" \
+             "$BROWSER_ROOT/Qt/PlugIns" "$BROWSER_ROOT/PlugIns"
+    if [ -d "$C/PlugIns/obs-browser.plugin" ] &&
+       [ -d "$C/Frameworks/Chromium Embedded Framework.framework" ]; then
+        cp -R "$C/PlugIns/obs-browser.plugin" "$BROWSER_ROOT/PlugIns/"
+        cp -R "$C/Frameworks/Chromium Embedded Framework.framework" "$BROWSER_ROOT/Frameworks/"
+        for a in "OBS Helper" "OBS Helper (GPU)" "OBS Helper (Plugin)" "OBS Helper (Renderer)"; do
+            [ -d "$C/Frameworks/$a.app" ] && cp -R "$C/Frameworks/$a.app" "$BROWSER_ROOT/Frameworks/helpers/"
+        done
+        for q in QtCore QtGui QtWidgets QtNetwork QtSvg QtXml; do
+            [ -d "$C/Frameworks/$q.framework" ] && cp -R "$C/Frameworks/$q.framework" "$BROWSER_ROOT/Qt/Frameworks/"
+        done
+        for p in platforms imageformats iconengines styles; do
+            [ -d "$C/PlugIns/$p" ] && cp -R "$C/PlugIns/$p" "$BROWSER_ROOT/Qt/PlugIns/"
+        done
+    fi
+    hdiutil detach "$MOUNT" >/dev/null
 fi
 
 # --- optional static ffmpeg CLI (proxy builder + PCM decode) ----------------

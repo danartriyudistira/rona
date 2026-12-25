@@ -81,8 +81,10 @@ belum ditandatangani secara digital.
    ditandatangani ad-hoc/unsigned).
 3. Buka `Project/Rona Demo.rona`; output video memakai **Syphon** (bukan Spout2).
 4. Node Editor 3D modules (mesh primitive, glTF/GLB, PBR lite) memakai backend Metal.
-5. Kebutuhan: macOS 12+, Apple Silicon (arm64), Metal. Build Mac belum menyertakan
-   Browser/Website, VST3/Audio FX, atau ASIO (audio via CoreAudio OBS).
+5. Website/Browser source (obs-browser + CEF) dan VST3/VST2 instrument/audio FX tersedia
+   di paket `Rona.app` (scan folder standar `~/Library/Audio/Plug-Ins/VST3` dan
+   `/Library/Audio/Plug-Ins/VST3`). Audio memakai CoreAudio OBS (tanpa ASIO).
+6. Kebutuhan: macOS 13+, Apple Silicon (arm64), Metal.
 
 ## Mulai cepat
 

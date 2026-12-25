@@ -934,6 +934,14 @@ void applyLookIfNeeded(CompositionStub* ctx, obs_source_t* source, float opacity
     const uint32_t multiply = channelMultiplier(channels);
     auto& entry = ctx->sourceLooks[source];
     if (std::fabs(entry.opacity - opacity) <= 0.002f && entry.multiply == multiply) return;
+    // Fully opaque with all channels enabled is the default look: skip creating the
+    // colour-correction filter entirely (it only added an extra render pass, and browser
+    // sources with custom draw/CEF textures render cleaner without a filter chain).
+    if (opacity >= 0.999f && multiply == 0xFFFFFFFFu && ctx->filters.find(source) == ctx->filters.end()) {
+        entry.opacity = opacity;
+        entry.multiply = multiply;
+        return;
+    }
     applySourceLook(ctx, source, opacity, channels);
     entry.opacity = opacity;
     entry.multiply = multiply;

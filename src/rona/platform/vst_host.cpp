@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -24,6 +26,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #endif
 
 namespace rona {
@@ -31,13 +36,19 @@ namespace {
 
 namespace fs = std::filesystem;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 
-// ============================================================================
-// 1. Minimal Self-Contained VST 2.4 C ABI (Windows x64)
-// ============================================================================
-
+#if defined(_WIN32)
 #define RONA_VST2_CALLBACK __cdecl
+#define RONA_VST3_CALL __stdcall
+#else
+#define RONA_VST2_CALLBACK
+#define RONA_VST3_CALL
+#endif
+
+// ============================================================================
+// 1. Minimal Self-Contained VST 2.4 C ABI (Windows x64 / macOS x64+arm64)
+// ============================================================================
 
 struct Vst2AEffect;
 using Vst2HostCallback = intptr_t(RONA_VST2_CALLBACK*)(Vst2AEffect* effect, int32_t opcode,
@@ -153,7 +164,7 @@ constexpr int32_t kEffFlagsProgramChunks = 1 << 5;
 constexpr int32_t kEffFlagsIsSynth = 1 << 8;
 
 // ============================================================================
-// 2. Minimal Self-Contained Steinberg VST 3 COM ABI (Windows x64)
+// 2. Minimal Self-Contained Steinberg VST 3 ABI (Windows x64 / macOS)
 // ============================================================================
 
 using Vst3Tuid = uint8_t[16];
@@ -167,8 +178,10 @@ struct Vst3UidVal {
     uint8_t b[16];
 };
 
-// Steinberg INLINE_UID layout when COM_COMPATIBLE == 1 (Windows):
-constexpr Vst3UidVal makeWinVst3Uid(uint32_t l1, uint32_t l2, uint32_t l3, uint32_t l4) {
+// Steinberg INLINE_UID layout. Windows uses COM GUID byte order (Data1/2/3
+// little-endian); macOS uses the plain big-endian TUID layout.
+constexpr Vst3UidVal makeVst3Uid(uint32_t l1, uint32_t l2, uint32_t l3, uint32_t l4) {
+#if defined(_WIN32)
     return Vst3UidVal{{
         static_cast<uint8_t>(l1 & 0xFFu),
         static_cast<uint8_t>((l1 >> 8) & 0xFFu),
@@ -187,31 +200,57 @@ constexpr Vst3UidVal makeWinVst3Uid(uint32_t l1, uint32_t l2, uint32_t l3, uint3
         static_cast<uint8_t>((l4 >> 8) & 0xFFu),
         static_cast<uint8_t>(l4 & 0xFFu),
     }};
+#else
+    return Vst3UidVal{{
+        static_cast<uint8_t>((l1 >> 24) & 0xFFu),
+        static_cast<uint8_t>((l1 >> 16) & 0xFFu),
+        static_cast<uint8_t>((l1 >> 8) & 0xFFu),
+        static_cast<uint8_t>(l1 & 0xFFu),
+        static_cast<uint8_t>((l2 >> 24) & 0xFFu),
+        static_cast<uint8_t>((l2 >> 16) & 0xFFu),
+        static_cast<uint8_t>((l2 >> 8) & 0xFFu),
+        static_cast<uint8_t>(l2 & 0xFFu),
+        static_cast<uint8_t>((l3 >> 24) & 0xFFu),
+        static_cast<uint8_t>((l3 >> 16) & 0xFFu),
+        static_cast<uint8_t>((l3 >> 8) & 0xFFu),
+        static_cast<uint8_t>(l3 & 0xFFu),
+        static_cast<uint8_t>((l4 >> 24) & 0xFFu),
+        static_cast<uint8_t>((l4 >> 16) & 0xFFu),
+        static_cast<uint8_t>((l4 >> 8) & 0xFFu),
+        static_cast<uint8_t>(l4 & 0xFFu),
+    }};
+#endif
 }
 
 bool uidEqual(const uint8_t* a, const Vst3UidVal& b) {
     return std::memcmp(a, b.b, 16) == 0;
 }
 
-constexpr Vst3UidVal kIidFUnknown = makeWinVst3Uid(0x00000000, 0x00000000, 0xC0000000, 0x00000046);
-constexpr Vst3UidVal kIidIComponent = makeWinVst3Uid(0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x25697802);
-constexpr Vst3UidVal kIidIAudioProcessor = makeWinVst3Uid(0x42043F99, 0xB7DA453C, 0xA569E79D, 0x9AAEC33D);
-constexpr Vst3UidVal kIidIEditController = makeWinVst3Uid(0xDCD7BBE3, 0x7742448D, 0xA874AACC, 0x979C759E);
-constexpr Vst3UidVal kIidIConnectionPoint = makeWinVst3Uid(0x70A4156F, 0x6E6E4026, 0x989148BF, 0xAA60D8D1);
-constexpr Vst3UidVal kIidIComponentHandler = makeWinVst3Uid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
-constexpr Vst3UidVal kIidIHostApplication = makeWinVst3Uid(0x58E595CC, 0xDB2D4969, 0x8B6AAF8C, 0x36A664E5);
-constexpr Vst3UidVal kIidIBStream = makeWinVst3Uid(0xC3BF6EA2, 0x30994752, 0x9B6BF990, 0x1EE33E9B);
-constexpr Vst3UidVal kIidIEventList = makeWinVst3Uid(0x3A2C4214, 0x346349FE, 0xB2C4F397, 0xB9695A44);
-constexpr Vst3UidVal kIidIParameterChanges = makeWinVst3Uid(0xA4779663, 0x0BB64A56, 0xB44384A8, 0x466FEB9D);
-constexpr Vst3UidVal kIidIPlugFrame = makeWinVst3Uid(0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0882A3);
+constexpr Vst3UidVal kIidFUnknown = makeVst3Uid(0x00000000, 0x00000000, 0xC0000000, 0x00000046);
+constexpr Vst3UidVal kIidIComponent = makeVst3Uid(0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x25697802);
+constexpr Vst3UidVal kIidIAudioProcessor = makeVst3Uid(0x42043F99, 0xB7DA453C, 0xA569E79D, 0x9AAEC33D);
+constexpr Vst3UidVal kIidIEditController = makeVst3Uid(0xDCD7BBE3, 0x7742448D, 0xA874AACC, 0x979C759E);
+constexpr Vst3UidVal kIidIConnectionPoint = makeVst3Uid(0x70A4156F, 0x6E6E4026, 0x989148BF, 0xAA60D8D1);
+constexpr Vst3UidVal kIidIComponentHandler = makeVst3Uid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
+constexpr Vst3UidVal kIidIHostApplication = makeVst3Uid(0x58E595CC, 0xDB2D4969, 0x8B6AAF8C, 0x36A664E5);
+constexpr Vst3UidVal kIidIBStream = makeVst3Uid(0xC3BF6EA2, 0x30994752, 0x9B6BF990, 0x1EE33E9B);
+constexpr Vst3UidVal kIidIEventList = makeVst3Uid(0x3A2C4214, 0x346349FE, 0xB2C4F397, 0xB9695A44);
+constexpr Vst3UidVal kIidIParameterChanges = makeVst3Uid(0xA4779663, 0x0BB64A56, 0xB44384A8, 0x466FEB9D);
+constexpr Vst3UidVal kIidIPlugFrame = makeVst3Uid(0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0882A3);
+
+#if defined(__APPLE__)
+constexpr const char* kEditorPlatformType = "NSView";
+#else
+constexpr const char* kEditorPlatformType = "HWND";
+#endif
 
 #pragma pack(push, 8)
 
 class Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) = 0;
-    virtual uint32_t __stdcall addRef() = 0;
-    virtual uint32_t __stdcall release() = 0;
+    virtual Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) = 0;
+    virtual uint32_t RONA_VST3_CALL addRef() = 0;
+    virtual uint32_t RONA_VST3_CALL release() = 0;
 };
 
 struct Vst3FactoryInfo {
@@ -230,24 +269,24 @@ struct Vst3PClassInfo {
 
 class Vst3IPluginFactory : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall getFactoryInfo(Vst3FactoryInfo* info) = 0;
-    virtual int32_t __stdcall countClasses() = 0;
-    virtual Vst3Result __stdcall getClassInfo(int32_t index, Vst3PClassInfo* info) = 0;
-    virtual Vst3Result __stdcall createInstance(const char* cid, const char* iid, void** obj) = 0;
+    virtual Vst3Result RONA_VST3_CALL getFactoryInfo(Vst3FactoryInfo* info) = 0;
+    virtual int32_t RONA_VST3_CALL countClasses() = 0;
+    virtual Vst3Result RONA_VST3_CALL getClassInfo(int32_t index, Vst3PClassInfo* info) = 0;
+    virtual Vst3Result RONA_VST3_CALL createInstance(const char* cid, const char* iid, void** obj) = 0;
 };
 
 class Vst3IPluginBase : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall initialize(Vst3FUnknown* context) = 0;
-    virtual Vst3Result __stdcall terminate() = 0;
+    virtual Vst3Result RONA_VST3_CALL initialize(Vst3FUnknown* context) = 0;
+    virtual Vst3Result RONA_VST3_CALL terminate() = 0;
 };
 
 class Vst3IBStream : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall read(void* buffer, int32_t numBytes, int32_t* numBytesRead) = 0;
-    virtual Vst3Result __stdcall write(void* buffer, int32_t numBytes, int32_t* numBytesWritten) = 0;
-    virtual Vst3Result __stdcall seek(int64_t pos, int32_t mode, int64_t* result) = 0;
-    virtual Vst3Result __stdcall tell(int64_t* pos) = 0;
+    virtual Vst3Result RONA_VST3_CALL read(void* buffer, int32_t numBytes, int32_t* numBytesRead) = 0;
+    virtual Vst3Result RONA_VST3_CALL write(void* buffer, int32_t numBytes, int32_t* numBytesWritten) = 0;
+    virtual Vst3Result RONA_VST3_CALL seek(int64_t pos, int32_t mode, int64_t* result) = 0;
+    virtual Vst3Result RONA_VST3_CALL tell(int64_t* pos) = 0;
 };
 
 struct Vst3BusInfo {
@@ -267,18 +306,18 @@ struct Vst3RoutingInfo {
 
 class Vst3IComponent : public Vst3IPluginBase {
 public:
-    virtual Vst3Result __stdcall getControllerClassId(Vst3Tuid classId) = 0;
-    virtual Vst3Result __stdcall setIoMode(int32_t mode) = 0;
-    virtual int32_t __stdcall getBusCount(int32_t type, int32_t dir) = 0;
-    virtual Vst3Result __stdcall getBusInfo(int32_t type, int32_t dir, int32_t index,
+    virtual Vst3Result RONA_VST3_CALL getControllerClassId(Vst3Tuid classId) = 0;
+    virtual Vst3Result RONA_VST3_CALL setIoMode(int32_t mode) = 0;
+    virtual int32_t RONA_VST3_CALL getBusCount(int32_t type, int32_t dir) = 0;
+    virtual Vst3Result RONA_VST3_CALL getBusInfo(int32_t type, int32_t dir, int32_t index,
                                             Vst3BusInfo& bus) = 0;
-    virtual Vst3Result __stdcall getRoutingInfo(Vst3RoutingInfo& inInfo,
+    virtual Vst3Result RONA_VST3_CALL getRoutingInfo(Vst3RoutingInfo& inInfo,
                                                 Vst3RoutingInfo& outInfo) = 0;
-    virtual Vst3Result __stdcall activateBus(int32_t type, int32_t dir, int32_t index,
+    virtual Vst3Result RONA_VST3_CALL activateBus(int32_t type, int32_t dir, int32_t index,
                                              uint8_t state) = 0;
-    virtual Vst3Result __stdcall setActive(uint8_t state) = 0;
-    virtual Vst3Result __stdcall setState(Vst3IBStream* state) = 0;
-    virtual Vst3Result __stdcall getState(Vst3IBStream* state) = 0;
+    virtual Vst3Result RONA_VST3_CALL setActive(uint8_t state) = 0;
+    virtual Vst3Result RONA_VST3_CALL setState(Vst3IBStream* state) = 0;
+    virtual Vst3Result RONA_VST3_CALL getState(Vst3IBStream* state) = 0;
 };
 
 struct Vst3ProcessSetup {
@@ -334,24 +373,24 @@ static_assert(sizeof(Vst3Event) == 48, "Vst3Event must match the VST3 SDK Event 
 
 class Vst3IEventList : public Vst3FUnknown {
 public:
-    virtual int32_t __stdcall getEventCount() = 0;
-    virtual Vst3Result __stdcall getEvent(int32_t index, Vst3Event& e) = 0;
-    virtual Vst3Result __stdcall addEvent(Vst3Event& e) = 0;
+    virtual int32_t RONA_VST3_CALL getEventCount() = 0;
+    virtual Vst3Result RONA_VST3_CALL getEvent(int32_t index, Vst3Event& e) = 0;
+    virtual Vst3Result RONA_VST3_CALL addEvent(Vst3Event& e) = 0;
 };
 
 class Vst3IParamValueQueue : public Vst3FUnknown {
 public:
-    virtual uint32_t __stdcall getParameterId() = 0;
-    virtual int32_t __stdcall getPointCount() = 0;
-    virtual Vst3Result __stdcall getPoint(int32_t index, int32_t& sampleOffset, double& value) = 0;
-    virtual Vst3Result __stdcall addPoint(int32_t sampleOffset, double value, int32_t& index) = 0;
+    virtual uint32_t RONA_VST3_CALL getParameterId() = 0;
+    virtual int32_t RONA_VST3_CALL getPointCount() = 0;
+    virtual Vst3Result RONA_VST3_CALL getPoint(int32_t index, int32_t& sampleOffset, double& value) = 0;
+    virtual Vst3Result RONA_VST3_CALL addPoint(int32_t sampleOffset, double value, int32_t& index) = 0;
 };
 
 class Vst3IParameterChanges : public Vst3FUnknown {
 public:
-    virtual int32_t __stdcall getParameterCount() = 0;
-    virtual Vst3IParamValueQueue* __stdcall getParameterData(int32_t index) = 0;
-    virtual Vst3IParamValueQueue* __stdcall addParameterData(const uint32_t& id, int32_t& index) = 0;
+    virtual int32_t RONA_VST3_CALL getParameterCount() = 0;
+    virtual Vst3IParamValueQueue* RONA_VST3_CALL getParameterData(int32_t index) = 0;
+    virtual Vst3IParamValueQueue* RONA_VST3_CALL addParameterData(const uint32_t& id, int32_t& index) = 0;
 };
 
 struct Vst3FrameRate {
@@ -401,15 +440,15 @@ struct Vst3ProcessData {
 
 class Vst3IAudioProcessor : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall setBusArrangements(uint64_t* inputs, int32_t numIns,
+    virtual Vst3Result RONA_VST3_CALL setBusArrangements(uint64_t* inputs, int32_t numIns,
                                                     uint64_t* outputs, int32_t numOuts) = 0;
-    virtual Vst3Result __stdcall getBusArrangement(int32_t dir, int32_t index, uint64_t& arr) = 0;
-    virtual Vst3Result __stdcall canProcessSampleSize(int32_t symbolicSampleSize) = 0;
-    virtual uint32_t __stdcall getLatencySamples() = 0;
-    virtual Vst3Result __stdcall setupProcessing(Vst3ProcessSetup& setup) = 0;
-    virtual Vst3Result __stdcall setProcessing(uint8_t state) = 0;
-    virtual Vst3Result __stdcall process(Vst3ProcessData& data) = 0;
-    virtual uint32_t __stdcall getTailSamples() = 0;
+    virtual Vst3Result RONA_VST3_CALL getBusArrangement(int32_t dir, int32_t index, uint64_t& arr) = 0;
+    virtual Vst3Result RONA_VST3_CALL canProcessSampleSize(int32_t symbolicSampleSize) = 0;
+    virtual uint32_t RONA_VST3_CALL getLatencySamples() = 0;
+    virtual Vst3Result RONA_VST3_CALL setupProcessing(Vst3ProcessSetup& setup) = 0;
+    virtual Vst3Result RONA_VST3_CALL setProcessing(uint8_t state) = 0;
+    virtual Vst3Result RONA_VST3_CALL process(Vst3ProcessData& data) = 0;
+    virtual uint32_t RONA_VST3_CALL getTailSamples() = 0;
 };
 
 struct Vst3ParameterInfo {
@@ -434,63 +473,63 @@ class Vst3IPlugView;
 
 class Vst3IPlugFrame : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall resizeView(Vst3IPlugView* view, Vst3ViewRect* newSize) = 0;
+    virtual Vst3Result RONA_VST3_CALL resizeView(Vst3IPlugView* view, Vst3ViewRect* newSize) = 0;
 };
 
 class Vst3IPlugView : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall isPlatformTypeSupported(const char* type) = 0;
-    virtual Vst3Result __stdcall attached(void* parent, const char* type) = 0;
-    virtual Vst3Result __stdcall removed() = 0;
-    virtual Vst3Result __stdcall onWheel(float distance) = 0;
-    virtual Vst3Result __stdcall onKeyDown(char16_t key, int16_t keyCode, int16_t modifiers) = 0;
-    virtual Vst3Result __stdcall onKeyUp(char16_t key, int16_t keyCode, int16_t modifiers) = 0;
-    virtual Vst3Result __stdcall getSize(Vst3ViewRect* size) = 0;
-    virtual Vst3Result __stdcall onSize(Vst3ViewRect* newSize) = 0;
-    virtual Vst3Result __stdcall onFocus(uint8_t state) = 0;
-    virtual Vst3Result __stdcall setFrame(Vst3IPlugFrame* frame) = 0;
-    virtual Vst3Result __stdcall canResize() = 0;
-    virtual Vst3Result __stdcall checkSizeConstraint(Vst3ViewRect* rect) = 0;
+    virtual Vst3Result RONA_VST3_CALL isPlatformTypeSupported(const char* type) = 0;
+    virtual Vst3Result RONA_VST3_CALL attached(void* parent, const char* type) = 0;
+    virtual Vst3Result RONA_VST3_CALL removed() = 0;
+    virtual Vst3Result RONA_VST3_CALL onWheel(float distance) = 0;
+    virtual Vst3Result RONA_VST3_CALL onKeyDown(char16_t key, int16_t keyCode, int16_t modifiers) = 0;
+    virtual Vst3Result RONA_VST3_CALL onKeyUp(char16_t key, int16_t keyCode, int16_t modifiers) = 0;
+    virtual Vst3Result RONA_VST3_CALL getSize(Vst3ViewRect* size) = 0;
+    virtual Vst3Result RONA_VST3_CALL onSize(Vst3ViewRect* newSize) = 0;
+    virtual Vst3Result RONA_VST3_CALL onFocus(uint8_t state) = 0;
+    virtual Vst3Result RONA_VST3_CALL setFrame(Vst3IPlugFrame* frame) = 0;
+    virtual Vst3Result RONA_VST3_CALL canResize() = 0;
+    virtual Vst3Result RONA_VST3_CALL checkSizeConstraint(Vst3ViewRect* rect) = 0;
 };
 
 class Vst3IComponentHandler : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall beginEdit(uint32_t id) = 0;
-    virtual Vst3Result __stdcall performEdit(uint32_t id, double valueNormalized) = 0;
-    virtual Vst3Result __stdcall endEdit(uint32_t id) = 0;
-    virtual Vst3Result __stdcall restartComponent(int32_t flags) = 0;
+    virtual Vst3Result RONA_VST3_CALL beginEdit(uint32_t id) = 0;
+    virtual Vst3Result RONA_VST3_CALL performEdit(uint32_t id, double valueNormalized) = 0;
+    virtual Vst3Result RONA_VST3_CALL endEdit(uint32_t id) = 0;
+    virtual Vst3Result RONA_VST3_CALL restartComponent(int32_t flags) = 0;
 };
 
 class Vst3IEditController : public Vst3IPluginBase {
 public:
-    virtual Vst3Result __stdcall setComponentState(Vst3IBStream* state) = 0;
-    virtual Vst3Result __stdcall setState(Vst3IBStream* state) = 0;
-    virtual Vst3Result __stdcall getState(Vst3IBStream* state) = 0;
-    virtual int32_t __stdcall getParameterCount() = 0;
-    virtual Vst3Result __stdcall getParameterInfo(int32_t paramIndex, Vst3ParameterInfo& info) = 0;
-    virtual Vst3Result __stdcall getParamStringByValue(uint32_t id, double valueNormalized,
+    virtual Vst3Result RONA_VST3_CALL setComponentState(Vst3IBStream* state) = 0;
+    virtual Vst3Result RONA_VST3_CALL setState(Vst3IBStream* state) = 0;
+    virtual Vst3Result RONA_VST3_CALL getState(Vst3IBStream* state) = 0;
+    virtual int32_t RONA_VST3_CALL getParameterCount() = 0;
+    virtual Vst3Result RONA_VST3_CALL getParameterInfo(int32_t paramIndex, Vst3ParameterInfo& info) = 0;
+    virtual Vst3Result RONA_VST3_CALL getParamStringByValue(uint32_t id, double valueNormalized,
                                                        char16_t string[128]) = 0;
-    virtual Vst3Result __stdcall getParamValueByString(uint32_t id, char16_t* string,
+    virtual Vst3Result RONA_VST3_CALL getParamValueByString(uint32_t id, char16_t* string,
                                                        double& valueNormalized) = 0;
-    virtual double __stdcall normalizedParamToPlain(uint32_t id, double valueNormalized) = 0;
-    virtual double __stdcall plainParamToNormalized(uint32_t id, double plainValue) = 0;
-    virtual double __stdcall getParamNormalized(uint32_t id) = 0;
-    virtual Vst3Result __stdcall setParamNormalized(uint32_t id, double value) = 0;
-    virtual Vst3Result __stdcall setComponentHandler(Vst3IComponentHandler* handler) = 0;
-    virtual Vst3IPlugView* __stdcall createView(const char* name) = 0;
+    virtual double RONA_VST3_CALL normalizedParamToPlain(uint32_t id, double valueNormalized) = 0;
+    virtual double RONA_VST3_CALL plainParamToNormalized(uint32_t id, double plainValue) = 0;
+    virtual double RONA_VST3_CALL getParamNormalized(uint32_t id) = 0;
+    virtual Vst3Result RONA_VST3_CALL setParamNormalized(uint32_t id, double value) = 0;
+    virtual Vst3Result RONA_VST3_CALL setComponentHandler(Vst3IComponentHandler* handler) = 0;
+    virtual Vst3IPlugView* RONA_VST3_CALL createView(const char* name) = 0;
 };
 
 class Vst3IConnectionPoint : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall connect(Vst3IConnectionPoint* other) = 0;
-    virtual Vst3Result __stdcall disconnect(Vst3IConnectionPoint* other) = 0;
-    virtual Vst3Result __stdcall notify(Vst3FUnknown* message) = 0;
+    virtual Vst3Result RONA_VST3_CALL connect(Vst3IConnectionPoint* other) = 0;
+    virtual Vst3Result RONA_VST3_CALL disconnect(Vst3IConnectionPoint* other) = 0;
+    virtual Vst3Result RONA_VST3_CALL notify(Vst3FUnknown* message) = 0;
 };
 
 class Vst3IHostApplication : public Vst3FUnknown {
 public:
-    virtual Vst3Result __stdcall getName(char16_t name[128]) = 0;
-    virtual Vst3Result __stdcall createInstance(Vst3Tuid cid, Vst3Tuid iid, void** obj) = 0;
+    virtual Vst3Result RONA_VST3_CALL getName(char16_t name[128]) = 0;
+    virtual Vst3Result RONA_VST3_CALL createInstance(Vst3Tuid cid, Vst3Tuid iid, void** obj) = 0;
 };
 
 #pragma pack(pop)
@@ -499,7 +538,7 @@ public:
 
 class Vst3HostAppImpl final : public Vst3IHostApplication {
 public:
-    Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) override {
+    Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) override {
         if (uidEqual(iid, kIidFUnknown) || uidEqual(iid, kIidIHostApplication)) {
             *obj = static_cast<Vst3IHostApplication*>(this);
             return kVst3ResultOk;
@@ -507,16 +546,16 @@ public:
         *obj = nullptr;
         return kVst3NoInterface;
     }
-    uint32_t __stdcall addRef() override { return 100; }
-    uint32_t __stdcall release() override { return 100; }
+    uint32_t RONA_VST3_CALL addRef() override { return 100; }
+    uint32_t RONA_VST3_CALL release() override { return 100; }
 
-    Vst3Result __stdcall getName(char16_t name[128]) override {
+    Vst3Result RONA_VST3_CALL getName(char16_t name[128]) override {
         static constexpr char16_t kHost[] = u"RONA Audiovisual Workstation";
         std::memset(name, 0, sizeof(char16_t) * 128);
         std::memcpy(name, kHost, sizeof(kHost));
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall createInstance(Vst3Tuid, Vst3Tuid, void** obj) override {
+    Vst3Result RONA_VST3_CALL createInstance(Vst3Tuid, Vst3Tuid, void** obj) override {
         if (obj) *obj = nullptr;
         return kVst3NoInterface;
     }
@@ -527,7 +566,7 @@ public:
     std::vector<uint8_t> data;
     size_t pos = 0;
 
-    Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) override {
+    Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) override {
         if (uidEqual(iid, kIidFUnknown) || uidEqual(iid, kIidIBStream)) {
             *obj = static_cast<Vst3IBStream*>(this);
             return kVst3ResultOk;
@@ -535,10 +574,10 @@ public:
         *obj = nullptr;
         return kVst3NoInterface;
     }
-    uint32_t __stdcall addRef() override { return 1; }
-    uint32_t __stdcall release() override { return 1; }
+    uint32_t RONA_VST3_CALL addRef() override { return 1; }
+    uint32_t RONA_VST3_CALL release() override { return 1; }
 
-    Vst3Result __stdcall read(void* buffer, int32_t numBytes, int32_t* numBytesRead) override {
+    Vst3Result RONA_VST3_CALL read(void* buffer, int32_t numBytes, int32_t* numBytesRead) override {
         if (!buffer || numBytes < 0) return kVst3InvalidArg;
         const size_t avail = pos < data.size() ? (data.size() - pos) : 0;
         const size_t n = std::min(avail, static_cast<size_t>(numBytes));
@@ -547,7 +586,7 @@ public:
         if (numBytesRead) *numBytesRead = static_cast<int32_t>(n);
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall write(void* buffer, int32_t numBytes, int32_t* numBytesWritten) override {
+    Vst3Result RONA_VST3_CALL write(void* buffer, int32_t numBytes, int32_t* numBytesWritten) override {
         if (!buffer || numBytes < 0) return kVst3InvalidArg;
         const size_t endPos = pos + static_cast<size_t>(numBytes);
         if (endPos > data.size()) data.resize(endPos);
@@ -556,7 +595,7 @@ public:
         if (numBytesWritten) *numBytesWritten = numBytes;
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall seek(int64_t offset, int32_t mode, int64_t* result) override {
+    Vst3Result RONA_VST3_CALL seek(int64_t offset, int32_t mode, int64_t* result) override {
         int64_t target = 0;
         if (mode == 0) target = offset;
         else if (mode == 1) target = static_cast<int64_t>(pos) + offset;
@@ -566,7 +605,7 @@ public:
         if (result) *result = target;
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall tell(int64_t* outPos) override {
+    Vst3Result RONA_VST3_CALL tell(int64_t* outPos) override {
         if (outPos) *outPos = static_cast<int64_t>(pos);
         return kVst3ResultOk;
     }
@@ -579,7 +618,7 @@ public:
 
     void clear() { count = 0; }
 
-    Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) override {
+    Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) override {
         if (uidEqual(iid, kIidFUnknown) || uidEqual(iid, kIidIEventList)) {
             *obj = static_cast<Vst3IEventList*>(this);
             return kVst3ResultOk;
@@ -587,16 +626,16 @@ public:
         *obj = nullptr;
         return kVst3NoInterface;
     }
-    uint32_t __stdcall addRef() override { return 1; }
-    uint32_t __stdcall release() override { return 1; }
+    uint32_t RONA_VST3_CALL addRef() override { return 1; }
+    uint32_t RONA_VST3_CALL release() override { return 1; }
 
-    int32_t __stdcall getEventCount() override { return count; }
-    Vst3Result __stdcall getEvent(int32_t index, Vst3Event& e) override {
+    int32_t RONA_VST3_CALL getEventCount() override { return count; }
+    Vst3Result RONA_VST3_CALL getEvent(int32_t index, Vst3Event& e) override {
         if (index < 0 || index >= count) return kVst3InvalidArg;
         e = events[static_cast<size_t>(index)];
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall addEvent(Vst3Event& e) override {
+    Vst3Result RONA_VST3_CALL addEvent(Vst3Event& e) override {
         if (count >= static_cast<int32_t>(events.size())) return kVst3ResultFalse;
         events[static_cast<size_t>(count++)] = e;
         return kVst3ResultOk;
@@ -608,21 +647,21 @@ public:
     struct SingleQueue final : public Vst3IParamValueQueue {
         uint32_t id = 0;
         double value = 0.0;
-        Vst3Result __stdcall queryInterface(const Vst3Tuid, void** obj) override {
+        Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid, void** obj) override {
             if (obj) *obj = nullptr;
             return kVst3NoInterface;
         }
-        uint32_t __stdcall addRef() override { return 1; }
-        uint32_t __stdcall release() override { return 1; }
-        uint32_t __stdcall getParameterId() override { return id; }
-        int32_t __stdcall getPointCount() override { return 1; }
-        Vst3Result __stdcall getPoint(int32_t index, int32_t& sampleOffset, double& outVal) override {
+        uint32_t RONA_VST3_CALL addRef() override { return 1; }
+        uint32_t RONA_VST3_CALL release() override { return 1; }
+        uint32_t RONA_VST3_CALL getParameterId() override { return id; }
+        int32_t RONA_VST3_CALL getPointCount() override { return 1; }
+        Vst3Result RONA_VST3_CALL getPoint(int32_t index, int32_t& sampleOffset, double& outVal) override {
             if (index != 0) return kVst3InvalidArg;
             sampleOffset = 0;
             outVal = value;
             return kVst3ResultOk;
         }
-        Vst3Result __stdcall addPoint(int32_t, double v, int32_t& index) override {
+        Vst3Result RONA_VST3_CALL addPoint(int32_t, double v, int32_t& index) override {
             value = v;
             index = 0;
             return kVst3ResultOk;
@@ -633,7 +672,7 @@ public:
     int32_t count = 0;
     void clear() { count = 0; }
 
-    Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) override {
+    Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) override {
         if (uidEqual(iid, kIidFUnknown) || uidEqual(iid, kIidIParameterChanges)) {
             *obj = static_cast<Vst3IParameterChanges*>(this);
             return kVst3ResultOk;
@@ -641,14 +680,14 @@ public:
         *obj = nullptr;
         return kVst3NoInterface;
     }
-    uint32_t __stdcall addRef() override { return 1; }
-    uint32_t __stdcall release() override { return 1; }
-    int32_t __stdcall getParameterCount() override { return count; }
-    Vst3IParamValueQueue* __stdcall getParameterData(int32_t index) override {
+    uint32_t RONA_VST3_CALL addRef() override { return 1; }
+    uint32_t RONA_VST3_CALL release() override { return 1; }
+    int32_t RONA_VST3_CALL getParameterCount() override { return count; }
+    Vst3IParamValueQueue* RONA_VST3_CALL getParameterData(int32_t index) override {
         if (index < 0 || index >= count) return nullptr;
         return &queues[static_cast<size_t>(index)];
     }
-    Vst3IParamValueQueue* __stdcall addParameterData(const uint32_t& id, int32_t& index) override {
+    Vst3IParamValueQueue* RONA_VST3_CALL addParameterData(const uint32_t& id, int32_t& index) override {
         if (count >= static_cast<int32_t>(queues.size())) return nullptr;
         index = count++;
         queues[static_cast<size_t>(index)].id = id;
@@ -661,28 +700,78 @@ std::string utf16ToUtf8(const char16_t* s, size_t maxChars = 128) {
     size_t len = 0;
     while (len < maxChars && s[len] != 0) ++len;
     if (len == 0) return {};
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(s),
-                                           static_cast<int>(len), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, reinterpret_cast<const wchar_t*>(s), static_cast<int>(len),
-                        out.data(), needed, nullptr, nullptr);
-    return out;
+    return QString::fromUtf16(reinterpret_cast<const char16_t*>(s),
+                              static_cast<qsizetype>(len))
+        .toStdString();
 }
 
 std::string pathToUtf8(const fs::path& p) {
+#if defined(_WIN32)
     return QString::fromStdWString(p.wstring()).toStdString();
+#else
+    return p.string();
+#endif
 }
 
 fs::path utf8ToPath(const std::string& s) {
+#if defined(_WIN32)
     return fs::path(QString::fromStdString(s).toStdWString());
+#else
+    return fs::path(s);
+#endif
 }
 
 bool hasPluginBinaryExtension(const fs::path& p) {
     std::string ext = pathToUtf8(p.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#if defined(_WIN32)
     return ext == ".vst3" || ext == ".dll";
+#else
+    return ext == ".vst3" || ext == ".vst" || ext == ".dylib";
+#endif
+}
+
+std::string readBundleExecutableName(const fs::path& bundle) {
+    std::ifstream in((bundle / "Contents" / "Info.plist").string());
+    if (!in) return {};
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string key = "CFBundleExecutable";
+    const size_t k = text.find(key);
+    if (k == std::string::npos) return {};
+    const size_t s = text.find("<string>", k);
+    if (s == std::string::npos) return {};
+    const size_t e = text.find("</string>", s + 8);
+    if (e == std::string::npos) return {};
+    return text.substr(s + 8, e - (s + 8));
+}
+
+fs::path findMacBundleBinary(const fs::path& bundle) {
+    std::error_code ec;
+    const fs::path macos = bundle / "Contents" / "MacOS";
+    if (!fs::is_directory(macos, ec)) return {};
+    if (const std::string exe = readBundleExecutableName(bundle); !exe.empty()) {
+        const fs::path candidate = macos / exe;
+        if (fs::is_regular_file(candidate, ec)) return candidate;
+    }
+    const std::string stem = pathToUtf8(bundle.stem());
+    fs::path fallback;
+    for (const auto& entry : fs::directory_iterator(macos, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec)) continue;
+        const fs::path& candidate = entry.path();
+        if (pathToUtf8(candidate.filename()) == stem ||
+            pathToUtf8(candidate.stem()) == stem)
+            return candidate;
+        if (fallback.empty()) {
+            const fs::perms perms = fs::status(candidate, ec).permissions();
+            if (ec) continue;
+            if ((perms & (fs::perms::owner_exec | fs::perms::group_exec |
+                          fs::perms::others_exec)) != fs::perms::none)
+                fallback = candidate;
+        }
+    }
+    return fallback;
 }
 
 fs::path findPluginBinaryInDir(const fs::path& dir) {
@@ -697,17 +786,27 @@ fs::path findPluginBinaryInDir(const fs::path& dir) {
         std::string ext = pathToUtf8(candidate.extension());
         std::transform(ext.begin(), ext.end(), ext.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#if defined(_WIN32)
         if (ext == ".vst3" && vst3.empty()) vst3 = candidate;
         else if (ext == ".dll" && dll.empty()) dll = candidate;
+#else
+        (void)ext;
+        (void)vst3;
+        (void)dll;
+        return candidate;
+#endif
     }
+#if defined(_WIN32)
     if (!vst3.empty()) return vst3;
     if (!dll.empty()) return dll;
+#endif
     return {};
 }
 
 fs::path resolveVstBinaryPath(const fs::path& input) {
     std::error_code ec;
     if (!fs::is_directory(input, ec)) return input;
+#if defined(_WIN32)
     // Standard Windows VST3 bundle: Foo.vst3/Contents/x86_64-win/Foo.vst3 (or .dll).
     const fs::path win64 = input / "Contents" / "x86_64-win";
     if (fs::path found = findPluginBinaryInDir(win64); !found.empty()) return found;
@@ -719,27 +818,75 @@ fs::path resolveVstBinaryPath(const fs::path& input) {
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec) break;
         if (it->is_regular_file(ec) && hasPluginBinaryExtension(it->path())) return it->path();
-        if (it.depth() >= 4) it.disable_recursion_pending();
+        if (it->depth() >= 4) it.disable_recursion_pending();
     }
     return input;
+#else
+    // macOS VST3/VST2 bundle: Foo.vst3/Contents/MacOS/Foo or Foo.vst/Contents/MacOS/Foo.
+    if (fs::path found = findMacBundleBinary(input); !found.empty()) return found;
+    if (fs::path found = findPluginBinaryInDir(input / "Contents" / "MacOS");
+        !found.empty())
+        return found;
+    if (fs::path found = findPluginBinaryInDir(input); !found.empty()) return found;
+    return input;
+#endif
 }
 
-std::string windowsErrorMessage(unsigned long code) {
-    char* buffer = nullptr;
-    const unsigned long flags = FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                                FORMAT_MESSAGE_IGNORE_INSERTS;
-    const unsigned long len = FormatMessageA(
-        flags, nullptr, code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-        reinterpret_cast<char*>(&buffer), 0, nullptr);
-    std::string msg;
-    if (len && buffer) {
-        msg.assign(buffer, len);
-        while (!msg.empty() && (msg.back() == '\r' || msg.back() == '\n' || msg.back() == ' '))
-            msg.pop_back();
+#if defined(_WIN32)
+using VstModule = HMODULE;
+
+VstModule loadVstModule(const fs::path& path, std::string* outDetail) {
+    VstModule mod = LoadLibraryExW(path.wstring().c_str(), nullptr,
+                                   LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!mod && outDetail) {
+        const unsigned long err = GetLastError();
+        char* buffer = nullptr;
+        const unsigned long flags = FORMAT_MESSAGE_ALLOCATE_BUFFER |
+                                    FORMAT_MESSAGE_FROM_SYSTEM |
+                                    FORMAT_MESSAGE_IGNORE_INSERTS;
+        const unsigned long len = FormatMessageA(
+            flags, nullptr, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+            reinterpret_cast<char*>(&buffer), 0, nullptr);
+        std::string msg;
+        if (len && buffer) {
+            msg.assign(buffer, len);
+            while (!msg.empty() && (msg.back() == '\r' || msg.back() == '\n' || msg.back() == ' '))
+                msg.pop_back();
+        }
+        if (buffer) LocalFree(buffer);
+        *outDetail = "error " + std::to_string(err) + (msg.empty() ? "" : ": " + msg);
     }
-    if (buffer) LocalFree(buffer);
-    return msg;
+    return mod;
 }
+
+void* vstSymbol(VstModule mod, const char* name) {
+    return mod ? reinterpret_cast<void*>(GetProcAddress(mod, name)) : nullptr;
+}
+
+void freeVstModule(VstModule mod) {
+    if (mod) FreeLibrary(mod);
+}
+#else
+using VstModule = void*;
+
+VstModule loadVstModule(const fs::path& path, std::string* outDetail) {
+    dlerror();
+    void* mod = dlopen(path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!mod && outDetail) {
+        const char* err = dlerror();
+        *outDetail = err ? err : "dlopen failed";
+    }
+    return mod;
+}
+
+void* vstSymbol(VstModule mod, const char* name) {
+    return mod ? dlsym(mod, name) : nullptr;
+}
+
+void freeVstModule(VstModule mod) {
+    if (mod) dlclose(mod);
+}
+#endif
 
 #endif // _WIN32
 
@@ -750,7 +897,7 @@ std::string windowsErrorMessage(unsigned long code) {
 // ============================================================================
 
 struct VstPluginInstance::Impl
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     : public Vst3IComponentHandler,
       public Vst3IPlugFrame
 #endif
@@ -785,8 +932,11 @@ struct VstPluginInstance::Impl
     QPointer<QWidget> hostDialogWidget;
     QPointer<QDialog> activeEditorDialog;
 
-#ifdef _WIN32
-    HMODULE module = nullptr;
+#if defined(_WIN32) || defined(__APPLE__)
+    VstModule module = nullptr;
+#if defined(__APPLE__)
+    CFBundleRef macBundle = nullptr;
+#endif
 
     // VST2 fields
     Vst2AEffect* vst2 = nullptr;
@@ -816,7 +966,7 @@ struct VstPluginInstance::Impl
     int64_t totalSamplesProcessed = 0;
 
     // Vst3IComponentHandler & Vst3IPlugFrame
-    Vst3Result __stdcall queryInterface(const Vst3Tuid iid, void** obj) override {
+    Vst3Result RONA_VST3_CALL queryInterface(const Vst3Tuid iid, void** obj) override {
         if (uidEqual(iid, kIidFUnknown) || uidEqual(iid, kIidIComponentHandler)) {
             *obj = static_cast<Vst3IComponentHandler*>(this);
             return kVst3ResultOk;
@@ -828,18 +978,18 @@ struct VstPluginInstance::Impl
         *obj = nullptr;
         return kVst3NoInterface;
     }
-    uint32_t __stdcall addRef() override { return 100; }
-    uint32_t __stdcall release() override { return 100; }
+    uint32_t RONA_VST3_CALL addRef() override { return 100; }
+    uint32_t RONA_VST3_CALL release() override { return 100; }
 
-    Vst3Result __stdcall beginEdit(uint32_t) override { return kVst3ResultOk; }
-    Vst3Result __stdcall performEdit(uint32_t id, double valueNormalized) override {
+    Vst3Result RONA_VST3_CALL beginEdit(uint32_t) override { return kVst3ResultOk; }
+    Vst3Result RONA_VST3_CALL performEdit(uint32_t id, double valueNormalized) override {
         queueParamEdit(id, static_cast<float>(valueNormalized));
         return kVst3ResultOk;
     }
-    Vst3Result __stdcall endEdit(uint32_t) override { return kVst3ResultOk; }
-    Vst3Result __stdcall restartComponent(int32_t) override { return kVst3ResultOk; }
+    Vst3Result RONA_VST3_CALL endEdit(uint32_t) override { return kVst3ResultOk; }
+    Vst3Result RONA_VST3_CALL restartComponent(int32_t) override { return kVst3ResultOk; }
 
-    Vst3Result __stdcall resizeView(Vst3IPlugView* view, Vst3ViewRect* newSize) override {
+    Vst3Result RONA_VST3_CALL resizeView(Vst3IPlugView* view, Vst3ViewRect* newSize) override {
         if (!view || !newSize) return kVst3InvalidArg;
         view->onSize(newSize);
         if (hostDialogWidget) {
@@ -911,7 +1061,7 @@ struct VstPluginInstance::Impl
     }
 
     ~Impl() {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         if (vst3View) {
             vst3View->setFrame(nullptr);
             vst3View->removed();
@@ -960,8 +1110,14 @@ struct VstPluginInstance::Impl
             vst3ExitDll();
             vst3ExitDll = nullptr;
         }
+#if defined(__APPLE__)
+        if (macBundle) {
+            CFRelease(macBundle);
+            macBundle = nullptr;
+        }
+#endif
         if (module) {
-            FreeLibrary(module);
+            freeVstModule(module);
             module = nullptr;
         }
 #endif
@@ -972,7 +1128,7 @@ VstPluginInstance::VstPluginInstance() : impl_(std::make_unique<Impl>()) {}
 VstPluginInstance::~VstPluginInstance() = default;
 
 bool VstPluginInstance::valid() const {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     return impl_ && (impl_->vst2 != nullptr || impl_->vst3Processor != nullptr);
 #else
     return false;
@@ -988,7 +1144,7 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
                                                            double sampleRate, int maxBlockSize,
                                                            std::string* outError,
                                                            const std::string* initialStateBase64) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (rawPath.empty()) {
         if (outError) *outError = "Empty plugin path";
         return nullptr;
@@ -1001,14 +1157,11 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
         return nullptr;
     }
 
-    HMODULE mod = LoadLibraryExW(binPath.wstring().c_str(), nullptr,
-                                 LOAD_WITH_ALTERED_SEARCH_PATH);
+    std::string loadDetail;
+    VstModule mod = loadVstModule(binPath, &loadDetail);
     if (!mod) {
-        const unsigned long err = GetLastError();
-        const std::string detail = windowsErrorMessage(err);
         if (outError)
-            *outError = "LoadLibraryExW failed (" + std::to_string(err) +
-                        (detail.empty() ? "" : ": " + detail) + "): " + pathToUtf8(binPath);
+            *outError = "Could not load plugin (" + loadDetail + "): " + pathToUtf8(binPath);
         return nullptr;
     }
 
@@ -1023,11 +1176,35 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
     // 1. Check for VST 3 GetPluginFactory first
     using GetFactoryProc = Vst3IPluginFactory* (*)();
     using InitDllProc = bool (*)();
-    if (auto getFactory = reinterpret_cast<GetFactoryProc>(GetProcAddress(mod, "GetPluginFactory"))) {
-        if (auto initDll = reinterpret_cast<InitDllProc>(GetProcAddress(mod, "InitDll"))) {
-            initDll();
+#if defined(__APPLE__)
+    // On macOS VST3 bundles export bundleEntry(CFBundleRef), GetPluginFactory and
+    // bundleExit. Create the CFBundle for the selected .vst3 bundle so plug-ins that use
+    // the bundle API can locate their resources.
+    std::error_code bundleEc;
+    if (fs::is_directory(inputPath, bundleEc)) {
+        const std::string bundlePath = pathToUtf8(inputPath);
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+            kCFAllocatorDefault, reinterpret_cast<const UInt8*>(bundlePath.c_str()),
+            static_cast<CFIndex>(bundlePath.size()), true);
+        if (url) {
+            d.macBundle = CFBundleCreate(kCFAllocatorDefault, url);
+            CFRelease(url);
         }
-        d.vst3ExitDll = reinterpret_cast<Impl::ExitDllProc>(GetProcAddress(mod, "ExitDll"));
+    }
+    using BundleEntryProc = bool (*)(CFBundleRef);
+    if (auto bundleEntry = reinterpret_cast<BundleEntryProc>(vstSymbol(mod, "bundleEntry"))) {
+        bundleEntry(d.macBundle);
+    }
+    d.vst3ExitDll = reinterpret_cast<Impl::ExitDllProc>(vstSymbol(mod, "bundleExit"));
+    if (!d.vst3ExitDll)
+        d.vst3ExitDll = reinterpret_cast<Impl::ExitDllProc>(vstSymbol(mod, "ExitDll"));
+#else
+    if (auto initDll = reinterpret_cast<InitDllProc>(vstSymbol(mod, "InitDll"))) {
+        initDll();
+    }
+    d.vst3ExitDll = reinterpret_cast<Impl::ExitDllProc>(vstSymbol(mod, "ExitDll"));
+#endif
+    if (auto getFactory = reinterpret_cast<GetFactoryProc>(vstSymbol(mod, "GetPluginFactory"))) {
         d.vst3Factory = getFactory();
         if (!d.vst3Factory) {
             if (outError) *outError = "VST3 GetPluginFactory returned null";
@@ -1143,7 +1320,7 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
             d.vst3Controller->setComponentHandler(&d);
             if (Vst3IPlugView* testView = d.vst3Controller->createView("editor")) {
                 d.editorSupported =
-                    (testView->isPlatformTypeSupported("HWND") == kVst3ResultOk);
+                    (testView->isPlatformTypeSupported(kEditorPlatformType) == kVst3ResultOk);
                 testView->release();
             }
         }
@@ -1237,10 +1414,13 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
 
     // 2. Fallback: VST 2.4 Entry Point (`VSTPluginMain` or `main`)
     using Vst2MainProc = Vst2AEffect*(RONA_VST2_CALLBACK*)(Vst2HostCallback);
-    auto vst2Main = reinterpret_cast<Vst2MainProc>(GetProcAddress(mod, "VSTPluginMain"));
-    if (!vst2Main) vst2Main = reinterpret_cast<Vst2MainProc>(GetProcAddress(mod, "main"));
+    auto vst2Main = reinterpret_cast<Vst2MainProc>(vstSymbol(mod, "VSTPluginMain"));
+#if defined(__APPLE__)
+    if (!vst2Main) vst2Main = reinterpret_cast<Vst2MainProc>(vstSymbol(mod, "main_macho"));
+#endif
+    if (!vst2Main) vst2Main = reinterpret_cast<Vst2MainProc>(vstSymbol(mod, "main"));
     if (!vst2Main) {
-        if (outError) *outError = "DLL is neither a VST3 nor a VST2 plugin";
+        if (outError) *outError = "Plugin is neither a VST3 nor a VST2 plugin";
         return nullptr;
     }
 
@@ -1286,7 +1466,7 @@ std::shared_ptr<VstPluginInstance> VstPluginInstance::load(const std::string& ra
     (void)rawPath;
     (void)sampleRate;
     (void)maxBlockSize;
-    if (outError) *outError = "VST hosting is supported on Windows x64";
+    if (outError) *outError = "VST hosting is supported on Windows x64 and macOS";
     return nullptr;
 #endif
 }
@@ -1299,7 +1479,7 @@ void VstPluginInstance::processAudio(const float* inL, const float* inR, float* 
                                      int frames, const VstMidiNoteEvent* midiEvents,
                                      size_t midiCount, double bpm, double beatPos, bool playing) {
     if (!outL || !outR || frames <= 0) return;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     Impl& d = *impl_;
     if (!valid()) {
         std::fill(outL, outL + frames, 0.0f);
@@ -1473,7 +1653,7 @@ void VstPluginInstance::processAudio(const float* inL, const float* inR, float* 
 
 std::vector<VstParamInfo> VstPluginInstance::parameters() const {
     std::vector<VstParamInfo> out;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const Impl& d = *impl_;
     if (d.isVst3Plugin && d.vst3Controller) {
         const int32_t count = std::min<int32_t>(d.vst3Controller->getParameterCount(), 64);
@@ -1506,7 +1686,7 @@ std::vector<VstParamInfo> VstPluginInstance::parameters() const {
 }
 
 float VstPluginInstance::getParameter(uint32_t id) const {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const Impl& d = *impl_;
     if (d.isVst3Plugin && d.vst3Controller)
         return static_cast<float>(d.vst3Controller->getParamNormalized(id));
@@ -1520,7 +1700,7 @@ float VstPluginInstance::getParameter(uint32_t id) const {
 
 void VstPluginInstance::setParameter(uint32_t id, float normalizedValue) {
     const float clamped = std::clamp(normalizedValue, 0.0f, 1.0f);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     Impl& d = *impl_;
     if (d.isVst3Plugin && d.vst3Controller) {
         d.vst3Controller->setParamNormalized(id, clamped);
@@ -1535,7 +1715,7 @@ void VstPluginInstance::setParameter(uint32_t id, float normalizedValue) {
 }
 
 std::string VstPluginInstance::saveStateBase64() const {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const Impl& d = *impl_;
     if (d.isVst3Plugin && d.vst3Component) {
         Vst3MemStream compStream;
@@ -1558,7 +1738,7 @@ std::string VstPluginInstance::saveStateBase64() const {
 
 bool VstPluginInstance::loadStateBase64(const std::string& base64State) {
     if (base64State.empty()) return false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     const QByteArray decoded = QByteArray::fromBase64(QByteArray::fromStdString(base64State));
     if (decoded.isEmpty()) return false;
     Impl& d = *impl_;
@@ -1583,7 +1763,7 @@ bool VstPluginInstance::loadStateBase64(const std::string& base64State) {
 bool VstPluginInstance::attachEditorToHwnd(void* hwnd, int& outWidth, int& outHeight) {
     outWidth = 800;
     outHeight = 520;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (!hwnd || !hasEditor()) return false;
     Impl& d = *impl_;
     if (d.isVst3Plugin && d.vst3Controller) {
@@ -1595,7 +1775,7 @@ bool VstPluginInstance::attachEditorToHwnd(void* hwnd, int& outWidth, int& outHe
         }
         d.vst3View = d.vst3Controller->createView("editor");
         if (!d.vst3View) return false;
-        if (d.vst3View->isPlatformTypeSupported("HWND") != kVst3ResultOk) {
+        if (d.vst3View->isPlatformTypeSupported(kEditorPlatformType) != kVst3ResultOk) {
             d.vst3View->release();
             d.vst3View = nullptr;
             return false;
@@ -1606,7 +1786,7 @@ bool VstPluginInstance::attachEditorToHwnd(void* hwnd, int& outWidth, int& outHe
             outWidth = std::clamp(static_cast<int>(rect.right - rect.left), 200, 2560);
             outHeight = std::clamp(static_cast<int>(rect.bottom - rect.top), 120, 1600);
         }
-        if (d.vst3View->attached(hwnd, "HWND") != kVst3ResultOk) {
+        if (d.vst3View->attached(hwnd, kEditorPlatformType) != kVst3ResultOk) {
             d.vst3View->setFrame(nullptr);
             d.vst3View->release();
             d.vst3View = nullptr;
@@ -1642,7 +1822,7 @@ bool VstPluginInstance::attachEditorToHwnd(void* hwnd, int& outWidth, int& outHe
 }
 
 void VstPluginInstance::detachEditor() {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     Impl& d = *impl_;
     d.hostDialogWidget.clear();
     d.activeEditorDialog.clear();
@@ -1658,7 +1838,7 @@ void VstPluginInstance::detachEditor() {
 }
 
 void VstPluginInstance::editorIdle() {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     Impl& d = *impl_;
     if (d.vst2 && d.editorSupported) {
         d.vst2->dispatcher(d.vst2, kEffEditIdle, 0, 0, nullptr, 0.0f);
@@ -1738,7 +1918,7 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
     if (sScanned && !rescan) return sCached;
 
     sCached.clear();
-#ifdef _WIN32
+#if defined(_WIN32)
     std::vector<std::pair<fs::path, bool>> searchDirs = {
         {fs::path("C:/Program Files/Common Files/VST3"), true},
         {fs::path("C:/Program Files/Common Files/Steinberg/VST3"), true},
@@ -1748,7 +1928,21 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
     if (const char* appData = std::getenv("APPDATA"); appData && *appData) {
         searchDirs.emplace_back(fs::path(appData) / "VST3", true);
     }
-
+#elif defined(__APPLE__)
+    std::vector<std::pair<fs::path, bool>> searchDirs = {
+        {fs::path("/Library/Audio/Plug-Ins/VST3"), true},
+        {fs::path("/Library/Audio/Plug-Ins/VST"), false},
+        {fs::path("/usr/local/lib/vst3"), true},
+        {fs::path("/opt/homebrew/lib/vst3"), true},
+    };
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        searchDirs.emplace_back(fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "VST3",
+                                true);
+        searchDirs.emplace_back(fs::path(home) / "Library" / "Audio" / "Plug-Ins" / "VST",
+                                false);
+    }
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
     for (const auto& [dir, vst3Dir] : searchDirs) {
         std::error_code ec;
         if (!fs::is_directory(dir, ec)) continue;
@@ -1760,6 +1954,11 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
             std::string ext = pathToUtf8(p.extension());
             std::transform(ext.begin(), ext.end(), ext.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#if defined(_WIN32)
+            const bool vst2Match = ext == ".dll";
+#else
+            const bool vst2Match = ext == ".vst";
+#endif
             if (vst3Dir && ext == ".vst3") {
                 VstScannedPlugin entry;
                 entry.name = pathToUtf8(p.stem());
@@ -1767,21 +1966,22 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
                 entry.isVst3 = true;
                 sCached.push_back(std::move(entry));
                 if (it->is_directory(ec)) it.disable_recursion_pending();
-            } else if (!vst3Dir && ext == ".dll") {
+            } else if (!vst3Dir && vst2Match) {
                 VstScannedPlugin entry;
                 entry.name = pathToUtf8(p.stem());
                 entry.path = pathToUtf8(p);
                 entry.isVst3 = false;
                 sCached.push_back(std::move(entry));
+                if (it->is_directory(ec)) it.disable_recursion_pending();
             }
             if (sCached.size() >= 512) break;
         }
     }
+#endif
     std::sort(sCached.begin(), sCached.end(),
               [](const VstScannedPlugin& a, const VstScannedPlugin& b) {
                   return a.name < b.name;
               });
-#endif
     sScanned = true;
     return sCached;
 }
@@ -1789,7 +1989,7 @@ std::vector<VstScannedPlugin> VstHostManager::availablePlugins(bool rescan) {
 QDialog* VstHostManager::openEditorWindow(const std::shared_ptr<VstPluginInstance>& plugin,
                                           const std::string& titlePrefix, QWidget* parent,
                                           std::function<void()> onClosed) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
     if (!plugin || !plugin->valid() || !plugin->hasEditor()) return nullptr;
     if (plugin->impl_->activeEditorDialog) {
         QDialog* existing = plugin->impl_->activeEditorDialog.data();

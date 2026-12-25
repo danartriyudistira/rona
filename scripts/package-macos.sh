@@ -71,21 +71,86 @@ if [ -x "$ROOT/vendor/ffmpeg-macos/ffmpeg" ]; then
     cp "$ROOT/vendor/ffmpeg-macos/ffmpeg" "$APP/Contents/MacOS/ffmpeg"
 fi
 
+# macOS browser source: obs-browser + CEF + its helper apps from the official OBS dmg
+# (scripts/bootstrap-macos.sh stages these in vendor/obs-browser-macos). The official
+# obs-browser binary is built against OBS's Qt 6.11 runtime, so deploy that runtime in
+# the app bundle and keep macdeployqt's Qt TLS backend plugin.
+BROWSER_ROOT="${RONA_BROWSER_ROOT:-$ROOT/vendor/obs-browser-macos}"
+if [ -d "$BROWSER_ROOT/PlugIns/obs-browser.plugin" ] &&
+   [ -d "$BROWSER_ROOT/Frameworks/Chromium Embedded Framework.framework" ]; then
+    rm -rf "$APP/Contents/Frameworks"/Qt*.framework
+    for q in QtCore QtGui QtWidgets QtNetwork QtSvg QtXml; do
+        if [ -d "$BROWSER_ROOT/Qt/Frameworks/$q.framework" ]; then
+            ditto "$BROWSER_ROOT/Qt/Frameworks/$q.framework" \
+                "$APP/Contents/Frameworks/$q.framework"
+        fi
+    done
+    for p in platforms imageformats iconengines styles; do
+        rm -rf "$APP/Contents/PlugIns/$p"
+        if [ -d "$BROWSER_ROOT/Qt/PlugIns/$p" ]; then
+            ditto "$BROWSER_ROOT/Qt/PlugIns/$p" "$APP/Contents/PlugIns/$p"
+        fi
+    done
+    rm -rf "$APP/Contents/PlugIns/networkinformation"
+    ditto "$BROWSER_ROOT/Frameworks/Chromium Embedded Framework.framework" \
+        "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
+    ditto "$BROWSER_ROOT/PlugIns/obs-browser.plugin" \
+        "$APP/Contents/PlugIns/obs-browser.plugin"
+
+    # Chromium child processes resolve their helpers by the main executable's name.
+    for spec in \
+        "OBS Helper|rona Helper|helper" \
+        "OBS Helper (GPU)|rona Helper (GPU)|helper.gpu" \
+        "OBS Helper (Plugin)|rona Helper (Plugin)|helper.plugin" \
+        "OBS Helper (Renderer)|rona Helper (Renderer)|helper.renderer"; do
+        IFS='|' read -r src dst suffix <<< "$spec"
+        if [ -d "$BROWSER_ROOT/Frameworks/helpers/$src.app" ]; then
+            rm -rf "$APP/Contents/Frameworks/$dst.app"
+            ditto "$BROWSER_ROOT/Frameworks/helpers/$src.app" \
+                "$APP/Contents/Frameworks/$dst.app"
+            mv "$APP/Contents/Frameworks/$dst.app/Contents/MacOS/$src" \
+               "$APP/Contents/Frameworks/$dst.app/Contents/MacOS/$dst"
+            plist="$APP/Contents/Frameworks/$dst.app/Contents/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $dst" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleName $dst" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $dst" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.rona.vj.$suffix" "$plist"
+        fi
+    done
+else
+    echo "warning: obs-browser runtime not found in $BROWSER_ROOT; Website sources disabled" >&2
+fi
+
 # Strip Finder metadata/junk that would break or bloat the bundle signature.
 find "$APP" -name '.DS_Store' -delete
 xattr -cr "$APP" 2>/dev/null || true
 
-# Ad-hoc sign every nested framework/dylib, then the app bundle itself. Signing the
-# bundle without first signing the nested frameworks fails on macOS.
-codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/libobs.framework" >/dev/null 2>&1 || true
-codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/Syphon.framework" >/dev/null 2>&1 || true
+# Ad-hoc sign every nested framework/dylib and plugin, then the helper apps (Chromium
+# requires JIT entitlements), then finally the app bundle itself. Signing --deep on the
+# main app would clobber helper entitlements, so sign each level explicitly.
+APP_ENT="$ROOT/installer/macos/rona.entitlements"
+HELPER_ENT="$ROOT/installer/macos/browser-helper.entitlements"
 for dylib in "$APP/Contents/Frameworks/"*.dylib "$APP/Contents/Frameworks/"*.framework; do
     [ -e "$dylib" ] || continue
     codesign --force --sign - --timestamp=none "$dylib" >/dev/null 2>&1 || true
 done
-for plug in "$APP/Contents/PlugIns/"*.plugin; do
+for plug in "$APP/Contents/PlugIns/"*.plugin "$APP/Contents/PlugIns/"*.dylib; do
     [ -e "$plug" ] || continue
     codesign --force --sign - --timestamp=none "$plug" >/dev/null 2>&1 || true
 done
-codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || true
+for qplugin in "$APP/Contents/PlugIns/"*/*.dylib; do
+    [ -e "$qplugin" ] || continue
+    codesign --force --sign - --timestamp=none "$qplugin" >/dev/null 2>&1 || true
+done
+for helper in "$APP/Contents/Frameworks/"*" Helper"*.app \
+              "$APP/Contents/Frameworks/Rona Helper"*.app; do
+    [ -d "$helper" ] || continue
+    codesign --force --sign - --timestamp=none \
+        --entitlements "$HELPER_ENT" "$helper" >/dev/null 2>&1 || true
+done
+codesign --force --sign - --timestamp=none --entitlements "$APP_ENT" "$APP" >/dev/null 2>&1 || true
+if ! codesign --verify --deep --strict "$APP" >/dev/null 2>&1; then
+    echo "error: code signature verification failed for $APP" >&2
+    exit 1
+fi
 echo "Packaged $APP"

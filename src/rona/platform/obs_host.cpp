@@ -6,14 +6,20 @@
 #include <string>
 
 #include "rona/domain/exe_path.h"
+#include "rona/platform/paths.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
 #include <util/base.h>
 #if defined(__APPLE__)
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <dlfcn.h>
 #include <chrono>
+#include <mutex>
 #include <thread>
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QThread>
 #endif
 #endif
 #if defined(_WIN32)
@@ -30,7 +36,8 @@ namespace {
 /// Optional diagnostic log: set RONA_OBS_LOG=<path> to append libobs warnings/errors.
 void ronaObsLog(int level, const char* msg, va_list args, void* param) {
     (void)param;
-    if (level > LOG_WARNING) return;
+    const bool debugLog = std::getenv("RONA_OBS_LOG_DEBUG") != nullptr;
+    if (level > (debugLog ? LOG_DEBUG : LOG_WARNING)) return;
     const char* path = std::getenv("RONA_OBS_LOG");
     if (!path) return;
     std::FILE* file = std::fopen(path, "a");
@@ -69,7 +76,20 @@ bool ObsHost::start() {
 
     if (std::getenv("RONA_OBS_LOG"))
         base_set_log_handler(ronaObsLog, nullptr);
+#if defined(__APPLE__)
+    // obs-browser stores its CEF profile through obs_module_config_path(). Passing null
+    // leaves that relative to the process working directory (repo root, or "/" when
+    // launched from Finder, where the profile/CEF cache cannot be created). Keep module
+    // configuration inside Rona's cache directory on macOS.
+    std::string moduleConfig = (Paths::cacheDir() + QStringLiteral("/obs-modules")).toStdString();
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(moduleConfig, ec);
+    }
+    if (!obs_startup("en-US", moduleConfig.empty() ? nullptr : moduleConfig.c_str(), nullptr)) {
+#else
     if (!obs_startup("en-US", nullptr, nullptr)) {
+#endif
         std::fprintf(stderr, "rona: obs_startup failed\n");
         return false;
     }
@@ -166,13 +186,21 @@ bool ObsHost::start() {
         return false;
     }
 
+    // OBS's frontend enables hardware-accelerated browser sources (shared IOSurface
+    // textures on macOS) through private data before obs-browser loads; without this the
+    // browser stays on the legacy CPU paint path.
+    if (obs_data_t* privateData = obs_get_private_data()) {
+        obs_data_set_bool(privateData, "BrowserHWAccel", true);
+        obs_data_release(privateData);
+    }
+
 #if defined(__APPLE__)
     // macOS ships each OBS plugin as a .plugin bundle under PlugIns/ next to the
     // executable's parent folder (build/PlugIns or Rona.app/Contents/PlugIns).
     static const char* const kMacCoreModules[] = {
         "mac-capture",    "mac-avcapture", "mac-syphon", "obs-ffmpeg", "obs-x264",
         "obs-filters",    "obs-transitions", "image-source", "text-freetype2",
-        "rtmp-services",
+        "rtmp-services",  "obs-browser",
     };
     const std::filesystem::path plugins =
         std::filesystem::path(exe).parent_path() / "PlugIns";
@@ -238,6 +266,13 @@ bool ObsHost::start() {
 
     obs_post_load_modules();
 
+#if defined(__APPLE__)
+    // obs-browser's CEF message pump runs on the Qt main thread (ENABLE_BROWSER_QT_LOOP).
+    // Initialize it here while the main thread owns no OBS graphics lock; lazily creating
+    // the first browser source on the video thread would deadlock on obs_enter_graphics().
+    if (obs_source_get_display_name("browser_source") != nullptr) ensureBrowserReady();
+#endif
+
     running_ = true;
     return true;
 #else
@@ -262,6 +297,34 @@ bool ObsHost::hasSource(const char* id) {
 #else
     (void)id;
     return false;
+#endif
+}
+
+void ObsHost::ensureBrowserReady() {
+#if defined(__APPLE__) && defined(RONA_HAVE_OBS)
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const auto initialize = [] {
+            const std::filesystem::path binary =
+                std::filesystem::path(rona::executableDirString()).parent_path() /
+                "PlugIns" / "obs-browser.plugin" / "Contents" / "MacOS" / "obs-browser";
+            void* handle = dlopen(binary.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (!handle) {
+                std::fprintf(stderr, "rona: obs-browser module not available for CEF init\n");
+                return;
+            }
+            using InitFn = void (*)();
+            auto init = reinterpret_cast<InitFn>(dlsym(handle, "obs_browser_initialize"));
+            if (init) init();
+            dlclose(handle);
+        };
+        QCoreApplication* app = QCoreApplication::instance();
+        if (!app || QThread::currentThread() == app->thread()) {
+            initialize();
+            return;
+        }
+        QMetaObject::invokeMethod(app, initialize, Qt::BlockingQueuedConnection);
+    });
 #endif
 }
 

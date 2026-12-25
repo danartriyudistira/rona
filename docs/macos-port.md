@@ -47,8 +47,9 @@ Dependencies are staged under `vendor/` (git-ignored):
   `RONA_FFMPEG`, next to the executable, bundle `Resources`, then `PATH`.
 - `src/core/platform_sources.h`: platform-specific OBS source ids (camera =
   `macos-avcapture`, audio input = `coreaudio_input_capture`, screen capture =
-  `screen_capture`). The curated source picker hides Website/Window/Game capture on macOS
-  (no `obs-browser` in the staging yet). Project loaders still accept both id spellings.
+  `screen_capture`). Website/browser source is now available on macOS too (see "Browser
+  source + VST3 host parity"); only Window/Game capture stay Windows-only. Project loaders
+  accept both id spellings.
 - `src/ui/preview_display.cpp`: passes the widget's `NSView*` (`winId()`) in
   `gs_window.view` instead of `hwnd`.
 - `src/render/effect_filter.cpp`: OBS's Metal shader transpiler does not map HLSL
@@ -113,11 +114,8 @@ Dependencies are staged under `vendor/` (git-ignored):
    in the build shell). `QWidget::paintEngine: Should no longer be called` is printed
    ~7×/s to stderr — harmless-looking but should be traced (likely a Qt widget painted
    outside `paintEvent` on a native-view parent).
-2. **obs-browser / Website source**: CEF + OBS's Qt 6.11 frameworks are not staged;
-   `browser_source` is hidden. HTML pages, Cables, website-code clips won't render until
-   `obs-browser.plugin` + CEF (and a way to run it beside Rona's Qt 6.8) are added.
-3. **VST3 / Audio FX**: `vst_host.cpp` is Win32-only (HWND embedding, LoadLibraryW); on
-   macOS the host compiles to stubs, so VST plugins and Audio FX chain are inert.
+2. **obs-browser / Website source**: resolved — see "Browser source + VST3 host parity".
+3. **VST3 / Audio FX**: resolved — see "Browser source + VST3 host parity".
 4. **Video output sharing**: Spout2 (Windows) has a macOS counterpart now — **Syphon**.
    `src/platform/spout_sender.mm` implements the same `SpoutSender` facade on top of
    `SyphonMetalServer` from the `Syphon.framework` already staged with OBS, so the
@@ -244,3 +242,35 @@ Dependencies are staged under `vendor/` (git-ignored):
   picker work. CMake enables `RONA_WITH_3D` and `RONA_HAVE_3D=1` on Apple.
 - Added `tests/engine3d_test.cpp` (lit primitive render, glTF material/animation queries,
   animated mesh centroid movement) so `rona-tests` covers the renderer on Windows and macOS.
+
+### Browser source + VST3 host parity
+
+- **Website/Browser source (`browser_source`)**: `scripts/bootstrap-macos.sh` now stages
+  the official OBS `obs-browser.plugin`, `Chromium Embedded Framework.framework`, the four
+  Chromium helper apps and OBS's Qt 6.11 runtime into `vendor/obs-browser-macos`.
+  `scripts/package-macos.sh` swaps the app's Qt frameworks/plugins for that runtime (keeping
+  macdeployqt's TLS backend plugin), installs the CEF framework/helpers renamed to
+  `rona Helper*.app` with `com.rona.vj.helper*` bundle IDs, and signs helpers with JIT
+  entitlements (`installer/macos/browser-helper.entitlements`) plus the main app with
+  `installer/macos/rona.entitlements` (JIT, unsigned executable memory, library validation
+  disabled, audio/camera). OBS's `BrowserHWAccel` private flag is enabled so CEF uses
+  shared IOSurface textures on Metal.
+- **CEF threading**: obs-browser drives CEF's message loop through Qt's main-thread event
+  dispatcher (`ENABLE_BROWSER_QT_LOOP`). Rona creates clip sources lazily on the OBS video
+  thread, so `ObsHost::ensureBrowserReady()` initializes CEF on the Qt main thread during
+  `ObsHost::start` (after module load and before any browser source exists); otherwise no
+  renderer process is spawned. `obs_startup` now receives `Paths::cacheDir()/obs-modules`
+  so the CEF profile/cache is written inside Rona's cache instead of the working directory
+  (which is `/` when launched from Finder).
+- **Identity "Rona Look" filter**: the colour-correction filter is no longer created for
+  fully opaque sources with all channels enabled. Apart from saving a render pass per clip
+  this fixed browser sources rendering black after they were wrapped in that filter chain.
+- **VST3 / VST2 host**: `vst_host.cpp` now compiles on macOS too: `dlopen`/`dlsym`,
+  `CFBundleCreate` + `bundleEntry`/`bundleExit`/`GetPluginFactory` for VST3 bundles,
+  big-endian TUID layout (Windows keeps COM GUID layout), macOS standard plugin folders
+  (`~/Library/Audio/Plug-Ins/VST3|VST`, `/Library/Audio/Plug-Ins/VST3|VST`,
+  `/usr/local/lib/vst3`, `/opt/homebrew/lib/vst3`), `.vst3`/`.vst` bundle executable
+  resolution via `Info.plist`, and VST3 editor embedding through the `NSView` platform type
+  (Qt `winId()` is the NSView). Verified with Dexed 1.1.1 universal VST3: load, 64
+  parameters, MIDI note audio (rms 0.057), state save/restore, folder scan and native editor
+  attach (866×674) all succeed.

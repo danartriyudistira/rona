@@ -386,7 +386,8 @@ struct CuratedSource {
 constexpr CuratedSource kCuratedSources[] = {
     {"Media File", "ffmpeg_source"}, {"Image", "image_source"},
     {"Text", "rona_text"},           {"Color", "color_source"},
-    {"Nodes", "rona_nodes"},         {"Camera", platform_sources::kCamera},
+    {"Website", "browser_source"},   {"Nodes", "rona_nodes"},
+    {"Camera", platform_sources::kCamera},
     {"Audio Input", platform_sources::kAudioInput},
     {"Screen Capture", platform_sources::kMonitorCapture},
 };
@@ -4847,11 +4848,7 @@ void MainWindow::refreshSourceList() {
     capture->setExpanded(true);
 
     QTreeWidgetItem* other = makeSection(QStringLiteral("OTHER SOURCES"));
-    for (const char* id : {
-#if !defined(__APPLE__)
-             "browser_source",
-#endif
-             "rona_nodes"}) {
+    for (const char* id : {"browser_source", "rona_nodes"}) {
         QString label = QString::fromLatin1(id);
         for (const CuratedSource& entry : kCuratedSources)
             if (QLatin1String(entry.id) == QLatin1String(id))
