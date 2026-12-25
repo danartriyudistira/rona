@@ -5535,20 +5535,37 @@ void MainWindow::selectLayer(int layer) {
 void MainWindow::selectCell(int layer, int column) {
     const bool sameSelection =
         lastCell_ && lastCell_->first == layer && lastCell_->second == column;
-    bool hasClip = false;
+    bool previewChanged = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
         const auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size())) return;
-        hasClip = clips[column].has_value();
+        const bool hasClip = clips[column].has_value();
         lastCell_ = std::make_pair(layer, column);
         selectedLayer_ = layer;
         selectedColumn_ = column;
+        const bool samePreview =
+            previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column) && mix_.preview.clip &&
+            hasClip && mix_.preview.clip->id == clips[column]->id &&
+            *mix_.preview.clip == *clips[column];
+        if (hasClip) {
+            if (!samePreview) {
+                setPreviewStateLocked(layer, column);
+                previewChanged = true;
+            }
+        } else if (mix_.preview.clip || previewCell_) {
+            // Selecting an empty cell clears the preview so it always reflects the
+            // currently selected cell.
+            mix_.preview.clip.reset();
+            previewCell_.reset();
+            previewChanged = true;
+        }
     }
-    if (!sameSelection) scheduleInspectorRebuild();
+    if (!sameSelection) scheduleInspectorRebuild(0);
     refreshGrid();
-    (void)hasClip;
+    if (previewChanged) applyPreviewSource();
 }
 
 void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColumn) {
@@ -6427,6 +6444,10 @@ void MainWindow::rebuildGrid() {
                 // the preview tear down and remount (a visible blink) on every click.
                 if (hasClip) {
                     trigger(layer, c);
+                    // Selecting the triggered cell keeps the Clip Panel in sync with the
+                    // preview clip. selectCell() is idempotent for the preview generation,
+                    // so the preview is not torn down/remounted twice.
+                    selectCell(layer, c);
                 } else {
                     // Clicking an empty slot ejects the layer, matching a column trigger on
                     // an empty cell (Resolume behaviour). trigger() clears the layer runtime,
@@ -7618,10 +7639,17 @@ void MainWindow::setPreviewStateLocked(int layer, int column) {
         mix_.preview.clip.reset();
         previewCell_.reset();
     } else {
-        mix_.preview.clip = *clips[column];
-        mix_.preview.generation++;
-        previewCell_ =
-            std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
+        const bool samePreview =
+            previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
+            previewCell_->second == static_cast<size_t>(column) && mix_.preview.clip &&
+            mix_.preview.clip->id == clips[column]->id &&
+            *mix_.preview.clip == *clips[column];
+        if (!samePreview) {
+            mix_.preview.clip = *clips[column];
+            mix_.preview.generation++;
+            previewCell_ =
+                std::make_pair(static_cast<size_t>(layer), static_cast<size_t>(column));
+        }
     }
 }
 
@@ -7637,16 +7665,16 @@ void MainWindow::setPreview(int layer, int column) {
     applyPreviewSource();
 }
 
-void MainWindow::scheduleInspectorRebuild() {
+void MainWindow::scheduleInspectorRebuild(int delayMs) {
     if (!inspectorRebuildTimer_) {
         inspectorRebuildTimer_ = new QTimer(this);
         inspectorRebuildTimer_->setSingleShot(true);
         // Coalesce rapid clip switching: during a live performance the inspector only
         // needs to catch up once the selection settles, never between trigger events.
-        inspectorRebuildTimer_->setInterval(160);
         connect(inspectorRebuildTimer_, &QTimer::timeout, this,
                 [this] { rebuildInspector(); });
     }
+    inspectorRebuildTimer_->setInterval(std::max(0, delayMs));
     inspectorRebuildTimer_->start();
 }
 

@@ -214,7 +214,7 @@ private:
     /// Updates the preview/selection state. Caller must hold mix_.mutex.
     void setPreviewStateLocked(int layer, int column);
     /// Coalesces expensive inspector rebuilds triggered by rapid cell/clip switching.
-    void scheduleInspectorRebuild();
+    void scheduleInspectorRebuild(int delayMs = 160);
     /// OBS-style monitors: preview/program in studio mode, program only otherwise.
     void setStudioMode(bool on);
     /// Live output: the program shows the live composition. Studio can stay on at the
