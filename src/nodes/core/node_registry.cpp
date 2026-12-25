@@ -23,8 +23,8 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                     "fx_glitch", "trails", "kaleidoscope", "cloner", "audio_displace",
                     "color_map", "drop_shadow", "switcher"});
     assignCategory(out, NodeCategory::Visual3D,
-                   {"mesh_primitive", "gltf_mesh", "material3d", "geo3d", "camera3d",
-                    "light3d", "render3d"});
+                   {"mesh_primitive", "gltf_mesh", "material3d", "geo3d", "geo_instancer3d",
+                    "camera3d", "light3d", "render3d"});
     assignCategory(out, NodeCategory::AudioInstrument,
                    {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
                     "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable",

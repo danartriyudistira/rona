@@ -15,7 +15,9 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
     out.push_back(visualNode(
         "mesh_primitive", "3D Mesh Primitive", {},
         {{"out", NodePortType::Mesh}},
-        {choiceParam("shape", "Shape", {"box", "sphere", "torus", "plane", "cylinder"},
+        {choiceParam("shape", "Shape",
+                     {"box", "sphere", "torus", "plane", "cylinder", "cone", "capsule",
+                      "disc", "grid"},
                      "sphere"),
          floatParam("size", "Size", 0.05f, 8.0f, 1.0f),
          floatParam("segments", "Segments", 3.0f, 96.0f, 24.0f),
@@ -74,8 +76,26 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("rot_x", "Rotation X (deg)", -360.0f, 360.0f, 0.0f),
          floatParam("rot_y", "Rotation Y (deg)", -360.0f, 360.0f, 0.0f),
          floatParam("rot_z", "Rotation Z (deg)", -360.0f, 360.0f, 0.0f),
-         floatParam("scale", "Scale", 0.05f, 8.0f, 1.0f)}));
+         floatParam("scale", "Scale", 0.05f, 8.0f, 1.0f),
+         floatParam("scale_x", "Scale X", 0.05f, 8.0f, 1.0f),
+         floatParam("scale_y", "Scale Y", 0.05f, 8.0f, 1.0f),
+         floatParam("scale_z", "Scale Z", 0.05f, 8.0f, 1.0f)}));
     mark3D("geo3d");
+
+    out.push_back(visualNode(
+        "geo_instancer3d", "3D Instancer",
+        {{"geometry", NodePortType::Geometry}},
+        {{"out", NodePortType::Geometry}},
+        {choiceParam("mode", "Array Mode", {"grid", "linear", "radial"}, "grid"),
+         floatParam("count_x", "Count X / Ring", 1.0f, 16.0f, 3.0f),
+         floatParam("count_y", "Count Y", 1.0f, 16.0f, 1.0f),
+         floatParam("spacing_x", "Spacing X", -10.0f, 10.0f, 1.2f),
+         floatParam("spacing_y", "Spacing Y", -10.0f, 10.0f, 1.2f),
+         floatParam("spacing_z", "Spacing Z", -10.0f, 10.0f, 1.2f),
+         floatParam("radius", "Radial Radius", 0.05f, 20.0f, 2.0f),
+         floatParam("start_angle", "Start Angle", 0.0f, 360.0f, 0.0f),
+         floatParam("arc_deg", "Arc", 0.0f, 360.0f, 360.0f)}));
+    mark3D("geo_instancer3d");
 
     out.push_back(visualNode(
         "camera3d", "3D Camera", {}, {{"out", NodePortType::Camera}},
@@ -104,7 +124,8 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("dir_z", "Direction Z", -1.0f, 1.0f, -0.45f),
          floatParam("range", "Range", 0.25f, 40.0f, 12.0f),
          floatParam("cone_inner", "Spot Inner Angle", 1.0f, 85.0f, 24.0f),
-         floatParam("cone_outer", "Spot Outer Angle", 2.0f, 89.0f, 40.0f)}));
+         floatParam("cone_outer", "Spot Outer Angle", 2.0f, 89.0f, 40.0f),
+         boolParam("cast_shadow", "Cast Shadow", true)}));
     mark3D("light3d");
 
     out.push_back(visualNode(
@@ -113,17 +134,33 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
          {"geo2", NodePortType::Geometry},
          {"geo3", NodePortType::Geometry},
          {"geo4", NodePortType::Geometry},
+         {"geo5", NodePortType::Geometry},
+         {"geo6", NodePortType::Geometry},
+         {"geo7", NodePortType::Geometry},
+         {"geo8", NodePortType::Geometry},
          {"light1", NodePortType::Light},
          {"light2", NodePortType::Light},
          {"light3", NodePortType::Light},
          {"light4", NodePortType::Light},
-         {"camera", NodePortType::Camera}},
+         {"light5", NodePortType::Light},
+         {"light6", NodePortType::Light},
+         {"light7", NodePortType::Light},
+         {"light8", NodePortType::Light},
+         {"camera", NodePortType::Camera},
+         {"environment", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
         {colorParam("clear_color", "Clear Color", "#000000"),
          floatParam("clear_alpha", "Clear Alpha", 0.0f, 1.0f, 0.0f),
          floatParam("ambient", "Ambient", 0.0f, 2.0f, 0.0f),
          floatParam("exposure", "Exposure", 0.05f, 5.0f, 1.0f),
-         floatParam("render_scale", "Render Scale", 0.25f, 1.0f, 1.0f)}));
+         floatParam("render_scale", "Render Scale", 0.25f, 1.0f, 1.0f),
+         boolParam("shadows", "Shadows", true),
+         floatParam("shadow_strength", "Shadow Strength", 0.0f, 1.0f, 0.65f),
+         boolParam("environment_background", "Environment Background", false),
+         floatParam("environment_intensity", "Environment Intensity", 0.0f, 4.0f, 1.0f),
+         floatParam("environment_rotation", "Environment Rotation", 0.0f, 360.0f, 0.0f),
+         boolParam("msaa", "MSAA 4x", false),
+         choiceParam("tone_map", "Tone Mapping", {"aces", "reinhard", "linear"}, "aces")}));
     mark3D("render3d");
 }
 

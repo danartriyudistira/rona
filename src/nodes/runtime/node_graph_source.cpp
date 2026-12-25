@@ -653,6 +653,8 @@ struct Visual3DNodeState {
     rona::engine3d::MaterialDesc material{};
     bool geometryValid = false;
     rona::engine3d::GeometryDesc geometry{};
+    bool instancesValid = false;
+    std::vector<rona::engine3d::GeometryDesc> instances;
     const QImage* texture = nullptr;
     const QImage* mrTexture = nullptr;
     const QImage* normalTexture = nullptr;
@@ -919,7 +921,8 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         bool dep = core::nodeIsDirectlyTimeDependent(node);
         if (spec && spec->domain == core::NodeDomain::Audio) dep = true;
         if (node.type == "mesh_primitive" || node.type == "gltf_mesh" ||
-            node.type == "material3d" || node.type == "geo3d" || node.type == "camera3d" ||
+            node.type == "material3d" || node.type == "geo3d" ||
+            node.type == "geo_instancer3d" || node.type == "camera3d" ||
             node.type == "light3d" || node.type == "render3d")
             dep = true;
         const auto inIt = compiled.inputs.find(idx);
@@ -1552,6 +1555,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                             : shape == QStringLiteral("plane") ? engine3d::MeshShape::Plane
                             : shape == QStringLiteral("cylinder")
                                 ? engine3d::MeshShape::Cylinder
+                            : shape == QStringLiteral("cone") ? engine3d::MeshShape::Cone
+                            : shape == QStringLiteral("capsule")
+                                ? engine3d::MeshShape::Capsule
+                            : shape == QStringLiteral("disc") ? engine3d::MeshShape::Disc
+                            : shape == QStringLiteral("grid") ? engine3d::MeshShape::Grid
                                 : engine3d::MeshShape::Sphere;
             st.mesh.size = clamp(evalParam("size", 1.0f), 0.05f, 8.0f);
             st.mesh.segments =
@@ -1736,6 +1744,72 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             st.geometry.rotationDeg[1] = evalParam("rot_y", 0.0f);
             st.geometry.rotationDeg[2] = evalParam("rot_z", 0.0f);
             st.geometry.scale = clamp(evalParam("scale", 1.0f), 0.05f, 8.0f);
+            st.geometry.scaleXYZ[0] = clamp(evalParam("scale_x", 1.0f), 0.05f, 8.0f);
+            st.geometry.scaleXYZ[1] = clamp(evalParam("scale_y", 1.0f), 0.05f, 8.0f);
+            st.geometry.scaleXYZ[2] = clamp(evalParam("scale_z", 1.0f), 0.05f, 8.0f);
+            st.instancesValid = false;
+            st.instances.clear();
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+        if (node.type == "geo_instancer3d") {
+            Visual3DNodeState& st = pool.threeD[index];
+            auto sourceOf = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            const int src = sourceOf("geometry");
+            if (src >= 0 && pool.threeD[static_cast<size_t>(src)].geometryValid) {
+                const Visual3DNodeState& gs = pool.threeD[static_cast<size_t>(src)];
+                st.geometry = gs.geometry;
+                st.texture = gs.texture;
+                st.mrTexture = gs.mrTexture;
+                st.normalTexture = gs.normalTexture;
+                st.occlusionTexture = gs.occlusionTexture;
+                st.emissiveTexture = gs.emissiveTexture;
+                st.geometryValid = true;
+                st.instances.clear();
+                const QString mode = paramString(params, "mode", "grid");
+                const int countX = std::clamp(
+                    static_cast<int>(std::lround(evalParam("count_x", 3.0f))), 1, 16);
+                const int countY = std::clamp(
+                    static_cast<int>(std::lround(evalParam("count_y", 1.0f))), 1, 16);
+                const float sx = clamp(evalParam("spacing_x", 1.2f), -10.0f, 10.0f);
+                const float sy = clamp(evalParam("spacing_y", 1.2f), -10.0f, 10.0f);
+                const float radius = clamp(evalParam("radius", 2.0f), 0.05f, 20.0f);
+                const float startDeg = evalParam("start_angle", 0.0f);
+                const float arcDeg = clamp(evalParam("arc_deg", 360.0f), 0.0f, 360.0f);
+                auto pushInstance = [&](float dx, float dy, float dz, float rotYDeg) {
+                    engine3d::GeometryDesc g = gs.geometry;
+                    g.position[0] += dx;
+                    g.position[1] += dy;
+                    g.position[2] += dz;
+                    g.rotationDeg[1] += rotYDeg;
+                    st.instances.push_back(g);
+                };
+                if (mode == QStringLiteral("linear")) {
+                    for (int i = 0; i < countX; ++i) pushInstance(i * sx, 0.0f, 0.0f, 0.0f);
+                } else if (mode == QStringLiteral("radial")) {
+                    const float step = countX > 0 ? arcDeg / static_cast<float>(countX) : 0.0f;
+                    for (int i = 0; i < countX; ++i) {
+                        const float a = (startDeg + i * step) * 0.01745329252f;
+                        pushInstance(std::cos(a) * radius, 0.0f, std::sin(a) * radius,
+                                     -(startDeg + i * step));
+                    }
+                } else {
+                    for (int iy = 0; iy < countY; ++iy)
+                        for (int ix = 0; ix < countX; ++ix)
+                            pushInstance(ix * sx, iy * sy, 0.0f, 0.0f);
+                }
+                st.instancesValid = !st.instances.empty();
+            } else {
+                st.geometryValid = false;
+                st.instancesValid = false;
+                st.instances.clear();
+            }
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
             continue;
@@ -1778,6 +1852,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             st.light.range = clamp(evalParam("range", 12.0f), 0.25f, 40.0f);
             st.light.coneInnerDeg = clamp(evalParam("cone_inner", 24.0f), 1.0f, 85.0f);
             st.light.coneOuterDeg = clamp(evalParam("cone_outer", 40.0f), 2.0f, 89.0f);
+            st.light.castShadow = paramBool(params, "cast_shadow", true);
             st.lightValid = true;
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
@@ -1796,18 +1871,30 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                               clamp(evalParam("clear_alpha", 0.0f), 0.0f, 1.0f)};
             req.ambient = clamp(evalParam("ambient", 0.0f), 0.0f, 2.0f);
             req.exposure = clamp(evalParam("exposure", 1.0f), 0.05f, 5.0f);
+            req.shadows = paramBool(params, "shadows", true);
+            req.shadowStrength = clamp(evalParam("shadow_strength", 0.65f), 0.0f, 1.0f);
+            req.environmentBackground = paramBool(params, "environment_background", false);
+            req.environmentIntensity =
+                clamp(evalParam("environment_intensity", 1.0f), 0.0f, 4.0f);
+            req.environmentRotationDeg =
+                clamp(evalParam("environment_rotation", 0.0f), 0.0f, 360.0f);
+            req.msaa = paramBool(params, "msaa", false);
+            const QString toneMode = paramString(params, "tone_map", "aces");
+            req.toneMap = toneMode == QStringLiteral("reinhard") ? 1
+                          : toneMode == QStringLiteral("linear") ? 2
+                                                                 : 0;
             auto sourceIndex = [&](const char* port) -> int {
                 if (!step.inputs) return -1;
                 const auto it = step.inputs->find(port);
                 if (it == step.inputs->end() || it->second >= numNodes) return -1;
                 return static_cast<int>(it->second);
             };
-            for (const char* geoPort : {"geo1", "geo2", "geo3", "geo4"}) {
+            for (const char* geoPort : {"geo1", "geo2", "geo3", "geo4", "geo5", "geo6",
+                                        "geo7", "geo8"}) {
                 const int src = sourceIndex(geoPort);
                 if (src < 0) continue;
                 const Visual3DNodeState& gs = pool.threeD[static_cast<size_t>(src)];
                 if (!gs.geometryValid) continue;
-                engine3d::GeometryDesc g = gs.geometry;
                 auto fillTexture = [](engine3d::TextureDesc& dst, const QImage* image) {
                     if (image && !image->isNull()) {
                         dst.width = image->width();
@@ -1818,18 +1905,36 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         dst = {};
                     }
                 };
-                fillTexture(g.material.texture, gs.texture);
-                fillTexture(g.material.metallicRoughnessTexture, gs.mrTexture);
-                fillTexture(g.material.normalTexture, gs.normalTexture);
-                fillTexture(g.material.occlusionTexture, gs.occlusionTexture);
-                fillTexture(g.material.emissiveTexture, gs.emissiveTexture);
-                req.geometries.push_back(g);
+                auto pushGeometry = [&](engine3d::GeometryDesc g) {
+                    fillTexture(g.material.texture, gs.texture);
+                    fillTexture(g.material.metallicRoughnessTexture, gs.mrTexture);
+                    fillTexture(g.material.normalTexture, gs.normalTexture);
+                    fillTexture(g.material.occlusionTexture, gs.occlusionTexture);
+                    fillTexture(g.material.emissiveTexture, gs.emissiveTexture);
+                    req.geometries.push_back(std::move(g));
+                };
+                if (gs.instancesValid && !gs.instances.empty()) {
+                    for (const engine3d::GeometryDesc& inst : gs.instances) pushGeometry(inst);
+                } else {
+                    pushGeometry(gs.geometry);
+                }
             }
-            for (const char* lightPort : {"light1", "light2", "light3", "light4"}) {
+            for (const char* lightPort : {"light1", "light2", "light3", "light4", "light5",
+                                          "light6", "light7", "light8"}) {
                 const int src = sourceIndex(lightPort);
                 if (src < 0) continue;
                 const Visual3DNodeState& ls = pool.threeD[static_cast<size_t>(src)];
                 if (ls.lightValid) req.lights.push_back(ls.light);
+            }
+            const int envSrc = sourceIndex("environment");
+            if (envSrc >= 0 && envSrc < numNodes) {
+                const QImage* envImg = pool.nodeOutputs[static_cast<size_t>(envSrc)];
+                if (envImg && !envImg->isNull()) {
+                    req.environment.width = envImg->width();
+                    req.environment.height = envImg->height();
+                    req.environment.stride = static_cast<int>(envImg->bytesPerLine());
+                    req.environment.bgra = envImg->constBits();
+                }
             }
             const int camSrc = sourceIndex("camera");
             if (camSrc >= 0) {

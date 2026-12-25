@@ -25,6 +25,10 @@ enum class MeshShape : int {
     Plane = 3,
     Cylinder = 4,
     Gltf = 5,
+    Cone = 6,
+    Capsule = 7,
+    Disc = 8,
+    Grid = 9,
 };
 
 struct MeshDesc {
@@ -93,6 +97,8 @@ struct GeometryDesc {
     float position[3] = {0.0f, 0.0f, 0.0f};
     float rotationDeg[3] = {0.0f, 0.0f, 0.0f};
     float scale = 1.0f;
+    /// Per-axis multiplier applied on top of `scale` and mesh.size (non-uniform scale).
+    float scaleXYZ[3] = {1.0f, 1.0f, 1.0f};
 };
 
 enum class LightType : int {
@@ -111,6 +117,8 @@ struct LightDesc {
     float range = 12.0f;
     float coneInnerDeg = 24.0f;
     float coneOuterDeg = 40.0f;
+    /// Directional/spot lights can cast the scene shadow map when enabled.
+    bool castShadow = false;
 };
 
 struct CameraDesc {
@@ -132,8 +140,21 @@ struct RenderRequest {
     float exposure = 1.0f;
     CameraDesc camera{};
     std::vector<GeometryDesc> geometries;
-    /// Up to four direct lights; Ambient lights fold into the ambient term.
+    /// Direct lights (up to eight in the shader); Ambient lights fold into the ambient term.
     std::vector<LightDesc> lights;
+    /// Optional equirectangular environment texture for image-based lighting / skybox.
+    TextureDesc environment{};
+    bool environmentBackground = false;
+    float environmentIntensity = 1.0f;
+    float environmentRotationDeg = 0.0f;
+    /// Directional/spot shadow map (first shadow-casting light wins).
+    bool shadows = false;
+    float shadowStrength = 0.65f;
+    float shadowBias = 0.002f;
+    /// 4x MSAA when supported by the backend.
+    bool msaa = false;
+    /// 0 = ACES filmic, 1 = Reinhard, 2 = linear (legacy gamma only).
+    int toneMap = 0;
 };
 
 /// Renders the scene off-screen with the standalone GPU device (D3D11 or Metal) and

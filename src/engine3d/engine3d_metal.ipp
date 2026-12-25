@@ -5,173 +5,259 @@
 // Compiled as Objective-C++ without ARC; every ObjC object stored here is owned and
 // released explicitly in release()/at the end of renderMetal().
 
-static const char kMetalSource[] = ""
-"#include <metal_stdlib>\n"
-"using namespace metal;\n"
-"struct CB {\n"
-"    float4x4 World;\n"
-"    float4x4 ViewProj;\n"
-"    float4 BaseColor;\n"
-"    float4 Emissive;\n"
-"    float4 MatParams;\n"
-"    float4 CameraPos;\n"
-"    float4 Ambient;\n"
-"    float4 FrameParams;\n"
-"    float4 MapParams;\n"
-"    float4 TextureParams;\n"
-"    float4 LightPosType[4];\n"
-"    float4 LightDirRange[4];\n"
-"    float4 LightColorIntensity[4];\n"
-"    float4 LightCone[4];\n"
-"};\n"
-"struct VSOut {\n"
-"    float4 pos [[position]];\n"
-"    float3 wpos;\n"
-"    float3 nrm;\n"
-"    float2 uv;\n"
-"};\n"
-"static inline float saturatef(float x) { return clamp(x, 0.0f, 1.0f); }\n"
-"static inline float3 saturate3(float3 x) { return clamp(x, float3(0.0f), float3(1.0f)); }\n"
-"// CBData stores matrices row-major in the same row-vector convention as the D3D11 shader.\n"
-"// A raw 16-float row-major matrix loaded into float4x4 puts row i in m[i] (column indexing),\n"
-"// so summing v[i] * m[i] performs row-vector multiplication: out[j] = sum_i v[i] * M[i][j].\n"
-"static inline float4 rowMul(float4 v, float4x4 m) {\n"
-"    return v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3];\n"
-"}\n"
-"vertex VSOut vsMain(uint vid [[vertex_id]],\n"
-"                    constant CB& cb [[buffer(0)]],\n"
-"                    const device float* verts [[buffer(1)]]) {\n"
-"    const device float* v = verts + vid * 8;\n"
-"    float3 pos = float3(v[0], v[1], v[2]);\n"
-"    float3 nrm = float3(v[3], v[4], v[5]);\n"
-"    float2 uv = float2(v[6], v[7]);\n"
-"    VSOut o;\n"
-"    float4 wp = rowMul(float4(pos, 1.0f), cb.World);\n"
-"    o.pos = rowMul(wp, cb.ViewProj);\n"
-"    o.wpos = wp.xyz;\n"
-"    o.nrm = rowMul(float4(nrm, 0.0f), cb.World).xyz;\n"
-"    o.uv = uv;\n"
-"    return o;\n"
-"}\n"
-"fragment float4 fsMain(VSOut in [[stage_in]],\n"
-"                       constant CB& cb [[buffer(0)]],\n"
-"                       texture2d<float> albedoTex [[texture(0)]],\n"
-"                       texture2d<float> mrTex [[texture(1)]],\n"
-"                       texture2d<float> normalTex [[texture(2)]],\n"
-"                       texture2d<float> occlusionTex [[texture(3)]],\n"
-"                       texture2d<float> emissiveTex [[texture(4)]],\n"
-"                       sampler samp [[sampler(0)]]) {\n"
-"    float2 uv = in.uv;\n"
-"    float3 base = cb.BaseColor.rgb;\n"
-"    float alpha = cb.BaseColor.a * cb.MatParams.z;\n"
-"    if (cb.FrameParams.z > 0.5f) {\n"
-"        float4 t = albedoTex.sample(samp, uv);\n"
-"        if (t.a > 0.001f) base *= (t.rgb / t.a);\n"
-"        alpha *= t.a;\n"
-"    }\n"
-"    alpha = saturatef(alpha);\n"
-"    if (cb.FrameParams.w > 0.5f && alpha < cb.TextureParams.w) discard_fragment();\n"
-"    base = pow(max(base, float3(0.0001f)), float3(2.2f));\n"
-"    float3 N = normalize(in.nrm);\n"
-"    if (cb.MapParams.y > 0.5f) {\n"
-"        float3 n = normalTex.sample(samp, uv).xyz * 2.0f - 1.0f;\n"
-"        n.xy *= cb.TextureParams.x;\n"
-"        float3 dp1 = dfdx(in.wpos);\n"
-"        float3 dp2 = dfdy(in.wpos);\n"
-"        float2 duv1 = dfdx(uv);\n"
-"        float2 duv2 = dfdy(uv);\n"
-"        float3 dp2perp = cross(dp2, N);\n"
-"        float3 dp1perp = cross(N, dp1);\n"
-"        float3 T = dp2perp * duv1.x + dp1perp * duv2.x;\n"
-"        float3 B = dp2perp * duv1.y + dp1perp * duv2.y;\n"
-"        float invmax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8f);\n"
-"        T *= invmax;\n"
-"        B *= invmax;\n"
-"        float3 mapped = n.x * T - n.y * B + n.z * N;\n"
-"        if (dot(mapped, mapped) > 1e-8f) N = normalize(mapped);\n"
-"    }\n"
-"    float metallic = saturatef(cb.MatParams.x);\n"
-"    float rough = clamp(cb.MatParams.y, 0.04f, 1.0f);\n"
-"    if (cb.MapParams.x > 0.5f) {\n"
-"        float4 mr = mrTex.sample(samp, uv);\n"
-"        rough = clamp(rough * mr.g, 0.04f, 1.0f);\n"
-"        metallic = saturatef(metallic * mr.b);\n"
-"    }\n"
-"    float3 emissive = cb.Emissive.rgb;\n"
-"    if (cb.MapParams.w > 0.5f) {\n"
-"        float3 e = emissiveTex.sample(samp, uv).rgb;\n"
-"        emissive *= pow(max(e, float3(0.0001f)), float3(2.2f));\n"
-"    }\n"
-"    emissive += base * cb.TextureParams.z;\n"
-"    if (cb.MatParams.w > 0.5f) {\n"
-"        float3 unlit = pow(max(base, float3(0.0f)), float3(1.0f / 2.2f));\n"
-"        return float4(unlit.r * alpha, unlit.g * alpha, unlit.b * alpha, alpha);\n"
-"    }\n"
-"    float ao = 1.0f;\n"
-"    if (cb.MapParams.z > 0.5f) {\n"
-"        float occ = occlusionTex.sample(samp, uv).r;\n"
-"        ao = mix(1.0f, occ, saturatef(cb.TextureParams.y));\n"
-"    }\n"
-"    float3 V = normalize(cb.CameraPos.xyz - in.wpos);\n"
-"    float3 diffuseColor = base * (1.0f - metallic);\n"
-"    float3 F0 = mix(float3(0.04f), base, metallic);\n"
-"    float3 Lo = float3(0.0f);\n"
-"    int count = int(cb.FrameParams.y + 0.5f);\n"
-"    for (int li = 0; li < 4; ++li) {\n"
-"        if (li >= count) break;\n"
-"        int type = int(cb.LightPosType[li].w + 0.5f);\n"
-"        float3 L = float3(0.0f, 1.0f, 0.0f);\n"
-"        float atten = 1.0f;\n"
-"        if (type == 0) {\n"
-"            L = normalize(-cb.LightDirRange[li].xyz);\n"
-"        } else if (type == 1 || type == 2) {\n"
-"            float3 toLight = cb.LightPosType[li].xyz - in.wpos;\n"
-"            float dist = length(toLight);\n"
-"            L = toLight / max(dist, 0.0001f);\n"
-"            float range = max(cb.LightDirRange[li].w, 0.01f);\n"
-"            float x = saturatef(dist / range);\n"
-"            atten = (1.0f - x * x);\n"
-"            atten *= atten;\n"
-"            if (type == 2) {\n"
-"                float cosOuter = cb.LightCone[li].x;\n"
-"                float cosInner = cb.LightCone[li].y;\n"
-"                float cd = dot(-L, normalize(cb.LightDirRange[li].xyz));\n"
-"                atten *= smoothstep(cosOuter, cosInner, cd);\n"
-"            }\n"
-"        } else {\n"
-"            continue;\n"
-"        }\n"
-"        float3 radiance = cb.LightColorIntensity[li].rgb * cb.LightColorIntensity[li].a * atten;\n"
-"        float NdotL = saturatef(dot(N, L));\n"
-"        if (NdotL <= 0.0f) continue;\n"
-"        float3 H = normalize(V + L);\n"
-"        float NdotV = max(dot(N, V), 0.001f);\n"
-"        float NdotH = saturatef(dot(N, H));\n"
-"        float VdotH = saturatef(dot(V, H));\n"
-"        float a = rough * rough;\n"
-"        float a2 = a * a;\n"
-"        float denom = NdotH * NdotH * (a2 - 1.0f) + 1.0f;\n"
-"        float D = a2 / max(3.14159265f * denom * denom, 0.0001f);\n"
-"        float k = (rough + 1.0f) * (rough + 1.0f) / 8.0f;\n"
-"        float G = (NdotV / (NdotV * (1.0f - k) + k)) *\n"
-"                  (NdotL / (NdotL * (1.0f - k) + k));\n"
-"        float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);\n"
-"        float3 spec = D * G * F / max(4.0f * NdotV * NdotL, 0.001f);\n"
-"        float3 diff = diffuseColor / 3.14159265f;\n"
-"        Lo += (diff + spec) * radiance * NdotL;\n"
-"    }\n"
-"    float3 ambient = base * cb.Ambient.rgb * ao;\n"
-"    float3 color = ambient + Lo + emissive;\n"
-"    color = saturate3(color * cb.FrameParams.x);\n"
-"    color = pow(color, float3(1.0f / 2.2f));\n"
-"    return float4(color.r * alpha, color.g * alpha, color.b * alpha, alpha);\n"
-"}\n";
-
+static const char kMetalSource[] = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct CB {
+    float4x4 World;
+    float4x4 ViewProj;
+    float4x4 LightViewProj;
+    float4x4 InvViewProj;
+    float4 BaseColor;
+    float4 Emissive;
+    float4 MatParams;
+    float4 CameraPos;
+    float4 Ambient;
+    float4 FrameParams;
+    float4 MapParams;
+    float4 TextureParams;
+    float4 ShadowParams;
+    float4 EnvParams;
+    float4 ToneParams;
+    float4 LightPosType[8];
+    float4 LightDirRange[8];
+    float4 LightColorIntensity[8];
+    float4 LightCone[8];
+};
+struct VSOut {
+    float4 pos [[position]];
+    float3 wpos;
+    float3 nrm;
+    float2 uv;
+};
+struct SkyVSOut {
+    float4 pos [[position]];
+    float2 ndc;
+};
+static inline float saturatef(float x) { return clamp(x, 0.0f, 1.0f); }
+static inline float3 saturate3(float3 x) { return clamp(x, float3(0.0f), float3(1.0f)); }
+// CBData stores matrices row-major in the same row-vector convention as the D3D11 shader.
+// A raw 16-float row-major matrix loaded into float4x4 puts row i in m[i] (column indexing),
+// so summing v[i] * m[i] performs row-vector multiplication: out[j] = sum_i v[i] * M[i][j].
+static inline float4 rowMul(float4 v, float4x4 m) {
+    return v.x * m[0] + v.y * m[1] + v.z * m[2] + v.w * m[3];
+}
+static inline float3 sampleEnv(float3 dir, texture2d<float> envTex, sampler samp, float rotRad) {
+    float3 d = normalize(dir);
+    float u = atan2(d.z, d.x) * 0.15915494309f + 0.5f + rotRad * 0.15915494309f;
+    float v = acos(clamp(d.y, -1.0f, 1.0f)) * 0.31830988618f;
+    float2 uv = float2(fract(u), clamp(v, 0.001f, 0.999f));
+    float3 c = envTex.sample(samp, uv).rgb;
+    return pow(max(c, float3(0.0001f)), float3(2.2f));
+}
+static inline float3 toneMapColor(float3 c, int mode) {
+    c = max(c, float3(0.0f));
+    if (mode == 1) {
+        c = c / (float3(1.0f) + c);
+    } else if (mode == 2) {
+        c = saturate3(c);
+    } else {
+        c = (c * (2.51f * c + 0.03f)) / (c * (2.43f * c + 0.59f) + 0.14f);
+        c = saturate3(c);
+    }
+    return pow(c, float3(1.0f / 2.2f));
+}
+static inline float shadowVisibility(float4 lightClip, depth2d<float> shadowTex,
+                                     sampler samp, float bias) {
+    float3 ndc = lightClip.xyz / max(lightClip.w, 0.00001f);
+    float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f)
+        return 1.0f;
+    float2 texel = float2(1.0f / 1024.0f, 1.0f / 1024.0f);
+    float sum = 0.0f;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float d = shadowTex.sample(samp, uv + float2(x, y) * texel);
+            sum += (ndc.z - bias <= d) ? 1.0f : 0.0f;
+        }
+    }
+    return sum / 9.0f;
+}
+vertex VSOut vsMain(uint vid [[vertex_id]],
+                    constant CB& cb [[buffer(0)]],
+                    const device float* verts [[buffer(1)]]) {
+    const device float* v = verts + vid * 8;
+    float3 pos = float3(v[0], v[1], v[2]);
+    float3 nrm = float3(v[3], v[4], v[5]);
+    float2 uv = float2(v[6], v[7]);
+    VSOut o;
+    float4 wp = rowMul(float4(pos, 1.0f), cb.World);
+    o.pos = rowMul(wp, cb.ViewProj);
+    o.wpos = wp.xyz;
+    o.nrm = rowMul(float4(nrm, 0.0f), cb.World).xyz;
+    o.uv = uv;
+    return o;
+}
+fragment float4 fsMain(VSOut in [[stage_in]],
+                       constant CB& cb [[buffer(0)]],
+                       texture2d<float> albedoTex [[texture(0)]],
+                       texture2d<float> mrTex [[texture(1)]],
+                       texture2d<float> normalTex [[texture(2)]],
+                       texture2d<float> occlusionTex [[texture(3)]],
+                       texture2d<float> emissiveTex [[texture(4)]],
+                       depth2d<float> shadowTex [[texture(5)]],
+                       texture2d<float> envTex [[texture(6)]],
+                       sampler samp [[sampler(0)]]) {
+    float2 uv = in.uv;
+    float3 base = cb.BaseColor.rgb;
+    float alpha = cb.BaseColor.a * cb.MatParams.z;
+    if (cb.FrameParams.z > 0.5f) {
+        float4 t = albedoTex.sample(samp, uv);
+        if (t.a > 0.001f) base *= (t.rgb / t.a);
+        alpha *= t.a;
+    }
+    alpha = saturatef(alpha);
+    if (cb.FrameParams.w > 0.5f && alpha < cb.TextureParams.w) discard_fragment();
+    base = pow(max(base, float3(0.0001f)), float3(2.2f));
+    float3 N = normalize(in.nrm);
+    if (cb.MapParams.y > 0.5f) {
+        float3 n = normalTex.sample(samp, uv).xyz * 2.0f - 1.0f;
+        n.xy *= cb.TextureParams.x;
+        float3 dp1 = dfdx(in.wpos);
+        float3 dp2 = dfdy(in.wpos);
+        float2 duv1 = dfdx(uv);
+        float2 duv2 = dfdy(uv);
+        float3 dp2perp = cross(dp2, N);
+        float3 dp1perp = cross(N, dp1);
+        float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+        float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+        float invmax = rsqrt(max(dot(T, T), dot(B, B)) + 1e-8f);
+        T *= invmax;
+        B *= invmax;
+        float3 mapped = n.x * T - n.y * B + n.z * N;
+        if (dot(mapped, mapped) > 1e-8f) N = normalize(mapped);
+    }
+    float metallic = saturatef(cb.MatParams.x);
+    float rough = clamp(cb.MatParams.y, 0.04f, 1.0f);
+    if (cb.MapParams.x > 0.5f) {
+        float4 mr = mrTex.sample(samp, uv);
+        rough = clamp(rough * mr.g, 0.04f, 1.0f);
+        metallic = saturatef(metallic * mr.b);
+    }
+    float3 emissive = cb.Emissive.rgb;
+    if (cb.MapParams.w > 0.5f) {
+        float3 e = emissiveTex.sample(samp, uv).rgb;
+        emissive *= pow(max(e, float3(0.0001f)), float3(2.2f));
+    }
+    emissive += base * cb.TextureParams.z;
+    if (cb.MatParams.w > 0.5f) {
+        float3 unlit = pow(max(base, float3(0.0f)), float3(1.0f / 2.2f));
+        return float4(unlit.r * alpha, unlit.g * alpha, unlit.b * alpha, alpha);
+    }
+    float ao = 1.0f;
+    if (cb.MapParams.z > 0.5f) {
+        float occ = occlusionTex.sample(samp, uv).r;
+        ao = mix(1.0f, occ, saturatef(cb.TextureParams.y));
+    }
+    float3 V = normalize(cb.CameraPos.xyz - in.wpos);
+    float NdotV = max(dot(N, V), 0.001f);
+    float3 diffuseColor = base * (1.0f - metallic);
+    float3 F0 = mix(float3(0.04f), base, metallic);
+    float3 Lo = float3(0.0f);
+    float shadowVis = 1.0f;
+    if (cb.ShadowParams.x > 0.5f)
+        shadowVis = shadowVisibility(rowMul(float4(in.wpos, 1.0f), cb.LightViewProj),
+                                     shadowTex, samp, cb.ShadowParams.y);
+    int shadowLight = int(cb.ShadowParams.w + 0.5f);
+    int count = int(cb.FrameParams.y + 0.5f);
+    for (int li = 0; li < 8; ++li) {
+        if (li >= count) break;
+        int type = int(cb.LightPosType[li].w + 0.5f);
+        float3 L = float3(0.0f, 1.0f, 0.0f);
+        float atten = 1.0f;
+        if (type == 0) {
+            L = normalize(-cb.LightDirRange[li].xyz);
+        } else if (type == 1 || type == 2) {
+            float3 toLight = cb.LightPosType[li].xyz - in.wpos;
+            float dist = length(toLight);
+            L = toLight / max(dist, 0.0001f);
+            float range = max(cb.LightDirRange[li].w, 0.01f);
+            float x = saturatef(dist / range);
+            atten = (1.0f - x * x);
+            atten *= atten;
+            if (type == 2) {
+                float cosOuter = cb.LightCone[li].x;
+                float cosInner = cb.LightCone[li].y;
+                float cd = dot(-L, normalize(cb.LightDirRange[li].xyz));
+                atten *= smoothstep(cosOuter, cosInner, cd);
+            }
+        } else {
+            continue;
+        }
+        if (li == shadowLight)
+            atten *= mix(1.0f, shadowVis, saturatef(cb.ShadowParams.z));
+        float3 radiance = cb.LightColorIntensity[li].rgb * cb.LightColorIntensity[li].a * atten;
+        float NdotL = saturatef(dot(N, L));
+        if (NdotL <= 0.0f) continue;
+        float3 H = normalize(V + L);
+        float NdotH = saturatef(dot(N, H));
+        float VdotH = saturatef(dot(V, H));
+        float a = rough * rough;
+        float a2 = a * a;
+        float denom = NdotH * NdotH * (a2 - 1.0f) + 1.0f;
+        float D = a2 / max(3.14159265f * denom * denom, 0.0001f);
+        float k = (rough + 1.0f) * (rough + 1.0f) / 8.0f;
+        float G = (NdotV / (NdotV * (1.0f - k) + k)) *
+                  (NdotL / (NdotL * (1.0f - k) + k));
+        float3 F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
+        float3 spec = D * G * F / max(4.0f * NdotV * NdotL, 0.001f);
+        float3 diff = diffuseColor / 3.14159265f;
+        Lo += (diff + spec) * radiance * NdotL;
+    }
+    float3 ambient = base * cb.Ambient.rgb * ao;
+    float3 color = ambient + Lo + emissive;
+    if (cb.EnvParams.x > 0.5f) {
+        float3 R = reflect(-V, N);
+        float3 irr = sampleEnv(N, envTex, samp, cb.EnvParams.z);
+        float3 refl = sampleEnv(normalize(mix(R, N, rough * rough)), envTex, samp,
+                                cb.EnvParams.z);
+        float3 Fenv = F0 + (max(float3(1.0f - rough), F0) - F0) * pow(1.0f - NdotV, 5.0f);
+        color += diffuseColor * irr * cb.EnvParams.y * ao;
+        color += Fenv * refl * cb.EnvParams.y * ao;
+    }
+    int mode = int(cb.ToneParams.x + 0.5f);
+    color = toneMapColor(color * cb.FrameParams.x, mode);
+    return float4(color.r * alpha, color.g * alpha, color.b * alpha, alpha);
+}
+vertex SkyVSOut skyVS(uint vid [[vertex_id]], constant CB& cb [[buffer(0)]]) {
+    float2 uv = float2((vid == 1) ? 3.0f : -1.0f, (vid == 2) ? 3.0f : -1.0f);
+    SkyVSOut o;
+    o.pos = float4(uv, 0.0f, 1.0f);
+    o.ndc = uv;
+    return o;
+}
+fragment float4 skyPS(SkyVSOut i [[stage_in]],
+                      constant CB& cb [[buffer(0)]],
+                      depth2d<float> shadowTex [[texture(5)]],
+                      texture2d<float> envTex [[texture(6)]],
+                      sampler samp [[sampler(0)]]) {
+    if (cb.EnvParams.x < 0.5f || cb.EnvParams.w < 0.5f) return float4(0.0f);
+    float4 clip = float4(i.ndc, 0.5f, 1.0f);
+    float4 wp = rowMul(clip, cb.InvViewProj);
+    float3 dir = normalize(wp.xyz / wp.w - cb.CameraPos.xyz);
+    float3 c = sampleEnv(dir, envTex, samp, cb.EnvParams.z) * cb.EnvParams.y;
+    int mode = int(cb.ToneParams.x + 0.5f);
+    c = toneMapColor(c * cb.FrameParams.x, mode);
+    return float4(c.r, c.g, c.b, 1.0f);
+}
+)MSL";
 struct MetalRenderTarget {
     id<MTLTexture> color = nil;
     id<MTLTexture> depth = nil;
+    id<MTLTexture> msaaColor = nil;
     int w = 0;
     int h = 0;
+    int samples = 1;
 };
 
 struct MetalMeshGpu {
@@ -187,9 +273,16 @@ struct MetalEngineState {
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLRenderPipelineState> pipeline = nil;
+    id<MTLRenderPipelineState> pipelineMsaa = nil;
+    id<MTLRenderPipelineState> skyPipeline = nil;
+    id<MTLRenderPipelineState> skyPipelineMsaa = nil;
+    id<MTLRenderPipelineState> shadowPipeline = nil;
     id<MTLDepthStencilState> depthState = nil;
+    id<MTLDepthStencilState> skyDepthState = nil;
+    id<MTLDepthStencilState> shadowDepthState = nil;
     id<MTLSamplerState> sampler = nil;
     id<MTLTexture> whiteTex = nil;
+    id<MTLTexture> shadowTex = nil;
     std::unordered_map<uint64_t, MetalRenderTarget> targets;
     std::unordered_map<uint64_t, MetalMeshGpu> meshes;
     bool deviceFailed = false;
@@ -203,7 +296,12 @@ struct MetalEngineState {
             [t.depth release];
             t.depth = nil;
         }
+        if (t.msaaColor) {
+            [t.msaaColor release];
+            t.msaaColor = nil;
+        }
         t.w = t.h = 0;
+        t.samples = 1;
     }
 
     void releaseTargets() {
@@ -245,39 +343,69 @@ struct MetalEngineState {
             }
             id<MTLFunction> vs = [library newFunctionWithName:@"vsMain"];
             id<MTLFunction> fs = [library newFunctionWithName:@"fsMain"];
-            if (!vs || !fs) {
+            id<MTLFunction> skyVs = [library newFunctionWithName:@"skyVS"];
+            id<MTLFunction> skyFs = [library newFunctionWithName:@"skyPS"];
+            if (!vs || !fs || !skyVs || !skyFs) {
                 std::fprintf(stderr, "rona-3d(mtl): shader function lookup failed\n");
                 if (vs) [vs release];
                 if (fs) [fs release];
+                if (skyVs) [skyVs release];
+                if (skyFs) [skyFs release];
                 [library release];
                 release();
                 deviceFailed = true;
                 return false;
             }
-            MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-            desc.vertexFunction = vs;
-            desc.fragmentFunction = fs;
-            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-            desc.colorAttachments[0].blendingEnabled = YES;
-            desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-            desc.colorAttachments[0].destinationRGBBlendFactor =
-                MTLBlendFactorOneMinusSourceAlpha;
-            desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
-            desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-            desc.colorAttachments[0].destinationAlphaBlendFactor =
-                MTLBlendFactorOneMinusSourceAlpha;
-            desc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
-            desc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
-            desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-            error = nil;
-            pipeline = [device newRenderPipelineStateWithDescriptor:desc error:&error];
-            [desc release];
+            auto makePipeline = [&](id<MTLFunction> vfn, id<MTLFunction> ffn,
+                                    NSUInteger samples, bool depthOnly)
+                -> id<MTLRenderPipelineState> {
+                MTLRenderPipelineDescriptor* desc =
+                    [[MTLRenderPipelineDescriptor alloc] init];
+                desc.vertexFunction = vfn;
+                desc.fragmentFunction = ffn;
+                desc.sampleCount = samples;
+                desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+                if (depthOnly) {
+                    desc.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+                } else {
+                    desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+                    desc.colorAttachments[0].blendingEnabled = YES;
+                    desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+                    desc.colorAttachments[0].destinationRGBBlendFactor =
+                        MTLBlendFactorOneMinusSourceAlpha;
+                    desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+                    desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+                    desc.colorAttachments[0].destinationAlphaBlendFactor =
+                        MTLBlendFactorOneMinusSourceAlpha;
+                    desc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+                    desc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+                }
+                NSError* perr = nil;
+                id<MTLRenderPipelineState> p =
+                    [device newRenderPipelineStateWithDescriptor:desc error:&perr];
+                [desc release];
+                if (!p) {
+                    std::fprintf(stderr, "rona-3d(mtl): pipeline creation failed: %s\n",
+                                 perr ? perr.localizedDescription.UTF8String : "?");
+                }
+                return p;
+            };
+            const bool msaaSupported = [device supportsTextureSampleCount:4];
+            pipeline = makePipeline(vs, fs, 1, false);
+            skyPipeline = makePipeline(skyVs, skyFs, 1, false);
+            shadowPipeline = makePipeline(vs, nil, 1, true);
+            if (msaaSupported) {
+                pipelineMsaa = makePipeline(vs, fs, 4, false);
+                skyPipelineMsaa = makePipeline(skyVs, skyFs, 4, false);
+            }
             [vs release];
             [fs release];
+            [skyVs release];
+            [skyFs release];
             [library release];
-            if (!pipeline) {
-                std::fprintf(stderr, "rona-3d(mtl): pipeline creation failed: %s\n",
-                             error ? error.localizedDescription.UTF8String : "?");
+            if (!pipeline || !skyPipeline || !shadowPipeline ||
+                (msaaSupported && (!pipelineMsaa || !skyPipelineMsaa))) {
+                std::fprintf(stderr, "rona-3d(mtl): pipeline creation failed\n");
                 release();
                 deviceFailed = true;
                 return false;
@@ -287,7 +415,17 @@ struct MetalEngineState {
             dd.depthWriteEnabled = YES;
             depthState = [device newDepthStencilStateWithDescriptor:dd];
             [dd release];
-            if (!depthState) {
+            MTLDepthStencilDescriptor* sdd = [[MTLDepthStencilDescriptor alloc] init];
+            sdd.depthCompareFunction = MTLCompareFunctionAlways;
+            sdd.depthWriteEnabled = NO;
+            skyDepthState = [device newDepthStencilStateWithDescriptor:sdd];
+            [sdd release];
+            MTLDepthStencilDescriptor* shdd = [[MTLDepthStencilDescriptor alloc] init];
+            shdd.depthCompareFunction = MTLCompareFunctionLessEqual;
+            shdd.depthWriteEnabled = YES;
+            shadowDepthState = [device newDepthStencilStateWithDescriptor:shdd];
+            [shdd release];
+            if (!depthState || !skyDepthState || !shadowDepthState) {
                 release();
                 deviceFailed = true;
                 return false;
@@ -325,13 +463,28 @@ struct MetalEngineState {
                 deviceFailed = true;
                 return false;
             }
+            MTLTextureDescriptor* shd = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                             width:1024
+                                            height:1024
+                                         mipmapped:NO];
+            shd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            shd.storageMode = MTLStorageModePrivate;
+            shadowTex = [device newTextureWithDescriptor:shd];
+            if (!shadowTex) {
+                release();
+                deviceFailed = true;
+                return false;
+            }
         }
         return true;
     }
 
-    MetalRenderTarget* ensureTarget(int w, int h) {
+    MetalRenderTarget* ensureTarget(int w, int h, bool wantMsaa = false) {
+        const bool msaaSupported = wantMsaa && [device supportsTextureSampleCount:4];
         const uint64_t key =
             (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) |
+            (static_cast<uint64_t>(msaaSupported ? 1u : 0u) << 31) |
             static_cast<uint32_t>(h);
         auto it = targets.find(key);
         if (it != targets.end()) return &it->second;
@@ -360,9 +513,26 @@ struct MetalEngineState {
                                          mipmapped:NO];
             dd.usage = MTLTextureUsageRenderTarget;
             dd.storageMode = MTLStorageModePrivate;
+            if (msaaSupported) {
+                dd.textureType = MTLTextureType2DMultisample;
+                dd.sampleCount = 4;
+                MTLTextureDescriptor* md = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                 width:static_cast<NSUInteger>(w)
+                                                height:static_cast<NSUInteger>(h)
+                                             mipmapped:NO];
+                md.textureType = MTLTextureType2DMultisample;
+                md.sampleCount = 4;
+                md.usage = MTLTextureUsageRenderTarget;
+                md.storageMode = MTLStorageModePrivate;
+                t.msaaColor = [device newTextureWithDescriptor:md];
+                t.samples = 4;
+            } else {
+                t.samples = 1;
+            }
             t.depth = [device newTextureWithDescriptor:dd];
         }
-        if (!t.color || !t.depth) {
+        if (!t.color || !t.depth || (t.samples > 1 && !t.msaaColor)) {
             releaseTarget(t);
             return nullptr;
         }
@@ -478,6 +648,10 @@ struct MetalEngineState {
             }
             gGltfCache.clear();
         }
+        if (shadowTex) {
+            [shadowTex release];
+            shadowTex = nil;
+        }
         if (whiteTex) {
             [whiteTex release];
             whiteTex = nil;
@@ -486,9 +660,33 @@ struct MetalEngineState {
             [sampler release];
             sampler = nil;
         }
+        if (shadowDepthState) {
+            [shadowDepthState release];
+            shadowDepthState = nil;
+        }
+        if (skyDepthState) {
+            [skyDepthState release];
+            skyDepthState = nil;
+        }
         if (depthState) {
             [depthState release];
             depthState = nil;
+        }
+        if (shadowPipeline) {
+            [shadowPipeline release];
+            shadowPipeline = nil;
+        }
+        if (skyPipelineMsaa) {
+            [skyPipelineMsaa release];
+            skyPipelineMsaa = nil;
+        }
+        if (skyPipeline) {
+            [skyPipeline release];
+            skyPipeline = nil;
+        }
+        if (pipelineMsaa) {
+            [pipelineMsaa release];
+            pipelineMsaa = nil;
         }
         if (pipeline) {
             [pipeline release];
@@ -529,33 +727,13 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
         const int rh =
             std::clamp(static_cast<int>(std::lround(request.height * scale)), 16, 4096);
-        MetalRenderTarget* target = s.ensureTarget(rw, rh);
+        MetalRenderTarget* target = s.ensureTarget(rw, rh, request.msaa);
         if (!target) return false;
 
-        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = target->color;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        const float ca = std::clamp(request.clearColor.a, 0.0f, 1.0f);
-        // BGRA8Unorm attachment: logical RGBA clear colour maps to B,G,R,A memory bytes.
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(
-            std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca,
-            std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
-            std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca, ca);
-        pass.depthAttachment.texture = target->depth;
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-        pass.depthAttachment.clearDepth = 1.0;
-
-        id<MTLCommandBuffer> commandBuffer = [s.queue commandBuffer];
-        id<MTLRenderCommandEncoder> enc =
-            [commandBuffer renderCommandEncoderWithDescriptor:pass];
-        if (!enc) return false;
-        [enc setRenderPipelineState:s.pipeline];
-        [enc setDepthStencilState:s.depthState];
-        [enc setCullMode:MTLCullModeNone];
-        [enc setFrontFacingWinding:MTLWindingClockwise];
-        [enc setFragmentSamplerState:s.sampler atIndex:0];
+        id<MTLTexture> envTex = nil;
+        const bool hasEnv = request.environment.width > 0 &&
+                            request.environment.height > 0 && request.environment.bgra;
+        if (hasEnv) envTex = s.uploadTexture(request.environment);
 
         const Vec3 camPos{request.camera.position[0], request.camera.position[1],
                           request.camera.position[2]};
@@ -568,10 +746,11 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
         const Mat4 viewProj = multiply(view, proj);
 
         float ambient[3] = {request.ambient, request.ambient, request.ambient};
-        float lightPosType[4][4]{};
-        float lightDirRange[4][4]{};
-        float lightColorIntensity[4][4]{};
-        float lightCone[4][4]{};
+        float lightPosType[8][4]{};
+        float lightDirRange[8][4]{};
+        float lightColorIntensity[8][4]{};
+        float lightCone[8][4]{};
+        bool lightCastShadow[8]{};
         int lightCount = 0;
         for (const LightDesc& light : request.lights) {
             if (light.type == LightType::Ambient) {
@@ -581,8 +760,9 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
                         (k == 0 ? light.color.r : (k == 1 ? light.color.g : light.color.b));
                 continue;
             }
-            if (lightCount >= 4) break;
+            if (lightCount >= 8) break;
             const int li = lightCount++;
+            lightCastShadow[li] = light.castShadow;
             lightPosType[li][0] = light.position[0];
             lightPosType[li][1] = light.position[1];
             lightPosType[li][2] = light.position[2];
@@ -603,6 +783,193 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
                 std::clamp(light.coneOuterDeg, inner + 1.0f, 89.9f) * 0.01745329252f;
             lightCone[li][0] = std::cos(outer);
             lightCone[li][1] = std::cos(inner);
+        }
+
+        // Pick the first shadow-casting directional/spot light for the shadow map pass.
+        Mat4 shadowViewProj = identity();
+        int shadowLightIndex = -1;
+        if (request.shadows) {
+            Vec3 center{0.0f, 0.0f, 0.0f};
+            float radius = 2.0f;
+            if (!request.geometries.empty()) {
+                Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+                for (const GeometryDesc& g : request.geometries) {
+                    const float ext = std::max(
+                        0.5f, g.mesh.size * g.scale *
+                                  std::max({g.scaleXYZ[0], g.scaleXYZ[1], g.scaleXYZ[2]}) *
+                                  1.5f);
+                    for (int k = 0; k < 3; ++k) {
+                        mn.x = std::min(mn.x, g.position[0] - ext);
+                        mn.y = std::min(mn.y, g.position[1] - ext);
+                        mn.z = std::min(mn.z, g.position[2] - ext);
+                        mx.x = std::max(mx.x, g.position[0] + ext);
+                        mx.y = std::max(mx.y, g.position[1] + ext);
+                        mx.z = std::max(mx.z, g.position[2] + ext);
+                    }
+                }
+                center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+                const Vec3 half{(mx.x - mn.x) * 0.5f, (mx.y - mn.y) * 0.5f,
+                                (mx.z - mn.z) * 0.5f};
+                radius = std::max(1.0f, std::sqrt(dot(half, half)));
+            }
+            for (int li = 0; li < lightCount; ++li) {
+                if (!lightCastShadow[li]) continue;
+                const int type = static_cast<int>(lightPosType[li][3] + 0.5f);
+                if (type != 0 && type != 2) continue;
+                const Vec3 dir{lightDirRange[li][0], lightDirRange[li][1],
+                               lightDirRange[li][2]};
+                if (type == 0) {
+                    const Vec3 eye = center - dir * (radius * 3.0f + 5.0f);
+                    const Vec3 up = std::fabs(dir.y) > 0.95f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                             : Vec3{0.0f, 1.0f, 0.0f};
+                    const Mat4 lview = lookAtRH(eye, center, up);
+                    const float halfExtent = radius * 1.25f + 0.5f;
+                    const Mat4 lproj =
+                        orthoRH(halfExtent, halfExtent, 0.1f, radius * 6.0f + 20.0f);
+                    shadowViewProj = multiply(lview, lproj);
+                } else {
+                    const Vec3 eye{lightPosType[li][0], lightPosType[li][1],
+                                   lightPosType[li][2]};
+                    const Vec3 target = eye + dir * std::max(1.0f, lightDirRange[li][3]);
+                    const Mat4 lview = lookAtRH(eye, target, {0.0f, 1.0f, 0.0f});
+                    const float outerDeg =
+                        std::acos(std::clamp(lightCone[li][0], -1.0f, 1.0f)) * 57.2957795f;
+                    const Mat4 lproj = perspectiveRH(std::clamp(outerDeg * 2.0f, 10.0f, 150.0f),
+                                                     1.0f, 0.05f,
+                                                     std::max(1.0f, lightDirRange[li][3]));
+                    shadowViewProj = multiply(lview, lproj);
+                }
+                shadowLightIndex = li;
+                break;
+            }
+        }
+        const bool shadowEnabled = shadowLightIndex >= 0;
+
+        id<MTLCommandBuffer> commandBuffer = [s.queue commandBuffer];
+
+        // Depth-only shadow pass (primitives and static glTF; skinned/morphed meshes cast no
+        // shadow in this pass yet).
+        if (shadowEnabled) {
+            MTLRenderPassDescriptor* spass =
+                [MTLRenderPassDescriptor renderPassDescriptor];
+            spass.depthAttachment.texture = s.shadowTex;
+            spass.depthAttachment.loadAction = MTLLoadActionClear;
+            spass.depthAttachment.storeAction = MTLStoreActionStore;
+            spass.depthAttachment.clearDepth = 1.0;
+            id<MTLRenderCommandEncoder> senc =
+                [commandBuffer renderCommandEncoderWithDescriptor:spass];
+            if (!senc) {
+                if (envTex) [envTex release];
+                return false;
+            }
+            [senc setRenderPipelineState:s.shadowPipeline];
+            [senc setDepthStencilState:s.shadowDepthState];
+            [senc setCullMode:MTLCullModeNone];
+            [senc setFrontFacingWinding:MTLWindingClockwise];
+            for (const GeometryDesc& geo : request.geometries) {
+                MetalMeshGpu* mesh = s.getMesh(geo.mesh);
+                if (!mesh) continue;
+                const Mat4 geoWorld = geometryWorldMatrix(geo);
+                GltfAsset* gltfAsset = mesh->gltf.get();
+                const GltfPrimitiveData* gltfPrim = nullptr;
+                if (gltfAsset && mesh->gltfMesh >= 0 && mesh->gltfPrimitive >= 0 &&
+                    mesh->gltfMesh < static_cast<int>(gltfAsset->meshes.size())) {
+                    const auto& prims =
+                        gltfAsset->meshes[static_cast<size_t>(mesh->gltfMesh)];
+                    if (mesh->gltfPrimitive < static_cast<int>(prims.size()))
+                        gltfPrim = &prims[static_cast<size_t>(mesh->gltfPrimitive)];
+                }
+                if (gltfPrim && (gltfPrim->skinned || gltfPrim->morphTargetCount > 0))
+                    continue;
+                std::vector<GltfNodeData> poseLocal;
+                std::vector<Mat4> poseWorld;
+                if (gltfAsset && !gltfAsset->nodes.empty())
+                    evaluateGltfPose(*gltfAsset, geo.mesh.animationIndex, request.time,
+                                     geo.mesh.animationSpeed, poseLocal, poseWorld);
+                std::vector<int> instanceNodes;
+                if (gltfAsset && mesh->gltfMesh >= 0 &&
+                    mesh->gltfMesh < static_cast<int>(gltfAsset->meshNodes.size()))
+                    instanceNodes =
+                        gltfAsset->meshNodes[static_cast<size_t>(mesh->gltfMesh)];
+                if (instanceNodes.empty()) instanceNodes.push_back(-1);
+                for (const int nodeIndex : instanceNodes) {
+                    Mat4 nodeWorld = identity();
+                    if (nodeIndex >= 0 && nodeIndex < static_cast<int>(poseWorld.size()))
+                        nodeWorld = poseWorld[static_cast<size_t>(nodeIndex)];
+                    const Mat4 world = multiply(nodeWorld, geoWorld);
+                    CBData shadowCb{};
+                    std::memcpy(shadowCb.world, world.m, sizeof(world.m));
+                    std::memcpy(shadowCb.viewProj, shadowViewProj.m,
+                                sizeof(shadowViewProj.m));
+                    [senc setVertexBytes:&shadowCb length:sizeof(CBData) atIndex:0];
+                    [senc setVertexBuffer:mesh->vb offset:0 atIndex:1];
+                    [senc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                     indexCount:mesh->indexCount
+                                      indexType:MTLIndexTypeUInt32
+                                    indexBuffer:mesh->ib
+                              indexBufferOffset:0];
+                }
+            }
+            [senc endEncoding];
+        }
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        const bool msaa = target->samples > 1 && s.pipelineMsaa && s.skyPipelineMsaa;
+        pass.colorAttachments[0].texture = msaa ? target->msaaColor : target->color;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        if (msaa) {
+            pass.colorAttachments[0].resolveTexture = target->color;
+            pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+        } else {
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        }
+        const float ca = std::clamp(request.clearColor.a, 0.0f, 1.0f);
+        // BGRA8Unorm attachment: logical RGBA clear colour maps to B,G,R,A memory bytes.
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(
+            std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca,
+            std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
+            std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca, ca);
+        pass.depthAttachment.texture = target->depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = 1.0;
+
+        id<MTLRenderCommandEncoder> enc =
+            [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        if (!enc) {
+            if (envTex) [envTex release];
+            return false;
+        }
+        [enc setRenderPipelineState:msaa ? s.pipelineMsaa : s.pipeline];
+        [enc setDepthStencilState:s.depthState];
+        [enc setCullMode:MTLCullModeNone];
+        [enc setFrontFacingWinding:MTLWindingClockwise];
+        [enc setFragmentSamplerState:s.sampler atIndex:0];
+
+        // Sky / environment background pass (fullscreen triangle, no depth).
+        if (hasEnv && request.environmentBackground) {
+            CBData skyCb{};
+            const Mat4 invVp = invert4(viewProj);
+            std::memcpy(skyCb.invViewProj, invVp.m, sizeof(invVp.m));
+            skyCb.cameraPos[0] = camPos.x;
+            skyCb.cameraPos[1] = camPos.y;
+            skyCb.cameraPos[2] = camPos.z;
+            skyCb.cameraPos[3] = 1.0f;
+            skyCb.envParams[0] = 1.0f;
+            skyCb.envParams[1] = std::clamp(request.environmentIntensity, 0.0f, 8.0f);
+            skyCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
+            skyCb.envParams[3] = 1.0f;
+            skyCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
+            skyCb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+            [enc setRenderPipelineState:msaa ? s.skyPipelineMsaa : s.skyPipeline];
+            [enc setDepthStencilState:s.skyDepthState];
+            [enc setVertexBytes:&skyCb length:sizeof(CBData) atIndex:0];
+            [enc setFragmentBytes:&skyCb length:sizeof(CBData) atIndex:0];
+            [enc setFragmentTexture:s.shadowTex atIndex:5];
+            [enc setFragmentTexture:(hasEnv ? envTex : s.whiteTex) atIndex:6];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [enc setRenderPipelineState:msaa ? s.pipelineMsaa : s.pipeline];
+            [enc setDepthStencilState:s.depthState];
         }
 
         std::vector<id<MTLBuffer>> tempBuffers;
@@ -677,21 +1044,16 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             const bool hasNormal = normalTex != nil;
             const bool hasOcclusion = occTex != nil;
             const bool hasEmissive = emissiveTex != nil;
-            id<MTLTexture> bound[5] = {hasBaseTex ? baseTex : s.whiteTex,
+            id<MTLTexture> bound[7] = {hasBaseTex ? baseTex : s.whiteTex,
                                        hasMR ? mrTex : s.whiteTex,
                                        hasNormal ? normalTex : s.whiteTex,
                                        hasOcclusion ? occTex : s.whiteTex,
-                                       hasEmissive ? emissiveTex : s.whiteTex};
-            [enc setFragmentTextures:bound withRange:NSMakeRange(0, 5)];
+                                       hasEmissive ? emissiveTex : s.whiteTex,
+                                       s.shadowTex,
+                                       hasEnv ? envTex : s.whiteTex};
+            [enc setFragmentTextures:bound withRange:NSMakeRange(0, 7)];
 
-            const float objectScale =
-                std::max(0.001f, geo.scale * std::max(0.001f, geo.mesh.size));
-            const Mat4 geoWorld = multiply(
-                multiply(
-                    multiply(multiply(scaling(objectScale), rotationZ(geo.rotationDeg[2])),
-                             rotationY(geo.rotationDeg[1])),
-                    rotationX(geo.rotationDeg[0])),
-                translation(geo.position[0], geo.position[1], geo.position[2]));
+            const Mat4 geoWorld = geometryWorldMatrix(geo);
 
             std::vector<GltfNodeData> poseLocal;
             std::vector<Mat4> poseWorld;
@@ -741,6 +1103,19 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             baseCb.textureParams[1] = mat.gltfOcclusionStrength;
             baseCb.textureParams[2] = std::max(0.0f, mat.emission);
             baseCb.textureParams[3] = std::clamp(mat.alphaCutoff, 0.0f, 1.0f);
+            std::memcpy(baseCb.lightViewProj, shadowViewProj.m, sizeof(shadowViewProj.m));
+            const Mat4 invVp = invert4(viewProj);
+            std::memcpy(baseCb.invViewProj, invVp.m, sizeof(invVp.m));
+            baseCb.shadowParams[0] = shadowEnabled ? 1.0f : 0.0f;
+            baseCb.shadowParams[1] = std::max(0.0001f, request.shadowBias);
+            baseCb.shadowParams[2] = std::clamp(request.shadowStrength, 0.0f, 1.0f);
+            baseCb.shadowParams[3] =
+                shadowEnabled ? static_cast<float>(shadowLightIndex) : -1.0f;
+            baseCb.envParams[0] = hasEnv ? 1.0f : 0.0f;
+            baseCb.envParams[1] = std::clamp(request.environmentIntensity, 0.0f, 8.0f);
+            baseCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
+            baseCb.envParams[3] = (hasEnv && request.environmentBackground) ? 1.0f : 0.0f;
+            baseCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
             std::memcpy(baseCb.lightPosType, lightPosType, sizeof(lightPosType));
             std::memcpy(baseCb.lightDirRange, lightDirRange, sizeof(lightDirRange));
             std::memcpy(baseCb.lightColorIntensity, lightColorIntensity,
@@ -889,11 +1264,13 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             [s.device newBufferWithLength:bytesPerRow * static_cast<NSUInteger>(rh)
                                   options:MTLResourceStorageModeShared];
         if (!readBuf) {
+            if (envTex) [envTex release];
             for (id<MTLBuffer> b : tempBuffers) [b release];
             return false;
         }
         id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
         if (!blit) {
+            if (envTex) [envTex release];
             [readBuf release];
             for (id<MTLBuffer> b : tempBuffers) [b release];
             return false;
@@ -911,6 +1288,7 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
         [blit endEncoding];
         [commandBuffer commit];
         [commandBuffer waitUntilCompleted];
+        if (envTex) [envTex release];
         const bool failed = commandBuffer.status == MTLCommandBufferStatusError;
         if (failed) {
             std::fprintf(stderr, "rona-3d(mtl): command buffer failed: %s\n",

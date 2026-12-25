@@ -100,6 +100,58 @@ Mat4 scaling(float s) {
     return r;
 }
 
+Mat4 scalingXYZ(float x, float y, float z) {
+    Mat4 r = identity();
+    r.m[0][0] = x;
+    r.m[1][1] = y;
+    r.m[2][2] = z;
+    return r;
+}
+
+/// Inverse of a row-vector 4x4 transform (used to reconstruct skybox rays).
+Mat4 invert4(const Mat4& in) {
+    const float* a = &in.m[0][0];
+    float inv[16];
+    inv[0] = a[5] * a[10] * a[15] - a[5] * a[11] * a[14] - a[9] * a[6] * a[15] +
+             a[9] * a[7] * a[14] + a[13] * a[6] * a[11] - a[13] * a[7] * a[10];
+    inv[4] = -a[4] * a[10] * a[15] + a[4] * a[11] * a[14] + a[8] * a[6] * a[15] -
+             a[8] * a[7] * a[14] - a[12] * a[6] * a[11] + a[12] * a[7] * a[10];
+    inv[8] = a[4] * a[9] * a[15] - a[4] * a[11] * a[13] - a[8] * a[5] * a[15] +
+             a[8] * a[7] * a[13] + a[12] * a[5] * a[11] - a[12] * a[7] * a[9];
+    inv[12] = -a[4] * a[9] * a[14] + a[4] * a[10] * a[13] + a[8] * a[5] * a[14] -
+              a[8] * a[6] * a[13] - a[12] * a[5] * a[10] + a[12] * a[6] * a[9];
+    inv[1] = -a[1] * a[10] * a[15] + a[1] * a[11] * a[14] + a[9] * a[2] * a[15] -
+             a[9] * a[3] * a[14] - a[13] * a[2] * a[11] + a[13] * a[3] * a[10];
+    inv[5] = a[0] * a[10] * a[15] - a[0] * a[11] * a[14] - a[8] * a[2] * a[15] +
+             a[8] * a[3] * a[14] + a[12] * a[2] * a[11] - a[12] * a[3] * a[10];
+    inv[9] = -a[0] * a[9] * a[15] + a[0] * a[11] * a[13] + a[8] * a[1] * a[15] -
+             a[8] * a[3] * a[13] - a[12] * a[1] * a[11] + a[12] * a[3] * a[9];
+    inv[13] = a[0] * a[9] * a[14] - a[0] * a[10] * a[13] - a[8] * a[1] * a[14] +
+              a[8] * a[2] * a[13] + a[12] * a[1] * a[10] - a[12] * a[2] * a[9];
+    inv[2] = a[1] * a[6] * a[15] - a[1] * a[7] * a[14] - a[5] * a[2] * a[15] +
+             a[5] * a[3] * a[14] + a[13] * a[2] * a[7] - a[13] * a[3] * a[6];
+    inv[6] = -a[0] * a[6] * a[15] + a[0] * a[7] * a[14] + a[4] * a[2] * a[15] -
+             a[4] * a[3] * a[14] - a[12] * a[2] * a[7] + a[12] * a[3] * a[6];
+    inv[10] = a[0] * a[5] * a[15] - a[0] * a[7] * a[13] - a[4] * a[1] * a[15] +
+              a[4] * a[3] * a[13] + a[12] * a[1] * a[7] - a[12] * a[3] * a[5];
+    inv[14] = -a[0] * a[5] * a[14] + a[0] * a[6] * a[13] + a[4] * a[1] * a[14] -
+              a[4] * a[2] * a[13] - a[12] * a[1] * a[6] + a[12] * a[2] * a[5];
+    inv[3] = -a[1] * a[6] * a[11] + a[1] * a[7] * a[10] + a[5] * a[2] * a[11] -
+             a[5] * a[3] * a[10] - a[9] * a[2] * a[7] + a[9] * a[3] * a[6];
+    inv[7] = a[0] * a[6] * a[11] - a[0] * a[7] * a[10] - a[4] * a[2] * a[11] +
+             a[4] * a[3] * a[10] + a[8] * a[2] * a[7] - a[8] * a[3] * a[6];
+    inv[11] = -a[0] * a[5] * a[11] + a[0] * a[7] * a[9] + a[4] * a[1] * a[11] -
+              a[4] * a[3] * a[9] - a[8] * a[1] * a[7] + a[8] * a[3] * a[5];
+    inv[15] = a[0] * a[5] * a[10] - a[0] * a[6] * a[9] - a[4] * a[1] * a[10] +
+              a[4] * a[2] * a[9] + a[8] * a[1] * a[6] - a[8] * a[2] * a[5];
+    float det = a[0] * inv[0] + a[1] * inv[4] + a[2] * inv[8] + a[3] * inv[12];
+    Mat4 out = identity();
+    if (std::fabs(det) < 1e-12f) return out;
+    const float invDet = 1.0f / det;
+    for (int i = 0; i < 16; ++i) (&out.m[0][0])[i] = inv[i] * invDet;
+    return out;
+}
+
 Mat4 rotationX(float deg) {
     const float a = deg * 0.01745329252f;
     const float c = std::cos(a), s = std::sin(a);
@@ -125,6 +177,18 @@ Mat4 rotationZ(float deg) {
     r.m[0][0] = c; r.m[0][1] = s;
     r.m[1][0] = -s; r.m[1][1] = c;
     return r;
+}
+
+Mat4 geometryWorldMatrix(const GeometryDesc& geo) {
+    const float base = std::max(0.001f, geo.scale * std::max(0.001f, geo.mesh.size));
+    return multiply(
+        multiply(multiply(multiply(
+                               scalingXYZ(base * geo.scaleXYZ[0], base * geo.scaleXYZ[1],
+                                          base * geo.scaleXYZ[2]),
+                               rotationZ(geo.rotationDeg[2])),
+                           rotationY(geo.rotationDeg[1])),
+                   rotationX(geo.rotationDeg[0])),
+        translation(geo.position[0], geo.position[1], geo.position[2]));
 }
 
 Mat4 lookAtRH(const Vec3& eye, const Vec3& target, const Vec3& up) {
@@ -155,6 +219,19 @@ Mat4 perspectiveRH(float fovDeg, float aspect, float nearZ, float farZ) {
     r.m[2][2] = fa / (n - fa);
     r.m[2][3] = -1.0f;
     r.m[3][2] = (n * fa) / (n - fa);
+    return r;
+}
+
+Mat4 orthoRH(float halfW, float halfH, float nearZ, float farZ) {
+    const float hw = std::max(0.001f, halfW);
+    const float hh = std::max(0.001f, halfH);
+    const float n = std::max(0.001f, nearZ);
+    const float fa = std::max(n + 0.01f, farZ);
+    Mat4 r = identity();
+    r.m[0][0] = 1.0f / hw;
+    r.m[1][1] = 1.0f / hh;
+    r.m[2][2] = -1.0f / (fa - n);
+    r.m[3][2] = -n / (fa - n);
     return r;
 }
 
@@ -318,6 +395,143 @@ MeshData makeCylinder(int segments, int /*rings*/) {
     return m;
 }
 
+MeshData makeCone(int segments, int /*rings*/) {
+    MeshData m;
+    segments = std::clamp(segments, 3, 96);
+    const float r = 0.5f;
+    const float h = 0.5f;
+    for (int i = 0; i <= segments; ++i) {
+        const float u = static_cast<float>(i) / segments;
+        const float phi = u * 6.28318530718f;
+        const float cx = std::cos(phi), cz = std::sin(phi);
+        const Vec3 n = normalize({cx, r / (2.0f * h), cz});
+        m.vertices.push_back({cx * r, -h, cz * r, n.x, n.y, n.z, u, 1.0f});
+    }
+    m.vertices.push_back({0.0f, h, 0.0f, 0.0f, 0.7071f, 0.0f, 0.5f, 0.0f});
+    const uint32_t apex = static_cast<uint32_t>(m.vertices.size() - 1);
+    for (int i = 0; i < segments; ++i) {
+        m.indices.push_back(static_cast<uint32_t>(i));
+        m.indices.push_back(static_cast<uint32_t>(i + 1));
+        m.indices.push_back(apex);
+    }
+    const uint32_t base = static_cast<uint32_t>(m.vertices.size());
+    m.vertices.push_back({0.0f, -h, 0.0f, 0.0f, -1.0f, 0.0f, 0.5f, 0.5f});
+    for (int i = 0; i <= segments; ++i) {
+        const float phi = static_cast<float>(i) / segments * 6.28318530718f;
+        m.vertices.push_back({std::cos(phi) * r, -h, std::sin(phi) * r, 0.0f, -1.0f, 0.0f,
+                              0.5f + std::cos(phi) * 0.5f, 0.5f - std::sin(phi) * 0.5f});
+    }
+    for (int i = 0; i < segments; ++i) {
+        m.indices.push_back(base);
+        m.indices.push_back(base + 2 + static_cast<uint32_t>(i));
+        m.indices.push_back(base + 1 + static_cast<uint32_t>(i));
+    }
+    return m;
+}
+
+MeshData makeCapsule(int segments, int rings) {
+    MeshData m;
+    segments = std::clamp(segments, 6, 96);
+    rings = std::clamp(rings, 4, 48);
+    const float r = 0.32f;
+    const float half = 0.18f;
+    const int capSteps = std::max(2, rings / 2);
+    struct Ring { float y; float radius; float ny; };
+    std::vector<Ring> ringList;
+    for (int i = 0; i <= capSteps; ++i) {
+        const float t = static_cast<float>(i) / capSteps;
+        const float theta = -1.57079632679f + t * 1.57079632679f;
+        ringList.push_back({-half + std::sin(theta) * r, std::cos(theta) * r,
+                            std::sin(theta)});
+    }
+    ringList.push_back({half, r, 0.0f});
+    for (int i = 1; i <= capSteps; ++i) {
+        const float t = static_cast<float>(i) / capSteps;
+        const float theta = t * 1.57079632679f;
+        ringList.push_back({half + std::sin(theta) * r, std::cos(theta) * r,
+                            std::sin(theta)});
+    }
+    const int ringCount = static_cast<int>(ringList.size());
+    for (int i = 0; i < ringCount; ++i) {
+        const Ring& rg = ringList[static_cast<size_t>(i)];
+        const float v = static_cast<float>(i) / static_cast<float>(ringCount - 1);
+        for (int j = 0; j <= segments; ++j) {
+            const float u = static_cast<float>(j) / segments;
+            const float phi = u * 6.28318530718f;
+            const float cx = std::cos(phi), cz = std::sin(phi);
+            const Vec3 n = normalize({cx * std::sqrt(std::max(0.0f, 1.0f - rg.ny * rg.ny)),
+                                      rg.ny,
+                                      cz * std::sqrt(std::max(0.0f, 1.0f - rg.ny * rg.ny))});
+            m.vertices.push_back({cx * rg.radius, rg.y, cz * rg.radius, n.x, n.y, n.z, u, v});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(segments + 1);
+    for (int i = 0; i + 1 < ringCount; ++i) {
+        for (int j = 0; j < segments; ++j) {
+            const uint32_t a = static_cast<uint32_t>(i) * stride + static_cast<uint32_t>(j);
+            const uint32_t b = a + stride;
+            m.indices.push_back(a);
+            m.indices.push_back(b);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(b);
+            m.indices.push_back(b + 1);
+        }
+    }
+    return m;
+}
+
+MeshData makeDisc(int segments, int /*rings*/) {
+    MeshData m;
+    segments = std::clamp(segments, 3, 96);
+    const float r = 0.5f;
+    m.vertices.push_back({0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.5f, 0.5f});
+    for (int i = 0; i <= segments; ++i) {
+        const float phi = static_cast<float>(i) / segments * 6.28318530718f;
+        const float cx = std::cos(phi), cz = std::sin(phi);
+        m.vertices.push_back({cx * r, 0.0f, cz * r, 0.0f, 1.0f, 0.0f, 0.5f + cx * 0.5f,
+                              0.5f - cz * 0.5f});
+    }
+    for (int i = 0; i < segments; ++i) {
+        m.indices.push_back(0);
+        m.indices.push_back(static_cast<uint32_t>(i + 2));
+        m.indices.push_back(static_cast<uint32_t>(i + 1));
+    }
+    return m;
+}
+
+MeshData makeGrid(int segments, int rings) {
+    MeshData m;
+    segments = std::clamp(segments, 2, 64);
+    rings = std::clamp(rings, 2, 64);
+    const float h = 0.5f;
+    const int nx = segments;
+    const int nz = rings;
+    for (int iz = 0; iz <= nz; ++iz) {
+        const float v = static_cast<float>(iz) / nz;
+        const float z = -h + v;
+        for (int ix = 0; ix <= nx; ++ix) {
+            const float u = static_cast<float>(ix) / nx;
+            const float x = -h + u;
+            m.vertices.push_back({x, 0.0f, z, 0.0f, 1.0f, 0.0f, u, v});
+        }
+    }
+    const uint32_t stride = static_cast<uint32_t>(nx + 1);
+    for (int iz = 0; iz < nz; ++iz) {
+        for (int ix = 0; ix < nx; ++ix) {
+            const uint32_t a = static_cast<uint32_t>(iz) * stride + static_cast<uint32_t>(ix);
+            const uint32_t b = a + stride;
+            m.indices.push_back(a);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(b);
+            m.indices.push_back(a + 1);
+            m.indices.push_back(b + 1);
+            m.indices.push_back(b);
+        }
+    }
+    return m;
+}
+
 MeshData makeMesh(const MeshDesc& desc) {
     switch (desc.shape) {
         case MeshShape::Box: return makeBox();
@@ -325,6 +539,10 @@ MeshData makeMesh(const MeshDesc& desc) {
         case MeshShape::Torus: return makeTorus(desc.segments, desc.rings);
         case MeshShape::Plane: return makePlane();
         case MeshShape::Cylinder: return makeCylinder(desc.segments, desc.rings);
+        case MeshShape::Cone: return makeCone(desc.segments, desc.rings);
+        case MeshShape::Capsule: return makeCapsule(desc.segments, desc.rings);
+        case MeshShape::Disc: return makeDisc(desc.segments, desc.rings);
+        case MeshShape::Grid: return makeGrid(desc.segments, desc.rings);
         case MeshShape::Gltf: break;
     }
     return makeSphere(desc.segments, desc.rings);
@@ -1165,18 +1383,23 @@ std::shared_ptr<GltfAsset> getGltfAsset(const std::string& path) {
 struct alignas(16) CBData {
     float world[16];
     float viewProj[16];
+    float lightViewProj[16];
+    float invViewProj[16];
     float baseColor[4];
     float emissive[4];
     float matParams[4]; // metallic, roughness, opacity, unlit
     float cameraPos[4];
     float ambient[4];
-    float frameParams[4]; // exposure, lightCount, hasBaseTex, unused
+    float frameParams[4]; // exposure, lightCount, hasBaseTex, alphaMask
     float mapParams[4]; // hasMR, hasNormal, hasOcclusion, hasEmissive
-    float textureParams[4]; // normalScale, occlusionStrength, emissionScale, unused
-    float lightPosType[4][4];
-    float lightDirRange[4][4];
-    float lightColorIntensity[4][4];
-    float lightCone[4][4];
+    float textureParams[4]; // normalScale, occlusionStrength, emissionScale, alphaCutoff
+    float shadowParams[4]; // enabled, bias, strength, lightIndex
+    float envParams[4]; // hasEnv, intensity, rotationRad, background
+    float toneParams[4]; // toneMapMode, unused...
+    float lightPosType[8][4];
+    float lightDirRange[8][4];
+    float lightColorIntensity[8][4];
+    float lightCone[8][4];
 };
 
 static_assert(sizeof(CBData) % 16 == 0, "CBData must stay 16-byte aligned");
@@ -1186,6 +1409,8 @@ const char* kShaderSource = R"(
 cbuffer CB : register(b0) {
     row_major float4x4 World;
     row_major float4x4 ViewProj;
+    row_major float4x4 LightViewProj;
+    row_major float4x4 InvViewProj;
     float4 BaseColor;
     float4 Emissive;
     float4 MatParams;
@@ -1194,10 +1419,13 @@ cbuffer CB : register(b0) {
     float4 FrameParams;
     float4 MapParams;
     float4 TextureParams;
-    float4 LightPosType[4];
-    float4 LightDirRange[4];
-    float4 LightColorIntensity[4];
-    float4 LightCone[4];
+    float4 ShadowParams;
+    float4 EnvParams;
+    float4 ToneParams;
+    float4 LightPosType[8];
+    float4 LightDirRange[8];
+    float4 LightColorIntensity[8];
+    float4 LightCone[8];
 };
 
 Texture2D albedoTex : register(t0);
@@ -1205,6 +1433,8 @@ Texture2D mrTex : register(t1);
 Texture2D normalTex : register(t2);
 Texture2D occlusionTex : register(t3);
 Texture2D emissiveTex : register(t4);
+Texture2D shadowTex : register(t5);
+Texture2D envTex : register(t6);
 SamplerState samp : register(s0);
 
 struct VSIn {
@@ -1219,6 +1449,51 @@ struct VSOut {
     float3 nrm : TEXCOORD1;
     float2 uv : TEXCOORD2;
 };
+
+struct SkyVSOut {
+    float4 pos : SV_POSITION;
+    float2 ndc : TEXCOORD0;
+};
+
+float3 sampleEnv(float3 dir) {
+    float3 d = normalize(dir);
+    float u = atan2(d.z, d.x) * 0.15915494309 + 0.5 + EnvParams.z * 0.15915494309;
+    float v = acos(clamp(d.y, -1.0, 1.0)) * 0.31830988618;
+    float2 uv = float2(frac(u), clamp(v, 0.001, 0.999));
+    float3 c = envTex.Sample(samp, uv).rgb;
+    return pow(max(c, 0.0001), 2.2);
+}
+
+float3 toneMapColor(float3 c) {
+    c = max(c, 0.0);
+    int mode = (int)(ToneParams.x + 0.5);
+    if (mode == 1) {
+        c = c / (1.0 + c);
+    } else if (mode == 2) {
+        c = saturate(c);
+    } else {
+        c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+        c = saturate(c);
+    }
+    return pow(c, 1.0 / 2.2);
+}
+
+float shadowVisibility(float4 lightClip) {
+    float3 ndc = lightClip.xyz / max(lightClip.w, 0.00001);
+    float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0)
+        return 1.0;
+    float bias = ShadowParams.y;
+    float2 texel = float2(1.0 / 1024.0, 1.0 / 1024.0);
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float d = shadowTex.Sample(samp, uv + float2(x, y) * texel).r;
+            sum += (ndc.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
 
 VSOut VS(VSIn v) {
     VSOut o;
@@ -1289,11 +1564,16 @@ float4 PS(VSOut i) : SV_TARGET {
     }
 
     float3 V = normalize(CameraPos.xyz - i.wpos);
+    float NdotV = max(dot(N, V), 0.001);
     float3 diffuseColor = base * (1.0 - metallic);
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), base, metallic);
     float3 Lo = float3(0.0, 0.0, 0.0);
+    float shadowVis = 1.0;
+    if (ShadowParams.x > 0.5)
+        shadowVis = shadowVisibility(mul(float4(i.wpos, 1.0), LightViewProj));
+    const int shadowLight = (int)(ShadowParams.w + 0.5);
     const int count = (int)(FrameParams.y + 0.5);
-    for (int li = 0; li < 4; ++li) {
+    for (int li = 0; li < 8; ++li) {
         if (li >= count) break;
         int type = (int)(LightPosType[li].w + 0.5);
         float3 L = float3(0.0, 1.0, 0.0);
@@ -1317,11 +1597,12 @@ float4 PS(VSOut i) : SV_TARGET {
         } else {
             continue;
         }
+        if (li == shadowLight)
+            atten *= lerp(1.0, shadowVis, saturate(ShadowParams.z));
         float3 radiance = LightColorIntensity[li].rgb * LightColorIntensity[li].a * atten;
         float NdotL = saturate(dot(N, L));
         if (NdotL <= 0.0) continue;
         float3 H = normalize(V + L);
-        float NdotV = max(dot(N, V), 0.001);
         float NdotH = saturate(dot(N, H));
         float VdotH = saturate(dot(V, H));
         float a = rough * rough;
@@ -1338,9 +1619,35 @@ float4 PS(VSOut i) : SV_TARGET {
     }
     float3 ambient = base * Ambient.rgb * ao;
     float3 color = ambient + Lo + emissive;
-    color = saturate(color * FrameParams.x);
-    color = pow(color, 1.0 / 2.2);
+    if (EnvParams.x > 0.5) {
+        float3 R = reflect(-V, N);
+        float3 irr = sampleEnv(N);
+        float3 refl = sampleEnv(normalize(lerp(R, N, rough * rough)));
+        float3 Fenv = F0 + (max(float3(1.0 - rough, 1.0 - rough, 1.0 - rough), F0) - F0) *
+                              pow(1.0 - NdotV, 5.0);
+        color += diffuseColor * irr * EnvParams.y * ao;
+        color += Fenv * refl * EnvParams.y * ao;
+    }
+    color = toneMapColor(color * FrameParams.x);
     return float4(color.b * alpha, color.g * alpha, color.r * alpha, alpha);
+}
+
+SkyVSOut SkyVS(uint vid : SV_VertexID) {
+    float2 uv = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+    SkyVSOut o;
+    o.pos = float4(uv, 0.0, 1.0);
+    o.ndc = uv;
+    return o;
+}
+
+float4 SkyPS(SkyVSOut i) : SV_TARGET {
+    if (EnvParams.x < 0.5 || EnvParams.w < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+    float4 clip = float4(i.ndc, 0.5, 1.0);
+    float4 wp = mul(clip, InvViewProj);
+    float3 dir = normalize(wp.xyz / wp.w - CameraPos.xyz);
+    float3 c = sampleEnv(dir) * EnvParams.y;
+    c = toneMapColor(c * FrameParams.x);
+    return float4(c.b, c.g, c.r, 1.0);
 }
 
 )";
@@ -1360,6 +1667,12 @@ struct EngineState {
     ID3D11DeviceContext* ctx = nullptr;
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* ps = nullptr;
+    ID3D11VertexShader* skyVS = nullptr;
+    ID3D11PixelShader* skyPS = nullptr;
+    ID3D11DepthStencilState* skyDepthState = nullptr;
+    ID3D11Texture2D* shadowTex = nullptr;
+    ID3D11DepthStencilView* shadowDsv = nullptr;
+    ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11InputLayout* layout = nullptr;
     ID3D11Buffer* cb = nullptr;
     ID3D11RasterizerState* raster = nullptr;
@@ -1373,9 +1686,14 @@ struct EngineState {
         ID3D11RenderTargetView* rtv = nullptr;
         ID3D11Texture2D* ds = nullptr;
         ID3D11DepthStencilView* dsv = nullptr;
+        ID3D11Texture2D* msaaRt = nullptr;
+        ID3D11RenderTargetView* msaaRtv = nullptr;
+        ID3D11Texture2D* msaaDs = nullptr;
+        ID3D11DepthStencilView* msaaDsv = nullptr;
         ID3D11Texture2D* staging = nullptr;
         int w = 0;
         int h = 0;
+        int samples = 1;
     };
     // Targets are cached per resolution so Node Editor thumbnail previews and the live
     // output do not reallocate render-target textures on every frame.
@@ -1453,6 +1771,28 @@ struct EngineState {
             return false;
         }
 
+        ID3DBlob* skyVsBlob = nullptr;
+        ID3DBlob* skyPsBlob = nullptr;
+        hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "rona3d.hlsl", nullptr,
+                        nullptr, "SkyVS", "vs_5_0", 0, 0, &skyVsBlob, &err);
+        if (SUCCEEDED(hr))
+            hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "rona3d.hlsl", nullptr,
+                            nullptr, "SkyPS", "ps_5_0", 0, 0, &skyPsBlob, &err);
+        if (SUCCEEDED(hr))
+            hr = dev->CreateVertexShader(skyVsBlob->GetBufferPointer(), skyVsBlob->GetBufferSize(),
+                                         nullptr, &skyVS);
+        if (SUCCEEDED(hr))
+            hr = dev->CreatePixelShader(skyPsBlob->GetBufferPointer(), skyPsBlob->GetBufferSize(),
+                                        nullptr, &skyPS);
+        if (skyVsBlob) skyVsBlob->Release();
+        if (skyPsBlob) skyPsBlob->Release();
+        if (err) { err->Release(); err = nullptr; }
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "rona-3d: sky shader creation failed\n");
+            release();
+            return false;
+        }
+
         D3D11_BUFFER_DESC cbd{};
         cbd.ByteWidth = sizeof(CBData);
         cbd.Usage = D3D11_USAGE_DEFAULT;
@@ -1470,6 +1810,36 @@ struct EngineState {
         dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
         dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
         if (FAILED(dev->CreateDepthStencilState(&dd, &depthState))) { release(); return false; }
+        D3D11_DEPTH_STENCIL_DESC skyDd{};
+        skyDd.DepthEnable = FALSE;
+        skyDd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        skyDd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        if (FAILED(dev->CreateDepthStencilState(&skyDd, &skyDepthState))) { release(); return false; }
+
+        // Shadow map (1024x1024, R32 depth as SRV for PCF sampling).
+        D3D11_TEXTURE2D_DESC shd{};
+        shd.Width = shd.Height = 1024;
+        shd.MipLevels = shd.ArraySize = 1;
+        shd.Format = DXGI_FORMAT_R32_TYPELESS;
+        shd.SampleDesc.Count = 1;
+        shd.Usage = D3D11_USAGE_DEFAULT;
+        shd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&shd, nullptr, &shadowTex))) { release(); return false; }
+        D3D11_DEPTH_STENCIL_VIEW_DESC sdv{};
+        sdv.Format = DXGI_FORMAT_D32_FLOAT;
+        sdv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        if (FAILED(dev->CreateDepthStencilView(shadowTex, &sdv, &shadowDsv))) {
+            release();
+            return false;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = DXGI_FORMAT_R32_FLOAT;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+        if (FAILED(dev->CreateShaderResourceView(shadowTex, &srvDesc, &shadowSrv))) {
+            release();
+            return false;
+        }
 
         D3D11_BLEND_DESC bd{};
         bd.RenderTarget[0].BlendEnable = TRUE;
@@ -1512,8 +1882,13 @@ struct EngineState {
         if (t.rt) { t.rt->Release(); t.rt = nullptr; }
         if (t.dsv) { t.dsv->Release(); t.dsv = nullptr; }
         if (t.ds) { t.ds->Release(); t.ds = nullptr; }
+        if (t.msaaRtv) { t.msaaRtv->Release(); t.msaaRtv = nullptr; }
+        if (t.msaaRt) { t.msaaRt->Release(); t.msaaRt = nullptr; }
+        if (t.msaaDsv) { t.msaaDsv->Release(); t.msaaDsv = nullptr; }
+        if (t.msaaDs) { t.msaaDs->Release(); t.msaaDs = nullptr; }
         if (t.staging) { t.staging->Release(); t.staging = nullptr; }
         t.w = t.h = 0;
+        t.samples = 1;
     }
 
     void releaseTargets() {
@@ -1521,9 +1896,16 @@ struct EngineState {
         targets.clear();
     }
 
-    RenderTarget* ensureTarget(int w, int h) {
+    RenderTarget* ensureTarget(int w, int h, bool wantMsaa = false) {
+        UINT qualityLevels = 0;
+        const bool msaaSupported = wantMsaa &&
+            SUCCEEDED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4,
+                                                         &qualityLevels)) &&
+            qualityLevels > 0;
         const uint64_t key =
-            (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) | static_cast<uint32_t>(h);
+            (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) |
+            (static_cast<uint64_t>(msaaSupported ? 1u : 0u) << 31) |
+            static_cast<uint32_t>(h);
         auto it = targets.find(key);
         if (it != targets.end()) return &it->second;
         // Keep the cache bounded if a graph sweeps render scales repeatedly.
@@ -1568,6 +1950,33 @@ struct EngineState {
         if (FAILED(dev->CreateTexture2D(&sdsc, nullptr, &t.staging))) {
             releaseTarget(t);
             return nullptr;
+        }
+        if (msaaSupported) {
+            D3D11_TEXTURE2D_DESC mtd = td;
+            mtd.SampleDesc.Count = 4;
+            mtd.SampleDesc.Quality = 0;
+            if (FAILED(dev->CreateTexture2D(&mtd, nullptr, &t.msaaRt))) {
+                releaseTarget(t);
+                return nullptr;
+            }
+            if (FAILED(dev->CreateRenderTargetView(t.msaaRt, nullptr, &t.msaaRtv))) {
+                releaseTarget(t);
+                return nullptr;
+            }
+            D3D11_TEXTURE2D_DESC mdd = dd;
+            mdd.SampleDesc.Count = 4;
+            mdd.SampleDesc.Quality = 0;
+            if (FAILED(dev->CreateTexture2D(&mdd, nullptr, &t.msaaDs))) {
+                releaseTarget(t);
+                return nullptr;
+            }
+            if (FAILED(dev->CreateDepthStencilView(t.msaaDs, nullptr, &t.msaaDsv))) {
+                releaseTarget(t);
+                return nullptr;
+            }
+            t.samples = 4;
+        } else {
+            t.samples = 1;
         }
         t.w = w;
         t.h = h;
@@ -1690,6 +2099,12 @@ struct EngineState {
         }
         if (whiteSrv) { whiteSrv->Release(); whiteSrv = nullptr; }
         if (whiteTex) { whiteTex->Release(); whiteTex = nullptr; }
+        if (shadowSrv) { shadowSrv->Release(); shadowSrv = nullptr; }
+        if (shadowDsv) { shadowDsv->Release(); shadowDsv = nullptr; }
+        if (shadowTex) { shadowTex->Release(); shadowTex = nullptr; }
+        if (skyDepthState) { skyDepthState->Release(); skyDepthState = nullptr; }
+        if (skyPS) { skyPS->Release(); skyPS = nullptr; }
+        if (skyVS) { skyVS->Release(); skyVS = nullptr; }
         if (sampler) { sampler->Release(); sampler = nullptr; }
         if (blend) { blend->Release(); blend = nullptr; }
         if (depthState) { depthState->Release(); depthState = nullptr; }
@@ -1869,11 +2284,22 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     const float scale = std::clamp(request.internalScale, 0.25f, 1.0f);
     const int rw = std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
     const int rh = std::clamp(static_cast<int>(std::lround(request.height * scale)), 16, 4096);
-    EngineState::RenderTarget* target = s.ensureTarget(rw, rh);
+    EngineState::RenderTarget* target = s.ensureTarget(rw, rh, request.msaa);
     if (!target) return false;
 
-    ID3D11RenderTargetView* rtv = target->rtv;
-    s.ctx->OMSetRenderTargets(1, &rtv, target->dsv);
+    ID3D11Texture2D* envTex = nullptr;
+    ID3D11ShaderResourceView* envSrv = nullptr;
+    const bool hasEnv = request.environment.width > 0 && request.environment.height > 0 &&
+                        request.environment.bgra &&
+                        createTextureFromDesc(request.environment, &envTex, &envSrv);
+    auto releaseEnv = [&]() {
+        if (envSrv) { envSrv->Release(); envSrv = nullptr; }
+        if (envTex) { envTex->Release(); envTex = nullptr; }
+    };
+
+    ID3D11RenderTargetView* rtv = target->samples > 1 ? target->msaaRtv : target->rtv;
+    ID3D11DepthStencilView* activeDsv = target->samples > 1 ? target->msaaDsv : target->dsv;
+    s.ctx->OMSetRenderTargets(1, &rtv, activeDsv);
     D3D11_VIEWPORT vp{};
     vp.Width = static_cast<float>(rw);
     vp.Height = static_cast<float>(rh);
@@ -1885,8 +2311,8 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     const float clear[4] = {std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca,
                             std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
                             std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca, ca};
-    s.ctx->ClearRenderTargetView(target->rtv, clear);
-    s.ctx->ClearDepthStencilView(target->dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    s.ctx->ClearRenderTargetView(rtv, clear);
+    s.ctx->ClearDepthStencilView(activeDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
     s.ctx->IASetInputLayout(s.layout);
     s.ctx->VSSetShader(s.vs, nullptr, 0);
@@ -1909,10 +2335,11 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     const Mat4 viewProj = multiply(view, proj);
 
     float ambient[3] = {request.ambient, request.ambient, request.ambient};
-    float lightPosType[4][4]{};
-    float lightDirRange[4][4]{};
-    float lightColorIntensity[4][4]{};
-    float lightCone[4][4]{};
+    float lightPosType[8][4]{};
+    float lightDirRange[8][4]{};
+    float lightColorIntensity[8][4]{};
+    float lightCone[8][4]{};
+    bool lightCastShadow[8]{};
     int lightCount = 0;
     for (const LightDesc& light : request.lights) {
         if (light.type == LightType::Ambient) {
@@ -1921,8 +2348,9 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                               (k == 0 ? light.color.r : (k == 1 ? light.color.g : light.color.b));
             continue;
         }
-        if (lightCount >= 4) break;
+        if (lightCount >= 8) break;
         const int li = lightCount++;
+        lightCastShadow[li] = light.castShadow;
         lightPosType[li][0] = light.position[0];
         lightPosType[li][1] = light.position[1];
         lightPosType[li][2] = light.position[2];
@@ -1940,6 +2368,158 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         const float outer = std::clamp(light.coneOuterDeg, inner + 1.0f, 89.9f) * 0.01745329252f;
         lightCone[li][0] = std::cos(outer);
         lightCone[li][1] = std::cos(inner);
+    }
+
+    // Pick the first shadow-casting directional/spot light for the shadow map pass.
+    Mat4 shadowViewProj = identity();
+    int shadowLightIndex = -1;
+    if (request.shadows) {
+        Vec3 center{0.0f, 0.0f, 0.0f};
+        float radius = 2.0f;
+        if (!request.geometries.empty()) {
+            Vec3 mn{1e9f, 1e9f, 1e9f}, mx{-1e9f, -1e9f, -1e9f};
+            for (const GeometryDesc& g : request.geometries) {
+                const float ext = std::max(
+                    0.5f, g.mesh.size * g.scale * std::max({g.scaleXYZ[0], g.scaleXYZ[1],
+                                                            g.scaleXYZ[2]}) * 1.5f);
+                for (int k = 0; k < 3; ++k) {
+                    mn.x = std::min(mn.x, g.position[0] - ext);
+                    mn.y = std::min(mn.y, g.position[1] - ext);
+                    mn.z = std::min(mn.z, g.position[2] - ext);
+                    mx.x = std::max(mx.x, g.position[0] + ext);
+                    mx.y = std::max(mx.y, g.position[1] + ext);
+                    mx.z = std::max(mx.z, g.position[2] + ext);
+                }
+            }
+            center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
+            const Vec3 half{(mx.x - mn.x) * 0.5f, (mx.y - mn.y) * 0.5f, (mx.z - mn.z) * 0.5f};
+            radius = std::max(1.0f, std::sqrt(dot(half, half)));
+        }
+        for (int li = 0; li < lightCount; ++li) {
+            if (!lightCastShadow[li]) continue;
+            const int type = static_cast<int>(lightPosType[li][3] + 0.5f);
+            if (type != 0 && type != 2) continue;
+            const Vec3 dir{lightDirRange[li][0], lightDirRange[li][1], lightDirRange[li][2]};
+            if (type == 0) {
+                const Vec3 eye = center - dir * (radius * 3.0f + 5.0f);
+                const Vec3 up = std::fabs(dir.y) > 0.95f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                         : Vec3{0.0f, 1.0f, 0.0f};
+                const Mat4 view = lookAtRH(eye, center, up);
+                const float halfExtent = radius * 1.25f + 0.5f;
+                const Mat4 proj = orthoRH(halfExtent, halfExtent, 0.1f, radius * 6.0f + 20.0f);
+                shadowViewProj = multiply(view, proj);
+            } else {
+                const Vec3 eye{lightPosType[li][0], lightPosType[li][1], lightPosType[li][2]};
+                const Vec3 target = eye + dir * std::max(1.0f, lightDirRange[li][3]);
+                const Mat4 view = lookAtRH(eye, target, {0.0f, 1.0f, 0.0f});
+                const float outerDeg =
+                    std::acos(std::clamp(lightCone[li][0], -1.0f, 1.0f)) * 57.2957795f;
+                const Mat4 proj = perspectiveRH(std::clamp(outerDeg * 2.0f, 10.0f, 150.0f),
+                                                1.0f, 0.05f,
+                                                std::max(1.0f, lightDirRange[li][3]));
+                shadowViewProj = multiply(view, proj);
+            }
+            shadowLightIndex = li;
+            break;
+        }
+    }
+    const bool shadowEnabled = shadowLightIndex >= 0;
+
+    // Depth-only shadow pass (primitives and static glTF; skinned/morphed meshes cast no
+    // shadow in this pass yet).
+    if (shadowEnabled) {
+        ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
+        s.ctx->PSSetShaderResources(5, 2, nullSrvs);
+        ID3D11RenderTargetView* noRtv = nullptr;
+        s.ctx->OMSetRenderTargets(1, &noRtv, s.shadowDsv);
+        D3D11_VIEWPORT svp{};
+        svp.Width = 1024.0f;
+        svp.Height = 1024.0f;
+        svp.MaxDepth = 1.0f;
+        s.ctx->RSSetViewports(1, &svp);
+        s.ctx->ClearDepthStencilView(s.shadowDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+        s.ctx->IASetInputLayout(s.layout);
+        s.ctx->VSSetShader(s.vs, nullptr, 0);
+        s.ctx->PSSetShader(nullptr, nullptr, 0);
+        s.ctx->RSSetState(s.raster);
+        s.ctx->OMSetDepthStencilState(s.depthState, 0);
+        s.ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (const GeometryDesc& geo : request.geometries) {
+            MeshGpu* mesh = s.getMesh(geo.mesh);
+            if (!mesh) continue;
+            const Mat4 geoWorld = geometryWorldMatrix(geo);
+            GltfAsset* gltfAsset = mesh->gltf.get();
+            const GltfPrimitiveData* gltfPrim = nullptr;
+            if (gltfAsset && mesh->gltfMesh >= 0 && mesh->gltfPrimitive >= 0 &&
+                mesh->gltfMesh < static_cast<int>(gltfAsset->meshes.size())) {
+                const auto& prims = gltfAsset->meshes[static_cast<size_t>(mesh->gltfMesh)];
+                if (mesh->gltfPrimitive < static_cast<int>(prims.size()))
+                    gltfPrim = &prims[static_cast<size_t>(mesh->gltfPrimitive)];
+            }
+            if (gltfPrim && (gltfPrim->skinned || gltfPrim->morphTargetCount > 0)) continue;
+            std::vector<GltfNodeData> poseLocal;
+            std::vector<Mat4> poseWorld;
+            if (gltfAsset && !gltfAsset->nodes.empty())
+                evaluateGltfPose(*gltfAsset, geo.mesh.animationIndex, request.time,
+                                 geo.mesh.animationSpeed, poseLocal, poseWorld);
+            std::vector<int> instanceNodes;
+            if (gltfAsset && mesh->gltfMesh >= 0 &&
+                mesh->gltfMesh < static_cast<int>(gltfAsset->meshNodes.size()))
+                instanceNodes = gltfAsset->meshNodes[static_cast<size_t>(mesh->gltfMesh)];
+            if (instanceNodes.empty()) instanceNodes.push_back(-1);
+            for (const int nodeIndex : instanceNodes) {
+                Mat4 nodeWorld = identity();
+                if (nodeIndex >= 0 && nodeIndex < static_cast<int>(poseWorld.size()))
+                    nodeWorld = poseWorld[static_cast<size_t>(nodeIndex)];
+                const Mat4 world = multiply(nodeWorld, geoWorld);
+                CBData shadowCb{};
+                matToFloat(world, shadowCb.world);
+                matToFloat(shadowViewProj, shadowCb.viewProj);
+                s.ctx->UpdateSubresource(s.cb, 0, nullptr, &shadowCb, 0, 0);
+                ID3D11Buffer* cbs[1] = {s.cb};
+                s.ctx->VSSetConstantBuffers(0, 1, cbs);
+                UINT stride = sizeof(Vertex);
+                UINT offset = 0;
+                ID3D11Buffer* vb = mesh->vb;
+                s.ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+                s.ctx->IASetIndexBuffer(mesh->ib, DXGI_FORMAT_R32_UINT, 0);
+                s.ctx->DrawIndexed(mesh->indexCount, 0, 0);
+            }
+        }
+        // Restore the main pass target/viewport.
+        s.ctx->OMSetRenderTargets(1, &rtv, activeDsv);
+        s.ctx->RSSetViewports(1, &vp);
+    }
+
+    // Sky / environment background pass (fullscreen triangle, no depth).
+    if (hasEnv && request.environmentBackground) {
+        CBData skyCb{};
+        matToFloat(invert4(viewProj), skyCb.invViewProj);
+        skyCb.cameraPos[0] = camPos.x;
+        skyCb.cameraPos[1] = camPos.y;
+        skyCb.cameraPos[2] = camPos.z;
+        skyCb.cameraPos[3] = 1.0f;
+        skyCb.envParams[0] = 1.0f;
+        skyCb.envParams[1] = std::clamp(request.environmentIntensity, 0.0f, 8.0f);
+        skyCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
+        skyCb.envParams[3] = 1.0f;
+        skyCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
+        skyCb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+        s.ctx->UpdateSubresource(s.cb, 0, nullptr, &skyCb, 0, 0);
+        ID3D11Buffer* cbs[1] = {s.cb};
+        s.ctx->VSSetConstantBuffers(0, 1, cbs);
+        s.ctx->PSSetConstantBuffers(0, 1, cbs);
+        ID3D11ShaderResourceView* skySrvs[2] = {s.shadowSrv, envSrv};
+        s.ctx->PSSetShaderResources(5, 2, skySrvs);
+        ID3D11SamplerState* skySamp = s.sampler;
+        s.ctx->PSSetSamplers(0, 1, &skySamp);
+        s.ctx->IASetInputLayout(nullptr);
+        s.ctx->VSSetShader(s.skyVS, nullptr, 0);
+        s.ctx->PSSetShader(s.skyPS, nullptr, 0);
+        s.ctx->OMSetDepthStencilState(s.skyDepthState, 0);
+        s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        s.ctx->Draw(3, 0);
     }
 
     for (const GeometryDesc& geo : request.geometries) {
@@ -2029,13 +2609,11 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
                                              hasOcclusion ? occSrv : s.whiteSrv,
                                              hasEmissive ? emissiveSrv : s.whiteSrv};
         s.ctx->PSSetShaderResources(0, 5, srvs);
+        ID3D11ShaderResourceView* extraSrvs[2] = {s.shadowSrv,
+                                                  hasEnv ? envSrv : s.whiteSrv};
+        s.ctx->PSSetShaderResources(5, 2, extraSrvs);
 
-        const float objectScale = std::max(0.001f, geo.scale * std::max(0.001f, geo.mesh.size));
-        const Mat4 geoWorld = multiply(
-            multiply(multiply(multiply(scaling(objectScale), rotationZ(geo.rotationDeg[2])),
-                              rotationY(geo.rotationDeg[1])),
-                     rotationX(geo.rotationDeg[0])),
-            translation(geo.position[0], geo.position[1], geo.position[2]));
+        const Mat4 geoWorld = geometryWorldMatrix(geo);
 
         // Evaluate node/skin animation once per geometry.
         std::vector<GltfNodeData> poseLocal;
@@ -2087,6 +2665,17 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         baseCb.textureParams[1] = mat.gltfOcclusionStrength;
         baseCb.textureParams[2] = std::max(0.0f, mat.emission);
         baseCb.textureParams[3] = std::clamp(mat.alphaCutoff, 0.0f, 1.0f);
+        matToFloat(shadowViewProj, baseCb.lightViewProj);
+        matToFloat(invert4(viewProj), baseCb.invViewProj);
+        baseCb.shadowParams[0] = shadowEnabled ? 1.0f : 0.0f;
+        baseCb.shadowParams[1] = std::max(0.0001f, request.shadowBias);
+        baseCb.shadowParams[2] = std::clamp(request.shadowStrength, 0.0f, 1.0f);
+        baseCb.shadowParams[3] = shadowEnabled ? static_cast<float>(shadowLightIndex) : -1.0f;
+        baseCb.envParams[0] = hasEnv ? 1.0f : 0.0f;
+        baseCb.envParams[1] = std::clamp(request.environmentIntensity, 0.0f, 8.0f);
+        baseCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
+        baseCb.envParams[3] = (hasEnv && request.environmentBackground) ? 1.0f : 0.0f;
+        baseCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
         std::memcpy(baseCb.lightPosType, lightPosType, sizeof(lightPosType));
         std::memcpy(baseCb.lightDirRange, lightDirRange, sizeof(lightDirRange));
         std::memcpy(baseCb.lightColorIntensity, lightColorIntensity, sizeof(lightColorIntensity));
@@ -2246,6 +2835,15 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         }
     }
 
+    {
+        ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
+        s.ctx->PSSetShaderResources(5, 2, nullSrvs);
+    }
+    if (target->samples > 1) {
+        s.ctx->ResolveSubresource(target->rt, 0, target->msaaRt, 0,
+                                  DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+    releaseEnv();
     s.ctx->CopyResource(target->staging, target->rt);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(s.ctx->Map(target->staging, 0, D3D11_MAP_READ, 0, &mapped))) return false;

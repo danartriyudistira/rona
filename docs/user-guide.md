@@ -89,7 +89,7 @@ Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D
 (Node Editor 3D modules)**:
 
 - Saat **aktif**, kategori **3D** muncul di palette Node Editor dan node `render3d`
-  merender scene dengan PBR-lite + hingga 4 direct light.
+  merender scene dengan PBR-lite + hingga 8 direct light.
 - Saat **nonaktif**, modul 3D disembunyikan dari palette (termasuk daftar Recent), drag-drop
   `.glb/.gltf` dan template 3D tidak menambah node, `gltf_mesh` tidak memuat file, dan
   `render3d` menjadi transparan; graph lama yang berisi node 3D tetap aman dibuka dan bisa
@@ -97,7 +97,7 @@ Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D
 
 Modul 3D yang tersedia untuk tahap primitif ini:
 
-- `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder.
+- `3D Mesh Primitive` ? box, sphere, torus, plane, cylinder, cone, capsule, disc, grid.
 - `3D glTF / GLB Mesh` (`gltf_mesh`) ? mesh dari file `.gltf` / `.glb` (embedded atau
   external image, PBR map, node hierarchy). Semua node instance dari mesh yang dipilih
   dirender dengan transform hierarki masing-masing. `Animation Clip` memilih animasi glTF
@@ -143,14 +143,26 @@ Mengeluarkan material dari glTF/GLB:
   `Override ...` dicentang. Texture input yang disambung menggantikan map `base` yang
   sesuai; texture Input `normal`/`occlusion` memakai `Normal Strength`/`Occlusion
   Strength`.
-- `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale.
+- `3D Object` (`geo3d`) ? mesh + material + posisi/rotasi/scale, plus **Scale X/Y/Z**
+  untuk non-uniform scale (dikalikan dengan `Scale` dan ukuran mesh).
+- `3D Instancer` (`geo_instancer3d`) ? menduplikasi input `geometry` menjadi array
+  **grid**, **linear**, atau **radial** (parameter Count X/Y, Spacing X/Y/Z, Radius,
+  Start Angle, Arc). Output `out` menerima geometry yang sama seperti `geo3d` dan bisa
+  disambungkan ke `render3d.geo1..geo8`.
 - `3D Camera` ? posisi, target, FOV, near/far.
-- `3D Light` ? directional, point, spot, ambient; color + intensity.
-- `3D Render` (`render3d`) ? input `geo1..geo4`, `light1..light4`, `camera`; output
-  `Texture` dengan background transparan (`clear_alpha`) agar bisa masuk ke node `blend`.
-  Pencahayaan sepenuhnya opt-in: tanpa `light1..light4` dan dengan `Ambient` = 0 (default)
+- `3D Light` ? directional, point, spot, ambient; color + intensity, plus **Cast Shadow**
+  (default aktif untuk directional/spot; hanya light pertama yang cast shadow yang dipakai
+  untuk shadow map 1024?1024 dengan PCF 3?3).
+- `3D Render` (`render3d`) ? input `geo1..geo8`, `light1..light8`, `camera`, dan
+  `environment` (texture equirectangular opsional); output `Texture` dengan background
+  transparan (`clear_alpha`) agar bisa masuk ke node `blend`.
+  Pencahayaan sepenuhnya opt-in: tanpa `light1..light8` dan dengan `Ambient` = 0 (default)
   scene gelap; sambungkan minimal satu `light3d` (directional/point/spot) atau node
-  `light3d` tipe `ambient`, atau naikkan parameter `Ambient` pada `render3d`.
+  `light3d` tipe `ambient`, atau naikkan parameter `Ambient` pada `render3d`. Parameter
+  kualitas: **Shadows** + **Shadow Strength**, **Environment Background**,
+  **Environment Intensity**, **Environment Rotation**, **MSAA 4x**, dan **Tone Mapping**
+  (`aces` default, `reinhard`, `linear`). `environment` juga memberi image-based lighting
+  (diffuse irradiance + specular reflection) ke material PBR.
 
 Workflow dasar:
 
@@ -158,7 +170,7 @@ Workflow dasar:
 mesh_primitive ? geo3d ??
 material3d (dari checker/image) ? geo3d ?? render3d ? blend ? output
 camera3d ? render3d                     ?
-light3d ? render3d light1..4 ????????????
+light3d ? render3d light1..8 ????????????
 ```
 
 Template siap pakai: di Node Editor pilih **Templates ? ? Basic 3D Scene (PBR Lite + Blend)**.
@@ -174,8 +186,12 @@ PBR-lite sekarang men-sample map glTF: base color texture, metallic-roughness
 map (R, dengan occlusion strength), emissive factor + emissive texture, alpha/opacity,
 unlit, dan alphaMode MASK/cutoff. Material3d dengan `base` glTF tetap mewarisi map
 tersebut; texture yang disambung ke input `texture` hanya menggantikan base color map.
-Mesh glTF tanpa `NORMAL` memakai flat normal. Batasan yang tersisa: KHR_texture_transform
-dan lebih dari 4 bobot skinning per vertex belum ditangani.
+Mesh glTF tanpa `NORMAL` memakai flat normal. Output warna melalui tone mapping ACES
+(default), Reinhard, atau linear + gamma 2.2. Shadow map dan environment/IBL berjalan
+di D3D11 (Windows) dan Metal (macOS); MSAA 4x otomatis fallback ke 1x bila tidak didukung
+GPU/backend. Batasan yang tersisa: KHR_texture_transform, lebih dari 4 bobot skinning per
+vertex, dan mesh glTF skinned/morphed belum ikut cast shadow (primitive dan glTF statis
+sudah).
 
 Animasi di preview Node Editor: aktifkan **Options ? live node previews**; graph yang
 time-dependent (termasuk animasi glTF 3D) terus berjalan selama preview aktif meskipun

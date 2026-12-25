@@ -235,9 +235,11 @@ Dependencies are staged under `vendor/` (git-ignored):
 
 - `src/engine3d/engine3d_metal.ipp` implements the Metal backend for `rona-engine3d`:
   same PBR-lite shader as the D3D11 HLSL (metallic-roughness, normal map, occlusion,
-  emissive, alpha mask, up to 4 directional/point/spot lights, ambient, exposure), geometry
-  primitives, `gltf_mesh` PBR materials/textures, node hierarchy animation, skinning and
-  morph targets. `engine3d.cpp` now compiles its shared glTF/GLB loader on macOS too, so
+  emissive, alpha mask, up to 8 directional/point/spot lights, ambient, exposure, ACES /
+  Reinhard / linear tone mapping, 1024x1024 PCF shadow map, equirectangular environment/IBL
+  and skybox, 4x MSAA with 1x fallback), geometry primitives (including cone/capsule/disc/
+  grid and non-uniform scale), `gltf_mesh` PBR materials/textures, node hierarchy
+  animation, skinning and morph targets. `engine3d.cpp` now compiles its shared glTF/GLB loader on macOS too, so
   `queryGltfMaterial`/`queryGltfMaterialInfo`/`queryGltfAnimations` and the Node Editor clip
   picker work. CMake enables `RONA_WITH_3D` and `RONA_HAVE_3D=1` on Apple.
 - Added `tests/engine3d_test.cpp` (lit primitive render, glTF material/animation queries,

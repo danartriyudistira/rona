@@ -2835,7 +2835,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     // (solid/gradient/checker unified into the visible color_field module).
     REQUIRE(visualSources == 18);
     REQUIRE(visualEffects == 13);
-    REQUIRE(visual3D == 7);
+    REQUIRE(visual3D == 8);
     REQUIRE(audioInstruments == 12);
     REQUIRE(audioEffects == 8);
     REQUIRE(utilities == 11);
@@ -2950,10 +2950,42 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     REQUIRE(findNodeType("geo3d")->outputs[0].type == NodePortType::Geometry);
     REQUIRE(findNodeType("camera3d")->outputs[0].type == NodePortType::Camera);
     REQUIRE(findNodeType("light3d")->outputs[0].type == NodePortType::Light);
+    const NodeTypeSpec* instancer = findNodeType("geo_instancer3d");
+    REQUIRE(instancer != nullptr);
+    REQUIRE(instancer->category == NodeCategory::Visual3D);
+    bool hasGeometryInput = false;
+    for (const NodePortSpec& port : instancer->inputs)
+        if (port.name == "geometry" && port.type == NodePortType::Geometry)
+            hasGeometryInput = true;
+    REQUIRE(hasGeometryInput);
+    REQUIRE(instancer->outputs[0].type == NodePortType::Geometry);
+
+    // Track A/B ports and parameters: non-uniform scale, eight geometry/light slots,
+    // shadow, environment/IBL, MSAA and tone mapping.
+    const auto geoParams = defaultParams(*findNodeType("geo3d"));
+    for (const char* key : {"scale_x", "scale_y", "scale_z"}) REQUIRE(geoParams.contains(key));
+    const auto lightParams = defaultParams(*findNodeType("light3d"));
+    REQUIRE(lightParams.contains("cast_shadow"));
+    const auto renderParams = defaultParams(*render);
+    for (const char* key : {"shadows", "shadow_strength", "environment_background",
+                            "environment_intensity", "environment_rotation", "msaa",
+                            "tone_map"})
+        REQUIRE(renderParams.contains(key));
+    int geoInputs = 0, lightInputs = 0;
+    bool hasEnvironment = false;
+    for (const NodePortSpec& port : render->inputs) {
+        if (port.name.rfind("geo", 0) == 0) ++geoInputs;
+        if (port.name.rfind("light", 0) == 0) ++lightInputs;
+        if (port.name == "environment" && port.type == NodePortType::Texture)
+            hasEnvironment = true;
+    }
+    REQUIRE(geoInputs == 8);
+    REQUIRE(lightInputs == 8);
+    REQUIRE(hasEnvironment);
 
     // Every 3D module sits in the 3D category and wires up as a typed graph.
     for (const char* type : {"mesh_primitive", "gltf_mesh", "material3d", "geo3d",
-                             "camera3d", "light3d", "render3d"}) {
+                             "geo_instancer3d", "camera3d", "light3d", "render3d"}) {
         INFO("3D node " << type);
         REQUIRE(findNodeType(type) != nullptr);
         REQUIRE(findNodeType(type)->category == NodeCategory::Visual3D);
@@ -2970,11 +3002,13 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     graph.nodes = {makeNode(1, "gltf_mesh"),       makeNode(2, "material3d"),
                    makeNode(3, "geo3d"),           makeNode(4, "camera3d"),
                    makeNode(5, "light3d"),         makeNode(6, "render3d"),
-                   makeNode(7, "blend"),           makeNode(8, "output")};
+                   makeNode(7, "blend"),           makeNode(8, "output"),
+                   makeNode(9, "geo_instancer3d")};
     graph.cables = {NodeGraphCable{1, "material", 2, "base"},
                     NodeGraphCable{2, "out", 3, "material"},
                     NodeGraphCable{1, "out", 3, "mesh"},
-                    NodeGraphCable{3, "out", 6, "geo1"},
+                    NodeGraphCable{3, "out", 9, "geometry"},
+                    NodeGraphCable{9, "out", 6, "geo1"},
                     NodeGraphCable{4, "out", 6, "camera"},
                     NodeGraphCable{5, "out", 6, "light1"},
                     NodeGraphCable{6, "out", 7, "a"},
@@ -2983,7 +3017,7 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     std::string error;
     REQUIRE(compileNodeGraph(graph, compiled, &error));
     REQUIRE(error.empty());
-    REQUIRE(compiled.order.size() == 8);
+    REQUIRE(compiled.order.size() == 9);
     REQUIRE_FALSE(nodeGraphIsStatic(graph));
 
     auto visibleContains3D = [] {

@@ -1,5 +1,6 @@
 #include <catch_amalgamated.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -267,5 +268,232 @@ TEST_CASE("engine3d samples glTF PBR map slots (MR, normal, occlusion, emissive)
     CHECK(bgra[mid + 2] > 200); // red emissive texture
     CHECK(bgra[mid + 1] < 30);
     CHECK(bgra[mid] < 30);
+    shutdown();
+}
+
+namespace {
+
+size_t countVisible(const std::vector<uint8_t>& bgra, int w, int h) {
+    size_t n = 0;
+    for (int i = 0; i < w * h; ++i)
+        if (bgra[static_cast<size_t>(i) * 4 + 3] > 128) ++n;
+    return n;
+}
+
+double meanLuma(const std::vector<uint8_t>& bgra, int w, int h) {
+    double sum = 0.0;
+    size_t n = 0;
+    for (int i = 0; i < w * h; ++i) {
+        const size_t k = static_cast<size_t>(i) * 4;
+        if (bgra[k + 3] <= 128) continue;
+        sum += 0.114 * bgra[k] + 0.587 * bgra[k + 1] + 0.299 * bgra[k + 2];
+        ++n;
+    }
+    return n ? sum / static_cast<double>(n) : 0.0;
+}
+
+} // namespace
+
+TEST_CASE("engine3d renders cone, capsule, disc and grid primitives with non-uniform scale") {
+    auto renderShape = [](MeshShape shape, float sx, float sy, int& outW, int& outH,
+                          std::vector<uint8_t>& out) {
+        RenderRequest req;
+        req.width = 160;
+        req.height = 160;
+        req.ambient = 0.4f;
+        req.exposure = 1.0f;
+        req.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        req.camera.position[0] = 0.0f;
+        req.camera.position[1] = 2.2f;
+        req.camera.position[2] = 3.2f;
+        req.camera.target[1] = -0.1f;
+        GeometryDesc geo;
+        geo.mesh.shape = shape;
+        geo.mesh.size = 1.5f;
+        geo.scale = 1.0f;
+        geo.scaleXYZ[0] = sx;
+        geo.scaleXYZ[1] = sy;
+        geo.material.baseColor = {0.85f, 0.65f, 0.25f, 1.0f};
+        geo.material.metallic = 0.1f;
+        geo.material.roughness = 0.6f;
+        req.geometries.push_back(geo);
+        LightDesc light;
+        light.type = LightType::Directional;
+        light.intensity = 2.0f;
+        light.direction[0] = -0.3f;
+        light.direction[1] = -1.0f;
+        light.direction[2] = -0.4f;
+        req.lights.push_back(light);
+        return render(req, out, outW, outH);
+    };
+
+    for (MeshShape shape : {MeshShape::Cone, MeshShape::Capsule, MeshShape::Disc,
+                            MeshShape::Grid}) {
+        int w = 0, h = 0;
+        std::vector<uint8_t> bgra;
+        REQUIRE(renderShape(shape, 1.0f, 1.0f, w, h, bgra));
+        CHECK(countVisible(bgra, w, h) > 300);
+    }
+
+    // A sphere stretched along X and squashed along Y must be visibly wider than tall.
+    int w = 0, h = 0;
+    std::vector<uint8_t> bgra;
+    REQUIRE(renderShape(MeshShape::Sphere, 2.4f, 0.7f, w, h, bgra));
+    int minX = w, maxX = -1, minY = h, maxY = -1;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (bgra[(static_cast<size_t>(y) * w + x) * 4 + 3] <= 128) continue;
+            minX = std::min(minX, x);
+            maxX = std::max(maxX, x);
+            minY = std::min(minY, y);
+            maxY = std::max(maxY, y);
+        }
+    }
+    REQUIRE(maxX > minX);
+    REQUIRE(maxY > minY);
+    const double pw = maxX - minX + 1;
+    const double ph = maxY - minY + 1;
+    CHECK(pw > ph * 1.8);
+    shutdown();
+}
+
+TEST_CASE("engine3d shadow map darkens occluded surfaces") {
+    auto renderScene = [](bool shadows, std::vector<uint8_t>& out, int& w, int& h) {
+        RenderRequest req;
+        req.width = 192;
+        req.height = 192;
+        req.ambient = 0.05f;
+        req.exposure = 1.0f;
+        req.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        req.camera.position[0] = 0.0f;
+        req.camera.position[1] = 2.4f;
+        req.camera.position[2] = 4.2f;
+        req.camera.target[1] = -0.2f;
+        req.shadows = shadows;
+        req.shadowStrength = 1.0f;
+        req.shadowBias = 0.001f;
+
+        GeometryDesc floor;
+        floor.mesh.shape = MeshShape::Box;
+        floor.mesh.size = 6.0f;
+        floor.scaleXYZ[1] = 0.05f;
+        floor.position[1] = -0.5f;
+        floor.material.baseColor = {0.75f, 0.75f, 0.75f, 1.0f};
+        floor.material.roughness = 0.9f;
+        req.geometries.push_back(floor);
+
+        GeometryDesc blocker;
+        blocker.mesh.shape = MeshShape::Sphere;
+        blocker.mesh.size = 1.0f;
+        blocker.position[1] = 0.1f;
+        blocker.material.baseColor = {0.8f, 0.3f, 0.2f, 1.0f};
+        blocker.material.roughness = 0.6f;
+        req.geometries.push_back(blocker);
+
+        LightDesc light;
+        light.type = LightType::Directional;
+        light.intensity = 4.0f;
+        light.direction[0] = -0.9f;
+        light.direction[1] = -1.0f;
+        light.direction[2] = -0.7f;
+        light.castShadow = true;
+        req.lights.push_back(light);
+        return render(req, out, w, h);
+    };
+
+    int w = 0, h = 0;
+    std::vector<uint8_t> lit;
+    std::vector<uint8_t> shadowed;
+    REQUIRE(renderScene(false, lit, w, h));
+    REQUIRE(renderScene(true, shadowed, w, h));
+    const double litLuma = meanLuma(lit, w, h);
+    const double shadowLuma = meanLuma(shadowed, w, h);
+    size_t darker = 0, brighter = 0;
+    for (int i = 0; i < w * h; ++i) {
+        const size_t k = static_cast<size_t>(i) * 4;
+        if (lit[k + 3] <= 128) continue;
+        const int d = (int)shadowed[k] + (int)shadowed[k + 1] + (int)shadowed[k + 2] -
+                      ((int)lit[k] + (int)lit[k + 1] + (int)lit[k + 2]);
+        if (d < -6) ++darker;
+        if (d > 6) ++brighter;
+    }
+    REQUIRE(litLuma > 10.0);
+    CHECK(darker > 200);
+    CHECK(brighter == 0);
+    CHECK(shadowLuma < litLuma * 0.995);
+    CHECK(shadowLuma < litLuma - 1.0);
+    shutdown();
+}
+
+TEST_CASE("engine3d environment background, IBL, tone mapping and MSAA") {
+    TextureDesc env;
+    env.width = 64;
+    env.height = 32;
+    std::vector<uint8_t> envPixels(static_cast<size_t>(env.width) * env.height * 4);
+    for (int y = 0; y < env.height; ++y) {
+        for (int x = 0; x < env.width; ++x) {
+            const size_t i = (static_cast<size_t>(y) * env.width + x) * 4;
+            const bool upper = y < env.height / 2;
+            envPixels[i] = upper ? 230 : 70;      // B
+            envPixels[i + 1] = upper ? 140 : 90;  // G
+            envPixels[i + 2] = upper ? 40 : 40;   // R
+            envPixels[i + 3] = 255;
+        }
+    }
+    env.bgra = envPixels.data();
+    env.stride = env.width * 4;
+
+    auto makeRequest = [&](int toneMap, bool msaa) {
+        RenderRequest req;
+        req.width = 128;
+        req.height = 128;
+        req.ambient = 0.0f;
+        req.exposure = 1.0f;
+        req.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        req.camera.position[2] = 3.0f;
+        req.environment = env;
+        req.environmentBackground = true;
+        req.environmentIntensity = 1.0f;
+        req.toneMap = toneMap;
+        req.msaa = msaa;
+        return req;
+    };
+
+    // Skybox background fills the frame with the environment colour.
+    RenderRequest skyReq = makeRequest(0, false);
+    std::vector<uint8_t> bgra;
+    int w = 0, h = 0;
+    REQUIRE(render(skyReq, bgra, w, h));
+    const size_t corner = 0;
+    CHECK(bgra[corner + 3] == 255);
+    CHECK(bgra[corner] > bgra[corner + 2]); // B > R for the blue sky
+
+    // Linear and ACES tone mapping produce different pixel values.
+    skyReq.toneMap = 2;
+    std::vector<uint8_t> linear;
+    REQUIRE(render(skyReq, linear, w, h));
+    CHECK(linear != bgra);
+
+    // MSAA 4x path resolves to a valid image.
+    RenderRequest msaaReq = makeRequest(0, true);
+    std::vector<uint8_t> msaaOut;
+    REQUIRE(render(msaaReq, msaaOut, w, h));
+    CHECK(countVisible(msaaOut, w, h) == static_cast<size_t>(w) * h);
+
+    // Environment-only lighting (no direct lights, no ambient) still lights geometry.
+    RenderRequest iblReq = makeRequest(0, false);
+    iblReq.environmentBackground = false;
+    GeometryDesc geo;
+    geo.mesh.shape = MeshShape::Sphere;
+    geo.mesh.size = 1.2f;
+    geo.material.baseColor = {0.8f, 0.8f, 0.8f, 1.0f};
+    geo.material.metallic = 0.2f;
+    geo.material.roughness = 0.5f;
+    iblReq.geometries.push_back(geo);
+    std::vector<uint8_t> iblOut;
+    REQUIRE(render(iblReq, iblOut, w, h));
+    const size_t mid = (static_cast<size_t>(h / 2) * w + w / 2) * 4;
+    CHECK(iblOut[mid + 3] == 255);
+    CHECK(meanLuma(iblOut, w, h) > 8.0);
     shutdown();
 }
