@@ -50,6 +50,7 @@ public:
         std::string visualLabel; ///< empty when pure MIDI clip, else attached visual name
         bool isPureMidiClip = false;
         bool isNodeGraphClip = false;
+        bool hasClipGraph = false;
         bool nodeGraphHasMidiIn = false;
         bool hasClipInstrument = false;
         std::string clipInstrumentLabel;

@@ -80,6 +80,10 @@ RONA now treats media video/audio clips and MIDI clips as node-backed by default
 - `.rona` packaging still rewrites media asset paths inside the graph; old projects gain
   `clip_graph` only after being opened and saved by this build. Undo/save cost grows with
   graph size per clip (small JSON; no media duplicated).
+- Performance: clip-instrument routing/spec compilation is cached per clip by an
+  allocation-free graph fingerprint (`clipGraphClipInstrumentFingerprint`), and steady
+  `syncAudioEngine` ticks hash layer/effect params with an allocation-free JSON walk instead
+  of `params.dump()`. ClipGraph audio plans keep using the per-clip fingerprint cache.
 
 ## ClipGraph / "Convert to Node" opt-in bridge
 

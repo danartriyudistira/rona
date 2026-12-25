@@ -4146,6 +4146,8 @@ void MainWindow::buildUi() {
                                               bool pushUndo) {
         bool isPureMidi = false;
         bool isNodesClip = false;
+        bool refreshEditorGraph = false;
+        core::NodeGraph editorGraph;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             for (auto& layer : comp_.layers) {
@@ -4155,11 +4157,17 @@ void MainWindow::buildUi() {
                     core::clipGraphSetMidiData(*slot, data);
                     isPureMidi = core::isPureMidiClipSource(slot->source);
                     isNodesClip = (slot->source.value("id", std::string()) == "rona_nodes");
+                    if (pushUndo && nodeEditor_ && nodeEditorClipId_ == clipId &&
+                        slot->clip_graph) {
+                        editorGraph = slot->clip_graph->graph;
+                        refreshEditorGraph = true;
+                    }
                     if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                         mix_.preview.clip = *slot;
                 }
             }
         }
+        if (refreshEditorGraph && nodeEditor_) nodeEditor_->setGraph(editorGraph);
         if (pushUndo) {
             pendingNodeMidiClipId_ = 0;
             pendingNodeMidiData_.reset();
@@ -4312,6 +4320,8 @@ void MainWindow::buildUi() {
                                      bool commitUndo) {
         bool changed = false;
         bool found = false;
+        bool refreshEditorGraph = false;
+        core::NodeGraph editorGraph;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             for (core::Layer& layer : comp_.layers) {
@@ -4375,8 +4385,15 @@ void MainWindow::buildUi() {
                         slot->direction = std::clamp(edit.direction, 0, 3);
                     if (slot->clip_graph) {
                         core::syncClipGraphFromClip(*slot);
-                        if (edit.updateAudioEdit)
-                            core::clipGraphSetAudioEdit(*slot, slot->audio_edit);
+                        core::clipGraphSetAudioLaneState(
+                            *slot, slot->audio_edit, slot->in_point, slot->out_point,
+                            slot->cue_point, slot->cue_points, slot->sample_gain_db,
+                            slot->pitch, slot->direction);
+                    }
+                    if (commitUndo && nodeEditor_ && nodeEditorClipId_ == clipId &&
+                        slot->clip_graph) {
+                        editorGraph = slot->clip_graph->graph;
+                        refreshEditorGraph = true;
                     }
                     if (mix_.preview.clip && mix_.preview.clip->id == clipId)
                         mix_.preview.clip = *slot;
@@ -4388,6 +4405,7 @@ void MainWindow::buildUi() {
             }
         }
         if (!changed) return;
+        if (refreshEditorGraph && nodeEditor_) nodeEditor_->setGraph(editorGraph);
         if (commitUndo) {
             // Mouse releases report while the button may still be marked down; defer the
             // undo commit so one gesture becomes exactly one snapshot.
@@ -9610,6 +9628,65 @@ void MainWindow::syncAudioEngine() {
             return mh == 0 ? 1ULL : mh;
         };
 
+        // Allocation-free JSON hashing for steady-state sync fingerprints (avoids
+        // params.dump() string allocations every UI tick).
+        auto hashJson = [&](auto&& self, uint64_t& h, const core::json& value) -> void {
+            if (value.is_null()) {
+                hashMix(h, 0);
+            } else if (value.is_boolean()) {
+                hashMix(h, value.get<bool>() ? 2ULL : 1ULL);
+            } else if (value.is_number_integer()) {
+                hashMix(h, static_cast<uint64_t>(value.get<long long>()) ^ 0x100000001b3ULL);
+            } else if (value.is_number_unsigned()) {
+                hashMix(h, value.get<unsigned long long>() ^ 0x100000001b3ULL);
+            } else if (value.is_number_float()) {
+                const double d = value.get<double>();
+                uint64_t bits = 0;
+                std::memcpy(&bits, &d, sizeof(bits));
+                hashMix(h, bits);
+            } else if (value.is_string()) {
+                hashStr(h, value.get_ref<const std::string&>());
+            } else if (value.is_array()) {
+                hashMix(h, 0xA1);
+                for (const core::json& item : value) self(self, h, item);
+            } else if (value.is_object()) {
+                hashMix(h, 0xA2);
+                for (auto it = value.begin(); it != value.end(); ++it) {
+                    hashStr(h, it.key());
+                    self(self, h, it.value());
+                }
+            }
+        };
+        auto clipInstrumentPlanFor =
+            [&](const core::Clip& clip) -> const CachedClipInstrumentPlan& {
+            CachedClipInstrumentPlan& entry = clipInstrumentPlanCache_[clip.id];
+            const uint64_t fingerprint = core::clipGraphClipInstrumentFingerprint(clip);
+            if (entry.valid && entry.fingerprint == fingerprint) return entry;
+            entry.valid = true;
+            entry.fingerprint = fingerprint;
+            entry.hasInstrument = core::clipGraphClipInstrument(clip, entry.spec);
+            entry.midiRoutesToLayer = core::clipGraphMidiRoutesToLayer(clip);
+            uint64_t ph = 14695981039346656037ULL;
+            if (entry.hasInstrument) {
+                hashStr(ph, entry.spec.kind);
+                hashStr(ph, entry.spec.plugin_path);
+                hashStr(ph, entry.spec.state_b64);
+                hashMix(ph, entry.spec.bypass ? 1ULL : 0ULL);
+                hashFloat(ph, entry.spec.gain);
+                hashMix(ph, static_cast<uint64_t>(entry.spec.midi_channel));
+                hashMix(ph, entry.spec.midi_out_enabled ? 1ULL : 0ULL);
+                hashStr(ph, entry.spec.midi_out_device);
+                hashMix(ph, static_cast<uint64_t>(entry.spec.midi_out_channel));
+                hashFloat(ph, entry.spec.midi_out_offset_ms);
+                if (!entry.spec.params.is_null() && !entry.spec.params.empty())
+                    hashJson(hashJson, ph, entry.spec.params);
+            } else {
+                entry.spec = {};
+            }
+            entry.paramsHash = ph == 0 ? 1ULL : ph;
+            return entry;
+        };
+
         std::vector<render::LayerTrackSpec> layerTracks;
         render::CompositionAudioFxChain masterFxChain;
         double trackBpm = 120.0;
@@ -9641,7 +9718,7 @@ void MainWindow::syncAudioEngine() {
                 hashMix(syncHash, fx.enabled ? 1ULL : 0ULL);
                 hashFloat(syncHash, fx.mix);
                 if (!fx.params.is_null() && !fx.params.empty())
-                    hashStr(syncHash, fx.params.dump());
+                    hashJson(hashJson, syncHash, fx.params);
             }
             if (cachedLayerMidi_.size() < audioComp->layers.size()) {
                 cachedLayerMidi_.resize(audioComp->layers.size());
@@ -9656,9 +9733,9 @@ void MainWindow::syncAudioEngine() {
                     activeRt = &(*audioLayers)[l];
                     activeClip = render::activeClipFor(*audioComp, *activeRt, l);
                 }
-                core::LayerInstrumentSpec clipInstrument;
-                const bool hasClipInstrument =
-                    activeClip && core::clipGraphClipInstrument(*activeClip, clipInstrument);
+                const CachedClipInstrumentPlan* clipPlan =
+                    activeClip ? &clipInstrumentPlanFor(*activeClip) : nullptr;
+                const bool hasClipInstrument = clipPlan && clipPlan->hasInstrument;
                 const bool hasLayerParts = lay.instrument.active() ||
                                            lay.instrument.midi_out_enabled ||
                                            !lay.audio_effects.empty();
@@ -9675,7 +9752,7 @@ void MainWindow::syncAudioEngine() {
                 hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_out_channel));
                 hashFloat(syncHash, lay.instrument.midi_out_offset_ms);
                 if (!lay.instrument.params.is_null() && !lay.instrument.params.empty())
-                    hashStr(syncHash, lay.instrument.params.dump());
+                    hashJson(hashJson, syncHash, lay.instrument.params);
 
                 hashMix(syncHash, lay.audio_effects.size());
                 for (const auto& fx : lay.audio_effects) {
@@ -9684,7 +9761,7 @@ void MainWindow::syncAudioEngine() {
                     hashMix(syncHash, fx.enabled ? 1ULL : 0ULL);
                     hashFloat(syncHash, fx.mix);
                     if (!fx.params.is_null() && !fx.params.empty())
-                        hashStr(syncHash, fx.params.dump());
+                        hashJson(hashJson, syncHash, fx.params);
                 }
 
                 if (activeClip) {
@@ -9699,17 +9776,11 @@ void MainWindow::syncAudioEngine() {
                     const uint64_t mHash = hashMidiData(*midiSrc);
                     perLayerMidiHashes[l] = mHash;
                     hashMix(syncHash, mHash);
-                    hashMix(syncHash,
-                            core::clipGraphMidiRoutesToLayer(*activeClip) ? 1ULL : 0ULL);
+                    hashMix(syncHash, (clipPlan && clipPlan->midiRoutesToLayer) ? 1ULL : 0ULL);
                 }
                 hashMix(syncHash, hasClipInstrument ? 1ULL : 0ULL);
-                if (hasClipInstrument) {
-                    hashStr(syncHash, clipInstrument.kind);
-                    hashStr(syncHash, clipInstrument.plugin_path);
-                    hashMix(syncHash, clipInstrument.bypass ? 1 : 0);
-                    hashFloat(syncHash, clipInstrument.gain);
-                    if (!clipInstrument.params.is_null() && !clipInstrument.params.empty())
-                        hashStr(syncHash, clipInstrument.params.dump());
+                if (hasClipInstrument && clipPlan) {
+                    hashMix(syncHash, clipPlan->paramsHash);
                 }
                 const core::Layer& perf =
                     l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
@@ -9749,9 +9820,12 @@ void MainWindow::syncAudioEngine() {
                         activeRt = &(*audioLayers)[l];
                         activeClip = render::activeClipFor(*audioComp, *activeRt, l);
                     }
-                    core::LayerInstrumentSpec clipInstrument;
-                    const bool hasClipInstrument =
-                        activeClip && core::clipGraphClipInstrument(*activeClip, clipInstrument);
+                    static const core::LayerInstrumentSpec kNoClipInstrument;
+                    const CachedClipInstrumentPlan* clipPlan =
+                        activeClip ? &clipInstrumentPlanFor(*activeClip) : nullptr;
+                    const bool hasClipInstrument = clipPlan && clipPlan->hasInstrument;
+                    const core::LayerInstrumentSpec& clipInstrument =
+                        hasClipInstrument ? clipPlan->spec : kNoClipInstrument;
                     const bool hasLayerParts = lay.instrument.active() ||
                                                lay.instrument.midi_out_enabled ||
                                                !lay.audio_effects.empty();
@@ -9792,7 +9866,8 @@ void MainWindow::syncAudioEngine() {
                             tr.clipGeneration = activeRt->generation;
                             tr.playing = !transportPaused_ && activeClip->direction != 2;
                             const bool midiToLayer =
-                                core::clipGraphMidiRoutesToLayer(*activeClip);
+                                clipPlan ? clipPlan->midiRoutesToLayer : true;
+                            if (hasClipInstrument && !midiToLayer) tr.publishPlayhead = false;
                             if (midiToLayer) {
                                 const core::MidiClipData* midiSrc = &activeClip->midi_clip;
                                 if (liveMidiPreviewData_ &&
@@ -11411,6 +11486,9 @@ void MainWindow::resetProject() {
         pendingNodeMidiData_.reset();
         liveMidiPreviewClipId_ = 0;
         liveMidiPreviewData_.reset();
+        clipAudioPlanCache_.clear();
+        clipInstrumentPlanCache_.clear();
+        cachedLayerMidi_.clear();
         mix_.preview.clip.reset();
         mix_.preview.generation++;
         mix_.resetGeneration++;
@@ -12425,6 +12503,7 @@ void MainWindow::closeNodeEditor() {
         nodeEditor_ = nullptr;
     }
     nodeEditorClipId_ = 0;
+    nodeEditorRefreshPending_ = false;
 }
 
 void MainWindow::openClipEditor(int layer, int column) {
@@ -16497,6 +16576,7 @@ void MainWindow::rebuildInspector() {
                 settings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
             }
         }
+        if (clip.clip_graph) core::syncClipGraphFromClip(clip);
         render::SourceUpdate update;
         update.clip_id = clip.id;
         update.id = id;
@@ -16517,10 +16597,37 @@ void MainWindow::rebuildInspector() {
         change(*clips[column]);
         // Converted clips keep the media_clip/media.video/audio node parameters in sync
         // when the simple Clip Panel edits the legacy mirror.
-        if (clips[column]->clip_graph) core::syncClipGraphFromClip(*clips[column]);
+        const uint64_t clipId = clips[column]->id;
+        const bool hasGraph = clips[column]->clip_graph.has_value();
+        if (hasGraph) core::syncClipGraphFromClip(*clips[column]);
         if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
             previewCell_->second == static_cast<size_t>(column)) {
             mix_.preview.clip = *clips[column];
+        }
+        if (hasGraph && nodeEditor_ && nodeEditorClipId_ == clipId &&
+            !nodeEditorRefreshPending_) {
+            nodeEditorRefreshPending_ = true;
+            QTimer::singleShot(60, this, [this, clipId] {
+                nodeEditorRefreshPending_ = false;
+                if (!nodeEditor_ || nodeEditorClipId_ != clipId) return;
+                core::NodeGraph refreshed;
+                bool ok = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    for (const core::Layer& layer : comp_.layers) {
+                        for (const auto& slot : layer.clips) {
+                            if (slot && slot->id == clipId && slot->clip_graph) {
+                                refreshed = slot->clip_graph->graph;
+                                ok = true;
+                                break;
+                            }
+                        }
+                        if (ok) break;
+                    }
+                }
+                if (ok && nodeEditor_ && nodeEditorClipId_ == clipId)
+                    nodeEditor_->setGraph(refreshed);
+            });
         }
     };
 
@@ -19650,7 +19757,7 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             const bool ok = editConvertedClip(
                 layer, column,
                 [audioFile, asset](core::Clip& clip) {
-                    if (!clip.clip_graph) clip.clip_graph = core::clipGraphFromClip(clip);
+                    if (!clip.clip_graph) core::ensureClipGraph(clip);
                     core::clipGraphSetMediaAsset(clip, audioFile, asset);
                 },
                 true);
@@ -20380,10 +20487,14 @@ void MainWindow::refreshMidiClipPanel() {
                     core::LayerInstrumentSpec clipSpec;
                     if (core::clipGraphClipInstrument(clip, clipSpec)) {
                         pctx.hasClipInstrument = true;
-                        pctx.clipInstrumentLabel = clipSpec.kind;
+                        pctx.clipInstrumentLabel =
+                            clipSpec.kind == "vst" && !clipSpec.plugin_name.empty()
+                                ? clipSpec.plugin_name
+                                : clipSpec.kind;
                     }
                 }
                 pctx.isPureMidiClip = core::isPureMidiClipSource(clip.source);
+                pctx.hasClipGraph = clip.clip_graph.has_value();
                 pctx.isNodeGraphClip =
                     (clip.source.value("id", std::string()) == "rona_nodes");
                 if (!pctx.isPureMidiClip) {
@@ -20461,7 +20572,9 @@ void MainWindow::refreshAudioClipPanel() {
                 ctx.clip = clip;
                 core::ClipAudioEdit nodeEdit;
                 if (core::clipGraphAudioEdit(clip, nodeEdit)) ctx.clip.audio_edit = nodeEdit;
-                ctx.mediaPath = clipMediaFile(clip);
+                ctx.mediaPath = core::clipGraphAudioFile(clip);
+                if (ctx.mediaPath.empty()) ctx.mediaPath = core::clipPlaybackAudioFile(clip);
+                if (ctx.mediaPath.empty()) ctx.mediaPath = clipMediaFile(clip);
                 ctx.mediaDuration =
                     clip.media_secs.value_or(clip.duration.value_or(0.0));
                 ctx.projectBpm = comp_.bpm;

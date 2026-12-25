@@ -98,6 +98,8 @@ struct LayerVoiceRuntime {
     // Clip sequencer state (persistent across clips on this layer)
     uint64_t currentClipId = 0;
     uint64_t currentGeneration = 0;
+    uint64_t currentMidiRevision = 0;
+    bool hadMidiClip = false;
     double clipBeatPos = 0.0;
     bool wasPlaying = false;
     std::array<uint8_t, 128> clipHeldNotes{};
@@ -526,12 +528,15 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     if (impl_->publishedOwner) {
         impl_->retiredPublished.emplace_back(std::move(impl_->publishedOwner), nowBlock);
     }
+    const bool hadPublishedTracks =
+        impl_->publishedOwner && !impl_->publishedOwner->tracks.empty();
     const bool needRender = !next->tracks.empty() ||
                             std::any_of(next->masterFx.audioFx.begin(),
                                         next->masterFx.audioFx.end(),
                                         [](const core::LayerAudioFxSpec& fx) {
                                             return fx.active();
-                                        });
+                                        }) ||
+                            hadPublishedTracks;
     impl_->publishedOwner = std::move(next);
     impl_->publishedRaw.store(impl_->publishedOwner.get(), std::memory_order_release);
     impl_->needsRender.store(needRender, std::memory_order_release);
@@ -668,7 +673,32 @@ int LayerSynthEngine::renderBlock(
             break;
         }
     }
-    if (snap->tracks.empty() && !hasActiveMasterFx) return 0;
+    // Release notes on voices whose track disappeared (e.g. clip instrument detached).
+    // Runs before the early-exit so removing the last track still cleans up held notes.
+    for (size_t vi = 0; vi < d.voices.size(); ++vi) {
+        if (snap->usedVoices[vi]) continue;
+        LayerVoiceRuntime& stale = d.voices[vi];
+        if (stale.silentBlocks > 32 && !stale.wasPlaying) continue;
+        if (stale.drumPlayer) stale.drumPlayer->allNotesOff();
+        if (stale.drumSynth) stale.drumSynth->allNotesOff();
+        if (stale.modelD) stale.modelD->allNotesOff();
+        if (stale.wavetable) stale.wavetable->allNotesOff();
+        if (stale.polySynth) stale.polySynth->allNotesOff();
+        if (stale.karplus) stale.karplus->allNotesOff();
+        if (stale.metallic) stale.metallic->allNotesOff();
+        stale.currentClipId = 0;
+        stale.currentGeneration = 0;
+        stale.currentMidiRevision = 0;
+        stale.hadMidiClip = false;
+        stale.wasPlaying = false;
+        stale.clipBeatPos = 0.0;
+        stale.clipHeldNotes.fill(0);
+        stale.silentBlocks = 100;
+    }
+    if (snap->tracks.empty() && !hasActiveMasterFx) {
+        d.needsRender.store(false, std::memory_order_release);
+        return 0;
+    }
 
     if (!d.hwCursorInit) {
         d.hwMidiCursor = MidiInput::instance().currentCursor();
@@ -734,25 +764,6 @@ int LayerSynthEngine::renderBlock(
     };
 
     int activeTracks = 0;
-
-    // Release notes on voices whose track disappeared (e.g. clip instrument detached).
-    for (size_t vi = 0; vi < d.voices.size(); ++vi) {
-        if (snap->usedVoices[vi]) continue;
-        LayerVoiceRuntime& stale = d.voices[vi];
-        if (stale.silentBlocks > 32 && !stale.wasPlaying) continue;
-        if (stale.drumPlayer) stale.drumPlayer->allNotesOff();
-        if (stale.drumSynth) stale.drumSynth->allNotesOff();
-        if (stale.modelD) stale.modelD->allNotesOff();
-        if (stale.wavetable) stale.wavetable->allNotesOff();
-        if (stale.polySynth) stale.polySynth->allNotesOff();
-        if (stale.karplus) stale.karplus->allNotesOff();
-        if (stale.metallic) stale.metallic->allNotesOff();
-        stale.currentClipId = 0;
-        stale.wasPlaying = false;
-        stale.clipBeatPos = 0.0;
-        stale.clipHeldNotes.fill(0);
-        stale.silentBlocks = 100;
-    }
 
     for (size_t trackIndex = 0; trackIndex < snap->tracks.size(); ++trackIndex) {
         const LayerTrackSpec& tr = snap->tracks[trackIndex];
@@ -870,7 +881,10 @@ int LayerSynthEngine::renderBlock(
         const bool pausedOrEjected =
             (voice.wasPlaying && !trackPlaying) ||
             (tr.activeClipId == 0 && voice.currentClipId != 0);
-        if (clipChanged || pausedOrEjected || hardResync || hasSeek) {
+        const bool midiDetached =
+            voice.hadMidiClip &&
+            (!tr.midiClip || tr.midiClipRevision != voice.currentMidiRevision);
+        if (clipChanged || pausedOrEjected || hardResync || hasSeek || midiDetached) {
             for (int p = 0; p < 128; ++p) {
                 if (voice.clipHeldNotes[static_cast<size_t>(p)]) {
                     pushMidiEvent(0, false, p, 0);
@@ -894,12 +908,14 @@ int LayerSynthEngine::renderBlock(
             }
             if (hasSeek) {
                 voice.clipBeatPos = std::fmod(std::max(0.0, seekBeatTarget), loopLen);
-                if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
+                if (tr.publishPlayhead && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                     d.uiLayerBeat[tr.layerIndex].store(voice.clipBeatPos, std::memory_order_relaxed);
                 }
             }
         }
         voice.wasPlaying = trackPlaying && (tr.activeClipId != 0);
+        voice.hadMidiClip = tr.midiClip != nullptr;
+        voice.currentMidiRevision = tr.midiClip ? tr.midiClipRevision : 0;
 
         // 2. Schedule sample-accurate notes from the active Clip's `MidiClipData`
         const double blockStartBeat = voice.clipBeatPos;
@@ -938,12 +954,12 @@ int LayerSynthEngine::renderBlock(
                 }
             }
             voice.clipBeatPos = b1;
-            if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
+            if (tr.publishPlayhead && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(b1, loopLen), std::memory_order_relaxed);
             }
         } else if (trackPlaying) {
             voice.clipBeatPos += blockBeats;
-            if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
+            if (tr.publishPlayhead && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(voice.clipBeatPos, loopLen),
                                                    std::memory_order_relaxed);
             }

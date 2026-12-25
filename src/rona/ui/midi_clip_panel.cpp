@@ -2574,6 +2574,7 @@ void MidiClipPanel::setContext(const Context& nextCtx) {
         ctx_.visualLabel != nextCtx.visualLabel ||
         ctx_.isPureMidiClip != nextCtx.isPureMidiClip ||
         ctx_.isNodeGraphClip != nextCtx.isNodeGraphClip ||
+        ctx_.hasClipGraph != nextCtx.hasClipGraph ||
         ctx_.nodeGraphHasMidiIn != nextCtx.nodeGraphHasMidiIn ||
         ctx_.hasClipInstrument != nextCtx.hasClipInstrument ||
         ctx_.clipInstrumentLabel != nextCtx.clipInstrumentLabel ||
@@ -2804,7 +2805,8 @@ void MidiClipPanel::syncControlsFromData() {
 
     vstGuiBtn_->setVisible(ctx_.layerInstrument.kind == "vst" &&
                            !ctx_.layerInstrument.plugin_path.empty());
-    nodeEditorBtn_->setVisible(ctx_.hasClip && ctx_.isNodeGraphClip);
+    nodeEditorBtn_->setVisible(ctx_.hasClip &&
+                               (ctx_.isNodeGraphClip || ctx_.hasClipGraph));
     createClipBtn_->setVisible(!ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0);
     visualMenuBtn_->setVisible(ctx_.hasClip);
     if (ctx_.hasClip) {

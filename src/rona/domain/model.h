@@ -285,6 +285,12 @@ bool clipGraphMidiData(const Clip& clip, MidiClipData& out);
 bool clipGraphSetMidiData(Clip& clip, const MidiClipData& data);
 /// Stores Warp / audio-editor state on the media.audio lane node and mirrors it on Clip.
 bool clipGraphSetAudioEdit(Clip& clip, const ClipAudioEdit& edit);
+/// Audio Clip / Warp panel write-back: updates the media.audio lane node from the clip
+/// mirror fields the editor owns (trim, cue, gain, pitch, direction, warp/envelope edit).
+bool clipGraphSetAudioLaneState(Clip& clip, const ClipAudioEdit& edit, float inPoint,
+                                float outPoint, float cuePoint,
+                                const std::vector<float>& cuePoints, float sampleGainDb,
+                                float pitch, int direction);
 /// True when the clip graph contains a `midi_clip` node wired to `clip_output.midi`.
 bool clipGraphMidiRoutesToLayer(const Clip& clip);
 /// True when a clip-level instrument node is wired from MIDI to `clip_output.audio`.
@@ -293,6 +299,9 @@ bool clipGraphHasClipInstrument(const Clip& clip);
 /// (LayerSynthEngine runs it just like a layer instrument, without touching the audio
 /// thread with graph JSON).
 bool clipGraphClipInstrument(const Clip& clip, LayerInstrumentSpec& out);
+/// Cheap alloc-free fingerprint of the graph routing + instrument-node params/data
+/// used to cache clip instrument specs across UI ticks.
+uint64_t clipGraphClipInstrumentFingerprint(const Clip& clip);
 /// Adds an instrument node inside the clip graph, wires MIDI -> instrument ->
 /// clip_output.audio and (by default) detaches the automatic route to the layer
 /// instrument so the MIDI clip is not double-triggered.

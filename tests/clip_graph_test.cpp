@@ -911,3 +911,97 @@ TEST_CASE("ClipGraph v3 round-trips through project save/load and legacy clips u
     REQUIRE(dup.name == midi.name);
     REQUIRE(dup.source == midi.source);
 }
+
+
+TEST_CASE("ClipGraph v3 explicit MIDI routing, node deletion and audio lane edits stay consistent") {
+    // Disconnecting midi_clip from clip_output.midi silences the layer route in v3.
+    Clip midi;
+    midi.id = 401;
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.notes = {{60, 0.0, 0.5, 0.8f, 1.0f}};
+    REQUIRE(ensureClipGraph(midi));
+    REQUIRE(clipGraphMidiRoutesToLayer(midi));
+    const NodeGraphNode* midiNode = clipGraphMidiNode(*midi.clip_graph);
+    const NodeGraphNode* outputNode = clipGraphOutputNode(*midi.clip_graph);
+    REQUIRE(midiNode != nullptr);
+    REQUIRE(outputNode != nullptr);
+    midi.clip_graph->graph.cables.erase(
+        std::remove_if(midi.clip_graph->graph.cables.begin(),
+                       midi.clip_graph->graph.cables.end(),
+                       [&](const NodeGraphCable& c) {
+                           return c.from == midiNode->id && c.to == outputNode->id &&
+                                  c.to_port == "midi";
+                       }),
+        midi.clip_graph->graph.cables.end());
+    REQUIRE_FALSE(clipGraphMidiRoutesToLayer(midi));
+
+    // Deleting the midi_clip node clears the legacy MIDI mirror (node is canonical).
+    midi.clip_graph->graph.nodes.erase(
+        std::remove_if(midi.clip_graph->graph.nodes.begin(),
+                       midi.clip_graph->graph.nodes.end(),
+                       [&](const NodeGraphNode& n) { return n.type == "midi_clip"; }),
+        midi.clip_graph->graph.nodes.end());
+    REQUIRE(syncClipFromClipGraph(midi));
+    REQUIRE(midi.midi_clip.notes.empty());
+    REQUIRE_FALSE(syncClipFromClipGraph(midi));
+
+    // Adding an audio lane to a clip that already has a clip instrument sums both lanes.
+    Clip hybrid = makeMediaClip();
+    hybrid.midi_clip.notes = {{48, 0.0, 0.5, 0.8f, 1.0f}};
+    REQUIRE(ensureClipGraph(hybrid));
+    REQUIRE(clipGraphRemoveMediaLane(hybrid, true)); // start video + MIDI only
+    REQUIRE(clipGraphAddClipInstrument(hybrid, "synth"));
+    REQUIRE(clipGraphHasClipInstrument(hybrid));
+    REQUIRE(clipGraphSetMediaAsset(hybrid, true, "C:/media/added.wav"));
+    REQUIRE(clipGraphAudioNode(*hybrid.clip_graph) != nullptr);
+    REQUIRE(clipGraphHasAudioLane(hybrid));
+    REQUIRE(clipGraphHasClipInstrument(hybrid));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(hybrid.clip_graph->graph, compiled, &error));
+
+    // Clip Panel audio_edit mirror edits reach the canonical media.audio node even for
+    // a distinct audio lane asset.
+    Clip distinct = makeMediaClip();
+    REQUIRE(ensureClipGraph(distinct));
+    REQUIRE(clipGraphSetMediaAsset(distinct, true, "C:/media/other.wav"));
+    ClipAudioEdit edit = distinct.audio_edit;
+    edit.warp_enabled = true;
+    edit.warp_markers = {AudioWarpMarker{0.0, 0.0}, AudioWarpMarker{48000.0, 2.0}};
+    normalizeClipAudioEdit(edit);
+    distinct.audio_edit = edit;
+    distinct.sample_gain_db = 4.0f;
+    distinct.pitch = 0.75f;
+    distinct.in_point = 0.25f;
+    distinct.out_point = 1.75f;
+    distinct.cue_points = {0.5f};
+    syncClipGraphFromClip(distinct);
+    REQUIRE(clipGraphSetAudioLaneState(distinct, edit, distinct.in_point, distinct.out_point,
+                                       distinct.cue_point, distinct.cue_points,
+                                       distinct.sample_gain_db, distinct.pitch, 1));
+    ClipAudioEdit laneEdit;
+    REQUIRE(clipGraphAudioEdit(distinct, laneEdit));
+    REQUIRE(laneEdit == edit);
+    syntetika::media::MediaLaneConfig lane;
+    REQUIRE(clipGraphAudioLane(distinct, 120.0f, lane));
+    REQUIRE(lane.asset.path == "C:/media/other.wav");
+    REQUIRE(lane.sampleGainDb == Catch::Approx(4.0f));
+    REQUIRE(lane.policy.pitch == Catch::Approx(0.75f));
+    REQUIRE(lane.policy.in_point == Catch::Approx(0.25f));
+    REQUIRE(lane.policy.out_point == Catch::Approx(1.75f));
+    REQUIRE(lane.policy.direction == 1);
+
+    // Pure MIDI clip + media lane: the generated media source becomes a real media clip.
+    Clip pure;
+    pure.id = 402;
+    pure.source = makePureMidiClipSource();
+    pure.midi_clip.notes = {{60, 0.0, 0.5, 0.8f, 1.0f}};
+    REQUIRE(ensureClipGraph(pure));
+    REQUIRE(clipGraphSetMediaAsset(pure, true, "C:/media/song.wav"));
+    REQUIRE_FALSE(isPureMidiClipSource(pure.source));
+    REQUIRE(clipSourceMediaFile(pure) == "C:/media/song.wav");
+    REQUIRE(clipNeedsEngineAudio(pure));
+    REQUIRE(clipGraphMidiNode(*pure.clip_graph) != nullptr);
+    REQUIRE(clipGraphHasAudioLane(pure));
+    REQUIRE(compileNodeGraph(pure.clip_graph->graph, compiled, &error));
+}

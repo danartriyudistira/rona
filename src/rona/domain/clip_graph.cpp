@@ -660,6 +660,14 @@ void hashPlanValue(uint64_t& h, const json& value) {
     auto mix = [&h](uint64_t v) {
         h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
     };
+    auto mixString = [&](const char* data, size_t size) {
+        uint64_t sh = 1469598103934665603ULL;
+        for (size_t i = 0; i < size; ++i) {
+            sh ^= static_cast<unsigned char>(data[i]);
+            sh *= 1099511628211ULL;
+        }
+        mix(sh);
+    };
     if (value.is_null()) {
         mix(0);
     } else if (value.is_boolean()) {
@@ -674,20 +682,15 @@ void hashPlanValue(uint64_t& h, const json& value) {
         std::memcpy(&bits, &d, sizeof(bits));
         mix(bits ^ 0x9e3779b97f4a7c15ULL);
     } else if (value.is_string()) {
-        const std::string s = value.get<std::string>();
-        uint64_t sh = 1469598103934665603ULL;
-        for (unsigned char c : s) {
-            sh ^= c;
-            sh *= 1099511628211ULL;
-        }
-        mix(sh);
+        const std::string& s = value.get_ref<const std::string&>();
+        mixString(s.data(), s.size());
     } else if (value.is_array()) {
         mix(0xA1);
         for (const json& item : value) hashPlanValue(h, item);
     } else if (value.is_object()) {
         mix(0xA2);
         for (auto it = value.begin(); it != value.end(); ++it) {
-            hashPlanValue(h, json(it.key()));
+            mixString(it.key().data(), it.key().size());
             hashPlanValue(h, it.value());
         }
     }
@@ -739,6 +742,66 @@ uint64_t clipGraphAudioPlanFingerprint(const Clip& clip, float projectBpm) {
             const auto secs = node.data.find("media_secs");
             if (secs != node.data.end()) hashPlanValue(h, *secs);
         }
+    }
+    return h;
+}
+
+uint64_t clipGraphClipInstrumentFingerprint(const Clip& clip) {
+    uint64_t h = 1469598103934665603ULL;
+    if (!clip.clip_graph) return h;
+    auto mix = [&h](uint64_t v) {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    };
+    auto mixString = [&](const char* data, size_t size) {
+        uint64_t sh = 1469598103934665603ULL;
+        for (size_t i = 0; i < size; ++i) {
+            sh ^= static_cast<unsigned char>(data[i]);
+            sh *= 1099511628211ULL;
+        }
+        mix(sh);
+    };
+    mix(static_cast<uint64_t>(clip.clip_graph->version));
+    mixString(clip.clip_graph->kind.data(), clip.clip_graph->kind.size());
+    const NodeGraph& graph = clip.clip_graph->graph;
+    for (const NodeGraphNode& node : graph.nodes) {
+        mix(node.id);
+        mixString(node.type.data(), node.type.size());
+        mix(node.data.is_object() && node.data.value("bypass", false) ? 1ULL : 0ULL);
+        if (nodeIsInstrumentType(node.type)) {
+            hashPlanValue(h, node.params);
+            if (node.data.is_object()) {
+                const auto inst = node.data.find("instrument");
+                if (inst != node.data.end() && inst->is_object()) {
+                    for (auto it = inst->begin(); it != inst->end(); ++it) {
+                        mixString(it.key().data(), it.key().size());
+                        if (it.key() == "state_b64" && it.value().is_string()) {
+                            // VST state chunks can be large; hash size + bounded edges
+                            // instead of scanning megabytes on every UI tick.
+                            const std::string& state =
+                                it.value().get_ref<const std::string&>();
+                            mix(state.size());
+                            const size_t head = std::min<size_t>(state.size(), 128);
+                            mixString(state.data(), head);
+                            if (state.size() > head) {
+                                const size_t tail = std::min<size_t>(128, state.size() - head);
+                                mixString(state.data() + state.size() - tail, tail);
+                            }
+                        } else {
+                            hashPlanValue(h, it.value());
+                        }
+                    }
+                } else if (inst != node.data.end()) {
+                    hashPlanValue(h, *inst);
+                }
+                mix(node.data.value("clip_instrument", false) ? 1ULL : 0ULL);
+            }
+        }
+    }
+    for (const NodeGraphCable& cable : graph.cables) {
+        mix(cable.from);
+        mixString(cable.from_port.data(), cable.from_port.size());
+        mix(cable.to);
+        mixString(cable.to_port.data(), cable.to_port.size());
     }
     return h;
 }
@@ -857,7 +920,23 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         NodeGraphNode created = makeNode(graph.nextNodeId(), nodeType, 20.0f,
                                          audio ? 160.0f : 0.0f);
         fillMediaParams(created, clip, assetPath, audio);
-        fillNodeData(created, clip, sourceWithAsset(clip.source, assetPath));
+        json nodeSource = sourceWithAsset(clip.source, assetPath);
+        if (!clip.source.is_object() || isPureMidiClipSource(clip.source) ||
+            clipSourceMediaFile(clip).empty()) {
+            // Adding media to a pure MIDI clip: give the generated media lane a real
+            // OBS media source so the Clip mirror no longer looks like a pure MIDI clip.
+            nodeSource = json{
+                {"type", "obs"},
+                {"id", "ffmpeg_source"},
+                {"settings", json{{"is_local_file", true},
+                                  {"local_file", assetPath},
+                                  {"looping", true},
+                                  {"restart_on_activate", false},
+                                  {"close_when_inactive", false},
+                                  {"clear_on_media_end", false},
+                                  {"hw_decode", true}}}};
+        }
+        fillNodeData(created, clip, nodeSource);
         const uint32_t id = created.id;
         const uint32_t outputId = output->id;
         graph.nodes.push_back(std::move(created));
@@ -866,8 +945,13 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         for (const NodeGraphCable& cable : graph.cables)
             if (cable.from == id && cable.to == outputId && cable.to_port == portName)
                 cableExists = true;
-        if (!cableExists)
-            graph.cables.push_back(NodeGraphCable{id, "out", outputId, portName});
+        if (!cableExists) {
+            if (audio) {
+                connectAudioToOutput(graph, id, "out", outputId);
+            } else {
+                graph.cables.push_back(NodeGraphCable{id, "out", outputId, portName});
+            }
+        }
     } else {
         const std::string oldAsset = nodeText(*node, "asset", {});
         if (!node->params.is_object()) node->params = json::object();
@@ -1062,7 +1146,6 @@ bool ensureClipGraph(Clip& clip) {
             ensureMidiNodeInGraph(cg.graph, &clip.midi_clip);
             changed = true;
         }
-        if (changed) syncClipGraphFromClip(clip);
         return changed;
     }
     clip.clip_graph = makeClipGraphFromClip(clip);
@@ -1089,17 +1172,52 @@ bool clipGraphSetMidiData(Clip& clip, const MidiClipData& data) {
 
 bool clipGraphSetAudioEdit(Clip& clip, const ClipAudioEdit& edit) {
     clip.audio_edit = edit;
-    if (!clip.clip_graph || clip.clip_graph->kind != kClipGraphKind) return false;
+    if (!clip.clip_graph || !clipHasSplitMediaGraph(clip)) return false;
     NodeGraphNode* audio = nullptr;
+    NodeGraphNode* video = nullptr;
     for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
-        if (node.type == kAudioNodeType) {
-            audio = &node;
-            break;
-        }
+        if (node.type == kAudioNodeType) audio = &node;
+        else if (node.type == kVideoNodeType) video = &node;
+    }
+    if (video) {
+        if (!video->data.is_object()) video->data = json::object();
+        video->data["audio_edit"] = edit;
     }
     if (!audio) return false;
     if (!audio->data.is_object()) audio->data = json::object();
     audio->data["audio_edit"] = edit;
+    return true;
+}
+
+bool clipGraphSetAudioLaneState(Clip& clip, const ClipAudioEdit& edit, float inPoint,
+                                float outPoint, float cuePoint,
+                                const std::vector<float>& cuePoints, float sampleGainDb,
+                                float pitch, int direction) {
+    clip.audio_edit = edit;
+    if (!clip.clip_graph || !clipHasSplitMediaGraph(clip)) return false;
+    NodeGraphNode* audio = nullptr;
+    NodeGraphNode* video = nullptr;
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type == kAudioNodeType) audio = &node;
+        else if (node.type == kVideoNodeType) video = &node;
+    }
+    if (video) {
+        if (!video->data.is_object()) video->data = json::object();
+        video->data["audio_edit"] = edit;
+        video->data["cue_points"] = cuePoints;
+    }
+    if (!audio) return false;
+    if (!audio->params.is_object()) audio->params = json::object();
+    if (!audio->data.is_object()) audio->data = json::object();
+    audio->params["in_point"] = inPoint;
+    audio->params["out_point"] = outPoint;
+    audio->params["cue_point"] = cuePoint;
+    audio->params["sample_gain_db"] = std::clamp(sampleGainDb, -60.0f, 24.0f);
+    audio->params["pitch"] = std::clamp(pitch, 0.25f, 4.0f);
+    audio->params["direction"] =
+        kDirectionNames[std::clamp(direction, 0, 3)];
+    audio->data["audio_edit"] = edit;
+    audio->data["cue_points"] = cuePoints;
     return true;
 }
 
@@ -1110,10 +1228,13 @@ bool clipGraphMidiRoutesToLayer(const Clip& clip) {
     if (!midi) return true;
     const NodeGraphNode* output = clipGraphOutputNode(*clip.clip_graph);
     if (output && graphPathExistsToPort(graph, midi->id, output->id, "midi")) return true;
-    // No explicit route to the layer output: stay compatible with the default layer
-    // instrument unless a clip-level instrument owns the MIDI.
-    const auto instrument = findConnectedClipInstrument(graph);
-    return !instrument.has_value();
+    // A clip-level instrument owns the MIDI unless the user explicitly re-adds the
+    // midi cable to clip_output (split routing).
+    if (findConnectedClipInstrument(graph).has_value()) return false;
+    // v3 graphs are explicit: a disconnected midi_clip must stay silent. Legacy/v2
+    // graphs without explicit routing keep their layer-instrument default.
+    if (clip.clip_graph->kind == kClipGraphKind && output) return false;
+    return true;
 }
 
 bool clipGraphHasClipInstrument(const Clip& clip) {
@@ -1239,6 +1360,10 @@ void syncClipGraphFromClip(Clip& clip) {
                 if (!audio->data.is_object()) audio->data = json::object();
                 audio->data["source"] = sourceWithAsset(base, audioAsset);
                 audio->data["media_secs"] = clip.media_secs ? json(*clip.media_secs) : json(nullptr);
+                if (cg.kind == kClipGraphKind) {
+                    audio->data["audio_edit"] = clip.audio_edit;
+                    audio->data["cue_points"] = clip.cue_points;
+                }
             }
         }
         return;
@@ -1281,12 +1406,18 @@ bool syncClipFromClipGraph(Clip& clip) {
             normalizeClipAudioEdit(edit);
             assignChanged(clip.audio_edit, edit, changed);
         }
+        bool foundMidiNode = false;
         for (NodeGraphNode& midi : cg.graph.nodes) {
             if (midi.type != kMidiNodeType) continue;
+            foundMidiNode = true;
             MidiClipData next = midiDataFromNode(midi);
             assignChanged(clip.midi_clip, next, changed);
             fillMidiNodeFromData(midi, clip.midi_clip);
             break;
+        }
+        if (!foundMidiNode && (!clip.midi_clip.notes.empty() || clip.midi_clip != MidiClipData{})) {
+            clip.midi_clip = MidiClipData{};
+            changed = true;
         }
         return changed;
     }

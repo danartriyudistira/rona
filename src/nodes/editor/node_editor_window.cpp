@@ -2623,6 +2623,7 @@ private:
         double start = 0.0;  ///< beats
         double length = 0.25; ///< beats
         float velocity = 0.8f;
+        float chance = 1.0f;
     };
 
     static std::vector<MidiNote> midiNotes(const core::NodeGraphNode& node) {
@@ -2637,6 +2638,7 @@ private:
             note.start = item.value("start", 0.0);
             note.length = item.value("length", 0.25);
             note.velocity = item.value("velocity", 0.8f);
+            note.chance = std::clamp(item.value("chance", 1.0f), 0.0f, 1.0f);
             notes.push_back(note);
         }
         return notes;
@@ -2648,7 +2650,8 @@ private:
             array.push_back(core::json{{"pitch", note.pitch},
                                        {"start", note.start},
                                        {"length", note.length},
-                                       {"velocity", note.velocity}});
+                                       {"velocity", note.velocity},
+                                       {"chance", note.chance}});
         }
         if (!node.data.is_object()) node.data = core::json::object();
         node.data["notes"] = std::move(array);

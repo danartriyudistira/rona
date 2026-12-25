@@ -742,6 +742,18 @@ private:
         std::vector<core::ClipGraphAudioLane> lanes;
     };
     std::unordered_map<uint64_t, CachedClipAudioPlan> clipAudioPlanCache_;
+    /// Per-clip compiled clip-level instrument plan (LayerInstrumentSpec) cached by the
+    /// alloc-free graph routing/params fingerprint so steady audio sync ticks do not
+    /// re-parse JSON or traverse the graph.
+    struct CachedClipInstrumentPlan {
+        bool valid = false;
+        uint64_t fingerprint = 0;
+        bool hasInstrument = false;
+        bool midiRoutesToLayer = true;
+        uint64_t paramsHash = 0;
+        core::LayerInstrumentSpec spec;
+    };
+    std::unordered_map<uint64_t, CachedClipInstrumentPlan> clipInstrumentPlanCache_;
     const std::vector<core::ClipGraphAudioLane>& cachedClipAudioLanesLocked(
         const core::Clip& clip);
     /// Worst video-vs-engine sync error since the last log line, in milliseconds.
@@ -805,6 +817,7 @@ private:
     QPointer<NodeEditorWindow> nodeEditor_;
     QPointer<SplashScreen> aboutSplash_;
     uint64_t nodeEditorClipId_ = 0;
+    bool nodeEditorRefreshPending_ = false;
     void* interactionSource_ = nullptr;
     uint64_t interactionClipId_ = 0;
 

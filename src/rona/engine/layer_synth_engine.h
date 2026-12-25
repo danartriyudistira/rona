@@ -36,6 +36,7 @@ struct LayerTrackSpec {
     float volume = 1.0f; ///< includes Layer M, Layer A, Crossfader, Solo/Bypass, Audio Bus gain
     float pan = 0.0f;    ///< includes Layer Pan + Clip Pan + Audio Bus Pan
     bool receiveHardwareMidi = false;
+    bool publishPlayhead = true; ///< false when a sibling clip-instrument track owns the playhead
     int directOutputPair = -1; ///< optional ASIO stereo pair; -1 accumulates into master
 };
 
