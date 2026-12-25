@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -2488,8 +2489,15 @@ protected:
     void wheelEvent(QWheelEvent* event) override {
         const QPoint screen = event->position().toPoint();
         const QPointF anchor = toGraph(screen);
-        const int wheelDelta = event->angleDelta().y();
-        const double factor = std::pow(1.0016, static_cast<double>(wheelDelta));
+        int wheelDelta = event->angleDelta().y();
+        double rawDelta = static_cast<double>(wheelDelta);
+        if (wheelDelta == 0 && event->pixelDelta().y() != 0) {
+            // macOS high-resolution trackpads can report only pixelDelta for a gesture.
+            const int pixelY = event->pixelDelta().y();
+            wheelDelta = pixelY > 0 ? 1 : -1;
+            rawDelta = static_cast<double>(pixelY);
+        }
+        const double factor = std::pow(1.0016, rawDelta);
         if (wheelDelta > 0) {
             // Zooming in over a Container card at high zoom enters its nested graph.
             const QPoint pos = anchor.toPoint();

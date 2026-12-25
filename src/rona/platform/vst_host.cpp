@@ -818,7 +818,7 @@ fs::path resolveVstBinaryPath(const fs::path& input) {
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec) break;
         if (it->is_regular_file(ec) && hasPluginBinaryExtension(it->path())) return it->path();
-        if (it->depth() >= 4) it.disable_recursion_pending();
+        if (it.depth() >= 4) it.disable_recursion_pending();
     }
     return input;
 #else

@@ -27,6 +27,8 @@ Dijalankan di Mac fisik (Apple Silicon) setelah build/paket `dist/Rona.app`.
       instrument/FX; editor NSView membuka & parameter berubah; save project, tutup, buka
       ulang, state tetap.
 - [ ] **3D/glTF**: render primitive, glTF dengan skinning/morph/animation, dan PBR maps.
+- [ ] **Container Node**: tambah Container, isi sub-graph, uji exposed In/Out port, masuk via
+      scroll-zoom/double-click dan keluar via breadcrumb/Esc, collapse/expand, lalu save/load `.rona`.
 - [ ] **Multi-monitor/projector**: Output window di monitor kedua; frame rate tetap ~60 fps;
       Syphon receiver di Resolume/OBS menerima frame benar.
 
