@@ -165,6 +165,7 @@ struct LayerSynthEngine::Impl {
     std::mutex publishMutex;
     std::shared_ptr<const PublishedTracks> publishedOwner;
     std::atomic<const PublishedTracks*> publishedRaw{nullptr};
+    std::atomic<bool> needsRender{false};
     std::vector<std::pair<std::shared_ptr<const PublishedTracks>, uint64_t>> retiredPublished;
     std::atomic<uint64_t> renderBlockCount{0};
     std::array<uint32_t, kMaxLayerVoices> uiPrewarmedKinds{};
@@ -513,8 +514,15 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     if (impl_->publishedOwner) {
         impl_->retiredPublished.emplace_back(std::move(impl_->publishedOwner), nowBlock);
     }
+    const bool needRender = !next->tracks.empty() ||
+                            std::any_of(next->masterFx.audioFx.begin(),
+                                        next->masterFx.audioFx.end(),
+                                        [](const core::LayerAudioFxSpec& fx) {
+                                            return fx.active();
+                                        });
     impl_->publishedOwner = std::move(next);
     impl_->publishedRaw.store(impl_->publishedOwner.get(), std::memory_order_release);
+    impl_->needsRender.store(needRender, std::memory_order_release);
     auto& retired = impl_->retiredPublished;
     retired.erase(
         std::remove_if(retired.begin(), retired.end(),
@@ -619,6 +627,10 @@ std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
     }
     impl_->uiVstCache[cacheKey] = loaded;
     return loaded;
+}
+
+bool LayerSynthEngine::needsRender() const {
+    return impl_ && impl_->needsRender.load(std::memory_order_acquire);
 }
 
 int LayerSynthEngine::renderBlock(

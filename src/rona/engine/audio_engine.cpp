@@ -899,6 +899,7 @@ private:
             // bus. Keep the bus-health timestamp fresh if it has ever consumed audio so the
             // native-playback fallback does not trip after a long idle period.
             bool engineIdle = (!scene || scene->clips.empty()) &&
+                              !layerSynth_.needsRender() &&
                               !asioActive_.load(std::memory_order_acquire) &&
                               !metronomeEnabled_.load(std::memory_order_relaxed) &&
                               testToneSamples_.load(std::memory_order_relaxed) == 0 &&

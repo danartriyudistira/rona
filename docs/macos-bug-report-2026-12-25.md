@@ -33,6 +33,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-05 | `docs/macos-port.md` masih menulis requirement macOS 12+ padahal app/README 13.0+ | Rendah (dokumentasi) | **Diperbaiki** |
 | BUG-06 | `scripts/package-macos.sh` masih punya pola glob `Rona Helper*.app` (kapital) yang tidak pernah cocok; pola benar `*" Helper"*.app` | Rendah (kebersihan kode) | **Diperbaiki** |
 | BUG-07 | Website source menampilkan frame hitam ~1–3 detik sampai CEF selesai paint pertama setelah ganti project | Rendah (UX) | Sebagian (lazy init di project open; placeholder belum) |
+| BUG-08 | Membuat/trigger MIDI Clip baru di cell tidak berbunyi (playhead tidak jalan): `AudioEngine` idle skip mengabaikan `LayerSynthEngine` | Tinggi | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -189,3 +190,22 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
 - **BUG-07**: lazim inisialisasi CEF dipindahkan ke saat project dibuka (mengurangi
   keterlambatan), tetapi placeholder/loading state visual untuk Website belum dibuat; masih
   terbuka sebagai pekerjaan UX rendah.
+
+## BUG-08 — MIDI Clip baru tidak berjalan/berbunyi (25 Des 2026)
+
+- **Gejala:** setelah membuat MIDI Clip baru (Empty/Bassline/Drum/Pad/Melody) di cell dan
+  men-trigger-nya, tidak ada suara dan playhead tidak maju; video/effect tetap normal.
+- **Bukti:** project autosave berisi clip `Bassline - Dubstep - Half-Time Growl` (10 note) dan
+  `Drum Groove` (31 note) dengan layer instrument `model_d`. `audio.log` menunjukkan
+  `need=0 specs=0 voices=0 peak=0.000` terus-menerus meskipun clip aktif.
+- **Akar masalah:** fast path idle di `AudioEngine::threadMain` (`src/rona/engine/audio_engine.cpp`)
+  hanya memeriksa `scene->clips`, node-graph producers, ASIO, metronome, dan test tone. Clip
+  MIDI murni (DAW) dirender oleh `LayerSynthEngine::renderBlock()` pada layer instrument, bukan
+  scene media; karena `scene->clips` kosong, `engineIdle` bernilai true sehingga layer synth,
+  transport beat, dan output audio dilewati.
+- **Perbaikan:** tambah `LayerSynthEngine::needsRender()` yang di-set atomik di `setTracks()`
+  ketika ada track layer (instrument aktif / MIDI out / audio FX) atau master Audio FX aktif;
+  `engineIdle` sekarang menyertakan `!layerSynth_.needsRender()`.
+- **Verifikasi:** trigger layer 0 column 0 pada project autosave → `audio.log` mencatat
+  `voices=1 peak=0.179` (sebelumnya `voices=0 peak=0.000`); unit test 6918 assertions / 139
+  test cases tetap lulus; project kosong tanpa instrument tetap idle.

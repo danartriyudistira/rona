@@ -104,6 +104,11 @@ public:
                                                           std::string* outError = nullptr,
                                                           bool forceReload = false);
 
+    /// True when any Layer Instrument, Layer Audio FX or Composition Audio FX is published
+    /// and therefore the mixer must call renderBlock() every block. The AudioEngine idle
+    /// fast path uses this so DAW MIDI clips/instruments are never skipped as "silent".
+    bool needsRender() const;
+
     /// Renders all active Layer Instruments + Layer Audio FX for `frames` samples at 48 kHz
     /// and accumulates into `ioMixL` / `ioMixR` (applying `masterGain`).
     /// Also publishes per-clip FFT energy for active MIDI clips into `outClipPeaks`.

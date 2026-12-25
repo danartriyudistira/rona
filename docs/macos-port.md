@@ -303,3 +303,18 @@ Dependencies are staged under `vendor/` (git-ignored):
 - **Residual (BUG-07)**: Website pages can still be black for a short moment until CEF
   produces its first paint after a trigger. Lazy init at project open already moves CEF
   startup ahead of the first trigger; a visible loading placeholder remains future UX work.
+
+### DAW MIDI clip silent fix (BUG-08)
+
+- Symptom: creating a new MIDI Clip in a grid cell and triggering it produced no sound (and the
+  transport/layer playhead did not advance) while videos/effects worked.
+- Cause: the macOS audio idle fast path in `AudioEngine::threadMain` only checked scene media
+  clips, node-graph producers, ASIO, metronome and test tone. Pure DAW MIDI clips are rendered
+  by `LayerSynthEngine` (layer instruments/VSTs), so `layerSynth_.renderBlock()` was skipped as
+  "idle" whenever no media clip was active.
+- Fix: `LayerSynthEngine::needsRender()` (atomic flag updated by `setTracks()` when any layer
+  track or active master Audio FX exists) is now part of the `engineIdle` condition. Default
+  projects with no instruments/effects remain idle-skipped; projects with instrument layers
+  render normally, so MIDI clips, VST instruments, live MIDI input and playheads work.
+- Verified with the autosave project (Bassline + Drum Groove MIDI clips): after triggering
+  layer 0 column 0, `audio.log` reports `voices=1 peak=0.179` (previously `voices=0 peak=0.000`).
