@@ -15,6 +15,7 @@
 #include <QDir>
 
 #include "rona/platform/obs_host.h"
+#include "rona/domain/platform_sources.h"
 #include "rona/platform/paths.h"
 #include "rona/platform/mcp_server.h"
 #include "rona/platform/preferences.h"
@@ -190,8 +191,8 @@ int main(int argc, char** argv) {
     if (qEnvironmentVariableIsSet("RONA_SMOKE")) {
         std::printf(
             "rona: obs=%d camera=%d audio_in=%d image=%d media=%d composition=%d\n",
-            obs ? 1 : 0, rona::ObsHost::hasSource("dshow_input"),
-            rona::ObsHost::hasSource("wasapi_input_capture"),
+            obs ? 1 : 0, rona::ObsHost::hasSource(rona::platform_sources::kCamera),
+            rona::ObsHost::hasSource(rona::platform_sources::kAudioInput),
             rona::ObsHost::hasSource("image_source"),
             rona::ObsHost::hasSource("ffmpeg_source"),
             rona::ObsHost::hasSource("rona_composition"));

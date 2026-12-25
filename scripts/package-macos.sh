@@ -59,9 +59,14 @@ if [ -f "$SRC_ICON" ]; then
     iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Rona.icns" 2>/dev/null || true
 fi
 
-# Qt frameworks, platform plugin (cocoa) and image format plugins.
+# Qt frameworks, platform plugin (cocoa) and image format plugins. Qt 6.11's
+# macdeployqt logs benign "Could not parse otool output" lines for non-Mach-O resources;
+# keep the log for real failures and keep normal output clean.
 if [ -x "$MACDEPLOYQT" ]; then
-    "$MACDEPLOYQT" "$APP" -always-overwrite -no-strip >/dev/null
+    if ! "$MACDEPLOYQT" "$APP" -always-overwrite -no-strip >/dev/null 2>"$BUILD/macdeployqt.log"; then
+        cat "$BUILD/macdeployqt.log" >&2 || true
+        exit 1
+    fi
 else
     echo "warning: macdeployqt not found; bundle will reference vendor/qt" >&2
 fi
@@ -111,31 +116,44 @@ fi
 find "$APP" -name '.DS_Store' -delete
 xattr -cr "$APP" 2>/dev/null || true
 
-# Ad-hoc sign every nested framework/dylib and plugin, then the helper apps (Chromium
-# requires JIT entitlements), then finally the app bundle itself. Signing --deep on the
-# main app would clobber helper entitlements, so sign each level explicitly.
+# Sign every nested framework/dylib and plugin, then the helper apps (Chromium requires
+# JIT entitlements), then finally the app bundle itself. Signing --deep on the main app
+# would clobber helper entitlements, so sign each level explicitly. Default is ad-hoc
+# signing; set RONA_CODESIGN_IDENTITY="Developer ID Application: ..." for a real release
+# signature (hardened runtime + secure timestamp).
+SIGN_IDENTITY="${RONA_CODESIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY" --timestamp=none)
+if [ "$SIGN_IDENTITY" != "-" ]; then
+    SIGN_ARGS=(--force --sign "$SIGN_IDENTITY" --options runtime --timestamp)
+fi
+sign_target() {
+    if [ "$SIGN_IDENTITY" = "-" ]; then
+        codesign "${SIGN_ARGS[@]}" "$@" >/dev/null 2>&1 || true
+    else
+        codesign "${SIGN_ARGS[@]}" "$@"
+    fi
+}
 APP_ENT="$ROOT/installer/macos/rona.entitlements"
 HELPER_ENT="$ROOT/installer/macos/browser-helper.entitlements"
 for dylib in "$APP/Contents/Frameworks/"*.dylib "$APP/Contents/Frameworks/"*.framework; do
     [ -e "$dylib" ] || continue
-    codesign --force --sign - --timestamp=none "$dylib" >/dev/null 2>&1 || true
+    sign_target "$dylib"
 done
 for plug in "$APP/Contents/PlugIns/"*.plugin "$APP/Contents/PlugIns/"*.dylib; do
     [ -e "$plug" ] || continue
-    codesign --force --sign - --timestamp=none "$plug" >/dev/null 2>&1 || true
+    sign_target "$plug"
 done
 for qplugin in "$APP/Contents/PlugIns/"*/*.dylib; do
     [ -e "$qplugin" ] || continue
-    codesign --force --sign - --timestamp=none "$qplugin" >/dev/null 2>&1 || true
+    sign_target "$qplugin"
 done
 for helper in "$APP/Contents/Frameworks/"*" Helper"*.app; do
     [ -d "$helper" ] || continue
-    codesign --force --sign - --timestamp=none \
-        --entitlements "$HELPER_ENT" "$helper" >/dev/null 2>&1 || true
+    sign_target --entitlements "$HELPER_ENT" "$helper"
 done
-codesign --force --sign - --timestamp=none --entitlements "$APP_ENT" "$APP" >/dev/null 2>&1 || true
+sign_target --entitlements "$APP_ENT" "$APP"
 if ! codesign --verify --deep --strict "$APP" >/dev/null 2>&1; then
     echo "error: code signature verification failed for $APP" >&2
     exit 1
 fi
-echo "Packaged $APP"
+echo "Packaged $APP (identity: $SIGN_IDENTITY)"

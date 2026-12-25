@@ -1,0 +1,42 @@
+name: CI macOS
+
+on:
+  push:
+    branches: [ macos ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-test-macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache macOS vendor dependencies
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: macos-vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-macos.sh') }}
+
+      - name: Bootstrap macOS dependencies (Qt 6.11.1, OBS, DSP, FFmpeg headers)
+        run: |
+          if [ "$(uname -m)" = "x86_64" ]; then
+            export OBS_ARCH=Intel
+          else
+            export OBS_ARCH=Apple
+          fi
+          ./scripts/bootstrap-macos.sh
+
+      - name: Configure and build core + tests (OBS host disabled in CI)
+        run: ./scripts/build-macos.sh Debug --no-obs
+
+      - name: Build unit tests
+        run: cmake --build build --target rona-tests
+
+      - name: Run unit tests
+        run: ./build/bin/rona-tests
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure

@@ -90,6 +90,14 @@ std::vector<AudioDevice> inputDevices() {
     return devices;
 }
 
+QString audioBackendName() {
+#if defined(__APPLE__)
+    return QStringLiteral("CoreAudio/OBS");
+#else
+    return QStringLiteral("WASAPI/OBS");
+#endif
+}
+
 } // namespace
 
 PreferencesDialog::PreferencesDialog(QWidget* parent,
@@ -120,26 +128,32 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     monitorDevice_ = new QComboBox(audioPage);
     monitorDevice_->setMinimumWidth(340);
     backendBox_ = new QComboBox(audioPage);
+#if defined(__APPLE__)
+    backendBox_->addItem(QStringLiteral("OBS / CoreAudio (native)"), QStringLiteral("obs"));
+#else
     backendBox_->addItem(QStringLiteral("OBS / WASAPI (compatible)"), QStringLiteral("obs"));
     backendBox_->addItem(QStringLiteral("ASIO (low latency / external soundcard)"),
                          QStringLiteral("asio"));
+#endif
     form->insertRow(0, QStringLiteral("Audio backend"), backendBox_);
 
     form->addRow(QStringLiteral("Monitor / output device"), monitorDevice_);
 
     asioDevice_ = new QComboBox(audioPage);
     asioDevice_->setMinimumWidth(340);
-    form->addRow(QStringLiteral("ASIO device"), asioDevice_);
-
     asioSampleRate_ = new QComboBox(audioPage);
     asioSampleRate_->addItem(QStringLiteral("44.1 kHz"), 44100);
     asioSampleRate_->addItem(QStringLiteral("48 kHz"), 48000);
     asioSampleRate_->addItem(QStringLiteral("96 kHz"), 96000);
-    form->addRow(QStringLiteral("Sample rate"), asioSampleRate_);
     asioBufferFrames_ = new QComboBox(audioPage);
     for (const int frames : {64, 128, 256, 512, 1024})
         asioBufferFrames_->addItem(QString::number(frames) + QStringLiteral(" samples"), frames);
+#if !defined(__APPLE__)
+    // ASIO SDK is a proprietary Windows build option; macOS uses CoreAudio/OBS.
+    form->addRow(QStringLiteral("ASIO device"), asioDevice_);
+    form->addRow(QStringLiteral("Sample rate"), asioSampleRate_);
     form->addRow(QStringLiteral("Buffer size"), asioBufferFrames_);
+#endif
     latencyState_ = new QLabel(audioPage);
     latencyState_->setWordWrap(true);
     ui::applyStoredStyle(latencyState_, QStringLiteral("color:#8E8E93;font-size:10px;"));
@@ -541,8 +555,9 @@ void PreferencesDialog::refreshLatencyEstimate() {
                 .arg(mixerMs, 0, 'f', 1)
                 .arg(total, 0, 'f', 1));
     } else {
-        latencyState_->setText(QStringLiteral(
-            "OBS/WASAPI: mixer block 512 frames = ~10.7 ms (+ OS device buffering)"));
+        latencyState_->setText(
+            audioBackendName() +
+            QStringLiteral(": mixer block 512 frames = ~10.7 ms (+ OS device buffering)"));
     }
 }
 
@@ -612,7 +627,7 @@ bool PreferencesDialog::apply() {
     if (backend == QStringLiteral("asio")) {
         const QString asioName = asioDevice_->currentData().toString();
         if (asioName.isEmpty()) {
-            status_->setText(QStringLiteral("No ASIO device selected; using OBS/WASAPI."));
+            status_->setText(QStringLiteral("No ASIO device selected; using ") + audioBackendName() + QStringLiteral("."));
             return false;
         }
         preferences.audio.backend = "asio";
@@ -657,13 +672,13 @@ bool PreferencesDialog::apply() {
         preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
         preferences.audio.monitorInputs = monitorInputs_->isChecked();
         if (!preferences.save()) {
-            status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
+            status_->setText(audioBackendName() + QStringLiteral(" selected, but preferences could not be saved."));
             return false;
         }
         if (render::AudioEngine::instance().switchBackend("obs"))
-            status_->setText(QStringLiteral("WASAPI/OBS active — switched live."));
+            status_->setText(audioBackendName() + QStringLiteral(" active — switched live."));
         else
-            status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
+            status_->setText(audioBackendName() + QStringLiteral(" saved. Restart Rona to activate the backend."));
         return true;
     }
 
@@ -677,13 +692,13 @@ bool PreferencesDialog::apply() {
         preferences.audio.inputDeviceName = inputDevice_->currentText().toStdString();
         preferences.audio.monitorInputs = monitorInputs_->isChecked();
         if (!preferences.save()) {
-            status_->setText(QStringLiteral("WASAPI selected, but preferences could not be saved."));
+            status_->setText(audioBackendName() + QStringLiteral(" selected, but preferences could not be saved."));
             return false;
         }
         if (render::AudioEngine::instance().switchBackend("obs"))
-            status_->setText(QStringLiteral("WASAPI/OBS active — switched live."));
+            status_->setText(audioBackendName() + QStringLiteral(" active — switched live."));
         else
-            status_->setText(QStringLiteral("WASAPI/OBS saved. Restart Rona to activate the backend."));
+            status_->setText(audioBackendName() + QStringLiteral(" saved. Restart Rona to activate the backend."));
         return true;
     }
 
@@ -698,7 +713,7 @@ bool PreferencesDialog::apply() {
     }
 
     if (render::AudioEngine::instance().switchBackend("obs"))
-        status_->setText(QStringLiteral("WASAPI/OBS active — switched live: %1").arg(name));
+        status_->setText(audioBackendName() + QStringLiteral(" active — switched live: %1").arg(name));
     else
         status_->setText(QStringLiteral("Output device saved: %1").arg(name));
     return true;

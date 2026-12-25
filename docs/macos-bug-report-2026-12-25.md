@@ -34,6 +34,10 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-06 | `scripts/package-macos.sh` masih punya pola glob `Rona Helper*.app` (kapital) yang tidak pernah cocok; pola benar `*" Helper"*.app` | Rendah (kebersihan kode) | **Diperbaiki** |
 | BUG-07 | Website source menampilkan frame hitam ~1–3 detik sampai CEF selesai paint pertama setelah ganti project | Rendah (UX) | Sebagian (lazy init di project open; placeholder belum) |
 | BUG-08 | Membuat/trigger MIDI Clip baru di cell tidak berbunyi (playhead tidak jalan): `AudioEngine` idle skip mengabaikan `LayerSynthEngine` | Tinggi | **Diperbaiki** |
+| BUG-09 | Dialog Browse VST di Mac memakai path default Windows `C:/Program Files/Common Files/VST3` dan file-dialog untuk bundle `.vst3` | Sedang | **Diperbaiki** |
+| BUG-10 | `RONA_SMOKE=1` cek source id Windows (`dshow_input`/`wasapi_input_capture`) sehingga camera/audio_in selalu 0 di Mac | Rendah | **Diperbaiki** |
+| BUG-11 | Preferences Mac menampilkan pilihan ASIO dan teks WASAPI; membingungkan karena Mac memakai CoreAudio | Rendah | **Diperbaiki** |
+| BUG-12 | Item sumber `Media (native)` (`rona_media`) tidak muncul di picker Mac | Rendah | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -209,3 +213,35 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
 - **Verifikasi:** trigger layer 0 column 0 pada project autosave → `audio.log` mencatat
   `voices=1 peak=0.179` (sebelumnya `voices=0 peak=0.000`); unit test 6918 assertions / 139
   test cases tetap lulus; project kosong tanpa instrument tetap idle.
+
+## Temuan tambahan pass 2 (25 Des 2026)
+
+- **BUG-09 (VST browse dialog):** tiga dialog browse VST di `main_window.cpp`
+  (`browseCompVstFx`, `browseLayerVstFx`, `browseLayerVstInstrument`) memakai path
+  `C:/Program Files/Common Files/VST3` dan `QFileDialog::getOpenFileName` untuk `.vst3`
+  yang di macOS berupa bundle direktori. Diganti helper `pickVstPluginPath()`: di macOS
+  memakai `QFileDialog::getExistingDirectory` dengan default
+  `~/Library/Audio/Plug-Ins/VST3` (fallback `/Library/Audio/Plug-Ins/VST3`), di Windows
+  tetap alur file+direktori; tooltip/label diperbarui `.vst3 / .vst / .dll`.
+- **BUG-10 (smoke diagnostics):** `main.cpp` mencetak `camera=0 audio_in=0` di Mac karena
+  memeriksa `dshow_input`/`wasapi_input_capture`. Sekarang memakai
+  `platform_sources::kCamera`/`kAudioInput`; hasil `RONA_SMOKE=1` di Mac:
+  `camera=1 audio_in=1`.
+- **BUG-11 (Preferences audio):** combo backend di Mac kini hanya
+  `OBS / CoreAudio (native)`; baris ASIO (device/sample rate/buffer) tidak ditampilkan di
+  Apple; semua status/latency memakai nama platform (`CoreAudio/OBS` di Mac,
+  `WASAPI/OBS` di Windows).
+- **BUG-12 (picker):** `Media (native)` (`rona_media`) ditambahkan ke curated sources macOS
+  agar sama dengan Windows (sebelumnya hanya dipakai internal untuk warp).
+- **Idle dengan layer instrument:** setelah fix BUG-08, project dengan layer instrument
+  tanpa clip aktif terukur ~4.2–5.3% CPU (main) di Mac mini M1 8 GB; masih wajar.
+
+## Status saran prioritas (pass 2)
+
+| Saran | Status |
+|---|---|
+| QA izin Screen Capture/Camera/Mic + MIDI hardware + interactive Website | Sebagian: checklist manual dibuat (`docs/macos-qa-checklist.md`), smoke source id diperbaiki; pengujian perangkat fisik tetap butuh akses hardware |
+| Loading placeholder Website (BUG-07) + ukur idle CPU instrument | Idle CPU terukur ~4–5%; placeholder visual belum diimplementasikan (residual) |
+| CI macOS + notarization/Developer ID + DMG | CI macOS disiapkan di `scripts/ci-macos-workflow.yml` (salin ke `.github/workflows/ci-macos.yml`; push workflow butuh token GitHub dengan scope `workflow`); DMG dibuat otomatis di `package-release-macos.sh`; signing/notarization opsional via `RONA_CODESIGN_IDENTITY` + `RONA_NOTARY_PROFILE` (berlaku bila sertifikat/profile tersedia) |
+| Perluas test Metal 3D (skinning/morph/PBR map) + VST2/crash isolation | Test morph target, skinning, dan PBR map (MR/normal/occlusion/emissive) ditambahkan (6935 assertions / 141 test cases); VST2 nyata & crash isolation belum |
+| Opsional Window Capture (ScreenCaptureKit) + `rona_media` picker | `rona_media` picker selesai; Window Capture ScreenCaptureKit belum |

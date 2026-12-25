@@ -385,10 +385,10 @@ struct CuratedSource {
 
 #if defined(__APPLE__)
 constexpr CuratedSource kCuratedSources[] = {
-    {"Media File", "ffmpeg_source"}, {"Image", "image_source"},
-    {"Text", "rona_text"},           {"Color", "color_source"},
-    {"Website", "browser_source"},   {"Nodes", "rona_nodes"},
-    {"Camera", platform_sources::kCamera},
+    {"Media File", "ffmpeg_source"}, {"Media (native)", "rona_media"},
+    {"Image", "image_source"},       {"Text", "rona_text"},
+    {"Color", "color_source"},       {"Website", "browser_source"},
+    {"Nodes", "rona_nodes"},         {"Camera", platform_sources::kCamera},
     {"Audio Input", platform_sources::kAudioInput},
     {"Screen Capture", platform_sources::kMonitorCapture},
 };
@@ -408,6 +408,34 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Game Capture", "game_capture"},
 };
 #endif
+
+QString defaultVstBrowseDir() {
+#if defined(__APPLE__)
+    const QString userVst3 = QDir::homePath() + "/Library/Audio/Plug-Ins/VST3";
+    if (QDir(userVst3).exists()) return userVst3;
+    if (QDir(QStringLiteral("/Library/Audio/Plug-Ins/VST3")).exists())
+        return QStringLiteral("/Library/Audio/Plug-Ins/VST3");
+    return QDir::homePath();
+#else
+    return QStringLiteral("C:/Program Files/Common Files/VST3");
+#endif
+}
+
+QString pickVstPluginPath(QWidget* parent, const QString& title) {
+#if defined(__APPLE__)
+    // VST3/VST2 bundles on macOS are .vst3/.vst directories; the native directory picker
+    // selects them directly (the old Windows file-dialog fallback pointed at C:/...).
+    return QFileDialog::getExistingDirectory(parent, title, defaultVstBrowseDir());
+#else
+    QString file = QFileDialog::getOpenFileName(
+        parent, title, defaultVstBrowseDir(),
+        QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
+    if (file.isEmpty())
+        file = QFileDialog::getExistingDirectory(parent, QStringLiteral("Select VST3 bundle"),
+                                                 defaultVstBrowseDir());
+    return file;
+#endif
+}
 
 bool sourceIsBrowser(const core::json& source) {
     return source.is_object() && source.value("id", std::string()) == "browser_source";
@@ -2983,7 +3011,7 @@ void MainWindow::buildUi() {
         "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
     compAudioFxVstBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), compPage);
     compAudioFxVstBtn_->setFixedWidth(44);
-    compAudioFxVstBtn_->setToolTip(QStringLiteral("Browse .vst3 or .dll Audio FX plugin"));
+    compAudioFxVstBtn_->setToolTip(QStringLiteral("Browse .vst3 / .vst / .dll Audio FX plugin"));
     compAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), compPage);
     compAudioFxGuiBtn_->setFixedWidth(38);
     compAudioFxGuiBtn_->setToolTip(QStringLiteral("Open the selected VST Audio FX editor"));
@@ -3236,14 +3264,8 @@ void MainWindow::buildUi() {
             fn(comp_.audio_effects, compAudioFxList_->currentRow());
         };
     auto browseCompVstFx = [this]() {
-        QString file = QFileDialog::getOpenFileName(
-            this, QStringLiteral("Load Composition VST Audio Effect"),
-            QStringLiteral("C:/Program Files/Common Files/VST3"),
-            QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
-        if (file.isEmpty())
-            file = QFileDialog::getExistingDirectory(
-                this, QStringLiteral("Select VST3 bundle"),
-                QStringLiteral("C:/Program Files/Common Files/VST3"));
+        const QString file =
+            pickVstPluginPath(this, QStringLiteral("Load Composition VST Audio Effect"));
         if (file.isEmpty()) return;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3445,7 +3467,7 @@ void MainWindow::buildUi() {
         layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2â€¦"), QStringLiteral("browse_vst"));
         layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), layerPanel_);
         layerVstBrowseBtn_->setFixedWidth(44);
-        layerVstBrowseBtn_->setToolTip(QStringLiteral("Browse .vst3 or .dll Instrument plugin"));
+        layerVstBrowseBtn_->setToolTip(QStringLiteral("Browse .vst3 / .vst / .dll Instrument plugin"));
         layerVstGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerVstGuiBtn_->setFixedWidth(38);
         layerVstGuiBtn_->setVisible(false);
@@ -3735,17 +3757,8 @@ void MainWindow::buildUi() {
 
         auto browseLayerVstFx = [this, editLayer]() {
             if (selectedLayer_ < 0) return;
-            QString file = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Load Layer VST Audio Effect"),
-                QStringLiteral("C:/Program Files/Common Files/VST3"),
-                QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
-            // Windows VST3 bundles are directories. If no file was selected, offer the
-            // directory picker as a second step so both .dll and .vst3 formats work.
-            if (file.isEmpty())
-                file = QFileDialog::getExistingDirectory(
-                    this, QStringLiteral("Select VST3 bundle"),
-                    QStringLiteral("C:/Program Files/Common Files/VST3"));
-            if (file.isEmpty()) return;
+            const QString file =
+                pickVstPluginPath(this, QStringLiteral("Load Layer VST Audio Effect"));
             if (file.isEmpty()) return;
             editLayer([&](core::Layer& l) {
                 core::LayerAudioFxSpec fx;
@@ -20416,16 +20429,8 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
 
 void MainWindow::browseLayerVstInstrument(int layer) {
     if (layer < 0) return;
-    QString file = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Load Layer VST Instrument"),
-        QStringLiteral("C:/Program Files/Common Files/VST3"),
-        QStringLiteral("VST Plugins (*.vst3 *.dll);;All files (*)"));
-    // Windows VST3 bundles are directories; the file dialog cannot pick a folder, so offer
-    // the directory picker as a fallback (same flow as VST Audio FX browse).
-    if (file.isEmpty())
-        file = QFileDialog::getExistingDirectory(
-            this, QStringLiteral("Select VST3 bundle"),
-            QStringLiteral("C:/Program Files/Common Files/VST3"));
+    const QString file =
+        pickVstPluginPath(this, QStringLiteral("Load Layer VST Instrument"));
     if (file.isEmpty()) return;
 
     const std::string stdPath = QDir::fromNativeSeparators(file).toStdString();

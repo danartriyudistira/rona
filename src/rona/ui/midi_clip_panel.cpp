@@ -1659,7 +1659,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     topBar->addWidget(midiOutOffsetSpin_);
 
     vstBrowseBtn_ = new QPushButton(QStringLiteral("VST…"), this);
-    vstBrowseBtn_->setToolTip(QStringLiteral("Load a .vst3 or .dll VST Instrument onto this Layer"));
+    vstBrowseBtn_->setToolTip(QStringLiteral("Load a .vst3 / .vst / .dll VST Instrument onto this Layer"));
     topBar->addWidget(vstBrowseBtn_);
 
     vstGuiBtn_ = new QPushButton(QStringLiteral("GUI"), this);
@@ -2542,7 +2542,7 @@ void MidiClipPanel::rebuildInstrumentCombo() {
             QStringLiteral("VST: %1").arg(QString::fromStdString(vp.name)),
             QStringLiteral("vst:") + QString::fromStdString(vp.path));
     }
-    instCombo_->addItem(QStringLiteral("Browse VST3 / VST2 (.vst3 / .dll)…"),
+    instCombo_->addItem(QStringLiteral("Browse VST3 / VST2 (.vst3 / .vst / .dll)…"),
                         QStringLiteral("browse_vst"));
 }
 

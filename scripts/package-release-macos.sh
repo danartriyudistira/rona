@@ -73,11 +73,44 @@ for dir in library media; do
     fi
 done
 
+# Optional notarization (requires a Developer ID signature via RONA_CODESIGN_IDENTITY and
+# a stored notarytool keychain profile via RONA_NOTARY_PROFILE).
+if [ -n "${RONA_NOTARY_PROFILE:-}" ]; then
+    if [ -z "${RONA_CODESIGN_IDENTITY:-}" ] || [ "${RONA_CODESIGN_IDENTITY}" = "-" ]; then
+        echo "warning: RONA_NOTARY_PROFILE set without RONA_CODESIGN_IDENTITY; skipping notarization" >&2
+    else
+        TMP_NOTARIZE="$OUT/.notarize-upload.zip"
+        ditto -c -k --keepParent --norsrc --noextattr --noacl "$STAGE/Rona.app" "$TMP_NOTARIZE"
+        xcrun notarytool submit "$TMP_NOTARIZE" --keychain-profile "$RONA_NOTARY_PROFILE" --wait
+        rm -f "$TMP_NOTARIZE"
+        xcrun stapler staple "$STAGE/Rona.app"
+        echo "Notarized and stapled $STAGE/Rona.app"
+    fi
+fi
+
 # Archive with symlinks and permissions intact.
+rm -f "$ZIP" "$SHA"
 ditto -c -k --keepParent --norsrc --noextattr --noacl "$STAGE" "$ZIP"
 rm -rf "$STAGE"
 
 ( cd "$OUT" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$SHA")" )
 
+# Also build a drag-install DMG (Rona.app + Applications shortcut + license/readme).
+DMG="$OUT/$STAGE_NAME.dmg"
+DMG_SHA="$DMG.sha256"
+DMG_STAGE="$OUT/.dmg-stage"
+rm -rf "$DMG_STAGE" "$DMG" "$DMG_SHA"
+mkdir -p "$DMG_STAGE"
+ditto "$APP" "$DMG_STAGE/Rona.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+for file in LICENSE THIRD_PARTY_NOTICES.md README.md; do
+    [ -f "$ROOT/$file" ] && cp "$ROOT/$file" "$DMG_STAGE/$file"
+done
+hdiutil create -volname "Rona v$VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
+rm -rf "$DMG_STAGE"
+( cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > "$(basename "$DMG_SHA")" )
+
 echo "Packaged $ZIP"
 echo "SHA-256: $(cut -d' ' -f1 "$SHA")"
+echo "Packaged $DMG"
+echo "SHA-256: $(cut -d' ' -f1 "$DMG_SHA")"

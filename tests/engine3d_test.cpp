@@ -168,3 +168,104 @@ TEST_CASE("engine3d loads glTF materials, animations and renders animated meshes
     REQUIRE(animatedRightX > 0.0);
     CHECK(animatedRightX > restX + 5.0);
 }
+
+namespace {
+
+const char* kMorphGltf = R"GLTF({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": "tri", "mesh": 0}], "meshes": [{"name": "tri", "weights": [0.0], "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0, "targets": [{"POSITION": 4}]}]}], "materials": [{"name": "M", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.5, 0.1, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.8}, "unlit": true}], "animations": [{"name": "Morph", "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}], "samplers": [{"input": 5, "output": 6, "interpolation": "LINEAR"}]}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.6, -0.6, 0], "max": [0.6, 0.5, 0]}, {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}, {"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}, {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.5, 0, 0], "max": [0.5, 0, 0]}, {"bufferView": 5, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]}, {"bufferView": 6, "componentType": 5126, "count": 2, "type": "SCALAR"}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 72, "byteLength": 24, "target": 34962}, {"buffer": 0, "byteOffset": 96, "byteLength": 6, "target": 34963}, {"buffer": 0, "byteOffset": 102, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 138, "byteLength": 8, "target": null}, {"buffer": 0, "byteOffset": 146, "byteLength": 8, "target": null}], "buffers": [{"byteLength": 154, "uri": "data:application/octet-stream;base64,mpkZv5qZGb8AAAAAmpkZP5qZGb8AAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAD8AAIA/AAABAAIAAAAAPwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAACAPw=="}]})GLTF";
+const char* kPbrMapsGltf = R"GLTF({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": "tri", "mesh": 0}], "meshes": [{"name": "tri", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}], "materials": [{"name": "PBRMat", "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 0.0, 1.0], "baseColorTexture": {"index": 0}, "metallicFactor": 0.0, "roughnessFactor": 0.5, "metallicRoughnessTexture": {"index": 1}}, "normalTexture": {"index": 2, "scale": 1.0}, "occlusionTexture": {"index": 3, "strength": 1.0}, "emissiveFactor": [1.0, 1.0, 1.0], "emissiveTexture": {"index": 4}}], "textures": [{"source": 0, "sampler": 0}, {"source": 1, "sampler": 0}, {"source": 2, "sampler": 0}, {"source": 3, "sampler": 0}, {"source": 4, "sampler": 0}], "samplers": [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}], "images": [{"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGP4DwUMMAYAj4IP8TylVlEAAAAASUVORK5CYII="}, {"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP438DwH4QZYAwAWsoJ+e+uaqEAAAAASUVORK5CYII="}, {"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGNoaPj/H4QZYAwAZ9IL+XOQc0UAAAAASUVORK5CYII="}, {"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGP4DwUMMAYAj4IP8TylVlEAAAAASUVORK5CYII="}, {"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII="}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.7, -0.7, 0], "max": [0.7, 0.7, 0]}, {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}, {"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 72, "byteLength": 24, "target": 34962}, {"buffer": 0, "byteOffset": 96, "byteLength": 6, "target": 34963}], "buffers": [{"byteLength": 102, "uri": "data:application/octet-stream;base64,MzMzvzMzM78AAAAAMzMzPzMzM78AAAAAAAAAADMzMz8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAD8AAIA/AAABAAIA"}]})GLTF";
+const char* kSkinGltf = R"GLTF({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}], "nodes": [{"name": "meshNode", "mesh": 0, "skin": 0}, {"name": "joint", "translation": [0, 0, 0]}], "meshes": [{"name": "tri", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "JOINTS_0": 4, "WEIGHTS_0": 5}, "indices": 3, "material": 0}]}], "skins": [{"joints": [1], "inverseBindMatrices": 6, "skeleton": 1}], "materials": [{"name": "S", "pbrMetallicRoughness": {"baseColorFactor": [0.2, 0.8, 0.3, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.8}, "unlit": true}], "animations": [{"name": "MoveJoint", "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}], "samplers": [{"input": 7, "output": 8, "interpolation": "LINEAR"}]}], "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [-0.7, -0.7, 0], "max": [0.7, 0.7, 0]}, {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}, {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}, {"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}, {"bufferView": 4, "componentType": 5121, "count": 3, "type": "VEC4"}, {"bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC4"}, {"bufferView": 6, "componentType": 5126, "count": 1, "type": "MAT4"}, {"bufferView": 7, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]}, {"bufferView": 8, "componentType": 5126, "count": 2, "type": "VEC3"}], "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 36, "byteLength": 36, "target": 34962}, {"buffer": 0, "byteOffset": 72, "byteLength": 24, "target": 34962}, {"buffer": 0, "byteOffset": 96, "byteLength": 6, "target": 34963}, {"buffer": 0, "byteOffset": 102, "byteLength": 12, "target": 34962}, {"buffer": 0, "byteOffset": 114, "byteLength": 48, "target": 34962}, {"buffer": 0, "byteOffset": 162, "byteLength": 64}, {"buffer": 0, "byteOffset": 226, "byteLength": 8}, {"buffer": 0, "byteOffset": 234, "byteLength": 24}], "buffers": [{"byteLength": 258, "uri": "data:application/octet-stream;base64,MzMzvzMzM78AAAAAMzMzPzMzM78AAAAAAAAAADMzMz8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAD8AAIA/AAABAAIAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAPwAAAAAAAAAA"}]})GLTF";
+
+std::filesystem::path writeTempGltf(const char* name, const char* text) {
+    const auto path = std::filesystem::temp_directory_path() / name;
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    return path;
+}
+
+struct TempFiles {
+    std::vector<std::filesystem::path> paths;
+    ~TempFiles() {
+        std::error_code ec;
+        for (const auto& p : paths) std::filesystem::remove(p, ec);
+    }
+};
+
+} // namespace
+
+TEST_CASE("engine3d renders glTF morph target weights and skinning animations") {
+    TempFiles temp;
+    const std::string morphPath =
+        (temp.paths.push_back(writeTempGltf("rona_engine3d_morph_test.gltf", kMorphGltf)),
+         temp.paths.back().string());
+    const std::string skinPath =
+        (temp.paths.push_back(writeTempGltf("rona_engine3d_skin_test.gltf", kSkinGltf)),
+         temp.paths.back().string());
+
+    auto renderCentroid = [](const std::string& path, int animationIndex, double time,
+                             double& outX) {
+        RenderRequest req;
+        req.width = 256;
+        req.height = 256;
+        req.ambient = 1.0f;
+        req.exposure = 1.0f;
+        req.camera.position[2] = 2.2f;
+        GeometryDesc geo;
+        geo.mesh.shape = MeshShape::Gltf;
+        geo.mesh.assetPath = path;
+        geo.mesh.animationIndex = animationIndex;
+        geo.useAssetMaterial = true;
+        req.geometries.push_back(geo);
+        req.time = time;
+        std::vector<uint8_t> bgra;
+        int w = 0, h = 0;
+        if (!render(req, bgra, w, h)) return false;
+        outX = centroidX(bgra, w, h);
+        return outX > 0.0;
+    };
+
+    double restX = 0.0, morphX = 0.0;
+    REQUIRE(renderCentroid(morphPath, -1, 0.0, restX));
+    REQUIRE(renderCentroid(morphPath, 0, 0.5, morphX));
+    CHECK(morphX > restX + 5.0); // morph weights move the mesh to the right
+
+    double skinRestX = 0.0, skinAnimX = 0.0;
+    REQUIRE(renderCentroid(skinPath, -1, 0.0, skinRestX));
+    REQUIRE(renderCentroid(skinPath, 0, 0.5, skinAnimX));
+    CHECK(skinAnimX > skinRestX + 5.0); // joint translation skins vertices right
+}
+
+TEST_CASE("engine3d samples glTF PBR map slots (MR, normal, occlusion, emissive)") {
+    TempFiles temp;
+    temp.paths.push_back(writeTempGltf("rona_engine3d_pbr_maps_test.gltf", kPbrMapsGltf));
+    const std::string path = temp.paths.back().string();
+
+    GltfMaterialInfo info;
+    REQUIRE(queryGltfMaterialInfo(path, 0, 0, info));
+    CHECK(info.hasBaseColorTexture);
+    CHECK(info.hasMetallicRoughnessTexture);
+    CHECK(info.hasNormalTexture);
+    CHECK(info.hasOcclusionTexture);
+    CHECK(info.hasEmissiveTexture);
+
+    RenderRequest req;
+    req.width = 256;
+    req.height = 256;
+    req.ambient = 0.0f; // emit only: emissive red with a black base color
+    req.exposure = 1.0f;
+    req.camera.position[2] = 2.2f;
+    GeometryDesc geo;
+    geo.mesh.shape = MeshShape::Gltf;
+    geo.mesh.assetPath = path;
+    geo.useAssetMaterial = true;
+    req.geometries.push_back(geo);
+
+    std::vector<uint8_t> bgra;
+    int w = 0, h = 0;
+    REQUIRE(render(req, bgra, w, h));
+    const size_t mid = (static_cast<size_t>(h / 2) * w + w / 2) * 4;
+    CHECK(bgra[mid + 3] == 255);
+    CHECK(bgra[mid + 2] > 200); // red emissive texture
+    CHECK(bgra[mid + 1] < 30);
+    CHECK(bgra[mid] < 30);
+    shutdown();
+}

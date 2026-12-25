@@ -318,3 +318,22 @@ Dependencies are staged under `vendor/` (git-ignored):
   render normally, so MIDI clips, VST instruments, live MIDI input and playheads work.
 - Verified with the autosave project (Bassline + Drum Groove MIDI clips): after triggering
   layer 0 column 0, `audio.log` reports `voices=1 peak=0.179` (previously `voices=0 peak=0.000`).
+
+### Follow-up pass 2 (bug hunt + priority items)
+
+- VST browse dialogs use a platform picker on macOS (`pickVstPluginPath`, default
+  `~/Library/Audio/Plug-Ins/VST3` directory selection for `.vst3`/`.vst` bundles).
+- Preferences audio page shows `OBS / CoreAudio (native)` on macOS and hides Windows ASIO
+  rows; status/latency strings use `CoreAudio/OBS`.
+- `RONA_SMOKE=1` now reports `camera=1 audio_in=1` on macOS via platform source ids;
+  curated picker includes `Media (native)` (`rona_media`).
+- Metal 3D tests cover glTF morph-target weights, skinning joint animation, and
+  metallic-roughness/normal/occlusion/emissive map slots in addition to the primitive and
+  translation animation tests (6935 assertions / 141 test cases).
+- `package-macos.sh` supports optional `RONA_CODESIGN_IDENTITY` (hardened runtime signing);
+  `package-release-macos.sh` supports optional `RONA_NOTARY_PROFILE` (notarytool + stapler)
+  and produces both ZIP and drag-install `.dmg` (with Applications symlink + docs).
+- `scripts/ci-macos-workflow.yml` menyiapkan workflow GitHub Actions macOS (bootstrap +
+  Debug build `--no-obs` + unit tests + CTest); salin ke `.github/workflows/ci-macos.yml`
+  saat token GitHub memiliki scope `workflow`.
+- Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
