@@ -8428,12 +8428,14 @@ void MainWindow::updateVirtualInput() {
 core::TransformRect MainWindow::clipTransformRectFor(const core::Clip& clip) {
     float sourceW = static_cast<float>(comp_.width);
     float sourceH = static_cast<float>(comp_.height);
+#if defined(RONA_HAVE_OBS)
     if (void* live = render::acquireSource(clip.id, false)) {
         auto* source = static_cast<obs_source_t*>(live);
         sourceW = static_cast<float>(obs_source_get_width(source));
         sourceH = static_cast<float>(obs_source_get_height(source));
         obs_source_release(source);
     }
+#endif
     if (sourceW <= 0.0f) sourceW = static_cast<float>(comp_.width);
     if (sourceH <= 0.0f) sourceH = static_cast<float>(comp_.height);
     return core::clipItemRect(clip, static_cast<float>(comp_.width),
@@ -8448,12 +8450,14 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
 
     float sourceW = compW;
     float sourceH = compH;
+#if defined(RONA_HAVE_OBS)
     if (void* live = render::acquireSource(clipId, false)) {
         auto* source = static_cast<obs_source_t*>(live);
         sourceW = static_cast<float>(obs_source_get_width(source));
         sourceH = static_cast<float>(obs_source_get_height(source));
         obs_source_release(source);
     }
+#endif
 
     const float posX = (rect.cx - compW * 0.5f) / compW * 100.0f;
     const float posY = (rect.cy - compH * 0.5f) / compH * 100.0f;

@@ -3858,8 +3858,12 @@ void queueSilenceClip(uint64_t clipId) {
 }
 
 bool compositionCanvasIdle() {
+#if defined(RONA_HAVE_OBS)
     CompositionStub* ctx = primaryContext();
     return ctx && ctx->canvasFrameValid && ctx->canvasIdleCached && ctx->canvasOutput != nullptr;
+#else
+    return false;
+#endif
 }
 
 void* renderCanvasTexture(CanvasKind kind, int previewWidth) {

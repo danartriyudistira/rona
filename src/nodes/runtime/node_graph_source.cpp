@@ -5252,6 +5252,7 @@ bool renderScene3DPreview(const core::CompiledGraph&, uint64_t, double, double, 
 void setNodeGraphClipTransform(void*, float, float, float, float, float, float, float) {}
 void setNodeGraphClipMidi(void*, const core::MidiClipData&) {}
 void setNodeGraphAudioLevels(void*, float, float, bool) {}
+void releaseNodeGraphPreviewFeeds() {}
 } // namespace rona::render
 #endif
 

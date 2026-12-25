@@ -38,6 +38,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-10 | `RONA_SMOKE=1` cek source id Windows (`dshow_input`/`wasapi_input_capture`) sehingga camera/audio_in selalu 0 di Mac | Rendah | **Diperbaiki** |
 | BUG-11 | Preferences Mac menampilkan pilihan ASIO dan teks WASAPI; membingungkan karena Mac memakai CoreAudio | Rendah | **Diperbaiki** |
 | BUG-12 | Item sumber `Media (native)` (`rona_media`) tidak muncul di picker Mac | Rendah | **Diperbaiki** |
+| BUG-13 | Build `--no-obs` (dipakai CI `macos-core`) gagal: `compositionCanvasIdle()` tanpa guard `RONA_HAVE_OBS` | Sedang (CI/build) | **Diperbaiki** |
+| BUG-14 | Build `--no-obs` gagal lebih lanjut: `spout_sender.mm` include `graphics/graphics.h` tanpa guard, `main_window.cpp` memakai `obs_source_t` tanpa guard, stub `releaseNodeGraphPreviewFeeds()` hilang | Sedang (CI/build) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -245,3 +247,38 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
 | CI macOS + notarization/Developer ID + DMG | CI macOS disiapkan di `scripts/ci-macos-workflow.yml` (salin ke `.github/workflows/ci-macos.yml`; push workflow butuh token GitHub dengan scope `workflow`); DMG dibuat otomatis di `package-release-macos.sh`; signing/notarization opsional via `RONA_CODESIGN_IDENTITY` + `RONA_NOTARY_PROFILE` (berlaku bila sertifikat/profile tersedia) |
 | Perluas test Metal 3D (skinning/morph/PBR map) + VST2/crash isolation | Test morph target, skinning, dan PBR map (MR/normal/occlusion/emissive) ditambahkan (6935 assertions / 141 test cases); VST2 nyata & crash isolation belum |
 | Opsional Window Capture (ScreenCaptureKit) + `rona_media` picker | `rona_media` picker selesai; Window Capture ScreenCaptureKit belum |
+
+
+## Pass 3 — stabilitas build & regresi Metal (25 Des 2026, `816f27b`)
+
+- **BUG-13 (`compositionCanvasIdle` tanpa guard OBS):** fungsi di
+  `src/rona/engine/composition_source.cpp` memanggil `primaryContext()`/`CompositionStub`
+  yang hanya ada saat `RONA_HAVE_OBS`; build `--no-obs` (job CI `macos-core`) gagal
+  kompilasi. Ditambahkan guard `#if defined(RONA_HAVE_OBS)` + `return false` fallback.
+- **BUG-14 (sisa guard `--no-obs`):**
+  - `src/rona/platform/spout_sender.mm`: `#include <graphics/graphics.h>` dan jalur
+    Syphon/OBS kini di-guard `RONA_HAVE_OBS && RONA_HAVE_SYPHON`; build tanpa OBS
+    melaporkan `supported=false` dan `send()` mengembalikan `false`.
+  - `src/rona/ui/main_window.cpp`: `clipTransformRectFor()` dan `writeTransform()` memakai
+    `acquireSource`/`obs_source_get_width` tanpa guard; sekarang di-guard `RONA_HAVE_OBS`
+    (fallback ukuran komposisi).
+  - `src/nodes/runtime/node_graph_source.cpp`: ditambahkan stub
+    `releaseNodeGraphPreviewFeeds()` di cabang `#else` sehingga `node_editor_window.cpp`
+    tetap link saat OBS OFF.
+  - Hasil: `RONA_BUILD_DIR=/tmp/rona-noobs ./scripts/build-macos.sh Debug --no-obs` dan
+    `cmake --build /tmp/rona-noobs --target rona` sukses; `rona-tests` (OBS ON & OFF) lulus.
+- **Regresi Metal 3D:** ditambahkan test
+  `engine3d stays stable across combined MSAA, shadows, environment and target churn`
+  (8 direct light + shadow directional/spot, skybox/IBL, MSAA 4x, 3 tone-map, 12 ukuran
+  target untuk eviction cache, `shutdown()` lalu render ulang) — 64 assertion.
+- **Verifikasi:** `rona-tests` **7401 assertions / 152 test cases** lulus; `ctest` 2/2;
+  UBSan (`-fsanitize=undefined`) bersih untuk seluruh suite; build Debug/Release macOS
+  sukses; smoke `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`; semua project
+  `library/projects/*.rona` + `Project/Rona Demo.rona` dibuka via MCP dan di-trigger tanpa
+  error/crash.
+- **Performa terukur (Mac mini M1 8 GB):** Metal 3D 640×360 + 9 geometri + shadow + MSAA
+  + IBL ~1.68 ms/frame; idle app terpaket ~3.7–4.4% CPU (RSS ~238 MB); playback demo
+  ~51–60% CPU / ~550 MB (dekode libavcodec/swscale); tidak ada pertumbuhan RSS berarti
+  dalam 40 detik playback (`rona-complete-av-demo`).
+- **Residual:** BUG-07 placeholder Website belum; VST2 nyata/crash isolation plugin,
+  QA hardware TCC/MIDI/multi-monitor, dan Window Capture ScreenCaptureKit belum.

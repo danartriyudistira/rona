@@ -497,3 +497,134 @@ TEST_CASE("engine3d environment background, IBL, tone mapping and MSAA") {
     CHECK(meanLuma(iblOut, w, h) > 8.0);
     shutdown();
 }
+
+TEST_CASE("engine3d stays stable across combined MSAA, shadows, environment and target churn") {
+    constexpr int kEnvW = 32;
+    constexpr int kEnvH = 16;
+    std::vector<uint8_t> envPixels(static_cast<size_t>(kEnvW) * kEnvH * 4);
+    for (int y = 0; y < kEnvH; ++y) {
+        for (int x = 0; x < kEnvW; ++x) {
+            const size_t i = (static_cast<size_t>(y) * kEnvW + x) * 4;
+            envPixels[i] = 210;      // B
+            envPixels[i + 1] = 150;  // G
+            envPixels[i + 2] = 90;   // R
+            envPixels[i + 3] = 255;
+        }
+    }
+
+    RenderRequest req;
+    req.width = 200;
+    req.height = 120;
+    req.ambient = 0.15f;
+    req.exposure = 1.0f;
+    req.camera.position[2] = 4.0f;
+    req.environment.width = kEnvW;
+    req.environment.height = kEnvH;
+    req.environment.bgra = envPixels.data();
+    req.environment.stride = kEnvW * 4;
+    req.environmentBackground = true;
+    req.msaa = true;
+    req.shadows = true;
+
+    LightDesc sun;
+    sun.type = LightType::Directional;
+    sun.direction[0] = -0.4f;
+    sun.direction[1] = -1.0f;
+    sun.direction[2] = -0.3f;
+    sun.intensity = 1.6f;
+    sun.castShadow = true;
+    req.lights.push_back(sun);
+
+    LightDesc spot;
+    spot.type = LightType::Spot;
+    spot.position[0] = 1.0f;
+    spot.position[1] = 2.0f;
+    spot.position[2] = 2.0f;
+    spot.direction[0] = -0.5f;
+    spot.direction[1] = -1.0f;
+    spot.direction[2] = -0.5f;
+    spot.intensity = 6.0f;
+    spot.range = 12.0f;
+    spot.coneInnerDeg = 15.0f;
+    spot.coneOuterDeg = 30.0f;
+    spot.castShadow = true;
+    req.lights.push_back(spot);
+
+    // Fill the remaining shader light slots (8 direct lights total).
+    for (int i = 0; i < 6; ++i) {
+        LightDesc extra;
+        extra.type = (i % 2 == 0) ? LightType::Point : LightType::Directional;
+        extra.direction[0] = static_cast<float>(i) * 0.2f - 0.5f;
+        extra.direction[1] = -1.0f;
+        extra.position[0] = static_cast<float>(i) - 2.5f;
+        extra.position[1] = 1.5f;
+        extra.position[2] = 1.5f;
+        extra.intensity = 0.8f;
+        extra.range = 8.0f;
+        req.lights.push_back(extra);
+    }
+
+    GeometryDesc sphere;
+    sphere.mesh.shape = MeshShape::Sphere;
+    sphere.position[0] = -0.8f;
+    req.geometries.push_back(sphere);
+    GeometryDesc cone;
+    cone.mesh.shape = MeshShape::Cone;
+    cone.position[0] = 0.8f;
+    cone.rotationDeg[1] = 30.0f;
+    req.geometries.push_back(cone);
+    GeometryDesc grid;
+    grid.mesh.shape = MeshShape::Grid;
+    grid.position[1] = -1.0f;
+    grid.rotationDeg[0] = 90.0f;
+    grid.scaleXYZ[0] = 3.0f;
+    grid.scaleXYZ[1] = 2.0f;
+    grid.scaleXYZ[2] = 2.0f;
+    req.geometries.push_back(grid);
+
+    int w = 0, h = 0;
+    std::vector<uint8_t> first;
+    REQUIRE(render(req, first, w, h));
+    CHECK(w == 200);
+    CHECK(h == 120);
+    CHECK(countVisible(first, w, h) > static_cast<size_t>(w) * h / 2);
+    const double firstLuma = meanLuma(first, w, h);
+    CHECK(firstLuma > 5.0);
+
+    // All tone-map modes render without failing the MSAA + shadow + IBL combination.
+    for (int mode = 1; mode <= 2; ++mode) {
+        req.toneMap = mode;
+        std::vector<uint8_t> out;
+        int ow = 0, oh = 0;
+        REQUIRE(render(req, out, ow, oh));
+        CHECK(ow == req.width);
+        CHECK(oh == req.height);
+        CHECK(countVisible(out, ow, oh) > 0);
+    }
+    req.toneMap = 0;
+
+    // More distinct target sizes than the 8-entry render-target cache exercises eviction.
+    for (int i = 0; i < 12; ++i) {
+        req.width = 96 + i * 19;
+        req.height = 64 + i * 13;
+        req.geometries[0].rotationDeg[1] = static_cast<float>(i * 17);
+        std::vector<uint8_t> out;
+        int ow = 0, oh = 0;
+        REQUIRE(render(req, out, ow, oh));
+        CHECK(ow == req.width);
+        CHECK(oh == req.height);
+        CHECK(countVisible(out, ow, oh) > 0);
+    }
+
+    // Shutting the standalone engine down and rendering again must re-create device
+    // resources (pipelines, targets, glTF/cache state) cleanly on the same process.
+    shutdown();
+    req.width = 200;
+    req.height = 120;
+    req.geometries[0].rotationDeg[1] = 0.0f;
+    std::vector<uint8_t> again;
+    REQUIRE(render(req, again, w, h));
+    CHECK(countVisible(again, w, h) > static_cast<size_t>(w) * h / 2);
+    CHECK(std::fabs(meanLuma(again, w, h) - firstLuma) < 2.0);
+    shutdown();
+}

@@ -340,30 +340,41 @@ Dependencies are staged under `vendor/` (git-ignored):
   saat token GitHub memiliki scope `workflow`.
 - Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
 
-### Sinkronisasi perubahan Windows (25 Des 2026, `4a2727a`)
+### Sinkronisasi perubahan Windows (25 Des 2026, `07fbaf1`)
 
-Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`4a222ab`):
+Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`07fbaf1`):
 rencana sprint v0.2 (`docs/rencana-jangka-pendek.md`), video looping memakai decoder native
 yang digerakkan engine (`usesEngineLoopVideo` — mencegah drift loop audio/video), satu
 launcher `run-rona.cmd` di root (menghapus `run-rona.sh`), node native **Audio Spectrum
-Analyzer** + output FM (`src/media/audio_spectrum.*`), clip media/MIDI menjadi canonical
-node graph dengan instrumen clip, hardening routing ClipGraph, fix race cleanup
-`AudioEngine`, benchmark proyek ClipGraph v3 + pengurangan salinan snapshot undo
-(`7139540`), serta menu sel: **Video Source** diprioritaskan dan semua parameter video
-source diekspos (`7514efa`), sinkronisasi Preview & Clip Panel dengan sel yang dipilih
-(`e7064ee`), penyatuan Solid/Gradient/Checker menjadi satu modul **color_field**
+Analyzer** + FM (`src/media/audio_spectrum.*`), clip media/MIDI menjadi canonical node
+graph dengan instrumen clip, hardening routing ClipGraph, fix race cleanup `AudioEngine`,
+benchmark proyek ClipGraph v3 + pengurangan salinan snapshot undo (`7139540`), menu sel
+**Video Source** diprioritaskan + semua parameter video source diekspos (`7514efa`), 3D
+**Track A/B** — primitif cone/capsule/disc/grid + non-uniform scale, instancing, shadow
+map PCF 1024², environment/IBL + skybox, ACES/Reinhard/linear tone mapping, MSAA 4x
+(`1bc18cc`, Metal backend ikut diperbarui), undo snapshot **structural sharing** +
+anggaran RAM adaptif 64 MB / 40 langkah (`816f27b`), sinkronisasi Preview & Clip Panel
+dengan sel terpilih (`e7064ee`), penyatuan Solid/Gradient/Checker menjadi **color_field**
 (`996050b`), penghapusan entri sumber duplikat Color/Text + default node graph ke
 `color_field` (`b156123`), dan penyederhanaan menu sumber: AUDIO VISUAL disembunyikan
-sementara, **New Node** dipindah ke Video Source, "New MIDI Clip (DAW)" → **MIDI Source**,
-"Add source" → **Add device** (`4a222ab`).
+sementara, **New Node** di Video Source, "New MIDI Clip (DAW)" → **MIDI Source**,
+"Add source" → **Add device** (`4a222ab`), serta **Scene Viewport interaktif** +
+editor kamera/light 3D di Node Editor (`07fbaf1`).
 
 Verifikasi di macOS:
 
 - Tidak ada `#ifdef`/API Windows-only baru di diff; seluruh perubahan kompilasi dengan
   Clang/Qt 6.11.1 macOS.
-- `./scripts/build-macos.sh Debug` sukses; `./scripts/test-macos.sh` lulus **7265 assertions
-  / 147 test cases** (termasuk test baru ClipGraph canonical, spectrum tap, playback loop);
+- `./scripts/build-macos.sh Debug` sukses; `./scripts/test-macos.sh` lulus **7401 assertions
+  / 152 test cases** (termasuk test baru ClipGraph canonical, spectrum tap, playback loop,
+  3D primitif/shadow/IBL/MSAA, dan kombinasi MSAA+shadow+environment+tone-map+target-churn);
   `ctest` 2/2; `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- **UBSan:** build `--no-obs` dengan `-fsanitize=undefined -fno-sanitize-recover=undefined`
+  menjalankan seluruh suite tanpa runtime error.
+- **Performa (Mac mini M1 8 GB):** 3D Metal 640×360, 9 geometri, shadow+MSAA+IBL ~1.68
+  ms/frame; idle app terpaket ~3.7–4.4% CPU (RSS ~238 MB, 0 helper CEF); playback
+  `Rona Demo.rona` ~51–60% CPU / ~550 MB RSS (dekode FFmpeg-heavy); semua project
+  `library/projects` + demo terbuka, trigger kolom, tanpa error/crash.
 - **Perbaikan skrip macOS:** `scripts/test-macos.sh` kini memilih Qt tertinggi
   (`sort -V | tail -1`) sama seperti `build-macos.sh`/`package-macos.sh`; sebelumnya
   `head -1` bisa memakai tree Qt lama (6.8.3) saat masih ada di `vendor/qt`.

@@ -9,7 +9,9 @@
 #import <Metal/Metal.h>
 #import <Syphon/SyphonMetalServer.h>
 
+#if defined(RONA_HAVE_OBS) && defined(RONA_HAVE_SYPHON)
 #include <graphics/graphics.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,7 +40,7 @@ SpoutSender& SpoutSender::instance() {
 }
 
 bool SpoutSender::supported() {
-#if defined(RONA_HAVE_SYPHON)
+#if defined(RONA_HAVE_OBS) && defined(RONA_HAVE_SYPHON)
     return NSClassFromString(@"SyphonMetalServer") != nil;
 #else
     return false;
@@ -64,7 +66,7 @@ void SpoutSender::configure(bool enabled, const std::string& name) {
         trimmed = trimmed.substr(first, last - first + 1);
     }
     requestedName_ = trimmed.empty() ? std::string("Rona Output") : std::move(trimmed);
-#if defined(RONA_HAVE_SYPHON)
+#if defined(RONA_HAVE_OBS) && defined(RONA_HAVE_SYPHON)
     if (!enabled_) {
         // Disabling while the composition is idle never reaches send(): retire the Syphon
         // server here so receivers see it disappear immediately.
@@ -102,7 +104,7 @@ void SpoutSender::stop() {
 
 bool SpoutSender::send(gs_texture_t* texture, int width, int height) {
     std::lock_guard<std::mutex> lock(mutex_);
-#if defined(RONA_HAVE_SYPHON)
+#if defined(RONA_HAVE_OBS) && defined(RONA_HAVE_SYPHON)
     if (!enabled_) {
         closeLocked();
         return false;
@@ -193,7 +195,7 @@ bool SpoutSender::send(gs_texture_t* texture, int width, int height) {
 }
 
 void SpoutSender::closeLocked() {
-#if defined(RONA_HAVE_SYPHON)
+#if defined(RONA_HAVE_OBS) && defined(RONA_HAVE_SYPHON)
     if (impl_ && impl_->open) {
         [impl_->server stop];
         impl_->server = nil;
