@@ -229,6 +229,15 @@ hover/selected** nonaktif.
 Semua opsi disimpan sebagai preferensi global Node Editor (`QSettings`), bukan di file
 `.rona`, dan tidak memicu rebuild/source update graph.
 
+### Audio Analyzer Node (spectrum visualizer)
+
+Node **Audio Analyzer** (kategori Visual Source) menampilkan spectrum master audio secara
+real-time: style `bars`, `octave`, `line`, atau `radial`; jumlah band 8-96; rentang
+frekuensi log dan dB; smoothing; peak hold; LED bars; mirror; gradasi warna
+`prism/classic/orangered/rainbow/steelblue/custom`; serta background transparan untuk
+overlay. Implementasinya native PFFFT + telemetry lock-free (tanpa CEF/JavaScript runtime),
+jadi ringan dan tidak mengganggu audio thread. Detail teknis: `docs/audio-analyzer.md`.
+
 ### Container Node (sub-graph / nested Container COMP)
 
 Node **Container** (kategori Utility) menyimpan graph node & wire internal di dalam satu

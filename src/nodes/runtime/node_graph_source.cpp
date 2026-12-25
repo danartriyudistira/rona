@@ -31,6 +31,7 @@
 #include <QImageReader>
 #include <QFileInfo>
 #include <QLinearGradient>
+#include <QRadialGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTransform>
@@ -62,6 +63,7 @@ extern "C" {
 #include "nodes/modules/visual/source/particle_morph.h"
 #include "nodes/modules/visual/source/hypercube.h"
 #include "nodes/modules/visual/source/typography.h"
+#include "media/audio_spectrum.h"
 
 namespace rona::render {
 namespace {
@@ -635,6 +637,14 @@ struct VisualPlanStep {
     uint8_t cacheable = 0;
 };
 
+struct SpectrumNodeState {
+    uint32_t nodeId = 0;
+    int bandCount = 0;
+    std::array<float, 96> levels{};
+    std::array<float, 96> peaks{};
+    double lastTime = -1.0;
+};
+
 struct Visual3DNodeState {
     bool meshValid = false;
     rona::engine3d::MeshDesc mesh{};
@@ -684,6 +694,7 @@ struct VisualRenderPool {
     std::vector<QPointF> pointScratch;
     std::vector<ParticleState> particleStates;
     std::vector<Visual3DNodeState> threeD;
+    std::vector<SpectrumNodeState> spectrumStates;
     std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
     uint8_t pureVectorFinal = 0;
 };
@@ -725,6 +736,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     }
     if (pool.threeD.size() != n) pool.threeD.resize(n);
     for (Visual3DNodeState& st : pool.threeD) st = Visual3DNodeState{};
+    if (pool.spectrumStates.size() != n) pool.spectrumStates.resize(n);
 
     if (pool.planVersion != graphVersion || pool.nodeSpecs.size() != n ||
         pool.planPreviewAll != previewBit) {
@@ -942,6 +954,94 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         step.inputs = inIt != compiled.inputs.end() ? &inIt->second : nullptr;
         pool.planSteps.push_back(step);
     }
+}
+
+struct SpectrumColorStop {
+    float pos = 0.0f;
+    QColor color;
+};
+
+QColor spectrumLerpColor(const QColor& a, const QColor& b, float t) {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    return QColor(static_cast<int>(std::lround(a.red() + (b.red() - a.red()) * u)),
+                  static_cast<int>(std::lround(a.green() + (b.green() - a.green()) * u)),
+                  static_cast<int>(std::lround(a.blue() + (b.blue() - a.blue()) * u)),
+                  static_cast<int>(std::lround(a.alpha() + (b.alpha() - a.alpha()) * u)));
+}
+
+int buildSpectrumStops(const QString& gradient, const QColor& customA, const QColor& customB,
+                       std::array<SpectrumColorStop, 8>& stops) {
+    auto set = [&](std::initializer_list<SpectrumColorStop> list) {
+        int count = 0;
+        for (const SpectrumColorStop& stop : list) {
+            if (count < static_cast<int>(stops.size())) stops[static_cast<size_t>(count++)] = stop;
+        }
+        return count;
+    };
+    if (gradient == QStringLiteral("custom"))
+        return set({{0.0f, customA}, {1.0f, customB}});
+    if (gradient == QStringLiteral("classic"))
+        return set({{0.0f, QColor("#FF3B30")}, {0.22f, QColor("#FF9F0A")},
+                    {0.45f, QColor("#FFE66B")}, {0.68f, QColor("#30D158")},
+                    {0.86f, QColor("#5CE1FF")}, {1.0f, QColor("#FFFFFF")}});
+    if (gradient == QStringLiteral("orangered"))
+        return set({{0.0f, QColor("#7A0B0B")}, {0.30f, QColor("#FF3B30")},
+                    {0.58f, QColor("#FF9F0A")}, {0.82f, QColor("#FFD23D")},
+                    {1.0f, QColor("#FFF6D5")}});
+    if (gradient == QStringLiteral("rainbow"))
+        return set({{0.0f, QColor("#FF3B30")}, {0.17f, QColor("#FF9F0A")},
+                    {0.34f, QColor("#FFE66B")}, {0.50f, QColor("#30D158")},
+                    {0.67f, QColor("#00C7FF")}, {0.83f, QColor("#5E5CE6")},
+                    {1.0f, QColor("#BF5AF2")}});
+    if (gradient == QStringLiteral("steelblue"))
+        return set({{0.0f, QColor("#0B1E33")}, {0.30f, QColor("#2E5C8A")},
+                    {0.60f, QColor("#6EA8FF")}, {0.84f, QColor("#BFE4FF")},
+                    {1.0f, QColor("#FFFFFF")}});
+    // "prism" (default): audioMotion-like pink -> violet -> cyan -> mint -> cream.
+    return set({{0.0f, QColor("#FF2E93")}, {0.24f, QColor("#B18CFF")},
+                {0.48f, QColor("#5CE1FF")}, {0.72f, QColor("#80FFD2")},
+                {1.0f, QColor("#FFF6A8")}});
+}
+
+QColor spectrumColorAt(const std::array<SpectrumColorStop, 8>& stops, int count, float t) {
+    if (count <= 0) return QColor("#80FFD2");
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    if (u <= stops[0].pos) return stops[0].color;
+    for (int i = 1; i < count; ++i) {
+        if (u <= stops[static_cast<size_t>(i)].pos) {
+            const SpectrumColorStop& a = stops[static_cast<size_t>(i - 1)];
+            const SpectrumColorStop& b = stops[static_cast<size_t>(i)];
+            const float span = std::max(1e-5f, b.pos - a.pos);
+            return spectrumLerpColor(a.color, b.color, (u - a.pos) / span);
+        }
+    }
+    return stops[static_cast<size_t>(count - 1)].color;
+}
+
+float averageSpectrumBandDb(const std::array<float, media::SpectrumTap::kBandCount>& raw,
+                            float f0, float f1) {
+    constexpr float kMin = media::SpectrumTap::kMinHz;
+    constexpr float kMax = media::SpectrumTap::kMaxHz;
+    constexpr int kCount = media::SpectrumTap::kBandCount;
+    const float logSpan = std::log(kMax / kMin);
+    auto indexFor = [&](float hz) {
+        const float clamped = std::clamp(hz, kMin, kMax);
+        return std::clamp(std::log(clamped / kMin) / logSpan * kCount, 0.0f,
+                          static_cast<float>(kCount - 1));
+    };
+    const float a = indexFor(std::min(f0, f1));
+    const float b = indexFor(std::max(f0, f1));
+    const int first = std::clamp(static_cast<int>(std::floor(a)), 0, kCount - 1);
+    const int last = std::clamp(static_cast<int>(std::ceil(b)), first, kCount - 1);
+    double power = 0.0;
+    int n = 0;
+    for (int k = first; k <= last; ++k) {
+        power += std::pow(10.0, static_cast<double>(raw[static_cast<size_t>(k)]) / 10.0);
+        ++n;
+    }
+    if (n <= 0) return -120.0f;
+    return static_cast<float>(std::clamp(10.0 * std::log10(std::max(power / n, 1e-12)),
+                                         -120.0, 0.0));
 }
 
 const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion, double time,
@@ -3078,6 +3178,246 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         }
                     }
                 }
+            } else if (node.type == "audio_analyzer") {
+                const QString style = paramString(params, "style", "bars");
+                const int requestedBands =
+                    std::clamp(static_cast<int>(std::lround(evalParam("bands", 48.0f))), 4, 96);
+                const int bandCount = style == QStringLiteral("octave") ? 10 : requestedBands;
+                float minFreq = std::clamp(evalParam("min_freq", 20.0f), 20.0f, 22000.0f);
+                float maxFreq = std::clamp(evalParam("max_freq", 20000.0f), 20.0f, 22000.0f);
+                if (maxFreq < minFreq + 20.0f) maxFreq = std::min(22000.0f, minFreq + 20.0f);
+                float minDb = std::clamp(evalParam("min_db", -85.0f), -110.0f, -20.0f);
+                float maxDb = std::clamp(evalParam("max_db", -25.0f), minDb + 5.0f, 0.0f);
+                if (maxDb <= minDb) maxDb = std::min(0.0f, minDb + 5.0f);
+                const float sensitivity = std::clamp(evalParam("sensitivity", 1.0f), 0.25f, 4.0f);
+                const float smoothing = std::clamp(evalParam("smoothing", 0.72f), 0.0f, 0.95f);
+                const bool showPeaks = paramBool(params, "peaks", true);
+                const bool ledBars = paramBool(params, "led", false);
+                const QString mirror = paramString(params, "mirror", "none");
+                const QString gradientName = paramString(params, "gradient", "prism");
+                const float bgOpacity =
+                    clamp(evalParam("background_opacity", 1.0f), 0.0f, 1.0f);
+                const float barGap = clamp(evalParam("bar_gap", 0.12f), 0.0f, 0.6f);
+                const float lineWidth = clamp(evalParam("line_width", 2.0f), 0.5f, 8.0f);
+                const QColor customA = paramColor(params, "color_a", "#FF2E93");
+                const QColor customB = paramColor(params, "color_b", "#80FFD2");
+
+                std::array<float, media::SpectrumTap::kBandCount> rawDb{};
+                uint64_t spectrumSerial = 0;
+                const bool liveSpectrum =
+                    media::SpectrumTap::instance().latest(rawDb, &spectrumSerial);
+                if (!liveSpectrum) {
+                    // Node Editor preview / stopped engine: lightweight synthetic movement so
+                    // the card/preview is still recognizable without needing any audio device.
+                    for (int k = 0; k < media::SpectrumTap::kBandCount; ++k) {
+                        const float u = static_cast<float>(k) /
+                                        static_cast<float>(media::SpectrumTap::kBandCount - 1);
+                        const float hump = std::exp(-(u - 0.35f) * (u - 0.35f) * 18.0f);
+                        const float slide = 0.5f + 0.5f * std::sin(
+                            static_cast<float>(time) * 3.2f + u * 17.0f);
+                        const float floor = 0.28f + 0.25f * slide;
+                        rawDb[static_cast<size_t>(k)] =
+                            -78.0f + 46.0f * std::clamp(floor * (0.55f + 0.65f * hump), 0.0f, 1.0f);
+                    }
+                }
+
+                SpectrumNodeState& st = pool.spectrumStates[index];
+                if (st.nodeId != node.id || st.bandCount != bandCount) {
+                    st = SpectrumNodeState{};
+                    st.nodeId = node.id;
+                    st.bandCount = bandCount;
+                }
+                double dt = 1.0 / 30.0;
+                if (st.lastTime >= 0.0 && time > st.lastTime)
+                    dt = std::min(0.25, time - st.lastTime);
+                st.lastTime = time;
+                float alpha = smoothing <= 0.001f
+                                  ? 1.0f
+                                  : 1.0f - std::pow(smoothing, static_cast<float>(dt * 60.0));
+                alpha = std::clamp(alpha, 0.02f, 1.0f);
+                const float freqRatio = maxFreq / minFreq;
+                const float dbSpan = std::max(1.0f, maxDb - minDb);
+                for (int j = 0; j < bandCount; ++j) {
+                    const float t0 = static_cast<float>(j) / static_cast<float>(bandCount);
+                    const float t1 = static_cast<float>(j + 1) / static_cast<float>(bandCount);
+                    const float f0 = minFreq * std::pow(freqRatio, t0);
+                    const float f1 = minFreq * std::pow(freqRatio, t1);
+                    const float db = averageSpectrumBandDb(rawDb, f0, f1);
+                    float level = std::clamp((db - minDb) / dbSpan * sensitivity, 0.0f, 1.0f);
+                    const float prev = st.levels[static_cast<size_t>(j)];
+                    const float attack = level > prev ? std::min(1.0f, alpha * 1.35f + 0.06f)
+                                                      : alpha;
+                    const float smoothed = prev + (level - prev) * attack;
+                    st.levels[static_cast<size_t>(j)] = smoothed;
+                    float& peak = st.peaks[static_cast<size_t>(j)];
+                    if (smoothed >= peak)
+                        peak = smoothed;
+                    else
+                        peak = std::max(smoothed, peak - 0.55f * static_cast<float>(dt));
+                }
+
+                std::array<SpectrumColorStop, 8> stops{};
+                const int stopCount = buildSpectrumStops(gradientName, customA, customB, stops);
+
+                painter.save();
+                if (bgOpacity > 0.001f) {
+                    QColor bg = paramColor(params, "background", "#07090B");
+                    bg.setAlphaF(bg.alphaF() * bgOpacity);
+                    painter.fillRect(output.rect(), bg);
+                }
+                const double margin = std::max(2.0, std::min(width, height) * 0.025);
+                const QRectF area(margin, margin, std::max(1.0, width - margin * 2.0),
+                                  std::max(1.0, height - margin * 2.0));
+                const double bottom = area.bottom();
+                const double areaH = area.height() * 0.94;
+                const double top = bottom - areaH;
+
+                if (style == QStringLiteral("bars") || style == QStringLiteral("octave")) {
+                    QLinearGradient grad(0.0, bottom, 0.0, top);
+                    for (int i = 0; i < stopCount; ++i)
+                        grad.setColorAt(stops[static_cast<size_t>(i)].pos,
+                                        stops[static_cast<size_t>(i)].color);
+                    const QBrush barBrush(grad);
+                    const bool mirrored = mirror != QStringLiteral("none");
+                    const double slotW = area.width() / (bandCount * (mirrored ? 2 : 1));
+                    const double gapPx = std::clamp(static_cast<double>(barGap), 0.0, 0.6) * slotW;
+                    const double barW = std::max(1.0, slotW - gapPx);
+                    const double centerX = area.center().x();
+                    auto drawBar = [&](int bandIndex, double x) {
+                        const float level = st.levels[static_cast<size_t>(bandIndex)];
+                        const float peak = st.peaks[static_cast<size_t>(bandIndex)];
+                        const double h = static_cast<double>(level) * areaH;
+                        if (h >= 1.0) {
+                            if (ledBars) {
+                                const int segments = std::clamp(
+                                    static_cast<int>(areaH / std::max(4.0, barW * 0.9)), 6, 22);
+                                const double segH = areaH / segments;
+                                const double segGap = std::max(1.0, segH * 0.22);
+                                for (int seg = 0; seg < segments; ++seg) {
+                                    const double segBottom = bottom - seg * segH;
+                                    const double segTop = segBottom - segH;
+                                    if (segTop < bottom - h) break;
+                                    const QRectF r(x, segTop + segGap * 0.5, barW,
+                                                   std::max(1.0, segH - segGap));
+                                    painter.fillRect(r, barBrush);
+                                }
+                            } else {
+                                painter.fillRect(QRectF(x, bottom - h, barW, h), barBrush);
+                            }
+                        }
+                        if (showPeaks && peak > 0.01f) {
+                            const double py = bottom - static_cast<double>(peak) * areaH;
+                            QColor peakColor = spectrumColorAt(stops, stopCount, peak);
+                            peakColor = peakColor.lighter(135);
+                            const double peakH = std::max(1.5, std::min(3.5, static_cast<double>(lineWidth)));
+                            painter.fillRect(QRectF(x, std::clamp(py - peakH * 0.5, top - peakH,
+                                                                 bottom - peakH),
+                                                    barW, peakH),
+                                             peakColor);
+                        }
+                    };
+                    for (int j = 0; j < bandCount; ++j) {
+                        if (!mirrored) {
+                            drawBar(j, area.left() + j * slotW + gapPx * 0.5);
+                        } else if (mirror == QStringLiteral("center")) {
+                            drawBar(j, centerX - (j + 1) * slotW + gapPx * 0.5);
+                            drawBar(j, centerX + j * slotW + gapPx * 0.5);
+                        } else { // "right": high frequencies meet at the center
+                            drawBar(j, area.left() + j * slotW + gapPx * 0.5);
+                            drawBar(j, area.right() - (j + 1) * slotW + gapPx * 0.5);
+                        }
+                    }
+                } else if (style == QStringLiteral("line")) {
+                    QLinearGradient grad(0.0, bottom, 0.0, top);
+                    for (int i = 0; i < stopCount; ++i) {
+                        QColor c = stops[static_cast<size_t>(i)].color;
+                        grad.setColorAt(stops[static_cast<size_t>(i)].pos, c);
+                    }
+                    QPainterPath linePath;
+                    for (int j = 0; j < bandCount; ++j) {
+                        const double x = area.left() +
+                                         (static_cast<double>(j) + 0.5) * area.width() / bandCount;
+                        const double y = bottom -
+                                         static_cast<double>(st.levels[static_cast<size_t>(j)]) *
+                                             areaH;
+                        if (j == 0)
+                            linePath.moveTo(x, y);
+                        else
+                            linePath.lineTo(x, y);
+                    }
+                    QPainterPath fillPath = linePath;
+                    fillPath.lineTo(area.right(), bottom);
+                    fillPath.lineTo(area.left(), bottom);
+                    fillPath.closeSubpath();
+                    QLinearGradient fillGrad(0.0, bottom, 0.0, top);
+                    for (int i = 0; i < stopCount; ++i) {
+                        QColor c = stops[static_cast<size_t>(i)].color;
+                        c.setAlpha(86);
+                        fillGrad.setColorAt(stops[static_cast<size_t>(i)].pos, c);
+                    }
+                    painter.fillPath(fillPath, fillGrad);
+                    painter.setBrush(Qt::NoBrush);
+                    painter.setPen(QPen(QBrush(grad), lineWidth, Qt::SolidLine, Qt::RoundCap,
+                                        Qt::RoundJoin));
+                    painter.drawPath(linePath);
+                    if (showPeaks) {
+                        for (int j = 0; j < bandCount; ++j) {
+                            const float peak = st.peaks[static_cast<size_t>(j)];
+                            if (peak <= 0.01f) continue;
+                            const double x =
+                                area.left() + (static_cast<double>(j) + 0.5) * area.width() /
+                                                  bandCount;
+                            const double y = bottom - static_cast<double>(peak) * areaH;
+                            QColor pc = spectrumColorAt(stops, stopCount, peak).lighter(130);
+                            painter.setPen(Qt::NoPen);
+                            painter.setBrush(pc);
+                            painter.drawEllipse(QPointF(x, y), std::max(1.2, lineWidth * 0.55),
+                                                std::max(1.2, lineWidth * 0.55));
+                        }
+                    }
+                } else { // "radial"
+                    const QPointF center = area.center();
+                    const double minDim = std::min(area.width(), area.height());
+                    const double innerR = minDim * 0.14;
+                    const double outerR = minDim * 0.46;
+                    QRadialGradient radialGrad(center, outerR);
+                    for (int i = 0; i < stopCount; ++i)
+                        radialGrad.setColorAt(stops[static_cast<size_t>(i)].pos,
+                                              stops[static_cast<size_t>(i)].color);
+                    const double barW = std::max(1.5, (2.0 * 3.14159265358979 * innerR) /
+                                                          std::max(1, bandCount) * 0.62);
+                    painter.setBrush(Qt::NoBrush);
+                    painter.setPen(QPen(QBrush(radialGrad), barW, Qt::SolidLine, Qt::RoundCap));
+                    for (int j = 0; j < bandCount; ++j) {
+                        const double angle =
+                            -3.14159265358979 * 0.5 + 2.0 * 3.14159265358979 * j / bandCount;
+                        const double dx = std::cos(angle);
+                        const double dy = std::sin(angle);
+                        const double level = st.levels[static_cast<size_t>(j)];
+                        const double r1 = innerR + level * (outerR - innerR);
+                        if (r1 > innerR + 0.5)
+                            painter.drawLine(QPointF(center.x() + dx * innerR,
+                                                     center.y() + dy * innerR),
+                                             QPointF(center.x() + dx * r1,
+                                                     center.y() + dy * r1));
+                    }
+                    if (showPeaks) {
+                        painter.setPen(Qt::NoPen);
+                        painter.setBrush(spectrumColorAt(stops, stopCount, 0.85f).lighter(135));
+                        for (int j = 0; j < bandCount; ++j) {
+                            const float peak = st.peaks[static_cast<size_t>(j)];
+                            if (peak <= 0.01f) continue;
+                            const double angle =
+                                -3.14159265358979 * 0.5 + 2.0 * 3.14159265358979 * j / bandCount;
+                            const double r = innerR + peak * (outerR - innerR);
+                            painter.drawEllipse(
+                                QPointF(center.x() + std::cos(angle) * r,
+                                        center.y() + std::sin(angle) * r),
+                                std::max(1.2, barW * 0.42), std::max(1.2, barW * 0.42));
+                        }
+                    }
+                }
+                painter.restore();
             } else if (node.type == "audio_displace") {
                 const QImage& src = inputImage("in");
                 const QString mode = paramString(params, "mode", "scanline_displace");

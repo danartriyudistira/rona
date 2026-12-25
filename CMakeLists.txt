@@ -109,6 +109,7 @@ add_library(rona-audio STATIC
     src/media/audio_stretch.cpp
     src/media/audio_cache.cpp
     src/media/audio_fft.cpp
+    src/media/audio_spectrum.cpp
     src/media/audio_peaks.cpp
     src/media/audio_analysis.cpp
     src/media/audio_warp.cpp

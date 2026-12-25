@@ -1,4 +1,5 @@
 #include <catch_amalgamated.hpp>
+#include "media/audio_spectrum.h"
 
 #include "syntetika/core/transport_clock.h"
 #include "syntetika/media/media_asset.h"
@@ -583,4 +584,55 @@ TEST_CASE("HAP movie detection reads stsd sample entries, including moov at the 
     REQUIRE(makeHapOutputPath("clip.mp4", HapPreset::HapQ) == "clip_hapq.mov");
     REQUIRE(makeHapOutputPath("C:/media/vid\xC3\xA9o.mp4", HapPreset::HapQ) ==
             "C:/media/vid\xC3\xA9o_hapq.mov");
+}
+
+
+TEST_CASE("SpectrumTap publishes log-spaced dB bands lock-free") {
+    auto& tap = rona::media::SpectrumTap::instance();
+    tap.reset();
+    std::array<float, rona::media::SpectrumTap::kBandCount> db{};
+    uint64_t serial = 0;
+    REQUIRE_FALSE(tap.latest(db, &serial));
+
+    // Feed a 0.5-amplitude 1 kHz sine; enough samples to complete several 1024-sample hops.
+    const int frames = 48000 / 2; // 0.5 s
+    std::vector<float> left(static_cast<size_t>(frames));
+    std::vector<float> right(static_cast<size_t>(frames));
+    for (int i = 0; i < frames; ++i) {
+        const float sample =
+            0.5f * std::sin(2.0f * 3.14159265358979f * 1000.0f * static_cast<float>(i) /
+                            48000.0f);
+        left[static_cast<size_t>(i)] = sample;
+        right[static_cast<size_t>(i)] = sample;
+    }
+    // Push in 512-sample engine blocks like AudioEngine does.
+    for (int pos = 0; pos < frames; pos += 512)
+        tap.pushStereoPlanar(left.data() + pos, right.data() + pos,
+                             std::min(512, frames - pos));
+    REQUIRE(tap.latest(db, &serial));
+    REQUIRE(serial > 0);
+
+    auto bandForFreq = [](float hz) {
+        constexpr int count = rona::media::SpectrumTap::kBandCount;
+        return std::clamp(static_cast<int>(std::log(hz / rona::media::SpectrumTap::kMinHz) /
+                                           std::log(rona::media::SpectrumTap::kMaxHz /
+                                                    rona::media::SpectrumTap::kMinHz) *
+                                           count),
+                          0, count - 1);
+    };
+    const int toneBand = bandForFreq(1000.0f);
+    float maxNearTone = -120.0f;
+    for (int b = std::max(0, toneBand - 1);
+         b <= std::min(rona::media::SpectrumTap::kBandCount - 1, toneBand + 1); ++b)
+        maxNearTone = std::max(maxNearTone, db[static_cast<size_t>(b)]);
+    // A 0.5 amplitude sine is about -6 dBFS; allow Hann leakage / band power averaging.
+    REQUIRE(maxNearTone > -18.0f);
+    REQUIRE(maxNearTone < 0.5f);
+    const int farBand = bandForFreq(9000.0f);
+    REQUIRE(db[static_cast<size_t>(farBand)] < -55.0f);
+
+    // Digital silence publishes the floor and keeps the serial moving.
+    tap.pushSilence(8192);
+    REQUIRE(tap.latest(db, &serial));
+    for (float level : db) REQUIRE(level <= -100.0f);
 }

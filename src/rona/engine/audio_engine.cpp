@@ -21,6 +21,7 @@
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
 #include "media/audio_fft.h"
+#include "media/audio_spectrum.h"
 #include "media/audio_warp.h"
 #include "rona/platform/preferences.h"
 #include "rona/platform/asio_backend.h"
@@ -913,6 +914,8 @@ private:
                 }
             }
             if (engineIdle) {
+                // Let visual spectrum analyzers decay to the floor while the engine is idle.
+                media::SpectrumTap::instance().pushSilence(frames);
                 if (lastConsumed_.load(std::memory_order_relaxed) > 0.0)
                     lastConsumed_.store(nowSecondsImpl(), std::memory_order_relaxed);
             } else {
@@ -960,6 +963,7 @@ private:
                 testToneSamples_.fetch_sub(toneCount, std::memory_order_relaxed);
             }
 
+            media::SpectrumTap::instance().pushStereoPlanar(mixL.data(), mixR.data(), frames);
             pushAudio(mixL.data(), mixR.data(), frames, timestamp,
                       &directL_, &directR_, kMaxDirectOutputPairs);
             if (perfOn) {

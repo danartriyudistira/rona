@@ -216,6 +216,35 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("fade", "Softness", 0.0f, 1.0f, 0.15f),
          boolParam("invert", "Invert", false)}));
 
+    // Native real-time spectrum analyzer inspired by the audioMotion-analyzer feature set
+    // (octave/log bands, dB scale, smoothing, peak hold, LED bars, mirror, radial, gradients).
+    // Implemented natively on RONA's PFFFT + lock-free master audio tap: no browser/CEF,
+    // no JavaScript runtime and no per-frame allocations on the audio thread.
+    out.push_back(visualNode(
+        "audio_analyzer", "Audio Analyzer",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("style", "Analyzer Style", {"bars", "octave", "line", "radial"}, "bars"),
+         floatParam("bands", "Band Count", 8.0f, 96.0f, 48.0f),
+         floatParam("min_freq", "Min Frequency (Hz)", 20.0f, 1000.0f, 20.0f),
+         floatParam("max_freq", "Max Frequency (Hz)", 1000.0f, 22000.0f, 20000.0f),
+         floatParam("min_db", "Min dB", -110.0f, -40.0f, -85.0f),
+         floatParam("max_db", "Max dB", -50.0f, 0.0f, -25.0f),
+         floatParam("sensitivity", "Sensitivity", 0.25f, 4.0f, 1.0f),
+         floatParam("smoothing", "Smoothing", 0.0f, 0.95f, 0.72f),
+         boolParam("peaks", "Peak Hold", true),
+         boolParam("led", "LED Bars", false),
+         choiceParam("mirror", "Mirror", {"none", "center", "right"}, "none"),
+         choiceParam("gradient", "Gradient",
+                     {"prism", "classic", "orangered", "rainbow", "steelblue", "custom"},
+                     "prism"),
+         colorParam("color_a", "Custom Low Color", "#FF2E93"),
+         colorParam("color_b", "Custom High Color", "#80FFD2"),
+         colorParam("background", "Background", "#07090B"),
+         floatParam("background_opacity", "Background Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("bar_gap", "Bar Gap", 0.0f, 0.6f, 0.12f),
+         floatParam("line_width", "Line Width", 0.5f, 8.0f, 2.0f)}));
+
     out.push_back(visualNode(
         "audio_ribbon", "Audio Ribbon / Lissajous",
         {{"audio", NodePortType::Audio},

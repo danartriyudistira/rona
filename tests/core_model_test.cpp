@@ -2819,7 +2819,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     }
     REQUIRE(categories.size() == 7);
     // 25 built-in visual sources minus 6 temporarily hidden heavy visual nodes.
-    REQUIRE(visualSources == 19);
+    REQUIRE(visualSources == 20);
     REQUIRE(visualEffects == 13);
     REQUIRE(visual3D == 7);
     REQUIRE(audioInstruments == 11);
@@ -2848,6 +2848,9 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(findNodeType("pattern")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("particle_morph")->category == NodeCategory::VisualSource);
     REQUIRE(findNodeType("particle_render")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("audio_analyzer") != nullptr);
+    REQUIRE(findNodeType("audio_analyzer")->category == NodeCategory::VisualSource);
+    REQUIRE(findNodeType("audio_analyzer")->domain == NodeDomain::Visual);
     REQUIRE(findNodeType("transform")->category == NodeCategory::VisualEffect);
     REQUIRE(findNodeType("blend")->category == NodeCategory::VisualEffect);
     REQUIRE(findNodeType("color_map")->category == NodeCategory::VisualEffect);
