@@ -1,0 +1,165 @@
+# Laporan Analisa & Pencarian Bug — macOS
+
+Tanggal: 25 Des 2026
+Commit yang dianalisa: `5f6e41a` (`macos`)
+Mesin uji: Mac mini (M1, 2020 / Macmini9,1), 8 core (4P+4E), GPU M1 8-core, RAM 8 GB,
+macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
+
+## Ruang lingkup & metode
+
+- Review kode perubahan macOS terbaru: `engine3d` Metal, effect/blend sRGB, obs-browser/CEF
+  staging & threading, VST3/VST2 macOS, packaging/signing, source picker.
+- Build & jalankan unit test: Debug (`build`) dan UBSan (`-fsanitize=undefined`,
+  `/tmp/rona-ubsan`).
+- Smoke test aplikasi terpaket (`dist/Rona.app`) lewat MCP + Syphon probe:
+  Website inline (`website-code.rona`), Website HTTPS (`https://example.com`), Cloner
+  effect, `Project/Rona Demo.rona`, update checker HTTPS, Syphon 1920×1080.
+- Uji VST3 nyata dengan Dexed 1.1.1 universal (arm64) di `/tmp`: load, parameter, audio
+  MIDI, state save/restore, scan folder, attach editor NSView.
+- Audit konfigurasi packaging, signing/entitlement, dan konsistensi dokumentasi.
+- Keterbatasan: AddressSanitizer dari Apple Clang 14.0.3 tidak bisa jalan di macOS 27
+  (`Interceptors are not working`), jadi pemeriksaan memori difokuskan ke UBSan + review
+  kode + smoke test; belum ada leak check menyeluruh.
+
+## Ringkasan temuan
+
+| ID | Temuan | Tingkat | Status |
+|----|--------|---------|--------|
+| BUG-01 | Signed integer overflow (UB) di Bungee `Stretch.h` saat warp cache audio | Sedang | Terbuka |
+| BUG-02 | CEF diinisialisasi eager saat startup: +~207 MB RAM idle + 3 helper proses walau tanpa Website | Sedang | Terbuka (risiko di mesin 8 GB) |
+| BUG-03 | Profil CEF dipakai bersama semua instance Rona (`obs-modules/obs-browser`) — risiko bentrok `SingletonLock` pada multi-instance/smoke | Rendah–Sedang | Terbuka |
+| BUG-04 | Runtime Qt 6.11.1 (OBS) dipakai dengan binary yang di-build pakai header/toolchain Qt 6.8.3; plugin TLS tetap 6.8.3 | Sedang (risiko maintainability) | Terbuka |
+| BUG-05 | `docs/macos-port.md` masih menulis requirement macOS 12+ padahal app/README 13.0+ | Rendah (dokumentasi) | Terbuka |
+| BUG-06 | `scripts/package-macos.sh` masih punya pola glob `Rona Helper*.app` (kapital) yang tidak pernah cocok; pola benar `*" Helper"*.app` | Rendah (kebersihan kode) | Terbuka |
+| BUG-07 | Website source menampilkan frame hitam ~1–3 detik sampai CEF selesai paint pertama setelah ganti project | Rendah (UX) | Terbuka |
+| RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
+| RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
+
+Tidak ditemukan crash/memory corruption pada smoke test aplikasi terpaket. Semua unit test
+lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
+
+---
+
+## Detail temuan
+
+### BUG-01 — Signed integer overflow di Bungee `Stretch.h` (UB)
+
+- **Lokasi:** `vendor/bungee/src/Stretch.h:54-55` (dipakai `audio/warp cache`).
+- **Bukti:** UBSan melaporkan beberapa overflow pada test
+  `"Warp cache renderer maps markers, windows and warp modes"`
+  (`tests/core_model_test.cpp:5390`). Dengan `UBSAN_OPTIONS=halt_on_error=1`, test berhenti
+  dengan `SIGABRT` di `Stretch.h:54:45`. Contoh pesan:
+  - `signed integer overflow: 38 * -536870912 cannot be represented in type 'int'`
+  - `signed integer overflow: -1073741824 - 1904082944 cannot be represented in type 'int'`
+  - `signed integer overflow: -60490 * 65536 cannot be represented in type 'int'`
+  Dengan `halt_on_error=0`, seluruh 6918 assertion tetap lulus; ini murni UB bahasa C++
+  (fixed-point phase arithmetic), belum tentu salah hasil di arm64, tetapi bisa berubah
+  perilaku bila compiler mengoptimalkan berdasarkan asumsi no-overflow.
+- **Dampak:** jalur audio time-stretch/warp (warp cache, marker, BPM sync) berisiko
+  menghasilkan sampel/posisi salah pada build/compiler tertentu.
+- **Rekomendasi:** ubah operasi `delta()`/phase difference ke unsigned (`uint32_t`) atau
+  `int64_t` dengan wrap eksplisit, atau tambahkan `-fwrapv` khusus `bungee` sebagai
+  mitigasi cepat; tambahkan test UBSan ke CI.
+
+### BUG-02 — CEF eager init menambah konsumsi RAM idle
+
+- **Lokasi:** `src/rona/platform/obs_host.cpp` (`ObsHost::start` memanggil
+  `ensureBrowserReady()` kapan pun `browser_source` terdaftar).
+- **Bukti pengukuran di Mac mini 8 GB (idle, tanpa project/Website):**
+  - `Rona` main process RSS ~244 MB, CPU ~4.3%.
+  - Tiga helper CEF (`rona Helper` gpu/network/storage) total RSS ~207 MB.
+  - Total overhead CEF idle ~207 MB + 3 proses; saat Website aktif, dua proses renderer
+    tambahan masing-masing ~96 MB dan ~136 MB (total Rona + CEF bisa >750 MB).
+- **Dampak:** di mesin 8 GB, membuka Rona + Chrome + browser source mudah memicu swap;
+  startup juga lebih lama karena CEF diinisialisasi walau tidak ada Website.
+- **Rekomendasi:** inisialisasi CEF secara lazy di **Qt main thread** sebelum browser source
+  pertama dibuat (mis. hook di `MainWindow::openProjectPath`/`addSource` saat project
+  mengandung `browser_source`), bukan di `ObsHost::start`; jangan panggil dari video thread
+  saat graphics lock dipegang (terbukti deadlock pada percobaan sebelumnya).
+
+### BUG-03 — Profil CEF bersama antar instance
+
+- **Lokasi:** `src/rona/platform/obs_host.cpp` —
+  `Paths::cacheDir() + "/obs-modules"` untuk `obs_startup`.
+- **Bukti:** Chromium membuat `SingletonLock` / `SingletonSocket` di dalam
+  `<cache>/obs-modules/obs-browser` (terlihat pada profil uji). Dua instance Rona
+  (mis. instance utama + instance uji dengan `RONA_MCP_PORT`/`RONA_CACHE_DIR` sama) berbagi
+  user-data-dir yang sama.
+- **Dampak:** instance kedua bisa gagal membuat browser/renderer atau berebut lock profil
+  CEF; belum diuji eksplisit, tetapi merupakan perilaku standar Chromium.
+- **Rekomendasi:** gunakan subdirektori profil per PID/instance (atau ikuti `RONA_CACHE_DIR`
+  yang sudah terpisah), dan lewati inisialisasi CEF pada mode `RONA_SMOKE`.
+
+### BUG-04 — Ketidakcocokan versi build Qt vs runtime Qt
+
+- **Lokasi:** `scripts/package-macos.sh`, `scripts/bootstrap-macos.sh`.
+- **Fakta:** `build-macos.sh` mengompilasi dengan Qt 6.8.3 (`vendor/qt/6.8.3`), lalu
+  `package-macos.sh` mengganti framework `Qt*.framework` di `Rona.app` dengan runtime
+  Qt 6.11.1 dari OBS agar `obs-browser.plugin` bisa dimuat. Plugin TLS yang tersisa berasal
+  dari macdeployqt Qt 6.8.3.
+- **Bukti:** aplikasi terpaket berjalan dan update checker HTTPS sukses (`state=2`), UI,
+  video, Website, dan 3D berfungsi pada smoke test. Namun kombinasi minor version beda
+  (6.8 vs 6.11) dan plugin TLS beda versi belum diuji untuk semua fitur (mis. dialog,
+  clipboard, network access manager, dll).
+- **Dampak:** risiko regresi jangka panjang/ABI saat fitur baru memakai API Qt > 6.8 atau
+  plugin lain; build berikutnya bisa diam-diam rusak.
+- **Rekomendasi:** upgrade toolchain build macOS ke Qt 6.11.1 (header + macdeployqt) agar
+  satu versi dengan runtime OBS, atau rebuild `obs-browser` terhadap Qt 6.8.3; dokumentasikan
+  keputusan ini di `docs/macos-port.md`.
+
+### BUG-05 — Dokumentasi requirement macOS tidak konsisten
+
+- `installer/macos/Rona.Info.plist` dan `README.md` menyebut macOS 13.0+, sedangkan
+  `docs/macos-port.md:3` masih menulis `macOS 12+`.
+- **Rekomendasi:** samakan menjadi 13.0+ di `docs/macos-port.md`.
+
+### BUG-06 — Pola glob signing helper yang tidak terpakai
+
+- **Lokasi:** `scripts/package-macos.sh` blok signing helper:
+  `for helper in "$APP/Contents/Frameworks/"*" Helper"*.app "$APP/Contents/Frameworks/Rona Helper"*.app`.
+  Helper dipasang dengan nama lowercase (`rona Helper*.app`), sedangkan pola kedua kapital
+  dan tidak pernah cocok. Pola pertama sudah menangani semua helper.
+- **Dampak:** tidak ada (hanya dead code/membingungkan saat maintenance).
+- **Rekomendasi:** hapus pola kedua; pertahankan `*" Helper"*.app`.
+
+### BUG-07 — Frame hitam sementara pada Website source
+
+- **Bukti:** setelah `project.open` + `composition.launch_column` pada
+  `library/projects/website-code.rona`, frame Syphon sempat hitam (`nonblack=0`) pada
+  pengukuran ~3 detik pertama; setelah menunggu beberapa detik frame ter-render
+  (`nonblack≈47k`, warna `#80FFD2`/`#8E8E93` muncul). Hal yang sama terlihat saat ganti
+  project; URL HTTPS butuh ~8 detik sampai contoh.com ter-render.
+- **Dampak:** clip Website yang di-trigger langsung setelah buka project bisa tampil hitam
+  sesaat (dianggap bug oleh pengguna).
+- **Rekomendasi:** pre-warm CEF page saat project dibuka/`createSource` selesai, atau
+  tampilkan placeholder/status loading sampai paint pertama; pertahankan frame terakhir
+  saat reload bila memungkinkan.
+
+## Catatan uji & risiko yang belum tercakup
+
+- **RISK-01 (VST macOS):** Dexed 1.1.1 VST3 arm64 berhasil diuji untuk load, 64 parameter,
+  audio MIDI (rms 0.057, peak 0.126), state 16.9 KB save/restore, scan folder, dan attach
+  editor NSView 866×674. Yang belum diuji: VST2 `.vst` macOS nyata, plugin x86_64-only via
+  Rosetta, plugin yang crash di dalam proses host (belum ada crash isolation), dan dialog
+  editor di dalam UI penuh (baru diuji lewat harness Qt).
+- **RISK-02 (Metal 3D):** unit test baru mencakup primitive sphere + glTF sederhana
+  (base-color texture + animasi translasi). Belum ada test otomatis untuk skinning, morph
+  target, normal/metallic-roughness/occlusion/emissive map, dan multi-light di Metal.
+- **UBSan/ASan:** UBSan menemukan BUG-01; ASan tidak bisa dijalankan dengan toolchain
+  Apple Clang 14.0.3 pada macOS 27 saat ini (`Interceptors are not working`), jadi belum ada
+  pemeriksaan address/leak menyeluruh. Disarankan menjalankan ASan/leaks dengan toolchain
+  Clang yang lebih baru.
+- **Catatan build:** warning yang masih muncul saat build antara lain
+  `AssetMetadata::operator==` implicitly deleted, `obs_source_set_monitoring_type`
+  deprecated, dan unused-parameter; tidak ada yang menggagalkan build/test.
+
+## Rekomendasi prioritas
+
+1. **Perbaiki BUG-01** (unsigned/int64 arithmetic di Bungee) dan tambahkan UBSan ke CI.
+2. **Lazy-init CEF (BUG-02) + profil per-instance (BUG-03)** untuk menghemat ~207 MB RAM
+   idle dan menghindari konflik multi-instance di Mac 8 GB.
+3. **Selaraskan Qt build/runtime (BUG-04)** ke Qt 6.11.1 atau rebuild obs-browser untuk
+   Qt 6.8.3; uji ulang TLS/update checker dan dialog setelahnya.
+4. **Rapikan dokumen/skrip (BUG-05, BUG-06)** dan tambahkan loading state Website
+   (BUG-07).
+5. Tambah test Metal 3D untuk skinning/morph/PBR map dan uji VST2/crash isolation.
