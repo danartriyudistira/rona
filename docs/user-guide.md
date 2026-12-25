@@ -170,6 +170,10 @@ Editing scene 3D interaktif di Node Editor:
   drag untuk orbit mengelilingi target, Shift+drag untuk pan, wheel untuk dolly (maju/mundur),
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan
   mengubah parameter node secara live dan tercatat sebagai satu langkah undo per gesture.
+- Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
+  labelnya. Saat dicentang, selector clip muncul di **Clip panel** sebagai dropdown
+  **Clip** (Rest Pose / daftar animasi dari file glTF) sehingga pergantian animasi bisa
+  dilakukan langsung dari Clip panel tanpa membuka Node Editor.
 - **Klik kanan node `light3d` -> Open Light Editor...** membuka window lighting interaktif:
   drag untuk memindahkan light (point/spot) atau mengarahkan light (directional), Shift+drag
   untuk mengarahkan spot/directional, wheel untuk intensity (Ctrl+wheel untuk range), plus

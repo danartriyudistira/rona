@@ -2,6 +2,10 @@
 
 #include "rona/domain/platform_sources.h"
 
+#if defined(RONA_HAVE_3D)
+#include "engine3d/engine3d.h"
+#endif
+
 #include <QActionGroup>
 #include <QBuffer>
 #include <QColor>
@@ -17720,6 +17724,45 @@ void MainWindow::rebuildInspector() {
                         });
                     };
 
+#if defined(RONA_HAVE_3D)
+                    // glTF animation clip selector: exposed animation uses a dynamic clip
+                    // dropdown from the asset file instead of a numeric float slider.
+                    if (node->type == "gltf_mesh" && entry.key == "animation") {
+                        const QString assetPath = QString::fromStdString(
+                            node->params.value("path", std::string()));
+                        std::vector<rona::engine3d::GltfAnimationInfo> clips;
+                        const bool hasClips =
+                            core::engine3DEnabled() && !assetPath.isEmpty() &&
+                            QFileInfo::exists(assetPath) &&
+                            rona::engine3d::queryGltfAnimations(assetPath.toStdString(), clips);
+                        if (hasClips && !clips.empty()) {
+                            auto* combo = new QComboBox(clipBody_);
+                            combo->setObjectName(QStringLiteral("clipGltfAnimationCombo"));
+                            combo->addItem(QStringLiteral("Rest Pose (-1)"), -1);
+                            const int currentClip = static_cast<int>(
+                                std::lround(current.value(entry.key, 0.0)));
+                            int selected = 0;
+                            for (size_t i = 0; i < clips.size(); ++i) {
+                                const QString label = QStringLiteral("%1  %2  (%3s)")
+                                    .arg(i)
+                                    .arg(QString::fromStdString(clips[i].name))
+                                    .arg(clips[i].duration, 0, 'f', 2);
+                                combo->addItem(label, static_cast<int>(i));
+                                if (static_cast<int>(i) == currentClip)
+                                    selected = static_cast<int>(i) + 1;
+                            }
+                            combo->setCurrentIndex(selected);
+                            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                                    this, [combo, setParam](int index) {
+                                if (index < 0) return;
+                                setParam(core::json(
+                                    static_cast<double>(combo->itemData(index).toInt())));
+                            });
+                            addRow(paramBody, QStringLiteral("Clip"), combo);
+                            continue;
+                        }
+                    }
+#endif
                     // Floats get the full modulation row; the other types get the control
                     // that matches how they are edited in the node panel.
                     if (paramSpec->type == core::NodeParamSpec::Type::Float) {

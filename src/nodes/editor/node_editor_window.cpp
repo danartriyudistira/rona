@@ -9829,7 +9829,30 @@ void NodeEditorWindow::refreshNodePanel() {
                     target->params["animation"] = static_cast<double>(clip);
                     canvas_->notify();
                 });
-        paramForm_->addRow(QStringLiteral("Clip"), clipCombo);
+        auto* clipLabel = new QWidget(this);
+        auto* clipLabelLayout = new QHBoxLayout(clipLabel);
+        clipLabelLayout->setContentsMargins(0, 0, 0, 0);
+        clipLabelLayout->setSpacing(4);
+        auto* clipPin = new QToolButton(clipLabel);
+        clipPin->setCheckable(true);
+        clipPin->setChecked(canvas_->activeGraph().isExposed(src.id, "animation"));
+        clipPin->setFixedSize(13, 13);
+        clipPin->setCursor(Qt::PointingHandCursor);
+        clipPin->setToolTip(QStringLiteral("Show this animation clip selector in the Clip panel"));
+        ui::applyStoredStyle(clipPin, QStringLiteral(
+            "QToolButton{border:1px solid #3A3F44;border-radius:6px;background:#1B1E21;}"
+            "QToolButton:hover{border-color:#80FFD2;}"
+            "QToolButton:checked{background:#80FFD2;border-color:#80FFD2;}"));
+        connect(clipPin, &QToolButton::toggled, this,
+                [this, id = src.id](bool on) {
+                    canvas_->activeGraph().setExposed(id, "animation", on);
+                    canvas_->notify();
+                });
+        auto* clipLabelText = new QLabel(QStringLiteral("Clip"), clipLabel);
+        ui::applyStoredStyle(clipLabelText, QStringLiteral("color:#8E8E93;font-size:10px;"));
+        clipLabelLayout->addWidget(clipPin);
+        clipLabelLayout->addWidget(clipLabelText, 1);
+        paramForm_->addRow(clipLabel, clipCombo);
         auto* count = new QLabel(
             QStringLiteral("%1 clip(s) embedded in file").arg(clips.size()), this);
         ui::applyStoredStyle(count, QStringLiteral("color:#8E8E93;font-size:10px;"));
