@@ -42,6 +42,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-14 | Build `--no-obs` gagal lebih lanjut: `spout_sender.mm` include `graphics/graphics.h` tanpa guard, `main_window.cpp` memakai `obs_source_t` tanpa guard, stub `releaseNodeGraphPreviewFeeds()` hilang | Sedang (CI/build) | **Diperbaiki** |
 | BUG-15 | `NodeGraphSource::destroy` memanggil `gs_texture_destroy()` tanpa graphics context → texture 1280×720 (2 GPU texture) bocor tiap ganti project setelah clip pernah aktif; log `gs_texture_destroy: called while not in a graphics context` | Sedang (kebocoran memori GPU) | **Diperbaiki** |
 | BUG-16 | `VstPluginInstance::loadStateBase64()` VST2 menganggap state gagal di-restore bila plugin mengembalikan 0 dari `effSetChunk` (konvensi VST2 SDK) padahal state sudah diterapkan | Rendah (API state VST2) | **Diperbaiki** |
+| BUG-17 | `NodeEditorWindow::refreshNodePanel()` memanggil `QFormLayout::takeAt(0)` saat form kosong → warning `QFormLayout::takeAt: Invalid index 0` setiap Node Editor dibuka tanpa node terpilih | Rendah (log/UI) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -340,3 +341,40 @@ dan editor NSView. Yang belum adalah verifikasi dengan plugin VST2 nyata.
   VST2 pihak ketiga nyata (mis. Dexed v1 tidak menyertakan VST2 di rilis 1.1.1 macOS),
   plugin x86_64-only via Rosetta, editor VST2 NSView nyata, dan crash isolation plugin.
   `rona-tests` tetap 7401 assertions / 152 test cases; `ctest` 2/2.
+
+
+## Pass 6 — verifikasi menyeluruh fitur (26 Des 2026, `224c837`)
+
+- **BUG-17:** `NodeEditorWindow::refreshNodePanel()` (`src/nodes/editor/node_editor_window.cpp`)
+  memakai `while (paramForm_->takeAt(0))` pada `QFormLayout`; saat form kosong (Node Editor
+  dibuka tanpa seleksi), Qt mencetak `QFormLayout::takeAt: Invalid index 0`. Diperbaiki
+  dengan `while (paramForm_->count() > 0)`. Diverifikasi lewat hook `RONA_NODES_OPEN=1` pada
+  `hypercube.rona` (3D): warning 0, tidak ada error/crash, frame Syphon jalan.
+- **Unit test & CTest:** `rona-tests` **7401 assertions / 152 test cases** lulus; `ctest`
+  2/2. Smoke native: `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- **Semua project:** 10 project `library/projects/*.rona` + `Project/Rona Demo.rona` dibuka
+  lewat MCP, semua kolom di-trigger: `ALL_PROJECTS_OK` — frame Syphon maju di tiap project,
+  audio berjalan, tidak ada error/warning tak wajar di log.
+- **Website/inline HTML:** `website-code.rona` → CEF lazy init bekerja (0 helper saat idle,
+  5 proses setelah trigger), inline page disajikan di `http://127.0.0.1:<port>/code/...`,
+  video frames maju, RSS ~329 MB, tanpa error.
+- **Node Editor + 3D Metal:** hook `RONA_AUTOTRIGGER=1 RONA_NODES_OPEN=1` pada
+  `hypercube.rona` membuka editor + render 3D Metal tanpa crash/error; 1280×720 @ Syphon
+  frames maju. Catatan performa: 3D node graph (hypercube) ~105–117% CPU satu core di M1
+  (render 3D 1280×720 + readback + upload + Syphon, juga tanpa editor terbuka).
+- **VST3:** harness Dexed 1.1.1 (`/tmp/vst_harness611`) → `reload with state ok=1`,
+  `reload params=64`, cartridge checksum OK.
+- **VST2:** harness test synth VST2 (`TestSynth.vst`) → `VST2_TEST PASS` (load, param,
+  audio rms 0.356, note-off hening, state restore).
+- **HAP:** FFmpeg CLI bundel (`dist/Rona.app/Contents/MacOS/ffmpeg`) memiliki encoder HAP;
+  encode uji 160×96 `hap_q` (23.324 B) dan `hap` (13.691 B) berhasil (resolusi harus
+  kelipatan 4).
+- **Update checker:** log `update check state=2 latest=224c837 message=Sudah sinkron dengan
+  branch macos GitHub.`
+- **Stabilitas ganti project:** soak test 12 siklus lintas project (1280×720/1920×1080,
+  text/sparks/effects) → RSS plateau ~281–287 MB setelah proyek 1080p dimuat (tidak ada
+  pertumbuhan linier; perbandingan sebelum BUG-15: +3,7 MB/siklus).
+- **Residual manual (butuh hardware/izin):** TCC Screen Recording/Camera/Microphone,
+  MIDI controller fisik, interaksi keyboard/mouse di Interactive Website window,
+  multi-monitor/projector + Syphon receiver eksternal, plugin VST2 pihak ketiga nyata,
+  crash isolation plugin, notarization, placeholder Website (BUG-07).

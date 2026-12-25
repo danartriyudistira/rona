@@ -410,3 +410,19 @@ Verifikasi di macOS:
   mengembalikan 0 sebagai kegagalan (konvensi VST2 SDK). Berlaku juga untuk Windows.
 - Belum teruji: plugin VST2 pihak ketiga nyata, plugin x86_64 via Rosetta, editor VST2
   NSView nyata, dan crash isolation plugin (tetap residual).
+
+### Verifikasi menyeluruh fitur (26 Des 2026)
+
+- **BUG-17 diperbaiki:** `NodeEditorWindow::refreshNodePanel()` tidak lagi memanggil
+  `QFormLayout::takeAt(0)` pada form kosong (warning `Invalid index 0` hilang; diuji dengan
+  `RONA_NODES_OPEN=1` pada `hypercube.rona`).
+- **Matriks verifikasi:** `rona-tests` 7401 assertions / 152 test cases lulus, `ctest` 2/2,
+  smoke native lulus; 10 project `library/projects` + `Rona Demo.rona` terbuka dan semua
+  kolom ter-trigger dengan frame Syphon maju + audio jalan (`ALL_PROJECTS_OK`); Website
+  inline + CEF lazy init OK; Node Editor/3D Metal OK; VST3 Dexed state+64 param OK; VST2
+  test synth PASS; encoder HAP bundel OK (hap_q/hap); update checker `state=2` sinkron
+  dengan `224c837`; soak test 12 siklus ganti project RSS plateau ~281–287 MB.
+- **Catatan performa:** 3D node graph `hypercube.rona` memakai ~105–117% CPU satu core
+  (render 3D 1280×720 + readback + upload + Syphon) baik dengan maupun tanpa Node Editor
+  terbuka. Residual manual: TCC camera/mic/screen, MIDI hardware, multi-monitor, VST2
+  pihak ketiga, crash isolation, notarization, BUG-07.

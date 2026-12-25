@@ -8725,7 +8725,10 @@ void NodeEditorWindow::deleteSelected() {
 }
 
 void NodeEditorWindow::refreshNodePanel() {
-    while (QLayoutItem* item = paramForm_->takeAt(0)) {
+    // QFormLayout warns ("Invalid index 0") when takeAt(0) is called on an empty form;
+    // guard by count instead of relying on the returned nullptr.
+    while (paramForm_->count() > 0) {
+        QLayoutItem* item = paramForm_->takeAt(0);
         if (QWidget* widget = item->widget()) widget->deleteLater();
         delete item;
     }
