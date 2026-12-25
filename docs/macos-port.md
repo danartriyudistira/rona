@@ -340,9 +340,9 @@ Dependencies are staged under `vendor/` (git-ignored):
   saat token GitHub memiliki scope `workflow`.
 - Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
 
-### Sinkronisasi perubahan Windows (25–26 Des 2026, `3361efc`)
+### Sinkronisasi perubahan Windows (25–26 Des 2026, `9718970`)
 
-Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`3361efc`):
+Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`9718970`):
 rencana sprint v0.2 (`docs/rencana-jangka-pendek.md`), video looping memakai decoder native
 yang digerakkan engine (`usesEngineLoopVideo` — mencegah drift loop audio/video), satu
 launcher `run-rona.cmd` di root (menghapus `run-rona.sh`), node native **Audio Spectrum
@@ -361,16 +361,18 @@ sementara, **New Node** di Video Source, "New MIDI Clip (DAW)" → **MIDI Source
 "Add source" → **Add device** (`4a222ab`), editor 3D Node Editor: Scene Viewport
 interaktif + editor kamera/light (`07fbaf1`) lalu panel Scene Viewport kanan dihapus dan
 editor kamera/light lewat klik-kanan dipertahankan (`604a50e`), serta pemilih klip
-animasi **glTF** di Clip panel lewat pin toggle (`3361efc`).
+animasi **glTF** di Clip panel lewat pin toggle (`3361efc`), serta sumber visual
+**Particle Life** mandiri dengan preset dan simulasi referensi CPU (`9718970`).
 
 Verifikasi di macOS:
 
 - Tidak ada `#ifdef`/API Windows-only baru di diff; seluruh perubahan kompilasi dengan
   Clang/Qt 6.11.1 macOS.
-- `./scripts/build-macos.sh Debug` sukses; `./scripts/test-macos.sh` lulus **7401 assertions
-  / 152 test cases** (termasuk test baru ClipGraph canonical, spectrum tap, playback loop,
-  3D primitif/shadow/IBL/MSAA, dan kombinasi MSAA+shadow+environment+tone-map+target-churn);
-  `ctest` 2/2; `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- `./scripts/build-macos.sh Debug` sukses; `./scripts/test-macos.sh` lulus **7548 assertions
+  / 153 test cases** (termasuk test baru ClipGraph canonical, spectrum tap, playback loop,
+  3D primitif/shadow/IBL/MSAA, kombinasi MSAA+shadow+environment+tone-map+target-churn,
+  dan Particle Life); `ctest` 2/2; `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1
+  media=1 composition=1`; build `Debug --no-obs` juga sukses.
 - **UBSan:** build `--no-obs` dengan `-fsanitize=undefined -fno-sanitize-recover=undefined`
   menjalankan seluruh suite tanpa runtime error.
 - **Performa (Mac mini M1 8 GB):** 3D Metal 640×360, 9 geometri, shadow+MSAA+IBL ~1.68
