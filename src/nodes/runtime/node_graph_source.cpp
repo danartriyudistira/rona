@@ -60,6 +60,7 @@ extern "C" {
 #include "rona/platform/midi_output.h"
 #include "rona/platform/perf_metrics.h"
 #include "nodes/modules/visual/particles/particle_pipeline.h"
+#include "nodes/modules/visual/particles/particle_life.h"
 #include "nodes/modules/visual/source/particle_morph.h"
 #include "nodes/modules/visual/source/hypercube.h"
 #include "nodes/modules/visual/source/typography.h"
@@ -696,6 +697,7 @@ struct VisualRenderPool {
     std::vector<uint8_t> hasFloatOutput;
     std::vector<QPointF> pointScratch;
     std::vector<ParticleState> particleStates;
+    std::vector<ParticleLifeSim> particleLifeStates;
     std::vector<Visual3DNodeState> threeD;
     std::vector<SpectrumNodeState> spectrumStates;
     std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
@@ -731,6 +733,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     pool.floatOutputs.assign(n, 0.0f);
     pool.hasFloatOutput.assign(n, 0);
     if (pool.particleStates.size() != n) pool.particleStates.resize(n);
+    if (pool.particleLifeStates.size() != n) pool.particleLifeStates.resize(n);
     for (ParticleState& st : pool.particleStates) {
         st.valid = false;
         st.hasCamera = false;
@@ -1972,7 +1975,44 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
         }
 
         const QImage* producedPtr = nullptr;
-        if (node.type == "particle_render") {
+        if (node.type == "particle_life") {
+            ParticleLifeParams lp;
+            lp.count = std::clamp(
+                static_cast<int>(std::lround(evalParam("count", 800.0f))), 80, 1600);
+            lp.types = std::clamp(
+                static_cast<int>(std::lround(evalParam("types", 5.0f))), 2, 10);
+            lp.timeScale = clamp(evalParam("speed", 1.0f), 0.0f, 4.0f);
+            lp.damping = clamp(evalParam("damping", 0.88f), 0.5f, 0.99f);
+            lp.repulsionRadius = clamp(evalParam("repulsion", 0.03f), 0.005f, 0.08f);
+            lp.interactionRadius = clamp(evalParam("interaction", 0.15f), 0.02f, 0.3f);
+            lp.densityLimit = clamp(evalParam("density_limit", 6.0f), 0.0f, 8.0f);
+            lp.forceScale = clamp(evalParam("force_scale", 2.0f), 0.1f, 4.0f);
+            lp.seedValue = clamp(evalParam("seed", 7.0f), 0.0f, 999.0f);
+            lp.pointSize = clamp(evalParam("size", 3.0f), 0.5f, 16.0f);
+            lp.opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
+            lp.glow = clamp(evalParam("glow", 0.55f), 0.0f, 1.0f);
+            lp.additive = paramBool(params, "additive", true);
+            lp.background = paramColor(params, "background", "#05070B");
+            lp.backgroundOpacity = clamp(evalParam("background_opacity", 0.0f), 0.0f, 1.0f);
+            const float worldW = static_cast<float>(std::max(1, width)) /
+                                 static_cast<float>(std::max(1, height));
+            const float worldH = 1.0f;
+            const uint64_t key = particleLifeParamKey(lp);
+            ParticleLifeSim& sim = pool.particleLifeStates[index];
+            const bool needReset =
+                !sim.valid || sim.nodeId != node.id || sim.paramKey != key ||
+                std::fabs(sim.worldW - worldW) > 0.005f ||
+                std::fabs(sim.worldH - worldH) > 0.005f;
+            if (needReset) {
+                resetParticleLifeSim(sim, node.id, key, lp, worldW, worldH);
+                sim.lastTime = time;
+            } else {
+                advanceParticleLifeSim(sim, lp, worldW, worldH, time);
+            }
+            QImage& output = pool.slotImages[index];
+            renderParticleLifeImage(output, sim, lp, width, height, time);
+            producedPtr = &output;
+        } else if (node.type == "particle_render") {
             static const ParticleState kEmptyParticleState;
             const ParticleState* inState = inputParticlePtr("in");
             const ParticleState* camState = inputParticlePtr("camera");

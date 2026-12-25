@@ -715,6 +715,7 @@ bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
         node.type == "bassline_generator" ||
         node.type == "points_generator" || node.type == "particle_simulate" ||
         node.type == "orbit_camera" || node.type == "particle_render" ||
+        node.type == "particle_life" ||
         node.type == "midi_layer" || node.type == "midi_clip" ||
         node.type == "sequencer" ||
         node.type == "drum_sequencer" || node.type == "drum_player" ||

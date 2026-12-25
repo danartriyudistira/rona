@@ -223,6 +223,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/nodes/runtime/live_audio_telemetry.h
     src/nodes/modules/visual/particles/particle_pipeline.cpp
     src/nodes/modules/visual/particles/particle_pipeline.h
+    src/nodes/modules/visual/particles/particle_life.cpp
+    src/nodes/modules/visual/particles/particle_life.h
     src/nodes/modules/visual/source/particle_morph.cpp
     src/nodes/modules/visual/source/particle_morph.h
     src/nodes/modules/visual/source/typography.cpp

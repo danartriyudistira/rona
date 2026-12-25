@@ -77,6 +77,29 @@ void registerParticleNodeSpecs(std::vector<NodeTypeSpec>& out) {
          colorParam("background", "Background", "#05070B")}));
     out.back().hidden = true;
 
+    // Standalone GPU-ready/CPU-reference Particle Life source: self-contained stateful
+    // simulation + renderer on one node (no point-cloud chain needed). Kept visible as its
+    // own visual source while the older hidden particle pipeline nodes await their GPU
+    // backend rebuild.
+    out.push_back(visualNode(
+        "particle_life", "Particle Life",
+        {}, {{"out", NodePortType::Texture}},
+        {floatParam("count", "Particles", 80.0f, 1600.0f, 800.0f),
+         floatParam("types", "Types", 2.0f, 10.0f, 5.0f),
+         floatParam("speed", "Speed", 0.1f, 3.0f, 1.0f),
+         floatParam("damping", "Damping", 0.5f, 0.99f, 0.88f),
+         floatParam("repulsion", "Repulsion Radius", 0.005f, 0.08f, 0.03f),
+         floatParam("interaction", "Interaction Radius", 0.02f, 0.3f, 0.15f),
+         floatParam("density_limit", "Density Limit", 0.0f, 8.0f, 6.0f),
+         floatParam("force_scale", "Force Scale", 0.1f, 4.0f, 2.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
+         floatParam("size", "Point Size", 0.5f, 16.0f, 3.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("glow", "Glow", 0.0f, 1.0f, 0.55f),
+         boolParam("additive", "Additive Blend", true),
+         floatParam("background_opacity", "Backdrop Opacity", 0.0f, 1.0f, 0.0f),
+         colorParam("background", "Background", "#05070B")}));
+
     // Control / utility nodes. They live in the audio domain so they can modulate audio
     // parameters too, and the visual evaluator computes them before the live-audio fast
     // path so they work in visual-only patches as well.

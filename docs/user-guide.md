@@ -217,6 +217,26 @@ berjalan mengikuti clock clip.
 
 Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
 
+## Particle Life (source visual mandiri)
+
+**Particle Life** adalah source visual mandiri (bukan bagian dari pipeline partikel 3D lama):
+satu node `particle_life` menjalankan simulasi stateful + renderer sekaligus, lalu output
+`Texture` bisa masuk `output`/`blend` seperti source visual lain.
+
+- Muncul di menu **Video Source -> Particle Life** dengan preset `Classic`, `Cells`, `Swarm`,
+  dan `Nebula`; node `Particle Life` juga tersedia di palette kategori Visual Source.
+- Simulasi memakai fixed timestep (1/60 s), spatial grid untuk interaksi antar partikel,
+  toroidal wrap, force matrix acak deterministik dari `Seed`, serta density limit.
+- Parameter: Particles, Types, Speed, Damping, Repulsion Radius, Interaction Radius, Density
+  Limit, Force Scale, Seed, Point Size, Opacity, Glow, Additive Blend, Backdrop Opacity, dan
+  Background. Semua parameter otomatis muncul di Clip Panel saat source diambil dari menu.
+- **Seed/count/types/radius/force** yang berubah akan me-reset simulasi (dengan pre-roll
+  singkat agar pola langsung terlihat). Scrub waktu mundur atau lompatan waktu besar juga
+  reset ke state awal seeded.
+- Renderer saat ini adalah **CPU reference backend** (grid + falloff LUT); belum butuh 3D
+  Engine dan tetap aktif walau 3D Engine dinonaktifkan. Backend GPU compute (D3D11/Metal)
+  direncanakan sebagai tahap berikutnya dengan parameter/port yang sama.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

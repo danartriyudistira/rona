@@ -2126,6 +2126,38 @@ TEST_CASE("source family settings build a wired generator graph") {
     REQUIRE(familyClipName(*lines, "") == "Lines");
 }
 
+TEST_CASE("particle_life is a standalone visible visual source with presets") {
+    const NodeTypeSpec* spec = findNodeType("particle_life");
+    REQUIRE(spec != nullptr);
+    REQUIRE(spec->domain == NodeDomain::Visual);
+    REQUIRE(spec->category == NodeCategory::VisualSource);
+    REQUIRE_FALSE(spec->hidden);
+    bool inPalette = false;
+    for (const NodeTypeSpec& visible : nodeTypeSpecs())
+        if (visible.type == "particle_life") inPalette = true;
+    REQUIRE(inPalette);
+
+    const SourceFamily* family = findSourceFamily("particle_life");
+    REQUIRE(family != nullptr);
+    REQUIRE(family->generator == "particle_life");
+    REQUIRE(family->presets.size() >= 4);
+
+    for (const SourceFamilyPreset& preset : family->presets) {
+        const json settings = familySettings(*family, preset.id, 64.0, 1280, 720);
+        const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+        REQUIRE(graph.nodes.size() == 2);
+        REQUIRE(graph.nodes[0].type == "particle_life");
+        REQUIRE(graph.nodes[1].type == "output");
+        REQUIRE(graph.exposed.size() == spec->params.size());
+        for (const NodeParamSpec& param : spec->params)
+            REQUIRE(graph.isExposed(1, param.key));
+        CompiledGraph compiled;
+        std::string error;
+        REQUIRE(compileNodeGraph(graph, compiled, &error));
+        REQUIRE(error.empty());
+    }
+}
+
 TEST_CASE("heavy particle and ribbon visual nodes are hidden from the palette only") {
     // The Particle 3D source family was removed from the catalog together with its nodes.
     REQUIRE(findSourceFamily("particle_sparks") == nullptr);
@@ -2902,7 +2934,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(categories.size() == 7);
     // 26 built-in visual sources minus 6 hidden heavy nodes and 3 legacy fill nodes
     // (solid/gradient/checker unified into the visible color_field module).
-    REQUIRE(visualSources == 18);
+    REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
     REQUIRE(visual3D == 8);
     REQUIRE(audioInstruments == 12);

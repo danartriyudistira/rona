@@ -366,6 +366,55 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(param3d);
 
+        // Particle Life is a standalone visual source: self-contained stateful simulation
+        // and renderer in one node, independent from the hidden point-cloud pipeline.
+        SourceFamily particleLife;
+        particleLife.id = "particle_life";
+        particleLife.name = "Particle Life";
+        particleLife.section = "video";
+        particleLife.engine = "nodes";
+        particleLife.generator = "particle_life";
+        particleLife.defaults = json{{"count", 800.0f},
+                                     {"types", 5.0f},
+                                     {"speed", 1.0f},
+                                     {"damping", 0.88f},
+                                     {"repulsion", 0.03f},
+                                     {"interaction", 0.15f},
+                                     {"density_limit", 6.0f},
+                                     {"force_scale", 2.0f},
+                                     {"seed", 7.0f},
+                                     {"size", 3.0f},
+                                     {"opacity", 1.0f},
+                                     {"glow", 0.55f},
+                                     {"additive", true},
+                                     {"background_opacity", 0.0f},
+                                     {"background", "#05070B"}};
+        particleLife.presets = {
+            preset("classic", "Particle Life Classic",
+                   json{{"count", 800.0f}, {"types", 5.0f}, {"seed", 7.0f},
+                        {"interaction", 0.15f}, {"repulsion", 0.03f},
+                        {"damping", 0.88f}, {"density_limit", 6.0f},
+                        {"force_scale", 2.0f}, {"glow", 0.55f}}),
+            preset("cells", "Particle Life Cells",
+                   json{{"count", 900.0f}, {"types", 6.0f}, {"seed", 21.0f},
+                        {"interaction", 0.12f}, {"repulsion", 0.028f},
+                        {"damping", 0.88f}, {"density_limit", 5.0f},
+                        {"force_scale", 2.2f}, {"speed", 0.9f}, {"glow", 0.45f}}),
+            preset("swarm", "Particle Life Swarm",
+                   json{{"count", 700.0f}, {"types", 2.0f}, {"seed", 13.0f},
+                        {"interaction", 0.17f}, {"repulsion", 0.035f},
+                        {"damping", 0.9f}, {"density_limit", 6.0f},
+                        {"force_scale", 1.6f}, {"glow", 0.6f}}),
+            preset("nebula", "Particle Life Nebula",
+                   json{{"count", 1200.0f}, {"types", 5.0f}, {"seed", 34.0f},
+                        {"interaction", 0.14f}, {"repulsion", 0.03f},
+                        {"damping", 0.88f}, {"density_limit", 6.0f},
+                        {"force_scale", 1.8f}, {"size", 2.6f}, {"glow", 0.9f},
+                        {"additive", true}, {"background_opacity", 1.0f},
+                        {"background", "#03050A"}}),
+        };
+        out.push_back(particleLife);
+
         // Particle 3D / particle pipeline source templates are temporarily hidden from the
         // catalog together with their heavy visual nodes; they return once that renderer is
         // rebuilt. Legacy projects still load their saved node graphs.
