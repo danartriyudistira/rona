@@ -340,9 +340,9 @@ Dependencies are staged under `vendor/` (git-ignored):
   saat token GitHub memiliki scope `workflow`.
 - Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
 
-### Sinkronisasi perubahan Windows (25–26 Des 2026, `604a50e`)
+### Sinkronisasi perubahan Windows (25–26 Des 2026, `3361efc`)
 
-Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`604a50e`):
+Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`3361efc`):
 rencana sprint v0.2 (`docs/rencana-jangka-pendek.md`), video looping memakai decoder native
 yang digerakkan engine (`usesEngineLoopVideo` — mencegah drift loop audio/video), satu
 launcher `run-rona.cmd` di root (menghapus `run-rona.sh`), node native **Audio Spectrum
@@ -360,7 +360,8 @@ dengan sel terpilih (`e7064ee`), penyatuan Solid/Gradient/Checker menjadi **colo
 sementara, **New Node** di Video Source, "New MIDI Clip (DAW)" → **MIDI Source**,
 "Add source" → **Add device** (`4a222ab`), editor 3D Node Editor: Scene Viewport
 interaktif + editor kamera/light (`07fbaf1`) lalu panel Scene Viewport kanan dihapus dan
-editor kamera/light lewat klik-kanan dipertahankan (`604a50e`).
+editor kamera/light lewat klik-kanan dipertahankan (`604a50e`), serta pemilih klip
+animasi **glTF** di Clip panel lewat pin toggle (`3361efc`).
 
 Verifikasi di macOS:
 
@@ -386,3 +387,14 @@ Verifikasi di macOS:
 - Catatan: aset rilis `v0.1.0` di GitHub (ZIP/DMG) di-build ulang dari commit ini agar
   pengguna Mac mendapat fitur/fix terbaru; packaging tetap ad-hoc sign (opsional Developer
   ID/notarization via env).
+
+### Kebocoran GPU texture saat ganti project (26 Des 2026)
+
+- Ditemukan lewat stress test open→trigger→open berulang: RSS naik linier ~3,7 MB per
+  siklus dan `vmmap` menunjukkan 2 region `IOAccelerator (graphics)` 1280×720 baru tiap
+  siklus, disertai log `gs_texture_destroy: called while not in a graphics context`.
+- Penyebab: `nodeDestroy()` (`src/nodes/runtime/node_graph_source.cpp`) menghancurkan
+  `data->texture` tanpa graphics context libobs saat source `rona_nodes` di-release pada
+  pergantian project. Diperbaiki dengan `obs_enter_graphics()` / `obs_leave_graphics()`
+  di sekitar `gs_texture_destroy`. RSS stabil ~252 MB di 8 siklus (sebelumnya 241→298 MB
+  di 12 siklus); warning hilang. Perbaikan ini juga berlaku untuk build Windows.

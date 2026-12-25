@@ -40,6 +40,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-12 | Item sumber `Media (native)` (`rona_media`) tidak muncul di picker Mac | Rendah | **Diperbaiki** |
 | BUG-13 | Build `--no-obs` (dipakai CI `macos-core`) gagal: `compositionCanvasIdle()` tanpa guard `RONA_HAVE_OBS` | Sedang (CI/build) | **Diperbaiki** |
 | BUG-14 | Build `--no-obs` gagal lebih lanjut: `spout_sender.mm` include `graphics/graphics.h` tanpa guard, `main_window.cpp` memakai `obs_source_t` tanpa guard, stub `releaseNodeGraphPreviewFeeds()` hilang | Sedang (CI/build) | **Diperbaiki** |
+| BUG-15 | `NodeGraphSource::destroy` memanggil `gs_texture_destroy()` tanpa graphics context → texture 1280×720 (2 GPU texture) bocor tiap ganti project setelah clip pernah aktif; log `gs_texture_destroy: called while not in a graphics context` | Sedang (kebocoran memori GPU) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -282,3 +283,31 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
   dalam 40 detik playback (`rona-complete-av-demo`).
 - **Residual:** BUG-07 placeholder Website belum; VST2 nyata/crash isolation plugin,
   QA hardware TCC/MIDI/multi-monitor, dan Window Capture ScreenCaptureKit belum.
+
+
+## Pass 4 — kebocoran GPU texture saat ganti project (26 Des 2026, `2037967`)
+
+- **Gejala:** membuka project yang punya clip aktif lalu membuka project lagi berulang kali
+  membuat RSS naik linier ~3,6–3,7 MB per siklus (12 siklus: 241 MB → 298 MB). `vmmap`
+  menunjukkan `IOAccelerator (graphics)` bertambah 2 region per siklus, masing-masing
+  ~3600K dan ~3904K (ukuran texture 1280×720), dan log libobs berisi
+  `debug: gs_texture_destroy: called while not in a graphics context` setiap kali project
+  diganti. Clicking/trigger biasa tanpa ganti project tidak membocorkan.
+- **Akar masalah:** `nodeDestroy()` di `src/nodes/runtime/node_graph_source.cpp`
+  (`rona_nodes` source, dipakai clip Text/Node Graph/3D) memanggil
+  `gs_texture_destroy(data->texture)` saat source di-release. Saat project diganti,
+  `releaseVideoSources()` melepas source dari thread non-main/graphics cleanup dan
+  destroy terjadi tanpa graphics context; libobs-metal menolak destroy dan texture GPU
+  (serta resource terkait) tidak pernah dibebaskan.
+- **Perbaikan:** bungkus `gs_texture_destroy(data->texture)` dengan
+  `obs_enter_graphics()` / `obs_leave_graphics()` di `nodeDestroy()` (dan set pointer
+  `nullptr`). Pola yang sama sudah dipakai `media_source.cpp` dan `compositionDestroy`.
+- **Verifikasi:** 8 siklus open→trigger→open pada `text.rona`: RSS stabil di ~252 MB
+  (sebelumnya +~3,7 MB/siklus), warning `gs_texture_destroy ... not in a graphics context`
+  hilang (0 occurrence), log `private source 'Text' destroyed` normal. Audit
+  `gs_texture_destroy`/`gs_texrender_destroy` lain: `media_source.cpp` dan
+  `compositionDestroy` sudah memegang graphics context; `effect_filter.cpp` mask cache
+  dipanggil dari render context; sisa destroy di `nodeRender` saat resize juga di render
+  callback.
+- **Catatan:** test suite tetap **7401 assertions / 152 test cases**, `ctest` 2/2; build
+  Debug/Release/`--no-obs` dan smoke diverifikasi ulang setelah perbaikan.

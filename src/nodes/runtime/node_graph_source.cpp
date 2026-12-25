@@ -4530,7 +4530,16 @@ void nodeDestroy(void* p) {
     data->audioConsumerActive.store(false, std::memory_order_release);
     data->audioSnapshotRaw.store(nullptr, std::memory_order_release);
     data->audioClipMidiRaw.store(nullptr, std::memory_order_release);
-    if (data->texture) gs_texture_destroy(data->texture);
+    if (data->texture) {
+        // Sources are released from arbitrary threads (UI, audio, deferred cleanup). A
+        // gs_texture must be destroyed with the libobs graphics context held; otherwise
+        // libobs-metal refuses the destroy ("called while not in a graphics context") and
+        // leaks the GPU texture on every project switch.
+        obs_enter_graphics();
+        gs_texture_destroy(data->texture);
+        obs_leave_graphics();
+        data->texture = nullptr;
+    }
     delete data;
 }
 
