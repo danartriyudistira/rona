@@ -4805,18 +4805,6 @@ void MainWindow::refreshSourceList() {
         item->setForeground(0, ui::themedColor("#7E8A86"));
         return item;
     };
-    auto makeSubGroup = [](QTreeWidgetItem* parent, const QString& title) {
-        auto* item = new QTreeWidgetItem(parent);
-        item->setText(0, title);
-        item->setData(0, SourceKindRole, QStringLiteral("section"));
-        item->setFlags(Qt::ItemIsEnabled);
-        item->setFirstColumnSpanned(true);
-        QFont font = item->font(0);
-        font.setBold(true);
-        item->setFont(0, font);
-        item->setForeground(0, ui::themedColor("#80FFD2"));
-        return item;
-    };
     auto makeRow = [](QTreeWidgetItem* parent, const QString& text, const QString& kind,
                       const QString& token, const QString& tip) {
         auto* item = new QTreeWidgetItem(parent);
@@ -4866,28 +4854,15 @@ void MainWindow::refreshSourceList() {
             QStringLiteral("Generate a melodic motif MIDI Clip for the Layer Track"));
     midiSection->setExpanded(true);
 
-    // 1. Audio Visual sources (MIDI instruments / sound-producing audiovisual graphs),
-    // organized into Beat / Drum, Bassline, and Melody sub-groups.
-    QTreeWidgetItem* audioVisual = makeSection(QStringLiteral("AUDIO VISUAL"));
-    struct AvGroupDef {
-        const char* section;
-        const char* label;
-    };
-    static constexpr AvGroupDef kAvGroups[3] = {
-        {"av_drum", "Beat / Drum"},
-        {"av_bassline", "Bassline"},
-        {"av_melody", "Melody"},
-    };
-    for (const AvGroupDef& grp : kAvGroups) {
-        QTreeWidgetItem* sub = makeSubGroup(audioVisual, QString::fromLatin1(grp.label));
-        populateSectionFamilies(sub, grp.section);
-        sub->setExpanded(true);
-    }
-    audioVisual->setExpanded(true);
+    // Audio Visual sources are temporarily hidden from the Sources browser while the
+    // basic workflow is being simplified.
 
-    // 2. Pure Video generators, grouped as family -> presets.
+    // Pure Video generators, grouped as family -> presets, plus a blank New Node graph.
     QTreeWidgetItem* video = makeSection(QStringLiteral("VIDEO SOURCES"));
     populateSectionFamilies(video, "video");
+    makeRow(video, QStringLiteral("New Node"), QStringLiteral("source"),
+            QStringLiteral("rona_nodes"),
+            QStringLiteral("Create a blank Node Graph clip"));
     video->setExpanded(true);
 
     QTreeWidgetItem* capture = makeSection(QStringLiteral("CAPTURE DEVICES"));
@@ -4911,7 +4886,7 @@ void MainWindow::refreshSourceList() {
     capture->setExpanded(true);
 
     QTreeWidgetItem* other = makeSection(QStringLiteral("OTHER SOURCES"));
-    for (const char* id : {"browser_source", "rona_nodes"}) {
+    for (const char* id : {"browser_source"}) {
         QString label = QString::fromLatin1(id);
         for (const CuratedSource& entry : kCuratedSources)
             if (QLatin1String(entry.id) == QLatin1String(id))
@@ -7385,15 +7360,17 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                 }
             }
         };
-        // Topmost source choice: the same Video Source families/presets as the Sources panel.
+        // Topmost source choice: the same Video Source families/presets as the Sources panel,
+        // with a blank New Node graph entry at the bottom.
         QMenu* videoSourceMenu = menu.addMenu(QStringLiteral("Video Source"));
         populateFamilyMenu(videoSourceMenu, "video");
+        videoSourceMenu->addSeparator();
+        QAction* newNode = videoSourceMenu->addAction(QStringLiteral("New Node"));
+        newNode->setToolTip(QStringLiteral("Create a blank Node Graph clip"));
+        newNode->setData(QStringLiteral("rona_nodes"));
         menu.addSeparator();
-        QAction* newNodeClip = menu.addAction(QStringLiteral("New Node Clip"));
-        newNodeClip->setToolTip(QStringLiteral("Create a visual/audio Node Editor clip"));
-        newNodeClip->setData(QStringLiteral("rona_nodes"));
-        menu.addSeparator();
-        QMenu* midiMenu = menu.addMenu(QStringLiteral("New MIDI Clip (DAW)"));
+
+        QMenu* midiMenu = menu.addMenu(QStringLiteral("MIDI Source"));
         midiMenu->addAction(QStringLiteral("Empty MIDI Clip"))
             ->setData(QStringLiteral("midi_clip:empty"));
         midiMenu->addSeparator();
@@ -7406,17 +7383,14 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         midiMenu->addAction(QStringLiteral("Random Melody Motif"))
             ->setData(QStringLiteral("midi_clip:melody"));
 
-        // Empty slot: offer the same source types as the Sources browser, loaded straight
-        // into this cell instead of the first free slot of the selected layer.
-        QMenu* add = menu.addMenu(QStringLiteral("Add source"));
+        // Empty slot: capture devices and other non-Video-Source entries. New Node lives
+        // under Video Source; Audio Visual is temporarily hidden.
+        QMenu* add = menu.addMenu(QStringLiteral("Add device"));
         for (const CuratedSource& entry : availableSources()) {
+            if (QLatin1String(entry.id) == QLatin1String("rona_nodes")) continue;
             QAction* action = add->addAction(QString::fromLatin1(entry.label));
             action->setData(QString::fromLatin1(entry.id));
         }
-        QMenu* avMenu = add->addMenu(QStringLiteral("Audio Visual"));
-        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Beat / Drum")), "av_drum");
-        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Bassline")), "av_bassline");
-        populateFamilyMenu(avMenu->addMenu(QStringLiteral("Melody")), "av_melody");
         menu.addSeparator();
         if (clipboard_) {
             QAction* paste = menu.addAction(QStringLiteral("Paste clip"));
