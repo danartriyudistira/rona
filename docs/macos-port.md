@@ -337,3 +337,31 @@ Dependencies are staged under `vendor/` (git-ignored):
   Debug build `--no-obs` + unit tests + CTest); salin ke `.github/workflows/ci-macos.yml`
   saat token GitHub memiliki scope `workflow`.
 - Manual hardware/TCC/MIDI/website/multi-monitor QA checklist: `docs/macos-qa-checklist.md`.
+
+### Sinkronisasi perubahan Windows (25 Des 2026, `4a2727a`)
+
+Rentang commit tim Windows yang masuk setelah `fbc85a1` (`e358a82`..`4a2727a`):
+rencana sprint v0.2 (`docs/rencana-jangka-pendek.md`), video looping memakai decoder native
+yang digerakkan engine (`usesEngineLoopVideo` — mencegah drift loop audio/video), satu
+launcher `run-rona.cmd` di root (menghapus `run-rona.sh`), node native **Audio Spectrum
+Analyzer** + output FM (`src/media/audio_spectrum.*`), clip media/MIDI menjadi canonical
+node graph dengan instrumen clip, hardening routing ClipGraph, dan fix race cleanup
+`AudioEngine`.
+
+Verifikasi di macOS:
+
+- Tidak ada `#ifdef`/API Windows-only baru di diff; seluruh perubahan kompilasi dengan
+  Clang/Qt 6.11.1 macOS.
+- `./scripts/build-macos.sh Debug` sukses; `./scripts/test-macos.sh` lulus **7242 assertions
+  / 147 test cases** (termasuk test baru ClipGraph canonical, spectrum tap, playback loop);
+  `ctest` 2/2; `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`.
+- **Perbaikan skrip macOS:** `scripts/test-macos.sh` kini memilih Qt tertinggi
+  (`sort -V | tail -1`) sama seperti `build-macos.sh`/`package-macos.sh`; sebelumnya
+  `head -1` bisa memakai tree Qt lama (6.8.3) saat masih ada di `vendor/qt`.
+- **CI macOS:** `scripts/ci-macos-workflow.yml` kini dua job: `macos-core` (build
+  `--no-obs` + unit test + CTest) dan `macos-app` (build OBS ON, `RONA_SMOKE=1`, unggah
+  log smoke sebagai artifact). Salin ke `.github/workflows/ci-macos.yml` saat token GitHub
+  memiliki scope `workflow`.
+- Catatan: aset rilis `v0.1.0` di GitHub (ZIP/DMG) di-build ulang dari commit ini agar
+  pengguna Mac mendapat fitur/fix terbaru; packaging tetap ad-hoc sign (opsional Developer
+  ID/notarization via env).

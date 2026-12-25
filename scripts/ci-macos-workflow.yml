@@ -1,35 +1,58 @@
+# GitHub Actions workflow for macOS (Apple Silicon).
+# Copy to .github/workflows/ci-macos.yml and commit with a token that has the `workflow`
+# scope (or via the GitHub UI). Kept in scripts/ because the local push token may lack it.
+#
+# Jobs:
+#   macos-core : bootstrap vendor (cached), Debug build with OBS host disabled, unit tests
+#                and CTest (framework boundaries).
+#   macos-app  : bootstrap vendor (cached), full Debug build WITH OBS + browser support,
+#                headless smoke run (`RONA_SMOKE=1`) verifying core + platform sources,
+#                smoke log uploaded as artifact.
 name: CI macOS
 
 on:
   push:
-    branches: [ macos ]
+    branches: [ main, macos ]
   pull_request:
   workflow_dispatch:
 
 jobs:
-  build-test-macos:
+  macos-core:
     runs-on: macos-14
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Select OBS architecture
+        run: |
+          if [ "$(uname -m)" = "x86_64" ]; then
+            echo "OBS_ARCH=Intel" >> "$GITHUB_ENV"
+          else
+            echo "OBS_ARCH=Apple" >> "$GITHUB_ENV"
+          fi
+
       - name: Cache macOS vendor dependencies
         uses: actions/cache@v4
         with:
-          path: vendor
-          key: macos-vendor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap-macos.sh') }}
+          path: |
+            vendor/qt
+            vendor/obs
+            vendor/obs-browser-macos
+            vendor/bungee
+            vendor/eigen
+            vendor/pffft
+            vendor/miniz
+            vendor/catch2
+            vendor/nlohmann
+            vendor/ffmpeg-macos
+            vendor/ffmpeg-dev
+          key: macos-vendor-core-${{ runner.arch }}-${{ env.OBS_ARCH }}-${{ hashFiles('scripts/bootstrap-macos.sh') }}
 
       - name: Bootstrap macOS dependencies (Qt 6.11.1, OBS, DSP, FFmpeg headers)
-        run: |
-          if [ "$(uname -m)" = "x86_64" ]; then
-            export OBS_ARCH=Intel
-          else
-            export OBS_ARCH=Apple
-          fi
-          ./scripts/bootstrap-macos.sh
+        run: ./scripts/bootstrap-macos.sh
 
-      - name: Configure and build core + tests (OBS host disabled in CI)
+      - name: Configure and build core (OBS host disabled in core job)
         run: ./scripts/build-macos.sh Debug --no-obs
 
       - name: Build unit tests
@@ -38,5 +61,61 @@ jobs:
       - name: Run unit tests
         run: ./build/bin/rona-tests
 
-      - name: Run CTest
+      - name: Run CTest (framework boundaries)
         run: ctest --test-dir build --output-on-failure
+
+  macos-app:
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select OBS architecture
+        run: |
+          if [ "$(uname -m)" = "x86_64" ]; then
+            echo "OBS_ARCH=Intel" >> "$GITHUB_ENV"
+          else
+            echo "OBS_ARCH=Apple" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache macOS vendor dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/qt
+            vendor/obs
+            vendor/obs-browser-macos
+            vendor/bungee
+            vendor/eigen
+            vendor/pffft
+            vendor/miniz
+            vendor/catch2
+            vendor/nlohmann
+            vendor/ffmpeg-macos
+            vendor/ffmpeg-dev
+          key: macos-vendor-app-${{ runner.arch }}-${{ env.OBS_ARCH }}-${{ hashFiles('scripts/bootstrap-macos.sh') }}
+
+      - name: Bootstrap macOS dependencies (Qt 6.11.1, OBS + browser, DSP, FFmpeg headers)
+        run: ./scripts/bootstrap-macos.sh
+
+      - name: Build Rona with OBS + browser support
+        run: ./scripts/build-macos.sh Debug
+
+      - name: Smoke run (OBS host + platform sources)
+        run: |
+          set -o pipefail
+          cd /
+          caffeinate -u -t 1 || true
+          RONA_SMOKE=1 RONA_CACHE_DIR="$RUNNER_TEMP/rona-cache" \
+            "$GITHUB_WORKSPACE/build/bin/rona" 2>&1 | tee "$RUNNER_TEMP/smoke.log"
+          grep -q "rona: obs=1" "$RUNNER_TEMP/smoke.log"
+          grep -q "camera=1 audio_in=1" "$RUNNER_TEMP/smoke.log"
+
+      - name: Upload smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-smoke-log
+          path: ${{ runner.temp }}/smoke.log
+          if-no-files-found: ignore

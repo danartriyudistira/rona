@@ -27,6 +27,13 @@ Dijalankan di Mac fisik (Apple Silicon) setelah build/paket `dist/Rona.app`.
       instrument/FX; editor NSView membuka & parameter berubah; save project, tutup, buka
       ulang, state tetap.
 - [ ] **3D/glTF**: render primitive, glTF dengan skinning/morph/animation, dan PBR maps.
+- [ ] **Audio Analyzer**: tambah node Audio Analyzer (Visual Source), hubungkan ke output;
+      bar spectrum log-spaced bergerak mengikuti master bus; output FM memodulasi parameter.
+- [ ] **ClipGraph canonical**: convert clip media/MIDI ke node graph, ubah routing/trim,
+      simpan, tutup, buka ulang — clip & node graph tetap konsisten; clip instrument
+      berbunyi bersamaan dengan audio media.
+- [ ] **Looping video**: clip video `Loop` dengan audio diputar berulang (> 8 siklus);
+      gambar dan audio tidak drift/makin tertinggal.
 - [ ] **Container Node**: tambah Container, isi sub-graph, uji exposed In/Out port, masuk via
       scroll-zoom/double-click dan keluar via breadcrumb/Esc, collapse/expand, lalu save/load `.rona`.
 - [ ] **Multi-monitor/projector**: Output window di monitor kedua; frame rate tetap ~60 fps;
