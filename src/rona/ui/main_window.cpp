@@ -4152,6 +4152,7 @@ void MainWindow::buildUi() {
                 for (auto& slot : layer.clips) {
                     if (!slot || slot->id != clipId) continue;
                     slot->midi_clip = data;
+                    core::clipGraphSetMidiData(*slot, data);
                     isPureMidi = core::isPureMidiClipSource(slot->source);
                     isNodesClip = (slot->source.value("id", std::string()) == "rona_nodes");
                     if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
@@ -4372,6 +4373,11 @@ void MainWindow::buildUi() {
                         slot->pitch = std::clamp(edit.pitch, 0.25f, 4.0f);
                     if (edit.updateDirection)
                         slot->direction = std::clamp(edit.direction, 0, 3);
+                    if (slot->clip_graph) {
+                        core::syncClipGraphFromClip(*slot);
+                        if (edit.updateAudioEdit)
+                            core::clipGraphSetAudioEdit(*slot, slot->audio_edit);
+                    }
                     if (mix_.preview.clip && mix_.preview.clip->id == clipId)
                         mix_.preview.clip = *slot;
                     changed = true;
@@ -7274,6 +7280,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     bool canSavePreset = false;
     bool hasClipGraph = false;
     bool canConvertToNode = false;
+    bool supportsNodeGraph = false;
     bool canConvertHap = false;
 
     {
@@ -7302,6 +7309,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                             (sourceId == "browser_source" && codePage);
             hasClipGraph = clips[column]->clip_graph.has_value();
             canConvertToNode = !hasClipGraph && core::clipCanConvertToNode(*clips[column]);
+            supportsNodeGraph = core::clipSupportsNodeGraph(*clips[column]);
             const std::string videoFile = core::clipEngineVideoFile(*clips[column]);
             const bool mediaSource = sourceId == "ffmpeg_source" || sourceId == "vlc_source" ||
                                      sourceId == "rona_media" ||
@@ -7409,7 +7417,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                     [this, layer, column] { openNodeEditor(layer, column); });
         }
     }
-    if (hasClipGraph) {
+    if (hasClipGraph || supportsNodeGraph) {
         QAction* editNodesAct = menu.addAction(QStringLiteral("Edit Nodes..."));
         connect(editNodesAct, &QAction::triggered, this,
                 [this, layer, column] { openNodeEditor(layer, column); });
@@ -9642,9 +9650,19 @@ void MainWindow::syncAudioEngine() {
             std::vector<uint64_t> perLayerMidiHashes(audioComp->layers.size(), 0);
             for (size_t l = 0; l < audioComp->layers.size(); ++l) {
                 const core::Layer& lay = audioComp->layers[l];
-                if (!lay.instrument.active() && !lay.instrument.midi_out_enabled &&
-                    lay.audio_effects.empty())
-                    continue;
+                const core::Clip* activeClip = nullptr;
+                const render::LayerRuntime* activeRt = nullptr;
+                if (l < audioLayers->size()) {
+                    activeRt = &(*audioLayers)[l];
+                    activeClip = render::activeClipFor(*audioComp, *activeRt, l);
+                }
+                core::LayerInstrumentSpec clipInstrument;
+                const bool hasClipInstrument =
+                    activeClip && core::clipGraphClipInstrument(*activeClip, clipInstrument);
+                const bool hasLayerParts = lay.instrument.active() ||
+                                           lay.instrument.midi_out_enabled ||
+                                           !lay.audio_effects.empty();
+                if (!hasLayerParts && !hasClipInstrument) continue;
 
                 hashMix(syncHash, l);
                 hashStr(syncHash, lay.instrument.kind);
@@ -9669,23 +9687,29 @@ void MainWindow::syncAudioEngine() {
                         hashStr(syncHash, fx.params.dump());
                 }
 
-                const core::Clip* activeClip = nullptr;
-                if (l < audioLayers->size()) {
-                    const auto& rt = (*audioLayers)[l];
-                    activeClip = render::activeClipFor(*audioComp, rt, l);
-                    if (activeClip) {
-                        hashMix(syncHash, activeClip->id);
-                        hashMix(syncHash, rt.generation);
-                        hashMix(syncHash,
-                                (activeClip->direction != 2 && !transportPaused_) ? 1 : 0);
-                        const core::MidiClipData* midiSrc = &activeClip->midi_clip;
-                        if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
-                            midiSrc = &*liveMidiPreviewData_;
-                        }
-                        const uint64_t mHash = hashMidiData(*midiSrc);
-                        perLayerMidiHashes[l] = mHash;
-                        hashMix(syncHash, mHash);
+                if (activeClip) {
+                    hashMix(syncHash, activeClip->id);
+                    if (activeRt) hashMix(syncHash, activeRt->generation);
+                    hashMix(syncHash,
+                            (activeClip->direction != 2 && !transportPaused_) ? 1 : 0);
+                    const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                    if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
+                        midiSrc = &*liveMidiPreviewData_;
                     }
+                    const uint64_t mHash = hashMidiData(*midiSrc);
+                    perLayerMidiHashes[l] = mHash;
+                    hashMix(syncHash, mHash);
+                    hashMix(syncHash,
+                            core::clipGraphMidiRoutesToLayer(*activeClip) ? 1ULL : 0ULL);
+                }
+                hashMix(syncHash, hasClipInstrument ? 1ULL : 0ULL);
+                if (hasClipInstrument) {
+                    hashStr(syncHash, clipInstrument.kind);
+                    hashStr(syncHash, clipInstrument.plugin_path);
+                    hashMix(syncHash, clipInstrument.bypass ? 1 : 0);
+                    hashFloat(syncHash, clipInstrument.gain);
+                    if (!clipInstrument.params.is_null() && !clipInstrument.params.empty())
+                        hashStr(syncHash, clipInstrument.params.dump());
                 }
                 const core::Layer& perf =
                     l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
@@ -9716,56 +9740,21 @@ void MainWindow::syncAudioEngine() {
                             "comp_fx_" + std::to_string(f), fx.plugin_path, fx.state_b64);
                     }
                 }
-                layerTracks.reserve(audioComp->layers.size());
+                layerTracks.reserve(audioComp->layers.size() * 2);
                 for (size_t l = 0; l < audioComp->layers.size(); ++l) {
                     const core::Layer& lay = audioComp->layers[l];
-                    if (!lay.instrument.active() && !lay.instrument.midi_out_enabled &&
-                        lay.audio_effects.empty())
-                        continue;
-
-                    render::LayerTrackSpec tr;
-                    tr.layerIndex = l;
-                    tr.instrument = lay.instrument;
-                    if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
-                        tr.vstInstrument = engine.acquireUiVstPlugin(
-                            "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
-                            tr.instrument.state_b64);
-                    }
-                    tr.audioFx = lay.audio_effects;
-                    tr.vstAudioFx.resize(tr.audioFx.size());
-                    for (size_t f = 0; f < tr.audioFx.size(); ++f) {
-                        if ((tr.audioFx[f].kind == "vst" || !tr.audioFx[f].plugin_path.empty()) &&
-                            !tr.audioFx[f].plugin_path.empty()) {
-                            tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
-                                "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
-                                tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
-                        }
-                    }
-
                     const core::Clip* activeClip = nullptr;
+                    const render::LayerRuntime* activeRt = nullptr;
                     if (l < audioLayers->size()) {
-                        const auto& rt = (*audioLayers)[l];
-                        activeClip = render::activeClipFor(*audioComp, rt, l);
-                        if (activeClip) {
-                            tr.activeClipId = activeClip->id;
-                            tr.clipGeneration = rt.generation;
-                            tr.playing = !transportPaused_ && activeClip->direction != 2;
-                            const core::MidiClipData* midiSrc = &activeClip->midi_clip;
-                            if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
-                                midiSrc = &*liveMidiPreviewData_;
-                            }
-                            const uint64_t mHash = perLayerMidiHashes[l];
-                            auto& cacheSlot = cachedLayerMidi_[l];
-                            if (!cacheSlot.ptr || cacheSlot.clipId != activeClip->id ||
-                                cacheSlot.contentHash != mHash) {
-                                cacheSlot.clipId = activeClip->id;
-                                cacheSlot.contentHash = mHash;
-                                cacheSlot.ptr = std::make_shared<core::MidiClipData>(*midiSrc);
-                            }
-                            tr.midiClipRevision = mHash;
-                            tr.midiClip = cacheSlot.ptr;
-                        }
+                        activeRt = &(*audioLayers)[l];
+                        activeClip = render::activeClipFor(*audioComp, *activeRt, l);
                     }
+                    core::LayerInstrumentSpec clipInstrument;
+                    const bool hasClipInstrument =
+                        activeClip && core::clipGraphClipInstrument(*activeClip, clipInstrument);
+                    const bool hasLayerParts = lay.instrument.active() ||
+                                               lay.instrument.midi_out_enabled ||
+                                               !lay.audio_effects.empty();
                     const core::Layer& perf =
                         l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
                     const core::LayerGain baseGain =
@@ -9776,11 +9765,92 @@ void MainWindow::syncAudioEngine() {
                                                            : core::routeThroughAudioBus(
                                                                  baseGain, comp_.audio_buses,
                                                                  perf.audio_output);
-                    tr.volume = routedGain.audio;
-                    tr.pan = routedGain.pan;
-                    tr.directOutputPair = directPair;
-                    tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
-                    layerTracks.push_back(std::move(tr));
+
+                    if (hasLayerParts) {
+                        render::LayerTrackSpec tr;
+                        tr.layerIndex = l;
+                        tr.instrument = lay.instrument;
+                        if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
+                            tr.vstInstrument = engine.acquireUiVstPlugin(
+                                "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
+                                tr.instrument.state_b64);
+                        }
+                        tr.audioFx = lay.audio_effects;
+                        tr.vstAudioFx.resize(tr.audioFx.size());
+                        for (size_t f = 0; f < tr.audioFx.size(); ++f) {
+                            if ((tr.audioFx[f].kind == "vst" ||
+                                 !tr.audioFx[f].plugin_path.empty()) &&
+                                !tr.audioFx[f].plugin_path.empty()) {
+                                tr.vstAudioFx[f] = engine.acquireUiVstPlugin(
+                                    "layer_fx_" + std::to_string(l) + "_" + std::to_string(f),
+                                    tr.audioFx[f].plugin_path, tr.audioFx[f].state_b64);
+                            }
+                        }
+
+                        if (activeClip && activeRt) {
+                            tr.activeClipId = activeClip->id;
+                            tr.clipGeneration = activeRt->generation;
+                            tr.playing = !transportPaused_ && activeClip->direction != 2;
+                            const bool midiToLayer =
+                                core::clipGraphMidiRoutesToLayer(*activeClip);
+                            if (midiToLayer) {
+                                const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                                if (liveMidiPreviewData_ &&
+                                    liveMidiPreviewClipId_ == activeClip->id) {
+                                    midiSrc = &*liveMidiPreviewData_;
+                                }
+                                const uint64_t mHash = hashMidiData(*midiSrc);
+                                auto& cacheSlot = cachedLayerMidi_[l];
+                                if (!cacheSlot.ptr || cacheSlot.clipId != activeClip->id ||
+                                    cacheSlot.contentHash != mHash) {
+                                    cacheSlot.clipId = activeClip->id;
+                                    cacheSlot.contentHash = mHash;
+                                    cacheSlot.ptr =
+                                        std::make_shared<core::MidiClipData>(*midiSrc);
+                                }
+                                tr.midiClipRevision = mHash;
+                                tr.midiClip = cacheSlot.ptr;
+                            }
+                        }
+                        tr.volume = routedGain.audio;
+                        tr.pan = routedGain.pan;
+                        tr.directOutputPair = directPair;
+                        tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
+                        layerTracks.push_back(std::move(tr));
+                    }
+
+                    if (hasClipInstrument && activeClip && activeRt && l < 64) {
+                        // Clip instrument track: a second voice slot on the same layer so the
+                        // layer instrument stays available for other clips/unrouted MIDI.
+                        render::LayerTrackSpec ctr;
+                        ctr.layerIndex = l;
+                        ctr.voiceIndex = 64 + l;
+                        ctr.clipInstrument = true;
+                        ctr.instrument = clipInstrument;
+                        if (ctr.instrument.kind == "vst" &&
+                            !ctr.instrument.plugin_path.empty()) {
+                            ctr.vstInstrument = engine.acquireUiVstPlugin(
+                                "clip_inst_" + std::to_string(activeClip->id) + "_" +
+                                    std::to_string(l),
+                                ctr.instrument.plugin_path, ctr.instrument.state_b64);
+                        }
+                        ctr.activeClipId = activeClip->id;
+                        ctr.clipGeneration = activeRt->generation;
+                        ctr.playing = !transportPaused_ && activeClip->direction != 2;
+                        const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                        if (liveMidiPreviewData_ &&
+                            liveMidiPreviewClipId_ == activeClip->id) {
+                            midiSrc = &*liveMidiPreviewData_;
+                        }
+                        const uint64_t mHash = hashMidiData(*midiSrc);
+                        ctr.midiClipRevision = mHash;
+                        ctr.midiClip = std::make_shared<core::MidiClipData>(*midiSrc);
+                        ctr.volume = routedGain.audio;
+                        ctr.pan = routedGain.pan;
+                        ctr.directOutputPair = directPair;
+                        ctr.receiveHardwareMidi = false;
+                        layerTracks.push_back(std::move(ctr));
+                    }
                 }
             }
 
@@ -11524,11 +11594,15 @@ void MainWindow::openProjectPath(const QString& path) {
                     core::applyCanvasSize(*slot, static_cast<int>(comp_.width),
                                           static_cast<int>(comp_.height));
                     core::applyWarpTransportRule(*slot);
+                    core::ensureClipGraph(*slot);
                 }
         for (auto& deck : comp_.decks)
             for (auto& column : deck.clips)
                 for (auto& slot : column)
-                    if (slot) core::applyWarpTransportRule(*slot);
+                    if (slot) {
+                        core::applyWarpTransportRule(*slot);
+                        core::ensureClipGraph(*slot);
+                    }
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
@@ -12411,7 +12485,7 @@ bool MainWindow::convertClipToNode(int layer, int column) {
             return false;
         core::Clip& clip = *clips[column];
         if (clip.clip_graph || !core::clipCanConvertToNode(clip)) return false;
-        clip.clip_graph = core::clipGraphFromClip(clip);
+        core::ensureClipGraph(clip);
         syncClipGraphFromClip(clip);
         if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clip.id)
             mix_.preview.clip = clip;
@@ -12883,10 +12957,19 @@ void MainWindow::openNodeEditor(int layer, int column) {
         core::Clip& clip = *clips[column];
         clipId = clip.id;
         if (clip.clip_graph) {
-            // Converted clip: edit its ClipGraph through the same Node Editor window.
+            // Converted/auto-noded clip: edit its ClipGraph through the same Node Editor window.
             clipGraphMode = true;
+            core::ensureClipGraph(clip);
             syncClipGraphFromClip(clip);
             graph = clip.clip_graph->graph;
+        } else if (core::clipSupportsNodeGraph(clip)) {
+            // Media / MIDI clips are auto-node clips: synthesize their v3 ClipGraph on demand.
+            clipGraphMode = true;
+            core::ensureClipGraph(clip);
+            syncClipGraphFromClip(clip);
+            graph = clip.clip_graph->graph;
+            if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = clip;
         } else if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
             const core::json& settings = clip.source["settings"];
             if (settings.contains("width") && settings["width"].is_number())
@@ -12927,6 +13010,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
 
     closeNodeEditor();
     auto* editor = new NodeEditorWindow(graph, this);
+    editor->setClipGraphMode(clipGraphMode);
     editor->setCompositionSize(static_cast<int>(comp_.width), static_cast<int>(comp_.height));
     editor->setOutputConfig(outputWidth, outputHeight, outputFormat);
     editor->setAttribute(Qt::WA_DeleteOnClose);
@@ -12953,6 +13037,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
                          Qt::AlignCenter | Qt::TextWordWrap,
                          QFileInfo(QString::fromStdString(asset)).fileName());
         return fallback;
+    });
+    editor->setOnEditAudio([this, layer, column] {
+        selectCell(layer, column);
+        showPanelDock(audioClipDock_);
+        refreshAudioClipPanel();
+    });
+    editor->setOnEditMidi([this, layer, column] {
+        selectCell(layer, column);
+        showPanelDock(midiClipDock_);
+        refreshMidiClipPanel();
     });
     if (!clipGraphMode) {
         editor->setOnOutputChanged(
@@ -13014,7 +13108,11 @@ void MainWindow::openNodeEditor(int layer, int column) {
                     for (auto& slot : layer.clips) {
                         if (!slot || slot->id != clipId || !slot->clip_graph) continue;
                         const core::json oldSource = slot->source;
+                        const core::NodeGraph previousGraph = slot->clip_graph->graph;
                         slot->clip_graph->graph = changed;
+                        // First connected clip instrument detaches the automatic layer MIDI
+                        // route; manual re-adding keeps split routing possible.
+                        core::clipGraphReconcileAfterEdit(*slot, previousGraph);
                         // Node Editor edits flow into the legacy mirror so the existing
                         // engine/Clip Panel stay in sync; other nodes in the graph are kept.
                         core::syncClipFromClipGraph(*slot);
@@ -13079,6 +13177,10 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 nodeEditorExposed_ = changed.exposed;
                 rebuildInspector();
             }
+            if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible())
+                refreshMidiClipPanel();
+            if (audioClipPanel_ && audioClipDock_ && audioClipDock_->isVisible())
+                refreshAudioClipPanel();
             refreshGrid();
             applyPreviewSource();
             return;
@@ -18693,6 +18795,7 @@ bool MainWindow::placeClip(core::Clip clip) {
     if (col < 0) return false;
 
     clip.id = comp_.next_id++;
+    core::ensureClipGraph(clip);
     comp_.layers[layer].clips[col] = std::move(clip);
     lastCell_ = std::make_pair(layer, col);
     selectedLayer_ = layer;
@@ -18786,6 +18889,7 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
         if (wasActiveHere) fire = true;
     }
     const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
+    core::ensureClipGraph(clip);
     clips[column] = std::move(clip);
     forgetClipState(replacedId);
     if (mix_.layers.size() > static_cast<size_t>(layer)) {
@@ -20270,6 +20374,15 @@ void MainWindow::refreshMidiClipPanel() {
                 pctx.clipId = clip.id;
                 pctx.clipName = clip.name;
                 pctx.midi = clip.midi_clip;
+                core::clipGraphMidiData(clip, pctx.midi);
+                pctx.clipMidiRoutesToLayer = core::clipGraphMidiRoutesToLayer(clip);
+                {
+                    core::LayerInstrumentSpec clipSpec;
+                    if (core::clipGraphClipInstrument(clip, clipSpec)) {
+                        pctx.hasClipInstrument = true;
+                        pctx.clipInstrumentLabel = clipSpec.kind;
+                    }
+                }
                 pctx.isPureMidiClip = core::isPureMidiClipSource(clip.source);
                 pctx.isNodeGraphClip =
                     (clip.source.value("id", std::string()) == "rona_nodes");
@@ -20346,6 +20459,8 @@ void MainWindow::refreshAudioClipPanel() {
                 ctx.clipId = clip.id;
                 ctx.clipName = clip.name;
                 ctx.clip = clip;
+                core::ClipAudioEdit nodeEdit;
+                if (core::clipGraphAudioEdit(clip, nodeEdit)) ctx.clip.audio_edit = nodeEdit;
                 ctx.mediaPath = clipMediaFile(clip);
                 ctx.mediaDuration =
                     clip.media_secs.value_or(clip.duration.value_or(0.0));

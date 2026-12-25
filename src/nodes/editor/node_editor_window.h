@@ -35,8 +35,13 @@ public:
 
     using ChangeCallback = std::function<void(const core::NodeGraph&)>;
     using OutputChangeCallback = std::function<void(int width, int height, const QString& format)>;
+    using EditCallback = std::function<void()>;
     void setOnChanged(ChangeCallback callback);
     void setOnOutputChanged(OutputChangeCallback callback);
+    /// Quick-edit buttons in the node property panel: open the clip's Warp/Audio editor
+    /// (media.audio) or MIDI Clip panel (midi_clip).
+    void setOnEditAudio(EditCallback callback);
+    void setOnEditMidi(EditCallback callback);
     /// Optional preview provider for media.video/media.audio/media_clip node cards.
     /// Arguments: asset path, audio lane flag. Returns an image scaled by the editor.
     using MediaPreviewProvider = std::function<QImage(const std::string&, bool)>;
@@ -45,6 +50,9 @@ public:
     /// `rona_nodes` source settings as `width`, `height` and `output_format`).
     void setOutputConfig(int width, int height, const QString& format = QString());
     void setCompositionSize(int width, int height);
+    /// ClipGraph mode: the editor is editing a media/MIDI clip's graph, so the palette
+    /// hides unrelated sink/legacy source nodes.
+    void setClipGraphMode(bool enabled);
 
     core::NodeGraph graph() const;
     void setGraph(const core::NodeGraph& graph);
@@ -105,9 +113,12 @@ private:
     int compositionHeight_ = 0;
     int compositionPresetIndex_ = -1;
     bool syncingOutput_ = false;
+    bool clipGraphMode_ = false;
     QDialog* animationDialog_ = nullptr;
     ChangeCallback onChanged_;
     OutputChangeCallback onOutputChanged_;
+    EditCallback onEditAudio_;
+    EditCallback onEditMidi_;
     MediaPreviewProvider mediaPreviewProvider_;
 
     std::deque<core::NodeGraph> undoStack_;

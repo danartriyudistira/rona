@@ -30,9 +30,11 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   Program/Composition menampilkan output komposisi.
 - **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,
   transform, effect).
-- **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` (clip hasil konversi)
-  atau `Open Node Editor...` (clip Nodes).
-  Double-click thumbnail cell yang memiliki node/clip graph juga membuka Node Editor.
+- **Node Editor:** buka lewat klik kanan cell → `Edit Nodes...` untuk semua clip media
+  video/audio dan MIDI (otomatis punya ClipGraph), atau `Open Node Editor...` untuk clip
+  Nodes. Double-click thumbnail cell juga membuka Node Editor. Warp/Audio Editor dan MIDI
+  Clip Panel sekarang adalah editor cepat untuk node `media.audio` dan `midi_clip` di
+  dalam graph clip yang sama.
 - **Browser Sources / Effects / Files:** panel kanan untuk menambah source, efek, dan file
   media.
 
@@ -192,20 +194,36 @@ Tahap berikutnya: loader FBX dan texture dari output komposisi RONA.
   `Atas/Bawah` transpose 1 semitone, `Shift+Atas/Bawah` transpose 1 oktaf, `Alt` memakai
   langkah 1/4 grid, `Delete` menghapus note terpilih.
 
-## Convert to Node & Node Editor
+## ClipGraph otomatis, Warp/MIDI, dan Clip Instrument
 
-1. Klik kanan clip media → `Convert to Node`. Clip menjadi split graph:
-   `media.video` + `media.audio` → `clip_output`.
-2. Klik kanan → `Edit Nodes...` untuk membuka Node Editor.
-3. Drag file media ke canvas Node Editor:
+1. Input video/audio/MIDI langsung membuat ClipGraph v3 secara otomatis:
+   - video/audio: `media.video` + `media.audio` → `clip_output` (`video`/`audio`);
+   - MIDI: `midi_clip` → `clip_output.midi`;
+   - hybrid: media + `midi_clip` dalam satu clip.
+   Project lama menyintesis graph saat dibuka/diedit; field `Clip` lama tetap menjadi mirror
+   sehingga build lama dan playback engine tetap kompatibel.
+2. Klik kanan → `Edit Nodes...` untuk membuka Node Editor (tidak perlu Convert to Node lagi).
+3. Panel **Audio Clip / Warp** mengedit data `audio_edit` pada node `media.audio`; panel
+   **MIDI Clip** mengedit node `midi_clip`. Di Node Editor, node `media.audio` punya tombol
+   **Edit Warp / Audio...** dan node `midi_clip` punya tombol **Edit MIDI...**.
+4. **Instrument default = milik Layer.** MIDI clip tanpa instrument internal otomatis
+   memutar Layer Instrument. Jika ingin instrument khusus clip, pilih node `midi_clip` di
+   Node Editor → **Add Clip Instrument (Synth)** (atau tambah node synth/instrument lalu
+   hubungkan `midi_clip -> instrument -> clip_output.audio`). Kabel otomatis
+   `midi_clip -> clip_output.midi` dilepas supaya Layer Instrument tidak dobel-trigger;
+   Layer Instrument tetap ada untuk clip lain di layer tersebut. Sambungkan kembali kabel
+   itu secara manual jika ingin split routing ke keduanya.
+5. Untuk mengganti sumber lama, menu `Convert to Node` tetap tersedia sebagai fallback;
+   ClipGraph lama v2 (`media_graph`) otomatis di-upgrade ke v3 saat dibuka/diedit.
+6. Drag file media ke canvas Node Editor:
    - satu file audio biasa → mengganti lane audio yang ada;
    - **Ctrl/Shift + drop** atau beberapa file audio sekaligus → menambah lane audio baru
      untuk mixing;
    - video → mengganti lane video.
-4. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
+7. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
    di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
-5. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
+8. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
 
 ### Opsi tampilan & performa Node Editor
 

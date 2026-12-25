@@ -267,6 +267,43 @@ void syncClipGraphFromClip(Clip& clip);
 /// Returns true when at least one field changed.
 bool syncClipFromClipGraph(Clip& clip);
 
+// --- Clip Graph v3 (canonical media + MIDI clip graph) -------------------------
+/// True when this clip kind is auto-represented by a ClipGraph: media video/audio clips
+/// and MIDI clips (pure or hybrid). Other source kinds keep the legacy pipeline for now.
+bool clipSupportsNodeGraph(const Clip& clip);
+/// Synthesizes/upgrades the canonical v3 ClipGraph (`kind == "clip_graph"`, version 3)
+/// from the legacy Clip fields when the clip supports it. Returns true when a graph was
+/// created or upgraded.
+bool ensureClipGraph(Clip& clip);
+/// Builds a fresh v3 ClipGraph from legacy Clip fields (media and/or MIDI nodes).
+ClipGraph makeClipGraphFromClip(const Clip& clip);
+/// Finds the canonical MIDI Clip node inside a clip graph (nullptr when absent).
+const NodeGraphNode* clipGraphMidiNode(const ClipGraph& graph);
+/// Reads/writes the canonical MIDI Clip data stored on the `midi_clip` node
+/// (`data["midi_clip"]` plus the node-editor preview mirror `data["notes"]`).
+bool clipGraphMidiData(const Clip& clip, MidiClipData& out);
+bool clipGraphSetMidiData(Clip& clip, const MidiClipData& data);
+/// Stores Warp / audio-editor state on the media.audio lane node and mirrors it on Clip.
+bool clipGraphSetAudioEdit(Clip& clip, const ClipAudioEdit& edit);
+/// True when the clip graph contains a `midi_clip` node wired to `clip_output.midi`.
+bool clipGraphMidiRoutesToLayer(const Clip& clip);
+/// True when a clip-level instrument node is wired from MIDI to `clip_output.audio`.
+bool clipGraphHasClipInstrument(const Clip& clip);
+/// Compiles the connected clip-level instrument node into a LayerInstrumentSpec
+/// (LayerSynthEngine runs it just like a layer instrument, without touching the audio
+/// thread with graph JSON).
+bool clipGraphClipInstrument(const Clip& clip, LayerInstrumentSpec& out);
+/// Adds an instrument node inside the clip graph, wires MIDI -> instrument ->
+/// clip_output.audio and (by default) detaches the automatic route to the layer
+/// instrument so the MIDI clip is not double-triggered.
+bool clipGraphAddClipInstrument(Clip& clip, const std::string& nodeType = "synth");
+/// Graph-level variant used by the Node Editor before it notifies the host.
+bool addClipInstrumentToGraph(NodeGraph& graph, const std::string& nodeType,
+                              const MidiClipData* initialMidi = nullptr);
+/// Reconciles a graph edit: when an instrument becomes connected for the first time, the
+/// MIDI -> clip_output.midi cable is detached (manual re-add still enables split routing).
+bool clipGraphReconcileAfterEdit(Clip& clip, const NodeGraph& previousGraph);
+
 /// Number of leading clip effects that execute before the clip transform (clamped).
 inline int clipPreTransformCount(const Clip& clip) {
     const int count = static_cast<int>(clip.effects.size());

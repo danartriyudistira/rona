@@ -9,7 +9,17 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
     // reads these two inputs as the clip outputs (unlike the single-texture `output` above).
     out.push_back(visualNode(
         "clip_output", "Clip Output",
-        {{"video", NodePortType::Texture}, {"audio", NodePortType::Audio}}, {}, {}));
+        {{"video", NodePortType::Texture},
+         {"audio", NodePortType::Audio},
+         {"midi", NodePortType::Midi}},
+        {}, {}));
+    // Simple audio sum used when a clip has both media audio and a clip instrument lane.
+    out.push_back(audioNode(
+        "audio_mix", "Audio Mix",
+        {{"a", NodePortType::Audio}, {"b", NodePortType::Audio}},
+        {{"out", NodePortType::Audio}},
+        {floatParam("a_gain", "A Gain", 0.0f, 2.0f, 1.0f),
+         floatParam("b_gain", "B Gain", 0.0f, 2.0f, 1.0f)}));
 
     // --- Particle / point-cloud 3D pipeline (Sparks / SwarmMotion style) -------------
     // The ports travel as Texture bundles so the compiler keeps strict type checking and
@@ -104,8 +114,8 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
                    {"filter", "gain", "granulator", "stutter", "reverb", "multitap_delay",
                     "pumper", "transient_shaper"});
     assignCategory(NodeCategory::Utility,
-                   {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_analyze",
-                    "output", "frame", "container"});
+                   {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_mix",
+                    "audio_analyze", "output", "frame", "container"});
 
 }
 

@@ -63,7 +63,13 @@ struct LayerFxRuntime {
     std::unique_ptr<core::TransientShaperEngine> transient;
 };
 
-constexpr size_t kMaxLayerVoices = 64;
+constexpr size_t kMaxLayerVoices = 128;
+constexpr size_t kVoiceBankSize = 64;
+
+size_t trackVoiceIndex(const LayerTrackSpec& tr) {
+    if (tr.voiceIndex != static_cast<size_t>(-1)) return tr.voiceIndex;
+    return tr.layerIndex;
+}
 
 struct LayerVoiceRuntime {
     std::string boundKind;
@@ -136,6 +142,7 @@ struct PreparedFxConfigs {
 
 struct PublishedTracks {
     std::vector<LayerTrackSpec> tracks;
+    std::array<bool, kMaxLayerVoices> usedVoices{};
     CompositionAudioFxChain masterFx;
     double bpm = 120.0;
     // Parsed on the UI/publisher thread in setTracks so renderBlock never parses JSON on
@@ -185,10 +192,11 @@ struct LayerSynthEngine::Impl {
     /// snapshot is published, then hand it to the audio thread through the per-voice atomic.
     void prewarmBuiltInInstrumentsLocked(const std::vector<LayerTrackSpec>& tracks) {
         for (const LayerTrackSpec& tr : tracks) {
-            if (tr.layerIndex >= voices.size()) continue;
+            const size_t voiceIndex = trackVoiceIndex(tr);
+            if (voiceIndex >= voices.size()) continue;
             const uint32_t bit = instrumentKindBit(tr.instrument.kind);
-            if (bit == 0 || (uiPrewarmedKinds[tr.layerIndex] & bit) != 0) continue;
-            LayerVoiceRuntime& v = voices[tr.layerIndex];
+            if (bit == 0 || (uiPrewarmedKinds[voiceIndex] & bit) != 0) continue;
+            LayerVoiceRuntime& v = voices[voiceIndex];
             if (tr.instrument.kind == "drum_player")
                 v.preDrumPlayer.store(new core::DrumPlayerEngine(), std::memory_order_release);
             else if (tr.instrument.kind == "drum_synth")
@@ -203,7 +211,7 @@ struct LayerSynthEngine::Impl {
                 v.preKarplus.store(new core::KarplusStrongEngine(), std::memory_order_release);
             else if (tr.instrument.kind == "metallic")
                 v.preMetallic.store(new core::MetallicResonatorEngine(), std::memory_order_release);
-            uiPrewarmedKinds[tr.layerIndex] |= bit;
+            uiPrewarmedKinds[voiceIndex] |= bit;
         }
     }
 
@@ -476,6 +484,10 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     }
     auto next = std::make_shared<PublishedTracks>();
     next->tracks = std::move(tracks);
+    for (const LayerTrackSpec& tr : next->tracks) {
+        const size_t voiceIndex = trackVoiceIndex(tr);
+        if (voiceIndex < next->usedVoices.size()) next->usedVoices[voiceIndex] = true;
+    }
     next->masterFx = std::move(masterFx);
     next->bpm = bpm > 1.0 ? bpm : 120.0;
     // Parse instrument/FX configs on this (UI/publisher) thread. The audio thread only
@@ -723,20 +735,42 @@ int LayerSynthEngine::renderBlock(
 
     int activeTracks = 0;
 
+    // Release notes on voices whose track disappeared (e.g. clip instrument detached).
+    for (size_t vi = 0; vi < d.voices.size(); ++vi) {
+        if (snap->usedVoices[vi]) continue;
+        LayerVoiceRuntime& stale = d.voices[vi];
+        if (stale.silentBlocks > 32 && !stale.wasPlaying) continue;
+        if (stale.drumPlayer) stale.drumPlayer->allNotesOff();
+        if (stale.drumSynth) stale.drumSynth->allNotesOff();
+        if (stale.modelD) stale.modelD->allNotesOff();
+        if (stale.wavetable) stale.wavetable->allNotesOff();
+        if (stale.polySynth) stale.polySynth->allNotesOff();
+        if (stale.karplus) stale.karplus->allNotesOff();
+        if (stale.metallic) stale.metallic->allNotesOff();
+        stale.currentClipId = 0;
+        stale.wasPlaying = false;
+        stale.clipBeatPos = 0.0;
+        stale.clipHeldNotes.fill(0);
+        stale.silentBlocks = 100;
+    }
+
     for (size_t trackIndex = 0; trackIndex < snap->tracks.size(); ++trackIndex) {
         const LayerTrackSpec& tr = snap->tracks[trackIndex];
-        if (tr.layerIndex >= d.voices.size()) continue;
+        const size_t voiceIndex = trackVoiceIndex(tr);
+        if (voiceIndex >= d.voices.size()) continue;
         const bool trackPlaying = tr.playing && !transportPaused;
-        LayerVoiceRuntime& voice = d.voices[tr.layerIndex];
+        LayerVoiceRuntime& voice = d.voices[voiceIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash,
                                        snap->preparedInstruments[trackIndex]);
 
         const LayerMediaStem* mediaStem = nullptr;
-        for (size_t ms = 0; ms < mediaStemCount; ++ms) {
-            if (mediaStems[ms].layerIndex == tr.layerIndex && mediaStems[ms].left &&
-                mediaStems[ms].right) {
-                mediaStem = &mediaStems[ms];
-                break;
+        if (!tr.clipInstrument) {
+            for (size_t ms = 0; ms < mediaStemCount; ++ms) {
+                if (mediaStems[ms].layerIndex == tr.layerIndex && mediaStems[ms].left &&
+                    mediaStems[ms].right) {
+                    mediaStem = &mediaStems[ms];
+                    break;
+                }
             }
         }
         bool hasActiveFx = false;
@@ -860,7 +894,7 @@ int LayerSynthEngine::renderBlock(
             }
             if (hasSeek) {
                 voice.clipBeatPos = std::fmod(std::max(0.0, seekBeatTarget), loopLen);
-                if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+                if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                     d.uiLayerBeat[tr.layerIndex].store(voice.clipBeatPos, std::memory_order_relaxed);
                 }
             }
@@ -904,12 +938,12 @@ int LayerSynthEngine::renderBlock(
                 }
             }
             voice.clipBeatPos = b1;
-            if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+            if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(b1, loopLen), std::memory_order_relaxed);
             }
         } else if (trackPlaying) {
             voice.clipBeatPos += blockBeats;
-            if (tr.layerIndex < Impl::kMaxPlayheadLayers) {
+            if (!tr.clipInstrument && tr.layerIndex < Impl::kMaxPlayheadLayers) {
                 d.uiLayerBeat[tr.layerIndex].store(std::fmod(voice.clipBeatPos, loopLen),
                                                    std::memory_order_relaxed);
             }

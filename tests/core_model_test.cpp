@@ -2822,9 +2822,9 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(visualSources == 20);
     REQUIRE(visualEffects == 13);
     REQUIRE(visual3D == 7);
-    REQUIRE(audioInstruments == 11);
+    REQUIRE(audioInstruments == 12);
     REQUIRE(audioEffects == 8);
-    REQUIRE(utilities == 10);
+    REQUIRE(utilities == 11);
     REQUIRE(midi == 13);
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");

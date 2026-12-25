@@ -51,6 +51,36 @@ RONA                    VJ host: composition/layers/clips/columns, node editor,
 4. Unify legacy effect chain and node FX through node adapters and compiled plans.
 5. Only after these boundaries are stable: public add-on SDK/C ABI and standalone player.
 
+## Auto ClipGraph v3 (media + MIDI canonical clip nodes)
+
+RONA now treats media video/audio clips and MIDI clips as node-backed by default:
+
+- `ensureClipGraph(Clip&)` synthesizes `kind = "clip_graph"`, version 3 from legacy `Clip`
+  fields on creation, project open and first edit. Non-media/non-MIDI clip kinds keep the
+  legacy pipeline as a fallback for now.
+- Graph layout: `media.video` and/or `media.audio` (trim/loop/speed/pitch/audio edit),
+  optional `midi_clip` (`data["midi_clip"]` canonical, `data["notes"]` preview mirror), and
+  optional clip instrument nodes, all wired into `clip_output` (`video` / `audio` / `midi`).
+- Legacy `media_graph` v2 graphs and `media_clip -> output` wrappers stay loadable; v2 is
+  upgraded to v3 on open/edit. Older RONA builds still read the legacy `Clip` mirror.
+- `Clip::in_point`/speed/loop/audio_edit/midi_clip etc. remain mirrors for the existing
+  engine runtime, but the Node Editor, Warp/Audio panel and MIDI Clip panel edit through
+  the node adapters (`clipGraphSetAudioEdit`, `clipGraphSetMidiData`,
+  `syncClipGraphFromClip`/`syncClipFromClipGraph`) so there is one canonical model.
+- **Ownership:** clip media, warp markers, MIDI notes and clip effects/transform belong to
+  the clip graph; the default instrument belongs to the layer (`Layer::instrument`). A clip
+  can own a `clip_instrument`/synth node wired `midi_clip -> instrument -> clip_output.audio`:
+  adding it automatically detaches the `midi_clip -> clip_output.midi` cable, so the layer
+  instrument does not double-trigger that MIDI clip. Re-adding the cable manually gives
+  split routing to both. Both instruments run as separate voice slots in `LayerSynthEngine`
+  (`LayerTrackSpec::voiceIndex` / `clipInstrument`), compiled on the UI thread into a
+  `LayerInstrumentSpec`; no graph JSON is parsed on the audio thread.
+- `clip_output` now has three inputs: `video`, `audio`, `midi`. `audio_mix` sums media audio
+  with a clip instrument when both exist in one clip.
+- `.rona` packaging still rewrites media asset paths inside the graph; old projects gain
+  `clip_graph` only after being opened and saved by this build. Undo/save cost grows with
+  graph size per clip (small JSON; no media duplicated).
+
 ## ClipGraph / "Convert to Node" opt-in bridge
 
 To keep old projects fully compatible, the legacy clip pipeline stays the default. A media

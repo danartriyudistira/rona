@@ -14,6 +14,11 @@ namespace rona::render {
 
 struct LayerTrackSpec {
     size_t layerIndex = 0;
+    /// Voice-pool slot used by LayerSynthEngine. Defaults to layerIndex; clip-level
+    /// instrument tracks use a second slot so they coexist with the layer instrument.
+    size_t voiceIndex = static_cast<size_t>(-1);
+    /// True for a clip-owned instrument (MIDI routing and clipId come from the clip).
+    bool clipInstrument = false;
     core::LayerInstrumentSpec instrument;
     uint64_t instrumentParamsHash = 0; ///< precomputed on UI thread so 48 kHz audio thread avoids JSON tree diff
     std::shared_ptr<VstPluginInstance> vstInstrument; ///< pre-loaded on UI thread when kind == "vst"

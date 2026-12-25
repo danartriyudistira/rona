@@ -1993,6 +1993,11 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     statusLabel_ = new QLabel(QStringLiteral("Ready — adjust or press Reroll to preview"), toolsRail_);
     ui::applyStoredStyle(statusLabel_, QStringLiteral("color:#80FFD2;font-size:10px;border:none;"));
     railLay->addWidget(statusLabel_);
+    instrumentRouteLabel_ = new QLabel(toolsRail_);
+    ui::applyStoredStyle(instrumentRouteLabel_,
+                         QStringLiteral("color:#9A9FA6;font-size:10px;border:none;"));
+    instrumentRouteLabel_->setWordWrap(true);
+    railLay->addWidget(instrumentRouteLabel_);
 
     auto* commitRow = new QHBoxLayout();
     commitRow->setSpacing(5);
@@ -2569,7 +2574,10 @@ void MidiClipPanel::setContext(const Context& nextCtx) {
         ctx_.visualLabel != nextCtx.visualLabel ||
         ctx_.isPureMidiClip != nextCtx.isPureMidiClip ||
         ctx_.isNodeGraphClip != nextCtx.isNodeGraphClip ||
-        ctx_.nodeGraphHasMidiIn != nextCtx.nodeGraphHasMidiIn;
+        ctx_.nodeGraphHasMidiIn != nextCtx.nodeGraphHasMidiIn ||
+        ctx_.hasClipInstrument != nextCtx.hasClipInstrument ||
+        ctx_.clipInstrumentLabel != nextCtx.clipInstrumentLabel ||
+        ctx_.clipMidiRoutesToLayer != nextCtx.clipMidiRoutesToLayer;
     if (clipChanged && previewActive_) {
         cancelPreview(true);
     }
@@ -2809,6 +2817,23 @@ void MidiClipPanel::syncControlsFromData() {
                                : QString::fromStdString(ctx_.visualLabel).left(14)));
     }
     routeNodeBtn_->setVisible(ctx_.hasClip && ctx_.isNodeGraphClip && !ctx_.nodeGraphHasMidiIn);
+    if (instrumentRouteLabel_) {
+        if (ctx_.hasClip && ctx_.hasClipInstrument) {
+            instrumentRouteLabel_->setText(
+                QStringLiteral("Clip Instrument: %1%2")
+                    .arg(QString::fromStdString(ctx_.clipInstrumentLabel))
+                    .arg(ctx_.clipMidiRoutesToLayer
+                             ? QStringLiteral(" + Layer Instrument (split)")
+                             : QStringLiteral(" (layer route detached)")));
+        } else if (ctx_.hasClip) {
+            instrumentRouteLabel_->setText(
+                QStringLiteral("MIDI routed to Layer Instrument: %1")
+                    .arg(QString::fromStdString(
+                        ctx_.layerInstrument.kind.empty() ? "none" : ctx_.layerInstrument.kind)));
+        } else {
+            instrumentRouteLabel_->setText(QString());
+        }
+    }
     muteMediaCheck_->setVisible(ctx_.hasClip && !ctx_.isPureMidiClip && !ctx_.isNodeGraphClip);
 
     const bool en = ctx_.hasClip;

@@ -11,6 +11,7 @@
 #include "nodes/runtime/node_graph_preview.h"
 #include "nodes/runtime/node_graph_source.h"
 #include "nodes/editor/node_editor_window.h"
+#include "rona/domain/model.h"
 #include "rona/ui/svg_live_editor.h"
 
 #include <algorithm>
@@ -545,6 +546,18 @@ void rememberNodeType(const QString& type) {
     settings.setValue(QStringLiteral("nodes/recent"), recent);
 }
 
+/// Nodes that make no sense inside a ClipGraph palette: legacy/duplicate sinks and
+/// standalone Midi routing nodes (ClipGraph uses media.video/media.audio/midi_clip,
+/// clip instruments and clip_output instead).
+bool nodeAllowedInClipGraph(const core::NodeTypeSpec& spec) {
+    static const char* const kBlocked[] = {"output", "audio_output", "media_clip",
+                                           "midi_in", "midi_layer", "midi_out",
+                                           "midi_clock_out"};
+    for (const char* type : kBlocked)
+        if (spec.type == type) return false;
+    return true;
+}
+
 } // namespace
 
 /// TouchDesigner-style node search: type to filter, Enter or double-click inserts the
@@ -604,6 +617,9 @@ public:
         onPick_ = std::move(pick);
         onDismiss_ = std::move(dismiss);
     }
+
+    using SpecFilter = std::function<bool(const core::NodeTypeSpec&)>;
+    void setSpecFilter(SpecFilter filter) { filter_ = std::move(filter); }
 
     /// Opens above the graph position that should receive the new node.
     void openAt(const QPointF& graphPos, const QString& seed) {
@@ -675,8 +691,9 @@ private:
                 for (const QString& type : recent)
                     if (const core::NodeTypeSpec* spec =
                             core::findNodeType(type.toStdString()))
-                        if (spec->category != core::NodeCategory::Visual3D ||
-                            core::engine3DEnabled())
+                        if ((spec->category != core::NodeCategory::Visual3D ||
+                             core::engine3DEnabled()) &&
+                            (!filter_ || filter_(*spec)))
                             group.specs.push_back(spec);
                 if (!group.specs.empty()) groups.push_back(std::move(group));
             }
@@ -687,6 +704,7 @@ private:
                         {}};
             for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
                 if (spec.category != category) continue;
+                if (filter_ && !filter_(spec)) continue;
                 if (query.isEmpty() || nodeScore(query, spec) >= 0)
                     group.specs.push_back(&spec);
             }
@@ -739,6 +757,8 @@ private:
         hide();
         if (onPick_) onPick_(type, at);
     }
+
+    SpecFilter filter_;
 
     void moveSelection(int delta) {
         if (matches_.empty()) return;
@@ -846,6 +866,7 @@ public:
     /// Currently displayed graph level (root, or the inside of a Container).
     core::NodeGraph& activeGraph() { return graph_; }
     const core::NodeGraph& activeGraph() const { return graph_; }
+    void setClipGraphMode(bool enabled) { clipGraphMode_ = enabled; }
     uint32_t rootNextNodeId() const { return rootGraph().nextNodeId(); }
     uint32_t selectedId() const { return selected_; }
     bool inContainer() const { return !navStack_.empty(); }
@@ -1850,6 +1871,7 @@ protected:
                 groups.emplace(category, group);
             }
             for (const core::NodeTypeSpec& spec : core::nodeTypeSpecs()) {
+                if (clipGraphMode_ && !nodeAllowedInClipGraph(spec)) continue;
                 QMenu* group = groups.count(spec.category) ? groups[spec.category] : add;
                 QAction* action = group->addAction(categoryDot(spec.category),
                                                    QString::fromStdString(spec.label));
@@ -5368,6 +5390,7 @@ private:
     int selectedNote_ = -1;
     std::function<void()> onChanged_;
     std::function<void(bool)> onEditGroup_;
+    bool clipGraphMode_ = false;
     std::function<void()> onSelection_;
     std::function<void(const QString&, const QPointF&)> onAddNode_;
     std::function<void(const QPointF&)> onOpenPalette_;
@@ -7342,6 +7365,32 @@ void NodeEditorWindow::setOnOutputChanged(OutputChangeCallback callback) {
     onOutputChanged_ = std::move(callback);
 }
 
+void NodeEditorWindow::setClipGraphMode(bool enabled) {
+    clipGraphMode_ = enabled;
+    if (canvas_) canvas_->setClipGraphMode(enabled);
+    if (palette_) {
+        palette_->setSpecFilter([this](const core::NodeTypeSpec& spec) {
+            return !clipGraphMode_ || nodeAllowedInClipGraph(spec);
+        });
+    }
+    if (typeCombo_) {
+        for (int i = typeCombo_->count() - 1; i >= 0; --i) {
+            const QString type = typeCombo_->itemData(i).toString();
+            if (type.isEmpty()) continue;
+            const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
+            if (enabled && spec && !nodeAllowedInClipGraph(*spec)) typeCombo_->removeItem(i);
+        }
+    }
+}
+
+void NodeEditorWindow::setOnEditAudio(EditCallback callback) {
+    onEditAudio_ = std::move(callback);
+}
+
+void NodeEditorWindow::setOnEditMidi(EditCallback callback) {
+    onEditMidi_ = std::move(callback);
+}
+
 void NodeEditorWindow::setMediaPreviewProvider(MediaPreviewProvider provider) {
     mediaPreviewProvider_ = std::move(provider);
     if (canvas_) canvas_->setMediaPreviewProvider(mediaPreviewProvider_);
@@ -7845,6 +7894,9 @@ void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
 void NodeEditorWindow::openPalette(const QPointF& graphPos, const QString& seed) {
     if (!palette_) {
         palette_ = new SearchPalette(this);
+        palette_->setSpecFilter([this](const core::NodeTypeSpec& spec) {
+            return !clipGraphMode_ || nodeAllowedInClipGraph(spec);
+        });
         palette_->setCallbacks(
             [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); },
             [this] {
@@ -9096,6 +9148,14 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(QStringLiteral("MIDI device"), device);
     }
 
+    if (node->type == "media.audio" && onEditAudio_) {
+        auto* warp = new QPushButton(QStringLiteral("Edit Warp / Audio..."), this);
+        connect(warp, &QPushButton::clicked, this, [this] {
+            if (onEditAudio_) onEditAudio_();
+        });
+        paramForm_->addRow(QStringLiteral("Audio Editor"), warp);
+    }
+
     if (node->type == "midi_clip") {
         auto* import = new QPushButton(QStringLiteral("Import MIDI..."), this);
         connect(import, &QPushButton::clicked, this,
@@ -9110,6 +9170,45 @@ void NodeEditorWindow::refreshNodePanel() {
             refreshNodePanel();
         });
         paramForm_->addRow(QString(), clear);
+
+        if (onEditMidi_) {
+            auto* editMidi = new QPushButton(QStringLiteral("Edit MIDI..."), this);
+            connect(editMidi, &QPushButton::clicked, this, [this] {
+                if (onEditMidi_) onEditMidi_();
+            });
+            paramForm_->addRow(QStringLiteral("MIDI Editor"), editMidi);
+        }
+
+        auto* addInstrument =
+            new QPushButton(QStringLiteral("Add Clip Instrument (Synth)"), this);
+        connect(addInstrument, &QPushButton::clicked, this, [this, id = node->id] {
+            core::MidiClipData midiData;
+            if (const core::NodeGraphNode* midiNode = canvas_->activeGraph().findNode(id)) {
+                if (midiNode->data.is_object()) {
+                    const auto it = midiNode->data.find("midi_clip");
+                    if (it != midiNode->data.end() && it->is_object()) {
+                        try {
+                            midiData = it->get<core::MidiClipData>();
+                        } catch (...) {
+                        }
+                    }
+                }
+            }
+            if (core::addClipInstrumentToGraph(canvas_->activeGraph(), "synth",
+                                               &midiData)) {
+                canvas_->notify();
+                refreshNodePanel();
+            }
+        });
+        paramForm_->addRow(QStringLiteral("Instrument"), addInstrument);
+        auto* hint = new QLabel(
+            QStringLiteral("Clip Instrument plays this MIDI inside the clip and detaches the "
+                           "default route to the Layer Instrument. You can re-add the "
+                           "MIDI -> Clip Output (midi) wire for split routing."),
+            this);
+        ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
+        hint->setWordWrap(true);
+        paramForm_->addRow(QString(), hint);
     }
 }
 

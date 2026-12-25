@@ -51,6 +51,9 @@ public:
         bool isPureMidiClip = false;
         bool isNodeGraphClip = false;
         bool nodeGraphHasMidiIn = false;
+        bool hasClipInstrument = false;
+        std::string clipInstrumentLabel;
+        bool clipMidiRoutesToLayer = true;
         core::MidiClipData midi;
         std::vector<core::DrumPadVoice> drumVoices;
     };
@@ -230,6 +233,7 @@ private:
     QPushButton* replaceBtn_ = nullptr;
     QPushButton* addBtn_ = nullptr;
     QLabel* statusLabel_ = nullptr;
+    QLabel* instrumentRouteLabel_ = nullptr;
     QPushButton* applyBtn_ = nullptr;
     QPushButton* revertBtn_ = nullptr;
 };

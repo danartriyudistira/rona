@@ -210,6 +210,20 @@ void registerAudioInstrumentNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("release", "Release", 0.005f, 4.0f, 0.22f),
          floatParam("gain", "Gain", 0.0f, 1.5f, 0.65f)}));
 
+
+    // Clip-level instrument wrapper: stores a LayerInstrumentSpec in data["instrument"]
+    // (built-in synth/drum or VST) so a MIDI clip can own its own sound independently of
+    // the layer instrument. Audio output connects to clip_output.audio.
+    out.push_back(audioNode(
+        "clip_instrument", "Clip Instrument",
+        {{"in", NodePortType::Midi}},
+        {{"out", NodePortType::Audio}, {"env", NodePortType::Float}},
+        {choiceParam("kind", "Instrument",
+                     {"poly_synth", "drum_player", "drum_synth", "model_d", "wavetable",
+                      "karplus_strong", "metallic"},
+                     "poly_synth"),
+         floatParam("gain", "Gain", 0.0f, 2.0f, 1.0f)}));
+
 }
 
 } // namespace rona::core

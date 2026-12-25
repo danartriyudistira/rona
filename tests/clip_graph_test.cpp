@@ -1,4 +1,4 @@
-﻿#include <catch_amalgamated.hpp>
+#include <catch_amalgamated.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -619,4 +619,295 @@ TEST_CASE("ClipGraph visual effect nodes route media.video through the node rend
     CompiledGraph compiled;
     std::string error;
     REQUIRE(compileNodeGraph(visual, compiled, &error));
+}
+
+
+TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips") {
+    // Video clip -> clip_graph v3 with video + audio lanes feeding clip_output.
+    Clip video = makeMediaClip();
+    REQUIRE(clipSupportsNodeGraph(video));
+    REQUIRE(ensureClipGraph(video));
+    REQUIRE(video.clip_graph.has_value());
+    REQUIRE(video.clip_graph->kind == "clip_graph");
+    REQUIRE(video.clip_graph->version == 3);
+    REQUIRE(clipHasSplitMediaGraph(video));
+    REQUIRE(clipGraphVideoNode(*video.clip_graph) != nullptr);
+    REQUIRE(clipGraphAudioNode(*video.clip_graph) != nullptr);
+    REQUIRE(clipGraphMidiNode(*video.clip_graph) == nullptr);
+    REQUIRE_FALSE(ensureClipGraph(video));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(video.clip_graph->graph, compiled, &error));
+
+    // Audio-only media clip -> one audio lane + clip_output.
+    Clip audio = makeMediaClip();
+    audio.source = json{{"id", "ffmpeg_source"},
+                        {"type", "obs"},
+                        {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
+    REQUIRE(ensureClipGraph(audio));
+    REQUIRE(audio.clip_graph->kind == "clip_graph");
+    REQUIRE(audio.clip_graph->version == 3);
+    REQUIRE(clipGraphVideoNode(*audio.clip_graph) == nullptr);
+    REQUIRE(clipGraphAudioNode(*audio.clip_graph) != nullptr);
+    REQUIRE(audio.clip_graph->graph.nodes.size() == 2);
+    REQUIRE(compileNodeGraph(audio.clip_graph->graph, compiled, &error));
+
+    // Pure MIDI clip -> midi_clip -> clip_output.midi.
+    Clip midi;
+    midi.id = 91;
+    midi.name = "MIDI Clip";
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 8.0f;
+    midi.midi_clip.scale_root = 2;
+    midi.midi_clip.notes = {{36, 0.0, 0.5, 0.9f, 1.0f}, {60, 1.0, 0.25, 0.7f, 0.5f}};
+    REQUIRE(clipSupportsNodeGraph(midi));
+    REQUIRE(ensureClipGraph(midi));
+    REQUIRE(midi.clip_graph->kind == "clip_graph");
+    REQUIRE(midi.clip_graph->version == 3);
+    const NodeGraphNode* midiNode = clipGraphMidiNode(*midi.clip_graph);
+    REQUIRE(midiNode != nullptr);
+    REQUIRE(midiNode->data.contains("midi_clip"));
+    REQUIRE(midiNode->data.at("notes").is_array());
+    REQUIRE(midiNode->data.at("notes").size() == 2);
+    REQUIRE(midiNode->params.at("length_beats").get<float>() == Catch::Approx(8.0f));
+    REQUIRE(clipGraphOutputNode(*midi.clip_graph) != nullptr);
+    REQUIRE(clipGraphMidiRoutesToLayer(midi));
+    REQUIRE_FALSE(clipGraphHasClipInstrument(midi));
+    REQUIRE_FALSE(clipGraphHasVideoLane(midi));
+    REQUIRE_FALSE(clipGraphHasAudioLane(midi));
+    REQUIRE_FALSE(clipEngineHasVideoLane(midi));
+    REQUIRE_FALSE(clipNeedsEngineAudio(midi));
+    REQUIRE(compileNodeGraph(midi.clip_graph->graph, compiled, &error));
+
+    // Hybrid video + MIDI clip -> media lanes + midi_clip all wired to clip_output.
+    Clip hybrid = makeMediaClip();
+    hybrid.midi_clip = midi.midi_clip;
+    REQUIRE(ensureClipGraph(hybrid));
+    REQUIRE(clipGraphVideoNode(*hybrid.clip_graph) != nullptr);
+    REQUIRE(clipGraphAudioNode(*hybrid.clip_graph) != nullptr);
+    REQUIRE(clipGraphMidiNode(*hybrid.clip_graph) != nullptr);
+    REQUIRE(hybrid.clip_graph->graph.nodes.size() == 4);
+    REQUIRE(hybrid.clip_graph->graph.cables.size() == 3);
+    REQUIRE(compileNodeGraph(hybrid.clip_graph->graph, compiled, &error));
+
+    // Non-media, non-MIDI clips stay legacy for now.
+    Clip image;
+    image.source = json{{"id", "image_source"},
+                        {"settings", json{{"local_file", "C:/media/logo.png"}}}};
+    REQUIRE_FALSE(clipSupportsNodeGraph(image));
+    REQUIRE_FALSE(ensureClipGraph(image));
+    REQUIRE_FALSE(image.clip_graph.has_value());
+}
+
+TEST_CASE("Warp audio edit and MIDI data stay canonical in nodes and mirror on Clip") {
+    Clip clip = makeMediaClip();
+    clip.midi_clip.length_beats = 4.0f;
+    clip.midi_clip.notes = {{48, 0.0, 0.5, 0.9f, 1.0f}};
+    REQUIRE(ensureClipGraph(clip));
+    NodeGraphNode* audio = nullptr;
+    NodeGraphNode* midi = nullptr;
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+        if (node.type == "media.audio") audio = &node;
+        if (node.type == "midi_clip") midi = &node;
+    }
+    REQUIRE(audio != nullptr);
+    REQUIRE(midi != nullptr);
+
+    // Warp/Audio panel writes through the node adapter; mirror follows.
+    ClipAudioEdit edit = clip.audio_edit;
+    edit.warp_enabled = true;
+    edit.warp_markers = {AudioWarpMarker{0.0, 0.0}, AudioWarpMarker{96000.0, 4.0}};
+    normalizeClipAudioEdit(edit);
+    REQUIRE(clipGraphSetAudioEdit(clip, edit));
+    REQUIRE(clip.audio_edit == edit);
+    REQUIRE(audio->data.at("audio_edit").at("warp_enabled").get<bool>());
+    ClipAudioEdit laneEdit;
+    REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+    REQUIRE(laneEdit == edit);
+    // Idempotent graph -> mirror sync after the node edit.
+    REQUIRE_FALSE(syncClipFromClipGraph(clip));
+
+    // Clip panel mirror edit flows back into the audio node.
+    clip.sample_gain_db = 3.5f;
+    clip.pitch = 0.75f;
+    syncClipGraphFromClip(clip);
+    REQUIRE(audio->params.at("sample_gain_db").get<float>() == Catch::Approx(3.5f));
+    REQUIRE(audio->params.at("pitch").get<float>() == Catch::Approx(0.75f));
+
+    // MIDI panel write goes to node data and mirror.
+    MidiClipData changed = clip.midi_clip;
+    changed.length_beats = 8.0f;
+    changed.notes.push_back({52, 2.0, 0.25, 0.6f, 1.0f});
+    REQUIRE(clipGraphSetMidiData(clip, changed));
+    REQUIRE(clip.midi_clip == changed);
+    REQUIRE(midi->data.at("midi_clip").get<MidiClipData>() == changed);
+    REQUIRE(midi->data.at("notes").size() == 2);
+    REQUIRE(midi->params.at("length_beats").get<float>() == Catch::Approx(8.0f));
+
+    // Node Editor edits only data["notes"] and length_beats; mirror must follow.
+    midi->data["notes"] = json::array({json{{"pitch", 50},
+                                            {"start", 0.0},
+                                            {"length", 0.5},
+                                            {"velocity", 0.7},
+                                            {"chance", 1.0}}});
+    midi->params["length_beats"] = 2.0f;
+    REQUIRE(syncClipFromClipGraph(clip));
+    REQUIRE(clip.midi_clip.length_beats == Catch::Approx(2.0f));
+    REQUIRE(clip.midi_clip.notes.size() == 1);
+    REQUIRE(clip.midi_clip.notes.front().pitch == 50);
+    REQUIRE_FALSE(syncClipFromClipGraph(clip));
+
+    // Adding MIDI to a video clip without a midi node inserts and wires one.
+    Clip video = makeMediaClip();
+    REQUIRE(ensureClipGraph(video));
+    REQUIRE(clipGraphMidiNode(*video.clip_graph) == nullptr);
+    REQUIRE(clipGraphSetMidiData(video, changed));
+    REQUIRE(clipGraphMidiNode(*video.clip_graph) != nullptr);
+    REQUIRE(clipGraphMidiRoutesToLayer(video));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(video.clip_graph->graph, compiled, &error));
+}
+
+TEST_CASE("Clip instrument detaches default layer route and coexists with media audio") {
+    // Pure MIDI clip with a clip instrument: MIDI -> Synth -> clip_output.audio.
+    Clip midi;
+    midi.id = 120;
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 4.0f;
+    midi.midi_clip.notes = {{60, 0.0, 0.5, 0.8f, 1.0f}};
+    REQUIRE(ensureClipGraph(midi));
+    REQUIRE(clipGraphAddClipInstrument(midi, "synth"));
+    REQUIRE(clipGraphHasClipInstrument(midi));
+    LayerInstrumentSpec spec;
+    REQUIRE(clipGraphClipInstrument(midi, spec));
+    REQUIRE(spec.kind == "poly_synth");
+    REQUIRE(spec.params.contains("wave"));
+    REQUIRE_FALSE(clipGraphMidiRoutesToLayer(midi));
+    REQUIRE_FALSE(clipGraphAddClipInstrument(midi, "drum_synth"));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(midi.clip_graph->graph, compiled, &error));
+
+    // Manual split routing: re-adding MIDI -> clip_output.midi enables both instruments.
+    const NodeGraphNode* midiNode = clipGraphMidiNode(*midi.clip_graph);
+    const NodeGraphNode* outputNode = clipGraphOutputNode(*midi.clip_graph);
+    REQUIRE(midiNode != nullptr);
+    REQUIRE(outputNode != nullptr);
+    midi.clip_graph->graph.cables.push_back(
+        NodeGraphCable{midiNode->id, "midi", outputNode->id, "midi"});
+    REQUIRE(clipGraphMidiRoutesToLayer(midi));
+    REQUIRE(clipGraphHasClipInstrument(midi));
+    REQUIRE(compileNodeGraph(midi.clip_graph->graph, compiled, &error));
+
+    // Video + MIDI clip: adding a clip instrument sums media audio and instrument.
+    Clip hybrid = makeMediaClip();
+    hybrid.midi_clip = midi.midi_clip;
+    REQUIRE(ensureClipGraph(hybrid));
+    REQUIRE(clipGraphAddClipInstrument(hybrid, "synth"));
+    REQUIRE(clipGraphHasClipInstrument(hybrid));
+    REQUIRE_FALSE(clipGraphMidiRoutesToLayer(hybrid));
+    bool hasMix = false;
+    for (const NodeGraphNode& node : hybrid.clip_graph->graph.nodes)
+        if (node.type == "audio_mix") hasMix = true;
+    REQUIRE(hasMix);
+    REQUIRE(compileNodeGraph(hybrid.clip_graph->graph, compiled, &error));
+    std::vector<ClipGraphAudioLane> lanes;
+    REQUIRE(clipGraphAudioLanes(hybrid, 120.0f, lanes));
+    REQUIRE(lanes.size() == 1);
+
+    // Manual Node Editor wiring: reconcile detaches the layer route only on first connect.
+    Clip manual = makeMediaClip();
+    manual.midi_clip = midi.midi_clip;
+    REQUIRE(ensureClipGraph(manual));
+    const NodeGraph previous = manual.clip_graph->graph;
+    const NodeGraphNode* manualMidi = clipGraphMidiNode(*manual.clip_graph);
+    const NodeGraphNode* manualOutput = clipGraphOutputNode(*manual.clip_graph);
+    REQUIRE(manualMidi != nullptr);
+    REQUIRE(manualOutput != nullptr);
+    const uint32_t manualMidiId = manualMidi->id;
+    const uint32_t manualOutputId = manualOutput->id;
+    NodeGraphNode instrument;
+    instrument.id = manual.clip_graph->graph.nextNodeId();
+    instrument.type = "synth";
+    if (const NodeTypeSpec* synthSpec = findNodeType("synth"))
+        instrument.params = defaultParams(*synthSpec);
+    const uint32_t instrumentId = instrument.id;
+    manual.clip_graph->graph.nodes.push_back(instrument);
+    manual.clip_graph->graph.cables.push_back(
+        NodeGraphCable{manualMidiId, "midi", instrumentId, "in"});
+    for (NodeGraphCable& cable : manual.clip_graph->graph.cables) {
+        if (cable.to == manualOutputId && cable.to_port == "audio") {
+            cable.from = instrumentId;
+            cable.from_port = "out";
+            break;
+        }
+    }
+    REQUIRE(clipGraphReconcileAfterEdit(manual, previous));
+    REQUIRE_FALSE(clipGraphMidiRoutesToLayer(manual));
+    REQUIRE(clipGraphHasClipInstrument(manual));
+    REQUIRE_FALSE(clipGraphReconcileAfterEdit(manual, previous));
+}
+
+TEST_CASE("ClipGraph v3 round-trips through project save/load and legacy clips upgrade on open") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-clipgraph-v3-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    auto comp = Composition::create_default();
+    Clip midi;
+    midi.id = 301;
+    midi.name = "Auto MIDI";
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 8.0f;
+    midi.midi_clip.notes = {{36, 0.0, 0.25, 0.9f, 1.0f}, {64, 1.0, 0.5, 0.8f, 0.75f}};
+    REQUIRE(ensureClipGraph(midi));
+    REQUIRE(clipGraphAddClipInstrument(midi, "drum_synth"));
+    comp.layers[0].clips[0] = midi;
+
+    Clip legacy = makeMediaClip();
+    legacy.id = 302;
+    legacy.name = "Legacy media";
+    comp.layers[0].clips[1] = legacy;
+
+    const fs::path first = dir / "v3.rona";
+    REQUIRE(saveProject(first.string(), comp).ok);
+    Composition loaded;
+    REQUIRE(loadProject(first.string(), loaded).ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    const Clip& loadedMidi = *loaded.layers[0].clips[0];
+    REQUIRE(loadedMidi.clip_graph.has_value());
+    REQUIRE(loadedMidi.clip_graph->kind == "clip_graph");
+    REQUIRE(loadedMidi.clip_graph->version == 3);
+    REQUIRE(clipGraphMidiNode(*loadedMidi.clip_graph) != nullptr);
+    REQUIRE(clipGraphHasClipInstrument(loadedMidi));
+    REQUIRE(loadedMidi.midi_clip == midi.midi_clip);
+    LayerInstrumentSpec loadedSpec;
+    REQUIRE(clipGraphClipInstrument(loadedMidi, loadedSpec));
+    REQUIRE(loadedSpec.kind == "drum_synth");
+    REQUIRE_FALSE(loaded.layers[0].clips[1]->clip_graph.has_value());
+
+    // Legacy project opened -> graph synthesized; next save is canonical.
+    Clip& openedLegacy = *loaded.layers[0].clips[1];
+    REQUIRE(ensureClipGraph(openedLegacy));
+    const fs::path second = dir / "v3-resaved.rona";
+    REQUIRE(saveProject(second.string(), loaded).ok);
+    Composition reloaded;
+    REQUIRE(loadProject(second.string(), reloaded).ok);
+    REQUIRE(reloaded.layers[0].clips[1]->clip_graph.has_value());
+    REQUIRE(reloaded.layers[0].clips[1]->clip_graph->kind == "clip_graph");
+    REQUIRE(reloaded.layers[0].clips[1]->in_point == Catch::Approx(0.5f));
+    REQUIRE(reloaded.layers[0].clips[1]->source == legacy.source);
+    REQUIRE(clipGraphVideoNode(*reloaded.layers[0].clips[1]->clip_graph) != nullptr);
+    REQUIRE(clipGraphAudioNode(*reloaded.layers[0].clips[1]->clip_graph) != nullptr);
+
+    // Duplicating a clip copies the whole graph + instrument data.
+    Clip dup = midi;
+    dup.id = 303;
+    REQUIRE(dup.clip_graph == midi.clip_graph);
+    REQUIRE(dup.midi_clip == midi.midi_clip);
+    REQUIRE(dup.name == midi.name);
+    REQUIRE(dup.source == midi.source);
 }
