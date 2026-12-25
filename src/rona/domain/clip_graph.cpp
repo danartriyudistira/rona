@@ -1327,9 +1327,9 @@ void syncClipGraphFromClip(Clip& clip) {
         NodeGraphNode* audio = nullptr;
         NodeGraphNode* midi = nullptr;
         for (NodeGraphNode& node : cg.graph.nodes) {
-            if (node.type == kVideoNodeType) video = &node;
-            else if (node.type == kAudioNodeType) audio = &node;
-            else if (node.type == kMidiNodeType) midi = &node;
+            if (node.type == kVideoNodeType && !video) video = &node;
+            else if (node.type == kAudioNodeType && !audio) audio = &node;
+            else if (node.type == kMidiNodeType && !midi) midi = &node;
         }
         if (cg.kind == kClipGraphKind && midi) fillMidiNodeFromData(*midi, clip.midi_clip);
         if (!video && !audio) return;

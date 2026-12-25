@@ -7553,8 +7553,10 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         connect(action, &QAction::triggered, this, [this, layer, column, mode] {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             auto& clips = comp_.layers[layer].clips;
-            if (column < static_cast<int>(clips.size()) && clips[column])
+            if (column < static_cast<int>(clips.size()) && clips[column]) {
                 clips[column]->play_mode = mode;
+                if (clips[column]->clip_graph) core::syncClipGraphFromClip(*clips[column]);
+            }
         });
     }
 
@@ -9225,6 +9227,8 @@ void MainWindow::updateClipTransport() {
                 if (column >= 0 && column < static_cast<int>(clipSlots.size()) &&
                     clipSlots[column]) {
                     clipSlots[column]->media_secs = liveDuration;
+                    if (clipSlots[column]->clip_graph)
+                        core::syncClipGraphFromClip(*clipSlots[column]);
                     if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
                         previewCell_->second == static_cast<size_t>(column))
                         mix_.preview.clip = *clipSlots[column];
@@ -10041,6 +10045,14 @@ void MainWindow::syncAudioEngine() {
             spec.position = std::clamp(cacheStart, 0.0, spec.out);
             spec.pitch = 1.0f; // clip pitch is baked into the warp cache
         }
+        // Native rona_media clips already decode and publish their audio cache from the
+        // source itself; keep that fast path even though every media clip now has a
+        // ClipGraph/v3 media.audio lane (no extra ffmpeg cache process for the same file).
+        if (!warped && clip.source.value("id", std::string()) == "rona_media" &&
+            spec.path == core::clipSourceMediaFile(clip)) {
+            spec.nativeClipId = clip.id;
+            spec.path.clear();
+        }
         specs.push_back(std::move(spec));
     };
 
@@ -10054,10 +10066,12 @@ void MainWindow::syncAudioEngine() {
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
         spec.path = core::clipPlaybackAudioFile(*item.clip);
-        if (item.clip->source.value("id", std::string()) == "rona_media" &&
+        if (!core::clipHasSplitMediaGraph(*item.clip) &&
+            item.clip->source.value("id", std::string()) == "rona_media" &&
             !core::audioWarpValid(item.clip->audio_edit)) {
             // Decoded by the source itself; the engine must not spawn ffmpeg for it.
-            // Warped clips always use the file audio cache so the warp map can be built.
+            // Warped clips and split graphs with a muted/removed audio lane must not fall
+            // back to the native source audio (the muted audio lane stays silent).
             spec.nativeClipId = item.clip->id;
             spec.path.clear();
         }
@@ -11297,6 +11311,7 @@ void MainWindow::scheduleTrimSnap() {
                         static_cast<double>(target.cue_point),
                         static_cast<double>(target.in_point), outBound));
                 }
+                if (target.clip_graph) core::syncClipGraphFromClip(target);
                 if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
                     previewCell_->second == static_cast<size_t>(column))
                     mix_.preview.clip = target;
@@ -11681,6 +11696,9 @@ void MainWindow::openProjectPath(const QString& path) {
                         core::applyWarpTransportRule(*slot);
                         core::ensureClipGraph(*slot);
                     }
+        clipAudioPlanCache_.clear();
+        clipInstrumentPlanCache_.clear();
+        cachedLayerMidi_.clear();
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         mix_.preview.clip.reset();
         mix_.preview.generation++;
@@ -13012,13 +13030,19 @@ bool MainWindow::editConvertedClip(int layer, int column,
 }
 
 void MainWindow::syncConvertedClipGraphsLocked() {
+    // v3 clip_graph is canonical: all UI/panel/editor edits already sync explicitly.
+    // Only legacy v2/wrapper graphs still need a mirror -> graph refresh before save.
+    auto syncLegacy = [](core::Clip& clip) {
+        if (!clip.clip_graph || clip.clip_graph->kind == "clip_graph") return;
+        core::syncClipGraphFromClip(clip);
+    };
     for (core::Layer& layer : comp_.layers)
         for (auto& slot : layer.clips)
-            if (slot && slot->clip_graph) core::syncClipGraphFromClip(*slot);
+            if (slot) syncLegacy(*slot);
     for (core::Deck& deck : comp_.decks)
         for (auto& column : deck.clips)
             for (auto& slot : column)
-                if (slot && slot->clip_graph) core::syncClipGraphFromClip(*slot);
+                if (slot) syncLegacy(*slot);
 }
 
 void MainWindow::openNodeEditor(int layer, int column) {
@@ -13037,15 +13061,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
         clipId = clip.id;
         if (clip.clip_graph) {
             // Converted/auto-noded clip: edit its ClipGraph through the same Node Editor window.
+            // Do not copy Clip -> graph here: the v3 graph is canonical and panels already
+            // write through adapters, so refreshing from the mirror would overwrite node edits.
             clipGraphMode = true;
             core::ensureClipGraph(clip);
-            syncClipGraphFromClip(clip);
+            if (clip.clip_graph->kind != "clip_graph") syncClipGraphFromClip(clip);
             graph = clip.clip_graph->graph;
         } else if (core::clipSupportsNodeGraph(clip)) {
             // Media / MIDI clips are auto-node clips: synthesize their v3 ClipGraph on demand.
             clipGraphMode = true;
             core::ensureClipGraph(clip);
-            syncClipGraphFromClip(clip);
             graph = clip.clip_graph->graph;
             if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                 mix_.preview.clip = clip;
@@ -14621,6 +14646,12 @@ void MainWindow::syncAudioEditTrimFromSeconds(uint64_t clipId, double inSeconds,
                     std::clamp(static_cast<double>(comp_.bpm), 1.0, 400.0) / 60.0;
             }
             core::applyWarpTransportRule(*slot);
+            if (slot->clip_graph) {
+                core::clipGraphSetAudioLaneState(
+                    *slot, slot->audio_edit, slot->in_point, slot->out_point,
+                    slot->cue_point, slot->cue_points, slot->sample_gain_db, slot->pitch,
+                    slot->direction);
+            }
             if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                 mix_.preview.clip = *slot;
             return;
@@ -21546,7 +21577,15 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
         std::optional<core::Clip>& slot = clips[static_cast<size_t>(columnIndex)];
         if (!slot) return false;
         core::Clip& clip = *slot;
-        if (parts[3] == "opacity") { clip.opacity = std::clamp(value, 0.0f, 1.0f); return true; }
+        auto commitClipProperty = [&clip]() {
+            if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+            return true;
+        };
+        if (parts[3] == "opacity") {
+            const float next = std::clamp(value, 0.0f, 1.0f);
+            if (clip.opacity != next) clip.opacity = next;
+            return commitClipProperty();
+        }
         if (parts[3] == "pos_x") { clip.pos_x = value; return true; }
         if (parts[3] == "pos_y") { clip.pos_y = value; return true; }
         if (parts[3] == "scale_x") { clip.scale_x = value; return true; }
@@ -21554,13 +21593,29 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
         if (parts[3] == "rotation_x") { clip.rotation_x = value; return true; }
         if (parts[3] == "rotation_y") { clip.rotation_y = value; return true; }
         if (parts[3] == "rotation_z") { clip.rotation_z = value; return true; }
-        if (parts[3] == "volume_db") { clip.volume_db = value; return true; }
-        if (parts[3] == "pan") { clip.pan = std::clamp(value, -1.0f, 1.0f); return true; }
-        if (parts[3] == "speed") { clip.speed = std::clamp(value, 0.01f, 2.0f); return true; }
-        if (parts[3] == "pitch") { clip.pitch = std::clamp(value, 0.25f, 4.0f); return true; }
+        if (parts[3] == "volume_db") {
+            if (clip.volume_db != value) clip.volume_db = value;
+            return commitClipProperty();
+        }
+        if (parts[3] == "pan") {
+            const float next = std::clamp(value, -1.0f, 1.0f);
+            if (clip.pan != next) clip.pan = next;
+            return commitClipProperty();
+        }
+        if (parts[3] == "speed") {
+            const float next = std::clamp(value, 0.01f, 2.0f);
+            if (clip.speed != next) clip.speed = next;
+            return commitClipProperty();
+        }
+        if (parts[3] == "pitch") {
+            const float next = std::clamp(value, 0.25f, 4.0f);
+            if (clip.pitch != next) clip.pitch = next;
+            return commitClipProperty();
+        }
         if (parts[3] == "bpm_multiplier") {
-            clip.bpm_multiplier = std::clamp(value, 0.0625f, 2.0f);
-            return true;
+            const float next = std::clamp(value, 0.0625f, 2.0f);
+            if (clip.bpm_multiplier != next) clip.bpm_multiplier = next;
+            return commitClipProperty();
         }
         if (parts[3] == "transform" && parts.size() >= 5)
             return setEffectParamValue(clip.transform, parts[4], value);

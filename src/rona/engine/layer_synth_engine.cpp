@@ -123,6 +123,26 @@ struct LayerVoiceRuntime {
     std::unique_ptr<media::FftAnalyzer> fft;
 };
 
+void resetLayerVoice(LayerVoiceRuntime& voice) {
+    if (voice.drumPlayer) voice.drumPlayer->allNotesOff();
+    if (voice.drumSynth) voice.drumSynth->allNotesOff();
+    if (voice.modelD) voice.modelD->allNotesOff();
+    if (voice.wavetable) voice.wavetable->allNotesOff();
+    if (voice.polySynth) voice.polySynth->allNotesOff();
+    if (voice.karplus) voice.karplus->allNotesOff();
+    if (voice.metallic) voice.metallic->allNotesOff();
+    voice.currentClipId = 0;
+    voice.currentGeneration = 0;
+    voice.currentMidiRevision = 0;
+    voice.hadMidiClip = false;
+    voice.wasPlaying = false;
+    voice.clipBeatPos = 0.0;
+    voice.clipHeldNotes.fill(0);
+    voice.silentBlocks = 100;
+    voice.externalMidiLookaheadValid = false;
+    voice.rampInit = false;
+}
+
 struct PreparedInstrumentConfigs {
     core::DrumPlayerConfig drumPlayer{};
     core::DrumSynthConfig drumSynth{};
@@ -146,6 +166,12 @@ struct PublishedTracks {
     std::vector<LayerTrackSpec> tracks;
     std::array<bool, kMaxLayerVoices> usedVoices{};
     CompositionAudioFxChain masterFx;
+    /// True when tracks/fx exist; false for a cleanup-only snapshot after the last
+    /// track disappears, so the engine can flush held notes once without a UI/audio
+    /// race on the `needsRender` flag.
+    bool hasRenderableContent = false;
+    mutable std::atomic<bool> cleanupPending{false};
+    mutable std::atomic<bool> resetAllVoices{false};
     double bpm = 120.0;
     // Parsed on the UI/publisher thread in setTracks so renderBlock never parses JSON on
     // the audio thread when a slider changes a synth/FX parameter.
@@ -522,6 +548,10 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     next->preparedMasterFx.resize(next->masterFx.audioFx.size());
     for (size_t f = 0; f < next->masterFx.audioFx.size(); ++f)
         preparedFxFor(next->masterFx.audioFx[f], next->preparedMasterFx[f]);
+    const bool masterFxActive =
+        std::any_of(next->masterFx.audioFx.begin(), next->masterFx.audioFx.end(),
+                    [](const core::LayerAudioFxSpec& fx) { return fx.active(); });
+    next->hasRenderableContent = !next->tracks.empty() || masterFxActive;
     const uint64_t nowBlock = impl_->renderBlockCount.load(std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(impl_->publishMutex);
     impl_->prewarmBuiltInInstrumentsLocked(next->tracks);
@@ -530,13 +560,16 @@ void LayerSynthEngine::setTracks(std::vector<LayerTrackSpec> tracks, double bpm,
     }
     const bool hadPublishedTracks =
         impl_->publishedOwner && !impl_->publishedOwner->tracks.empty();
-    const bool needRender = !next->tracks.empty() ||
-                            std::any_of(next->masterFx.audioFx.begin(),
-                                        next->masterFx.audioFx.end(),
-                                        [](const core::LayerAudioFxSpec& fx) {
-                                            return fx.active();
-                                        }) ||
-                            hadPublishedTracks;
+    const bool oldCleanupPending =
+        impl_->publishedOwner &&
+        impl_->publishedOwner->cleanupPending.load(std::memory_order_acquire);
+    next->cleanupPending.store(
+        !next->hasRenderableContent && (hadPublishedTracks || oldCleanupPending),
+        std::memory_order_release);
+    next->resetAllVoices.store(oldCleanupPending && next->hasRenderableContent,
+                               std::memory_order_release);
+    const bool needRender =
+        next->hasRenderableContent || next->cleanupPending.load(std::memory_order_relaxed);
     impl_->publishedOwner = std::move(next);
     impl_->publishedRaw.store(impl_->publishedOwner.get(), std::memory_order_release);
     impl_->needsRender.store(needRender, std::memory_order_release);
@@ -647,7 +680,11 @@ std::shared_ptr<VstPluginInstance> LayerSynthEngine::acquireUiVstPlugin(
 }
 
 bool LayerSynthEngine::needsRender() const {
-    return impl_ && impl_->needsRender.load(std::memory_order_acquire);
+    if (!impl_ || !impl_->needsRender.load(std::memory_order_acquire)) return false;
+    const PublishedTracks* snap = impl_->publishedRaw.load(std::memory_order_acquire);
+    if (!snap) return false;
+    if (snap->hasRenderableContent) return true;
+    return snap->cleanupPending.load(std::memory_order_acquire);
 }
 
 int LayerSynthEngine::renderBlock(
@@ -673,30 +710,22 @@ int LayerSynthEngine::renderBlock(
             break;
         }
     }
+    if (snap->resetAllVoices.exchange(false, std::memory_order_acq_rel)) {
+        for (LayerVoiceRuntime& voice : d.voices) {
+            resetLayerVoice(voice);
+            voice.rampInit = false;
+        }
+    }
     // Release notes on voices whose track disappeared (e.g. clip instrument detached).
     // Runs before the early-exit so removing the last track still cleans up held notes.
     for (size_t vi = 0; vi < d.voices.size(); ++vi) {
         if (snap->usedVoices[vi]) continue;
         LayerVoiceRuntime& stale = d.voices[vi];
         if (stale.silentBlocks > 32 && !stale.wasPlaying) continue;
-        if (stale.drumPlayer) stale.drumPlayer->allNotesOff();
-        if (stale.drumSynth) stale.drumSynth->allNotesOff();
-        if (stale.modelD) stale.modelD->allNotesOff();
-        if (stale.wavetable) stale.wavetable->allNotesOff();
-        if (stale.polySynth) stale.polySynth->allNotesOff();
-        if (stale.karplus) stale.karplus->allNotesOff();
-        if (stale.metallic) stale.metallic->allNotesOff();
-        stale.currentClipId = 0;
-        stale.currentGeneration = 0;
-        stale.currentMidiRevision = 0;
-        stale.hadMidiClip = false;
-        stale.wasPlaying = false;
-        stale.clipBeatPos = 0.0;
-        stale.clipHeldNotes.fill(0);
-        stale.silentBlocks = 100;
+        resetLayerVoice(stale);
     }
     if (snap->tracks.empty() && !hasActiveMasterFx) {
-        d.needsRender.store(false, std::memory_order_release);
+        snap->cleanupPending.store(false, std::memory_order_release);
         return 0;
     }
 
