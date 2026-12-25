@@ -3,6 +3,11 @@
 Tanggal: 12 Desember 2026. Pengukuran di i5-10310U / Intel UHD, 1280×720, satu instance
 RONA. CPU ditulis sebagai persen **satu core** (8 logical core di mesin ini).
 
+> **Catatan 25 Des 2026:** dokumen ini adalah analisa per 12 Des 2026 dan sebagian temuannya
+> sudah diperbaiki sejak itu. Arah rilis resmi: [roadmap-v0.3-timeline.md](roadmap-v0.3-timeline.md)
+> (visi Timeline/Arrange v0.3.0) dan [roadmap-v0.2-tasks.md](roadmap-v0.2-tasks.md)
+> (daftar task gate v0.2.0).
+
 ---
 
 ## 1. Inventaris fitur saat ini
@@ -262,6 +267,10 @@ hanya di-set bila teks berubah. Hasil: komposisi kosong 75% ? **14%**, Test Card
 ---
 
 ## 5. Arah pengembangan
+
+> Arah rilis resmi per 25 Des 2026 ada di [roadmap-v0.3-timeline.md](roadmap-v0.3-timeline.md)
+> dan [roadmap-v0.2-tasks.md](roadmap-v0.2-tasks.md). Bagian di bawah ini dipertahankan
+> sebagai catatan historis analisa 12 Des 2026.
 
 ### Fase A — Stabilitas (1–2 minggu)
 - Perbaiki race display monitor (bukan timer), audit audio gate di semua jalur.
