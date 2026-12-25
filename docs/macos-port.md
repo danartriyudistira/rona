@@ -1,7 +1,7 @@
 # Rona on macOS — port notes
 
-Branch: `macos`. Target: Apple Silicon (arm64), macOS 12+, Apple Clang 14 (Command Line
-Tools), Qt 6.8.3, libobs 33.0.3 (`libobs-metal`). Intel builds should work with the same
+Branch: `macos`. Target: Apple Silicon (arm64), macOS 13+, Apple Clang 14 (Command Line
+Tools), Qt 6.11.1, libobs 33.0.3 (`libobs-metal`). Intel builds should work with the same
 scripts after pointing `OBS_ARCH=Intel` when bootstrapping OBS, but are untested.
 
 ## Setup
@@ -18,7 +18,7 @@ Dependencies are staged under `vendor/` (git-ignored):
 
 | Path | What |
 |---|---|
-| `vendor/qt/6.8.3/macos` | Qt 6 (Widgets, Network, Svg) from aqtinstall |
+| `vendor/qt/6.11.1/macos` | Qt 6.11.1 (Widgets, Network, Svg, tls) from aqtinstall |
 | `vendor/obs/Frameworks` | `libobs.framework`, `libobs-metal.dylib`, `libobs-opengl.dylib`, FFmpeg/x264 dylibs, Syphon |
 | `vendor/obs/PlugIns` | OBS core plugin bundles (obs-ffmpeg, obs-filters, obs-transitions, obs-x264, image-source, text-freetype2, mac-capture, mac-avcapture, mac-syphon, rtmp-services, …) |
 | `vendor/obs/include` | libobs headers from the pinned source tag + generated `obsconfig.h` + simde (needed by `util/sse-intrin.h` on arm64) |
@@ -247,9 +247,9 @@ Dependencies are staged under `vendor/` (git-ignored):
 
 - **Website/Browser source (`browser_source`)**: `scripts/bootstrap-macos.sh` now stages
   the official OBS `obs-browser.plugin`, `Chromium Embedded Framework.framework`, the four
-  Chromium helper apps and OBS's Qt 6.11 runtime into `vendor/obs-browser-macos`.
-  `scripts/package-macos.sh` swaps the app's Qt frameworks/plugins for that runtime (keeping
-  macdeployqt's TLS backend plugin), installs the CEF framework/helpers renamed to
+  Chromium helper apps into `vendor/obs-browser-macos` (Qt 6.11.1 itself is installed by
+  bootstrap as the build/runtime Qt). `scripts/package-macos.sh` installs the CEF
+  framework/helpers renamed to
   `rona Helper*.app` with `com.rona.vj.helper*` bundle IDs, and signs helpers with JIT
   entitlements (`installer/macos/browser-helper.entitlements`) plus the main app with
   `installer/macos/rona.entitlements` (JIT, unsigned executable memory, library validation
@@ -257,11 +257,13 @@ Dependencies are staged under `vendor/` (git-ignored):
   shared IOSurface textures on Metal.
 - **CEF threading**: obs-browser drives CEF's message loop through Qt's main-thread event
   dispatcher (`ENABLE_BROWSER_QT_LOOP`). Rona creates clip sources lazily on the OBS video
-  thread, so `ObsHost::ensureBrowserReady()` initializes CEF on the Qt main thread during
-  `ObsHost::start` (after module load and before any browser source exists); otherwise no
-  renderer process is spawned. `obs_startup` now receives `Paths::cacheDir()/obs-modules`
-  so the CEF profile/cache is written inside Rona's cache instead of the working directory
-  (which is `/` when launched from Finder).
+  thread, so `ObsHost::ensureBrowserReady()` initializes CEF on the Qt main thread from
+  `MainWindow` when a project/source with `browser_source` is opened, added or pasted
+  (before any browser source exists); otherwise no renderer process is spawned.
+  `obs_startup` receives `Paths::cacheDir()/obs-modules` (or `obs-modules-<pid>` for a second
+  concurrent instance selected by a non-blocking `flock` on `.obs-modules.lock`) so the CEF
+  profile/cache lives inside Rona's cache instead of the working directory (which is `/`
+  when launched from Finder).
 - **Identity "Rona Look" filter**: the colour-correction filter is no longer created for
   fully opaque sources with all channels enabled. Apart from saving a render pass per clip
   this fixed browser sources rendering black after they were wrapped in that filter chain.
@@ -274,3 +276,30 @@ Dependencies are staged under `vendor/` (git-ignored):
   (Qt `winId()` is the NSView). Verified with Dexed 1.1.1 universal VST3: load, 64
   parameters, MIDI note audio (rms 0.057), state save/restore, folder scan and native editor
   attach (866×674) all succeed.
+
+### Follow-up fixes from the 25 Dec 2026 bug report
+
+- **Bungee warp-cache UB (BUG-01)**: `patches/bungee-stretch-overflow.patch` rewrites the
+  fixed-point phase wrap in `vendor/bungee/src/Stretch.h` using unsigned arithmetic;
+  `scripts/bootstrap-macos.sh` applies it idempotently. Full `rona-tests` now passes under
+  `-fsanitize=undefined` with no runtime errors.
+- **CEF lazy initialization (BUG-02)**: `ObsHost::start` no longer initializes CEF eagerly.
+  `MainWindow` calls `ObsHost::ensureBrowserReady()` on the Qt main thread when opening a
+  project that contains a `browser_source`, adding a Website source, pasting one, or adding
+  a preset. Idle startup launches **0 CEF helper processes** (main RSS ~222 MB, CPU ~3.2% in
+  the packaged app); helpers only appear after a Website project is opened.
+- **Per-instance CEF profile (BUG-03)**: `ObsHost` takes a non-blocking `flock` on
+  `<cache>/.obs-modules.lock`. The first instance owns `obs-modules` (persistent CEF cache);
+  a second concurrent instance uses `obs-modules-<pid>`. `RONA_SMOKE`/`RONA_SMOKE_CYCLES`
+  stay CEF-free (verified `RONA_SMOKE=1` exits 0 with no CEF init).
+- **Qt build/runtime alignment (BUG-04)**: `bootstrap-macos.sh`, `build-macos.sh` and
+  `package-macos.sh` now use Qt **6.11.1** (highest version in `vendor/qt`), matching the Qt
+  ABI of the official `obs-browser` binary. `package-macos.sh` no longer swaps Qt frameworks
+  from the OBS dmg; macdeployqt deploys Qt 6.11.1 and its own TLS backend. Debug build,
+  packaged Release, Website/Https, update checker, VST3 harness (load/audio/state/editor)
+  were re-verified on Qt 6.11.1.
+- **Docs/script cleanup (BUG-05/06)**: minimum OS in `docs/macos-port.md` now macOS 13+;
+  removed the unused capitalised helper glob in the signing loop.
+- **Residual (BUG-07)**: Website pages can still be black for a short moment until CEF
+  produces its first paint after a trigger. Lazy init at project open already moves CEF
+  startup ahead of the first trigger; a visible loading placeholder remains future UX work.

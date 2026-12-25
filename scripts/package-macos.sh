@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-Release}"
 BUILD="${RONA_BUILD_DIR:-$ROOT/build-$CONFIG}"
 export RONA_BUILD_DIR="$BUILD"
-QT_DIR="${RONA_QT_DIR:-$(ls -d "$ROOT"/vendor/qt/*/macos 2>/dev/null | head -1 || true)}"
+QT_DIR="${RONA_QT_DIR:-$(ls -d "$ROOT"/vendor/qt/*/macos 2>/dev/null | sort -V | tail -1 || true)}"
 MACDEPLOYQT="$QT_DIR/bin/macdeployqt"
 
 "$ROOT/scripts/build-macos.sh" "$CONFIG"
@@ -72,26 +72,12 @@ if [ -x "$ROOT/vendor/ffmpeg-macos/ffmpeg" ]; then
 fi
 
 # macOS browser source: obs-browser + CEF + its helper apps from the official OBS dmg
-# (scripts/bootstrap-macos.sh stages these in vendor/obs-browser-macos). The official
-# obs-browser binary is built against OBS's Qt 6.11 runtime, so deploy that runtime in
-# the app bundle and keep macdeployqt's Qt TLS backend plugin.
+# (scripts/bootstrap-macos.sh stages these in vendor/obs-browser-macos). Rona is built
+# against Qt 6.11.1 now, matching the Qt ABI of the official obs-browser binary, so the
+# regular macdeployqt runtime is used (including its Qt 6.11 TLS backend plugin).
 BROWSER_ROOT="${RONA_BROWSER_ROOT:-$ROOT/vendor/obs-browser-macos}"
 if [ -d "$BROWSER_ROOT/PlugIns/obs-browser.plugin" ] &&
    [ -d "$BROWSER_ROOT/Frameworks/Chromium Embedded Framework.framework" ]; then
-    rm -rf "$APP/Contents/Frameworks"/Qt*.framework
-    for q in QtCore QtGui QtWidgets QtNetwork QtSvg QtXml; do
-        if [ -d "$BROWSER_ROOT/Qt/Frameworks/$q.framework" ]; then
-            ditto "$BROWSER_ROOT/Qt/Frameworks/$q.framework" \
-                "$APP/Contents/Frameworks/$q.framework"
-        fi
-    done
-    for p in platforms imageformats iconengines styles; do
-        rm -rf "$APP/Contents/PlugIns/$p"
-        if [ -d "$BROWSER_ROOT/Qt/PlugIns/$p" ]; then
-            ditto "$BROWSER_ROOT/Qt/PlugIns/$p" "$APP/Contents/PlugIns/$p"
-        fi
-    done
-    rm -rf "$APP/Contents/PlugIns/networkinformation"
     ditto "$BROWSER_ROOT/Frameworks/Chromium Embedded Framework.framework" \
         "$APP/Contents/Frameworks/Chromium Embedded Framework.framework"
     ditto "$BROWSER_ROOT/PlugIns/obs-browser.plugin" \
@@ -142,8 +128,7 @@ for qplugin in "$APP/Contents/PlugIns/"*/*.dylib; do
     [ -e "$qplugin" ] || continue
     codesign --force --sign - --timestamp=none "$qplugin" >/dev/null 2>&1 || true
 done
-for helper in "$APP/Contents/Frameworks/"*" Helper"*.app \
-              "$APP/Contents/Frameworks/Rona Helper"*.app; do
+for helper in "$APP/Contents/Frameworks/"*" Helper"*.app; do
     [ -d "$helper" ] || continue
     codesign --force --sign - --timestamp=none \
         --entitlements "$HELPER_ENT" "$helper" >/dev/null 2>&1 || true

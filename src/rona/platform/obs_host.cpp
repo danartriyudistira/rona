@@ -14,6 +14,9 @@
 #if defined(__APPLE__)
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -31,6 +34,12 @@
 
 namespace rona {
 namespace {
+
+#if defined(__APPLE__) && defined(RONA_HAVE_OBS)
+// Held for the lifetime of this process so a second Rona instance uses its own CEF
+// profile directory instead of fighting over Chromium's SingletonLock.
+int gObsModuleLockFd = -1;
+#endif
 
 #if defined(RONA_HAVE_OBS)
 /// Optional diagnostic log: set RONA_OBS_LOG=<path> to append libobs warnings/errors.
@@ -80,12 +89,24 @@ bool ObsHost::start() {
     // obs-browser stores its CEF profile through obs_module_config_path(). Passing null
     // leaves that relative to the process working directory (repo root, or "/" when
     // launched from Finder, where the profile/CEF cache cannot be created). Keep module
-    // configuration inside Rona's cache directory on macOS.
-    std::string moduleConfig = (Paths::cacheDir() + QStringLiteral("/obs-modules")).toStdString();
-    {
-        std::error_code ec;
-        std::filesystem::create_directories(moduleConfig, ec);
+    // configuration inside Rona's cache directory on macOS. The first instance owns the
+    // shared profile (persistent CEF cache); a second concurrent instance gets a PID
+    // suffix so Chromium's SingletonLock cannot collide.
+    const std::string cacheRoot = Paths::cacheDir().toStdString();
+    std::string moduleConfig = cacheRoot + "/obs-modules";
+    std::error_code configEc;
+    std::filesystem::create_directories(cacheRoot, configEc);
+    if (gObsModuleLockFd < 0) {
+        const std::string lockPath = cacheRoot + "/.obs-modules.lock";
+        const int fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            gObsModuleLockFd = fd;
+        } else {
+            if (fd >= 0) ::close(fd);
+            moduleConfig = cacheRoot + "/obs-modules-" + std::to_string(::getpid());
+        }
     }
+    std::filesystem::create_directories(moduleConfig, configEc);
     if (!obs_startup("en-US", moduleConfig.empty() ? nullptr : moduleConfig.c_str(), nullptr)) {
 #else
     if (!obs_startup("en-US", nullptr, nullptr)) {
@@ -266,13 +287,6 @@ bool ObsHost::start() {
 
     obs_post_load_modules();
 
-#if defined(__APPLE__)
-    // obs-browser's CEF message pump runs on the Qt main thread (ENABLE_BROWSER_QT_LOOP).
-    // Initialize it here while the main thread owns no OBS graphics lock; lazily creating
-    // the first browser source on the video thread would deadlock on obs_enter_graphics().
-    if (obs_source_get_display_name("browser_source") != nullptr) ensureBrowserReady();
-#endif
-
     running_ = true;
     return true;
 #else
@@ -286,6 +300,12 @@ void ObsHost::stop() {
 
 #if defined(RONA_HAVE_OBS)
     obs_shutdown();
+#endif
+#if defined(__APPLE__) && defined(RONA_HAVE_OBS)
+    if (gObsModuleLockFd >= 0) {
+        ::close(gObsModuleLockFd);
+        gObsModuleLockFd = -1;
+    }
 #endif
 
     running_ = false;
@@ -323,7 +343,10 @@ void ObsHost::ensureBrowserReady() {
             initialize();
             return;
         }
-        QMetaObject::invokeMethod(app, initialize, Qt::BlockingQueuedConnection);
+        // Never block a non-main caller (the video thread may hold the OBS graphics lock
+        // while CEF initialization calls obs_enter_graphics). UI paths call this on the
+        // main thread before a browser source is shown; this is only a safety fallback.
+        QMetaObject::invokeMethod(app, initialize, Qt::QueuedConnection);
     });
 #endif
 }

@@ -112,6 +112,7 @@
 #include "rona/platform/resolume_link.h"
 #include "rona/ui/dashboard_panel.h"
 #include "rona/platform/midi_output.h"
+#include "rona/platform/obs_host.h"
 #include "rona/platform/paths.h"
 #include "rona/platform/vst_host.h"
 #include "extensions/source/source_catalog.h"
@@ -407,6 +408,21 @@ constexpr CuratedSource kCuratedSources[] = {
     {"Game Capture", "game_capture"},
 };
 #endif
+
+bool sourceIsBrowser(const core::json& source) {
+    return source.is_object() && source.value("id", std::string()) == "browser_source";
+}
+
+bool compositionUsesBrowserSource(const core::Composition& comp) {
+    for (const auto& layer : comp.layers)
+        for (const auto& slot : layer.clips)
+            if (slot && sourceIsBrowser(slot->source)) return true;
+    for (const auto& deck : comp.decks)
+        for (const auto& column : deck.clips)
+            for (const auto& slot : column)
+                if (slot && sourceIsBrowser(slot->source)) return true;
+    return false;
+}
 
 /// Human label for a clip source, used by the compact Clip summary.
 QString sourceTypeLabel(const core::json& source) {
@@ -11475,6 +11491,9 @@ void MainWindow::openProjectPath(const QString& path) {
     }
     std::fprintf(stderr, "rona: opened %s (%zu layers)\n", path.toUtf8().constData(),
                  loaded.layers.size());
+    // macOS CEF must be initialized on the Qt main thread before the OBS video thread
+    // creates the first browser_source (and before it can acquire the OBS graphics lock).
+    if (compositionUsesBrowserSource(loaded)) ObsHost::ensureBrowserReady();
     closeNodeEditor();
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -19141,6 +19160,7 @@ void MainWindow::addUserPresetAt(const QString& key, int layer, int column) {
                              QString::fromStdString(error));
         return;
     }
+    if (sourceIsBrowser(source)) ObsHost::ensureBrowserReady();
     core::Clip clip;
     clip.name = found->name;
     clip.source = std::move(source);
@@ -19308,6 +19328,7 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         settings["unload"] = false;
         name = QFileInfo(file).completeBaseName();
     } else if (id == QStringLiteral("browser_source")) {
+        ObsHost::ensureBrowserReady();
         QString target = blankHtmlPage();
         bool local = false;
         bool codePage = false;
@@ -19968,6 +19989,7 @@ void MainWindow::copyClip(int layer, int column) {
 }
 
 void MainWindow::pasteClip(int layer, int column) {
+    if (clipboard_ && sourceIsBrowser(clipboard_->source)) ObsHost::ensureBrowserReady();
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (!clipboard_) return;
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;

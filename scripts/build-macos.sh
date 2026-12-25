@@ -8,7 +8,7 @@ NO_OBS=0
 for arg in "$@"; do [ "$arg" = "--no-obs" ] && NO_OBS=1; done
 
 BUILD="${RONA_BUILD_DIR:-$ROOT/build}"
-QT_DIR="${RONA_QT_DIR:-$(ls -d "$ROOT"/vendor/qt/*/macos 2>/dev/null | head -1 || true)}"
+QT_DIR="${RONA_QT_DIR:-$(ls -d "$ROOT"/vendor/qt/*/macos 2>/dev/null | sort -V | tail -1 || true)}"
 NINJA="${RONA_NINJA:-$(command -v ninja || echo "$HOME/.local/venvs/rona-tools/bin/ninja")}"
 if [ ! -x "$NINJA" ]; then
     # aqtinstall pulls ninja into the tools venv; fall back to Makefiles when absent.

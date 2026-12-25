@@ -1,0 +1,29 @@
+--- a/src/Stretch.h
++++ b/src/Stretch.h
+@@ -51,13 +51,23 @@
+ 	inline int32_t delta(int32_t phase, int32_t previous, int m) const
+ 	{
+ 		constexpr auto logS = 32 + log2SynthesisHopRevolution;
+-		const int32_t da = (phase - previous) - m * a;
+-		return (m << logS) + (da >> 15) * multiplier;
++		// Phase arithmetic intentionally wraps modulo 2^32 between analysis/synthesis
++		// frames. Do the wrap in unsigned space so the compiler does not see signed
++		// integer overflow (undefined behaviour, flagged by UBSan).
++		const uint32_t da = static_cast<uint32_t>(phase) - static_cast<uint32_t>(previous) -
++				    static_cast<uint32_t>(m) * static_cast<uint32_t>(a);
++		const uint32_t hop = static_cast<uint32_t>(m) << logS;
++		const int32_t shifted = static_cast<int32_t>(da) >> 15;
++		return static_cast<int32_t>(hop +
++					     static_cast<uint32_t>(shifted) *
++						     static_cast<uint32_t>(multiplier));
+ 	}
+ 
+ 	inline int16_t delta(int16_t phase, int16_t previous, int m) const
+ 	{
+-		return delta(int32_t(phase) << 16, int32_t(previous) << 16, m) >> 16;
++		return delta(static_cast<int32_t>(static_cast<uint32_t>(phase) << 16),
++			     static_cast<int32_t>(static_cast<uint32_t>(previous) << 16), m) >>
++		       16;
+ 	}
+ };
+ 

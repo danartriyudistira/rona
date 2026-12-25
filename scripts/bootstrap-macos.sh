@@ -5,7 +5,7 @@
 #   vendor/obs/Frameworks        libobs.framework, libobs-metal, FFmpeg dylibs (official OBS dmg)
 #   vendor/obs/PlugIns           OBS core plugin bundles
 #   vendor/obs/include           libobs headers (pinned OBS source tag)
-#   vendor/obs-browser-macos     obs-browser + CEF + helper apps + OBS Qt runtime
+#   vendor/obs-browser-macos     obs-browser + CEF + Chromium helper apps
 #   vendor/bungee, eigen, pffft  audio time-stretch DSP
 #   vendor/miniz, catch2         zip + unit-test framework
 #
@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENDOR="$ROOT/vendor"
 DL="$VENDOR/dl"
-QT_VERSION="${QT_VERSION:-6.8.3}"
+QT_VERSION="${QT_VERSION:-6.11.1}"
 OBS_VERSION="${OBS_VERSION:-33.0.3}"
 OBS_ARCH="${OBS_ARCH:-Apple}" # Apple = arm64, Intel = x86_64
 mkdir -p "$VENDOR" "$DL"
@@ -58,6 +58,13 @@ if [ ! -f "$VENDOR/bungee/src/Stretcher.cpp" ]; then
     cp "$W"/eigen-3.4.0/COPYING.MPL2 "$W"/eigen-3.4.0/COPYING.BSD "$W"/eigen-3.4.0/README.md "$VENDOR/eigen/" 2>/dev/null || true
     P="$(ls -d "$W"/jpommier-pffft-* | head -1)"
     cp "$P/pffft.c" "$P/pffft.h" "$P/fftpack.c" "$P/fftpack.h" "$P/README.md" "$VENDOR/pffft/"
+fi
+# Local Bungee patch: do fixed-point phase wrap in unsigned arithmetic (avoid signed
+# integer overflow UB found by UBSan in warp cache tests). Idempotent for existing trees.
+if [ -f "$ROOT/patches/bungee-stretch-overflow.patch" ] &&
+   [ -f "$VENDOR/bungee/src/Stretch.h" ] &&
+   ! grep -q "intentionally wraps modulo" "$VENDOR/bungee/src/Stretch.h"; then
+    patch -d "$VENDOR/bungee" -p1 --forward --silent < "$ROOT/patches/bungee-stretch-overflow.patch" || true
 fi
 
 # --- miniz + Catch2 ---------------------------------------------------------
@@ -103,7 +110,7 @@ if [ ! -d "$OBS_ROOT/Frameworks/libobs.framework" ]; then
     C="$MOUNT/OBS.app/Contents"
     rm -rf "$OBS_ROOT/Frameworks" "$OBS_ROOT/PlugIns" "$OBS_ROOT/include"
     mkdir -p "$OBS_ROOT/Frameworks" "$OBS_ROOT/PlugIns" "$OBS_ROOT/include"
-    # Core OBS frameworks (browser + Qt runtime are staged in vendor/obs-browser-macos)
+    # Core OBS frameworks (browser + helpers are staged in vendor/obs-browser-macos)
     for f in libobs.framework libobs-metal.dylib libobs-opengl.dylib libavcodec.dylib \
              libavdevice.dylib libavfilter.dylib libavformat.dylib libavutil.dylib \
              libswresample.dylib libswscale.dylib libx264.dylib librist.dylib libsrt.dylib \
@@ -136,7 +143,7 @@ if [ ! -d "$OBS_ROOT/Frameworks/libobs.framework" ]; then
 EOF
 fi
 
-# --- obs-browser runtime (macOS): obs-browser + CEF + helpers + Qt runtime ---
+# --- obs-browser runtime (macOS): obs-browser + CEF + Chromium helpers ---
 BROWSER_ROOT="$VENDOR/obs-browser-macos"
 if [ ! -d "$BROWSER_ROOT/PlugIns/obs-browser.plugin" ]; then
     fetch "https://github.com/obsproject/obs-studio/releases/download/$OBS_VERSION/OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg" "OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg"
@@ -144,20 +151,13 @@ if [ ! -d "$BROWSER_ROOT/PlugIns/obs-browser.plugin" ]; then
     hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DL/OBS-Studio-$OBS_VERSION-macOS-$OBS_ARCH.dmg" >/dev/null
     C="$MOUNT/OBS.app/Contents"
     rm -rf "$BROWSER_ROOT"
-    mkdir -p "$BROWSER_ROOT/Frameworks/helpers" "$BROWSER_ROOT/Qt/Frameworks" \
-             "$BROWSER_ROOT/Qt/PlugIns" "$BROWSER_ROOT/PlugIns"
+    mkdir -p "$BROWSER_ROOT/Frameworks/helpers" "$BROWSER_ROOT/PlugIns"
     if [ -d "$C/PlugIns/obs-browser.plugin" ] &&
        [ -d "$C/Frameworks/Chromium Embedded Framework.framework" ]; then
         cp -R "$C/PlugIns/obs-browser.plugin" "$BROWSER_ROOT/PlugIns/"
         cp -R "$C/Frameworks/Chromium Embedded Framework.framework" "$BROWSER_ROOT/Frameworks/"
         for a in "OBS Helper" "OBS Helper (GPU)" "OBS Helper (Plugin)" "OBS Helper (Renderer)"; do
             [ -d "$C/Frameworks/$a.app" ] && cp -R "$C/Frameworks/$a.app" "$BROWSER_ROOT/Frameworks/helpers/"
-        done
-        for q in QtCore QtGui QtWidgets QtNetwork QtSvg QtXml; do
-            [ -d "$C/Frameworks/$q.framework" ] && cp -R "$C/Frameworks/$q.framework" "$BROWSER_ROOT/Qt/Frameworks/"
-        done
-        for p in platforms imageformats iconengines styles; do
-            [ -d "$C/PlugIns/$p" ] && cp -R "$C/PlugIns/$p" "$BROWSER_ROOT/Qt/PlugIns/"
         done
     fi
     hdiutil detach "$MOUNT" >/dev/null

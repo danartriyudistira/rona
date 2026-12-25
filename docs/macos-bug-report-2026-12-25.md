@@ -1,7 +1,8 @@
 # Laporan Analisa & Pencarian Bug — macOS
 
 Tanggal: 25 Des 2026
-Commit yang dianalisa: `5f6e41a` (`macos`)
+Commit yang dianalisa: `5f6e41a` (`macos`); perbaikan ditindaklanjuti pada commit setelah
+laporan ini (lihat bagian "Tindak lanjut perbaikan").
 Mesin uji: Mac mini (M1, 2020 / Macmini9,1), 8 core (4P+4E), GPU M1 8-core, RAM 8 GB,
 macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 
@@ -25,13 +26,13 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 
 | ID | Temuan | Tingkat | Status |
 |----|--------|---------|--------|
-| BUG-01 | Signed integer overflow (UB) di Bungee `Stretch.h` saat warp cache audio | Sedang | Terbuka |
-| BUG-02 | CEF diinisialisasi eager saat startup: +~207 MB RAM idle + 3 helper proses walau tanpa Website | Sedang | Terbuka (risiko di mesin 8 GB) |
-| BUG-03 | Profil CEF dipakai bersama semua instance Rona (`obs-modules/obs-browser`) — risiko bentrok `SingletonLock` pada multi-instance/smoke | Rendah–Sedang | Terbuka |
-| BUG-04 | Runtime Qt 6.11.1 (OBS) dipakai dengan binary yang di-build pakai header/toolchain Qt 6.8.3; plugin TLS tetap 6.8.3 | Sedang (risiko maintainability) | Terbuka |
-| BUG-05 | `docs/macos-port.md` masih menulis requirement macOS 12+ padahal app/README 13.0+ | Rendah (dokumentasi) | Terbuka |
-| BUG-06 | `scripts/package-macos.sh` masih punya pola glob `Rona Helper*.app` (kapital) yang tidak pernah cocok; pola benar `*" Helper"*.app` | Rendah (kebersihan kode) | Terbuka |
-| BUG-07 | Website source menampilkan frame hitam ~1–3 detik sampai CEF selesai paint pertama setelah ganti project | Rendah (UX) | Terbuka |
+| BUG-01 | Signed integer overflow (UB) di Bungee `Stretch.h` saat warp cache audio | Sedang | **Diperbaiki** |
+| BUG-02 | CEF diinisialisasi eager saat startup: +~207 MB RAM idle + 3 helper proses walau tanpa Website | Sedang | **Diperbaiki** (lazy init) |
+| BUG-03 | Profil CEF dipakai bersama semua instance Rona (`obs-modules/obs-browser`) — risiko bentrok `SingletonLock` pada multi-instance/smoke | Rendah–Sedang | **Diperbaiki** (flock + profil per PID) |
+| BUG-04 | Runtime Qt 6.11.1 (OBS) dipakai dengan binary yang di-build pakai header/toolchain Qt 6.8.3; plugin TLS tetap 6.8.3 | Sedang (risiko maintainability) | **Diperbaiki** (build + runtime Qt 6.11.1) |
+| BUG-05 | `docs/macos-port.md` masih menulis requirement macOS 12+ padahal app/README 13.0+ | Rendah (dokumentasi) | **Diperbaiki** |
+| BUG-06 | `scripts/package-macos.sh` masih punya pola glob `Rona Helper*.app` (kapital) yang tidak pernah cocok; pola benar `*" Helper"*.app` | Rendah (kebersihan kode) | **Diperbaiki** |
+| BUG-07 | Website source menampilkan frame hitam ~1–3 detik sampai CEF selesai paint pertama setelah ganti project | Rendah (UX) | Sebagian (lazy init di project open; placeholder belum) |
 | RISK-01 | Jalur VST2 macOS, plugin x86/Rosetta, dan crash isolation plugin belum teruji | Rendah | Catatan uji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -163,3 +164,28 @@ lulus (`6918 assertions / 139 test cases`, `ctest 2/2`).
 4. **Rapikan dokumen/skrip (BUG-05, BUG-06)** dan tambahkan loading state Website
    (BUG-07).
 5. Tambah test Metal 3D untuk skinning/morph/PBR map dan uji VST2/crash isolation.
+
+## Tindak lanjut perbaikan (25 Des 2026)
+
+- **BUG-01**: `patches/bungee-stretch-overflow.patch` (unsigned wrap di
+  `vendor/bungee/src/Stretch.h`) diterapkan lokal dan otomatis oleh
+  `scripts/bootstrap-macos.sh`. Verifikasi: seluruh `rona-tests` (6918 assertions / 139 test
+  cases) lulus di build `-fsanitize=undefined` tanpa runtime error.
+- **BUG-02**: eager init dihapus dari `ObsHost::start`; `MainWindow` memanggil
+  `ObsHost::ensureBrowserReady()` di Qt main thread saat project dengan `browser_source`
+  dibuka, source Website ditambahkan, preset/paste Website. Terukur pada app terpaket:
+  startup idle **0 helper CEF**, RSS main ~222 MB, CPU ~3.2%; helper baru muncul setelah
+  project Website dibuka dan render Website tetap Berhasil (47k pixel non-hitam).
+- **BUG-03**: `flock` non-blocking pada `<cache>/.obs-modules.lock`; instance pertama pakai
+  `obs-modules`, instance kedua memakai `obs-modules-<pid>`. Diuji dua instance bersamaan
+  (port MCP 17890 + 17891): instance kedua membuat `obs-modules-32035`, Website ter-render.
+  `RONA_SMOKE=1` selesai exit 0 tanpa inisialisasi CEF.
+- **BUG-04**: Qt 6.11.1 di-install via `aqtinstall` (`vendor/qt/6.11.1`);
+  `bootstrap-macos.sh`, `build-macos.sh`, `package-macos.sh` memilih versi tertinggi dan
+  package tidak lagi menukar Qt framework dari OBS. Debug/Release di-build ulang dengan Qt
+  6.11.1; app terpaket memuat Qt 6.11.1 + TLS 6.11.1; update checker HTTPS sinkron;
+  Website & VST3 (Dexed load/audio/state/editor attach) lulus ulang.
+- **BUG-05/BUG-06**: dokumentasi macOS 13+ disamakan; glob signing mati dihapus.
+- **BUG-07**: lazim inisialisasi CEF dipindahkan ke saat project dibuka (mengurangi
+  keterlambatan), tetapi placeholder/loading state visual untuk Website belum dibuat; masih
+  terbuka sebagai pekerjaan UX rendah.
