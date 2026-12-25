@@ -10656,9 +10656,11 @@ void MainWindow::enforceUiTransport() {
             audioCache.nodeLastPaused = clipPaused;
         }
         if (warpVideo) {
-            // Warped video is rendered through rona_media, which follows the engine's
-            // source-time playhead per frame (external playheads). OBS media calls do not
-            // apply to it; the engine clock already handles loop/pause/trim.
+            // Warped and engine-loop video is rendered through rona_media, which follows the
+            // engine's source-time playhead per frame (external playheads). OBS media calls
+            // do not apply to it; the engine clock already handles loop/pause/trim. Keeping
+            // the picture on the engine clock avoids repeated UI keyframe seeks and cumulative
+            // video-vs-audio drift when a clip loops for a long time.
             obs_source_release(source);
             continue;
         }

@@ -735,11 +735,18 @@ TEST_CASE("trimmed loop clips follow the BPM grid and use the engine loop") {
     // A trimmed forward Loop media clip is routed through the engine clock + rona_media.
     REQUIRE(clipNeedsPreciseTrimLoop(clip));
     REQUIRE(clipUsesEngineLoopVideo(clip));
-    // Untrimmed loops stay on OBS's native looping path.
+    // Untrimmed loops also follow the engine clock for video: OBS's own loop clock uses
+    // the container duration while the engine loops on the audio duration, so repeated
+    // cycles drift and UI keyframe-seek corrections make the picture lag behind.
     Clip untrimmed = clip;
     untrimmed.in_point = -1.0f;
     untrimmed.out_point = -1.0f;
     REQUIRE_FALSE(clipNeedsPreciseTrimLoop(untrimmed));
+    REQUIRE(clipUsesEngineLoopVideo(untrimmed));
+    // Timeline-mode untrimmed loop (the default for imported media clips) uses it too.
+    Clip timelineLoop = untrimmed;
+    timelineLoop.transport_mode = 0;
+    REQUIRE(clipUsesEngineLoopVideo(timelineLoop));
     // Frozen BPM clips and non-loop modes are not engine loops.
     Clip frozen = clip;
     frozen.bpm_multiplier = 0.0f;

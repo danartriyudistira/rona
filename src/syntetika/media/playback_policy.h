@@ -132,10 +132,19 @@ inline bool needsPreciseTrimLoop(const PlaybackPolicy& policy) {
     return true;
 }
 
-/// Engine-loop clips with a picture render through the native media decoder; audio-only
-/// files still use the engine clock but need no video decoder swap.
+/// Forward Loop media clips with a picture render through the native media decoder, both
+/// trimmed and untrimmed. Letting OBS's ffmpeg_source loop natively puts the video on a
+/// second clock (container/video duration) while AudioEngine loops on the audio cache
+/// duration; the two loop points drift apart over repeated cycles, and chasing them with
+/// UI-thread keyframe seeks makes the picture fall progressively behind the audio.
+/// Audio-only files still use the engine clock but need no video decoder swap.
 inline bool usesEngineLoopVideo(const PlaybackPolicy& policy) {
-    return needsPreciseTrimLoop(policy) && !policy.audio_only;
+    if (!policy.media_source || policy.audio_only) return false;
+    if (policy.play_mode != PlayMode::Loop || policy.direction != 0) return false;
+    if (policy.transport_mode == kTransportManual) return false;
+    if (policy.transport_mode == kTransportBpm && policy.bpm_multiplier <= 0.0f) return false;
+    if (policy.warp_valid) return false;
+    return true;
 }
 
 /// True when the audio has to be time-stretched (pitch preserved) instead of native rate.

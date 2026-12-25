@@ -480,7 +480,8 @@ bool isMediaSource(const std::string& id) {
 }
 
 /// Media clips whose picture is driven by RONA's native rona_media decoder and the engine
-/// playhead: warped clips plus trimmed Loop clips (beat-tight repeated loops).
+/// playhead: warped clips plus every forward Loop clip (trimmed or untrimmed), so video and
+/// audio share the exact same loop clock and boundary.
 bool clipUsesNativeMediaVideo(const core::Clip& clip) {
     return core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
 }
@@ -586,8 +587,9 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     // node graph renderer so the full visual chain between media.video and clip_output runs.
     const bool nodeVisuals =
         clip && core::clipHasSplitMediaGraph(*clip) && core::clipGraphUsesNodeVisuals(*clip);
-    // Warped and trimmed-Loop media clips render their picture through RONA's native decoder
-    // so the video frames follow the engine's source-time playhead instead of an ffmpeg clock.
+    // Warped and Loop media clips render their picture through RONA's native decoder so the
+    // video frames follow the engine's source-time playhead instead of a second OBS/FFmpeg
+    // loop clock that drifts from the engine audio loop over repeated cycles.
     const bool warpVideo = clip && !nodeVisuals && core::clipVideoFollowsWarp(*clip);
     const bool engineLoopVideo = clip && !nodeVisuals && core::clipUsesEngineLoopVideo(*clip);
     if (nodeVisuals) id = "rona_nodes";

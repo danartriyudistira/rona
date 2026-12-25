@@ -144,6 +144,12 @@ TEST_CASE("Syntetika media deck owns trim, cue, loop and asset metadata") {
     REQUIRE(deck.needsPreciseTrimLoop());
     REQUIRE(deck.usesEngineLoopVideo());
 
+    // An untrimmed loop still renders its picture through the engine-driven decoder.
+    MediaDeck untrimmedDeck;
+    untrimmedDeck.loadAsset(asset);
+    REQUIRE_FALSE(untrimmedDeck.needsPreciseTrimLoop());
+    REQUIRE(untrimmedDeck.usesEngineLoopVideo());
+
     // Audio-only files still use the engine clock but need no video decoder swap.
     MediaAsset audio;
     audio.id = 43;
@@ -290,6 +296,9 @@ TEST_CASE("Syntetika playback policy classifies trim loops and stretch") {
     policy.in_point = -1.0f;
     policy.out_point = -1.0f;
     REQUIRE_FALSE(needsPreciseTrimLoop(policy));
+    // Untrimmed forward loops still use the native video decoder so picture and audio
+    // share the engine loop boundary (no OBS loop-clock drift).
+    REQUIRE(usesEngineLoopVideo(policy));
 
     policy.in_point = 0.5f;
     policy.out_point = 2.5f;
