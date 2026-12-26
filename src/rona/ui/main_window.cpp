@@ -7770,6 +7770,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     bool canConvertToNode = false;
     bool supportsNodeGraph = false;
     bool canConvertHap = false;
+    bool isPureMidiClip = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7779,6 +7780,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         if (!clips[column]) {
             empty = true;
         } else {
+            isPureMidiClip = core::isPureMidiClipSource(clips[column]->source);
             playMode = clips[column]->play_mode;
             triggerStyle = clips[column]->trigger;
             autopilot = clips[column]->autopilot;
@@ -7879,6 +7881,24 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         selectCell(layer, column);
         showPanelDock(midiClipDock_);
     });
+    if (!isPureMidiClip) {
+        // Reverse workflow: attach/add a MIDI Clip to a clip that already has visuals.
+        QMenu* addMidiMenu = menu.addMenu(QStringLiteral("Add MIDI Clip"));
+        struct MidiChoice { const char* label; const char* token; };
+        static constexpr MidiChoice kMidiChoices[] = {
+            {"Empty MIDI Clip", "midi_clip:empty"},
+            {"Random Drum Groove", "midi_clip:drum"},
+            {"Random Bassline", "midi_clip:bassline"},
+            {"Random Pad Chords", "midi_clip:pad"},
+            {"Random Melody Motif", "midi_clip:melody"}};
+        for (const MidiChoice& choice : kMidiChoices) {
+            QAction* act = addMidiMenu->addAction(QString::fromLatin1(choice.label));
+            const QString token = QString::fromLatin1(choice.token);
+            connect(act, &QAction::triggered, this, [this, layer, column, token] {
+                addCuratedSourceAt(token, layer, column);
+            });
+        }
+    }
     if (!localFile.empty() && isMediaFile(QString::fromStdString(localFile))) {
         QAction* editAudioAct = menu.addAction(QStringLiteral("Edit Audio Clip"));
         connect(editAudioAct, &QAction::triggered, this, [this, layer, column] {
@@ -18997,6 +19017,60 @@ bool MainWindow::placeClip(core::Clip clip) {
     return true;
 }
 
+/// Adds a `midi_in` node (env -> reactive float input) to a rona_nodes source graph when
+/// the graph has no MIDI/audio node yet. Used both when attaching a visual to a MIDI clip
+/// and when attaching a MIDI clip to an existing visual clip.
+static void attachMidiInToNodeSource(core::json& source) {
+    if (source.value("id", std::string()) != "rona_nodes" ||
+        !source.contains("settings") || !source["settings"].is_object() ||
+        !source["settings"].contains("graph"))
+        return;
+    core::NodeGraph g;
+    const auto& gj = source["settings"]["graph"];
+    if (gj.is_object()) g = core::NodeGraph::fromJson(gj);
+    else if (gj.is_string()) {
+        const auto p = core::json::parse(gj.get<std::string>(), nullptr, false);
+        if (!p.is_discarded()) g = core::NodeGraph::fromJson(p);
+    }
+    for (const auto& n : g.nodes) {
+        if (n.type == "midi_in" || n.type == "audio_output") return;
+    }
+    if (g.nodes.empty()) return;
+    uint32_t maxId = 0;
+    uint32_t visId = 0;
+    std::string modPort;
+    static constexpr const char* kReactivePorts[] = {
+        "pulse", "morph", "size", "scale", "growth", "amp", "amount", "count", "glow"};
+    for (const auto& n : g.nodes) {
+        maxId = std::max(maxId, n.id);
+        if (visId == 0 && n.type != "output" && n.type != "frame") {
+            if (const auto* spec = core::findNodeType(n.type)) {
+                for (const char* cand : kReactivePorts) {
+                    for (const auto& inp : spec->inputs) {
+                        if (inp.name == cand && inp.type == core::NodePortType::Float) {
+                            visId = n.id;
+                            modPort = cand;
+                            break;
+                        }
+                    }
+                    if (!modPort.empty()) break;
+                }
+            }
+        }
+    }
+    core::NodeGraphNode mIn;
+    mIn.id = maxId + 1;
+    mIn.type = "midi_in";
+    mIn.x = 40.0f;
+    mIn.y = 260.0f;
+    if (const auto* mSpec = core::findNodeType("midi_in"))
+        mIn.params = core::defaultParams(*mSpec);
+    g.nodes.push_back(mIn);
+    if (visId != 0 && !modPort.empty())
+        g.cables.push_back(core::NodeGraphCable{mIn.id, "env", visId, modPort});
+    source["settings"]["graph"] = g.toJson();
+}
+
 bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
@@ -19024,58 +19098,7 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
         }
         // If a pure visual node-graph generator was dropped onto a MIDI Clip, auto-wire a
         // `MIDI In (env)` modulator so the visual pulses to the MIDI Clip notes immediately!
-        if (clip.source.value("id", std::string()) == "rona_nodes" &&
-            clip.source.contains("settings") && clip.source["settings"].is_object() &&
-            clip.source["settings"].contains("graph")) {
-            core::NodeGraph g;
-            const auto& gj = clip.source["settings"]["graph"];
-            if (gj.is_object()) g = core::NodeGraph::fromJson(gj);
-            else if (gj.is_string()) {
-                const auto p = core::json::parse(gj.get<std::string>(), nullptr, false);
-                if (!p.is_discarded()) g = core::NodeGraph::fromJson(p);
-            }
-            bool hasAudioOrMidiIn = false;
-            for (const auto& n : g.nodes) {
-                if (n.type == "midi_in" || n.type == "audio_output") hasAudioOrMidiIn = true;
-            }
-            if (!hasAudioOrMidiIn && !g.nodes.empty()) {
-                uint32_t maxId = 0;
-                uint32_t visId = 0;
-                std::string modPort;
-                static constexpr const char* kReactivePorts[] = {
-                    "pulse", "morph", "size", "scale", "growth", "amp", "amount", "count", "glow"};
-                for (const auto& n : g.nodes) {
-                    maxId = std::max(maxId, n.id);
-                    if (visId == 0 && n.type != "output" && n.type != "frame") {
-                        if (const auto* spec = core::findNodeType(n.type)) {
-                            for (const char* cand : kReactivePorts) {
-                                for (const auto& inp : spec->inputs) {
-                                    if (inp.name == cand &&
-                                        inp.type == core::NodePortType::Float) {
-                                        visId = n.id;
-                                        modPort = cand;
-                                        break;
-                                    }
-                                }
-                                if (!modPort.empty()) break;
-                            }
-                        }
-                    }
-                }
-                core::NodeGraphNode mIn;
-                mIn.id = maxId + 1;
-                mIn.type = "midi_in";
-                mIn.x = 40.0f;
-                mIn.y = 260.0f;
-                if (const auto* mSpec = core::findNodeType("midi_in"))
-                    mIn.params = core::defaultParams(*mSpec);
-                g.nodes.push_back(mIn);
-                if (visId != 0 && !modPort.empty()) {
-                    g.cables.push_back(core::NodeGraphCable{mIn.id, "env", visId, modPort});
-                }
-                clip.source["settings"]["graph"] = g.toJson();
-            }
-        }
+        attachMidiInToNodeSource(clip.source);
         if (wasActiveHere) fire = true;
     }
     const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
@@ -19532,7 +19555,24 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
         const QString sub = id.mid(10);
         int targetLayer = layer >= 0 ? layer : (selectedLayer_ >= 0 ? selectedLayer_ : firstLayerWithEmptySlot());
         if (targetLayer < 0) targetLayer = 0;
-        int targetCol = column >= 0 ? column : firstEmptyColumn(targetLayer);
+        int targetCol = column;
+        if (targetCol < 0) {
+            // Double-click / quick add from the Sources browser: if a visual clip is selected,
+            // attach the MIDI clip to it instead of dropping it into the next empty column.
+            bool selectedVisual = false;
+            if (layer < 0 && selectedLayer_ == targetLayer && selectedColumn_ >= 0) {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (targetLayer < static_cast<int>(comp_.layers.size())) {
+                    const auto& clips = comp_.layers[static_cast<size_t>(targetLayer)].clips;
+                    if (selectedColumn_ < static_cast<int>(clips.size()) &&
+                        clips[static_cast<size_t>(selectedColumn_)] &&
+                        !core::isPureMidiClipSource(
+                            clips[static_cast<size_t>(selectedColumn_)]->source))
+                        selectedVisual = true;
+                }
+            }
+            targetCol = selectedVisual ? selectedColumn_ : firstEmptyColumn(targetLayer);
+        }
         if (targetCol < 0) targetCol = 0;
 
         core::MidiClipData init;
@@ -20767,6 +20807,8 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
                                   const QString& clipTitle) {
     if (layer < 0 || column < 0) return;
     bool nodeInstrument = false;
+    bool attachedToVisual = false;
+    uint64_t attachedId = 0;
     uint32_t compWidth = 1920;
     uint32_t compHeight = 1080;
     float compBpm = 120.0f;
@@ -20783,6 +20825,55 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
         compWidth = comp_.width;
         compHeight = comp_.height;
         compBpm = comp_.bpm;
+
+        // Reverse of "drop visual onto MIDI clip": adding a MIDI clip to a cell that already
+        // holds a visual clip attaches the MIDI data to that clip in place. The visual
+        // source/graph/transform/effects stay intact; only midi_clip (and the graph MIDI
+        // node / MIDI In modulator) is added.
+        if (layer < static_cast<int>(comp_.layers.size())) {
+            auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+            if (column < static_cast<int>(clips.size()) && clips[static_cast<size_t>(column)] &&
+                !core::isPureMidiClipSource(clips[static_cast<size_t>(column)]->source)) {
+                core::Clip& clip = *clips[static_cast<size_t>(column)];
+                const bool hadMidi = !clip.midi_clip.notes.empty();
+                clip.midi_clip = initialData;
+                const std::string title = clipTitle.isEmpty()
+                                              ? std::string("MIDI Clip")
+                                              : clipTitle.toStdString();
+                if (clip.name.empty())
+                    clip.name = title;
+                else if (!hadMidi && clip.name.find(title) == std::string::npos)
+                    clip.name += " + " + title;
+                // Media ClipGraph: make sure the clip_output MIDI node exists and mirrors
+                // the new clip.midi_clip.
+                if (clip.clip_graph) {
+                    core::ensureClipGraph(clip);
+                    core::clipGraphSetMidiData(clip, initialData);
+                }
+                attachMidiInToNodeSource(clip.source);
+                if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clip.id) {
+                    mix_.preview.clip = clip;
+                    mix_.preview.generation++;
+                }
+                attachedId = clip.id;
+                attachedToVisual = true;
+            }
+        }
+    }
+    if (attachedToVisual) {
+        // Layer instrument / MIDI clip data changed: force the audio layer track plan to
+        // rebuild on the next sync pass.
+        audioSceneHashValid_ = false;
+        clipInstrumentPlanCache_.erase(attachedId);
+        selectCell(layer, column);
+        showPanelDock(midiClipDock_);
+        refreshGrid();
+        rebuildInspector();
+        applyPreviewSource();
+        commitUndo(true);
+        setStatusNotice(
+            QStringLiteral("MIDI Clip attached to the existing visual clip"), 2.5);
+        return;
     }
 
     core::Clip clip;
