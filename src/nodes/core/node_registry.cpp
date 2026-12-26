@@ -77,6 +77,9 @@ void NodeRegistry::rebuild() {
         if (entry.registrar) entry.registrar(specs_);
     }
     finalizeCategories(specs_);
+    byType_.clear();
+    byType_.reserve(specs_.size());
+    for (const NodeTypeSpec& spec : specs_) byType_.emplace(spec.type, &spec);
     built_ = true;
 }
 
@@ -86,9 +89,9 @@ const std::vector<NodeTypeSpec>& NodeRegistry::specs() {
 }
 
 const NodeTypeSpec* NodeRegistry::find(const std::string& type) {
-    for (const NodeTypeSpec& spec : specs())
-        if (spec.type == type) return &spec;
-    return nullptr;
+    if (!built_) rebuild();
+    const auto it = byType_.find(type);
+    return it != byType_.end() ? it->second : nullptr;
 }
 
 } // namespace rona::core

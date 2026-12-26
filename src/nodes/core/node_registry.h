@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "nodes/core/node_graph.h"
@@ -35,6 +36,7 @@ private:
     };
     std::vector<ModuleEntry> modules_;
     std::vector<NodeTypeSpec> specs_;
+    std::unordered_map<std::string, const NodeTypeSpec*> byType_;
     bool built_ = false;
 };
 

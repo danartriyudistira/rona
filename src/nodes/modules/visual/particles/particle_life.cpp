@@ -72,6 +72,8 @@ void stepOnce(ParticleLifeSim& sim, const ParticleLifeParams& params, float worl
     const float densityLimit = std::max(0.0f, params.densityLimit);
     const float forceScale = std::max(0.0f, params.forceScale);
     const float maxR2 = interaction * interaction;
+    const float halfWorldW = worldW * 0.5f;
+    const float halfWorldH = worldH * 0.5f;
     const float repR = repulsion;
     const float width = std::max(1e-5f, interaction - repulsion);
     const float halfWidth = width * 0.5f;
@@ -119,6 +121,8 @@ void stepOnce(ParticleLifeSim& sim, const ParticleLifeParams& params, float worl
         const int cy = static_cast<int>(sim.cellOf[si]) / gridW;
         ForceAccum acc;
         float localDensity = 0.0f;
+        uint32_t visitedCells[9];
+        int visitedCount = 0;
         for (int oy = -1; oy <= 1; ++oy) {
             int ny = cy + oy;
             if (gridH > 1) {
@@ -136,6 +140,15 @@ void stepOnce(ParticleLifeSim& sim, const ParticleLifeParams& params, float worl
                     nx = 0;
                 }
                 const uint32_t cell = static_cast<uint32_t>(ny * gridW + nx);
+                bool duplicateCell = false;
+                for (int v = 0; v < visitedCount; ++v) {
+                    if (visitedCells[v] == cell) {
+                        duplicateCell = true;
+                        break;
+                    }
+                }
+                if (duplicateCell) continue;
+                visitedCells[visitedCount++] = cell;
                 const uint32_t begin = sim.cellStart[cell];
                 const uint32_t end = sim.cellStart[cell + 1];
                 for (uint32_t k = begin; k < end; ++k) {
@@ -144,9 +157,12 @@ void stepOnce(ParticleLifeSim& sim, const ParticleLifeParams& params, float worl
                     const size_t sj = static_cast<size_t>(j);
                     float dx = px - sim.posX[sj];
                     float dy = py - sim.posY[sj];
-                    // Toroidal shortest distance.
-                    dx -= std::round(dx / worldW) * worldW;
-                    dy -= std::round(dy / worldH) * worldH;
+                    // Toroidal shortest distance: positions are wrapped into [0, world),
+                    // so one branch per axis is enough (no division/round in the hot loop).
+                    if (dx > halfWorldW) dx -= worldW;
+                    else if (dx < -halfWorldW) dx += worldW;
+                    if (dy > halfWorldH) dy -= worldH;
+                    else if (dy < -halfWorldH) dy += worldH;
                     const float dist2 = dx * dx + dy * dy;
                     if (dist2 > maxR2) continue;
                     if (dist2 < 1e-10f) {
@@ -186,7 +202,8 @@ void stepOnce(ParticleLifeSim& sim, const ParticleLifeParams& params, float worl
         }
         float densityFactor = 1.0f;
         if (localDensity > densityLimit) {
-            densityFactor = 1.0f - std::min(localDensity - densityLimit, 1.005f);
+            densityFactor =
+                std::max(0.0f, 1.0f - std::min(localDensity - densityLimit, 1.005f));
         }
         const float totalX =
             (acc.repX + acc.attrNegX + acc.attrPosX * densityFactor) * (-kForceMultiplier * forceScale);
@@ -250,15 +267,13 @@ inline void blendPixel(QRgb& dst, float r, float g, float b, float a, bool addit
 } // namespace
 
 uint64_t particleLifeParamKey(const ParticleLifeParams& params) {
+    // Only structural parameters require re-seeding the particle buffers. Physics tuning
+    // (radii, damping, density limit, force scale) continues from the current state so
+    // dragging those sliders does not restart the simulation every frame.
     uint64_t h = 1469598103934665603ull;
     mixHashU64(h, static_cast<uint64_t>(params.count));
     mixHashU64(h, static_cast<uint64_t>(params.types));
     mixHashFloat(h, params.seedValue);
-    mixHashFloat(h, params.damping);
-    mixHashFloat(h, params.repulsionRadius);
-    mixHashFloat(h, params.interactionRadius);
-    mixHashFloat(h, params.densityLimit);
-    mixHashFloat(h, params.forceScale);
     if (!params.forceMatrix.empty()) {
         mixHashU64(h, params.forceMatrix.size());
         mixHash(h, params.forceMatrix.data(), params.forceMatrix.size() * sizeof(float));
@@ -368,6 +383,7 @@ void renderParticleLifeImage(QImage& output, const ParticleLifeSim& sim,
         falloff[i] = intensity;
     }
     const bool fastAdd = params.additive && params.backgroundOpacity > 0.999f;
+    const bool fastAddTransparent = params.additive && params.backgroundOpacity <= 0.001f;
     const float alphaBase = opacity * 255.0f;
 
     for (int i = 0; i < sim.count; ++i) {
@@ -393,7 +409,7 @@ void renderParticleLifeImage(QImage& output, const ParticleLifeSim& sim,
                 if (t2 >= 1.0f) continue;
                 const float intensity =
                     falloff[static_cast<size_t>(static_cast<int>(t2 * (kFalloffSize - 1)))];
-                if (fastAdd) {
+                if (fastAdd || fastAddTransparent) {
                     int sa = static_cast<int>(alphaBase * intensity);
                     if (sa <= 0) continue;
                     if (sa > 255) sa = 255;
@@ -404,9 +420,14 @@ void renderParticleLifeImage(QImage& output, const ParticleLifeSim& sim,
                     if (nr > 255) nr = 255;
                     if (ng > 255) ng = 255;
                     if (nb > 255) nb = 255;
-                    row[x] = static_cast<QRgb>(0xFF000000u | (static_cast<uint32_t>(nr) << 16) |
-                                               (static_cast<uint32_t>(ng) << 8) |
-                                               static_cast<uint32_t>(nb));
+                    if (fastAdd) {
+                        row[x] = static_cast<QRgb>(
+                            0xFF000000u | (static_cast<uint32_t>(nr) << 16) |
+                            (static_cast<uint32_t>(ng) << 8) | static_cast<uint32_t>(nb));
+                    } else {
+                        const int na = std::max(std::max(nr, ng), std::max(nb, sa));
+                        row[x] = qRgba(nr, ng, nb, na);
+                    }
                 } else {
                     if (intensity <= 0.002f) continue;
                     blendPixel(row[x], static_cast<float>(cr8), static_cast<float>(cg8),

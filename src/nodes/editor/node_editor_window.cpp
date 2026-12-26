@@ -5832,21 +5832,16 @@ private:
         preview_->setScene(image, scene);
     }
 
-    static bool projectInRect(const core::json& params, const QRect& rect, const SvVec3& world,
-                              QPointF& out, float& depth) {
-        const SvVec3 pos{editorJsonFloat(params, "pos_x", 0.0f),
-                         editorJsonFloat(params, "pos_y", 0.0f),
-                         editorJsonFloat(params, "pos_z", 4.0f)};
-        const SvVec3 target{editorJsonFloat(params, "target_x", 0.0f),
-                            editorJsonFloat(params, "target_y", 0.0f),
-                            editorJsonFloat(params, "target_z", 0.0f)};
+    static bool projectWithCamera(const SvVec3& pos, const SvVec3& target, float fovDeg,
+                                  const QRect& rect, const SvVec3& world, QPointF& out,
+                                  float& depth) {
         SvVec3 forward = svNormalize(svSub(target, pos));
         if (svDot(forward, forward) < 1e-8f) forward = {0.0f, 0.0f, -1.0f};
         SvVec3 right = svNormalize(svCross(forward, {0.0f, 1.0f, 0.0f}));
         if (svDot(right, right) < 1e-8f)
             right = svNormalize(svCross(forward, {0.0f, 0.0f, 1.0f}));
         const SvVec3 up = svCross(right, forward);
-        const float fov = std::clamp(editorJsonFloat(params, "fov", 45.0f), 5.0f, 150.0f);
+        const float fov = std::clamp(fovDeg, 5.0f, 150.0f);
         const float tanHalf = std::tan(fov * 0.5f * 0.01745329252f);
         const float aspect = static_cast<float>(std::max(1, rect.width())) /
                              static_cast<float>(std::max(1, rect.height()));
@@ -5859,6 +5854,31 @@ private:
         out = QPointF(rect.left() + (ndcX * 0.5f + 0.5f) * rect.width(),
                       rect.top() + (0.5f - ndcY * 0.5f) * rect.height());
         return true;
+    }
+
+    static bool projectInRect(const core::json& params, const QRect& rect, const SvVec3& world,
+                              QPointF& out, float& depth) {
+        const SvVec3 pos{editorJsonFloat(params, "pos_x", 0.0f),
+                         editorJsonFloat(params, "pos_y", 0.0f),
+                         editorJsonFloat(params, "pos_z", 4.0f)};
+        const SvVec3 target{editorJsonFloat(params, "target_x", 0.0f),
+                            editorJsonFloat(params, "target_y", 0.0f),
+                            editorJsonFloat(params, "target_z", 0.0f)};
+        return projectWithCamera(pos, target, editorJsonFloat(params, "fov", 45.0f), rect,
+                                 world, out, depth);
+    }
+
+    static bool projectWithSceneCamera(const render::Preview3DScene& scene, const QRect& rect,
+                                       const SvVec3& world, QPointF& out, float& depth) {
+        SvVec3 pos{0.0f, 0.0f, 4.0f};
+        SvVec3 target{0.0f, 0.0f, 0.0f};
+        float fov = 45.0f;
+        if (scene.valid) {
+            pos = {scene.cameraPos[0], scene.cameraPos[1], scene.cameraPos[2]};
+            target = {scene.cameraTarget[0], scene.cameraTarget[1], scene.cameraTarget[2]};
+            fov = scene.fovDeg;
+        }
+        return projectWithCamera(pos, target, fov, rect, world, out, depth);
     }
 
     void paintCanvas(QPainter& painter, const QRect& area, const QImage& image,
@@ -5901,13 +5921,13 @@ private:
             SvVec3 start = pos;
             QPointF startPt, endPt;
             float depth = 0.0f;
-            bool startOk = projectInRect(params_, area, start, startPt, depth);
+            bool startOk = projectWithSceneCamera(scene, area, start, startPt, depth);
             if (!startOk || !area.adjusted(-20, -20, 20, 20).contains(startPt.toPoint())) {
                 start = {0.0f, 0.0f, 0.0f};
-                startOk = projectInRect(params_, area, start, startPt, depth);
+                startOk = projectWithSceneCamera(scene, area, start, startPt, depth);
             }
             const SvVec3 end = svAdd(start, svMul(dir, type == "point" ? 0.8f : 1.8f));
-            if (startOk && projectInRect(params_, area, end, endPt, depth)) {
+            if (startOk && projectWithSceneCamera(scene, area, end, endPt, depth)) {
                 painter.setPen(QPen(QColor("#FFE66B"), 1.6));
                 painter.drawLine(startPt, endPt);
                 const QLineF line(startPt, endPt);
@@ -5928,7 +5948,6 @@ private:
                 painter.drawPolygon(diamond);
             }
         }
-        (void)scene;
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(QColor("#2A2C2E"), 1.0));
         painter.drawRect(area.adjusted(0, 0, -1, -1));
