@@ -1151,6 +1151,35 @@ TEST_CASE("ClipGraph timeline cable links media.audio to media.video and migrate
     CHECK(clipGraphTimelineDriverFor(v3, clipGraphVideoNode(*v3.clip_graph)->id) == 0);
 }
 
+TEST_CASE("ClipGraph MIDI mirror sync skips rewriting unchanged node data") {
+    Clip clip;
+    clip.id = 93;
+    clip.source = makePureMidiClipSource();
+    clip.midi_clip.length_beats = 4.0f;
+    clip.midi_clip.notes = {{36, 0.0, 0.5, 0.9f, 1.0f}};
+    REQUIRE(ensureClipGraph(clip));
+    NodeGraphNode* midi = nullptr;
+    for (NodeGraphNode& node : clip.clip_graph->graph.nodes)
+        if (node.type == "midi_clip") midi = &node;
+    REQUIRE(midi != nullptr);
+    const uint32_t midiId = midi->id;
+
+    // Simulate a legacy/compact `data.notes` shape (no explicit chance field) in a graph
+    // that is otherwise in sync with the Clip MIDI mirror.
+    clip.clip_graph->graph.findNode(midiId)->data["notes"] =
+        json::array({json{{"pitch", 36}, {"start", 0.0}, {"length", 0.5}, {"velocity", 0.9}}});
+    const json before = clip.clip_graph->graph.toJson();
+
+    // Graph -> Clip sync must not rewrite node data when MIDI values did not change.
+    REQUIRE_FALSE(syncClipFromClipGraph(clip));
+    REQUIRE(clip.clip_graph->graph.toJson() == before);
+
+    // Clip -> graph sync on unrelated property edits must not re-normalise legacy note JSON
+    // either (otherwise the source signature changes and 3D clips reload).
+    syncClipGraphFromClip(clip);
+    REQUIRE(clip.clip_graph->graph.toJson() == before);
+}
+
 TEST_CASE("ClipGraph media lanes honor beat loop span and muted timeline drivers") {
     Clip clip = makeMediaClip();
     clip.id = 601;

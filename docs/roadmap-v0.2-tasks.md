@@ -394,4 +394,6 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   bool, string/choice/color) tanpa recreate source; identitas source ClipGraph hanya
   memperhitungkan topologi/tipe/data/cable (bukan params/layout/pan), sehingga drag slider
   tidak me-reload glTF atau mereset waktu animasi. `applyParamPatch` menerima parameter string.
-  Test 8341 assertions / 178 test cases.
+  (4) Sync mirror MIDI ClipGraph tidak lagi menulis ulang `data.notes`/`data.midi_clip` jika
+  nilai MIDI tidak berubah, sehingga edit properti/parameter lain tidak mengubah signature
+  data dan tidak memicu source recreate. Test 8346 assertions / 179 test cases.

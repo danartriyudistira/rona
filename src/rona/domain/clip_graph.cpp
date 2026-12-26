@@ -2145,7 +2145,15 @@ void syncClipGraphFromClip(Clip& clip) {
             else if (node.type == kAudioNodeType && !audio) audio = &node;
             else if (node.type == kMidiNodeType && !midi) midi = &node;
         }
-        if (cg.kind == kClipGraphKind && midi) fillMidiNodeFromData(*midi, clip.midi_clip);
+        if (cg.kind == kClipGraphKind && midi) {
+            // Only rewrite the node when the Clip mirror actually changed. Unconditional
+            // rewrites can normalise legacy `data.notes` JSON on unrelated property syncs,
+            // which changes the ClipGraph data signature and forces a needless source
+            // recreate (and reloads glTF assets in 3D clips).
+            const MidiClipData nodeMidi = midiDataFromNode(*midi);
+            if (!(nodeMidi == clip.midi_clip))
+                fillMidiNodeFromData(*midi, clip.midi_clip);
+        }
         if (!video && !audio) return;
         const std::string newAsset = clipSourceMediaFile(clip);
         const std::string oldVideoAsset = video ? nodeText(*video, "asset", {}) : std::string();
@@ -2236,8 +2244,12 @@ bool syncClipFromClipGraph(Clip& clip) {
             if (midi.type != kMidiNodeType) continue;
             foundMidiNode = true;
             MidiClipData next = midiDataFromNode(midi);
-            assignChanged(clip.midi_clip, next, changed);
-            fillMidiNodeFromData(midi, clip.midi_clip);
+            bool midiChanged = false;
+            assignChanged(clip.midi_clip, next, midiChanged);
+            if (midiChanged) {
+                fillMidiNodeFromData(midi, clip.midi_clip);
+                changed = true;
+            }
             break;
         }
         if (!foundMidiNode && (!clip.midi_clip.notes.empty() || clip.midi_clip != MidiClipData{})) {
