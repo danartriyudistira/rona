@@ -305,7 +305,7 @@ private:
     void syncCodePages();
     /// Pinned parameters of the graph currently open in the Node Editor, used to rebuild
     /// the clip panel only when the pin list actually changes.
-    std::vector<core::NodeGraphExposed> nodeEditorExposed_;
+    std::string nodeEditorExposedSignature_;
     void updateClipTransport();
     void syncProjectBpmToSources();
     void enforceUiTransport();

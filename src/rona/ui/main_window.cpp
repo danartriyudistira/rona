@@ -357,21 +357,111 @@ void audioLog(const char* format, ...) {
     std::fflush(file);
 }
 
-/// Builds a NodeGraphSource `param_patch` JSON between two graph snapshots when only
-/// scalar node parameters changed. Returns empty when topology, node data, or a
-/// non-scalar parameter changed, letting the caller fall back to a source recreate.
-std::string nodeParamPatchBetween(const core::NodeGraph& before, const core::NodeGraph& after) {
-    if (before.cables != after.cables) return {};
-    if (before.nodes.size() != after.nodes.size()) return {};
+/// Parses a nested Container graph from node.data["graph"] (object or legacy string).
+bool readContainerGraph(const core::json& data, core::NodeGraph& out) {
+    out = core::NodeGraph{};
+    if (!data.is_object()) return false;
+    const auto it = data.find("graph");
+    if (it == data.end()) return false;
+    if (it->is_object()) {
+        out = core::NodeGraph::fromJson(*it);
+        return true;
+    }
+    if (it->is_string()) {
+        const core::json parsed = core::json::parse(it->get<std::string>(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) return false;
+        out = core::NodeGraph::fromJson(parsed);
+        return true;
+    }
+    return false;
+}
+
+/// Recursively updates a node parameter, entering Container nested graphs by node id.
+/// Node ids are globally unique across the hierarchy (enforced by compileNodeGraph).
+bool setNodeParamAt(core::NodeGraph& graph, uint32_t nodeId, const std::string& key,
+                    const core::json& value) {
+    if (core::NodeGraphNode* node = graph.findNode(nodeId)) {
+        if (!node->params.is_object()) node->params = core::json::object();
+        node->params[key] = value;
+        return true;
+    }
+    for (core::NodeGraphNode& node : graph.nodes) {
+        if (!core::isContainerType(node.type) || !node.data.is_object()) continue;
+        core::NodeGraph child;
+        if (!readContainerGraph(node.data, child)) continue;
+        if (setNodeParamAt(child, nodeId, key, value)) {
+            node.data["graph"] = child.toJson();
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Collects root + Container-exposed parameters into one lookup graph for Clip > Parameters.
+///
+/// Node ids are globally unique, so a flat node list lets the existing parameter widgets
+/// resolve specs and current values for nested nodes too; edits go through setNodeParamAt.
+void collectPinnedGraph(const core::NodeGraph& graph, core::NodeGraph& out) {
+    for (const core::NodeGraphExposed& exp : graph.exposed) out.exposed.push_back(exp);
+    for (const core::NodeGraphNode& node : graph.nodes) {
+        out.nodes.push_back(node);
+        if (!core::isContainerType(node.type) || !node.data.is_object()) continue;
+        core::NodeGraph child;
+        if (readContainerGraph(node.data, child)) collectPinnedGraph(child, out);
+    }
+}
+
+std::string graphExposedSignature(const core::NodeGraph& graph) {
+    std::string signature;
+    for (const core::NodeGraphExposed& exp : graph.exposed) {
+        signature += std::to_string(exp.node);
+        signature.push_back(':');
+        signature += exp.key;
+        signature.push_back(';');
+    }
+    for (const core::NodeGraphNode& node : graph.nodes) {
+        if (!core::isContainerType(node.type) || !node.data.is_object()) continue;
+        core::NodeGraph child;
+        if (!readContainerGraph(node.data, child)) continue;
+        signature.push_back('[');
+        signature += std::to_string(node.id);
+        signature.push_back(']');
+        signature += graphExposedSignature(child);
+    }
+    return signature;
+}
+
+/// Recursively compares node params; returns false when topology/node-data/non-scalar params
+/// changed, letting the caller fall back to a source recreate. Scalar param edits at any
+/// Container depth accumulate into `patch` keyed by globally unique node id.
+bool collectNodeParamPatch(const core::NodeGraph& before, const core::NodeGraph& after,
+                           core::json& patch) {
+    if (before.cables != after.cables) return false;
+    if (before.nodes.size() != after.nodes.size()) return false;
     for (const core::NodeGraphNode& oldNode : before.nodes) {
         const core::NodeGraphNode* newNode = after.findNode(oldNode.id);
-        if (!newNode || newNode->type != oldNode.type || newNode->data != oldNode.data)
-            return {};
+        if (!newNode || newNode->type != oldNode.type) return false;
+        if (core::isContainerType(oldNode.type)) {
+            core::json oldData = oldNode.data.is_object() ? oldNode.data : core::json::object();
+            core::json newData = newNode->data.is_object() ? newNode->data : core::json::object();
+            oldData.erase("graph");
+            newData.erase("graph");
+            if (oldData != newData) return false;
+            core::NodeGraph oldChild;
+            core::NodeGraph newChild;
+            const bool hasOld = oldNode.data.is_object() &&
+                                readContainerGraph(oldNode.data, oldChild);
+            const bool hasNew = newNode->data.is_object() &&
+                                readContainerGraph(newNode->data, newChild);
+            if (hasOld != hasNew) return false;
+            if (hasOld && !collectNodeParamPatch(oldChild, newChild, patch)) return false;
+        } else if (oldNode.data != newNode->data) {
+            return false;
+        }
     }
-    core::json patch = core::json::object();
     for (const core::NodeGraphNode& newNode : after.nodes) {
         const core::NodeGraphNode* oldNode = before.findNode(newNode.id);
-        if (!oldNode) return {};
+        if (!oldNode) return false;
         const core::json& oldParams =
             oldNode->params.is_object() ? oldNode->params : core::json::object();
         const core::json& newParams =
@@ -380,15 +470,27 @@ std::string nodeParamPatchBetween(const core::NodeGraph& before, const core::Nod
         core::json changed = core::json::object();
         for (auto it = newParams.begin(); it != newParams.end(); ++it) {
             if (!it.value().is_number() && !it.value().is_boolean() && !it.value().is_string())
-                return {};
+                return false;
             if (!oldParams.contains(it.key()) || oldParams[it.key()] != it.value())
                 changed[it.key()] = it.value();
         }
         for (auto it = oldParams.begin(); it != oldParams.end(); ++it) {
-            if (!newParams.contains(it.key())) return {};
+            if (!newParams.contains(it.key())) return false;
         }
-        if (!changed.empty()) patch[std::to_string(newNode.id)] = std::move(changed);
+        if (changed.empty()) continue;
+        const std::string id = std::to_string(newNode.id);
+        if (patch.contains(id) && patch[id].is_object()) {
+            for (auto it = changed.begin(); it != changed.end(); ++it) patch[id][it.key()] = it.value();
+        } else {
+            patch[id] = std::move(changed);
+        }
     }
+    return true;
+}
+
+std::string nodeParamPatchBetween(const core::NodeGraph& before, const core::NodeGraph& after) {
+    core::json patch = core::json::object();
+    if (!collectNodeParamPatch(before, after, patch)) return {};
     if (patch.empty()) return {};
     return patch.dump();
 }
@@ -13905,7 +14007,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
             graph = core::NodeGraph::createDefault();
         }
     }
-    nodeEditorExposed_ = graph.exposed;
+    nodeEditorExposedSignature_ = graphExposedSignature(graph);
 
     closeNodeEditor();
     auto* editor = new NodeEditorWindow(graph, this);
@@ -14125,8 +14227,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 update.settings = std::move(settings);
                 render::sendSourceUpdate(mix_, std::move(update));
             }
-            if (changed.exposed != nodeEditorExposed_) {
-                nodeEditorExposed_ = changed.exposed;
+            const std::string exposedSig = graphExposedSignature(changed);
+            if (exposedSig != nodeEditorExposedSignature_) {
+                nodeEditorExposedSignature_ = exposedSig;
                 rebuildInspector();
             }
             if (transformEdited) scheduleInspectorRebuild(120);
@@ -14182,8 +14285,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                          static_cast<unsigned long long>(clipId));
         // The clip panel only lists pinned parameters, so it has to be rebuilt when the
         // pin list changes ? and once more when the editor closes.
-        if (changed.exposed != nodeEditorExposed_) {
-            nodeEditorExposed_ = changed.exposed;
+        const std::string exposedSig = graphExposedSignature(changed);
+        if (exposedSig != nodeEditorExposedSignature_) {
+            nodeEditorExposedSignature_ = exposedSig;
             rebuildInspector();
         }
         if (transformEdited) scheduleInspectorRebuild(120);
@@ -17829,8 +17933,7 @@ void MainWindow::rebuildInspector() {
                     const core::json& current = node->params;
                     auto setParam = [editGraph, entry](const core::json& value) {
                         editGraph([entry, value](core::NodeGraph& g) {
-                            if (core::NodeGraphNode* target = g.findNode(entry.node))
-                                target->params[entry.key] = value;
+                            setNodeParamAt(g, entry.node, entry.key, value);
                         });
                     };
 
@@ -17902,8 +18005,7 @@ void MainWindow::rebuildInspector() {
                         slider->setOnChange([editGraph, updateClipProps, modKey, entry](
                                                 const core::ModConfig& cfg) {
                             editGraph([entry, cfg](core::NodeGraph& g) {
-                                if (core::NodeGraphNode* target = g.findNode(entry.node))
-                                    target->params[entry.key] = cfg.base;
+                                setNodeParamAt(g, entry.node, entry.key, cfg.base);
                             });
                             updateClipProps([modKey, cfg](core::Clip& c) {
                                 c.modulation[modKey] = cfg;
@@ -18009,8 +18111,10 @@ void MainWindow::rebuildInspector() {
             paramSection->setOpen(stored == inspectorSectionOpen_.end() ? true : stored->second);
             paramSection->setToggleCallback(
                 [this, key](bool open) { inspectorSectionOpen_[key] = open; });
+            core::NodeGraph pinnedView;
+            collectPinnedGraph(clip.clip_graph->graph, pinnedView);
             const int pinned = buildPinnedParamControls(paramSection->body(), clip,
-                                                        clip.clip_graph->graph);
+                                                        pinnedView);
             if (pinned > 0) {
                 paramSection->setVisible(true);
                 clipForm_->insertWidget(std::max(0, clipForm_->count() - 1), paramSection);
@@ -18931,7 +19035,9 @@ void MainWindow::rebuildInspector() {
     }
 
     if (pinnedGraphReady && !pinnedGraph.exposed.empty()) {
-        const int pinned = buildPinnedParamControls(paramBody, clip, pinnedGraph);
+        core::NodeGraph pinnedView;
+        collectPinnedGraph(pinnedGraph, pinnedView);
+        const int pinned = buildPinnedParamControls(paramBody, clip, pinnedView);
         paramSection->setVisible(pinned > 0);
     }
 

@@ -406,3 +406,22 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   baru lolos kompilasi graph (kegagalan tidak membuat source unwired); (4) bersihkan field
   tidak terpakai (`cableDragMoved_`, `NativeFftProbe::source`, lambda `findNodeByType`).
   Test 8346 assertions / 179 test cases.
+
+- **G6 — Compositor per-clip post effect + layer effect sekali (26 Des):** `renderPostFxLayers`
+  kini me-render item clip keluar dan masuk secara terpisah saat crossfade, menerapkan
+  masing-masing rantai post-transform clip pada clip-nya sendiri, menggabungkan keduanya
+  (alpha-over premultiplied) ke satu tekstur layer, lalu menerapkan `layer.effects` sekali
+  pada hasil campuran tersebut sebelum compositing ke accumulator. Snapshot ringan effect
+  clip (`ClipFxSnapshot`) disimpan per `LayerSlot` sehingga clip lama tetap membawa post
+  effect-nya selama transisi; layer effect juga tetap berlaku saat clip aktif sudah null
+  tetapi item lama masih fade-out. `LayerGroup::effects` tetap passthrough (disimpan, tanpa
+  UI/render group) untuk v0.3+. Runtime smoke layer effect + crossfade multi-trigger lulus
+  tanpa error shader/crash. G6.4 benchmark formal masih dapat dijalankan terpisah.
+
+- **Container pinned parameters (26 Des):** pin parameter di dalam Container sekarang muncul
+  di `Clip > Parameters`: `collectPinnedGraph` mengumpulkan node/exposed dari nested graph,
+  edit nested memakai `setNodeParamAt` (path container -> child), deteksi perubahan pin
+  memakai signature exposed rekursif. `nodeParamPatchBetween` dan normalisasi identitas
+  source kini rekursif ke `container.data["graph"]`, sehingga edit parameter skalar di
+  dalam Container juga dikirim sebagai `param_patch` tanpa recreate source; perubahan
+  topologi/data nested tetap recreate source. Test 8346 assertions / 179 test cases.

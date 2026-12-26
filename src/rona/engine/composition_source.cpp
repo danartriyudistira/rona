@@ -120,6 +120,28 @@ void detachNativeFftProbe(obs_source_t* source) {
     }
 }
 
+/// Lightweight snapshot of a clip's effect chain used by the post-transform compositor.
+/// Stored per LayerSlot so the outgoing clip in a transition keeps its own post effects
+/// while the incoming clip uses its own chain; layer effects run afterwards once on the mix.
+struct ClipFxSnapshot {
+    uint64_t clipId = 0;
+    std::vector<core::Effect> effects;
+    int preTransformCount = 0;
+};
+
+ClipFxSnapshot makeClipFxSnapshot(const core::Clip& clip) {
+    ClipFxSnapshot snapshot;
+    snapshot.clipId = clip.id;
+    snapshot.effects = clip.effects;
+    snapshot.preTransformCount = core::clipPreTransformCount(clip);
+    return snapshot;
+}
+
+inline bool snapshotDiffers(const ClipFxSnapshot& snapshot, const core::Clip& clip) {
+    return snapshot.clipId != clip.id || snapshot.preTransformCount != clip.pre_transform_count ||
+           snapshot.effects != clip.effects;
+}
+
 struct CompositionStub {
     obs_source_t* self = nullptr; ///< owning OBS source; used for safe cross-thread lifetime refs
     uint32_t width = 1280;
@@ -179,6 +201,10 @@ struct CompositionStub {
         // Cached colour-channel multipliers for the colour correction filter.
         std::array<bool, 4> lastChannels{true, true, true, true};
         bool hasLastChannels = false;
+
+        // Per-clip effect snapshots for the crossfade-aware post-FX compositor.
+        ClipFxSnapshot clipFx;
+        ClipFxSnapshot oldClipFx;
     };
     std::vector<LayerSlot> slots;
 
@@ -240,9 +266,13 @@ struct CompositionStub {
     /// Composition effect ping-pong targets and the texture monitors should present (the
     /// input itself when no composition effect is active).
     gs_texrender_t* canvasFxTr[2] = {nullptr, nullptr};
-    /// Post-transform clip/layer effect targets and transparent single-layer render target.
+    /// Post-transform clip/layer effect targets and transparent single-layer render targets.
     gs_texrender_t* layerFxTr[2] = {nullptr, nullptr};
+    gs_texrender_t* clipFxTr[2] = {nullptr, nullptr};
+    gs_texrender_t* oldClipFxTr[2] = {nullptr, nullptr};
     gs_texrender_t* layerSceneTr = nullptr;
+    gs_texrender_t* layerClipTr = nullptr;
+    gs_texrender_t* layerMixTr = nullptr;
     gs_texture_t* canvasOutput = nullptr;
     uint64_t canvasFrame = 0;
     bool canvasFrameValid = false;
@@ -1516,7 +1546,13 @@ bool hasRenderableEffects(const std::vector<core::Effect>& chain) {
 /// without post effects keep the fast direct-scene path.
 bool layerHasPostTransformEffects(const LayerView& layer) {
     const core::Clip* clip = layer.clip ? &*layer.clip : nullptr;
-    if (!clip || !isObsClip(*clip)) return false;
+    if (!clip) {
+        // During a transition fade-out the layer may have no active clip left while the old
+        // item is still visible; layer effects must keep applying to that outgoing frame.
+        return hasRenderableEffects(layer.effects);
+    }
+    if (!isObsClip(*clip))
+        return hasRenderableEffects(layer.effects);
     const int pre = core::clipPreTransformCount(*clip);
     const size_t postCount = clip->effects.size() - static_cast<size_t>(pre);
     return hasRenderableEffects(clip->effects.data() + pre, postCount) ||
@@ -1580,10 +1616,122 @@ void compositeLayerTop(CompositionStub* ctx, gs_texrender_t*& accum, gs_texrende
     std::swap(accum, scratch);
 }
 
+constexpr const char* kLayerMergeSource = R"(
+uniform float4x4 ViewProj;
+uniform texture2d base_image;
+uniform texture2d top_image;
+uniform int base_straight;
+uniform int top_straight;
+
+sampler_state mergeSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSMerge(VertData v_in)
+{
+    VertData v_out;
+    v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    v_out.uv  = v_in.uv;
+    return v_out;
+}
+
+float4 PSMerge(VertData v_in) : TARGET
+{
+    float4 base = base_image.Sample(mergeSampler, v_in.uv);
+    float4 top  = top_image.Sample(mergeSampler, v_in.uv);
+    float ba = saturate(base.a);
+    float ta = saturate(top.a);
+    float3 baseRgb = (base_straight != 0) ? saturate(base.rgb)
+                                          : (ba > 0.0001 ? saturate(base.rgb / ba)
+                                                         : float3(0.0, 0.0, 0.0));
+    float3 topRgb  = (top_straight != 0) ? saturate(top.rgb)
+                                         : (ta > 0.0001 ? saturate(top.rgb / ta)
+                                                        : float3(0.0, 0.0, 0.0));
+    float outA = ta + ba * (1.0 - ta);
+    float3 outRgb = (outA > 0.0001)
+                        ? (topRgb * ta + baseRgb * ba * (1.0 - ta)) / outA
+                        : float3(0.0, 0.0, 0.0);
+    // Premultiplied output matches an OBS scene render so downstream clip/layer effects see
+    // the same colour space as the normal single-clip path.
+    return float4(outRgb * outA, outA);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSMerge(v_in);
+        pixel_shader  = PSMerge(v_in);
+    }
+}
+)";
+
+struct LayerMergeHandles {
+    gs_effect_t* fx = nullptr;
+    gs_eparam_t* viewProj = nullptr;
+    gs_eparam_t* baseImg = nullptr;
+    gs_eparam_t* topImg = nullptr;
+    gs_eparam_t* baseStraight = nullptr;
+    gs_eparam_t* topStraight = nullptr;
+};
+
+const LayerMergeHandles& layerMergeShader() {
+    static LayerMergeHandles s;
+    static bool sTried = false;
+    if (sTried) return s;
+    sTried = true;
+    char* errs = nullptr;
+    s.fx = gs_effect_create(kLayerMergeSource, "rona_layer_merge.effect", &errs);
+    if (errs) bfree(errs);
+    if (s.fx) {
+        s.viewProj = gs_effect_get_param_by_name(s.fx, "ViewProj");
+        s.baseImg = gs_effect_get_param_by_name(s.fx, "base_image");
+        s.topImg = gs_effect_get_param_by_name(s.fx, "top_image");
+        s.baseStraight = gs_effect_get_param_by_name(s.fx, "base_straight");
+        s.topStraight = gs_effect_get_param_by_name(s.fx, "top_straight");
+    }
+    return s;
+}
+
+/// Alpha-over merges old (base) and new (top) clip textures into a premultiplied layer
+/// texture. Returns false if the shader/targets are unavailable.
+bool mergeLayerTextures(gs_texrender_t* target, gs_texture_t* oldTex, bool oldStraight,
+                        gs_texture_t* newTex, bool newStraight, uint32_t w, uint32_t h) {
+    const LayerMergeHandles& hd = layerMergeShader();
+    if (!target || !oldTex || !newTex || !hd.fx || !hd.viewProj) return false;
+    RawColorPass rawColor;
+    gs_texrender_reset(target);
+    if (!gs_texrender_begin(target, w, h)) return false;
+    vec4 zero;
+    vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+    gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+    gs_ortho(0.0f, static_cast<float>(w), 0.0f, static_cast<float>(h), -100.0f, 100.0f);
+    const matrix4 ortho = orthoFor(static_cast<float>(w), static_cast<float>(h));
+    gs_effect_set_matrix4(hd.viewProj, &ortho);
+    gs_effect_set_texture(hd.baseImg, oldTex);
+    gs_effect_set_texture(hd.topImg, newTex);
+    gs_effect_set_int(hd.baseStraight, oldStraight ? 1 : 0);
+    gs_effect_set_int(hd.topStraight, newStraight ? 1 : 0);
+    gs_blend_state_push();
+    gs_enable_blending(false);
+    while (gs_effect_loop(hd.fx, "Draw")) gs_draw_sprite(newTex, 0, w, h);
+    gs_blend_state_pop();
+    gs_texrender_end(target);
+    return true;
+}
+
 /// Renders every layer through the post-transform pipeline: isolate the transformed scene
-/// item into a transparent canvas-sized target, run the clip + layer effect chain on that
-/// target (image -> transform -> effect), then composite it over the accumulator with the
-/// layer/clip blend mode. Used only when at least one active layer carries effects.
+/// item into a transparent canvas-sized target, run each clip's post-transform effects,
+/// merge the outgoing/incoming clips during a transition, then apply layer effects once on
+/// the mixed layer texture and composite it over the accumulator. Used only when at least
+/// one active layer carries effects.
 void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& layers,
                         std::vector<CompositionStub::LayerSlot>& slots, obs_source_t* sceneSrc,
                         gs_texrender_t*& accum, gs_texrender_t*& scratch, uint32_t w,
@@ -1654,8 +1802,8 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
 
         for (size_t i = 0; i < slots.size(); ++i) {
             CompositionStub::LayerSlot& other = slots[i];
-            if (other.item) obs_sceneitem_set_visible(other.item, &other == &slot);
-            if (other.oldItem) obs_sceneitem_set_visible(other.oldItem, &other == &slot);
+            if (other.item) obs_sceneitem_set_visible(other.item, false);
+            if (other.oldItem) obs_sceneitem_set_visible(other.oldItem, false);
         }
 
         // Isolation renders with plain Normal blending; the desired clip/layer blend mode is
@@ -1663,13 +1811,40 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
         if (slot.item) obs_sceneitem_set_blending_mode(slot.item, OBS_BLEND_NORMAL);
         if (slot.oldItem) obs_sceneitem_set_blending_mode(slot.oldItem, OBS_BLEND_NORMAL);
 
-        std::vector<core::Effect> chain;
-        if (layer.clip && slot.source) {
-            const core::Clip& clip = *layer.clip;
-            // Effects in front of the clip transform are OBS source filters; keep them in
-            // sync so the isolated scene render below shows image -> pre-effects -> transform.
-            const int pre = core::clipPreTransformCount(clip);
-            syncClipEffects(slot.source, clip.effects.data(), static_cast<size_t>(pre));
+        auto renderVisibleItem = [&](obs_sceneitem_t* visible,
+                                     gs_texrender_t* target) -> gs_texture_t* {
+            if (!target || !sceneSrc || !visible) return nullptr;
+            for (size_t i = 0; i < slots.size(); ++i) {
+                CompositionStub::LayerSlot& other = slots[i];
+                if (other.item)
+                    obs_sceneitem_set_visible(other.item,
+                                              &other == &slot && other.item == visible);
+                if (other.oldItem)
+                    obs_sceneitem_set_visible(other.oldItem,
+                                              &other == &slot && other.oldItem == visible);
+            }
+            gs_texrender_reset(target);
+            if (!gs_texrender_begin(target, w, h)) return nullptr;
+            vec4 zero;
+            vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
+            gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
+            gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
+            obs_source_video_render(sceneSrc);
+            gs_texrender_end(target);
+            return gs_texrender_get_texture(target);
+        };
+
+        auto evaluatePostChain = [&](const ClipFxSnapshot& snapshot, double triggerTime,
+                                     bool queryCurrentMediaProgress)
+            -> std::vector<core::Effect> {
+            std::vector<core::Effect> out;
+            if (snapshot.clipId == 0 ||
+                snapshot.preTransformCount >= static_cast<int>(snapshot.effects.size()))
+                return out;
+            const std::vector<core::Effect> post(snapshot.effects.begin() +
+                                                     snapshot.preTransformCount,
+                                                 snapshot.effects.end());
+            if (!hasRenderableEffects(post)) return out;
             core::ModContext fx;
             fx.time = time;
             fx.beat = beat;
@@ -1678,58 +1853,156 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
             fx.compositionFft = compFft;
             fx.externalFft = externalFft;
             fx.clipFft = layer.clip_fft;
-            fx.envelopeElapsed = slot.triggerTime > 0.0 ? time - slot.triggerTime : -1.0;
-            const std::string id = sourceId(clip.source);
-            const bool media = isMediaSource(id) && !clipUsesNativeMediaVideo(clip);
-            // Only the effects after the transform run here, on the canvas-sized isolated
-            // layer texture; earlier effects already ran as source filters.
-            const std::vector<core::Effect> postClip(clip.effects.begin() + pre,
-                                                     clip.effects.end());
-            if (media && (effectsNeedClipProgress(postClip) ||
-                          effectsNeedClipProgress(layer.effects))) {
-                const int64_t dur = obs_source_media_get_duration(slot.source);
-                const int64_t pos = obs_source_media_get_time(slot.source);
-                if (dur > 0)
-                    fx.clipProgress = std::clamp(
-                        static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
+            fx.envelopeElapsed = triggerTime > 0.0 ? time - triggerTime : -1.0;
+            if (queryCurrentMediaProgress && layer.clip && slot.source) {
+                const core::Clip& clip = *layer.clip;
+                const std::string id = sourceId(clip.source);
+                const bool media =
+                    isMediaSource(id) && !clipUsesNativeMediaVideo(clip);
+                if (media && effectsNeedClipProgress(post)) {
+                    const int64_t dur = obs_source_media_get_duration(slot.source);
+                    const int64_t pos = obs_source_media_get_time(slot.source);
+                    if (dur > 0)
+                        fx.clipProgress = std::clamp(
+                            static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
+                }
             }
-            chain = core::evaluateEffectChain(postClip, fx);
-            const std::vector<core::Effect> layerChain =
-                core::evaluateEffectChain(layer.effects, fx);
-            chain.insert(chain.end(), layerChain.begin(), layerChain.end());
+            return core::evaluateEffectChain(post, fx);
+        };
+
+        std::vector<core::Effect> layerChain;
+        if (!layer.effects.empty() && hasRenderableEffects(layer.effects)) {
+            core::ModContext fx;
+            fx.time = time;
+            fx.beat = beat;
+            fx.dashboard = dashboard;
+            fx.crossfaderPhase = crossfaderPhase;
+            fx.compositionFft = compFft;
+            fx.externalFft = externalFft;
+            fx.clipFft = layer.clip_fft;
+            fx.envelopeElapsed =
+                slot.triggerTime > 0.0 ? time - slot.triggerTime : -1.0;
+            if (layer.clip && slot.source) {
+                const core::Clip& clip = *layer.clip;
+                const std::string id = sourceId(clip.source);
+                const bool media =
+                    isMediaSource(id) && !clipUsesNativeMediaVideo(clip);
+                if (media && effectsNeedClipProgress(layer.effects)) {
+                    const int64_t dur = obs_source_media_get_duration(slot.source);
+                    const int64_t pos = obs_source_media_get_time(slot.source);
+                    if (dur > 0)
+                        fx.clipProgress = std::clamp(
+                            static_cast<float>(pos) / static_cast<float>(dur), 0.0f, 1.0f);
+                }
+            }
+            layerChain = core::evaluateEffectChain(layer.effects, fx);
         }
 
+        const bool hasCurrent = slot.item && slot.source;
+        const bool hasOld = slot.oldItem && slot.oldSource;
+        if (!hasCurrent && !hasOld) continue;
+
+        std::vector<core::Effect> currentPost;
+        std::vector<core::Effect> oldPost;
+        if (hasCurrent && layer.clip) {
+            // Keep the current clip's snapshot fresh even if the clip was edited while live.
+            if (snapshotDiffers(slot.clipFx, *layer.clip))
+                slot.clipFx = makeClipFxSnapshot(*layer.clip);
+            currentPost = evaluatePostChain(slot.clipFx, slot.triggerTime, true);
+        }
+        if (hasOld) oldPost = evaluatePostChain(slot.oldClipFx, slot.oldStart, false);
+        const bool currentHasPost = hasRenderableEffects(currentPost);
+        const bool oldHasPost = hasRenderableEffects(oldPost);
+        const bool layerHasFx = hasRenderableEffects(layerChain);
+
         gs_texture_t* layerTex = nullptr;
-        if (ctx->layerSceneTr) {
-            gs_texrender_reset(ctx->layerSceneTr);
-            if (gs_texrender_begin(ctx->layerSceneTr, w, h)) {
-                vec4 zero;
-                vec4_set(&zero, 0.0f, 0.0f, 0.0f, 0.0f);
-                gs_clear(GS_CLEAR_COLOR, &zero, 1.0f, 0);
-                gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
-                obs_source_video_render(sceneSrc);
-                gs_texrender_end(ctx->layerSceneTr);
-                layerTex = gs_texrender_get_texture(ctx->layerSceneTr);
+        bool layerTopStraight = false;
+        const core::BlendMode mode = slot.hasLastBlend ? slot.lastBlend : layer.blend;
+
+        if (hasCurrent && hasOld) {
+            // Crossfade: each clip gets its own post-transform chain, then the two clip
+            // textures are alpha-merged into one layer texture and layer.effects runs once
+            // on that mixed result.
+            gs_texture_t* oldTex = renderVisibleItem(slot.oldItem, ctx->layerClipTr);
+            bool oldStraight = false;
+            if (oldTex && oldHasPost) {
+                gs_texture_t* fxOut =
+                    applyEffectChain(ctx->oldClipFxTr, oldTex, oldPost, w, h);
+                if (fxOut) {
+                    oldTex = fxOut;
+                    oldStraight = true;
+                }
             }
+            gs_texture_t* newTex = renderVisibleItem(slot.item, ctx->layerSceneTr);
+            bool newStraight = false;
+            if (newTex && currentHasPost) {
+                gs_texture_t* fxOut =
+                    applyEffectChain(ctx->clipFxTr, newTex, currentPost, w, h);
+                if (fxOut) {
+                    newTex = fxOut;
+                    newStraight = true;
+                }
+            }
+            if (oldTex && newTex &&
+                mergeLayerTextures(ctx->layerMixTr, oldTex, oldStraight, newTex,
+                                   newStraight, w, h)) {
+                layerTex = gs_texrender_get_texture(ctx->layerMixTr);
+                layerTopStraight = false;
+            } else if (newTex) {
+                layerTex = newTex;
+                layerTopStraight = newStraight;
+            } else if (oldTex) {
+                layerTex = oldTex;
+                layerTopStraight = oldStraight;
+            }
+            if (layerTex && layerHasFx) {
+                gs_texture_t* fxOut =
+                    applyEffectChain(ctx->layerFxTr, layerTex, layerChain, w, h);
+                if (!fxOut) continue;
+                layerTex = fxOut;
+                layerTopStraight = true;
+            }
+        } else {
+            obs_sceneitem_t* onlyItem = hasCurrent ? slot.item : slot.oldItem;
+            const std::vector<core::Effect>& clipPost = hasCurrent ? currentPost : oldPost;
+            const bool clipHasPost = hasCurrent ? currentHasPost : oldHasPost;
+            gs_texture_t* clipTex = renderVisibleItem(onlyItem, ctx->layerSceneTr);
+            if (!clipTex) continue;
+            bool clipStraight = false;
+            if (clipHasPost) {
+                gs_texture_t* fxOut =
+                    applyEffectChain(ctx->clipFxTr, clipTex, clipPost, w, h);
+                if (fxOut) {
+                    clipTex = fxOut;
+                    clipStraight = true;
+                }
+            }
+            // Fast drop-shadow-over-accumulator path remains available when no clip post
+            // effect or crossfade is involved.
+            if (!clipStraight && !layerTopStraight && mode == core::BlendMode::Normal &&
+                scratch && layerChain.size() == 1 &&
+                layerChain[0].kind == "drop_shadow" && layerChain[0].enabled &&
+                layerChain[0].mix.value > 0.0001f) {
+                gs_texture_t* baseTex = gs_texrender_get_texture(accum);
+                if (baseTex && applyDropShadowOverAccum(scratch, baseTex, clipTex,
+                                                        layerChain[0], w, h)) {
+                    std::swap(accum, scratch);
+                    continue;
+                }
+            }
+            if (layerHasFx) {
+                gs_texture_t* fxOut =
+                    applyEffectChain(ctx->layerFxTr, clipTex, layerChain, w, h);
+                if (!fxOut) continue;
+                clipTex = fxOut;
+                layerTopStraight = true;
+            } else {
+                layerTopStraight = clipStraight;
+            }
+            layerTex = clipTex;
         }
         if (!layerTex) continue;
-        const bool appliedFx = hasRenderableEffects(chain);
-        const core::BlendMode mode = slot.hasLastBlend ? slot.lastBlend : layer.blend;
-        bool composited = false;
-        if (chain.size() == 1 && chain[0].kind == "drop_shadow" && chain[0].enabled &&
-            chain[0].mix.value > 0.0001f && mode == core::BlendMode::Normal && scratch) {
-            gs_texture_t* baseTex = gs_texrender_get_texture(accum);
-            if (baseTex &&
-                applyDropShadowOverAccum(scratch, baseTex, layerTex, chain[0], w, h)) {
-                std::swap(accum, scratch);
-                composited = true;
-            }
-        }
-        if (!composited) {
-            if (appliedFx) layerTex = applyEffectChain(ctx->layerFxTr, layerTex, chain, w, h);
-            if (!layerTex) continue;
-            compositeLayerTop(ctx, accum, scratch, layerTex, mode, appliedFx, w, h);
-        }
+        compositeLayerTop(ctx, accum, scratch, layerTex, mode, layerTopStraight, w, h);
     }
 
     for (CompositionStub::LayerSlot& slot : slots) {
@@ -1883,24 +2156,45 @@ std::string effectiveSourceKey(const core::Clip& clip) {
         // dragging Transform / 3D light-camera-material / visual FX sliders never recreates
         // the source (which would reload glTF assets and reset animation time). Non-scalar
         // params stay in the signature as a safe fallback.
-        core::NodeGraph g = clip.clip_graph->graph;
-        g.exposed.clear();
-        g.view = {};
-        for (core::NodeGraphNode& node : g.nodes) {
-            node.x = 0.0f;
-            node.y = 0.0f;
-            node.width = 0.0f;
-            node.height = 0.0f;
-            core::json remaining = core::json::object();
-            if (node.params.is_object()) {
-                for (auto it = node.params.begin(); it != node.params.end(); ++it) {
-                    const core::json& value = it.value();
-                    if (!value.is_number() && !value.is_boolean() && !value.is_string())
-                        remaining[it.key()] = value;
+        std::function<void(core::NodeGraph&)> normalizeSignature =
+            [&](core::NodeGraph& graph) {
+                graph.exposed.clear();
+                graph.view = {};
+                for (core::NodeGraphNode& node : graph.nodes) {
+                    node.x = 0.0f;
+                    node.y = 0.0f;
+                    node.width = 0.0f;
+                    node.height = 0.0f;
+                    core::json remaining = core::json::object();
+                    if (node.params.is_object()) {
+                        for (auto it = node.params.begin(); it != node.params.end(); ++it) {
+                            const core::json& value = it.value();
+                            if (!value.is_number() && !value.is_boolean() &&
+                                !value.is_string())
+                                remaining[it.key()] = value;
+                        }
+                    }
+                    node.params = std::move(remaining);
+                    if (!core::isContainerType(node.type) || !node.data.is_object()) continue;
+                    const auto graphIt = node.data.find("graph");
+                    if (graphIt == node.data.end()) continue;
+                    core::NodeGraph child;
+                    if (graphIt->is_object()) {
+                        child = core::NodeGraph::fromJson(*graphIt);
+                    } else if (graphIt->is_string()) {
+                        const core::json parsed = core::json::parse(
+                            graphIt->get<std::string>(), nullptr, false);
+                        if (parsed.is_discarded() || !parsed.is_object()) continue;
+                        child = core::NodeGraph::fromJson(parsed);
+                    } else {
+                        continue;
+                    }
+                    normalizeSignature(child);
+                    node.data["graph"] = child.toJson();
                 }
-            }
-            node.params = std::move(remaining);
-        }
+            };
+        core::NodeGraph g = clip.clip_graph->graph;
+        normalizeSignature(g);
         const std::string graph = g.toJson().dump();
         uint64_t hash = 1469598103934665603ull;
         for (unsigned char c : graph) {
@@ -2751,6 +3045,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
 
         if (!clip) {
             if (slot.item) {
+                slot.oldClipFx = slot.clipFx;
+                slot.clipFx = ClipFxSnapshot{};
                 startFadeOut(ctx, slot, view.time, layer.transition_secs);
                 changed = true;
             }
@@ -2759,6 +3055,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             obs_source_t* source = sourceForClip(ctx, *clip, view.time);
             if (!source) {
                 if (slot.item) {
+                    slot.oldClipFx = slot.clipFx;
+                    slot.clipFx = ClipFxSnapshot{};
                     startFadeOut(ctx, slot, view.time, 0.0);
                     changed = true;
                 }
@@ -2790,7 +3088,12 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             if (slot.source != source) {
                 // A clip that moved between layers is already playing: attaching it to its new
                 // layer must not restart it, or the move would lose the playback position.
+                const bool hadItem = slot.item != nullptr;
+                const ClipFxSnapshot previousClipFx = slot.clipFx;
                 switchItem(ctx, slot, source, layer.generation, view.time, duration, clipBlend);
+                slot.oldClipFx =
+                    (hadItem && slot.oldItem) ? previousClipFx : ClipFxSnapshot{};
+                slot.clipFx = makeClipFxSnapshot(*clip);
                 if (media) {
                     // Swap in any completed dense-keyframe proxy right on clip activation/retrigger
                     // before playback begins, so live playback never flashes mid-clip!
@@ -2851,6 +3154,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                     }
                 }
             }
+            if (snapshotDiffers(slot.clipFx, *clip))
+                slot.clipFx = makeClipFxSnapshot(*clip);
 
             if (slot.item) {
                 // Transition blend: while the incoming item is fading in, composite it with
@@ -2913,6 +3218,8 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         } else {
             // Solid fallback (no scene item).
             if (slot.item) {
+                slot.oldClipFx = slot.clipFx;
+                slot.clipFx = ClipFxSnapshot{};
                 startFadeOut(ctx, slot, view.time, 0.0);
                 changed = true;
             }
@@ -3290,6 +3597,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                 removeSlotItem(slot);
                 changed = true;
             }
+            slot.clipFx = ClipFxSnapshot{};
+            slot.oldClipFx = ClipFxSnapshot{};
             continue;
         }
 
@@ -3298,6 +3607,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                 removeSlotItem(slot);
                 changed = true;
             }
+            slot.clipFx = ClipFxSnapshot{};
+            slot.oldClipFx = ClipFxSnapshot{};
             if (!core::isPureMidiClipSource(clip->source))
                 solids.emplace_back(clip, &layer);
             continue;
@@ -3309,6 +3620,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
                 removeSlotItem(slot);
                 changed = true;
             }
+            slot.clipFx = ClipFxSnapshot{};
+            slot.oldClipFx = ClipFxSnapshot{};
             continue;
         }
 
@@ -3328,6 +3641,8 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
             // Never restart or reconfigure media here: the same source is already playing for
             // the preview, and the program must not disturb it.
         }
+        if (snapshotDiffers(slot.clipFx, *clip))
+            slot.clipFx = makeClipFxSnapshot(*clip);
 
         const core::BlendMode blend = clip->blend.value_or(layer.blend);
         if (usePostFx) {
@@ -3889,7 +4204,13 @@ void compositionDestroy(void* data) {
         if (target) gs_texrender_destroy(target);
     for (gs_texrender_t*& target : ctx->layerFxTr)
         if (target) gs_texrender_destroy(target);
+    for (gs_texrender_t*& target : ctx->clipFxTr)
+        if (target) gs_texrender_destroy(target);
+    for (gs_texrender_t*& target : ctx->oldClipFxTr)
+        if (target) gs_texrender_destroy(target);
     if (ctx->layerSceneTr) gs_texrender_destroy(ctx->layerSceneTr);
+    if (ctx->layerClipTr) gs_texrender_destroy(ctx->layerClipTr);
+    if (ctx->layerMixTr) gs_texrender_destroy(ctx->layerMixTr);
     if (ctx->solidFx) gs_effect_destroy(ctx->solidFx);
     if (ctx->effect) gs_effect_destroy(ctx->effect);
 
