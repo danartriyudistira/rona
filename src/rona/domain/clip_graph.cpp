@@ -1054,6 +1054,137 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
     return true;
 }
 
+bool clipGraphReplaceMediaAsset(Clip& clip, const std::string& assetPath, bool hasAudio,
+                               double durationSeconds) {
+    if (assetPath.empty()) return false;
+    if (!clip.clip_graph) {
+        if (!clipCanConvertToNode(clip)) return false;
+        ensureClipGraph(clip);
+    }
+    if (!clip.clip_graph) return false;
+    ensureClipGraph(clip);
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    NodeGraph& graph = clip.clip_graph->graph;
+
+    const std::string oldVideoAsset = clipGraphVideoFile(clip);
+    std::vector<uint32_t> audioIds;
+    std::string oldFirstAudioAsset;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        if (audioIds.empty()) oldFirstAudioAsset = nodeText(node, "asset", {});
+        audioIds.push_back(node.id);
+    }
+
+    auto setMediaNode = [&](NodeGraphNode& node, bool audio) {
+        if (!node.params.is_object()) node.params = json::object();
+        node.params["asset"] = assetPath;
+        if (audio) node.params["muted"] = false;
+        json base = clip.source;
+        if (node.data.is_object()) {
+            const auto src = node.data.find("source");
+            if (src != node.data.end() && src->is_object()) base = *src;
+        }
+        if (!base.is_object()) base = json::object();
+        if (base.value("id", std::string()).empty()) {
+            base["type"] = "obs";
+            base["id"] = "ffmpeg_source";
+        }
+        if (!base.contains("type") || !base["type"].is_string()) base["type"] = "obs";
+        if (!base.contains("settings") || !base["settings"].is_object())
+            base["settings"] = json::object();
+        base["settings"]["is_local_file"] = true;
+        base["settings"]["local_file"] = assetPath;
+        if (!base["settings"].contains("looping")) base["settings"]["looping"] = true;
+        if (!base["settings"].contains("clear_on_media_end"))
+            base["settings"]["clear_on_media_end"] = false;
+        if (!node.data.is_object()) node.data = json::object();
+        node.data["source"] = std::move(base);
+        node.data["audio_edit"] = ClipAudioEdit{};
+        node.data["cue_points"] = json::array();
+        node.data["media_secs"] = durationSeconds > 0.0 ? json(durationSeconds) : json(nullptr);
+    };
+
+    bool hadVideo = false;
+    for (NodeGraphNode& node : graph.nodes) {
+        if (node.type != kVideoNodeType) continue;
+        setMediaNode(node, false);
+        hadVideo = true;
+    }
+    if (!hadVideo) {
+        // Audio-only clip upgraded to an AV clip: add the media.video lane wired to output.
+        if (!clipGraphSetMediaAsset(clip, false, assetPath)) return false;
+        if (const NodeGraphNode* created = clipGraphVideoNode(*clip.clip_graph)) {
+            NodeGraphNode* mutableNode =
+                const_cast<NodeGraphNode*>(clip.clip_graph->graph.findNode(created->id));
+            if (mutableNode) setMediaNode(*mutableNode, false);
+        }
+    }
+    // Mirror the new video identity (source, media_secs, cue_points) into the Clip first so
+    // a newly created audio lane inherits the fresh OBS source settings.
+    {
+        bool changed = false;
+        if (const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph))
+            applyNodeToClip(*video, clip, changed, false, true);
+    }
+
+    if (hasAudio) {
+        bool updated = false;
+        bool firstAudio = true;
+        for (NodeGraphNode& node : graph.nodes) {
+            if (node.type != kAudioNodeType) continue;
+            const std::string asset = nodeText(node, "asset", {});
+            if (firstAudio || asset.empty() || asset == oldVideoAsset ||
+                asset == oldFirstAudioAsset) {
+                setMediaNode(node, true);
+                updated = true;
+            }
+            firstAudio = false;
+        }
+        if (!updated) {
+            if (clipGraphSetMediaAsset(clip, true, assetPath)) {
+                for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+                    if (node.type != kAudioNodeType) continue;
+                    if (nodeText(node, "asset", {}) != assetPath) continue;
+                    if (!node.data.is_object()) node.data = json::object();
+                    node.data["audio_edit"] = ClipAudioEdit{};
+                    node.data["cue_points"] = json::array();
+                    node.data["media_secs"] =
+                        durationSeconds > 0.0 ? json(durationSeconds) : json(nullptr);
+                }
+            }
+        }
+    } else {
+        // Video-only replacement: remove audio lanes tied to the previous video (extra
+        // independent audio lanes with other assets are preserved).
+        std::unordered_set<uint32_t> removeIds;
+        for (const NodeGraphNode& node : graph.nodes) {
+            if (node.type != kAudioNodeType) continue;
+            const std::string asset = nodeText(node, "asset", {});
+            if (asset.empty() || asset == oldVideoAsset || asset == oldFirstAudioAsset)
+                removeIds.insert(node.id);
+        }
+        if (removeIds.empty() && audioIds.size() == 1) removeIds.insert(audioIds.front());
+        if (!removeIds.empty()) {
+            graph.nodes.erase(
+                std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+                               [&](const NodeGraphNode& n) {
+                                   return n.type == kAudioNodeType && removeIds.count(n.id) > 0;
+                               }),
+                graph.nodes.end());
+            graph.cables.erase(
+                std::remove_if(graph.cables.begin(), graph.cables.end(),
+                               [&](const NodeGraphCable& c) {
+                                   return removeIds.count(c.from) > 0 ||
+                                          removeIds.count(c.to) > 0;
+                               }),
+                graph.cables.end());
+        }
+    }
+    syncClipFromClipGraph(clip);
+    ensureClipGraphTimelineCable(graph);
+    return true;
+}
+
 bool clipGraphRemoveMediaLane(Clip& clip, bool audio) {
     if (!clipHasSplitMediaGraph(clip)) return false;
     NodeGraph& graph = clip.clip_graph->graph;

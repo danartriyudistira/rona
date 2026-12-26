@@ -52,6 +52,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-24 | Lebar panel Preview/Composition Monitor ikut melebar mengikuti panjang nama file/clip yang tampil di footer Preview | Sedang (layout monitor) | **Diperbaiki** |
 | BUG-25 | Glitch/kedip satu frame saat monitor di-resize/di-dock: draw callback mencampur ukuran widget terbaru dengan ukuran swap chain lama; `restartDisplay()` selalu menghancurkan & membuat ulang display | Sedang (flicker/glitch monitor) | **Diperbaiki** |
 | BUG-26 | Composition Monitor berkedip gelap sesekali (dan Syphon client menerima frame hitam acak): publikasi Syphon memanggil `gs_flush()` di tengah draw callback monitor (`renderCanvas`), memecah command buffer display sebelum sprite monitor digambar; copy Syphon di queue terpisah juga tidak menunggu render OBS selesai | Tinggi (flicker Composition Monitor + Syphon) | **Diperbaiki** |
+| BUG-27 | Drag video ke cell yang sudah berisi video tidak mereplace audio+video sekaligus; lane video berganti tetapi audio lama tetap, dan penggantian clip utuh membuang effect/transform | Sedang (drag-drop cell) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -584,3 +585,35 @@ Laporan pengguna: layout sudah lebih baik, tetapi Composition Monitor berkedip.
     pengguna 3 dtk → **181 frame, 0 hitam**, 73 hash frame berbeda; log tanpa error
     `device_copy_texture_region`; test 7607 assertions / 156 test cases; `ctest` 2/2; build
     Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+
+## Pass 13 — Drag video ke cell berisi video: replace audio+video, effect tetap (26 Des 2026, `92f2ebf`)
+
+Laporan pengguna: drag video ke cell yang sudah ada video tidak mereplace; minta replace
+audio+video tanpa mengubah effect.
+
+- **BUG-27 (drop media ke cell terisi):**
+  - Sebelumnya drop video ke clip split-graph hanya memanggil
+    `clipGraphSetMediaAsset(clip, audio=false, ...)` sehingga `media.audio` tetap memakai
+    file lama (audio lama terus berbunyi); fallback `placeClipAt` mengganti seluruh clip
+    sehingga effect/transform hilang.
+  - Diperbaiki: domain `clipGraphReplaceMediaAsset(clip, asset, hasAudio, duration)`
+    mengganti asset + `data.source` (`local_file`) + `media_secs` pada lane `media.video`
+    dan `media.audio` terkait, mereset `audio_edit`/`cue_points` file lama, dan menghapus
+    lane audio pasangan bila file baru tanpa audio (lane audio dibuat lagi bila file AV
+    menggantikan clip video-only). Node effect visual di ClipGraph, cable ke `clip_output`,
+    `clip.effects`, transform, pos/scale, opacity, blend, modulasi dan audio mix tidak
+    disentuh.
+  - `MainWindow::replaceClipMediaPreservingEffects` membangun clip pengganti dari clip lama
+    (nama otomatis mengikuti nama file baru bila nama lama = base nama file lama; nama
+    custom dipertahankan) lalu `placeClipAt` memberi clip id baru (thumbnail & decoder
+    baru); cell yang sedang aktif langsung diputar dengan media baru (`fire=wasActive`).
+    Drop file audio-only pada cell video tetap mengganti lane audio saja.
+  - Verifikasi runtime hook: clip dengan effect clip `bloom`, transform `pos_x=42`,
+    `scale_x=120`, dan node graph `colorize`; drop `/tmp/rona_av_test2.mp4` →
+    `effects=1 bloom`, `pos_x=42`, `scale_x=120`, `fxNodes=1 colorize`,
+    `videoAsset=audioAsset=/tmp/rona_av_test2.mp4`, cell tetap `active=1`, audio baru
+    berjalan (`peak=0.09`), Syphon 20 frame / 20 hash berbeda / 0 hitam tanpa error.
+  - Test baru `ClipGraph replace media asset swaps audio+video and keeps effects` →
+    **7659 assertions / 157 test cases**; `ctest` 2/2; build Debug/Release/`Debug --no-obs`;
+    smoke native lulus.

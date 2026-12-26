@@ -1148,3 +1148,115 @@ TEST_CASE("ClipGraph AV mirror takes audio params from media.audio and targets o
     CHECK(editSecond.warp_markers.size() == 2);
     CHECK(clipGraphAudioFileForNode(clip, 9) == clipGraphAudioFileForNode(clip, audioNode->id));
 }
+
+TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
+    Clip clip = makeMediaClip();
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clipHasSplitMediaGraph(clip));
+
+    // Clip-level effects/transform/modulation must survive a media replacement.
+    Effect fx;
+    fx.kind = "bloom";
+    fx.params["intensity"] = Param{0.4f, {}};
+    clip.effects.push_back(fx);
+    clip.pre_transform_count = 1;
+    clip.pos_x = 12.5f;
+    clip.scale_x = 140.0f;
+    clip.opacity = 0.65f;
+    for (NodeGraphNode& n : clip.clip_graph->graph.nodes)
+        if (n.type == "media.video") n.params["opacity"] = 0.65f;
+    clip.blend = BlendMode::Add;
+    clip.modulation["video/opacity"] = ModConfig{};
+    const std::vector<Effect> savedEffects = clip.effects;
+    const Effect savedTransform = clip.transform;
+    const auto savedModulation = clip.modulation;
+
+    // Graph-level visual effect: media.video -> colorize -> clip_output.
+    NodeGraph& g = clip.clip_graph->graph;
+    const NodeGraphNode* videoNode = clipGraphVideoNode(*clip.clip_graph);
+    const NodeGraphNode* audioNode = clipGraphAudioNode(*clip.clip_graph);
+    const NodeGraphNode* outputNode = clipGraphOutputNode(*clip.clip_graph);
+    REQUIRE(videoNode != nullptr);
+    REQUIRE(audioNode != nullptr);
+    REQUIRE(outputNode != nullptr);
+    const uint32_t videoId = videoNode->id;
+    const uint32_t audioId = audioNode->id;
+    const uint32_t outputId = outputNode->id;
+    NodeGraphNode color;
+    color.id = 9;
+    color.type = "colorize";
+    color.params = json{{"color", "#FF0000"}, {"amount", 0.5f}};
+    g.nodes.push_back(color);
+    g.cables.erase(std::remove_if(g.cables.begin(), g.cables.end(),
+                                  [&](const NodeGraphCable& c) {
+                                      return c.from == videoId && c.to == outputId &&
+                                             c.to_port == "video";
+                                  }),
+                   g.cables.end());
+    g.cables.push_back(NodeGraphCable{videoId, "out", 9, "in"});
+    g.cables.push_back(NodeGraphCable{9, "out", outputId, "video"});
+
+    // AV replacement: both lanes move to the new file, metadata is refreshed.
+    REQUIRE(clipGraphReplaceMediaAsset(clip, "D:/media/New Clip.mp4", true, 4.25));
+    CHECK(clipGraphVideoFile(clip) == "D:/media/New Clip.mp4");
+    CHECK(clipGraphAudioFile(clip) == "D:/media/New Clip.mp4");
+    CHECK(clip.source.at("settings").at("local_file") == "D:/media/New Clip.mp4");
+    CHECK(clip.media_secs.has_value());
+    CHECK(*clip.media_secs == Catch::Approx(4.25));
+    CHECK(clip.cue_points.empty());
+    ClipAudioEdit laneEdit;
+    REQUIRE(clipGraphAudioEdit(clip, laneEdit));
+    CHECK_FALSE(audioWarpValid(laneEdit));
+    CHECK(clipGraphTimelineLinks(clip).size() == 1);
+    // Effects, transform, modulation and the clip_graph effect node/cables are untouched.
+    CHECK(clip.effects == savedEffects);
+    CHECK(clip.transform == savedTransform);
+    CHECK(clip.pre_transform_count == 1);
+    CHECK(clip.pos_x == Catch::Approx(12.5f));
+    CHECK(clip.scale_x == Catch::Approx(140.0f));
+    CHECK(clip.opacity == Catch::Approx(0.65f));
+    CHECK(clip.blend == BlendMode::Add);
+    CHECK(clip.modulation == savedModulation);
+    CHECK(clip.in_point == Catch::Approx(0.5f));
+    CHECK(clip.out_point == Catch::Approx(4.5f));
+    const NodeGraphNode* colorAfter = clip.clip_graph->graph.findNode(9);
+    REQUIRE(colorAfter != nullptr);
+    CHECK(colorAfter->type == "colorize");
+    CHECK(colorAfter->params.value("color", "") == "#FF0000");
+    auto hasCable = [&](uint32_t from, const char* fromPort, uint32_t to, const char* toPort) {
+        for (const NodeGraphCable& c : clip.clip_graph->graph.cables)
+            if (c.from == from && c.from_port == fromPort && c.to == to &&
+                c.to_port == toPort)
+                return true;
+        return false;
+    };
+    CHECK(hasCable(videoId, "out", 9, "in"));
+    CHECK(hasCable(9, "out", outputId, "video"));
+    CHECK(hasCable(audioId, "out", outputId, "audio"));
+    CHECK(hasCable(audioId, "timeline", videoId, "timeline"));
+
+    // Video-only replacement drops the paired audio lane but keeps graph effects.
+    REQUIRE(clipGraphReplaceMediaAsset(clip, "D:/media/Silent.mov", false, 2.0));
+    CHECK(clipGraphVideoFile(clip) == "D:/media/Silent.mov");
+    CHECK(clipGraphAudioNode(*clip.clip_graph) == nullptr);
+    CHECK_FALSE(clipGraphHasAudioLane(clip));
+    CHECK(clipGraphTimelineLinks(clip).empty());
+    CHECK(clip.clip_graph->graph.findNode(9) != nullptr);
+    CHECK(hasCable(videoId, "out", 9, "in"));
+    CHECK(hasCable(9, "out", outputId, "video"));
+    CHECK(clip.effects == savedEffects);
+    CHECK(clip.media_secs.has_value());
+    CHECK(*clip.media_secs == Catch::Approx(2.0));
+
+    // A later AV replacement brings the audio lane back and re-links the timeline cable.
+    REQUIRE(clipGraphReplaceMediaAsset(clip, "D:/media/With Audio.mp4", true, 6.0));
+    const NodeGraphNode* audioBack = clipGraphAudioNode(*clip.clip_graph);
+    REQUIRE(audioBack != nullptr);
+    CHECK(audioBack->params.value("asset", "") == "D:/media/With Audio.mp4");
+    CHECK(clipGraphTimelineLinks(clip).size() == 1);
+    CHECK(hasCable(audioBack->id, "out", outputId, "audio"));
+    CHECK(hasCable(audioBack->id, "timeline", videoId, "timeline"));
+    CHECK(clip.clip_graph->graph.findNode(9) != nullptr);
+    CHECK(clip.effects == savedEffects);
+    CHECK(clip.pos_x == Catch::Approx(12.5f));
+}

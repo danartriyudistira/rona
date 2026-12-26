@@ -353,6 +353,10 @@ private:
                                 const std::string& newPath);
     /// Applies an edit to a converted split-clip graph, syncs the legacy mirror and pushes
     /// the resulting source/media updates. Returns false when the clip is not converted.
+    /// Drops a video/AV file onto an occupied media cell: swaps the media.video +
+    /// media.audio lanes for the new file while leaving clip/graph effects, transform and
+    /// modulation untouched (the cell keeps playing if it was active).
+    bool replaceClipMediaPreservingEffects(int layer, int column, const QString& path);
     bool editConvertedClip(int layer, int column,
                            const std::function<void(rona::core::Clip&)>& change,
                            bool rebuildPanel);

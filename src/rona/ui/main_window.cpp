@@ -157,6 +157,12 @@
 #include <obs.h>
 #endif
 
+#if defined(RONA_HAVE_FFMPEG)
+extern "C" {
+#include <libavformat/avformat.h>
+}
+#endif
+
 namespace rona::ui {
 namespace {
 
@@ -649,6 +655,33 @@ protected:
 private:
     bool dropHover_ = false;
 };
+
+struct DroppedMediaInfo {
+    bool hasAudio = false;
+    double durationSeconds = 0.0;
+};
+
+/// Probes a dropped file's audio stream and duration so a cell replacement can decide
+/// whether the new media keeps an audio lane and what duration metadata to store.
+DroppedMediaInfo probeDroppedMedia(const QString& path) {
+    DroppedMediaInfo info;
+#if defined(RONA_HAVE_FFMPEG)
+    if (path.isEmpty()) return info;
+    AVFormatContext* format = nullptr;
+    if (avformat_open_input(&format, path.toUtf8().constData(), nullptr, nullptr) != 0)
+        return info;
+    if (avformat_find_stream_info(format, nullptr) >= 0) {
+        info.hasAudio =
+            av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+        if (format->duration != AV_NOPTS_VALUE && format->duration > 0)
+            info.durationSeconds = static_cast<double>(format->duration) / AV_TIME_BASE;
+    }
+    avformat_close_input(&format);
+#else
+    (void)path;
+#endif
+    return info;
+}
 
 bool isMediaFile(const QString& path) {
     static const QStringList suffixes = {"mov", "mp4", "m4v", "mkv", "webm",
@@ -19885,48 +19918,64 @@ void MainWindow::syncCodePages() {
     }
 }
 
+bool MainWindow::replaceClipMediaPreservingEffects(int layer, int column, const QString& path) {
+    if (path.isEmpty() || layer < 0 || column < 0) return false;
+    const QString normalized = QDir::fromNativeSeparators(path);
+    const std::string asset = normalized.toStdString();
+    const DroppedMediaInfo info = probeDroppedMedia(normalized);
+    core::Clip replacement;
+    bool wasActive = false;
+    bool ready = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer >= static_cast<int>(comp_.layers.size())) return false;
+        auto& clips = comp_.layers[layer].clips;
+        if (column >= static_cast<int>(clips.size()) || !clips[column]) return false;
+        const core::Clip& old = *clips[column];
+        if (!core::clipCanConvertToNode(old) &&
+            !(old.clip_graph && core::clipHasSplitMediaGraph(old)))
+            return false;
+        replacement = old;
+        // Auto-derived names follow the new file; a custom clip name is kept.
+        std::string oldFile = core::clipGraphVideoFile(old);
+        if (oldFile.empty()) oldFile = core::clipSourceMediaFile(old);
+        const QString oldBase =
+            oldFile.empty() ? QString()
+                            : QFileInfo(QString::fromStdString(oldFile)).completeBaseName();
+        if (!oldBase.isEmpty() && QString::fromStdString(old.name) == oldBase)
+            replacement.name = QFileInfo(normalized).completeBaseName().toStdString();
+        // Only media identity/edit metadata changes; effects, transform, modulation, blend,
+        // opacity, audio mix and every non-media clip_graph node stay exactly as they are.
+        replacement.source = makeVideoClip(normalized).source;
+        replacement.audio_edit = core::ClipAudioEdit{};
+        replacement.cue_points.clear();
+        replacement.media_secs = info.durationSeconds > 0.0
+                                     ? std::optional<double>(info.durationSeconds)
+                                     : std::nullopt;
+        replacement.duration.reset();
+        replacement.playhead = 0.0;
+        if (!core::clipGraphReplaceMediaAsset(replacement, asset, info.hasAudio,
+                                              info.durationSeconds))
+            return false;
+        wasActive = mix_.layers.size() > static_cast<size_t>(layer) &&
+                    render::runtimeActiveInDeck(mix_.layers[layer], comp_.current_deck,
+                                                static_cast<size_t>(column));
+        ready = true;
+    }
+    if (!ready) return false;
+    // placeClipAt assigns a fresh clip id (new thumbnail + fresh decoder state); fire=true
+    // keeps an already-playing cell running with the replacement media.
+    if (!placeClipAt(layer, column, std::move(replacement), wasActive)) return false;
+    applyPreviewSource();
+    setStatusNotice(QStringLiteral("Replaced audio + video (effects kept): %1")
+                        .arg(QFileInfo(normalized).fileName()),
+                    2.5);
+    return true;
+}
+
 void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
     if (paths.isEmpty() || layer < 0 || column < 0) return;
     if (layer >= static_cast<int>(comp_.layers.size())) return;
-
-    // Drop onto a converted split-graph cell edits its media lanes: audio files replace
-    // the media.audio lane, video files replace the media.video lane. Dropping audio on a
-    // legacy media cell converts it first and attaches the audio as a separate lane.
-    if (paths.size() == 1 && isMediaFile(paths.front())) {
-        const QString& path = paths.front();
-        const bool audioFile = isAudioFile(path);
-        bool hasClip = false;
-        bool converted = false;
-        bool canConvert = false;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
-                const auto& clips = comp_.layers[layer].clips;
-                if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column]) {
-                    hasClip = true;
-                    converted = clips[column]->clip_graph &&
-                                core::clipHasSplitMediaGraph(*clips[column]);
-                    canConvert = core::clipCanConvertToNode(*clips[column]);
-                }
-            }
-        }
-        if (hasClip && (converted || (audioFile && canConvert))) {
-            const std::string asset = path.toStdString();
-            const bool ok = editConvertedClip(
-                layer, column,
-                [audioFile, asset](core::Clip& clip) {
-                    if (!clip.clip_graph) core::ensureClipGraph(clip);
-                    core::clipGraphSetMediaAsset(clip, audioFile, asset);
-                },
-                true);
-            if (ok) {
-                setStatusNotice(audioFile ? QStringLiteral("Audio lane updated")
-                                          : QStringLiteral("Video lane updated"),
-                                2.0);
-                return;
-            }
-        }
-    }
 
     int slot = column;
     bool firstFile = true;
@@ -19943,6 +19992,53 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             const auto& clips = comp_.layers[layer].clips;
             while (slot < static_cast<int>(clips.size()) && clips[slot]) ++slot;
             if (slot >= static_cast<int>(clips.size())) break;
+        }
+
+        if (firstFile && media) {
+            const bool audioFile = isAudioFile(path);
+            const QString normalized = QDir::fromNativeSeparators(path);
+            const std::string asset = normalized.toStdString();
+            bool hasClip = false;
+            bool converted = false;
+            bool canConvert = false;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+                    const auto& clips = comp_.layers[layer].clips;
+                    if (slot >= 0 && slot < static_cast<int>(clips.size()) && clips[slot]) {
+                        hasClip = true;
+                        converted = clips[slot]->clip_graph &&
+                                    core::clipHasSplitMediaGraph(*clips[slot]);
+                        canConvert = core::clipCanConvertToNode(*clips[slot]);
+                    }
+                }
+            }
+            if (hasClip && audioFile) {
+                // Audio drop on an existing video cell replaces only the audio lane.
+                if (converted || canConvert) {
+                    const bool ok = editConvertedClip(
+                        layer, slot,
+                        [asset](core::Clip& clip) {
+                            if (!clip.clip_graph) core::ensureClipGraph(clip);
+                            core::clipGraphSetMediaAsset(clip, true, asset);
+                        },
+                        true);
+                    if (ok) {
+                        setStatusNotice(QStringLiteral("Audio lane updated"), 2.0);
+                        firstFile = false;
+                        ++slot;
+                        continue;
+                    }
+                }
+            } else if (hasClip && !audioFile) {
+                // Video/AV drop on an existing video cell: replace audio+video media while
+                // keeping the clip's effects/transform/modulation intact.
+                if (replaceClipMediaPreservingEffects(layer, slot, path)) {
+                    firstFile = false;
+                    ++slot;
+                    continue;
+                }
+            }
         }
 
         if (midiFile) {

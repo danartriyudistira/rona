@@ -540,3 +540,18 @@ Verifikasi di macOS:
   sebelum copy lintas-queue ke Syphon. Sebelumnya: 19/61 frame Syphon hitam dan Composition
   Monitor berkedip gelap; sesudahnya: 241 frame / 0 hitam (60 fps) dan 181 frame / 0 hitam
   pada project AV pengguna.
+
+### Drag video ke cell berisi video (replace audio+video, effect tetap) (26 Des 2026)
+
+- **BUG-27:** `clipGraphReplaceMediaAsset()` mengganti asset, source, durasi,
+  `audio_edit`/`cue_points` pada lane `media.video` + `media.audio` sekaligus, tanpa
+  menyentuh node effect ClipGraph, cable, `clip.effects`, transform, opacity, blend maupun
+  modulasi. File tanpa audio menghapus lane audio pasangan (video free-running); file AV
+  membuat ulang lane audio + timeline cable bila clip sebelumnya video-only.
+- `MainWindow::replaceClipMediaPreservingEffects()` dipakai saat drop video ke cell media
+  terisi: clip id baru (thumbnail/decoder baru), nama otomatis ikut file baru (nama custom
+  dipertahankan), cell aktif langsung diputar dengan media baru. Drop audio-only tetap
+  mengganti lane audio saja.
+- Verifikasi runtime: effect `bloom` + transform + node `colorize` utuh setelah replace;
+  kedua lane menunjuk file baru; audio/Syphon berjalan tanpa frame hitam. Test: 7659
+  assertions / 157 test cases; `ctest` 2/2; `Debug --no-obs`; smoke native lulus.

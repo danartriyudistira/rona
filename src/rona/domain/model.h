@@ -269,6 +269,15 @@ json clipGraphNodeVisualJson(const Clip& clip);
 /// Graph editing commands used by drop targets and Clip Panel cards. They require (or
 /// auto-create via Convert) a split media_graph clip and sync the legacy mirror.
 bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath);
+/// Replace the video + audio media of a split media ClipGraph in place while preserving
+/// every non-media node (visual effects, MIDI, output) and clip property (effects chain,
+/// transform, modulation, blend, opacity, audio mix...). Both the media.video lane and the
+/// paired media.audio lane(s) move to assetPath; a missing audio lane is created when the
+/// new file has audio. When the new file has no audio the old paired audio lane is removed
+/// so the video runs free. Warp/cue metadata from the previous file is cleared and the
+/// probed duration is stored on the lanes. Returns false for non-media clips.
+bool clipGraphReplaceMediaAsset(Clip& clip, const std::string& assetPath, bool hasAudio,
+                                double durationSeconds = 0.0);
 bool clipGraphRemoveMediaLane(Clip& clip, bool audio);
 bool clipGraphSetAudioMuted(Clip& clip, bool muted);
 /// Refreshes the media node params/data from the legacy clip mirror (Clip -> graph).
