@@ -3,12 +3,17 @@
 #include "rona/ui/resolume_theme.h"
 #include "rona/platform/paths.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
 #include <QDir>
+#include <QEvent>
 #include <QFontDatabase>
+#include <QFontMetrics>
 #include <QHash>
 #include <QPalette>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QVariant>
 #include <QWidget>
@@ -339,7 +344,8 @@ QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit {
 QComboBox:hover, QDoubleSpinBox:hover, QSpinBox:hover, QLineEdit:hover { border-color: %12; }
 QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: %12; }
 QComboBox:on { background: %8; border-color: %12; }
-QComboBox QAbstractItemView { background: %6; border: 1px solid %7; selection-background-color: %8; }
+QComboBox QAbstractItemView { background: %6; border: 1px solid %7; selection-background-color: %8; padding: 2px; }
+QComboBox QAbstractItemView::item { padding: 4px 8px; min-height: 18px; }
 QSlider { background: transparent; min-height: 20px; }
 QSlider::groove:horizontal { height: 20px; background: %2; border: none; border-radius: 4px; }
 QSlider::sub-page:horizontal { background: %8; border-radius: 4px; }
@@ -406,6 +412,116 @@ void enableTabular(QFont& font) {
 
 } // namespace
 
+// Qt gives combo popups the same width as the closed combo, which clips long labels in
+// narrow panels (instrument / effect / node dropdowns). Watch every popup view as it is
+// shown and grow it to fit the longest item, capped to the screen width.
+class ComboPopupFitter final : public QObject {
+public:
+    explicit ComboPopupFitter(QObject* parent) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() == QEvent::Polish) {
+            if (auto* combo = qobject_cast<QComboBox*>(watched)) hookTooltip(combo);
+            return false;
+        }
+        if (event->type() != QEvent::Show) return QObject::eventFilter(watched, event);
+        auto* view = qobject_cast<QAbstractItemView*>(watched);
+        if (!view) return false;
+        QComboBox* combo = nullptr;
+        QWidget* popup = view->window();
+        if (popup) {
+            combo = qobject_cast<QComboBox*>(popup->parentWidget());
+            if (!combo && popup->parent())
+                combo = qobject_cast<QComboBox*>(popup->parent()->parent());
+        }
+        if (!combo) combo = qobject_cast<QComboBox*>(view->parentWidget());
+        if (!combo) {
+            // Fallback: locate the owner by matching the view pointer (cheap; only runs
+            // for popup views that are not parented directly to their combo).
+            const QWidgetList widgets = QApplication::allWidgets();
+            for (QWidget* widget : widgets) {
+                auto* candidate = qobject_cast<QComboBox*>(widget);
+                if (candidate && candidate->view() == view) {
+                    combo = candidate;
+                    break;
+                }
+            }
+        }
+        if (combo) fitPopup(view, combo, popup);
+        return false;
+    }
+
+private:
+    // Closed combos in narrow panels can clip the current label; append the full value to
+    // the tooltip so hovering always reveals it without widening fixed layouts.
+    static void hookTooltip(QComboBox* combo) {
+        if (combo->property("_ronaComboTipHooked").toBool()) return;
+        combo->setProperty("_ronaComboTipHooked", true);
+        combo->setProperty("_ronaComboCustomTip", combo->toolTip());
+        auto refresh = [combo] {
+            const QString custom = combo->property("_ronaComboCustomTip").toString();
+            const QString text = combo->currentText();
+            if (text.isEmpty()) combo->setToolTip(custom);
+            else if (custom.isEmpty() || custom == text) combo->setToolTip(text);
+            else combo->setToolTip(custom + QLatin1Char('\n') + text);
+        };
+        QObject::connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), combo,
+                         [refresh](int) { refresh(); });
+        refresh();
+    }
+
+    static void fitPopup(QAbstractItemView* view, QComboBox* combo, QWidget* popup) {
+        QAbstractItemModel* model = view->model();
+        if (!model) return;
+        const int rows = std::min(model->rowCount(view->rootIndex()), 4000);
+        int widest = 0;
+        bool hasIcon = false;
+        for (int row = 0; row < rows; ++row) {
+            const QModelIndex index = model->index(row, combo->modelColumn(), view->rootIndex());
+            if (!index.isValid()) continue;
+            const QString text = model->data(index, Qt::DisplayRole).toString();
+            QFont font = view->font();
+            const QVariant fontValue = model->data(index, Qt::FontRole);
+            if (fontValue.isValid() && fontValue.canConvert<QFont>()) {
+                const QFont itemFont = fontValue.value<QFont>();
+                if (!itemFont.family().isEmpty()) font = itemFont;
+            }
+            const QFontMetrics metrics(font);
+            int lineWidth = 0;
+            if (text.contains(QLatin1Char('\n'))) {
+                for (const QString& line : text.split(QLatin1Char('\n')))
+                    lineWidth = std::max(lineWidth, metrics.horizontalAdvance(line));
+            } else {
+                lineWidth = metrics.horizontalAdvance(text);
+            }
+            widest = std::max(widest, lineWidth);
+            const QVariant decoration = model->data(index, Qt::DecorationRole);
+            if (decoration.isValid() && !decoration.isNull()) hasIcon = true;
+        }
+        int desired = std::max(combo->width(), widest + 44 + (hasIcon ? 22 : 0));
+        if (rows > std::max(1, combo->maxVisibleItems())) desired += 14; // scrollbar
+        if (QScreen* screen = view->screen())
+            desired = std::min(desired, std::max(180, screen->availableGeometry().width() - 24));
+        if (desired <= 0) return;
+        view->setMinimumWidth(desired);
+        if (popup && popup != combo->window()) {
+            popup->setMinimumWidth(desired);
+            if (popup->width() < desired)
+                popup->resize(desired, std::max(popup->height(), view->sizeHint().height()));
+        }
+    }
+};
+
+class ComboPopupFitterInstaller {
+public:
+    static void install(QApplication& app) {
+        if (app.property("_ronaComboPopupFitterInstalled").toBool()) return;
+        app.installEventFilter(new ComboPopupFitter(&app));
+        app.setProperty("_ronaComboPopupFitterInstalled", true);
+    }
+};
+
 const std::vector<ThemeInfo>& availableThemes() {
     static const std::vector<ThemeInfo> list = [] {
         std::vector<ThemeInfo> out;
@@ -450,6 +566,7 @@ void applyTheme(QApplication& app, const QString& themeId) {
     const ThemePalette& p = findPalette(themeId);
     g_activeTheme = &p;
     syncResolumeTokens(p);
+    ComboPopupFitterInstaller::install(app);
     app.setStyleSheet(buildStyleSheet(p));
 }
 
