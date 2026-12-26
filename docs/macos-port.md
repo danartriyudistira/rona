@@ -10,7 +10,7 @@ scripts after pointing `OBS_ARCH=Intel` when bootstrapping OBS, but are untested
 ./scripts/bootstrap-macos.sh     # once: Qt 6 via aqt, OBS dmg + headers, DSP deps, ffmpeg
 ./scripts/build-macos.sh Debug   # build/bin/rona + build/bin/rona-tests
 ./scripts/test-macos.sh          # Catch2 unit tests
-RONA_CACHE_DIR="$PWD/cache" ./build/bin/rona [project.rona]   # dev run with cache/ inside the repo
+./run-rona.command [project.rona]  # dev run (build/bin/rona + cache/ inside the repo; bukan dist/Rona.app)
 ./scripts/package-macos.sh       # dist/Rona.app (universal self-contained bundle)
 ```
 
@@ -463,3 +463,17 @@ Verifikasi di macOS:
 - Residual: `NodeVideoFeed` free-running belum menerapkan trim/speed/direction/play_mode
   node; `direction=random_direction` lane engine diperlakukan forward; QA visual manual
   drag/drop Node Editor belum disimulasikan.
+
+
+### Launcher pengembangan macOS (`run-rona.command`)
+
+- File `run-rona.command` di root project adalah padanan `run-rona.cmd` di Windows:
+  double-click di Finder (atau `./run-rona.command [project.rona]` dari Terminal).
+- Selalu menjalankan **build pengembangan** `build/bin/rona` (atau `$RONA_BUILD_DIR/bin/rona`)
+  dengan `RONA_CACHE_DIR=<root>/cache`, bukan `dist/Rona.app` hasil packaging, sehingga
+  tidak salah menjalankan build.
+- Jika `build/bin/rona` belum ada, launcher menampilkan instruksi
+  `./scripts/build-macos.sh Debug` dan menunggu sebelum menutup Terminal. Jika app berhenti
+  saat startup, 20 baris terakhir `cache/launch.log` ditampilkan.
+- App dijalankan detached (`nohup ... &`) seperti `start ""` di Windows, dengan
+  stdout/stderr ke `cache/launch.log`; jendela Terminal boleh ditutup tanpa mematikan app.

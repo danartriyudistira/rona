@@ -179,7 +179,7 @@ See `docs/macos-port.md`. Short version:
 ./scripts/bootstrap-macos.sh     # once: Qt 6, OBS frameworks/plugins, DSP deps, ffmpeg
 ./scripts/build-macos.sh Debug   # build/bin/rona
 ./scripts/test-macos.sh          # Catch2 unit tests
-RONA_CACHE_DIR="$PWD/cache" ./build/bin/rona [project.rona]   # dev run
+./run-rona.command [project.rona]  # dev run: build/bin/rona + cache/ dalam project
 ./scripts/package-macos.sh       # dist/Rona.app
 ```
 

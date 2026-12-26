@@ -16,8 +16,10 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 ## Menjalankan
 
 - **Rilis portable:** ekstrak folder RONA, lalu jalankan `rona.exe`.
-- **Dari source:** lihat bagian Build di `README.md` (`scripts/build.ps1`), lalu jalankan
-  `run-rona.cmd` atau `build\bin\64bit\rona.exe`.
+- **Dari source:** lihat bagian Build di `README.md` (`scripts/build.ps1` untuk Windows,
+  `scripts/build-macos.sh Debug` untuk macOS), lalu jalankan `run-rona.cmd` /
+  `build\bin\64bit\rona.exe` di Windows, atau double-click `run-rona.command`
+  (menjalankan `build/bin/rona` dengan cache `./cache`) di macOS.
 - Saat pertama kali membuka, RONA menampilkan splash screen dan memeriksa update dari
   GitHub. Jika tidak ada koneksi, aplikasi tetap bisa dipakai.
 
