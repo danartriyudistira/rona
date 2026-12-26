@@ -530,3 +530,13 @@ Verifikasi di macOS:
 - Verifikasi: `RONA_DOCK_FLOAT=program` runtime fit log sinkron dengan ukuran swap chain;
   7607 assertions / 156 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`;
   smoke native lulus.
+
+### Composition Monitor berkedip & Syphon frame hitam (26 Des 2026)
+
+- **BUG-26:** `renderCanvas()` tidak lagi memanggil `SpoutSender::send()` (yang melakukan
+  `gs_flush()`) di tengah draw callback monitor; publikasi Syphon dilakukan setelah sprite
+  monitor di-encode (`drawCompositionFrame` / `compositionRender`) dan dideduplikasi per
+  frame. `SpoutSender::send` macOS menambahkan sinkronisasi 2×2 region copy + stage readback
+  sebelum copy lintas-queue ke Syphon. Sebelumnya: 19/61 frame Syphon hitam dan Composition
+  Monitor berkedip gelap; sesudahnya: 241 frame / 0 hitam (60 fps) dan 181 frame / 0 hitam
+  pada project AV pengguna.

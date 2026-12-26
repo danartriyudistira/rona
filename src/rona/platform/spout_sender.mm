@@ -164,6 +164,22 @@ bool SpoutSender::send(gs_texture_t* texture, int width, int height) {
     // we hand to Syphon contains this frame (not uninitialised GPU memory on the first
     // publish, which showed as magenta while idle).
     gs_flush();
+    // gs_flush only submits the OBS command buffer; the GPU may still be rendering into the
+    // canvas texture when Syphon's own MTLCommandQueue copies it, which showed as random
+    // black frames in Syphon clients. Force completion of the OBS queue with a tiny 2x2
+    // region copy + synchronous stage readback before publishing on the separate queue.
+    static gs_texture_t* syncTex = nullptr;
+    static gs_stagesurf_t* syncStage = nullptr;
+    if (!syncTex) syncTex = gs_texture_create(2, 2, GS_RGBA, 1, nullptr, GS_RENDER_TARGET);
+    if (!syncStage) syncStage = gs_stagesurface_create(2, 2, GS_RGBA);
+    if (syncTex && syncStage) {
+        gs_copy_texture_region(syncTex, 0, 0, texture, 0, 0, 1, 1);
+        gs_stage_texture(syncStage, syncTex);
+        uint8_t* syncPixels = nullptr;
+        uint32_t syncLinesize = 0;
+        if (gs_stagesurface_map(syncStage, &syncPixels, &syncLinesize))
+            gs_stagesurface_unmap(syncStage);
+    }
     id<MTLCommandBuffer> commandBuffer = [impl_->queue commandBuffer];
     if (!commandBuffer) {
         lastError_ = "Syphon could not create a Metal command buffer";

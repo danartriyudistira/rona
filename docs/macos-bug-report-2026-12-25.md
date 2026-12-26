@@ -51,6 +51,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-23 | Setelah kabel timeline dilepas, video tetap membeku: `NodeVideoFeed` tidak pernah keluar dari mode target, dan `effectiveSourceKey`/`clipUsesNativeMediaVideo` belum mengikuti status kabel sehingga source cache tidak berganti ke free-running | Tinggi (video freeze setelah unlink) | **Diperbaiki** |
 | BUG-24 | Lebar panel Preview/Composition Monitor ikut melebar mengikuti panjang nama file/clip yang tampil di footer Preview | Sedang (layout monitor) | **Diperbaiki** |
 | BUG-25 | Glitch/kedip satu frame saat monitor di-resize/di-dock: draw callback mencampur ukuran widget terbaru dengan ukuran swap chain lama; `restartDisplay()` selalu menghancurkan & membuat ulang display | Sedang (flicker/glitch monitor) | **Diperbaiki** |
+| BUG-26 | Composition Monitor berkedip gelap sesekali (dan Syphon client menerima frame hitam acak): publikasi Syphon memanggil `gs_flush()` di tengah draw callback monitor (`renderCanvas`), memecah command buffer display sebelum sprite monitor digambar; copy Syphon di queue terpisah juga tidak menunggu render OBS selesai | Tinggi (flicker Composition Monitor + Syphon) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -559,3 +560,27 @@ file** yang ditampilkan di footer.
   menunjukkan region fit mengikuti ukuran swap chain baru (526x120 → 526x218 → 676x294),
   output Syphon tetap hidup, tanpa crash; test **7607 assertions / 156 test cases**;
   `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+
+## Pass 12 — Composition Monitor berkedip & Syphon frame hitam (26 Des 2026, `1fbed8e`)
+
+Laporan pengguna: layout sudah lebih baik, tetapi Composition Monitor berkedip.
+
+- **BUG-26 (kedip gelap Composition Monitor + Syphon black frames):**
+  - `renderCanvas()` memanggil `platform::SpoutSender::instance().send()` di akhir render
+    kanvas. `SpoutSender::send` memanggil `gs_flush()` untuk memastikan tekstur siap, padahal
+    `renderCanvas` dipanggil dari dalam draw callback monitor: flush memecah command buffer
+    display (clear + render kanvas di buffer A, sprite monitor di buffer B) sehingga blit
+    swap chain (CVDisplayLink) bisa menyalin render target sebelum sprite tergambar → monitor
+    menampilkan frame gelap sekejap. Hanya Composition Monitor yang selalu memanggil
+    `renderCanvas` tiap frame, jadi hanya monitor itu yang berkedip.
+  - Copy Syphon memakai `MTLCommandQueue` terpisah tanpa sinkronisasi dengan queue OBS;
+    pengukuran client Syphon kontinu menemukan **19 dari 61 frame hitam**.
+  - Diperbaiki: publikasi dipindah ke setelah sprite monitor selesai di-encode
+    (`drawCompositionFrame` / `compositionRender`), dideduplikasi per video frame; di
+    `SpoutSender::send` (macOS) ditambahkan sinkronisasi ringan 2×2 region copy +
+    synchronous stage readback sebelum publish sehingga queue OBS sudah selesai.
+  - Verifikasi: client Syphon kontinu 4 dtk → **241 frame, 0 hitam**, ~60 fps; project AV
+    pengguna 3 dtk → **181 frame, 0 hitam**, 73 hash frame berbeda; log tanpa error
+    `device_copy_texture_region`; test 7607 assertions / 156 test cases; `ctest` 2/2; build
+    Debug/Release/`Debug --no-obs`; smoke native lulus.

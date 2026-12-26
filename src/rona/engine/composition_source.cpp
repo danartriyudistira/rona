@@ -3088,8 +3088,12 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
         }
         ctx->canvasIdleCached = plainEmpty;
     }
-    if (texture)
-        platform::SpoutSender::instance().send(texture, canvasW, canvasH);
+    // Syphon publishing is intentionally NOT done here: this function runs from inside a
+    // monitor's display draw callback, and SpoutSender flushes the graphics command buffer
+    // before copying the texture. Flushing mid-frame splits the display render (clear/canvas
+    // in one command buffer, the monitor sprite in the next) which made the Composition
+    // Monitor flash dark frames. Publish after the sprite draw instead (see
+    // publishCompositionToSyphon below).
     return texture;
 }
 
@@ -3775,6 +3779,19 @@ void compositionUpdate(void* data, obs_data_t* settings) {
 
 void compositionTick(void* data, float seconds) { static_cast<CompositionStub*>(data)->time += seconds; }
 
+/// Publishes the freshly composed live canvas to Syphon once per video frame, after the
+/// monitor has finished encoding its presentation draw. SpoutSender flushes the graphics
+/// queue before handing the texture to Syphon; doing that after all display draws are
+/// encoded keeps the display swap-chain fence ordered behind the complete frame.
+void publishCompositionToSyphon(gs_texture_t* texture, int width, int height) {
+    if (!texture || width <= 0 || height <= 0) return;
+    static uint64_t lastPublishedFrame = 0;
+    const uint64_t frame = obs_get_video_frame_time();
+    if (frame != 0 && frame == lastPublishedFrame) return;
+    lastPublishedFrame = frame;
+    platform::SpoutSender::instance().send(texture, width, height);
+}
+
 void compositionRender(void* data, gs_effect_t* effect) {
     (void)effect;
     auto* ctx = static_cast<CompositionStub*>(data);
@@ -3806,6 +3823,8 @@ void compositionRender(void* data, gs_effect_t* effect) {
             gs_draw_sprite(texture, 0, static_cast<uint32_t>(ctx->compW),
                            static_cast<uint32_t>(ctx->compH));
         gs_projection_pop();
+        publishCompositionToSyphon(texture, static_cast<int>(ctx->compW),
+                                   static_cast<int>(ctx->compH));
         return;
     }
 
@@ -3943,6 +3962,9 @@ bool drawCompositionFrame(const core::FitRegion& region, int viewW, int viewH,
     gs_matrix_pop();
     gs_projection_pop();
     gs_enable_framebuffer_srgb(previousSrgb);
+    if (kind == CanvasKind::Composition)
+        publishCompositionToSyphon(texture, static_cast<int>(gs_texture_get_width(texture)),
+                                   static_cast<int>(gs_texture_get_height(texture)));
     return true;
 #else
     (void)region;
