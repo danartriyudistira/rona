@@ -197,7 +197,6 @@ private:
     void refreshDockHeaders();
     bool clipPanelVisible() const;
     void clearAllLayers();
-    void applyColumnLocked(int column);
     void cancelQueuesLocked();
     bool placeClip(core::Clip clip);
     bool placeClipAt(int layer, int column, core::Clip clip, bool fire = false);
@@ -241,7 +240,6 @@ private:
     void customClipThumbnail(int layer, int column);
     void setClipThumbnailImage(uint64_t clipId, const QImage& image);
     void resetClipSpeed(int layer, int column);
-    void advanceAutopilotLocked(size_t layer, const core::Clip& clip);
     void applyTriggerLocked(int layer, int column);
     void handleEndedLocked(size_t layer, uint64_t clipId);
     void showClipMenu(int layer, int column, const QPoint& globalPos);
@@ -754,7 +752,6 @@ private:
     };
     std::unordered_map<uint64_t, NativeAudioCache> nativeAudioCache_;
     std::optional<core::Clip> clipboard_;
-    std::unordered_map<int, std::vector<size_t>> autopilotBags_;
     double lastTransportTick_ = 0.0;
     double lastUiModulationUpdate_ = -1.0;
     int trimSnapToken_ = 0;

@@ -5984,8 +5984,6 @@ void MainWindow::moveClip(int fromLayer, int fromColumn, int toLayer, int toColu
             errorColumn_[fromLayer].reset();
         if (errorColumn_.size() > static_cast<size_t>(toLayer))
             errorColumn_[toLayer].reset();
-        autopilotBags_.erase(fromLayer);
-        autopilotBags_.erase(toLayer);
 
         std::swap(fromClips[fromColumn], toClips[toColumn]);
 
@@ -6100,8 +6098,6 @@ void MainWindow::swapLayers(int fromLayer, int toLayer) {
         if (errorColumn_.size() < comp_.layers.size())
             errorColumn_.resize(comp_.layers.size(), std::nullopt);
         std::swap(errorColumn_[fromLayer], errorColumn_[toLayer]);
-        autopilotBags_.erase(fromLayer);
-        autopilotBags_.erase(toLayer);
 
         if (selectedLayer_ == fromLayer)
             selectedLayer_ = toLayer;
@@ -7166,41 +7162,6 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
     publishSchedulerQueueLocked();
 }
 
-void MainWindow::applyColumnLocked(int column) {
-    if (column < 0) return;
-    for (size_t l = 0; l < comp_.layers.size(); ++l) {
-        if (mix_.layers.size() <= l) mix_.layers.resize(l + 1);
-        auto& rt = mix_.layers[l];
-        const auto& clips = comp_.layers[l].clips;
-        if (comp_.layers[l].ignore_column == 1) {
-            rt.queued.reset();
-            rt.queuedClear = false;
-            continue;
-        }
-        if (column < static_cast<int>(clips.size()) && clips[column]) {
-            // Layer "Never Ignore" overrides the clip's own ignore flag.
-            if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
-                                            clips[column]->ignore_column))
-                continue;
-            rt.active = static_cast<size_t>(column);
-            rt.active_deck = comp_.current_deck;
-            rt.clip_id = clips[column]->id;
-            rt.instance_key = core::sessionClipInstanceKey(rt.clip_id);
-            rt.generation++;
-            rt.active_since = time_;
-        } else {
-            rt.active.reset();
-            rt.active_deck = render::kNoActiveDeck;
-            rt.clip_id = 0;
-            rt.generation++;
-        }
-        rt.queued.reset();
-        rt.queuedClear = false;
-        if (l < errorColumn_.size()) errorColumn_[l].reset();
-    }
-    mix_.activeColumn = column;
-    mix_.queuedColumn = -1;
-}
 
 void MainWindow::cancelQueuesLocked() {
     for (auto& rt : mix_.layers) {
@@ -12169,7 +12130,6 @@ void MainWindow::resetProject() {
         projectPath_.clear();
         ++proxyToken_;
         transportRuntime_.clear();
-        autopilotBags_.clear();
         clipboard_.reset();
         render::clearProxies();
         render::AudioEngine::instance().clearCache();
@@ -12377,7 +12337,6 @@ void MainWindow::openProjectPath(const QString& path) {
 
     ++proxyToken_;
     transportRuntime_.clear();
-    autopilotBags_.clear();
     clipboard_.reset();
     render::clearProxies();
     render::AudioEngine::instance().clearCache();
@@ -18977,79 +18936,6 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     QMainWindow::keyPressEvent(event);
 }
 
-void MainWindow::advanceAutopilotLocked(size_t layer, const core::Clip& clip) {
-    if (clip.autopilot == core::Autopilot::Off) return;
-    auto& rt = mix_.layers[layer];
-    if (!rt.active) return;
-    const auto& clips = comp_.layers[layer].clips;
-    std::vector<size_t> occupied;
-    occupied.reserve(clips.size());
-    for (size_t i = 0; i < clips.size(); ++i)
-        if (clips[i]) occupied.push_back(i);
-    if (occupied.empty()) return;
-
-    std::optional<size_t> target;
-    if (clip.autopilot == core::Autopilot::Random) {
-        if (clip.autopilot_random == core::AutopilotRandom::Other) {
-            std::vector<size_t> candidates;
-            for (size_t i : occupied)
-                if (i != *rt.active) candidates.push_back(i);
-            if (candidates.empty()) candidates = occupied;
-            target = candidates[static_cast<size_t>(std::rand()) % candidates.size()];
-        } else if (clip.autopilot_random == core::AutopilotRandom::Bag) {
-            auto& bag = autopilotBags_[static_cast<int>(layer)];
-            bag.erase(std::remove(bag.begin(), bag.end(), *rt.active), bag.end());
-            if (bag.empty()) bag = occupied;
-            if (!bag.empty()) {
-                const size_t pick = static_cast<size_t>(std::rand()) % bag.size();
-                target = bag[pick];
-                bag.erase(bag.begin() + static_cast<std::ptrdiff_t>(pick));
-            }
-        } else {
-            target = occupied[static_cast<size_t>(std::rand()) % occupied.size()];
-        }
-    } else {
-        std::vector<bool> has;
-        has.reserve(clips.size());
-        for (const auto& c : clips) has.push_back(static_cast<bool>(c));
-        if (!clip.autopilot_loop &&
-            (clip.autopilot == core::Autopilot::Next ||
-             clip.autopilot == core::Autopilot::Previous)) {
-            if (clip.autopilot == core::Autopilot::Next) {
-                for (size_t i : occupied)
-                    if (i > *rt.active) {
-                        target = i;
-                        break;
-                    }
-            } else {
-                for (size_t i : occupied)
-                    if (i < *rt.active) target = i;
-            }
-        } else {
-            const double r = static_cast<double>(std::rand() % 1000) / 1000.0;
-            target = core::autopilot_column(has, *rt.active, clip.autopilot, r);
-            if (!target && clip.autopilot_loop) {
-                if (clip.autopilot == core::Autopilot::First) target = occupied.back();
-                else if (clip.autopilot == core::Autopilot::Last) target = occupied.front();
-            }
-        }
-    }
-    if (target && (*target >= clips.size() || !clips[*target])) target.reset();
-    if (!target) {
-        rt.active_since = time_;
-        return;
-    }
-
-    rt.active = *target;
-    rt.active_deck = comp_.current_deck;
-    rt.clip_id = clips[*target] ? clips[*target]->id : 0;
-    rt.instance_key = core::sessionClipInstanceKey(rt.clip_id);
-    rt.generation++;
-    rt.active_since = time_;
-    rt.queued.reset();
-    rt.queuedClear = false;
-    if (layer < errorColumn_.size()) errorColumn_[layer].reset();
-}
 
 void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
     if (layer >= mix_.layers.size() || layer >= comp_.layers.size()) return;
