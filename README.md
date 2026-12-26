@@ -151,7 +151,7 @@ Detail visi, model data, milestone, dan gate v0.2.0:
 ## Build dari source
 
 Kebutuhan: Windows 10/11 x64, Visual Studio 2022 Build Tools (MSVC), CMake ≥ 3.24, Ninja,
-Python (untuk bootstrap Qt) atau Qt 6.8.x yang sudah terpasang.
+Python (untuk bootstrap Qt 6.11.1 via `scripts/bootstrap-qt.ps1`) atau Qt 6.11.1 yang sudah terpasang.
 
 ```powershell
 .\scripts\bootstrap-audio.ps1

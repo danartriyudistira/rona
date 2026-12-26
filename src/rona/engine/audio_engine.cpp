@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "rona/domain/audio_idle.h"
 #include "rona/domain/transport_clock.h"
 #include "media/audio_pcm.h"
 #include "media/audio_stretch.h"
@@ -899,20 +900,20 @@ private:
             // mixing, FFT and obs_source_output_audio; libobs simply outputs silence on the
             // bus. Keep the bus-health timestamp fresh if it has ever consumed audio so the
             // native-playback fallback does not trip after a long idle period.
-            bool engineIdle = (!scene || scene->clips.empty()) &&
-                              !layerSynth_.needsRender() &&
-                              !asioActive_.load(std::memory_order_acquire) &&
-                              !metronomeEnabled_.load(std::memory_order_relaxed) &&
-                              testToneSamples_.load(std::memory_order_relaxed) == 0 &&
-                              !nodeGraphPending_.load(std::memory_order_acquire);
-            if (engineIdle) {
-                for (const auto& slot : nodeProducers_) {
-                    if (slot.load(std::memory_order_acquire)) {
-                        engineIdle = false;
-                        break;
-                    }
+            core::AudioIdleInputs idleInputs;
+            idleInputs.sceneHasClips = scene && !scene->clips.empty();
+            idleInputs.layerSynthNeedsRender = layerSynth_.needsRender();
+            idleInputs.asioActive = asioActive_.load(std::memory_order_acquire);
+            idleInputs.metronomeEnabled = metronomeEnabled_.load(std::memory_order_relaxed);
+            idleInputs.testTonePending = testToneSamples_.load(std::memory_order_relaxed) != 0;
+            idleInputs.nodeGraphPending = nodeGraphPending_.load(std::memory_order_acquire);
+            for (const auto& slot : nodeProducers_) {
+                if (slot.load(std::memory_order_acquire)) {
+                    idleInputs.anyNodeProducer = true;
+                    break;
                 }
             }
+            const bool engineIdle = core::shouldSkipAudioBlock(idleInputs);
             if (engineIdle) {
                 // Let visual spectrum analyzers decay to the floor while the engine is idle.
                 media::SpectrumTap::instance().pushSilence(frames);

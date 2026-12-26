@@ -587,6 +587,9 @@ inline int directAudioOutputPair(size_t output) {
 }
 
 struct Layer {
+    /// Stable layer identity for Timeline/Placement references (added additively; assigned
+    /// in memory by ensureLayerIds for now, serialized when format v3 is enabled).
+    uint64_t id = 0;
     std::string name;
     float opacity = 1.0f; ///< V: video opacity
     BlendMode blend = BlendMode::Normal;

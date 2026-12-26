@@ -276,3 +276,30 @@ G6 [ ] G6.1 test reproduksi  [ ] G6.2 refactor compositor  [ ] G6.3 (C) group ef
    [ ] G6.4 cek performa
 G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 dokumentasi
 ```
+
+
+---
+
+## Status implementasi Sprint 1 (26 Des 2026)
+
+- **G1.2:** `scripts/bootstrap-qt.ps1` default + `.github/workflows/ci.yml` job
+  `windows-core` memakai Qt **6.11.1**; `scripts/test-macos.sh` memakai Qt tertinggi
+  (tail -1). Job `windows-app` OBS-ON + smoke ditambahkan di CI.
+- **G1.3/G1.4:** `windows-core` menjalankan `rona-tests` + `ctest`; workflow macOS siap di
+  `scripts/ci-macos-workflow.yml` (salin ke `.github/workflows/ci-macos.yml` butuh token
+  ber-scope `workflow` atau commit via UI).
+- **G4.1/G2.1/G3.1:** kontrak dikunci di `docs/arrangement-mode.md`.
+- **G3.2:** `src/rona/domain/clip_index.{h,cpp}` (`ClipIndex`, `ClipRef`,
+  `ensureLayerIds`; `Layer::id` additive) + test di `tests/foundation_test.cpp`.
+- **G4.6:** `cmake/check_framework_boundaries.cmake` memeriksa `src/syntetika/**` dan
+  `src/rona/domain/**`; CTest `framework-boundaries`.
+- **G2.2:** `src/syntetika/core/transport_scheduler.h` (dedupe, offset sampel, catch-up,
+  pause, cancel, shift) + test.
+- **G4.2/G4.4:** kerangka `src/rona/domain/session_controller.{h,cpp}` + test manual,
+  quantise beat/bar, empty column, toggle, stop/stop-all, ended/error, pause, override
+  hook, `scheduleAt`.
+- **G5.1/G5.2:** `src/rona/domain/audio_idle.h` (`shouldSkipAudioBlock`) dipakai
+  `audio_engine.cpp`; test regresi `layerSynthNeedsRender` (`f6dfa05`).
+- **Sisa sprint 2:** G4.3 wiring `tick()` ke `SessionController`, G2.3-G2.4 integrasi
+  scheduler ke audio callback, G3.3-G3.4 `InstanceKey` + delete guard, G5.3-G5.4, G6, G7
+  smoke playback CI, lalu M1 v0.3.

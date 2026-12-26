@@ -162,3 +162,23 @@ perubahan pada `MainWindow::tick()`.
 [ ] G2.2 TransportScheduler murni + unit test
 [ ] Review + update checklist roadmap + handoff sprint 2
 ```
+
+
+---
+
+## Status Sprint 1 (26 Des 2026)
+
+- [x] G1.2 bootstrap Qt Windows + CI core Qt 6.11.1 + README
+- [x] G1.3 windows-core: target rona-tests + ctest (sudah ada; Qt diperbarui)
+- [ ] G1.4 macOS workflow di `.github/workflows/` — siap di `scripts/ci-macos-workflow.yml`; push butuh token scope `workflow`
+- [x] G1.5 windows-app OBS-ON + smoke ditambahkan di CI (verifikasi runner menyusul)
+- [x] G5.1 daftar kondisi idle (`docs/arrangement-mode.md` §5)
+- [x] G5.2 `shouldSkipAudioBlock` + test regresi `f6dfa05`
+- [x] G4.1 peta tanggung jawab `tick()` (`docs/arrangement-mode.md` §4)
+- [x] G2.1 kontrak scheduler (`docs/arrangement-mode.md` §3)
+- [x] G3.1 kontrak identitas + format v3 (`docs/arrangement-mode.md` §2)
+- [x] G3.2 `ClipIndex` + `ensureLayerIds` + test
+- [x] G4.6 boundary check `src/rona/domain`
+- [x] G4.2/G4.4 kerangka `SessionController` + unit test
+- [x] G2.2 `TransportScheduler` murni + unit test
+- [ ] G4.3/G2.3-G2.4 wiring `tick()` dan scheduler audio (sprint 2)

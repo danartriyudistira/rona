@@ -393,6 +393,8 @@ add_library(rona-core STATIC
     src/nodes/modules/utility/utility_nodes.cpp
     src/nodes/modules/midi/midi_nodes.cpp
     src/rona/domain/playback.cpp
+    src/rona/domain/clip_index.cpp
+    src/rona/domain/session_controller.cpp
     src/rona/project/project.cpp
     src/rona/domain/transform.cpp
     vendor/miniz/miniz.c
@@ -412,6 +414,7 @@ set(RONA_TEST_SOURCES
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
     tests/clip_graph_test.cpp
+    tests/foundation_test.cpp
 )
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     list(APPEND RONA_TEST_SOURCES tests/engine3d_test.cpp)
