@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,10 @@ struct SessionCellInfo {
     PlayMode playMode = PlayMode::Loop;
     PlayModeAway playModeAway = PlayModeAway::Restart;
     Autopilot autopilot = Autopilot::Off;
+    AutopilotDuration autopilotDurationType = AutopilotDuration::OnEnd;
+    double autopilotDuration = 0.0;
+    AutopilotRandom autopilotRandom = AutopilotRandom::Any;
+    bool autopilotLoop = false;
 };
 
 /// Per-layer configuration known to the headless controller.
@@ -42,6 +47,12 @@ struct SessionLayerState {
     /// false for column launches (always apply the column).
     bool queuedTrigger = false;
     bool error = false;
+    /// Wall-clock and beat timestamps of the last activation (autopilot Beats/Seconds).
+    double activeSinceSeconds = 0.0;
+    double activeSinceBeat = 0.0;
+    /// False when the active clip belongs to a deck that is not currently visible; the
+    /// host uses this to leave that clip looping untouched instead of autopiloting.
+    bool autopilotAllowed = true;
 };
 
 enum class SessionEventType {
@@ -63,6 +74,9 @@ struct SessionEvent {
     /// True when the event came from a column launch (UI preview does not follow columns).
     bool fromColumn = false;
 };
+
+/// Boundary command kinds mirrored from the transport scheduler (G2.4).
+enum class SessionBoundaryKind { Launch, LaunchColumn, Stop, Clear, Seek };
 
 enum class SessionCommandKind {
     LaunchColumn,
@@ -97,6 +111,14 @@ public:
     double beatsPerBar() const { return beatsPerBar_; }
     void setTransportPaused(bool paused) { transportPaused_ = paused; }
     bool transportPaused() const { return transportPaused_; }
+    /// When true (G2.4), queued Session boundaries are executed externally by the audio
+    /// engine scheduler through `applyTransportEvent`; `advance` no longer fires them from
+    /// the UI beat. When false (audio engine unavailable), `advance` keeps the wall-clock
+    /// fallback boundary check.
+    void setExternalBoundaryExecution(bool external) { externalBoundary_ = external; }
+    bool externalBoundaryExecution() const { return externalBoundary_; }
+    /// Deterministic seed for autopilot Random/Bag picks (tests); default is fixed too.
+    void setRandomSeed(uint32_t seed) { rng_.seed(seed); }
 
     // --- Commands (UI / Timeline / MCP call these) -------------------------
     void launchColumn(int column, double nowBeat);
@@ -107,7 +129,13 @@ public:
     void stopLayer(int layer);
 
     // --- Runtime notifications / Timeline hook -----------------------------
-    void notifyEnded(int layer, uint64_t clipId, double nowBeat);
+    void notifyEnded(int layer, uint64_t clipId, double nowBeat, double nowSeconds = -1.0);
+    /// G2.3/G2.4: executes a boundary event fired by the audio engine scheduler at its
+    /// exact beat. Returns true when the layer had a matching queued action and it ran.
+    bool applyTransportEvent(SessionBoundaryKind kind, int layer, int target, double atBeat,
+                             double nowSeconds = -1.0);
+    /// G4.3: autopilot walk (OnEnd or Beats/Seconds duration) owned by the controller.
+    void advanceAutopilot(int layer, double nowBeat, double nowSeconds = -1.0);
     void notifyError(int layer, uint64_t clipId, const std::string& message, double nowBeat);
     /// Timeline override hook: force a layer to play a placement's clip immediately,
     /// bypassing Session queues for that layer. Session manual launch remains authoritative
@@ -117,7 +145,7 @@ public:
     // --- Time advance -------------------------------------------------------
     /// Processes scheduled commands and queued boundaries due at `nowBeat`, then returns
     /// all events emitted since the previous advance (also drains queued command events).
-    std::vector<SessionEvent> advance(double nowBeat);
+    std::vector<SessionEvent> advance(double nowBeat, double nowSeconds = -1.0);
 
     const SessionLayerState& layerState(int layer) const;
     /// Imports host runtime state before a command/advance (used by the v0.2 bridge in
@@ -137,6 +165,7 @@ private:
     void applyTriggerNow(int layer, int column, double beat);
     void cancelAllQueues();
     void updateQueuedColumnIndicator();
+    double random01();
 
     std::vector<SessionLayerConfig> layers_;
     std::vector<SessionLayerState> states_;
@@ -146,8 +175,12 @@ private:
     LaunchQuantise quantise_ = LaunchQuantise::Off;
     double beatsPerBar_ = 4.0;
     bool transportPaused_ = false;
+    bool externalBoundary_ = false;
     int activeColumn_ = -1;
     int queuedColumn_ = -1;
+    double nowSeconds_ = 0.0;
+    std::mt19937 rng_{0x524F4E41u};
+    std::vector<std::vector<int>> autopilotBags_;
 };
 
 } // namespace rona::core

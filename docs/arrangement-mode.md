@@ -227,3 +227,39 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
   arah, skala master/axis, migrasi v4→v5, migrasi graph `rona_nodes`, adopsi transform,
   normalisasi schema lama, migrasi modulasi, pin default + unpin persisten) +
   `tests/core_model_test.cpp`. Total **7969 assertions / 173 test cases**; `ctest` 2/2.
+
+
+## 9. Kemajuan Gate v0.2 (G2.3–G2.4, G4.3, G3.4, G7) — 26 Des
+
+- **G2.2 realtime:** `TransportScheduler::collectDueInto` (tanpa alokasi, kapasitas terbatas;
+  sisa due tetap di antrean) + test kesetaraan dengan `collectDue`.
+- **G2.3/G2.4:** `AudioEngine` memiliki antrean `TransportScheduler` sendiri:
+  `replaceTransportEvents` (UI publish), audio callback memanggil `collectDueInto` sebelum
+  mix tiap blok (try-lock, tanpa alokasi), lalu menerbitkan `DueTransportEvent` + offset
+  sampel lewat ring SPSC (`takeDueTransportEvents`). UI tick `drain` event tersebut dan
+  memanggil `SessionController::applyTransportEvent` pada beat boundary; saat audio engine
+  hidup `SessionController::advance` tidak lagi mengeksekusi antrean dari beat UI
+  (`externalBoundary=true`), fallback wall-clock tetap ada saat engine mati. Log
+  `RONA_BOUNDARY_DEBUG=1` mencetak `rona-boundary` + `offset_ms`. Telemetry MCP
+  `audio.status`: `audioPeak`, `transportBeat`, `transportEventsFired/Dropped`,
+  `lastTransportEventOffsetMs`. Diverifikasi runtime quantised launch dari idle: event
+  `beat=3.0000 offset_ms=6.67` (≤1 blok 10.67 ms), clip aktif.
+- **G4.3:** autopilot walk (`advanceAutopilot`), `notifyEnded` (OnceClear + autopilot
+  OnEnd), durasi autopilot Beats/Seconds, dan `applyTransportEvent` pindah ke
+  `SessionController`; host hanya meneruskan MixEvent Ended / engine ended lewat antrean
+  event dan menerapkan state controller ke `LayerRuntime` (mirror). Test controller
+  autopilot/OnceClear/durasi/external boundary ditambahkan.
+- **G3.4:** `clearClip` memakai `ClipIndex::canDeleteReference` — jika clip masih
+  direferensikan (deck/timeline), hapus sel meminta konfirmasi.
+- **G5.3/G5.4:** skenario idle → launch quantised → audio berbunyi kini diuji lewat
+  `scripts/smoke-playback.sh` (fixture kecil `tests/fixtures/smoke-playback.rona`, graph
+  `drum_sequencer → drum_player → audio_output` + visual) dengan verdict JSON: frames,
+  audio peak, event scheduler fired/dropped, offset boundary, crash log. Test pause/resume
+  controller + fallback external boundary ada di `tests/foundation_test.cpp`.
+- **Section 2 keputusan:** clip legacy tanpa node graph tetap memakai fallback transform
+  clip-level (didokumentasikan; source baru selalu lewat node/ClipGraph). Kontrol
+  **Play mode / Away / Transition** untuk clip ber-node dipindah ke section **Playback**
+  (bukan Transport), sementara Transport tetap hanya untuk clip media.
+- **Sisa yang belum selesai:** G6 (efek layer/crossfade per-layer di compositor OBS +
+  `LayerGroup::effects`), smoke playback Windows/CI workflow (token scope `workflow`),
+  dan benchmark G6.4.

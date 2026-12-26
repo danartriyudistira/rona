@@ -32,6 +32,7 @@ struct LayerRuntime {
     bool queuedClear = false;     ///< empty column slot: clear this layer at the boundary
     double queued_beat = 0.0;     ///< beat at which the queued launch fires
     double active_since = 0.0;    ///< time the active clip started (envelope trigger)
+    double active_since_beat = 0.0; ///< master beat when the active clip started (autopilot Beats)
     /// Clip id whose playback is being carried to this layer by a cross-layer move. The
     /// renderer consumes it once: it must attach without restarting the media.
     uint64_t carry_id = 0;

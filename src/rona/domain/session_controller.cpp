@@ -32,6 +32,12 @@ void SessionController::setLayerCount(int layerCount) {
     layerCount = std::max(0, layerCount);
     layers_.resize(static_cast<size_t>(layerCount));
     states_.resize(static_cast<size_t>(layerCount));
+    autopilotBags_.resize(static_cast<size_t>(layerCount));
+}
+
+double SessionController::random01() {
+    std::uniform_real_distribution<double> dist(0.0, 0.999999);
+    return dist(rng_);
 }
 
 void SessionController::configureLayer(int layer, SessionLayerConfig config) {
@@ -106,6 +112,8 @@ void SessionController::activateLayer(int layer, int column, uint64_t clipId, do
     state.queuedClear = false;
     state.queuedTrigger = false;
     state.error = false;
+    state.activeSinceSeconds = nowSeconds_;
+    state.activeSinceBeat = beat;
     SessionEvent ev;
     ev.type = SessionEventType::Launched;
     ev.layer = layer;
@@ -129,6 +137,9 @@ void SessionController::stopLayerInternal(int layer, double beat, SessionEventTy
     state.queuedClear = false;
     state.queuedTrigger = false;
     state.error = false;
+    state.activeSinceSeconds = 0.0;
+    state.activeSinceBeat = 0.0;
+    if (layer < static_cast<int>(autopilotBags_.size())) autopilotBags_[layer].clear();
     if (hadActive || hadQueue) {
         SessionEvent ev;
         ev.type = type;
@@ -286,15 +297,18 @@ void SessionController::stopLayer(int layer) {
     stopLayerInternal(layer, 0.0, SessionEventType::Stopped);
 }
 
-void SessionController::notifyEnded(int layer, uint64_t clipId, double nowBeat) {
+void SessionController::notifyEnded(int layer, uint64_t clipId, double nowBeat,
+                                    double nowSeconds) {
     if (layer < 0 || layer >= layerCount()) return;
+    if (nowSeconds >= 0.0) nowSeconds_ = nowSeconds;
     SessionLayerState& state = states_[static_cast<size_t>(layer)];
     if (!state.activeColumn || state.activeClipId != clipId) return;
     const SessionCellInfo cell = cellAt(layer, *state.activeColumn);
+    const int column = *state.activeColumn;
     SessionEvent ev;
     ev.type = SessionEventType::Ended;
     ev.layer = layer;
-    ev.column = *state.activeColumn;
+    ev.column = column;
     ev.clipId = clipId;
     ev.beat = nowBeat;
     events_.push_back(std::move(ev));
@@ -302,9 +316,133 @@ void SessionController::notifyEnded(int layer, uint64_t clipId, double nowBeat) 
         state.activeColumn.reset();
         state.activeClipId = 0;
         state.generation++;
+        state.activeSinceSeconds = 0.0;
+        state.activeSinceBeat = 0.0;
+        return;
     }
-    // Autopilot Off (the default): leave the active state untouched. Autopilot scheduling
-    // stays in the host UI until G4.3 moves it into this controller.
+    // G4.3: autopilot walk moved from the host UI into the controller. Off (default)
+    // leaves the active clip untouched.
+    if (cell.autopilot != Autopilot::Off && !transportPaused_)
+        advanceAutopilot(layer, nowBeat, nowSeconds);
+}
+
+void SessionController::advanceAutopilot(int layer, double nowBeat, double nowSeconds) {
+    if (layer < 0 || layer >= layerCount()) return;
+    SessionLayerState& state = states_[static_cast<size_t>(layer)];
+    if (!state.activeColumn || !state.autopilotAllowed) return;
+    const SessionCellInfo currentCell = cellAt(layer, *state.activeColumn);
+    const Autopilot mode = currentCell.autopilot;
+    if (mode == Autopilot::Off) return;
+    const auto& cells = layers_[static_cast<size_t>(layer)].cells;
+    std::vector<size_t> occupied;
+    std::vector<bool> has;
+    has.reserve(cells.size());
+    for (size_t i = 0; i < cells.size(); ++i) {
+        has.push_back(cells[i].hasClip);
+        if (cells[i].hasClip) occupied.push_back(i);
+    }
+    if (occupied.empty()) return;
+    const size_t active = static_cast<size_t>(*state.activeColumn);
+    std::optional<size_t> target;
+    if (mode == Autopilot::Random) {
+        if (currentCell.autopilotRandom == AutopilotRandom::Other) {
+            std::vector<size_t> candidates;
+            for (size_t i : occupied)
+                if (i != active) candidates.push_back(i);
+            if (candidates.empty()) candidates = occupied;
+            target = candidates[static_cast<size_t>(random01() * candidates.size()) %
+                                candidates.size()];
+        } else if (currentCell.autopilotRandom == AutopilotRandom::Bag) {
+            std::vector<int>& bag = autopilotBags_[static_cast<size_t>(layer)];
+            bag.erase(std::remove(bag.begin(), bag.end(), static_cast<int>(active)), bag.end());
+            if (bag.empty()) {
+                bag.clear();
+                for (size_t i : occupied) bag.push_back(static_cast<int>(i));
+            }
+            if (!bag.empty()) {
+                const size_t pick =
+                    static_cast<size_t>(random01() * static_cast<double>(bag.size())) %
+                    bag.size();
+                target = static_cast<size_t>(bag[pick]);
+                bag.erase(bag.begin() + static_cast<std::ptrdiff_t>(pick));
+            }
+        } else {
+            target = occupied[static_cast<size_t>(random01() * occupied.size()) %
+                              occupied.size()];
+        }
+    } else if (!currentCell.autopilotLoop &&
+               (mode == Autopilot::Next || mode == Autopilot::Previous)) {
+        if (mode == Autopilot::Next) {
+            for (size_t i : occupied)
+                if (i > active) {
+                    target = i;
+                    break;
+                }
+        } else {
+            for (size_t i : occupied)
+                if (i < active) target = i;
+        }
+    } else {
+        target = autopilot_column(has, active, mode, random01());
+        if (!target && currentCell.autopilotLoop) {
+            if (mode == Autopilot::First) target = occupied.back();
+            else if (mode == Autopilot::Last) target = occupied.front();
+        }
+    }
+    if (target && (*target >= cells.size() || !cells[*target].hasClip)) target.reset();
+    if (!target) {
+        state.activeSinceSeconds = nowSeconds_;
+        state.activeSinceBeat = nowBeat;
+        return;
+    }
+    const int column = static_cast<int>(*target);
+    const SessionCellInfo next = cellAt(layer, column);
+    activateLayer(layer, column, next.clipId, nowBeat, "autopilot");
+}
+
+bool SessionController::applyTransportEvent(SessionBoundaryKind kind, int layer, int target,
+                                            double atBeat, double nowSeconds) {
+    if (nowSeconds >= 0.0) nowSeconds_ = nowSeconds;
+    if (kind == SessionBoundaryKind::LaunchColumn) {
+        if (target < 0 || target >= static_cast<int>(layers_[0].cells.size()) + 1) {
+            // applyColumnImmediate tolerates unknown columns (empty slot = eject).
+        }
+        applyColumnImmediate(target, atBeat);
+        return true;
+    }
+    if (kind == SessionBoundaryKind::Stop && layer < 0) {
+        stopAll(atBeat);
+        return true;
+    }
+    if (layer < 0 || layer >= layerCount()) return false;
+    SessionLayerState& state = states_[static_cast<size_t>(layer)];
+    if (kind == SessionBoundaryKind::Launch) {
+        if (!state.queuedColumn || *state.queuedColumn != target) return false;
+        const int column = target;
+        const SessionCellInfo cell = cellAt(layer, column);
+        if (cell.hasClip) {
+            if (state.queuedTrigger) {
+                applyTriggerNow(layer, column, atBeat);
+            } else {
+                activateLayer(layer, column, cell.clipId, atBeat, {}, true);
+            }
+        } else {
+            stopLayerInternal(layer, atBeat, SessionEventType::Stopped);
+        }
+        state.queuedColumn.reset();
+        state.queuedClear = false;
+        state.queuedTrigger = false;
+        updateQueuedColumnIndicator();
+        return true;
+    }
+    if (kind == SessionBoundaryKind::Clear || kind == SessionBoundaryKind::Stop) {
+        if (!state.queuedColumn && !state.queuedClear) return false;
+        if (kind == SessionBoundaryKind::Clear && !state.queuedClear) return false;
+        stopLayerInternal(layer, atBeat, SessionEventType::Stopped);
+        updateQueuedColumnIndicator();
+        return true;
+    }
+    return false;
 }
 
 void SessionController::notifyError(int layer, uint64_t clipId, const std::string& message,
@@ -331,7 +469,8 @@ void SessionController::overrideLayer(int layer, int column, uint64_t clipId, do
     activateLayer(layer, column, clipId, nowBeat, "timeline-override");
 }
 
-std::vector<SessionEvent> SessionController::advance(double nowBeat) {
+std::vector<SessionEvent> SessionController::advance(double nowBeat, double nowSeconds) {
+    if (nowSeconds >= 0.0) nowSeconds_ = nowSeconds;
     if (!transportPaused_) {
         // 1) Explicit scheduled commands (Timeline / future scheduler integration).
         std::sort(scheduled_.begin(), scheduled_.end(),
@@ -363,30 +502,52 @@ std::vector<SessionEvent> SessionController::advance(double nowBeat) {
             scheduled_.erase(scheduled_.begin(),
                              scheduled_.begin() + static_cast<long>(consumed));
 
-        // 2) Queued Session launches/column clears due at this beat.
+        // 2) Queued Session launches/column clears due at this beat (wall-clock fallback
+        // when the audio engine scheduler is not executing boundaries, or unit tests). When
+        // external boundary execution is active (G2.4), the audio scheduler fires these via
+        // applyTransportEvent instead and this check is skipped.
+        if (!externalBoundary_) {
+            for (int l = 0; l < layerCount(); ++l) {
+                SessionLayerState& state = states_[static_cast<size_t>(l)];
+                if (!state.queuedColumn && !state.queuedClear) continue;
+                if (state.queuedBeat > nowBeat + kEps) continue;
+                if (state.queuedClear) {
+                    stopLayerInternal(l, state.queuedBeat, SessionEventType::Stopped);
+                } else if (state.queuedColumn) {
+                    const int column = *state.queuedColumn;
+                    const SessionCellInfo cell = cellAt(l, column);
+                    if (cell.hasClip) {
+                        if (state.queuedTrigger)
+                            applyTriggerNow(l, column, state.queuedBeat);
+                        else
+                            activateLayer(l, column, cell.clipId, state.queuedBeat, {}, true);
+                    } else {
+                        stopLayerInternal(l, state.queuedBeat, SessionEventType::Stopped);
+                    }
+                }
+                state.queuedColumn.reset();
+                state.queuedClear = false;
+                state.queuedTrigger = false;
+            }
+            updateQueuedColumnIndicator();
+        }
+
+        // 3) G4.3: autopilot with Beats/Seconds duration expires inside the controller.
         for (int l = 0; l < layerCount(); ++l) {
             SessionLayerState& state = states_[static_cast<size_t>(l)];
-            if (!state.queuedColumn && !state.queuedClear) continue;
-            if (state.queuedBeat > nowBeat + kEps) continue;
-            if (state.queuedClear) {
-                stopLayerInternal(l, state.queuedBeat, SessionEventType::Stopped);
-            } else if (state.queuedColumn) {
-                const int column = *state.queuedColumn;
-                const SessionCellInfo cell = cellAt(l, column);
-                if (cell.hasClip) {
-                    if (state.queuedTrigger)
-                        applyTriggerNow(l, column, state.queuedBeat);
-                    else
-                        activateLayer(l, column, cell.clipId, state.queuedBeat, {}, true);
-                } else {
-                    stopLayerInternal(l, state.queuedBeat, SessionEventType::Stopped);
-                }
+            if (!state.activeColumn || !state.autopilotAllowed) continue;
+            const SessionCellInfo cell = cellAt(l, *state.activeColumn);
+            if (cell.autopilot == Autopilot::Off) continue;
+            if (cell.autopilotDurationType == AutopilotDuration::Beats) {
+                if (cell.autopilotDuration > 0.05 &&
+                    nowBeat - state.activeSinceBeat >= cell.autopilotDuration)
+                    advanceAutopilot(l, nowBeat, nowSeconds);
+            } else if (cell.autopilotDurationType == AutopilotDuration::Seconds) {
+                if (cell.autopilotDuration > 0.05 &&
+                    nowSeconds_ - state.activeSinceSeconds >= cell.autopilotDuration)
+                    advanceAutopilot(l, nowBeat, nowSeconds);
             }
-            state.queuedColumn.reset();
-            state.queuedClear = false;
-            state.queuedTrigger = false;
         }
-        updateQueuedColumnIndicator();
     }
     std::vector<SessionEvent> out;
     out.swap(events_);

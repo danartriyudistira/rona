@@ -93,6 +93,7 @@ struct Voice {
 };
 
 class Engine {
+    friend class rona::render::AudioEngine;
 public:
     bool start() {
         if (running_.load()) return true;
@@ -849,6 +850,39 @@ private:
         }
     }
 
+    void collectScheduledTransportEvents(double blockStartBeat, double blockBeats, int frames,
+                                         bool paused) {
+        syntetika::core::DueTransportEvent due[16];
+        size_t count = 0;
+        {
+            std::unique_lock<std::mutex> lock(transportEventsMutex_, std::try_to_lock);
+            if (!lock.owns_lock()) return;
+            count = transportScheduler_.collectDueInto(blockStartBeat, blockBeats, frames,
+                                                       paused, due, 16);
+        }
+        if (count == 0) return;
+        uint32_t write = dueEventsWrite_.load(std::memory_order_relaxed);
+        const uint32_t read = dueEventsRead_.load(std::memory_order_acquire);
+        for (size_t i = 0; i < count; ++i) {
+            if (write - read >= kDueEventRing) {
+                transportEventsDropped_.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            dueEvents_[write % kDueEventRing] = due[i];
+            const double offsetMs =
+                static_cast<double>(due[i].offsetSamples) * 1000.0 / static_cast<double>(kSampleRate);
+            lastTransportEventOffsetMs_.store(offsetMs, std::memory_order_relaxed);
+            double prevMax = maxTransportEventOffsetMs_.load(std::memory_order_relaxed);
+            while (offsetMs > prevMax &&
+                   !maxTransportEventOffsetMs_.compare_exchange_weak(
+                       prevMax, offsetMs, std::memory_order_relaxed)) {
+            }
+            ++write;
+        }
+        dueEventsWrite_.store(write, std::memory_order_release);
+        transportEventsFired_.fetch_add(count, std::memory_order_relaxed);
+    }
+
     void threadMain() {
 #if defined(_WIN32)
         timeBeginPeriod(1);
@@ -893,6 +927,13 @@ private:
                 nextClickBeat_ = 0.0;
             }
             const double blockStartBeat = transportBeat_;
+            // G2.3: execute due transport boundaries before mixing this block. The events are
+            // stamped with their sample offset inside the block and drained by the Session
+            // controller/UI executor on its next tick.
+            collectScheduledTransportEvents(
+                blockStartBeat,
+                static_cast<double>(frames) * (transportBpm / 60.0) / static_cast<double>(kSampleRate),
+                frames, transportPaused);
 
             const Scene* scene = sceneRaw_.load(std::memory_order_acquire);
             // Idle fast path: nothing for the engine to mix (no engine clips, node-graph
@@ -1907,6 +1948,19 @@ private:
     std::atomic<double> transportBeatPublished_{0.0};
     std::atomic<double> pendingTransportResyncBeat_{-1.0};
     std::atomic<bool> pendingTransportResync_{false};
+    // G2.3 transport boundary scheduler: UI publishes the queue, the audio thread collects
+    // due events with sample offsets (try-lock, no allocation) and publishes them via a
+    // single-producer/single-consumer ring drained by the UI/controller executor.
+    mutable std::mutex transportEventsMutex_;
+    syntetika::core::TransportScheduler transportScheduler_;
+    static constexpr uint32_t kDueEventRing = 256;
+    std::array<syntetika::core::DueTransportEvent, kDueEventRing> dueEvents_{};
+    std::atomic<uint32_t> dueEventsWrite_{0};
+    std::atomic<uint32_t> dueEventsRead_{0};
+    std::atomic<double> lastTransportEventOffsetMs_{0.0};
+    std::atomic<double> maxTransportEventOffsetMs_{0.0};
+    std::atomic<uint64_t> transportEventsFired_{0};
+    std::atomic<uint64_t> transportEventsDropped_{0};
     double transportBeat_ = 0.0; ///< audio thread only: continuous master beat phase
     double metronomePhase_ = 0.0;
     double nextClickBeat_ = 0.0; ///< audio thread only: next integer beat due to click
@@ -2181,6 +2235,67 @@ void AudioEngine::resyncTransport(double beat) {
     engine().resyncTransport(beat);
 #else
     (void)beat;
+#endif
+}
+
+void AudioEngine::replaceTransportEvents(
+    const std::vector<syntetika::core::TransportEvent>& events) {
+#if defined(RONA_HAVE_OBS)
+    Engine& e = engine();
+    std::lock_guard<std::mutex> lock(e.transportEventsMutex_);
+    e.transportScheduler_.clear();
+    for (const syntetika::core::TransportEvent& event : events)
+        e.transportScheduler_.schedule(event.kind, event.atBeat, event.layerId, event.target);
+#else
+    (void)events;
+#endif
+}
+
+size_t AudioEngine::takeDueTransportEvents(
+    std::vector<syntetika::core::DueTransportEvent>& out) {
+    out.clear();
+#if defined(RONA_HAVE_OBS)
+    Engine& e = engine();
+    const uint32_t write = e.dueEventsWrite_.load(std::memory_order_acquire);
+    uint32_t read = e.dueEventsRead_.load(std::memory_order_relaxed);
+    while (read != write) {
+        out.push_back(e.dueEvents_[read % Engine::kDueEventRing]);
+        ++read;
+    }
+    e.dueEventsRead_.store(read, std::memory_order_release);
+#endif
+    return out.size();
+}
+
+double AudioEngine::lastTransportEventOffsetMs() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().lastTransportEventOffsetMs_.load(std::memory_order_relaxed);
+#else
+    return 0.0;
+#endif
+}
+
+double AudioEngine::takeMaxTransportEventOffsetMs() {
+#if defined(RONA_HAVE_OBS)
+    return engine().maxTransportEventOffsetMs_.exchange(0.0, std::memory_order_relaxed);
+#else
+    return 0.0;
+#endif
+}
+
+uint64_t AudioEngine::transportEventsFired() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().transportEventsFired_.load(std::memory_order_relaxed);
+#else
+    return 0;
+#endif
+}
+
+uint64_t AudioEngine::transportEventsDropped() const {
+#if defined(RONA_HAVE_OBS)
+    return engine().transportEventsDropped_.load(std::memory_order_relaxed);
+#else
+    return 0;
 #endif
 }
 

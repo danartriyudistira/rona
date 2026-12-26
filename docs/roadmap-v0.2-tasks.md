@@ -332,3 +332,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   untuk clip yang dirender node; (4) clip ber-node kembali menampilkan Opacity, Flip H/V,
   dan Blend di section Source setelah kartu Transform dihapus; section Transport non-media
   dihapus. Test tetap 7969 assertions / 173 test cases.
+
+- **G2.3/G2.4 (26 Des):** scheduler audio realtime (`collectDueInto`, ring SPSC
+  `takeDueTransportEvents`, `replaceTransportEvents`) + `SessionController::applyTransportEvent`
+  + publish antrean dari UI; runtime quantised launch terverifikasi (`offset_ms` 6.67 ms,
+  telemetry MCP). **G4.3:** autopilot walk, OnceClear/Ended dan durasi autopilot Beats/Seconds
+  pindah ke `SessionController`; test 8006 assertions / 176 kasus. **G3.4:** guard
+  `clearClip` memakai `ClipIndex`. **G7 lokal (macOS):** `scripts/smoke-playback.sh` +
+  fixture `tests/fixtures/smoke-playback.rona` lulus (audioPeak>0, frames>0, 1 boundary
+  event, 0 drop). **Sisa:** G6 compositor per-layer + `LayerGroup::effects`, smoke Windows/
+  CI, G1 workflow token.

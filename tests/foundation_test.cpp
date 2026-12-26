@@ -446,3 +446,133 @@ TEST_CASE("SessionController pause freezes queued boundary advancement") {
     REQUIRE(events.size() == 1);
     CHECK(events[0].type == SessionEventType::Launched);
 }
+
+TEST_CASE("TransportScheduler collectDueInto matches collectDue and preserves overflow") {
+    TransportScheduler a;
+    TransportScheduler b;
+    for (TransportScheduler* s : {&a, &b}) {
+        s->schedule(TransportEventKind::Launch, 2.0, 0, 1);
+        s->schedule(TransportEventKind::Launch, 2.5, 1, 2);
+        s->schedule(TransportEventKind::Clear, 4.0, 0, -1);
+    }
+    DueTransportEvent out[4]{};
+    const size_t got = a.collectDueInto(2.0, 1.0, 512, false, out, 4);
+    REQUIRE(got == 2);
+    CHECK(out[0].event.target == 1);
+    CHECK(out[0].offsetSamples == 0);
+    CHECK(out[1].event.target == 2);
+    CHECK(out[1].offsetSamples == 256);
+    // The remaining event stays queued for the next block.
+    CHECK(a.size() == 1);
+    const size_t rest = a.collectDueInto(4.0, 1.0, 512, false, out, 4);
+    REQUIRE(rest == 1);
+    CHECK(out[0].event.kind == TransportEventKind::Clear);
+    // Capacity smaller than due count keeps the overflow queued, not dropped.
+    const size_t first = b.collectDueInto(2.0, 1.0, 512, false, out, 1);
+    REQUIRE(first == 1);
+    CHECK(b.size() == 2);
+    const size_t second = b.collectDueInto(2.0, 1.0, 512, false, out, 4);
+    REQUIRE(second == 1);
+    CHECK(out[0].event.target == 2);
+    // Paused consumes nothing.
+    CHECK(a.collectDueInto(10.0, 1.0, 512, true, out, 4) == 0);
+}
+
+TEST_CASE("SessionController external boundary execution applies scheduler events") {
+    SessionController controller(1);
+    SessionLayerConfig l0 = makeLayer(2);
+    l0.cells[0] = makeCell(31);
+    l0.cells[1] = makeCell(32);
+    controller.configureLayer(0, l0);
+    controller.setLaunchQuantise(LaunchQuantise::Beat);
+    controller.setExternalBoundaryExecution(true);
+    controller.launchColumn(1, 1.2);
+    // UI beat passes the boundary, but with external execution it must NOT fire itself.
+    auto events = controller.advance(2.5);
+    bool queued = false;
+    for (const auto& e : events) queued = queued || e.type == SessionEventType::Queued;
+    CHECK(queued);
+    CHECK_FALSE(controller.layerState(0).activeColumn.has_value());
+    CHECK(controller.layerState(0).queuedColumn == 1);
+    // Wrong target is ignored; the matching due event activates at the exact boundary beat.
+    CHECK_FALSE(controller.applyTransportEvent(SessionBoundaryKind::Launch, 0, 0, 2.0));
+    CHECK(controller.applyTransportEvent(SessionBoundaryKind::Launch, 0, 1, 2.0));
+    CHECK(controller.layerState(0).activeColumn == 1);
+    CHECK(controller.layerState(0).activeClipId == 32);
+    events = controller.advance(2.5);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].type == SessionEventType::Launched);
+    CHECK(events[0].beat == Catch::Approx(2.0));
+    // Clear boundary at the next beat stops the layer.
+    controller.launchColumn(0, 2.1); // cell 0 exists -> queued launch, not clear
+    controller.advance(2.1);
+    controller.configureLayer(0, makeLayer(2));
+    controller.launchColumn(0, 2.2); // empty column -> queued clear
+    CHECK(controller.layerState(0).queuedClear);
+    CHECK(controller.applyTransportEvent(SessionBoundaryKind::Clear, 0, -1, 3.0));
+    CHECK_FALSE(controller.layerState(0).activeColumn.has_value());
+    // Fallback mode (no audio engine) fires queued boundaries from advance(beat) again.
+    controller.setExternalBoundaryExecution(false);
+    controller.launchColumn(0, 3.1);
+    controller.advance(4.0);
+    CHECK_FALSE(controller.layerState(0).queuedClear);
+    CHECK_FALSE(controller.layerState(0).activeColumn.has_value());
+    controller.configureLayer(0, SessionLayerConfig{});
+    SessionLayerConfig l1 = makeLayer(1);
+    l1.cells[0] = makeCell(41);
+    controller.configureLayer(0, l1);
+    controller.launchColumn(0, 4.1);
+    controller.advance(5.0);
+    CHECK(controller.layerState(0).activeClipId == 41);
+}
+
+TEST_CASE("SessionController owns autopilot walk, OnceClear and duration expiry") {
+    SessionController controller(1);
+    SessionLayerConfig l0 = makeLayer(3);
+    l0.cells[0] = makeCell(51);
+    l0.cells[0].autopilot = Autopilot::Next;
+    l0.cells[1] = makeCell(52);
+    l0.cells[2] = makeCell(53);
+    controller.configureLayer(0, l0);
+    controller.launchColumn(0, 0.0);
+    // Ended on a Next clip walks to the next occupied column (column 1).
+    controller.notifyEnded(0, 51, 2.0);
+    auto events = controller.advance(2.0);
+    bool launched = false;
+    int col = -1;
+    for (const auto& e : events)
+        if (e.type == SessionEventType::Launched) {
+            launched = true;
+            col = e.column;
+        }
+    CHECK(launched);
+    CHECK(col == 1);
+    CHECK(controller.layerState(0).activeClipId == 52);
+
+    // OnceClear clears the layer on Ended without autopilot.
+    l0.cells[1].playMode = PlayMode::OnceClear;
+    controller.configureLayer(0, l0);
+    controller.notifyEnded(0, 52, 3.0);
+    controller.advance(3.0);
+    CHECK_FALSE(controller.layerState(0).activeColumn.has_value());
+
+    // Autopilot Beats duration expires inside advance(nowBeat).
+    l0.cells[1].playMode = PlayMode::Loop;
+    l0.cells[0].autopilot = Autopilot::Next;
+    l0.cells[0].autopilotDurationType = AutopilotDuration::Beats;
+    l0.cells[0].autopilotDuration = 4.0;
+    controller.configureLayer(0, l0);
+    controller.launchColumn(0, 0.0);
+    controller.advance(0.0);
+    controller.advance(3.9);
+    CHECK(controller.layerState(0).activeColumn == 0);
+    events = controller.advance(4.0);
+    bool autoAdvanced = false;
+    for (const auto& e : events)
+        if (e.type == SessionEventType::Launched && e.detail == "autopilot" &&
+            e.column == 1)
+            autoAdvanced = true;
+    CHECK(autoAdvanced);
+    CHECK(controller.layerState(0).activeColumn == 1);
+    CHECK(controller.layerState(0).activeSinceBeat == Catch::Approx(4.0));
+}

@@ -104,6 +104,7 @@
 #include "nodes/modules/midi/midi_clip_tools.h"
 #include "nodes/modules/midi/midi_file.h"
 #include "rona/domain/playback.h"
+#include "rona/domain/clip_index.h"
 #include "rona/domain/gain.h"
 #include "nodes/core/node_graph.h"
 #include "rona/project/project.h"
@@ -6997,6 +6998,10 @@ void MainWindow::syncSessionControllerLocked() {
             cell.playMode = clip.play_mode;
             cell.playModeAway = clip.play_mode_away;
             cell.autopilot = clip.autopilot;
+            cell.autopilotDurationType = clip.autopilot_duration_type;
+            cell.autopilotDuration = static_cast<double>(clip.autopilot_duration);
+            cell.autopilotRandom = clip.autopilot_random;
+            cell.autopilotLoop = clip.autopilot_loop;
         }
         sessionController_.configureLayer(l, std::move(cfg));
         core::SessionLayerState st;
@@ -7015,14 +7020,83 @@ void MainWindow::syncSessionControllerLocked() {
             st.queuedTrigger = (rt.queued || rt.queuedClear) && !columnQueued;
             st.error = l < static_cast<int>(errorColumn_.size()) &&
                        errorColumn_[static_cast<size_t>(l)].has_value();
+            st.activeSinceSeconds = rt.active_since;
+            st.activeSinceBeat = rt.active_since_beat;
+            st.autopilotAllowed =
+                !rt.active || rt.active_deck == render::kNoActiveDeck ||
+                rt.active_deck == comp_.current_deck;
         }
         sessionController_.setLayerState(l, st);
     }
 }
 
+void MainWindow::publishSchedulerQueueLocked() {
+    auto& engine = render::AudioEngine::instance();
+    if (!engine.running()) return; // fallback: SessionController::advance handles boundaries
+    std::vector<syntetika::core::TransportEvent> events;
+    for (int l = 0; l < sessionController_.layerCount(); ++l) {
+        const core::SessionLayerState& st = sessionController_.layerState(l);
+        if (st.queuedClear) {
+            syntetika::core::TransportEvent ev;
+            ev.kind = syntetika::core::TransportEventKind::Clear;
+            ev.atBeat = st.queuedBeat;
+            ev.layerId = l;
+            ev.target = -1;
+            events.push_back(ev);
+        } else if (st.queuedColumn) {
+            syntetika::core::TransportEvent ev;
+            ev.kind = syntetika::core::TransportEventKind::Launch;
+            ev.atBeat = st.queuedBeat;
+            ev.layerId = l;
+            ev.target = *st.queuedColumn;
+            events.push_back(ev);
+        }
+    }
+    engine.replaceTransportEvents(events);
+}
+
 void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                                                     bool& triggeredNow, bool& anyLaunched) {
-    const auto events = sessionController_.advance(beat);
+    // G2.4: boundaries are executed by the audio engine scheduler. Drain the events it fired
+    // in the last audio block(s) and apply them to the controller at the exact boundary beat.
+    // When the audio engine is unavailable, SessionController::advance keeps the wall-clock
+    // fallback check (externalBoundary=false).
+    auto& engine = render::AudioEngine::instance();
+    const bool engineRunning = engine.running();
+    sessionController_.setExternalBoundaryExecution(engineRunning);
+    std::vector<syntetika::core::DueTransportEvent> due;
+    if (engineRunning) {
+        engine.takeDueTransportEvents(due);
+        for (const auto& fired : due) {
+            core::SessionBoundaryKind kind = core::SessionBoundaryKind::Launch;
+            switch (fired.event.kind) {
+                case syntetika::core::TransportEventKind::Launch:
+                    kind = core::SessionBoundaryKind::Launch;
+                    break;
+                case syntetika::core::TransportEventKind::LaunchColumn:
+                    kind = core::SessionBoundaryKind::LaunchColumn;
+                    break;
+                case syntetika::core::TransportEventKind::Stop:
+                    kind = core::SessionBoundaryKind::Stop;
+                    break;
+                case syntetika::core::TransportEventKind::Clear:
+                    kind = core::SessionBoundaryKind::Clear;
+                    break;
+                case syntetika::core::TransportEventKind::Seek:
+                    continue;
+            }
+            sessionController_.applyTransportEvent(kind, fired.event.layerId,
+                                                   fired.event.target, fired.event.atBeat,
+                                                   time_);
+            if (std::getenv("RONA_BOUNDARY_DEBUG")) {
+                std::fprintf(stderr,
+                             "rona-boundary: layer=%d target=%d beat=%.4f offset_ms=%.2f\n",
+                             fired.event.layerId, fired.event.target, fired.event.atBeat,
+                             static_cast<double>(fired.offsetSamples) * 1000.0 / 48000.0);
+            }
+        }
+    }
+    const auto events = sessionController_.advance(beat, time_);
     const int n = sessionController_.layerCount();
     if (static_cast<int>(mix_.layers.size()) < n) mix_.layers.resize(static_cast<size_t>(n));
     for (int l = 0; l < n; ++l) {
@@ -7038,6 +7112,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
             rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
             rt.active_since = time_;
+            rt.active_since_beat = beat;
             changed = true;
             if (nowActive) triggeredNow = true;
         }
@@ -7086,6 +7161,9 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                 break;
         }
     }
+    // Republish the remaining queue for the next boundary so the scheduler always mirrors
+    // the controller's queued state (launch, quantise change, cancel, pause/resume).
+    publishSchedulerQueueLocked();
 }
 
 void MainWindow::applyColumnLocked(int column) {
@@ -7331,20 +7409,10 @@ void MainWindow::tick() {
         comp_.master = static_cast<float>(masterSlider_->value()) / 100.0f;
 
         const auto events = render::takeEvents(mix_);
+        std::vector<render::MixEvent> endedEvents;
         for (const auto& event : events) {
             if (event.kind == render::MixEventKind::Ended) {
-                handleEndedLocked(event.layer, event.clip_id);
-                if (event.layer < mix_.layers.size() &&
-                    render::runtimeActiveInCurrentDeck(mix_.layers[event.layer],
-                                                       comp_.current_deck)) {
-                    const size_t column = *mix_.layers[event.layer].active;
-                    if (event.layer < comp_.layers.size() &&
-                        column < comp_.layers[event.layer].clips.size() &&
-                        comp_.layers[event.layer].clips[column])
-                        setPreview(static_cast<int>(event.layer), static_cast<int>(column));
-                }
-                changed = true;
-                triggeredNow = true;
+                endedEvents.push_back(event);
             } else if (event.kind == render::MixEventKind::Error) {
                 if (event.layer < mix_.layers.size() && event.layer < errorColumn_.size())
                     errorColumn_[event.layer] = mix_.layers[event.layer].active;
@@ -7353,42 +7421,33 @@ void MainWindow::tick() {
             }
         }
 
-        // G4.3 bridge: SessionController owns launch/trigger/quantise/queue decisions and
-        // boundary execution; LayerRuntime is updated from its events below.
+        // G4.3 bridge: SessionController owns launch/trigger/quantise/queue decisions,
+        // autopilot walk and ended handling; the audio engine scheduler (G2.3/G2.4) fires
+        // quantised boundaries and the controller applies them here. LayerRuntime stays the
+        // render-facing mirror updated from controller state/events below.
         syncSessionControllerLocked();
+        for (const auto& event : endedEvents)
+            sessionController_.notifyEnded(static_cast<int>(event.layer), event.clip_id,
+                                           clock_.beat(), time_);
         applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
+        for (const auto& event : endedEvents) {
+            if (event.layer < mix_.layers.size() &&
+                render::runtimeActiveInCurrentDeck(mix_.layers[event.layer],
+                                                   comp_.current_deck) &&
+                mix_.layers[event.layer].active) {
+                const size_t column = *mix_.layers[event.layer].active;
+                if (event.layer < comp_.layers.size() &&
+                    column < comp_.layers[event.layer].clips.size() &&
+                    comp_.layers[event.layer].clips[column])
+                    setPreview(static_cast<int>(event.layer), static_cast<int>(column));
+            }
+            changed = true;
+            triggeredNow = true;
+        }
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             const auto& rt = mix_.layers[l];
             activeCount += rt.active ? 1 : 0;
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
-        }
-
-        // Clip autopilot duration for looping clips (beats or wall-clock seconds). Autopilot
-        // only walks the visible deck's grid; a clip still playing from a deck the user
-        // switched away from keeps looping untouched until a clip is triggered here.
-        for (size_t l = 0; l < mix_.layers.size() && l < comp_.layers.size() && !transportPaused_;
-             ++l) {
-            auto& rt = mix_.layers[l];
-            if (!render::runtimeActiveInCurrentDeck(rt, comp_.current_deck)) continue;
-            if (!rt.active || *rt.active >= comp_.layers[l].clips.size()) continue;
-            const auto& clip = comp_.layers[l].clips[*rt.active];
-            if (!clip || clip->autopilot == core::Autopilot::Off) continue;
-            const auto type = clip->autopilot_duration_type;
-            if (type != core::AutopilotDuration::Beats &&
-                type != core::AutopilotDuration::Seconds)
-                continue;
-            const double bpm = std::max(20.0, static_cast<double>(clock_.bpm()));
-            const double length = type == core::AutopilotDuration::Beats
-                                      ? static_cast<double>(clip->autopilot_duration) * 60.0 / bpm
-                                      : static_cast<double>(clip->autopilot_duration);
-            if (length > 0.05 && time_ - rt.active_since >= length) {
-                advanceAutopilotLocked(l, *clip);
-                if (rt.active && *rt.active < comp_.layers[l].clips.size() &&
-                    comp_.layers[l].clips[*rt.active])
-                    setPreview(static_cast<int>(l), static_cast<int>(*rt.active));
-                changed = true;
-                triggeredNow = true;
-            }
         }
 
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
@@ -10895,7 +10954,7 @@ void MainWindow::syncAudioEngine() {
             }
             if (!endedHandled_.insert(id).second) continue;
             audioLog("engine ended clip=%llu", static_cast<unsigned long long>(id));
-            handleEndedLocked(l, id);
+            mix_.events.push_back(render::MixEvent{render::MixEventKind::Ended, l, id});
         }
     }
 #endif
@@ -18728,6 +18787,64 @@ void MainWindow::rebuildInspector() {
         addFlipRow(src);
         addBlendRow(src);
     }
+    // Play mode / Away / Transition still apply to non-media clips (session trigger modes and
+    // layer transitions) but are not timeline Transport values; keep them in their own
+    // Playback section instead of showing an empty Transport section.
+    if (nodeOwnedTransform && !audioOnly) {
+        auto* playbackSection = addSection(QStringLiteral("Playback"), false);
+        QVBoxLayout* pb = playbackSection->body();
+        auto* playMode = new QComboBox(clipBody_);
+        playMode->addItems({QStringLiteral("Loop"), QStringLiteral("Ping-Pong"),
+                            QStringLiteral("Random"), QStringLiteral("Play once & hold"),
+                            QStringLiteral("Play once & clear")});
+        playMode->setCurrentIndex(
+            clip.play_mode == core::PlayMode::Loop       ? 0
+            : clip.play_mode == core::PlayMode::Bounce   ? 1
+            : clip.play_mode == core::PlayMode::Random   ? 2
+            : clip.play_mode == core::PlayMode::OnceHold ? 3
+                                                         : 4);
+        QObject::connect(playMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 c.play_mode = index == 0   ? core::PlayMode::Loop
+                                               : index == 1 ? core::PlayMode::Bounce
+                                               : index == 2 ? core::PlayMode::Random
+                                               : index == 3 ? core::PlayMode::OnceHold
+                                                            : core::PlayMode::OnceClear;
+                             });
+                         });
+        addRow(pb, QStringLiteral("Play mode"), playMode);
+        auto* away = new QComboBox(clipBody_);
+        away->addItems({QStringLiteral("Restart"), QStringLiteral("Continue"),
+                        QStringLiteral("Relative")});
+        away->setCurrentIndex(
+            clip.play_mode_away == core::PlayModeAway::Restart   ? 0
+            : clip.play_mode_away == core::PlayModeAway::Continue ? 1
+                                                                  : 2);
+        QObject::connect(away, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [updateClipProps](int index) {
+                             updateClipProps([index](core::Clip& c) {
+                                 c.play_mode_away = index == 0   ? core::PlayModeAway::Restart
+                                                    : index == 1 ? core::PlayModeAway::Continue
+                                                                 : core::PlayModeAway::Relative;
+                             });
+                         });
+        addRow(pb, QStringLiteral("Away"), away);
+        auto* transition = new QDoubleSpinBox(clipBody_);
+        transition->setRange(-1.0, 10.0);
+        transition->setSingleStep(0.05);
+        transition->setDecimals(2);
+        transition->setSuffix(QStringLiteral(" s"));
+        transition->setSpecialValueText(QStringLiteral("Layer default"));
+        transition->setValue(clip.transition_secs);
+        QObject::connect(transition, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                         [updateClipProps](double value) {
+                             updateClipProps([value](core::Clip& c) {
+                                 c.transition_secs = static_cast<float>(value);
+                             });
+                         });
+        addRow(pb, QStringLiteral("Transition"), transition);
+    }
 
     clipForm_->addStretch();
     // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
@@ -18936,25 +19053,19 @@ void MainWindow::advanceAutopilotLocked(size_t layer, const core::Clip& clip) {
 
 void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
     if (layer >= mix_.layers.size() || layer >= comp_.layers.size()) return;
+    // Route ended handling through SessionController (G4.3): OnceClear and autopilot walk
+    // live in the controller; LayerRuntime is updated from its state/events.
+    syncSessionControllerLocked();
+    sessionController_.notifyEnded(static_cast<int>(layer), clipId, clock_.beat(), time_);
+    bool changed = false;
+    bool triggeredNow = false;
+    bool anyLaunched = false;
+    applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
     auto& rt = mix_.layers[layer];
-    if (rt.clip_id != clipId || !rt.active) return;
-
-    const core::Clip* active = render::activeClipFor(comp_, rt, layer);
-    if (!active) return;
-    const core::Clip& clip = *active;
-
-    if (clip.play_mode == core::PlayMode::OnceClear) {
-        rt.active.reset();
-        rt.active_deck = render::kNoActiveDeck;
-        rt.clip_id = 0;
-        rt.instance_key = 0;
-        rt.generation++;
-        return;
-    }
-    // Autopilot walks the visible deck's grid; a clip still playing from a deck the user
-    // switched away from is left alone instead of being replaced by a clip from this deck.
-    if (render::runtimeActiveInCurrentDeck(rt, comp_.current_deck))
-        advanceAutopilotLocked(layer, clip);
+    if (render::runtimeActiveInCurrentDeck(rt, comp_.current_deck) && rt.active &&
+        *rt.active < comp_.layers[layer].clips.size() &&
+        comp_.layers[layer].clips[*rt.active])
+        setPreview(static_cast<int>(layer), static_cast<int>(*rt.active));
 }
 void MainWindow::addVideo(const QString& path) {
     if (placeClip(makeVideoClip(path))) ensureProxyForLastClip(path.toStdString());
@@ -20290,11 +20401,39 @@ void MainWindow::globalTransportStop() {
 }
 
 void MainWindow::clearClip(int layer, int column) {
+    // G3.4 delete guard: if another cell / deck slot still references this clip, ask before
+    // removing this reference. (Timeline placements will use the same ClipIndex check.)
+    bool needsConfirm = false;
+    uint64_t guardId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        guardId = clips[column]->id;
+        core::ClipIndex index(comp_);
+        core::ClipRef leaving;
+        leaving.clipId = guardId;
+        leaving.layerId = comp_.layers[layer].id;
+        leaving.layerIndex = layer;
+        leaving.slot = column;
+        leaving.deckIndex = -1;
+        needsConfirm = !index.canDeleteReference(leaving);
+    }
+    if (needsConfirm) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Hapus referensi clip?"),
+            QStringLiteral("Clip ini masih direferensikan di tempat lain (deck/timeline). "
+                           "Hapus referensi sel ini saja?"));
+        if (answer != QMessageBox::Yes) return;
+    }
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
     auto& clips = comp_.layers[layer].clips;
     if (column < 0 || column >= static_cast<int>(clips.size())) return;
     const uint64_t removedId = clips[column] ? clips[column]->id : 0;
+    if (removedId == 0) return;
+    if (guardId != 0 && removedId != guardId) return;
     if (removedId != 0 && nodeEditorClipId_ == removedId) closeNodeEditor();
     if (layer < static_cast<int>(mix_.layers.size())) {
         auto& rt = mix_.layers[layer];

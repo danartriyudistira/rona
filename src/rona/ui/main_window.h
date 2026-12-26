@@ -161,6 +161,7 @@ private:
     /// G4.3 bridge: SessionController owns launch/trigger/quantise decisions; LayerRuntime
     /// (mix_.layers) remains the render-facing mirror updated from controller events.
     void syncSessionControllerLocked();
+    void publishSchedulerQueueLocked();
     void applySessionControllerEventsLocked(double beat, bool& changed, bool& triggeredNow,
                                             bool& anyLaunched);
     /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of

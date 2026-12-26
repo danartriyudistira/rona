@@ -91,18 +91,15 @@ public:
     size_t size() const { return events_.size(); }
     const std::vector<TransportEvent>& pending() const { return events_; }
 
-    /// Collects and removes every event due in [blockStartBeat, blockStartBeat + blockBeats).
-    /// Events already in the past (overdue) are returned with offsetSamples = 0 (catch-up).
-    /// When paused, nothing is consumed and no event is emitted.
-    std::vector<DueTransportEvent> collectDue(double blockStartBeat, double blockBeats,
-                                              int blockFrames, bool paused = false) {
-        std::vector<DueTransportEvent> due;
-        if (paused || blockFrames <= 0 || events_.empty()) return due;
+    /// Real-time variant of collectDue: writes due events into caller storage without
+    /// allocating (audio-thread safe). Returns the number written. If `capacity` is smaller
+    /// than the number of due events, the remaining due events stay queued for the next call
+    /// instead of being dropped.
+    size_t collectDueInto(double blockStartBeat, double blockBeats, int blockFrames,
+                          bool paused, DueTransportEvent* out, size_t capacity) {
+        if (paused || blockFrames <= 0 || capacity == 0 || !out || events_.empty()) return 0;
         if (!std::isfinite(blockStartBeat)) blockStartBeat = 0.0;
-        if (!std::isfinite(blockBeats) || blockBeats <= 0.0) {
-            // Degenerate block: only events at/before the block start can fire.
-            blockBeats = 0.0;
-        }
+        if (!std::isfinite(blockBeats) || blockBeats <= 0.0) blockBeats = 0.0;
         const double blockEnd = blockStartBeat + blockBeats;
         std::sort(events_.begin(), events_.end(), [](const TransportEvent& a,
                                                      const TransportEvent& b) {
@@ -110,31 +107,44 @@ public:
             return a.id < b.id;
         });
         constexpr double kEps = 1e-9;
-        std::vector<TransportEvent> remaining;
-        remaining.reserve(events_.size());
-        for (const TransportEvent& event : events_) {
-            bool fire = false;
-            if (blockBeats <= 0.0)
-                fire = event.atBeat <= blockStartBeat + kEps;
-            else
-                fire = event.atBeat < blockEnd - kEps;
-            if (!fire) {
-                remaining.push_back(event);
+        size_t count = 0;
+        size_t kept = 0;
+        for (size_t i = 0; i < events_.size(); ++i) {
+            const TransportEvent& event = events_[i];
+            const bool fire = blockBeats <= 0.0 ? event.atBeat <= blockStartBeat + kEps
+                                                : event.atBeat < blockEnd - kEps;
+            if (!fire || count >= capacity) {
+                events_[kept++] = event;
                 continue;
             }
-            DueTransportEvent out;
-            out.event = event;
+            DueTransportEvent due;
+            due.event = event;
             if (blockBeats <= 0.0 || event.atBeat <= blockStartBeat) {
-                out.offsetSamples = 0;
+                due.offsetSamples = 0;
             } else {
                 const double ratio = (event.atBeat - blockStartBeat) / blockBeats;
                 const long long offset = std::llround(ratio * static_cast<double>(blockFrames));
-                out.offsetSamples =
+                due.offsetSamples =
                     static_cast<int>(std::clamp<long long>(offset, 0, blockFrames - 1));
             }
-            due.push_back(out);
+            out[count++] = due;
         }
-        events_ = std::move(remaining);
+        events_.resize(kept);
+        return count;
+    }
+
+    /// Collects and removes every event due in [blockStartBeat, blockStartBeat + blockBeats).
+    /// Events already in the past (overdue) are returned with offsetSamples = 0 (catch-up).
+    /// When paused, nothing is consumed and no event is emitted.
+    std::vector<DueTransportEvent> collectDue(double blockStartBeat, double blockBeats,
+                                              int blockFrames, bool paused = false) {
+        std::vector<DueTransportEvent> due;
+        if (paused || blockFrames <= 0 || events_.empty()) return due;
+        due.resize(events_.size());
+        const size_t count =
+            collectDueInto(blockStartBeat, blockBeats, blockFrames, paused, due.data(),
+                           due.size());
+        due.resize(count);
         return due;
     }
 

@@ -45,6 +45,13 @@ struct McpServer::Impl {
         result["asioQueueFrames"] = static_cast<qint64>(audio.asioQueueFrames());
         result["nodeGraphQueueFrames"] = static_cast<qint64>(audio.nodeGraphQueueFrames());
         result["nodeGraphDroppedBlocks"] = static_cast<qint64>(audio.nodeGraphDroppedBlocks());
+        result["audioPeak"] = audio.peak();
+        result["transportBeat"] = audio.transportBeat();
+        result["transportEventsFired"] =
+            static_cast<qint64>(audio.transportEventsFired());
+        result["transportEventsDropped"] =
+            static_cast<qint64>(audio.transportEventsDropped());
+        result["lastTransportEventOffsetMs"] = audio.lastTransportEventOffsetMs();
         result["outputs"] = outputs;
         return result;
     }

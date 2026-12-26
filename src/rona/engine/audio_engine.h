@@ -10,6 +10,7 @@
 #include "rona/domain/audio_edit.h"
 #include "rona/engine/layer_synth_engine.h"
 #include "rona/platform/asio_backend.h"
+#include "syntetika/core/transport_scheduler.h"
 
 namespace rona::render {
 
@@ -166,6 +167,18 @@ public:
     /// Hard-resets the master transport beat (metronome, node-graph AV, DAW layers and UI
     /// clock) on the next audio block so every phase restarts together.
     void resyncTransport(double beat = 0.0);
+    /// G2.3: replaces the pending transport boundary queue consumed by the audio thread.
+    /// The audio block callback collects due events with sample offsets before mixing and
+    /// publishes them through a lock-free ring for the controller/UI executor.
+    void replaceTransportEvents(const std::vector<syntetika::core::TransportEvent>& events);
+    /// Drains boundaries fired by the audio scheduler since the last call (UI thread).
+    size_t takeDueTransportEvents(std::vector<syntetika::core::DueTransportEvent>& out);
+    /// Telemetry (G2.6): last / max boundary sample offset inside its audio block in ms,
+    /// plus fired/dropped counters. `takeMax...` resets the maximum.
+    double lastTransportEventOffsetMs() const;
+    double takeMaxTransportEventOffsetMs();
+    uint64_t transportEventsFired() const;
+    uint64_t transportEventsDropped() const;
     /// Sets the metronome / visual FFT response gain in normalized UI units (0..2).
     void setFftGain(float gain);
     float fftGain() const;
