@@ -2993,8 +2993,8 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
-    // --- Dashboard (8 Global Macro Links 1..8) â€” rotary knobs, top of the Composition panel ---
-    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1â€“8)"), compPage);
+    // --- Dashboard (8 Global Macro Links 1..8)  -  rotary knobs, top of the Composition panel ---
+    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1-8)"), compPage);
     compLayout->addWidget(dashSection);
     QVBoxLayout* dashBody = dashSection->body();
     auto* dashRow = new QHBoxLayout();
@@ -3004,8 +3004,8 @@ void MainWindow::buildUi() {
         knob->setRange(0, 1000);
         knob->setTitle(QStringLiteral("Link %1").arg(d + 1));
         knob->setToolTip(QStringLiteral(
-            "Global Dashboard Link %1 (0..100%%) â€” bind any slider via Gear â†’ Dashboard "
-            "Â· drag up/down, Shift = fine, double-click = reset")
+            "Global Dashboard Link %1 (0..100%%)  -  bind any slider via Gear -> Dashboard "
+            " |  drag up/down, Shift = fine, double-click = reset")
                              .arg(d + 1));
         knob->setValue(std::clamp(
             static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0,
@@ -3084,7 +3084,7 @@ void MainWindow::buildUi() {
     if (masterOutputCombo_->count() == 0) {
         masterOutputCombo_->addItem(QStringLiteral("Select ASIO outputs in Preferences"), -1);
         masterOutputCombo_->setToolTip(
-            QStringLiteral("Choose ASIO output channels in Preferences â†’ Audio â†’ Output Configuration"));
+            QStringLiteral("Choose ASIO output channels in Preferences -> Audio -> Output Configuration"));
         masterOutputCombo_->setEnabled(false);
     } else {
         const int savedPair = comp_.master_output_pair;
@@ -3180,7 +3180,7 @@ void MainWindow::buildUi() {
     busGrid->addWidget(busMuteCheck_, 3, 1, 1, 2);
     busBody->addLayout(busGrid);
 
-    // Composition Master Audio FX chain â€” same controls as Layer Audio FX, but processes the
+    // Composition Master Audio FX chain  -  same controls as Layer Audio FX, but processes the
     // summed master output before the physical Master Output.
     auto* compAudioFxSection = new InspectorSection(QStringLiteral("Audio FX"), compPage);
     compLayout->addWidget(compAudioFxSection);
@@ -3196,15 +3196,15 @@ void MainWindow::buildUi() {
     compAudioFxCombo_->addItem(QStringLiteral("Beat Stutter"), QStringLiteral("stutter"));
     compAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
     compAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
-    compAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FXâ€¦"), QStringLiteral("browse_vst_fx"));
+    compAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX..."), QStringLiteral("browse_vst_fx"));
     compAudioFxCombo_->setVisible(false);
-    compAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effectâ€¦"), compPage);
+    compAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effect..."), compPage);
     compAudioFxAddBtn_->setFixedHeight(20);
     ui::applyStoredStyle(compAudioFxAddBtn_, QStringLiteral(
         "QPushButton{background:#1E1E1E;border:1px solid #3A3B3F;color:#C8C8C8;"
         "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
-    compAudioFxVstBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), compPage);
-    compAudioFxVstBtn_->setFixedWidth(44);
+    compAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST..."), compPage);
+    compAudioFxVstBtn_->setFixedWidth(58);
     compAudioFxVstBtn_->setToolTip(QStringLiteral("Browse .vst3 / .vst / .dll Audio FX plugin"));
     compAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), compPage);
     compAudioFxGuiBtn_->setFixedWidth(38);
@@ -3259,7 +3259,7 @@ void MainWindow::buildUi() {
 
     auto* resEnableRow = new QHBoxLayout();
     resEnableRow->setSpacing(6);
-    resolumeEnableCheck_ = new QCheckBox(QStringLiteral("Link RONA â†’ Resolume"), compPage);
+    resolumeEnableCheck_ = new QCheckBox(QStringLiteral("Link RONA -> Resolume"), compPage);
     resolumeEnableCheck_->setChecked(resPrefs.enabled);
     resolumeEnableCheck_->setToolTip(QStringLiteral(
         "RONA menjadi master: trigger clip/column, clear layer, dan BPM dikirim ke Resolume "
@@ -3658,9 +3658,9 @@ void MainWindow::buildUi() {
                 QStringLiteral("VST: %1").arg(QString::fromStdString(vp.name)),
                 QStringLiteral("vst:") + QString::fromStdString(vp.path));
         }
-        layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2â€¦"), QStringLiteral("browse_vst"));
-        layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), layerPanel_);
-        layerVstBrowseBtn_->setFixedWidth(44);
+        layerInstrumentCombo_->addItem(QStringLiteral("Browse VST3 / VST2..."), QStringLiteral("browse_vst"));
+        layerVstBrowseBtn_ = new QPushButton(QStringLiteral("VST..."), layerPanel_);
+        layerVstBrowseBtn_->setFixedWidth(58);
         layerVstBrowseBtn_->setToolTip(QStringLiteral("Browse .vst3 / .vst / .dll Instrument plugin"));
         layerVstGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerVstGuiBtn_->setFixedWidth(38);
@@ -3720,15 +3720,15 @@ void MainWindow::buildUi() {
         layerAudioFxCombo_->addItem(QStringLiteral("Beat Stutter"), QStringLiteral("stutter"));
         layerAudioFxCombo_->addItem(QStringLiteral("Live Granulator"), QStringLiteral("granulator"));
         layerAudioFxCombo_->addItem(QStringLiteral("Transient Shaper"), QStringLiteral("transient_shaper"));
-        layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FXâ€¦"), QStringLiteral("browse_vst_fx"));
+        layerAudioFxCombo_->addItem(QStringLiteral("Browse VST Audio FX..."), QStringLiteral("browse_vst_fx"));
         layerAudioFxCombo_->setVisible(false);
-        layerAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effectâ€¦"), layerPanel_);
+        layerAudioFxAddBtn_ = new QPushButton(QStringLiteral("Add effect..."), layerPanel_);
         layerAudioFxAddBtn_->setFixedHeight(20);
         ui::applyStoredStyle(layerAudioFxAddBtn_, QStringLiteral(
             "QPushButton{background:#1E1E1E;border:1px solid #3A3B3F;color:#C8C8C8;"
             "font-size:10px;padding:0 8px;}QPushButton:hover{background:#292929;color:#E8FFF8;}"));
-        layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VSTâ€¦"), layerPanel_);
-        layerAudioFxVstBtn_->setFixedWidth(44);
+        layerAudioFxVstBtn_ = new QPushButton(QStringLiteral("VST..."), layerPanel_);
+        layerAudioFxVstBtn_->setFixedWidth(58);
         layerAudioFxGuiBtn_ = new QPushButton(QStringLiteral("GUI"), layerPanel_);
         layerAudioFxGuiBtn_->setFixedWidth(38);
         layerAudioFxGuiBtn_->setToolTip(QStringLiteral("Open the selected VST Audio FX editor"));
@@ -4705,9 +4705,9 @@ void MainWindow::buildUi() {
     // Elided hint text: a full-length QLabel here forced a ~900 px minimum window width.
     auto* hints = new ElidedLabel(this);
     hints->setFullText(
-        QStringLiteral("1-9 columns  Â·  click triggers  Â·  double-click clip to edit  Â·  "
-                       "Live: edits go to output  Â·  Studio: Take (Ctrl+Enter) sends preview to "
-                       "program  Â·  right-click empty cell to add a source"));
+        QStringLiteral("1-9 columns   |   click triggers   |   double-click clip to edit   |   "
+                       "Live: edits go to output   |   Studio: Take (Ctrl+Enter) sends preview to "
+                       "program   |   right-click empty cell to add a source"));
     hints->setMinimumWidth(120);
     ui::applyStoredStyle(hints, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
@@ -7426,7 +7426,7 @@ void MainWindow::tick() {
         const QString statusText =
             (statusNoticeUntil_ > time_ && !statusNotice_.isEmpty())
                 ? statusNotice_
-                : (QStringLiteral("BPM %1  Â·  beat %2  Â·  %3 aktif  Â·  %4 antre")
+                : (QStringLiteral("BPM %1   |   beat %2   |   %3 aktif   |   %4 antre")
                        .arg(clock_.bpm(), 0, 'f', 1)
                        .arg(clock_.beat(), 0, 'f', 1)
                        .arg(activeCount)
@@ -7920,7 +7920,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             }
         }
         if (isNodes) {
-            QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editorâ€¦"));
+            QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editor..."));
             connect(openNodesAct, &QAction::triggered, this,
                     [this, layer, column] { openNodeEditor(layer, column); });
         }
@@ -7945,7 +7945,7 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         connect(hapAct, &QAction::triggered, this,
                 [this, layer, column] { convertClipToHap(layer, column); });
     }
-    QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visualâ€¦"));
+    QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visual..."));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
         showAttachVisualMenu(layer, column, globalPos);
     });
@@ -9242,7 +9242,7 @@ void MainWindow::toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullsc
     output->openOn(screen, fullscreen);
     emit outputsChanged();
     const QSize size = screen->geometry().size();
-    setStatusNotice(QStringLiteral("Output %1x%2 Â· %3")
+    setStatusNotice(QStringLiteral("Output %1x%2  |  %3")
                         .arg(size.width())
                         .arg(size.height())
                         .arg(QString::fromLatin1(core::fitModeName(mode))),
@@ -9324,7 +9324,7 @@ void MainWindow::showOutputsDialog() {
         auto* rowLayout = new QHBoxLayout();
         const QSize size = screen->geometry().size();
         auto* open = new QCheckBox(
-            QStringLiteral("Screen %1 Â· %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
+            QStringLiteral("Screen %1  |  %2x%3").arg(i + 1).arg(size.width()).arg(size.height()),
             dialog);
         auto* mode = new QComboBox(dialog);
         mode->addItem(QStringLiteral("Fullscreen"), 0);
@@ -9964,11 +9964,11 @@ QString MainWindow::audioStatusText() {
     } else if (status.playing) {
         state = QStringLiteral("stretch %1x").arg(rate, 0, 'f', 2);
     } else if (status.pending) {
-        state = QStringLiteral("decodeâ€¦ (speed %1)").arg(rate, 0, 'f', 2);
+        state = QStringLiteral("decode... (speed %1)").arg(rate, 0, 'f', 2);
     } else {
         state = QStringLiteral("GAGAL decode, native (speed %1)").arg(rate, 0, 'f', 2);
     }
-    audioStatusCache_ = QStringLiteral("  â€¢  audio: ") + state;
+    audioStatusCache_ = QStringLiteral("  -  audio: ") + state;
     return audioStatusCache_;
 #else
     audioStatusCache_.clear();
@@ -13072,7 +13072,7 @@ void MainWindow::saveProject(bool saveAs) {
     }
 
     projectPath_ = path.toStdString();
-    setWindowTitle(QStringLiteral("Rona â€” %1").arg(QFileInfo(path).fileName()));
+    setWindowTitle(QStringLiteral("Rona  -  %1").arg(QFileInfo(path).fileName()));
     setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
     clearAutosaveFiles();
     autosaveBaseline_ = snapshot;
@@ -14887,9 +14887,9 @@ void MainWindow::refreshResolumeUi() {
     } else {
         text = QStringLiteral("Resolume Link: %1").arg(resolumeLink_->statusText());
         if (resolumeTriggersCheck_ && !resolumeTriggersCheck_->isChecked())
-            text += QStringLiteral(" Â· triggers off");
+            text += QStringLiteral("  |  triggers off");
         if (resolumeBpmCheck_ && !resolumeBpmCheck_->isChecked())
-            text += QStringLiteral(" Â· BPM off");
+            text += QStringLiteral("  |  BPM off");
     }
     resolumeStatusLabel_->setText(text);
     if (resolumeStatusLabel_->styleSheet() !=
@@ -17911,9 +17911,9 @@ void MainWindow::rebuildInspector() {
         const QString sourceLabel = sourceTypeLabel(clip.source);
         const QString clipName =
             clip.name.empty() ? QString() : QString::fromStdString(clip.name);
-        QString meta = QStringLiteral("Layer %1 Â· Column %2").arg(layer + 1).arg(column + 1);
+        QString meta = QStringLiteral("Layer %1  |  Column %2").arg(layer + 1).arg(column + 1);
         if (!sourceLabel.isEmpty() && sourceLabel.compare(clipName, Qt::CaseInsensitive) != 0)
-            meta += QStringLiteral(" Â· ") + sourceLabel;
+            meta += QStringLiteral("  |  ") + sourceLabel;
         auto* metaLabel = new QLabel(meta, summary);
         ui::applyStoredStyle(metaLabel, QStringLiteral("color:#6E6E73;font-size:10px;"));
         summaryLayout->addWidget(metaLabel);
@@ -18405,7 +18405,7 @@ void MainWindow::rebuildInspector() {
             });
         });
         auto* recordRow = new QHBoxLayout();
-        auto* recordButton = new QPushButton(QStringLiteral("Record mouse motionâ€¦"), clipBody_);
+        auto* recordButton = new QPushButton(QStringLiteral("Record mouse motion..."), clipBody_);
         recordButton->setMinimumHeight(26);
         connect(recordButton, &QPushButton::clicked, this, [this, layer, column] {
             openInteractWindow(layer, column, true);
@@ -18416,7 +18416,7 @@ void MainWindow::rebuildInspector() {
         virtualInput->addLayout(recordRow);
         addNote(virtualInput,
                 recorded > 0
-                    ? QStringLiteral("%1 gerakan terekam Â· %2 s")
+                    ? QStringLiteral("%1 gerakan terekam  |  %2 s")
                           .arg(recorded)
                           .arg(recordedSecs, 0, 'f', 2)
                     : QStringLiteral("Belum ada rekaman. Buka jendela interaktif lalu rekam."));
@@ -18511,7 +18511,7 @@ void MainWindow::rebuildInspector() {
         auto* pathEdit = new QLineEdit(location, pathWrap);
         pathEdit->setPlaceholderText(QStringLiteral("Website URL or .html file"));
         pathLayout->addWidget(pathEdit, 1);
-        auto* browseButton = new QPushButton(QStringLiteral("â€¦"), pathWrap);
+        auto* browseButton = new QPushButton(QStringLiteral("..."), pathWrap);
         browseButton->setFixedWidth(28);
         browseButton->setToolTip(QStringLiteral("Patch HTML file"));
         pathLayout->addWidget(browseButton);
@@ -18548,7 +18548,7 @@ void MainWindow::rebuildInspector() {
 
         // Everything else the HTML source can do lives in this popup, so the panel above
         // stays a short, ordered list.
-        auto* settingsButton = new QPushButton(QStringLiteral("Website Settingsâ€¦"), clipBody_);
+        auto* settingsButton = new QPushButton(QStringLiteral("Website Settings..."), clipBody_);
         settingsButton->setMinimumHeight(27);
         src->addWidget(settingsButton);
         connect(settingsButton, &QPushButton::clicked, this, [this, layer, column] {
@@ -19691,9 +19691,9 @@ void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
             box.setWindowTitle(QStringLiteral("Website"));
             box.setText(QStringLiteral("Tambahkan Website dari mana?"));
             QPushButton* fromFile =
-                box.addButton(QStringLiteral("File .htmlâ€¦"), QMessageBox::AcceptRole);
+                box.addButton(QStringLiteral("File .html..."), QMessageBox::AcceptRole);
             QPushButton* fromUrl =
-                box.addButton(QStringLiteral("URLâ€¦"), QMessageBox::ActionRole);
+                box.addButton(QStringLiteral("URL..."), QMessageBox::ActionRole);
             QPushButton* fromCode = box.addButton(
                 QStringLiteral("Kode (HTML/CSS/JS)"), QMessageBox::ActionRole);
             box.addButton(QStringLiteral("Halaman kosong"), QMessageBox::RejectRole);
@@ -21274,7 +21274,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
         }
     }
 
-    QAction* fileAct = menu.addAction(QStringLiteral("Attach Video / Image / HTML Fileâ€¦"));
+    QAction* fileAct = menu.addAction(QStringLiteral("Attach Video / Image / HTML File..."));
     connect(fileAct, &QAction::triggered, this, [this, layer, column] {
         const QString file = QFileDialog::getOpenFileName(
             this, QStringLiteral("Attach Visual Media to MIDI Clip"), QString(),
@@ -21288,7 +21288,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
 
     if (isNodes) {
         menu.addSeparator();
-        QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editorâ€¦"));
+        QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editor..."));
         connect(editNodesAct, &QAction::triggered, this, [this, layer, column] {
             openNodeEditor(layer, column);
         });
@@ -21341,7 +21341,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
 }
 
 // ============================================================================
-// Multi-Deck System, Dashboard Macro Links 1â€“8, Layer Sync & Layer Autopilot
+// Multi-Deck System, Dashboard Macro Links 1-8, Layer Sync & Layer Autopilot
 // ============================================================================
 
 void MainWindow::syncCurrentDeckSnapshotLocked() {
@@ -21404,7 +21404,7 @@ void MainWindow::rebuildDeckBar() {
         connect(btn, &QPushButton::clicked, this, [this, i] { switchToDeck(i); });
         connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, i](const QPoint& pos) {
             QMenu m(this);
-            QAction* ren = m.addAction(QStringLiteral("Rename Deckâ€¦"));
+            QAction* ren = m.addAction(QStringLiteral("Rename Deck..."));
             connect(ren, &QAction::triggered, this, [this, i] { renameDeck(i); });
             QAction* dup = m.addAction(QStringLiteral("Duplicate Deck"));
             connect(dup, &QAction::triggered, this, [this, i] {
@@ -22440,10 +22440,10 @@ core::json MainWindow::dashboardEditorState() {
             float minimum = 0.0f;
             float maximum = 1.0f;
             effectParamInfo(effect, key, paramLabel, minimum, maximum);
-            addTarget(base + "." + key, ownerLabel + QStringLiteral(" Â· ").toStdString() + paramLabel,
+            addTarget(base + "." + key, ownerLabel + QStringLiteral("  |  ").toStdString() + paramLabel,
                       minimum, maximum, param.value);
         }
-        addTarget(base + ".__mix__", ownerLabel + QStringLiteral(" Â· Mix").toStdString(), 0.0f,
+        addTarget(base + ".__mix__", ownerLabel + QStringLiteral("  |  Mix").toStdString(), 0.0f,
                   1.0f, effect.mix.value);
     };
 
@@ -22470,7 +22470,7 @@ core::json MainWindow::dashboardEditorState() {
             const std::string paramName =
                 param.name.empty() ? "Param " + std::to_string(param.id) : param.name;
             addTarget(core::dashboardVstAudioFxParamTarget(static_cast<int>(i), param.id),
-                      fxLabel + " Â· " + paramName, 0.0f, 1.0f,
+                      fxLabel + "  |  " + paramName, 0.0f, 1.0f,
                       std::clamp(param.value, 0.0f, 1.0f));
         }
     }
@@ -22487,13 +22487,13 @@ core::json MainWindow::dashboardEditorState() {
         const std::string layerPrefix = "L" + std::to_string(l + 1);
         const std::string layerLabel =
             (layer.name.empty() ? "Layer " + std::to_string(l + 1) : layer.name);
-        addTarget("layer." + std::to_string(l) + ".opacity", layerLabel + " Â· Opacity", 0.0f,
+        addTarget("layer." + std::to_string(l) + ".opacity", layerLabel + "  |  Opacity", 0.0f,
                   1.0f, layer.opacity);
-        addTarget("layer." + std::to_string(l) + ".master", layerLabel + " Â· Master", 0.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".master", layerLabel + "  |  Master", 0.0f, 1.0f,
                   layer.master);
-        addTarget("layer." + std::to_string(l) + ".volume", layerLabel + " Â· Volume", 0.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".volume", layerLabel + "  |  Volume", 0.0f, 1.0f,
                   layer.volume);
-        addTarget("layer." + std::to_string(l) + ".pan", layerLabel + " Â· Pan", -1.0f, 1.0f,
+        addTarget("layer." + std::to_string(l) + ".pan", layerLabel + "  |  Pan", -1.0f, 1.0f,
                   layer.pan);
         addEffectTargets("layer." + std::to_string(l) + ".transform",
                          layerLabel + " Transform", layer.transform);
@@ -22519,26 +22519,26 @@ core::json MainWindow::dashboardEditorState() {
             if (present) {
                 const core::Clip& clip = *layer.clips[c];
                 const std::string clipLabel = "L" + std::to_string(l + 1) + " C" +
-                                              std::to_string(c + 1) + " Â· " +
+                                              std::to_string(c + 1) + "  |  " +
                                               (clip.name.empty() ? "Clip" : clip.name);
                 const std::string base = "clip." + std::to_string(l) + "." +
                                          std::to_string(c);
-                addTarget(base + ".opacity", clipLabel + " Â· Opacity", 0.0f, 1.0f, clip.opacity);
-                addTarget(base + ".pos_x", clipLabel + " Â· Position X", -100.0f, 100.0f,
+                addTarget(base + ".opacity", clipLabel + "  |  Opacity", 0.0f, 1.0f, clip.opacity);
+                addTarget(base + ".pos_x", clipLabel + "  |  Position X", -100.0f, 100.0f,
                           clip.pos_x);
-                addTarget(base + ".pos_y", clipLabel + " Â· Position Y", -100.0f, 100.0f,
+                addTarget(base + ".pos_y", clipLabel + "  |  Position Y", -100.0f, 100.0f,
                           clip.pos_y);
-                addTarget(base + ".scale_x", clipLabel + " Â· Scale X", 0.0f, 400.0f,
+                addTarget(base + ".scale_x", clipLabel + "  |  Scale X", 0.0f, 400.0f,
                           clip.scale_x);
-                addTarget(base + ".scale_y", clipLabel + " Â· Scale Y", 0.0f, 400.0f,
+                addTarget(base + ".scale_y", clipLabel + "  |  Scale Y", 0.0f, 400.0f,
                           clip.scale_y);
-                addTarget(base + ".rotation_z", clipLabel + " Â· Rotation Z", -180.0f, 180.0f,
+                addTarget(base + ".rotation_z", clipLabel + "  |  Rotation Z", -180.0f, 180.0f,
                           clip.rotation_z);
-                addTarget(base + ".volume_db", clipLabel + " Â· Volume dB", -60.0f, 6.0f,
+                addTarget(base + ".volume_db", clipLabel + "  |  Volume dB", -60.0f, 6.0f,
                           clip.volume_db);
-                addTarget(base + ".pan", clipLabel + " Â· Pan", -1.0f, 1.0f, clip.pan);
-                addTarget(base + ".speed", clipLabel + " Â· Speed", 0.01f, 2.0f, clip.speed);
-                addTarget(base + ".pitch", clipLabel + " Â· Pitch", 0.25f, 4.0f, clip.pitch);
+                addTarget(base + ".pan", clipLabel + "  |  Pan", -1.0f, 1.0f, clip.pan);
+                addTarget(base + ".speed", clipLabel + "  |  Speed", 0.01f, 2.0f, clip.speed);
+                addTarget(base + ".pitch", clipLabel + "  |  Pitch", 0.25f, 4.0f, clip.pitch);
                 addEffectTargets(base + ".transform", clipLabel + " Transform",
                                  clip.transform);
                 for (size_t e = 0; e < clip.effects.size(); ++e)
