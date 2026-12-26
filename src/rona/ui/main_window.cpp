@@ -194,17 +194,20 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const QColor accent = ui::themedColor("#80FFD2");
+        // Subdued (darker) accent: the drop preview should guide the eye without glowing
+        // brighter than the panel content around it.
+        const QColor accent = ui::themedColor("#80FFD2").darker(185);
+        const QColor labelAccent = accent.lighter(125);
         const QRectF r = QRectF(rect()).adjusted(2.5, 2.5, -2.5, -2.5);
         if (r.width() < 2.0 || r.height() < 2.0) return;
-        // Soft outer glow, translucent fill and a crisp accent border.
-        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 64), 7.0));
+        // Soft outer glow, dark translucent fill and a thin muted accent border.
+        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 40), 5.0));
         p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(r, 7, 7);
-        p.setPen(QPen(accent, 2.4));
-        p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 46));
+        p.setPen(QPen(accent, 2.0));
+        p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 34));
         p.drawRoundedRect(r, 6, 6);
-        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 170), 1.1,
+        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 110), 1.0,
                       Qt::DashLine));
         p.setBrush(Qt::NoBrush);
         const QRectF inner = r.adjusted(5, 5, -5, -5);
@@ -221,10 +224,10 @@ protected:
         QRect pill(8, 8, pw, ph);
         if (pill.right() > width() - 4) pill.moveLeft(std::max(4, width() - pw - 4));
         if (pill.bottom() > height() - 4) pill.moveTop(std::max(4, height() - ph - 4));
-        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 225), 1.2));
-        p.setBrush(QColor(13, 16, 18, 240));
+        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 165), 1.1));
+        p.setBrush(QColor(11, 13, 15, 242));
         p.drawRoundedRect(pill, 12, 12);
-        p.setPen(accent);
+        p.setPen(labelAccent);
         p.drawText(pill, Qt::AlignCenter,
                    fm.elidedText(action_, Qt::ElideRight, std::max(12, pw - 12)));
     }
@@ -278,10 +281,10 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
-        const QColor accent = ui::themedColor("#80FFD2");
+        const QColor accent = ui::themedColor("#80FFD2").darker(175);
         const QRectF r = QRectF(rect()).adjusted(0.7, 0.7, -0.7, -0.7);
-        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 200), 1.3));
-        p.setBrush(QColor(14, 17, 19, 244));
+        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 150), 1.2));
+        p.setBrush(QColor(12, 14, 16, 244));
         p.drawRoundedRect(r, 9, 9);
         p.setPen(Qt::NoPen);
         p.setBrush(accent);
@@ -290,7 +293,7 @@ protected:
         f.setPixelSize(12);
         f.setBold(true);
         p.setFont(f);
-        p.setPen(QColor("#F3F6F6"));
+        p.setPen(QColor("#D9E0E0"));
         const QFontMetrics fm(f);
         p.drawText(rect().adjusted(20, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft,
                    fm.elidedText(text_, Qt::ElideRight, std::max(10, width() - 30)));

@@ -572,3 +572,9 @@ Verifikasi di macOS:
   Dock left/right/top/bottom (setengah area dock), Float panel di luar window, atau release
   to keep in place di panel sendiri. Drop memakai `tabifyDockWidget` / `splitDockWidget` /
   `addDockWidget` sesuai preview; status notice mengonfirmasi hasil; Escape membatalkan.
+
+### Highlight drag lebih gelap (26 Des 2026)
+
+- Warna highlight drop-zone dan ghost pill diturunkan kecerahannya (accent di-`darker(175–185)`,
+  alpha fill/glow/border dikurangi) supaya menjadi panduan yang tenang dan tidak lebih terang
+  dari konten panel.

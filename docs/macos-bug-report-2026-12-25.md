@@ -670,3 +670,8 @@ sehingga tidak terlihat apakah panel berhasil dipilih/dipindah.
   split-right Audio Clip ke Preview Monitor → `audioRightOfPreview=1`; title-bar drag
   Composition Monitor ke luar window → floating & overlay tersembunyi. Test 7659 assertions
   / 157 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+- **Tuning visual (lanjutan):** highlight drop-zone + ghost dipergelap — accent asli
+  `#80FFD2` di-`darker(185)` untuk preview dan `darker(175)` untuk ghost, alpha fill/glow/
+  border diturunkan (fill 34, glow 40, border 2.0 px), teks pill memakai accent yang lebih
+  redup (`lighter(125)`) dan teks ghost `#D9E0E0`.
