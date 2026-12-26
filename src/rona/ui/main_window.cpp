@@ -1,4 +1,5 @@
 ﻿#include "rona/ui/main_window.h"
+#include "rona/ui/elided_label.h"
 
 #include "rona/domain/platform_sources.h"
 
@@ -2721,7 +2722,10 @@ void MainWindow::buildUi() {
     auto* previewFooterLayout = new QHBoxLayout(previewFooter);
     previewFooterLayout->setContentsMargins(8, 0, 6, 0);
     previewFooterLayout->setSpacing(4);
-    previewInfo_ = new QLabel(QStringLiteral("PREVIEW - Composition"), previewFooter);
+    // ElidedLabel: the footer carries the previewed clip name. A plain QLabel widened the
+    // whole right dock (and both monitors with it) whenever the file/clip name was long.
+    previewInfo_ = new ElidedLabel(previewFooter);
+    previewInfo_->setFullText(QStringLiteral("PREVIEW - Composition"));
     ui::applyStoredStyle(previewInfo_, 
         QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
     previewFooterLayout->addWidget(previewInfo_, 1);
@@ -7791,7 +7795,7 @@ void MainWindow::applyPreviewSource() {
             text += QStringLiteral("Composition");
         }
         text += QStringLiteral(" - %1x%2").arg(comp_.width).arg(comp_.height);
-        previewInfo_->setText(text);
+        previewInfo_->setFullText(text);
     }
 }
 

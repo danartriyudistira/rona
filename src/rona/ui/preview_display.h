@@ -145,6 +145,11 @@ private:
     void sendKey(QKeyEvent* event, bool up);
 
     obs_display* display_ = nullptr;
+    /// Native window the current libobs display was created for. restartDisplay() only
+    /// recreates the swap chain when this actually changes; a dock move/resize keeps the
+    /// same NSView and just re-syncs the size (no destroy/create flash).
+    WId displayWinId_ = 0;
+    bool restartScheduled_ = false;
     bool displayPaused_ = false;
     void* source_ = nullptr;
     void* interaction_ = nullptr;

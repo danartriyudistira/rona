@@ -72,8 +72,12 @@ bool PreviewDisplay::event(QEvent* event) {
     // Qt recreates the native window when the widget is reparented or a dock is rebuilt.
     // The old libobs display would keep rendering into the destroyed window (offset/black),
     // so the swap chain is recreated on the next event-loop turn.
-    if (event->type() == QEvent::WinIdChange && display_) {
-        QTimer::singleShot(0, this, [this] { restartDisplay(); });
+    if (event->type() == QEvent::WinIdChange && display_ && !restartScheduled_) {
+        restartScheduled_ = true;
+        QTimer::singleShot(0, this, [this] {
+            restartScheduled_ = false;
+            restartDisplay();
+        });
     }
     return handled;
 }
@@ -237,6 +241,7 @@ void PreviewDisplay::ensureDisplay() {
 
     display_ = obs_display_create(&info, background_);
     if (display_) {
+        displayWinId_ = winId();
         obs_display_add_draw_callback(display_, &PreviewDisplay::drawCallback, this);
     }
 #endif
@@ -250,13 +255,24 @@ void PreviewDisplay::setBackgroundColor(uint32_t argb) {
 }
 
 void PreviewDisplay::restartDisplay() {
-    releaseDisplay();
     updateViewSize();
+#if defined(RONA_HAVE_OBS)
+    const WId current = winId();
+    if (display_ && current != 0 && displayWinId_ == current) {
+        // Same native view (dock moved/resized): keep the existing Metal swap chain and
+        // just re-sync its size. Destroying it here used to flash the monitor black.
+        obs_display_resize(display_, static_cast<uint32_t>(std::max(1, viewW_)),
+                           static_cast<uint32_t>(std::max(1, viewH_)));
+        obs_display_set_enabled(display_, !displayPaused_);
+        return;
+    }
+#endif
+    releaseDisplay();
     ensureDisplay();
 #if defined(RONA_HAVE_OBS)
     if (display_) {
-        obs_display_resize(display_, static_cast<uint32_t>(viewW_),
-                           static_cast<uint32_t>(viewH_));
+        obs_display_resize(display_, static_cast<uint32_t>(std::max(1, viewW_)),
+                           static_cast<uint32_t>(std::max(1, viewH_)));
         obs_display_set_enabled(display_, !displayPaused_);
     }
 #endif
@@ -269,61 +285,59 @@ void PreviewDisplay::releaseDisplay() {
     obs_display_destroy(display_);
 #endif
     display_ = nullptr;
+    displayWinId_ = 0;
 }
 
-void PreviewDisplay::drawCallback(void* param, uint32_t, uint32_t) {
+void PreviewDisplay::drawCallback(void* param, uint32_t cx, uint32_t cy) {
 #if defined(RONA_HAVE_OBS)
     auto* self = static_cast<PreviewDisplay*>(param);
     if (!self->source_) return;
+    // libobs passes the size of the swap chain it is rendering this frame. Always lay the
+    // image out from these values (not the widget's latest size): during a resize the UI can
+    // already have moved on while the display still presents the previous size, and mixing
+    // the two produced one-frame shifted/stretched glitches.
+    if (cx == 0 || cy == 0) return;
+    const float viewW = static_cast<float>(cx);
+    const float viewH = static_cast<float>(cy);
     if (self->drawSourceOnly_) {
         auto* source = static_cast<obs_source_t*>(self->source_);
         const int sourceW = std::max(1, static_cast<int>(obs_source_get_width(source)));
         const int sourceH = std::max(1, static_cast<int>(obs_source_get_height(source)));
         const core::FitRegion region = core::fitRegion(
-            static_cast<float>(sourceW), static_cast<float>(sourceH),
-            static_cast<float>(self->viewW_), static_cast<float>(self->viewH_),
+            static_cast<float>(sourceW), static_cast<float>(sourceH), viewW, viewH,
             core::FitMode::Fit);
         if (region.valid())
-            render::drawSourceFrame(source, region, self->viewW_, self->viewH_);
+            render::drawSourceFrame(source, region, static_cast<int>(cx), static_cast<int>(cy));
         return;
     }
     if (self->compW_ <= 0 || self->compH_ <= 0) return;
 
     // The composition is composed at the project resolution; this callback only presents the
     // finished frame. Resizing the widget changes the destination rectangle, never the image.
-    const core::FitRegion region = self->canvasRegion(static_cast<float>(self->viewW_),
-                                                      static_cast<float>(self->viewH_));
+    const core::FitRegion region = self->canvasRegion(viewW, viewH);
     if (!region.valid()) return;
     if (std::getenv("RONA_FIT_DEBUG") &&
-        (self->fitLogW_ != self->viewW_ || self->fitLogH_ != self->viewH_ ||
+        (self->fitLogW_ != static_cast<int>(cx) || self->fitLogH_ != static_cast<int>(cy) ||
          self->fitLogCanvasW_ != self->compW_ || self->fitLogCanvasH_ != self->compH_)) {
-        self->fitLogW_ = self->viewW_;
-        self->fitLogH_ = self->viewH_;
+        self->fitLogW_ = static_cast<int>(cx);
+        self->fitLogH_ = static_cast<int>(cy);
         self->fitLogCanvasW_ = self->compW_;
         self->fitLogCanvasH_ = self->compH_;
         std::fprintf(stderr, "rona-fit view=%dx%d canvas=%dx%d region=%.1f,%.1f %.1fx%.1f\n",
-                     self->viewW_, self->viewH_, self->compW_, self->compH_,
+                     static_cast<int>(cx), static_cast<int>(cy), self->compW_, self->compH_,
                      static_cast<double>(region.x), static_cast<double>(region.y),
                      static_cast<double>(region.w), static_cast<double>(region.h));
     }
-    if (std::getenv("RONA_FIT_DEBUG")) {
-        static int logged = 0;
-        if (++logged % 60 == 0)
-            std::fprintf(stderr, "rona-fit %p zoom=%.2f pan=%.1f,%.1f region=%.0f,%.0f %.0fx%.0f\n",
-                         static_cast<void*>(self), static_cast<double>(self->zoom_),
-                         static_cast<double>(self->panX_), static_cast<double>(self->panY_),
-                         static_cast<double>(region.x), static_cast<double>(region.y),
-                         static_cast<double>(region.w), static_cast<double>(region.h));
-    }
-    if (!render::drawCompositionFrame(region, self->viewW_, self->viewH_,
+    if (!render::drawCompositionFrame(region, static_cast<int>(cx), static_cast<int>(cy),
                                       self->selectionCanvas_
                                           ? render::CanvasKind::Selection
                                           : (self->programCanvas_ ? render::CanvasKind::Program
                                                                   : render::CanvasKind::Composition)))
         return;
     if (self->transformEditing_) {
-        render::drawCanvasGuide(region, self->viewW_, self->viewH_, self->showSafeArea_);
-        render::drawTransformOverlay(region, self->viewW_, self->viewH_, false);
+        render::drawCanvasGuide(region, static_cast<int>(cx), static_cast<int>(cy),
+                                self->showSafeArea_);
+        render::drawTransformOverlay(region, static_cast<int>(cx), static_cast<int>(cy), false);
     }
 #endif
 }

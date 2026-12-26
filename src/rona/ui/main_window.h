@@ -80,6 +80,7 @@ class SplashScreen;
 class MidiClipPanel;
 class AudioClipPanel;
 class DashboardPanel;
+class ElidedLabel;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -669,7 +670,7 @@ private:
     int inspectorLayerPanel_ = -2;
     QPushButton* applyTransformButton_ = nullptr;
     QPushButton* previewFitButton_ = nullptr;
-    QLabel* previewInfo_ = nullptr;
+    ElidedLabel* previewInfo_ = nullptr;
     QLabel* monitorFps_ = nullptr;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
     struct TransportRuntime {

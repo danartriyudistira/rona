@@ -49,6 +49,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-21 | Pada ClipGraph AV, `syncClipFromClipGraph()` mengambil parameter audio dari node `media.video` (primary) sehingga edit node `media.audio` di Node Editor tidak tercermin di Clip/Audio Clip panel; lane `media.audio` kedua juga selalu menulis ke node audio pertama | Sedang (sinkronisasi node ↔ panel, multi-lane) | **Diperbaiki** |
 | BUG-22 | Video di balik node visual (`NodeVideoFeed::frameAt`) membeku setelah trim dari Audio Clip panel (terutama trim yang mulai jauh dari awal file): origin PTS diambil dari frame pertama setelah seek, sehingga target bergeser 2× dan mencapai EOF | Tinggi (video freeze) | **Diperbaiki** |
 | BUG-23 | Setelah kabel timeline dilepas, video tetap membeku: `NodeVideoFeed` tidak pernah keluar dari mode target, dan `effectiveSourceKey`/`clipUsesNativeMediaVideo` belum mengikuti status kabel sehingga source cache tidak berganti ke free-running | Tinggi (video freeze setelah unlink) | **Diperbaiki** |
+| BUG-24 | Lebar panel Preview/Composition Monitor ikut melebar mengikuti panjang nama file/clip yang tampil di footer Preview | Sedang (layout monitor) | **Diperbaiki** |
+| BUG-25 | Glitch/kedip satu frame saat monitor di-resize/di-dock: draw callback mencampur ukuran widget terbaru dengan ukuran swap chain lama; `restartDisplay()` selalu menghancurkan & membuat ulang display | Sedang (flicker/glitch monitor) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -527,4 +529,33 @@ audio loop sesuai, tetapi video membeku — dan tetap beku setelah kabel timelin
 - **Verifikasi:** `T_FxLate` (trim 2.5–5.5 dtk, `colorize` chain) frame berubah kontinu;
   `T_DirectLinked`/`T_FxLinked` loop 1–3 dtk tetap sinkron; `T_DirectUnlinked`/
   `T_FxUnlinked` free-running berjalan; unit test **7605 assertions / 156 test cases**;
+  `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+
+## Pass 11 — Layout monitor & glitch/kedip (26 Des 2026, `d552082`)
+
+Laporan pengguna: kadang layout Composition Monitor bermasalah dan sempat glitch/kedip;
+penyebab layout yang terkonfirmasi: **lebar monitor ikut melebar mengikuti panjang nama
+file** yang ditampilkan di footer.
+
+- **BUG-24 (monitor melebar karena nama file panjang):**
+  - Footer Preview Monitor memakai `QLabel` biasa untuk `previewInfo_`
+    (`PREVIEW - Selection - <clip name> - WxH`). `sizeHint`/`minimumSizeHint` QLabel
+    mengikuti panjang teks, sehingga nama file yang panjang memaksa dock kanan melebar dan
+    ikut melebarkan Preview Monitor + Composition Monitor (satu kolom dock kanan).
+  - Diperbaiki: `previewInfo_` memakai `ElidedLabel` (elide kanan sesuai lebar tersedia,
+    `QSizePolicy::Ignored`, tooltip berisi teks lengkap). Diverifikasi dengan hook ukur:
+    teks 180 karakter tidak mengubah lebar `previewDock`/`programDock` (tetap 676 px).
+- **BUG-25 (glitch/kedip saat resize / pindah dock):**
+  - `PreviewDisplay::drawCallback` memakai `viewW_`/`viewH_` milik widget Qt, padahal
+    libobs memanggil callback dengan ukuran swap chain frame itu (`cx`, `cy`). Saat resize,
+    satu frame bisa memakai ukuran widget baru di swap chain lama → gambar bergeser/gepeng
+    sekejap (kedip). Sekarang callback memakai `cx`/`cy` dari libobs untuk semua layout.
+  - `restartDisplay()` dulu selalu `obs_display_destroy` + create ulang; dipanggil pada
+    dock move/float/visibility dan `WinIdChange` → flash hitam. Sekarang swap chain dipakai
+    ulang bila native window (`WId`) sama (hanya resize + re-enable), recreate hanya bila
+    `WId` benar-benar berubah; restart dari `WinIdChange` di-coalesce.
+- **Verifikasi:** runtime `RONA_DOCK_FLOAT=program` + project AV (`Pending`) → log `rona-fit`
+  menunjukkan region fit mengikuti ukuran swap chain baru (526x120 → 526x218 → 676x294),
+  output Syphon tetap hidup, tanpa crash; test **7607 assertions / 156 test cases**;
   `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.

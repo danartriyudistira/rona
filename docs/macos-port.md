@@ -518,3 +518,15 @@ Verifikasi di macOS:
 - Verifikasi runtime: ganti asset `media.video` + `media.audio` pada ClipGraph AV →
   decoder `rona_media` dibuat ulang dengan file baru, video tetap berjalan, lane audio
   memutar file baru; test **7607 assertions / 156 test cases**; `ctest` 2/2; smoke native.
+
+### Layout monitor & glitch/kedip (26 Des 2026)
+
+- **BUG-24:** `previewInfo_` di footer Preview Monitor kini `ElidedLabel` — nama file/clip
+  panjang di-elide dan tidak lagi melebarkan dock kanan (Preview + Composition Monitor).
+- **BUG-25:** `PreviewDisplay::drawCallback` memakai `cx`/`cy` dari libobs (ukuran swap
+  chain frame itu) untuk fit/region/overlay, bukan ukuran widget Qt yang bisa sudah berubah;
+  `restartDisplay()` memakai ulang swap chain bila `WId` sama (tanpa destroy/create flash)
+  dan recreate hanya saat native window benar-benar berubah.
+- Verifikasi: `RONA_DOCK_FLOAT=program` runtime fit log sinkron dengan ukuran swap chain;
+  7607 assertions / 156 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`;
+  smoke native lulus.
