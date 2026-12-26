@@ -4398,11 +4398,17 @@ void MainWindow::buildUi() {
                     if (edit.updateDirection)
                         slot->direction = std::clamp(edit.direction, 0, 3);
                     if (slot->clip_graph) {
-                        core::syncClipGraphFromClip(*slot);
+                        // Legacy wrapper graphs still mirror Clip -> single media node;
+                        // v4 ClipGraphs update only the media.audio lane being edited so
+                        // other audio lanes and the video node's own params stay intact.
+                        if (slot->clip_graph->kind != "clip_graph")
+                            core::syncClipGraphFromClip(*slot);
+                        const uint32_t targetAudioNode =
+                            audioPanelClipId_ == slot->id ? audioPanelAudioNodeId_ : 0;
                         core::clipGraphSetAudioLaneState(
                             *slot, slot->audio_edit, slot->in_point, slot->out_point,
                             slot->cue_point, slot->cue_points, slot->sample_gain_db,
-                            slot->pitch, slot->direction);
+                            slot->pitch, slot->direction, targetAudioNode);
                     }
                     if (commitUndo && nodeEditor_ && nodeEditorClipId_ == clipId &&
                         slot->clip_graph) {
@@ -13193,7 +13199,8 @@ void MainWindow::openNodeEditor(int layer, int column) {
                          QFileInfo(QString::fromStdString(asset)).fileName());
         return fallback;
     });
-    editor->setOnEditAudio([this, layer, column] {
+    editor->setOnEditAudio([this, layer, column](uint32_t audioNodeId) {
+        pendingAudioPanelNodeId_ = audioNodeId;
         selectCell(layer, column);
         showPanelDock(audioClipDock_);
         refreshAudioClipPanel();
@@ -20718,8 +20725,30 @@ void MainWindow::refreshAudioClipPanel() {
                 ctx.clipName = clip.name;
                 ctx.clip = clip;
                 core::ClipAudioEdit nodeEdit;
-                if (core::clipGraphAudioEdit(clip, nodeEdit)) ctx.clip.audio_edit = nodeEdit;
-                ctx.mediaPath = core::clipGraphAudioFile(clip);
+                uint32_t targetAudioNode = 0;
+                if (core::clipHasSplitMediaGraph(clip)) {
+                    // Prefer the media.audio node requested by Node Editor / previously
+                    // edited for this clip; otherwise fall back to the first audio lane.
+                    uint32_t candidate = pendingAudioPanelNodeId_ != 0
+                                             ? pendingAudioPanelNodeId_
+                                             : (audioPanelClipId_ == clip.id
+                                                    ? audioPanelAudioNodeId_
+                                                    : 0);
+                    if (candidate != 0 && !core::clipGraphAudioFileForNode(clip, candidate).empty())
+                        targetAudioNode = candidate;
+                    else if (const core::NodeGraphNode* first =
+                                 core::clipGraphAudioNode(*clip.clip_graph))
+                        targetAudioNode = first->id;
+                    pendingAudioPanelNodeId_ = 0;
+                    audioPanelClipId_ = clip.id;
+                    audioPanelAudioNodeId_ = targetAudioNode;
+                }
+                if (core::clipGraphAudioEditForNode(clip, targetAudioNode, nodeEdit))
+                    ctx.clip.audio_edit = nodeEdit;
+                else if (core::clipGraphAudioEdit(clip, nodeEdit))
+                    ctx.clip.audio_edit = nodeEdit;
+                ctx.mediaPath = core::clipGraphAudioFileForNode(clip, targetAudioNode);
+                if (ctx.mediaPath.empty()) ctx.mediaPath = core::clipGraphAudioFile(clip);
                 if (ctx.mediaPath.empty()) ctx.mediaPath = core::clipPlaybackAudioFile(clip);
                 if (ctx.mediaPath.empty()) ctx.mediaPath = clipMediaFile(clip);
                 ctx.mediaDuration =

@@ -164,7 +164,7 @@ void fillNodeData(NodeGraphNode& node, const Clip& clip, const json& source) {
 }
 
 void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed,
-                     bool applyAudioEdit = true) {
+                     bool applyAudioEdit = true, bool applyMediaIdentity = true) {
     assignChanged(clip.in_point, nodeFloat(node, "in_point", clip.in_point), changed);
     assignChanged(clip.out_point, nodeFloat(node, "out_point", clip.out_point), changed);
     assignChanged(clip.cue_point, nodeFloat(node, "cue_point", clip.cue_point), changed);
@@ -180,8 +180,10 @@ void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed,
                              0, 5),
                   changed);
     assignChanged(clip.beats, std::max(0.25f, nodeFloat(node, "beats", clip.beats)), changed);
-    assignChanged(clip.opacity, std::clamp(nodeFloat(node, "opacity", clip.opacity), 0.0f, 1.0f),
-                  changed);
+    if (applyMediaIdentity)
+        assignChanged(clip.opacity,
+                      std::clamp(nodeFloat(node, "opacity", clip.opacity), 0.0f, 1.0f),
+                      changed);
     assignChanged(clip.volume_db,
                   std::clamp(nodeFloat(node, "volume_db", clip.volume_db), -60.0f, 12.0f),
                   changed);
@@ -214,30 +216,33 @@ void applyNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed,
     assignChanged(clip.transport_mode, transport, changed);
 
     if (node.data.is_object()) {
-        json nextSource = clip.source;
-        if (const auto it = node.data.find("source"); it != node.data.end() && it->is_object())
-            nextSource = *it;
-        const std::string asset = nodeText(node, "asset", sourceAssetPath(nextSource));
-        if (!asset.empty() && asset != sourceAssetPath(nextSource))
-            nextSource = sourceWithAsset(nextSource, asset);
-        if (clip.source != nextSource) {
-            clip.source = std::move(nextSource);
-            changed = true;
-        }
-        if (const auto it = node.data.find("cue_points");
-            it != node.data.end() && it->is_array()) {
-            std::vector<float> cues;
-            cues.reserve(it->size());
-            for (const json& value : *it)
-                if (value.is_number()) cues.push_back(value.get<float>());
-            assignChanged(clip.cue_points, cues, changed);
-        }
-        if (const auto it = node.data.find("media_secs"); it != node.data.end()) {
-            if (it->is_number()) {
-                const std::optional<double> secs = it->get<double>();
-                assignChanged(clip.media_secs, secs, changed);
-            } else if (it->is_null()) {
-                assignChanged(clip.media_secs, std::optional<double>{}, changed);
+        if (applyMediaIdentity) {
+            json nextSource = clip.source;
+            if (const auto it = node.data.find("source");
+                it != node.data.end() && it->is_object())
+                nextSource = *it;
+            const std::string asset = nodeText(node, "asset", sourceAssetPath(nextSource));
+            if (!asset.empty() && asset != sourceAssetPath(nextSource))
+                nextSource = sourceWithAsset(nextSource, asset);
+            if (clip.source != nextSource) {
+                clip.source = std::move(nextSource);
+                changed = true;
+            }
+            if (const auto it = node.data.find("cue_points");
+                it != node.data.end() && it->is_array()) {
+                std::vector<float> cues;
+                cues.reserve(it->size());
+                for (const json& value : *it)
+                    if (value.is_number()) cues.push_back(value.get<float>());
+                assignChanged(clip.cue_points, cues, changed);
+            }
+            if (const auto it = node.data.find("media_secs"); it != node.data.end()) {
+                if (it->is_number()) {
+                    const std::optional<double> secs = it->get<double>();
+                    assignChanged(clip.media_secs, secs, changed);
+                } else if (it->is_null()) {
+                    assignChanged(clip.media_secs, std::optional<double>{}, changed);
+                }
             }
         }
         if (applyAudioEdit) {
@@ -597,9 +602,27 @@ std::string clipGraphVideoFile(const Clip& clip) {
     return node ? nodeText(*node, "asset", {}) : std::string();
 }
 
+namespace {
+const NodeGraphNode* clipGraphAudioNodeForId(const ClipGraph& graph, uint32_t nodeId) {
+    const NodeGraphNode* first = nullptr;
+    for (const NodeGraphNode& node : graph.graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        if (nodeId != 0 && node.id == nodeId) return &node;
+        if (!first) first = &node;
+    }
+    return nodeId == 0 ? first : nullptr;
+}
+} // namespace
+
 std::string clipGraphAudioFile(const Clip& clip) {
     if (!clipHasSplitMediaGraph(clip)) return {};
     const NodeGraphNode* node = clipGraphAudioNode(*clip.clip_graph);
+    return node ? nodeText(*node, "asset", {}) : std::string();
+}
+
+std::string clipGraphAudioFileForNode(const Clip& clip, uint32_t nodeId) {
+    if (!clipHasSplitMediaGraph(clip)) return {};
+    const NodeGraphNode* node = clipGraphAudioNodeForId(*clip.clip_graph, nodeId);
     return node ? nodeText(*node, "asset", {}) : std::string();
 }
 
@@ -851,6 +874,15 @@ bool clipGraphAudioEdit(const Clip& clip, ClipAudioEdit& out) {
     out = ClipAudioEdit{};
     if (!clipHasSplitMediaGraph(clip)) return false;
     const NodeGraphNode* node = clipGraphAudioNode(*clip.clip_graph);
+    if (!node) return false;
+    out = audioEditForNode(*node);
+    return true;
+}
+
+bool clipGraphAudioEditForNode(const Clip& clip, uint32_t nodeId, ClipAudioEdit& out) {
+    out = ClipAudioEdit{};
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    const NodeGraphNode* node = clipGraphAudioNodeForId(*clip.clip_graph, nodeId);
     if (!node) return false;
     out = audioEditForNode(*node);
     return true;
@@ -1290,14 +1322,21 @@ bool clipGraphSetAudioEdit(Clip& clip, const ClipAudioEdit& edit) {
 bool clipGraphSetAudioLaneState(Clip& clip, const ClipAudioEdit& edit, float inPoint,
                                 float outPoint, float cuePoint,
                                 const std::vector<float>& cuePoints, float sampleGainDb,
-                                float pitch, int direction) {
+                                float pitch, int direction, uint32_t audioNodeId) {
     clip.audio_edit = edit;
     if (!clip.clip_graph || !clipHasSplitMediaGraph(clip)) return false;
     NodeGraphNode* audio = nullptr;
     NodeGraphNode* video = nullptr;
     for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
-        if (node.type == kAudioNodeType) audio = &node;
-        else if (node.type == kVideoNodeType) video = &node;
+        if (node.type == kAudioNodeType) {
+            if (audioNodeId != 0 && node.id == audioNodeId) {
+                audio = &node;
+            } else if (!audio && audioNodeId == 0) {
+                audio = &node;
+            }
+        } else if (node.type == kVideoNodeType) {
+            if (!video) video = &node;
+        }
     }
     if (video) {
         if (!video->data.is_object()) video->data = json::object();
@@ -1496,13 +1535,16 @@ bool syncClipFromClipGraph(Clip& clip) {
         bool changed = false;
         const NodeGraphNode* video = clipGraphVideoNode(cg);
         const NodeGraphNode* audio = clipGraphAudioNode(cg);
-        const NodeGraphNode* primary = video ? video : audio;
-        const bool useAudioNodeEdit = audio && primary && audio != primary;
-        if (primary) applyNodeToClip(*primary, clip, changed, !useAudioNodeEdit);
-        if (useAudioNodeEdit) {
-            ClipAudioEdit edit = audioEditForNode(*audio);
-            normalizeClipAudioEdit(edit);
-            assignChanged(clip.audio_edit, edit, changed);
+        if (video && audio) {
+            // AV ClipGraph: video node owns visual identity (asset/source, opacity,
+            // cue_points, media_secs); the audio node owns transport/trim/warp/audio
+            // params + audio_edit so Node Editor edits to media.audio mirror into the
+            // Clip Panel / legacy fields instead of being shadowed by the video node.
+            applyNodeToClip(*video, clip, changed, false, true);
+            applyNodeToClip(*audio, clip, changed, true, false);
+        } else {
+            const NodeGraphNode* primary = video ? video : audio;
+            if (primary) applyNodeToClip(*primary, clip, changed, true, true);
         }
         bool foundMidiNode = false;
         for (NodeGraphNode& midi : cg.graph.nodes) {

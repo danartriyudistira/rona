@@ -37,11 +37,12 @@ public:
     using ChangeCallback = std::function<void(const core::NodeGraph&)>;
     using OutputChangeCallback = std::function<void(int width, int height, const QString& format)>;
     using EditCallback = std::function<void()>;
+    using AudioEditCallback = std::function<void(uint32_t nodeId)>;
     void setOnChanged(ChangeCallback callback);
     void setOnOutputChanged(OutputChangeCallback callback);
     /// Quick-edit buttons in the node property panel: open the clip's Warp/Audio editor
     /// (media.audio) or MIDI Clip panel (midi_clip).
-    void setOnEditAudio(EditCallback callback);
+    void setOnEditAudio(AudioEditCallback callback);
     void setOnEditMidi(EditCallback callback);
     /// Optional preview provider for media.video/media.audio/media_clip node cards.
     /// Arguments: asset path, audio lane flag. Returns an image scaled by the editor.
@@ -123,7 +124,7 @@ private:
     uint64_t scenePreviewVersion_ = 0;
     ChangeCallback onChanged_;
     OutputChangeCallback onOutputChanged_;
-    EditCallback onEditAudio_;
+    AudioEditCallback onEditAudio_;
     EditCallback onEditMidi_;
     MediaPreviewProvider mediaPreviewProvider_;
 

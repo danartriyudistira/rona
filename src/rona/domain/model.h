@@ -217,6 +217,10 @@ bool clipGraphHasVideoLane(const Clip& clip);
 bool clipGraphHasAudioLane(const Clip& clip);
 std::string clipGraphVideoFile(const Clip& clip);
 std::string clipGraphAudioFile(const Clip& clip);
+/// Asset path / audio-edit state for a specific media.audio node (nodeId 0 picks the first
+/// audio node, matching clipGraphAudioFile / clipGraphAudioEdit).
+std::string clipGraphAudioFileForNode(const Clip& clip, uint32_t nodeId);
+bool clipGraphAudioEditForNode(const Clip& clip, uint32_t nodeId, ClipAudioEdit& out);
 /// Audio file the playback engine should decode for this clip. For split graphs this is the
 /// media.audio asset (empty when muted or absent); legacy clips return their media file.
 std::string clipPlaybackAudioFile(const Clip& clip);
@@ -296,7 +300,7 @@ bool clipGraphSetAudioEdit(Clip& clip, const ClipAudioEdit& edit);
 bool clipGraphSetAudioLaneState(Clip& clip, const ClipAudioEdit& edit, float inPoint,
                                 float outPoint, float cuePoint,
                                 const std::vector<float>& cuePoints, float sampleGainDb,
-                                float pitch, int direction);
+                                float pitch, int direction, uint32_t audioNodeId = 0);
 /// True when the clip graph contains a `midi_clip` node wired to `clip_output.midi`.
 bool clipGraphMidiRoutesToLayer(const Clip& clip);
 /// True when a clip-level instrument node is wired from MIDI to `clip_output.audio`.

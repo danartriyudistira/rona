@@ -8273,7 +8273,7 @@ void NodeEditorWindow::setClipGraphMode(bool enabled) {
     }
 }
 
-void NodeEditorWindow::setOnEditAudio(EditCallback callback) {
+void NodeEditorWindow::setOnEditAudio(AudioEditCallback callback) {
     onEditAudio_ = std::move(callback);
 }
 
@@ -8446,7 +8446,11 @@ void NodeEditorWindow::onOutputSizeChanged() {
 core::NodeGraph NodeEditorWindow::graph() const { return canvas_->rootGraph(); }
 
 void NodeEditorWindow::setGraph(const core::NodeGraph& graph) {
-    canvas_->setGraph(graph);
+    // External edits (Audio Clip panel trim/warp, Clip panel params) push the updated graph
+    // here. Use applyGraphContent so the current pan/zoom and node selection survive; a
+    // hard setGraph would clear the selection and hide the selected media.audio sliders
+    // (making the Node Editor look like it ignored the panel edit).
+    canvas_->applyGraphContent(graph);
     resetHistory();
     refreshNodePanel();
 }
@@ -10261,8 +10265,9 @@ void NodeEditorWindow::refreshNodePanel() {
 
     if (node->type == "media.audio" && onEditAudio_) {
         auto* warp = new QPushButton(QStringLiteral("Edit Warp / Audio..."), this);
-        connect(warp, &QPushButton::clicked, this, [this] {
-            if (onEditAudio_) onEditAudio_();
+        const uint32_t audioNodeId = node->id;
+        connect(warp, &QPushButton::clicked, this, [this, audioNodeId] {
+            if (onEditAudio_) onEditAudio_(audioNodeId);
         });
         paramForm_->addRow(QStringLiteral("Audio Editor"), warp);
     }

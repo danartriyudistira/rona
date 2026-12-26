@@ -45,6 +45,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-17 | `NodeEditorWindow::refreshNodePanel()` memanggil `QFormLayout::takeAt(0)` saat form kosong → warning `QFormLayout::takeAt: Invalid index 0` setiap Node Editor dibuka tanpa node terpilih | Rendah (log/UI) | **Diperbaiki** |
 | BUG-18 | `media.audio` yang di-mute tidak lagi menjadi timeline driver: lane muted dibuang dari `clipGraphAudioLanes`, sehingga `media.video` linked kehilangan transport dan membeku | Sedang (timeline cable) | **Diperbaiki** |
 | BUG-19 | Parameter `Beat Loop` (`beat_loop`) dan `Beats` pada `media.audio` (ClipGraph) diabaikan oleh lane AudioEngine | Rendah–Sedang (fitur node) | **Diperbaiki** |
+| BUG-20 | Setelah trim/edit dari Panel Audio Clip, slider pada node `media.audio` di Node Editor tampak tidak berubah: `NodeEditorWindow::setGraph()` memakai `canvas_->setGraph()` yang menghapus seleksi node & mereset panel Properties | Sedang (sinkronisasi UI panel ↔ node) | **Diperbaiki** |
+| BUG-21 | Pada ClipGraph AV, `syncClipFromClipGraph()` mengambil parameter audio dari node `media.video` (primary) sehingga edit node `media.audio` di Node Editor tidak tercermin di Clip/Audio Clip panel; lane `media.audio` kedua juga selalu menulis ke node audio pertama | Sedang (sinkronisasi node ↔ panel, multi-lane) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -458,3 +460,37 @@ engine clock, UI Node Editor, drop AV). Diuji dengan project uji AV 6 dtk 640×3
 - **Catatan audit:** semua skenario di atas dijalankan lewat build Debug macOS dengan
   `RONA_TIMELINE_DEBUG=1` (log `rona-media`/`rona-nodes`) dan `audio.log`; tidak ada
   error/warning tak wajar (selain peringatan libobs lama).
+
+
+## Pass 9 — Sinkronisasi Panel Audio Clip ↔ node `media.audio` (26 Des 2026, `616f6c2`)
+
+- **BUG-20 (slider trim node tidak berubah setelah trim dari Audio Clip panel):**
+  - Panel `onEdit` sudah menulis `in_point`/`out_point`/audio_edit ke node `media.audio`
+    lalu memanggil `nodeEditor_->setGraph(editorGraph)` saat gesture selesai.
+  - `NodeEditorWindow::setGraph()` memakai `canvas_->setGraph()` yang **menghapus
+    `selection_`/`selected_`** dan memanggil `onSelection_` → panel Properties kembali ke
+    "Select a node" (slider node `media.audio` tidak menampilkan nilai baru).
+  - Diperbaiki: `setGraph()` memakai `canvas_->applyGraphContent(graph)` yang
+    mempertahankan node terpilih, pan/zoom, lalu `refreshNodePanel()`; node terpilih tetap
+    `media.audio` dan slider trim (`in_point`/`out_point`) langsung menampilkan nilai baru.
+- **BUG-21 (mirror Node Editor → Clip/Audio Clip panel pada AV ClipGraph):**
+  - `syncClipFromClipGraph()` sebelumnya memakai `media.video` sebagai primary untuk
+    semua parameter; akibatnya edit `in_point`/`out_point`/`direction`/`sample_gain_db`/
+    `pitch`/audio_edit pada node `media.audio` tidak tercermin di `clip.*` yang dibaca
+    Audio Clip panel.
+  - Diperbaiki: untuk AV ClipGraph, `media.video` hanya memasok identitas visual
+    (`source`/asset, `opacity`, `cue_points`, `media_secs`), sedangkan `media.audio`
+    memasok transport/trim/warp/audio (`in_point`, `out_point`, `cue_point`, `play_mode`,
+    `direction`, `transport_mode`, `speed`, `bpm_multiplier`, `beat_loop`, `beats`,
+    `volume_db`, `sample_gain_db`, `pan`, `pitch`, `stretch_mode`, `av_offset_ms`,
+    `audio_edit`). Test baru memverifikasi mirror ini.
+  - Multi-lane: tombol **Edit Warp / Audio…** pada node `media.audio` sekarang membawa
+    `nodeId`; `refreshAudioClipPanel()` memilih node target berdasarkan `nodeId` +
+    `clipId` (fallback node audio pertama). Panel `onEdit` memanggil
+    `clipGraphSetAudioLaneState(..., audioNodeId)` ke node target saja (lane lain tidak
+    tertimpa); helper `clipGraphAudioFileForNode` / `clipGraphAudioEditForNode`. Panel
+    tidak lagi memanggil `syncClipGraphFromClip` penuh untuk ClipGraph v4 agar lane lain
+    dan parameter video node tidak tertimpa.
+- **Verifikasi:** unit test baru `ClipGraph AV mirror takes audio params from media.audio
+  and targets one lane` → **7605 assertions / 156 test cases** lulus; `ctest` 2/2; build
+  Debug/Release/`Debug --no-obs`; smoke native lulus.

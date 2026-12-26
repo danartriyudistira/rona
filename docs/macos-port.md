@@ -477,3 +477,18 @@ Verifikasi di macOS:
   saat startup, 20 baris terakhir `cache/launch.log` ditampilkan.
 - App dijalankan detached (`nohup ... &`) seperti `start ""` di Windows, dengan
   stdout/stderr ke `cache/launch.log`; jendela Terminal boleh ditutup tanpa mematikan app.
+
+### Sinkronisasi Panel Audio Clip ↔ node `media.audio` (26 Des 2026)
+
+- **BUG-20:** `NodeEditorWindow::setGraph()` memakai `applyGraphContent()` sehingga seleksi
+  node, pan/zoom, dan panel Properties dipertahankan saat Panel Audio Clip mengirim graph
+  hasil edit trim/warp — slider `in_point`/`out_point` node `media.audio` langsung
+  memperbarui nilai, tidak kembali ke "Select a node".
+- **BUG-21:** `syncClipFromClipGraph()` untuk ClipGraph AV memisahkan field visual
+  (`media.video`: asset/source, opacity, cue_points, media_secs) dari field audio/transport
+  (`media.audio`: trim/cue/play_mode/direction/transport/speed/BPM/beat_loop/beats/
+  volume/sample gain/pan/pitch/stretch/av_offset/audio_edit`), sehingga edit node
+  `media.audio` tercermin di panel Audio Clip. Dukungan multi-`media.audio`: tombol
+  `Edit Warp / Audio…` mengirim `nodeId`, panel memilih target node tersebut, dan
+  `clipGraphSetAudioLaneState(..., audioNodeId)` hanya menulis lane target.
+- Test: **7605 assertions / 156 test cases**; `ctest` 2/2; smoke native lulus.

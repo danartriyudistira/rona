@@ -479,6 +479,11 @@ private:
     MidiClipPanel* midiClipPanel_ = nullptr;
     QDockWidget* audioClipDock_ = nullptr;
     AudioClipPanel* audioClipPanel_ = nullptr;
+    /// Which media.audio node the Audio Clip panel is editing (multi-lane ClipGraphs) and
+    /// one-shot node target requested by Node Editor's "Edit Warp / Audio..." button.
+    uint64_t audioPanelClipId_ = 0;
+    uint32_t audioPanelAudioNodeId_ = 0;
+    uint32_t pendingAudioPanelNodeId_ = 0;
     std::string midiDrumVoicesCacheKey_;
     std::vector<core::DrumPadVoice> midiDrumVoicesCache_;
     /// Coalesces expensive panel/grid/undo refreshes while an instrument slider is dragged.

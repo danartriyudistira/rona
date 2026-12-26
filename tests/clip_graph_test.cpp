@@ -1085,3 +1085,62 @@ TEST_CASE("ClipGraph media lanes honor beat loop span and muted timeline drivers
     CHECK(lanes[0].lane.muted);
     CHECK(clipGraphTimelineLinks(clip).size() == 1);
 }
+
+TEST_CASE("ClipGraph AV mirror takes audio params from media.audio and targets one lane") {
+    Clip clip = makeMediaClip();
+    clip.id = 701;
+    REQUIRE(ensureClipGraph(clip));
+    const NodeGraphNode* videoNode = clipGraphVideoNode(*clip.clip_graph);
+    const NodeGraphNode* audioNode = clipGraphAudioNode(*clip.clip_graph);
+    REQUIRE(videoNode);
+    REQUIRE(audioNode);
+
+    // Node Editor edits to media.audio (trim, direction, gain, pitch) must mirror into the
+    // clip fields read by the Audio Clip panel even while media.video exists.
+    NodeGraphNode* audio = clip.clip_graph->graph.findNode(audioNode->id);
+    REQUIRE(audio != nullptr);
+    audio->params["in_point"] = 1.25f;
+    audio->params["out_point"] = 3.5f;
+    audio->params["direction"] = "reverse";
+    audio->params["sample_gain_db"] = -6.0f;
+    audio->params["pitch"] = 0.5f;
+    REQUIRE(syncClipFromClipGraph(clip));
+    CHECK(clip.in_point == Catch::Approx(1.25f));
+    CHECK(clip.out_point == Catch::Approx(3.5f));
+    CHECK(clip.direction == 1);
+    CHECK(clip.sample_gain_db == Catch::Approx(-6.0f));
+    CHECK(clip.pitch == Catch::Approx(0.5f));
+
+    // A second media.audio lane can be edited independently by node id; lane 1 keeps its
+    // own params and audio_edit.
+    NodeGraphNode second = *clip.clip_graph->graph.findNode(audioNode->id);
+    second.id = 9;
+    second.params["in_point"] = -1.0f;
+    second.params["out_point"] = -1.0f;
+    second.data["audio_edit"] = json::object();
+    clip.clip_graph->graph.nodes.push_back(second);
+    ClipAudioEdit edit;
+    edit.warp_enabled = true;
+    edit.warp_bpm = 120.0;
+    edit.warp_markers = {{0.0, 0.0}, {48000.0, 2.0}};
+    edit.warp_beats = 2.0;
+    ClipAudioEdit editFirstBefore;
+    REQUIRE(clipGraphAudioEditForNode(clip, audioNode->id, editFirstBefore));
+    REQUIRE(clipGraphSetAudioLaneState(clip, edit, 2.0f, 4.0f, -1.0f, {}, -3.0f, 1.0f, 1, 9));
+    const NodeGraphNode* firstAfter = clip.clip_graph->graph.findNode(audioNode->id);
+    const NodeGraphNode* secondAfter = clip.clip_graph->graph.findNode(9);
+    REQUIRE(firstAfter != nullptr);
+    REQUIRE(secondAfter != nullptr);
+    CHECK(firstAfter->params.value("in_point", 0.0f) == Catch::Approx(1.25f));
+    CHECK(secondAfter->params.value("in_point", 0.0f) == Catch::Approx(2.0f));
+    CHECK(secondAfter->params.value("out_point", 0.0f) == Catch::Approx(4.0f));
+    CHECK(secondAfter->params.value("sample_gain_db", 0.0f) == Catch::Approx(-3.0f));
+    ClipAudioEdit editFirst;
+    ClipAudioEdit editSecond;
+    REQUIRE(clipGraphAudioEditForNode(clip, audioNode->id, editFirst));
+    REQUIRE(clipGraphAudioEditForNode(clip, 9, editSecond));
+    CHECK(editFirst == editFirstBefore); // lane 1 audio_edit untouched by lane 2 edit
+    CHECK(editSecond.warp_enabled);
+    CHECK(editSecond.warp_markers.size() == 2);
+    CHECK(clipGraphAudioFileForNode(clip, 9) == clipGraphAudioFileForNode(clip, audioNode->id));
+}
