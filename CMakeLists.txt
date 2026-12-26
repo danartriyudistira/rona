@@ -530,13 +530,21 @@ if(APPLE AND NOT (RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.f
         COMMENT "Copying Rona resources next to the rona binary")
 endif()
 
-# Bundle the default showcase project next to the app resources so a fresh install can
-# open it automatically on first launch (also picked up by package-macos.sh).
-if(EXISTS "${CMAKE_SOURCE_DIR}/library/projects/Rona Demo V020.rona")
-    add_custom_command(TARGET rona POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:rona>/resources/projects"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/library/projects/Rona Demo V020.rona"
-                "$<TARGET_FILE_DIR:rona>/resources/projects/Rona Demo V020.rona"
-        COMMENT "Copying default project (Rona Demo V020) into app resources")
-endif()
+# Bundle the default showcase project next to the app resources when present, so a fresh
+# install can open it automatically on first launch (also picked up by package-macos.sh).
+# The helper script skips silently while the demo project is being authored/recreated.
+add_custom_command(TARGET rona POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+            "-DSRC=${CMAKE_SOURCE_DIR}/library/projects/Rona Demo V020.rona"
+            "-DDST=$<TARGET_FILE_DIR:rona>/resources/projects/Rona Demo V020.rona"
+            -P "${CMAKE_SOURCE_DIR}/cmake/stage_default_project.cmake"
+    COMMENT "Staging default project (Rona Demo V020) if present")
+
+# Default/demo assets live inside the app bundle resources (resources/demo), never as a
+# loose folder beside the installer.
+add_custom_command(TARGET rona POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+            "-DSRC=${CMAKE_SOURCE_DIR}/media/demo"
+            "-DDST=$<TARGET_FILE_DIR:rona>/resources/demo"
+            -P "${CMAKE_SOURCE_DIR}/cmake/stage_demo_assets.cmake"
+    COMMENT "Staging default/demo assets into app resources")

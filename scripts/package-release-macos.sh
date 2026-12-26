@@ -59,26 +59,27 @@ for doc in user-guide.md release-checklist.md macos-port.md; do
     [ -f "$ROOT/docs/$doc" ] && cp "$ROOT/docs/$doc" "$STAGE/docs/$doc"
 done
 
-# Default showcase/benchmark project from tracked HEAD so local edits never leak into the
-# archive. It is also copied into the app bundle resources by package-macos.sh.
+# Default showcase/benchmark project + default/demo asset folder are installed inside the
+# app bundle (Contents/Resources/resources/{projects,demo}), not as loose folders beside
+# the installer. Tracked HEAD content wins so local working copies never leak.
 DEMO_NAME="Rona Demo V020.rona"
 if git -C "$ROOT" cat-file -e "HEAD:library/projects/$DEMO_NAME" 2>/dev/null; then
-    mkdir -p "$STAGE/Project"
-    git -C "$ROOT" show "HEAD:library/projects/$DEMO_NAME" > "$STAGE/Project/$DEMO_NAME"
-fi
-if [ -f "$ROOT/library/projects/$DEMO_NAME" ]; then
     mkdir -p "$APP/Contents/Resources/resources/projects"
-    cp "$ROOT/library/projects/$DEMO_NAME" \
-        "$APP/Contents/Resources/resources/projects/$DEMO_NAME"
+    git -C "$ROOT" show "HEAD:library/projects/$DEMO_NAME" \
+        > "$APP/Contents/Resources/resources/projects/$DEMO_NAME"
+fi
+if [ -d "$ROOT/media/demo" ]; then
+    mkdir -p "$APP/Contents/Resources/resources/demo"
+    ditto --norsrc --noextattr --noacl "$ROOT/media/demo" \
+        "$APP/Contents/Resources/resources/demo"
+    find "$APP/Contents/Resources/resources/demo" -name '.DS_Store' -delete
 fi
 
-# Library examples and media folder, without Finder metadata.
-for dir in library media; do
-    if [ -d "$ROOT/$dir" ]; then
-        ditto --norsrc --noextattr --noacl "$ROOT/$dir" "$STAGE/$dir"
-        find "$STAGE/$dir" -name '.DS_Store' -delete
-    fi
-done
+# Library examples, without Finder metadata.
+if [ -d "$ROOT/library" ]; then
+    ditto --norsrc --noextattr --noacl "$ROOT/library" "$STAGE/library"
+    find "$STAGE/library" -name '.DS_Store' -delete
+fi
 
 # Optional notarization (requires a Developer ID signature via RONA_CODESIGN_IDENTITY and
 # a stored notarytool keychain profile via RONA_NOTARY_PROFILE).
@@ -122,13 +123,3 @@ echo "SHA-256: $(cut -d' ' -f1 "$SHA")"
 echo "Packaged $DMG"
 echo "SHA-256: $(cut -d' ' -f1 "$DMG_SHA")"
 
-# Standalone default project asset for direct upload/download from the release page.
-DEMO_ASSET="$OUT/Rona-Demo-V020.rona"
-DEMO_ASSET_SHA="$OUT/Rona-Demo-V020.rona.sha256"
-if [ -f "$ROOT/library/projects/$DEMO_NAME" ]; then
-    rm -f "$DEMO_ASSET" "$DEMO_ASSET_SHA"
-    cp "$ROOT/library/projects/$DEMO_NAME" "$DEMO_ASSET"
-    ( cd "$OUT" && shasum -a 256 "$(basename "$DEMO_ASSET")" > "$(basename "$DEMO_ASSET_SHA")" )
-    echo "Packaged $DEMO_ASSET"
-    echo "SHA-256: $(cut -d' ' -f1 "$DEMO_ASSET_SHA")"
-fi

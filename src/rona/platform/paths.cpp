@@ -100,6 +100,33 @@ QString Paths::defaultProjectPath() {
     return {};
 }
 
+QString Paths::demoAssetsDir() {
+    const QString override = qEnvironmentVariable("RONA_DEMO_ASSETS_DIR");
+    if (!override.isEmpty()) {
+        const QFileInfo info(override);
+        return info.exists() && info.isDir() ? info.absoluteFilePath() : QString();
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString current = QDir::currentPath();
+    QStringList candidates;
+    candidates << resourceDir() + QStringLiteral("/demo");
+#if defined(__APPLE__)
+    candidates << appDir + QStringLiteral("/../Resources/resources/demo");
+    candidates << appDir + QStringLiteral("/../../resources/demo");
+#endif
+    // Packaged ZIP/DMG root: <stage>/Rona.app/Contents/MacOS/rona + <stage>/media/demo.
+    candidates << appDir + QStringLiteral("/../../../media/demo");
+    candidates << appDir + QStringLiteral("/../../../resources/demo");
+    // Development build tree: <repo>/build/bin/rona -> <repo>/media/demo.
+    candidates << appDir + QStringLiteral("/../../media/demo");
+    candidates << current + QStringLiteral("/media/demo");
+    for (const QString& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.exists() && info.isDir()) return info.absoluteFilePath();
+    }
+    return {};
+}
+
 bool Paths::ensure() {
     const bool settings = QDir().mkpath(settingsDir());
     QDir().mkpath(cacheDir());

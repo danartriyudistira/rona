@@ -1,0 +1,4 @@
+media/demo/audio/** filter=lfs diff=lfs merge=lfs -text
+media/demo/image/** filter=lfs diff=lfs merge=lfs -text
+media/demo/gltf/** filter=lfs diff=lfs merge=lfs -text
+media/demo/video/** filter=lfs diff=lfs merge=lfs -text

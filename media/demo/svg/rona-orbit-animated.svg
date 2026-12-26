@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="46%" r="72%">
+      <stop offset="0%" stop-color="#12312E"/>
+      <stop offset="55%" stop-color="#0A1216"/>
+      <stop offset="100%" stop-color="#050709"/>
+    </radialGradient>
+    <linearGradient id="mintPink" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#80FFD2"/>
+      <stop offset="55%" stop-color="#6EC6FF"/>
+      <stop offset="100%" stop-color="#FF2E93"/>
+    </linearGradient>
+    <radialGradient id="blob" cx="40%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#B6FFE9" stop-opacity="0.95"/>
+      <stop offset="45%" stop-color="#4FE0B8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#7C5CFF" stop-opacity="0.28"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="720" fill="url(#bg)"/>
+
+  <!-- subtle frame ticks -->
+  <g stroke="#80FFD2" stroke-width="2" opacity="0.22">
+    <line x1="64" y1="64" x2="184" y2="64"/>
+    <line x1="64" y1="64" x2="64" y2="184"/>
+    <line x1="1096" y1="64" x2="1216" y2="64"/>
+    <line x1="1216" y1="64" x2="1216" y2="184"/>
+    <line x1="64" y1="656" x2="184" y2="656"/>
+    <line x1="64" y1="536" x2="64" y2="656"/>
+    <line x1="1096" y1="656" x2="1216" y2="656"/>
+    <line x1="1216" y1="536" x2="1216" y2="656"/>
+  </g>
+
+  <!-- outer ring: slow clockwise rotation -->
+  <g>
+    <circle cx="640" cy="360" r="276" fill="none" stroke="#80FFD2" stroke-width="3"
+            stroke-dasharray="18 20" opacity="0.55"/>
+    <animateTransform attributeName="transform" type="rotate"
+                      values="0 640 360;360 640 360" dur="18s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- inner ring: counter rotation -->
+  <g>
+    <circle cx="640" cy="360" r="212" fill="none" stroke="#FF2E93" stroke-width="5"
+            stroke-dasharray="90 44 24 44" opacity="0.85"/>
+    <animateTransform attributeName="transform" type="rotate"
+                      values="360 640 360;0 640 360" dur="11s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- vector rings (static guides) -->
+  <circle cx="640" cy="360" r="158" fill="none" stroke="#6EC6FF" stroke-width="2" opacity="0.35"/>
+  <circle cx="640" cy="360" r="112" fill="none" stroke="#80FFD2" stroke-width="2" opacity="0.3"/>
+
+  <!-- orbit dots: clockwise -->
+  <g>
+    <circle cx="640" cy="84" r="13" fill="#80FFD2"/>
+    <circle cx="916" cy="360" r="8" fill="#FF2E93"/>
+    <circle cx="640" cy="636" r="10" fill="#6EC6FF"/>
+    <circle cx="364" cy="360" r="7" fill="#FFD166"/>
+    <animateTransform attributeName="transform" type="rotate"
+                      values="0 640 360;360 640 360" dur="9s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- counter-orbiting satellites -->
+  <g>
+    <circle cx="752" cy="572" r="9" fill="#FF4FA3"/>
+    <circle cx="528" cy="148" r="9" fill="#80FFD2"/>
+    <animateTransform attributeName="transform" type="rotate"
+                      values="360 640 360;0 640 360" dur="7s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- pulsing halo around the morphing blob (translate to center, then scale in place) -->
+  <g transform="translate(640 360)">
+    <g>
+      <circle cx="0" cy="0" r="110" fill="none" stroke="url(#mintPink)" stroke-width="10"
+              opacity="0.7"/>
+      <animate attributeName="opacity" values="0.25;0.85;0.25" dur="3.2s"
+               keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.6 1;0.4 0 0.6 1"
+               repeatCount="indefinite"/>
+      <animateTransform attributeName="transform" type="scale"
+                        values="0.92;1.12;0.92" dur="3.2s"
+                        keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.6 1;0.4 0 0.6 1"
+                        repeatCount="indefinite"/>
+    </g>
+  </g>
+
+  <!-- morphing liquid blob (path morph with identical command structure) -->
+  <path fill="url(#blob)" stroke="#80FFD2" stroke-width="4" stroke-opacity="0.8"
+        d="M640 250 C718 250 782 302 782 366 C782 438 726 478 640 478 C554 478 498 438 498 366 C498 302 562 250 640 250 Z">
+    <animate attributeName="d"
+             values="M640 250 C718 250 782 302 782 366 C782 438 726 478 640 478 C554 478 498 438 498 366 C498 302 562 250 640 250 Z;M640 238 C736 262 806 300 790 382 C774 454 706 474 640 490 C566 486 504 450 482 378 C464 310 542 256 640 238 Z;M640 250 C718 250 782 302 782 366 C782 438 726 478 640 478 C554 478 498 438 498 366 C498 302 562 250 640 250 Z"
+             dur="6s" repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0.75;1;0.75" dur="3s" repeatCount="indefinite"/>
+  </path>
+
+  <!-- inner rotating vector mark -->
+  <g>
+    <path d="M640 300 L700 420 L640 396 L580 420 Z" fill="#0A1216" opacity="0.75"
+          stroke="#80FFD2" stroke-width="4"/>
+    <circle cx="640" cy="360" r="20" fill="#FF4FA3"/>
+    <animateTransform attributeName="transform" type="rotate"
+                      values="0 640 360;360 640 360" dur="16s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- pulsing accent dots -->
+  <g>
+    <circle cx="640" cy="618" r="6" fill="#80FFD2"/>
+    <circle cx="640" cy="102" r="6" fill="#FFD166"/>
+    <animate attributeName="opacity" values="0.2;1;0.2" dur="2s" repeatCount="indefinite"/>
+  </g>
+
+  <!-- animated title / subtitle -->
+  <g>
+    <text x="640" y="592" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif"
+          font-size="36" font-weight="700" letter-spacing="14" fill="#80FFD2">RONA · ANIMATED SVG</text>
+    <text x="640" y="628" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif"
+          font-size="16" letter-spacing="5" fill="#9FB3B0">SMIL · MORPH · ORBIT · PULSE · 1280×720</text>
+    <animateTransform attributeName="transform" type="translate"
+                      values="0 0;0 -8;0 0" dur="3.2s"
+                      keyTimes="0;0.5;1" calcMode="spline" keySplines="0.4 0 0.6 1;0.4 0 0.6 1"
+                      repeatCount="indefinite"/>
+    <animate attributeName="opacity" values="0.72;1;0.72" dur="3.2s" repeatCount="indefinite"/>
+  </g>
+</svg>

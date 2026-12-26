@@ -108,49 +108,10 @@ Copy-Item (Join-Path $repo 'docs\user-guide.md') (Join-Path $stageDir 'docs\user
 if (Test-Path (Join-Path $repo 'docs\release-checklist.md')) {
     Copy-Item (Join-Path $repo 'docs\release-checklist.md') (Join-Path $stageDir 'docs\release-checklist.md') -Force
 }
-$demoSource = Join-Path $repo 'library\projects\Rona Demo V020.rona'
-if (Test-Path $demoSource) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $stageDir 'Project') | Out-Null
-    $demoDest = Join-Path $stageDir 'Project\Rona Demo V020.rona'
-    $demoStaged = $false
-    # Prefer the committed demo project so local edits / converted media in the working
-    # tree never leak into a release archive; fall back to the working tree outside git.
-    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
-    if ($gitCmd) {
-        $tempDemo = Join-Path $env:TEMP ("rona-release-demo-" + [guid]::NewGuid().ToString('N') + ".rona")
-        try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $gitCmd.Source
-            $psi.Arguments = 'show "HEAD:library/projects/Rona Demo V020.rona"'
-            $psi.WorkingDirectory = $repo
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $proc = [System.Diagnostics.Process]::Start($psi)
-            try {
-                $outStream = [System.IO.File]::Open($tempDemo, [System.IO.FileMode]::Create)
-                try { $proc.StandardOutput.BaseStream.CopyTo($outStream) } finally { $outStream.Close() }
-                $proc.WaitForExit()
-                if ($proc.ExitCode -eq 0 -and (Test-Path $tempDemo) -and (Get-Item $tempDemo).Length -gt 0) {
-                    Copy-Item $tempDemo $demoDest -Force
-                    $demoStaged = $true
-                    Write-Host 'Staged demo project from tracked HEAD (library/projects/Rona Demo V020.rona)'
-                }
-            } finally {
-                if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }
-                $proc.Dispose()
-            }
-        } catch { }
-        finally {
-            if (Test-Path $tempDemo) { Remove-Item $tempDemo -Force -ErrorAction SilentlyContinue }
-        }
-    }
-    if (-not $demoStaged) {
-        Copy-Item $demoSource $demoDest -Force
-        Write-Host 'Staged demo project from working tree (library/projects/Rona Demo V020.rona)'
-    }
-}
-foreach ($dir in 'library', 'media') {
+# Demo project (when present) and default/demo assets are installed INSIDE the app
+# resources by CMake (resources\projects, resources\demo), never as loose folders beside
+# the installer.
+foreach ($dir in 'library') {
     $source = Join-Path $repo $dir
     if (Test-Path $source) {
         Copy-Item $source (Join-Path $stageDir $dir) -Recurse -Force
@@ -184,7 +145,12 @@ if ($SignPfx -or $SignThumbprint) {
 
 if (-not $SkipSmoke) {
     Write-Host 'Running release smoke test against staged package...'
-    & (Join-Path $repo 'scripts\smoke-release.ps1') -Exe (Join-Path $stageDir 'rona.exe') -Project (Join-Path $stageDir 'Project\Rona Demo V020.rona')
+    $stagedDemo = Join-Path $stageDir 'resources\projects\Rona Demo V020.rona'
+    if (Test-Path $stagedDemo) {
+        & (Join-Path $repo 'scripts\smoke-release.ps1') -Exe (Join-Path $stageDir 'rona.exe') -Project $stagedDemo
+    } else {
+        & (Join-Path $repo 'scripts\smoke-release.ps1') -Exe (Join-Path $stageDir 'rona.exe') -SkipApp
+    }
 }
 
 Write-Host "Creating $zipPath"

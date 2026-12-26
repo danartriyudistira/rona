@@ -29,6 +29,11 @@ struct Paths {
     /// `RONA_DEFAULT_PROJECT` overrides it. Checked beside the app resources, next to the
     /// packaged release root and in the development repository.
     static QString defaultProjectPath();
+    /// Bundled default/demo asset folder (audio/, video/, image/, gltf/, web/). Resolves
+    /// beside the app resources (`resources/demo`), next to the packaged release root
+    /// (`media/demo`) or in the development repository (`media/demo`). Empty when absent.
+    /// `RONA_DEMO_ASSETS_DIR` overrides it.
+    static QString demoAssetsDir();
 
     /// Creates the directories if they do not exist. Returns false only if settings
     /// could not be created.

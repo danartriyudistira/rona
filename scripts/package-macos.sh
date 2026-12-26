@@ -29,6 +29,13 @@ if [ -f "$ROOT/library/projects/Rona Demo V020.rona" ]; then
     cp "$ROOT/library/projects/Rona Demo V020.rona" \
         "$APP/Contents/Resources/resources/projects/Rona Demo V020.rona"
 fi
+# Default/demo asset folder (audio, video, image, gltf, web) installed inside the app
+# bundle as resources/demo and also shipped at the release root as media/demo.
+if [ -d "$ROOT/media/demo" ]; then
+    mkdir -p "$APP/Contents/Resources/resources/demo"
+    ditto --norsrc --noextattr --noacl "$ROOT/media/demo" \
+        "$APP/Contents/Resources/resources/demo"
+fi
 
 # Node editor helpers: live SVG-Edit bridge launcher (Python stdlib server + host page).
 mkdir -p "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/tools"

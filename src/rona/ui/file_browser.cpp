@@ -1,4 +1,5 @@
 #include "rona/ui/file_browser.h"
+#include "rona/platform/paths.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -656,6 +657,14 @@ void FileBrowser::loadFavorites() {
         cleaned.append(directory);
     }
     favoritePaths_ = cleaned;
+    // Surface the installed default/demo asset folder in Favorites when present.
+    const QString demoAssets = Paths::demoAssetsDir();
+    if (!demoAssets.isEmpty() &&
+        std::none_of(favoritePaths_.begin(), favoritePaths_.end(),
+                     [&](const QString& other) { return samePath(other, demoAssets); })) {
+        favoritePaths_.prepend(demoAssets);
+        refreshFavorites();
+    }
 }
 
 void FileBrowser::saveFavorites() {
