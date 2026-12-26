@@ -492,3 +492,14 @@ Verifikasi di macOS:
   `Edit Warp / Audio…` mengirim `nodeId`, panel memilih target node tersebut, dan
   `clipGraphSetAudioLaneState(..., audioNodeId)` hanya menulis lane target.
 - Test: **7605 assertions / 156 test cases**; `ctest` 2/2; smoke native lulus.
+
+### Fix video freeze setelah trim & lepas timeline cable (26 Des 2026)
+
+- **BUG-22:** origin PTS `NodeVideoFeed` memakai `stream->start_time` (bukan frame pertama
+  setelah seek) sehingga trim yang mulai di tengah file tidak mengalami double-offset/EOF;
+  video di balik node visual ikut berubah dan loop sesuai audio.
+- **BUG-23:** `NodeVideoFeed::setFreeRunning()` mengembalikan feed ke loop lokal saat kabel
+  timeline dilepas; `clipUsesNativeMediaVideo()`/`effectiveSourceKey()` mengikuti status
+  kabel sehingga direct lane tanpa kabel berganti ke `ffmpeg_source` free-running dan
+  visual chain memakai feed free-running.
+- Test: 7605 assertions / 156 test cases; `ctest` 2/2; smoke native lulus.

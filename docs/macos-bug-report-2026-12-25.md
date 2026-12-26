@@ -47,6 +47,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-19 | Parameter `Beat Loop` (`beat_loop`) dan `Beats` pada `media.audio` (ClipGraph) diabaikan oleh lane AudioEngine | Rendah–Sedang (fitur node) | **Diperbaiki** |
 | BUG-20 | Setelah trim/edit dari Panel Audio Clip, slider pada node `media.audio` di Node Editor tampak tidak berubah: `NodeEditorWindow::setGraph()` memakai `canvas_->setGraph()` yang menghapus seleksi node & mereset panel Properties | Sedang (sinkronisasi UI panel ↔ node) | **Diperbaiki** |
 | BUG-21 | Pada ClipGraph AV, `syncClipFromClipGraph()` mengambil parameter audio dari node `media.video` (primary) sehingga edit node `media.audio` di Node Editor tidak tercermin di Clip/Audio Clip panel; lane `media.audio` kedua juga selalu menulis ke node audio pertama | Sedang (sinkronisasi node ↔ panel, multi-lane) | **Diperbaiki** |
+| BUG-22 | Video di balik node visual (`NodeVideoFeed::frameAt`) membeku setelah trim dari Audio Clip panel (terutama trim yang mulai jauh dari awal file): origin PTS diambil dari frame pertama setelah seek, sehingga target bergeser 2× dan mencapai EOF | Tinggi (video freeze) | **Diperbaiki** |
+| BUG-23 | Setelah kabel timeline dilepas, video tetap membeku: `NodeVideoFeed` tidak pernah keluar dari mode target, dan `effectiveSourceKey`/`clipUsesNativeMediaVideo` belum mengikuti status kabel sehingga source cache tidak berganti ke free-running | Tinggi (video freeze setelah unlink) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -494,3 +496,35 @@ engine clock, UI Node Editor, drop AV). Diuji dengan project uji AV 6 dtk 640×3
 - **Verifikasi:** unit test baru `ClipGraph AV mirror takes audio params from media.audio
   and targets one lane` → **7605 assertions / 156 test cases** lulus; `ctest` 2/2; build
   Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+
+## Pass 10 — Fix video freeze setelah trim & lepas timeline cable (26 Des 2026, `24ba54d`)
+
+Laporan pengguna: setelah trim dari Panel Audio Clip, slider node sudah ikut berubah dan
+audio loop sesuai, tetapi video membeku — dan tetap beku setelah kabel timeline dilepas.
+
+- **BUG-22 (freeze video di visual chain setelah trim):**
+  - `NodeVideoFeed::frameAt` memakai `firstPts` yang diisi dari frame pertama **setelah
+    seek**. Untuk trim yang mulai di `in` (mis. 2.5 dtk), seek ke 2.5 dtk lalu frame
+    pertama dianggap rel 0 sehingga target 2.5..5.5 dtk dicari 2.5 dtk lebih jauh
+    (file 5..8 dtk → EOF pada file 6 dtk) → frame terakhir tertahan (beku).
+  - Diperbaiki: origin presentasi memakai `stream->start_time × time_base` bila tersedia
+    (fallback frame pertama hanya bila stream tidak punya start_time); perhitungan seek
+    `fileTime = target + origin` dan rel PTS konsisten. Diverifikasi dengan trim 2.5–5.5 dtk
+    pada `media.video → colorize → clip_output`: frame Syphon berubah terus dan loop sesuai.
+- **BUG-23 (freeze setelah kabel timeline dilepas):**
+  - `NodeVideoFeed` yang pernah menerima `frameAt` tetap `hasTarget_ = true`; `renderVisual`
+    saat tanpa kabel hanya memanggil `latest()`, sehingga worker tetap parkir di target
+    terakhir → gambar beku.
+  - `clipUsesNativeMediaVideo()` / `effectiveSourceKey()` juga masih memakai predikat lama
+    (`clipVideoFollowsWarp`/`clipUsesEngineLoopVideo`) sehingga perubahan status kabel tidak
+    mengganti source key (direct lane tetap `rona_media` ber-transport).
+  - Diperbaiki: `NodeVideoFeed::setFreeRunning()` dipanggil saat `media.video` tidak punya
+    input timeline (worker kembali ke loop lokal dari awal); `clipUsesNativeMediaVideo()`
+    timeline-aware: clip AV dengan `media.audio` hanya memakai native transport saat kabel
+    timeline tersambung; tanpa kabel direct lane menjadi `ffmpeg_source` free-running (source
+    key berubah → source diganti), visual chain memakai `NodeVideoFeed` free-running.
+- **Verifikasi:** `T_FxLate` (trim 2.5–5.5 dtk, `colorize` chain) frame berubah kontinu;
+  `T_DirectLinked`/`T_FxLinked` loop 1–3 dtk tetap sinkron; `T_DirectUnlinked`/
+  `T_FxUnlinked` free-running berjalan; unit test **7605 assertions / 156 test cases**;
+  `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.

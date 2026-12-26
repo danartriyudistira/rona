@@ -483,6 +483,17 @@ bool isMediaSource(const std::string& id) {
 /// playhead: warped clips plus every forward Loop clip (trimmed or untrimmed), so video and
 /// audio share the exact same loop clock and boundary.
 bool clipUsesNativeMediaVideo(const core::Clip& clip) {
+    if (clip.clip_graph) {
+        const bool hasAudioNode = core::clipGraphAudioNode(*clip.clip_graph) != nullptr;
+        if (hasAudioNode) {
+            // AV ClipGraph: native transport decoding is used while the timeline cable
+            // links media.audio -> media.video. Without the cable the video is free-running
+            // (ffmpeg_source for direct lanes, free-running NodeVideoFeed for visual chains)
+            // so the source cache key and decoder type switch with the cable state.
+            const core::NodeGraphNode* video = core::clipGraphVideoNode(*clip.clip_graph);
+            return video && core::clipGraphTimelineDriverFor(clip, video->id) != 0;
+        }
+    }
     return core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
 }
 

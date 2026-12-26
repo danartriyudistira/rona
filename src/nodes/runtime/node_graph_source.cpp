@@ -165,6 +165,14 @@ public:
     /// Timeline-linked mode: ask the decoder for the frame at `seconds` (source-media
     /// time) with play/pause state. The worker seeks only when the target jumps or runs
     /// backwards, then decodes forward to the requested timestamp.
+    /// Unlink from a timeline (cable removed): drop the target and resume the local
+    /// free-running decode loop instead of holding the last timeline frame.
+    void setFreeRunning() {
+        std::lock_guard<std::mutex> lock(targetMutex_);
+        if (!hasTarget_) return;
+        hasTarget_ = false;
+        targetSerial_.fetch_add(1, std::memory_order_release);
+    }
     QImage frameAt(double seconds, bool playing, uint64_t generation) {
         {
             std::lock_guard<std::mutex> lock(targetMutex_);
@@ -234,7 +242,14 @@ private:
         std::vector<uint8_t> rgba;
         const AVRational tb = stream->time_base;
         const double tbSeconds = av_q2d(tb);
-        double firstPts = -1.0;
+        // Presentation origin for target-time math. Use the stream start PTS when known
+        // (mp4 usually 0, transport streams/MOV may not), otherwise the first decoded
+        // frame. Using the first frame after a seek as the origin double-offsets every
+        // target (e.g. a clip trimmed to 2.5..5.5s seeks to 2.5s, treats that frame as 0,
+        // then looks for 2.5..5.5s *after* 2.5s = EOF → frozen picture).
+        const bool haveStreamStart = stream->start_time != AV_NOPTS_VALUE;
+        const double streamStart = haveStreamStart ? stream->start_time * tbSeconds : 0.0;
+        double firstPts = haveStreamStart ? streamStart : -1.0;
         auto publish = [&](AVFrame* f, double relSeconds) {
             if (f->width <= 0 || f->height <= 0) return;
             if (!sws || swsW != f->width || swsH != f->height || swsFmt != f->format) {
@@ -290,7 +305,10 @@ private:
                                   target < currentPts - 0.20 ||
                                   target > currentPts + 0.75;
                 if (jump) {
-                    const double fileTime = target + (firstPts > 0.0 ? firstPts : 0.0);
+                    const double origin = haveStreamStart
+                                              ? streamStart
+                                              : (firstPts > 0.0 ? firstPts : 0.0);
+                    const double fileTime = target + origin;
                     const int64_t ts = std::max<int64_t>(
                         0, static_cast<int64_t>(std::llround(fileTime / std::max(1e-9, tbSeconds))));
                     if (av_seek_frame(format, streamIndex, ts, AVSEEK_FLAG_BACKWARD) >= 0) {
@@ -358,7 +376,7 @@ private:
             if (targetMode) {
                 // Transport disappeared (disconnect): return to free-running from now.
                 targetMode = false;
-                firstPts = -1.0;
+                firstPts = haveStreamStart ? streamStart : -1.0;
                 clockStart = std::chrono::steady_clock::now();
                 if (av_seek_frame(format, streamIndex, 0, AVSEEK_FLAG_BACKWARD) >= 0) {
                     avcodec_flush_buffers(context);
@@ -413,7 +431,7 @@ private:
                 } else {
                     avcodec_flush_buffers(context);
                 }
-                firstPts = -1.0;
+                firstPts = haveStreamStart ? streamStart : -1.0;
                 clockStart = std::chrono::steady_clock::now();
                 eof = false;
                 sleepMs(8);
@@ -446,6 +464,7 @@ public:
     explicit NodeVideoFeed(std::string) {}
     QImage latest() const { return {}; }
     QImage frameAt(double, bool, uint64_t) { return {}; }
+    void setFreeRunning() {}
 };
 #endif
 
@@ -2887,6 +2906,10 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                             picture = feed->latest();
                         }
                     } else {
+                        // No timeline cable: switch the feed back to its local free-running
+                        // loop (a feed that was timeline-driven must not stay parked on the
+                        // last transported frame).
+                        feed->setFreeRunning();
                         picture = feed->latest();
                     }
                     if (!picture.isNull()) {
