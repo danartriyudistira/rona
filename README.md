@@ -141,8 +141,9 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
 
 - **v0.2.0** *(sekarang)* — penyempurnaan + 3D: compositor effect per clip/layer (G6),
   Container pinned parameters + param patch nested, MIDI Synth Macros, engine 3D + node
-  glTF/GLB PBR, project default `Rona Demo V020` yang mendemokan seluruh modul sekaligus
-  menjadi bahan benchmark, dan perbaikan stabilitas/FFT/MIDI.
+  glTF/GLB PBR, project default `Rona Demo V020` (4 layer × 5 halaman genre: Tech House, Acid Trance,
+  Dubstep, Drum & Bass, Gamelan Fusion) yang mendemokan seluruh modul sekaligus menjadi
+  bahan benchmark, dan perbaikan stabilitas/FFT/MIDI.
 - **v0.1.0** — pondasi: clip grid, Live/Studio, clip panel, Node Editor, efek, proyek
   `.rona`.
 - **v0.3.0** — **Timeline / Arrange**: panel Timeline berdampingan dengan Session;

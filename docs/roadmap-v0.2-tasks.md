@@ -429,7 +429,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 
 - **Demo v2 + default project + benchmark (27 Des 2026):** `library/projects/Rona Demo V020.rona`
   dibuat ulang lewat generator `tools/demo_project.cpp` (`rona-demo-project`, `EXCLUDE_FROM_ALL`):
-  11 layer × 8 kolom, 52 graph tervalidasi, semua source family, 8 template Hybrid AV, engine 3D
+  4 layer global × 8 kolom dibagi 5 halaman berbasis genre (Tech House, Acid Trance, Dubstep, Drum & Bass, Gamelan Fusion) — 160 clip per halaman, semua source family, 8 template Hybrid AV, engine 3D
   (mesh/instancer/glTF tertanam), Media MP4/WAV, Website inline code, SVG, Image, Audio Analyzer,
   Container pinned params (modulasi nested), semua VFX/utility/audio/MIDI node, 6 layer instrumen
   dengan MIDI Clip + Synth Macro envelopes, 6 layer audio FX, audio bus, groups, crossfade, Dashboard

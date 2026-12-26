@@ -161,7 +161,7 @@ if (-not $SkipLive) {
         Start-Sleep -Milliseconds 600
         $before = Send-Mcp $port @{ method = 'video.status' }
         $framesBefore = [int]$before.frames
-        foreach ($layer in 0..10) {
+        foreach ($layer in 0, 1, 2, 3) {
             $tr = Send-Mcp $port @{ method = 'composition.trigger'; layer = $layer; column = 0 }
             if ($tr.triggered) { $assets += "layer$layer.col0" }
         }

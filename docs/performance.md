@@ -380,38 +380,40 @@ Temuan & tindakan:
 
 ## 8. Benchmark project default `Rona Demo V020` (27 Des 2026)
 
-Project default baru (11 layer × 8 kolom, 52 graph node, media tertanam, Dashboard, audio
-bus, layer groups, dan 6 layer instrumen) dipakai sebagai bahan benchmark resmi. Script
-baru `scripts/benchmark-macos.sh` adalah padanan lintas-platform dari `benchmark.ps1`.
+Project default (4 layer global × 8 kolom, **5 halaman berbasis genre**: Tech House, Acid
+Trance, Dubstep, Drum & Bass, Gamelan Fusion; media tertanam, Dashboard, audio bus, layer
+groups, layer effect + clip effect, wavetable/clip instruments) dipakai sebagai bahan
+benchmark resmi. Setiap halaman memakai genre musik yang sama di semua layer/clip.
+Script `scripts/benchmark-macos.sh` adalah padanan lintas-platform dari `benchmark.ps1`
+(keduanya default ke project ini dan mentrigger layer 0–3).
 
 ```bash
-# Release build + benchmark lengkap (micro + live)
+# Release build + benchmark lengkap (micro + live) — Page 1 (Tech House) 4 layer
 cmake --build build-Release --target rona rona-bench
 ./scripts/benchmark-macos.sh --exe build-Release/bin/rona \
-  --micro-exe build-Release/bin/rona-bench --duration 10 --layers 0-10
-# Skenario fokus G6 (layer 1: layer effect + clip effect + crossfade)
+  --micro-exe build-Release/bin/rona-bench --duration 10 --layers 0-3
+# Skenario fokus G6 (layer 1: AV scene + layer effect + clip effect + crossfade)
 ./scripts/benchmark-macos.sh --exe build-Release/bin/rona --layers 0 --duration 8 --skip-micro
+# Halaman lain diuji lewat hook RONA_TEST_DECK=1..4 (Page 2-5)
 ```
 
-Lingkungan: Apple M1 (8 core, 8 GB RAM), macOS 27.2.1, build `Release` `0.2.0`
-(commit kode benchmark `cc07a00`; perubahan setelahnya hanya dokumentasi/demo).
+Lingkungan: Apple M1 (8 core, 8 GB RAM), macOS 27.2.1, build `Release` 0.2.0.
 
 ### Live runtime
 
 | Skenario | frames / fps | `ui` p50/p95 | `frame` p95 | `comp` p50/p95 | `node` p95 | `upload` p95 | `audio` p95 | `nodeaudio` p95 | `wake` p95 | xrun |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Layer 1 saja (G6: source + clip effect + layer effect), 8 s | 485 / 60.1 | 0.08 / 0.43 | 16.84 | 0.53 / 0.67 | 5.87 | 2.63 | 0.11 | 0.00 | 2.41 | 0 |
-| Semua 11 layer kolom 1 (stress showcase), 10 s | 469 / 46.5 | 0.09 / 0.37 | 22.96 | 13.02 / 14.11 | 5.07 | 0.45 | 2.12 | 0.07 | 2.01 | 0 |
+| Layer 1 saja (G6: AV scene + clip effect + layer effect), 8 s | 484 / 60.0 | 0.06 / 0.31 | 16.76 | 2.22 / 2.68 | 1.83 | 0.41 | 0.26 | 0.19 | 2.42 | 0 |
+| Page 1 Tech House — 4 layer penuh, 10 s | 599 / 59.3 | 0.06 / 0.34 | 17.59 | 10.63 / 11.70 | 5.12 | 0.44 | 0.41 | 0.13 | 2.38 | 0 |
 
-Nilai milidetik. Skenario layer 1 **PASS** semua budget (G6.4: layer effect + clip
-effect lewat jalur isolasi/merge tidak menambah regresi; 60.1 fps). Skenario stress semua
-layer **FAIL** di `comp` p95 14.11 ms (budget 8 ms) dan **WARN** di `frame` p95 22.96 ms
-(46.5 fps) — bottleneck utama adalah 5 layer visual 1080p aktif bersamaan (masing-masing
-dengan clip effect + blend Screen/Add dan `render3d` p95 4.45 ms), sedangkan audio tetap
-sehat (`audio` p95 2.12 ms, `nodeaudio` 0.07 ms, `wake` 2.01 ms, xrun 0). Ini menjadi
-baseline stress untuk optimasi compositor berikutnya; `Findings`: layer effect removal
-pada 4 layer visual lain tidak menurunkan `comp` secara signifikan, jadi biaya berasal dari
-pass clip-effect per layar penuh + compositing 5 layer, bukan dari layer effect saja.
+Nilai milidetik. Skenario layer 1 **PASS** semua budget (G6.4: layer effect + clip effect
+lewat jalur isolasi/merge tetap 60 fps). Skenario 4 layer Page 1 **WARN** di `comp` p95
+11.70 ms (budget 8 ms; batas WARN 12 ms) tetapi `frame` p95 17.59 ms (59.3 fps), `ui`,
+`node` 5.12 ms, `upload`, `audio` 0.41 ms, `nodeaudio` 0.13 ms, `wake` 2.38 ms, dan xrun
+semua **PASS**. Bottleneck `comp` berasal dari 4 layer visual 1080p aktif bersamaan (masing-
+masing dengan clip effect + blend Screen dan `render3d` p95 4.54 ms); audio sangat ringan.
+Semua halaman genre lain (Page 2–5) diuji runtime lewat `RONA_TEST_DECK`: video 1920×1080
+bergerak, audio peak 0.02–0.27, tidak ada error graph.
 
 ### Headless micro (`rona-bench`, 20 kasus)
 
@@ -436,6 +438,6 @@ pass clip-effect per layar penuh + compositing 5 layer, bukan dari layer effect 
 | core.clipgraph_v3_sync_8x16 | 0.886 ms | 0.889 ms |
 | core.clipgraph_v3_save_load | 46.903 ms | 46.903 ms |
 
-Semua micro case jauh di bawah budget; project `.rona` berisi 11 layer/53 clip plus 4
-media tertanam hanya 0,77 MB. Output JSON tersimpan di `artifacts/benchmarks/`.
-
+Semua micro case jauh di bawah budget; project `.rona` berisi 4 layer × 5 halaman genre
+(160 clip) plus 4 media tertanam hanya 0,79 MB. Output JSON tersimpan di
+`artifacts/benchmarks/`.

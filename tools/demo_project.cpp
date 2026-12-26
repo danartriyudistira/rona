@@ -3,6 +3,7 @@
 // families, effect catalog and dashboard serializers as the app so every graph compiles and
 // every default parameter matches the runtime.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -336,6 +338,18 @@ void put(Layer& layer, int column, Clip clip) {
     layer.clips[static_cast<size_t>(column)] = std::move(clip);
 }
 
+Clip cloneClip(const Clip& source) {
+    Clip copy = source;
+    copy.id = nextId();
+    return copy;
+}
+
+std::vector<Layer> makeRows() {
+    std::vector<Layer> rows(4);
+    for (Layer& row : rows) row.clips.resize(kColumns);
+    return rows;
+}
+
 // --- Dashboard --------------------------------------------------------------
 
 DashboardControl textControl(uint64_t id, const std::string& text, float x, float y,
@@ -482,51 +496,101 @@ int main(int argc, char** argv) {
     comp.reactivity = 1.0f;
     comp.master = 0.85f;
     comp.dashboard = {0.65f, 0.35f, 0.55f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f};
-    comp.columns.resize(kColumns);
-
-    const char* columnNames[kColumns] = {"1 · Start", "2 · Lift", "3 · Peak", "4 · Break",
-                                         "5 · Build", "6 · Drop", "7 · Fill", "8 · Outro"};
-    for (int c = 0; c < kColumns; ++c)
-        comp.columns[static_cast<size_t>(c)].name = columnNames[c];
-
-    comp.layers.resize(11);
-    for (Layer& layer : comp.layers) layer.clips.resize(kColumns);
-
-    // Groups: visuals + audio (Group effects stay passthrough by design).
-    LayerGroup visualsGroup;
-    visualsGroup.name = "Visuals";
-    comp.groups.push_back(visualsGroup);
-    LayerGroup audioGroup;
-    audioGroup.name = "Audio";
-    comp.groups.push_back(audioGroup);
+    // Four global layers shared by five genre-based deck "pages".
+    // Layer 1: AV scene base (source / AV template) + layer effect (G6)
+    // Layer 2: Visual FX / generative
+    // Layer 3: 3D / Media / Web / Containers
+    // Layer 4: Music (wavetable layer instrument or clip instruments)
+    LayerGroup baseGroup;
+    baseGroup.name = "Visual Base & FX";
+    comp.groups.push_back(baseGroup);
+    LayerGroup mediaGroup;
+    mediaGroup.name = "3D, Media & Music";
+    comp.groups.push_back(mediaGroup);
 
     // Audio buses (layer audio_output is 1-based; 0 = Master).
     comp.audio_buses.push_back(AudioBus{"Music Bus", 0.85f, 0.0f, false});
     comp.audio_buses.push_back(AudioBus{"Rhythm Bus", 0.85f, 0.0f, false});
-    comp.audio_buses.push_back(AudioBus{"Media Bus", 0.90f, 0.0f, false});
-    // Composition master audio FX (audible glue on all layers).
     comp.audio_effects.push_back(layerFx(
         "reverb", json{{"room_size", 0.55f}, {"damp", 55.0f}, {"width", 80.0f},
                        {"wet", 0.07f}, {"dry", 0.98f}},
         1.0f));
 
+    comp.layers.resize(4);
+    for (Layer& layer : comp.layers) layer.clips.resize(kColumns);
+    {
+        Layer& l0 = comp.layers[0];
+        l0.name = "1 · AV Scene / Base";
+        l0.color = 1;
+        l0.group = 0;
+        l0.volume = 0.55f;
+        l0.transition_secs = 0.6f;
+        l0.audio_output = 2; // Rhythm Bus
+        l0.effects.push_back(fx("bright_contrast", "punchy",
+                                json{{"brightness", 0.02f}, {"contrast", 1.06f},
+                                     {"saturation", 1.10f}}));
+        modulateEffectParam(l0.effects.back(), "contrast",
+                            dashboardCfg(1, 0.0f, 2.0f, 0.9f, 1.25f));
+        l0.audio_effects.push_back(layerFx(
+            "pumper", json{{"interval", "4n"}, {"amount", 0.55f}, {"length", 0.32f},
+                           {"attack", 0.04f}, {"curve", -0.4f}}));
+        l0.audio_effects.push_back(layerFx(
+            "transient_shaper", json{{"attack", 0.32f}, {"sustain", 0.18f}, {"speed", 1.0f}}));
+
+        Layer& l1 = comp.layers[1];
+        l1.name = "2 · Visual FX";
+        l1.blend = BlendMode::Screen;
+        l1.color = 2;
+        l1.group = 0;
+        l1.volume = 0.55f;
+        l1.transition_secs = 0.6f;
+
+        Layer& l2 = comp.layers[2];
+        l2.name = "3 · 3D / Media / Web";
+        l2.blend = BlendMode::Screen;
+        l2.color = 3;
+        l2.group = 1;
+        l2.volume = 0.55f;
+        l2.transition_secs = 0.5f;
+        l2.audio_output = 1; // Music Bus
+        l2.audio_effects.push_back(layerFx(
+            "stutter", json{{"interval", "16n"}, {"auto_stutter", true}, {"chance", 0.10f},
+                            {"speed_start", 1.0f}, {"speed_end", 1.0f}, {"wet", 0.85f}}));
+        l2.audio_effects.push_back(layerFx(
+            "granulator", json{{"grain_length", 70.0f}, {"overlap", 6.0f}, {"speed", 1.0f},
+                               {"width", 0.9f}, {"wet", 0.30f}}));
+
+        Layer& l3 = comp.layers[3];
+        l3.name = "4 · Top / Wavetable + Clip Inst";
+        l3.blend = BlendMode::Screen;
+        l3.color = 4;
+        l3.group = 1;
+        l3.volume = 0.52f;
+        l3.transition_secs = 0.35f;
+        l3.audio_output = 1; // Music Bus
+        setInstrument(l3, "wavetable", 0.60f);
+        l3.audio_effects.push_back(layerFx(
+            "reverb", json{{"room_size", 0.82f}, {"damp", 38.0f}, {"width", 95.0f},
+                           {"wet", 0.28f}, {"dry", 0.9f}}));
+        l3.audio_effects.push_back(layerFx(
+            "multitap_delay", json{{"sync_mode", "bpm_sync"}, {"interval", "8n"},
+                                   {"taps", 3.0f}, {"feedback", 0.45f}, {"wet", 0.25f},
+                                   {"dry", 0.9f}}));
+    }
+
+    // Clip pools: each prototype is built once and cloned into the genre pages below.
+    std::array<std::optional<Clip>, 8> sources;
+    std::array<std::optional<Clip>, 8> generative;
+    std::array<std::optional<Clip>, 5> threeD;
+    std::array<std::optional<Clip>, 8> media;
+    std::vector<std::optional<Clip>> avPool;
+    std::vector<std::optional<Clip>> ci(8); // Karplus x2, Metallic x2, DrumSynth x2, Synth x2
+    std::array<std::optional<Clip>, 5> wt;  // Wavetable layer-instrument clips per genre
+
     // =========================================================================
     // L0 — Video source families + clip FX + layer FX (G6 crossfade showcase)
     // =========================================================================
     {
-        Layer& layer = comp.layers[0];
-        layer.name = "1 · Video Sources & FX";
-        layer.color = 1;
-        layer.volume = 0.60f;
-        layer.group = 0;
-        layer.transition_secs = 0.6f;
-        layer.effects.push_back(fx("bright_contrast", "punchy",
-                                   json{{"brightness", 0.02f}, {"contrast", 1.06f},
-                                        {"saturation", 1.10f}}));
-        // Layer effect modulated by dashboard macro 1.
-        modulateEffectParam(layer.effects.back(), "contrast",
-                            dashboardCfg(1, 0.0f, 2.0f, 0.9f, 1.25f));
-
         struct Src {
             const char* family;
             const char* preset;
@@ -535,7 +599,7 @@ int main(int argc, char** argv) {
             const char* fxPreset;
             float transition;
         };
-        const Src sources[] = {
+        const Src sourceDefs[] = {
             {"color_field", "gradient-mint", "Solid / Gradient / Checker · Gradient Mint",
              "bloom", "subtle", -1.0f},
             {"lines", "pan-45", "Lines · 45 Degree Pan", "mirror", "horizontal", -1.0f},
@@ -547,11 +611,11 @@ int main(int argc, char** argv) {
             {"text", "kinetic", "Text · Kinetic RONA", "drop_shadow", "neon_cyan", 0.9f},
         };
         for (int c = 0; c < 8; ++c) {
-            Clip clip = familyClip(sources[c].family, sources[c].preset);
-            clip.name = sources[c].name;
+            Clip clip = familyClip(sourceDefs[c].family, sourceDefs[c].preset);
+            clip.name = sourceDefs[c].name;
             clip.color = c + 1;
-            clip.transition_secs = sources[c].transition;
-            if (std::strcmp(sources[c].family, "text") == 0) {
+            clip.transition_secs = sourceDefs[c].transition;
+            if (std::strcmp(sourceDefs[c].family, "text") == 0) {
                 // Pre/post transform ordering: a tiny pre-transform blur and a post shadow.
                 clip.effects.push_back(fx("blur", "tight", json{{"radius", 1.5f}}));
                 clip.pre_transform_count = 1;
@@ -565,10 +629,10 @@ int main(int argc, char** argv) {
                 amountCfg.base = 40.0f;
                 clip.modulation["param/1:amount"] = amountCfg;
             } else {
-                clip.effects.push_back(fx(sources[c].fxKind, sources[c].fxPreset));
+                clip.effects.push_back(fx(sourceDefs[c].fxKind, sourceDefs[c].fxPreset));
             }
             finalizeClip(clip);
-            put(layer, c, std::move(clip));
+            sources[static_cast<size_t>(c)] = std::move(clip);
         }
     }
 
@@ -576,13 +640,6 @@ int main(int argc, char** argv) {
     // L1 — Generative families, hypercube + MIDI In, modular VFX/audio graph
     // =========================================================================
     {
-        Layer& layer = comp.layers[1];
-        layer.name = "2 · Generative & Modular";
-        layer.color = 2;
-        layer.volume = 0.60f;
-        layer.blend = BlendMode::Screen;
-        layer.group = 0;
-        layer.transition_secs = 0.6f;
         struct Gen {
             const char* family;
             const char* preset;
@@ -611,7 +668,7 @@ int main(int argc, char** argv) {
                                     fftCfg(ModMode::ClipFft, 0, 0.0f, 3.0f, 0.35f, 1.0f));
             }
             finalizeClip(clip);
-            put(layer, c, std::move(clip));
+            generative[static_cast<size_t>(c)] = std::move(clip);
         }
 
         // C6 — Hyper Cube + MIDI In + Colorize (clip MIDI drives the visuals).
@@ -640,7 +697,7 @@ int main(int argc, char** argv) {
             clip.effects.push_back(fx("rgb_delay", "subtle"));
             expose(g, 1, "glow");
             finalizeClip(clip);
-            put(layer, 6, std::move(clip));
+            generative[6] = std::move(clip);
         }
 
         // C7 — Modular kitchen sink: VFX chain + audio chain + utility + Container pin.
@@ -742,21 +799,14 @@ int main(int argc, char** argv) {
             clip.modulation["param/51:gain"] = gainCfg;
             clip.effects.push_back(fx("drop_shadow", "soft_black"));
             finalizeClip(clip);
-            put(layer, 7, std::move(clip));
+            generative[7] = std::move(clip);
         }
     }
 
     // =========================================================================
-    // L2 — The eight built-in Hybrid AV template families
+    // AV template prototypes (all 8 built-in families + extra genre presets)
     // =========================================================================
     {
-        Layer& layer = comp.layers[2];
-        layer.name = "3 · Hybrid AV Templates";
-        layer.color = 3;
-        layer.volume = 0.55f;
-        layer.blend = BlendMode::Add;
-        layer.group = 0;
-        layer.transition_secs = 0.5f;
         struct Av {
             const char* family;
             const char* preset;
@@ -765,28 +815,38 @@ int main(int argc, char** argv) {
             const char* fxPreset;
         };
         const Av avs[] = {
-            {"drum_visual", "neon-beat", "Drum Visual · Neon Beat", "rgb_delay", "subtle"},
-            {"euclidean_drums", "polyrhythm-808", "Euclidean Percussion · Polyrhythm 808",
+            {"bassline_generator", "tech_house", "Bassline Generator · Tech House (AV)",
              "bright_contrast", "punchy"},
-            {"euclidean_gamelan", "pelog-bronze", "Euclidean Gamelan · Pelog Bronze",
-             "bloom", "subtle"},
-            {"acid_tunnel", "berlin-303", "Acid Model-D Tunnel · Berlin 303", "displace",
+            {"drum_visual", "cyber-grid", "Drum Visual · Cyber Grid (AV)", "rgb_delay",
+             "subtle"},
+            {"euclidean_drums", "polyrhythm-808", "Euclidean Percussion · 808 (AV)",
+             "bright_contrast", "punchy"},
+            {"acid_tunnel", "berlin-303", "Acid Model-D Tunnel · Berlin 303 (AV)", "displace",
              "ripple"},
-            {"wavetable_bass", "cyber-reese", "Wavetable Sub Bass · Cyber Reese", "colorize",
-             "cold"},
-            {"bassline_generator", "tech_house", "Bassline Generator · Tech House",
-             "bright_contrast", "punchy"},
-            {"physics_plucks", "karplus-waves", "Bouncing Plucks & Ribbon · Karplus Waves",
-             "bloom", "subtle"},
-            {"arp_superformula", "sacred-arp", "Berlin Arp Superformula · Sacred Arp",
+            {"arp_superformula", "sacred-arp", "Berlin Arp Superformula · Sacred (AV)",
              "colorize", "warm"},
+            {"physics_plucks", "karplus-waves", "Bouncing Plucks & Ribbon · Waves (AV)",
+             "bloom", "subtle"},
+            {"wavetable_bass", "cyber-reese", "Wavetable Sub Bass · Cyber Reese (AV)",
+             "colorize", "cold"},
+            {"bassline_generator", "dubstep", "Bassline Generator · Dubstep (AV)",
+             "bright_contrast", "punchy"},
+            {"euclidean_gamelan", "pelog-bronze", "Euclidean Gamelan · Pelog Bronze (AV)",
+             "bloom", "subtle"},
+            {"bassline_generator", "drum_and_bass",
+             "Bassline Generator · Drum & Bass (AV)", "bright_contrast", "punchy"},
+            {"euclidean_drums", "tribal-euclid", "Euclidean Percussion · Tribal (AV)",
+             "colorize", "cold"},
+            {"drum_visual", "industrial-slam", "Drum Visual · Industrial (AV)", "displace",
+             "ripple"},
+            {"euclidean_gamelan", "tibetan-mandala",
+             "Euclidean Gamelan · Tibetan Mandala (AV)", "colorize", "cold"},
         };
-        for (int c = 0; c < 8; ++c) {
-            Clip clip = familyClip(avs[c].family, avs[c].preset, avs[c].name);
-            clip.color = c + 1;
-            clip.effects.push_back(fx(avs[c].fxKind, avs[c].fxPreset));
+        for (const Av& av : avs) {
+            Clip clip = familyClip(av.family, av.preset, av.name);
+            clip.effects.push_back(fx(av.fxKind, av.fxPreset));
             finalizeClip(clip);
-            put(layer, c, std::move(clip));
+            avPool.push_back(std::move(clip));
         }
     }
 
@@ -794,14 +854,6 @@ int main(int argc, char** argv) {
     // L3 — 3D Engine (mesh primitive, glTF, material, instancer, camera, lights)
     // =========================================================================
     {
-        Layer& layer = comp.layers[3];
-        layer.name = "4 · 3D Engine";
-        layer.color = 4;
-        layer.volume = 0.65f;
-        layer.group = 0;
-        layer.transition_secs = 0.5f;
-        layer.blend = BlendMode::Screen;
-
         // C0 — Torus PBR + gradient environment.
         {
             NodeGraph g;
@@ -844,7 +896,7 @@ int main(int argc, char** argv) {
             clip.color = 1;
             clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 0, std::move(clip));
+            threeD[0] = std::move(clip);
         }
 
         // C1 — Instanced grid.
@@ -878,7 +930,7 @@ int main(int argc, char** argv) {
             clip.color = 2;
             clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 1, std::move(clip));
+            threeD[1] = std::move(clip);
         }
 
         // C2 — glTF / GLB mesh.
@@ -917,7 +969,7 @@ int main(int argc, char** argv) {
             clip.color = 3;
             clip.effects.push_back(fx("rgb_delay", "subtle"));
             finalizeClip(clip);
-            put(layer, 2, std::move(clip));
+            threeD[2] = std::move(clip);
         }
 
         // C3 — Two geometries + VFX blend/mask.
@@ -963,7 +1015,7 @@ int main(int argc, char** argv) {
             clip.color = 4;
             clip.effects.push_back(fx("colorize", "cold"));
             finalizeClip(clip);
-            put(layer, 3, std::move(clip));
+            threeD[3] = std::move(clip);
         }
 
         // C4 — 3D render -> animation transform -> output.
@@ -1000,7 +1052,7 @@ int main(int argc, char** argv) {
             clip.modulation["param/7:rotation"] = rot;
             clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 4, std::move(clip));
+            threeD[4] = std::move(clip);
         }
     }
 
@@ -1009,21 +1061,13 @@ int main(int argc, char** argv) {
     //      Container pinned FX
     // =========================================================================
     {
-        Layer& layer = comp.layers[4];
-        layer.name = "5 · Media, Web & Containers";
-        layer.color = 5;
-        layer.volume = 0.55f;
-        layer.blend = BlendMode::Screen;
-        layer.group = 0;
-        layer.audio_output = 3; // Media Bus
-        layer.transition_secs = 0.5f;
         // C0 — MP4 video + embedded audio.
         {
             Clip clip = mediaClip("Media · Video + Audio (MP4)", mp4Path, 4.0);
             clip.color = 1;
             clip.effects.push_back(fx("colorize", "cold", json{{"strength", 0.35f}}));
             finalizeClip(clip);
-            put(layer, 0, std::move(clip));
+            media[0] = std::move(clip);
         }
 
         // C1 — Inline Website code (offline, no external page file).
@@ -1068,7 +1112,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
                       {"reroute_audio", false}}}};
             clip.effects.push_back(fx("drop_shadow", "neon_cyan"));
             finalizeClip(clip);
-            put(layer, 1, std::move(clip));
+            media[1] = std::move(clip);
         }
 
         // C2 — SVG node with embedded document + BPM opacity modulation.
@@ -1094,7 +1138,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             clip.modulation["param/1:opacity"] = op;
             clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 2, std::move(clip));
+            media[2] = std::move(clip);
         }
 
         // C3 — Image node (packaged PNG) + drop shadow / mask.
@@ -1112,7 +1156,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             clip.effects.push_back(fx("mask", "rectangle",
                                       json{{"size", 88.0f}, {"feather", 10.0f}}));
             finalizeClip(clip);
-            put(layer, 3, std::move(clip));
+            media[3] = std::move(clip);
         }
 
         // C4 — Media clip with pre-transform blur + transform + post effects.
@@ -1142,7 +1186,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             op.polarity = ModPolarity::Unipolar;
             clip.modulation["video/opacity"] = op;
             finalizeClip(clip);
-            put(layer, 4, std::move(clip));
+            media[4] = std::move(clip);
         }
 
         // C5 — WAV audio loop (audio-only media clip).
@@ -1151,7 +1195,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             clip.color = 6;
             clip.volume_db = -3.0f;
             finalizeClip(clip);
-            put(layer, 5, std::move(clip));
+            media[5] = std::move(clip);
         }
 
         // C6 — Audio Analyzer visualizer (FFT driven, follows music on the Master).
@@ -1171,7 +1215,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             clip.modulation["param/1:sensitivity"] = sens;
             clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 6, std::move(clip));
+            media[6] = std::move(clip);
         }
 
         // C7 — Container with nested exposed pins (Clip panel parameters + param_patch).
@@ -1212,353 +1256,115 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             clip.modulation["param/12:amount"] = amount;
             clip.effects.push_back(fx("drop_shadow", "neon_pink"));
             finalizeClip(clip);
-            put(layer, 7, std::move(clip));
+            media[7] = std::move(clip);
         }
     }
 
     // =========================================================================
-    // L5 — Poly Synth (Layer Instrument + MIDI Clip + Synth Macro envelopes)
+    // Wavetable layer-instrument clips (Layer 4) — one prototypical genre clip each
     // =========================================================================
     {
-        Layer& layer = comp.layers[5];
-        layer.name = "6 · Poly Synth (MIDI Macros)";
-        layer.color = 1;
-        layer.group = 1;
-        layer.audio_output = 1; // Music Bus
-        layer.volume = 0.55f;
-        layer.pan = -0.12f;
-        layer.transition_secs = 0.25f;
-        setInstrument(layer, "poly_synth", 0.65f);
-        layer.audio_effects.push_back(layerFx(
-            "reverb", json{{"room_size", 0.72f}, {"damp", 45.0f}, {"width", 85.0f},
-                           {"wet", 0.26f}, {"dry", 0.9f}}));
-        layer.audio_effects.push_back(layerFx(
-            "multitap_delay", json{{"sync_mode", "bpm_sync"}, {"interval", "8n"},
-                                   {"taps", 3.0f}, {"feedback", 0.42f}, {"wet", 0.22f},
-                                   {"dry", 0.9f}}));
-
-        // C0 — Lead arp with Synth Macro envelopes (Cutoff + Release).
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 4;
-            mc.scale_enabled = true;
-            mc.scale_root = 0;
-            mc.scale_mode = 1;
-            const int arp[] = {60, 63, 67, 70, 72, 70, 67, 63};
-            for (int i = 0; i < 32; ++i) {
-                const int idx = i % 8;
-                const float vel = 0.82f + (i % 4 == 0 ? 0.14f : 0.0f);
-                mc.notes.push_back(
-                    note(arp[idx] + (i / 8 >= 2 ? 12 : 0), i * 0.25, 0.21f, vel));
-            }
-            mc.synth_macro_envelopes.push_back(macroEnv(
-                "cutoff", {{0.0, 0.18f}, {2.0, 0.55f}, {4.0, 0.9f}, {6.0, 0.45f},
-                           {8.0, 0.18f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("release", {{0.0, 0.1f}, {4.0, 0.35f}, {8.0, 0.12f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("drive", {{0.0, 0.1f}, {4.0, 0.6f}, {8.0, 0.15f}}));
-            Clip clip = midiClip("Poly · Lead Arp + Synth Macro Envelopes", mc);
-            clip.color = 1;
-            clip.effects.push_back(fx("bloom", "subtle"));
-            finalizeClip(clip);
-            put(layer, 0, std::move(clip));
-        }
-        // C1 — Chord stabs.
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 4;
-            const int chords[4][3] = {{60, 63, 67}, {56, 60, 63}, {63, 67, 70}, {58, 62, 65}};
-            for (int bar = 0; bar < 4; ++bar) {
-                for (int hit = 0; hit < 2; ++hit) {
-                    const double start = bar * 2.0 + hit * 1.0 + 0.5;
-                    for (int k = 0; k < 3; ++k)
-                        mc.notes.push_back(note(chords[bar][k] + 12, start, 0.38f,
-                                                hit == 0 ? 0.9f : 0.72f));
-                }
-            }
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("cutoff", {{0.0, 0.35f}, {3.0, 0.8f}, {5.0, 0.4f}, {8.0, 0.35f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("resonance", {{0.0, 0.2f}, {4.0, 0.6f}, {8.0, 0.25f}}));
-            Clip clip = midiClip("Poly · Chord Stabs", mc);
-            clip.color = 2;
-            clip.effects.push_back(fx("bright_contrast", "punchy"));
-            finalizeClip(clip);
-            put(layer, 1, std::move(clip));
-        }
-        // C2 — Slow pad.
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 4;
-            const int notes[] = {48, 55, 60, 63, 58, 62, 65, 67};
-            for (int i = 0; i < 8; ++i)
-                mc.notes.push_back(note(notes[i] + 12, i * 1.0, 1.8, 0.6f));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("cutoff", {{0.0, 0.25f}, {4.0, 0.65f}, {8.0, 0.3f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("env_mod", {{0.0, 0.4f}, {4.0, 0.85f}, {8.0, 0.4f}}));
-            Clip clip = midiClip("Poly · Slow Pad", mc);
-            clip.color = 3;
-            finalizeClip(clip);
-            put(layer, 2, std::move(clip));
-        }
-        // C3 — Octave run.
+        // Tech House — offbeat chord stabs.
         {
             MidiClipData mc;
             mc.length_beats = 4.0f;
-            mc.grid_division = 8;
-            for (int i = 0; i < 32; ++i)
-                mc.notes.push_back(note(60 + (i % 8) * 2 + ((i / 8) % 2) * 12, i * 0.125,
-                                        0.1, 0.76f));
-            mc.synth_macro_envelopes.push_back(macroEnv("cutoff", {{0.0, 0.5f}, {4.0, 0.95f}}));
-            Clip clip = midiClip("Poly · Octave Runs", mc);
-            clip.color = 4;
+            mc.grid_division = 4;
+            const int chord[3] = {48, 51, 55};
+            for (double t : {0.5, 1.5, 2.5, 3.5})
+                for (int p : chord) mc.notes.push_back(note(p, t, 0.28f, 0.82f));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("cutoff", {{0.0, 0.35f}, {1.0, 0.7f}, {2.0, 0.4f}, {3.0, 0.78f},
+                                    {4.0, 0.35f}}));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("wave_pos", {{0.0, 0.2f}, {2.0, 0.65f}, {4.0, 0.25f}}));
+            Clip clip = midiClip("Wavetable · Tech House Stabs", mc);
+            clip.effects.push_back(fx("bright_contrast", "punchy"));
             finalizeClip(clip);
-            put(layer, 3, std::move(clip));
+            wt[0] = std::move(clip);
         }
-    }
-
-    // =========================================================================
-    // L6 — Model-D Bass (Pumper + Transient Shaper)
-    // =========================================================================
-    {
-        Layer& layer = comp.layers[6];
-        layer.name = "7 · Model-D Bass";
-        layer.color = 2;
-        layer.group = 1;
-        layer.audio_output = 2; // Rhythm Bus
-        layer.volume = 0.55f;
-        layer.transition_secs = 0.2f;
-        setInstrument(layer, "model_d", 0.62f);
-        layer.audio_effects.push_back(layerFx(
-            "pumper", json{{"interval", "4n"}, {"amount", 0.62f}, {"length", 0.34f},
-                           {"attack", 0.04f}, {"curve", -0.4f}}));
-        layer.audio_effects.push_back(layerFx(
-            "transient_shaper", json{{"attack", 0.35f}, {"sustain", 0.2f}, {"speed", 1.0f}}));
-
+        // Acid Trance — fast pluck arp.
         {
             MidiClipData mc;
             mc.length_beats = 8.0f;
             mc.grid_division = 4;
-            const int bass[] = {36, 36, 39, 36, 36, 43, 41, 39};
-            for (int i = 0; i < 32; ++i) {
-                if (i % 8 == 3 || i % 8 == 7) continue;
-                const int idx = (i / 4) % 8;
-                mc.notes.push_back(
-                    note(bass[idx], i * 0.25, 0.2f, i % 4 == 0 ? 0.95f : 0.78f));
-            }
+            const int arp[] = {60, 63, 67, 70, 72, 75, 79, 82};
+            for (int i = 0; i < 32; ++i)
+                mc.notes.push_back(note(arp[i % 8], i * 0.25, 0.2f,
+                                        i % 4 == 0 ? 0.9f : 0.72f));
             mc.synth_macro_envelopes.push_back(
-                macroEnv("cutoff", {{0.0, 0.25f}, {2.0, 0.7f}, {4.0, 0.35f}, {6.0, 0.8f},
+                macroEnv("cutoff", {{0.0, 0.25f}, {2.0, 0.6f}, {4.0, 0.95f}, {6.0, 0.55f},
                                     {8.0, 0.25f}}));
             mc.synth_macro_envelopes.push_back(
-                macroEnv("filter_drive", {{0.0, 0.15f}, {4.0, 0.55f}, {8.0, 0.2f}}));
-            Clip clip = midiClip("Model-D · Rolling Bassline", mc);
-            clip.color = 1;
-            clip.effects.push_back(fx("displace", "waves"));
+                macroEnv("wave_pos", {{0.0, 0.15f}, {4.0, 0.85f}, {8.0, 0.2f}}));
+            Clip clip = midiClip("Wavetable · Trance Pluck Arp", mc);
+            clip.effects.push_back(fx("bloom", "subtle"));
             finalizeClip(clip);
-            put(layer, 0, std::move(clip));
+            wt[1] = std::move(clip);
         }
+        // Dubstep — half-time growl sustains.
         {
             MidiClipData mc;
             mc.length_beats = 8.0f;
-            mc.grid_division = 8;
-            const int acid[] = {36, 48, 36, 43, 36, 48, 39, 36,
-                                36, 46, 36, 43, 41, 36, 39, 36};
+            mc.grid_division = 4;
+            mc.notes.push_back(note(36, 0.0, 1.6f, 0.95f));
+            mc.notes.push_back(note(37, 2.0, 1.5f, 0.9f));
+            mc.notes.push_back(note(36, 4.0, 1.6f, 0.95f));
+            mc.notes.push_back(note(39, 6.0, 1.4f, 0.9f));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("wave_pos", {{0.0, 0.1f}, {1.0, 0.9f}, {2.0, 0.25f}, {3.0, 0.95f},
+                                      {4.0, 0.1f}, {5.0, 0.88f}, {6.0, 0.2f}, {8.0, 0.1f}}));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("warp", {{0.0, -0.8f}, {0.8, 0.9f}, {1.6, -0.7f}, {2.4, 0.85f},
+                                  {4.0, -0.8f}, {5.0, 0.9f}, {6.2, -0.7f}, {8.0, -0.8f}}));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("cutoff", {{0.0, 0.25f}, {2.0, 0.85f}, {4.0, 0.30f}, {6.0, 0.9f},
+                                    {8.0, 0.25f}}));
+            Clip clip = midiClip("Wavetable · Dubstep Growl", mc);
+            clip.effects.push_back(fx("displace", "glitch"));
+            finalizeClip(clip);
+            wt[2] = std::move(clip);
+        }
+        // Drum & Bass — syncopated stabs.
+        {
+            MidiClipData mc;
+            mc.length_beats = 8.0f;
+            mc.grid_division = 4;
+            const double starts[] = {0.0, 0.75, 1.5, 2.5, 3.25, 4.5, 5.75, 6.5};
+            const int chord[3] = {48, 51, 58};
+            for (double t : starts)
+                for (int p : chord) mc.notes.push_back(note(p, t, 0.3f, 0.84f));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("wave_pos", {{0.0, 0.3f}, {2.0, 0.7f}, {4.0, 0.35f}, {6.0, 0.8f},
+                                      {8.0, 0.3f}}));
+            mc.synth_macro_envelopes.push_back(
+                macroEnv("cutoff", {{0.0, 0.4f}, {4.0, 0.85f}, {8.0, 0.4f}}));
+            Clip clip = midiClip("Wavetable · DnB Stabs", mc);
+            finalizeClip(clip);
+            wt[3] = std::move(clip);
+        }
+        // Gamelan Fusion — pentatonic metallic plucks.
+        {
+            MidiClipData mc;
+            mc.length_beats = 8.0f;
+            mc.grid_division = 4;
+            const int scale[] = {60, 62, 64, 67, 69, 72, 74, 76};
             for (int i = 0; i < 32; ++i)
-                mc.notes.push_back(
-                    note(acid[i % 16], i * 0.25, 0.18f, i % 4 == 0 ? 0.92f : 0.7f));
+                mc.notes.push_back(note(scale[(i * 3 + i / 8) % 8], i * 0.25, 0.24f,
+                                        i % 4 == 0 ? 0.86f : 0.66f));
             mc.synth_macro_envelopes.push_back(
-                macroEnv("cutoff", {{0.0, 0.2f}, {1.0, 0.85f}, {2.0, 0.3f}, {3.0, 0.95f},
-                                    {4.0, 0.25f}, {6.0, 0.9f}, {8.0, 0.2f}}));
+                macroEnv("wave_pos", {{0.0, 0.15f}, {4.0, 0.7f}, {8.0, 0.2f}}));
             mc.synth_macro_envelopes.push_back(
-                macroEnv("resonance", {{0.0, 0.35f}, {4.0, 0.75f}, {8.0, 0.4f}}));
-            Clip clip = midiClip("Model-D · Acid Line", mc);
-            clip.color = 2;
+                macroEnv("cutoff", {{0.0, 0.4f}, {3.0, 0.8f}, {6.0, 0.45f}, {8.0, 0.4f}}));
+            Clip clip = midiClip("Wavetable · Gamelan Plucks", mc);
             finalizeClip(clip);
-            put(layer, 1, std::move(clip));
-        }
-        {
-            MidiClipData mc;
-            mc.length_beats = 4.0f;
-            mc.grid_division = 4;
-            const int sub[] = {33, 33, 31, 31};
-            for (int i = 0; i < 4; ++i)
-                mc.notes.push_back(note(sub[i], i * 1.0, 0.92, 0.85f));
-            mc.synth_macro_envelopes.push_back(macroEnv("cutoff", {{0.0, 0.12f}, {4.0, 0.35f}}));
-            Clip clip = midiClip("Model-D · Deep Sub", mc);
-            clip.color = 3;
-            finalizeClip(clip);
-            put(layer, 2, std::move(clip));
+            wt[4] = std::move(clip);
         }
     }
 
     // =========================================================================
-    // L7 — Drum Player (drum grid + Synth Macro envelopes + stutter)
+    // Clip instrument pool — Metallic (x2)
     // =========================================================================
     {
-        Layer& layer = comp.layers[7];
-        layer.name = "8 · Drum Player";
-        layer.color = 3;
-        layer.group = 1;
-        layer.audio_output = 2; // Rhythm Bus
-        layer.volume = 0.55f;
-        layer.transition_secs = 0.2f;
-        setInstrument(layer, "drum_player", 0.62f);
-        layer.audio_effects.push_back(layerFx(
-            "transient_shaper", json{{"attack", 0.28f}, {"sustain", 0.15f}, {"speed", 1.0f}}));
-        layer.audio_effects.push_back(layerFx(
-            "stutter", json{{"interval", "16n"}, {"auto_stutter", true}, {"chance", 0.12f},
-                            {"speed_start", 1.0f}, {"speed_end", 1.0f}, {"wet", 0.85f}}));
-
-        {
-            MidiClipData mc;
-            mc.length_beats = 4.0f;
-            mc.grid_division = 4;
-            mc.view_mode = 1;
-            for (int step = 0; step < 16; ++step) {
-                const double t = step * 0.25;
-                if (step % 4 == 0) mc.notes.push_back(note(36, t, 0.2, 0.95f));
-                if (step % 4 == 2) mc.notes.push_back(note(42, t, 0.12, 0.7f));
-                else mc.notes.push_back(note(42, t, 0.08, step % 2 == 0 ? 0.55f : 0.42f));
-                if (step == 4 || step == 12) mc.notes.push_back(note(38, t, 0.2, 0.9f));
-                if (step == 10) mc.notes.push_back(note(38, t, 0.12, 0.55f));
-                if (step == 12) mc.notes.push_back(note(46, t + 0.12, 0.22, 0.75f));
-                if (step % 4 == 1 && step > 4) mc.notes.push_back(note(39, t, 0.12, 0.45f));
-            }
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("vol", {{0.0, 0.85f}, {2.0, 1.0f}, {4.0, 0.85f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("start", {{0.0, 0.05f}, {2.0, 0.0f}, {4.0, 0.05f}}));
-            Clip clip = midiClip("Drum Player · 16-Step Groove", mc, 1);
-            clip.color = 1;
-            clip.effects.push_back(fx("bright_contrast", "punchy"));
-            finalizeClip(clip);
-            put(layer, 0, std::move(clip));
-        }
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 8;
-            mc.view_mode = 1;
-            for (int step = 0; step < 64; ++step) {
-                const double t = step * 0.125;
-                if (step % 8 == 0) mc.notes.push_back(note(36, t, 0.2, 0.95f));
-                if (step % 8 == 4) mc.notes.push_back(note(38, t, 0.2, 0.88f));
-                if (step % 2 == 0)
-                    mc.notes.push_back(note(42, t, 0.08, 0.5f + 0.15f * (step % 4 == 0)));
-                if (step % 16 == 13) mc.notes.push_back(note(43, t, 0.2, 0.7f));
-                if (step % 16 == 15) mc.notes.push_back(note(45, t, 0.2, 0.65f));
-            }
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("speed", {{0.0, 1.0f}, {4.0, 1.08f}, {8.0, 1.0f}}));
-            Clip clip = midiClip("Drum Player · Breakbeat", mc, 1);
-            clip.color = 2;
-            finalizeClip(clip);
-            put(layer, 1, std::move(clip));
-        }
-        {
-            MidiClipData mc;
-            mc.length_beats = 4.0f;
-            mc.grid_division = 8;
-            mc.view_mode = 1;
-            for (int step = 0; step < 16; ++step) {
-                const double t = step * 0.25;
-                if (step >= 12) mc.notes.push_back(note(45 + (step % 3) * 2, t, 0.2f, 0.85f));
-                if (step < 4) mc.notes.push_back(note(36, t, 0.2f, 0.8f));
-                if (step % 2 == 1) mc.notes.push_back(note(42, t, 0.1f, 0.55f));
-            }
-            Clip clip = midiClip("Drum Player · Fill", mc, 1);
-            clip.color = 3;
-            finalizeClip(clip);
-            put(layer, 2, std::move(clip));
-        }
-    }
-
-    // =========================================================================
-    // L8 — Wavetable
-    // =========================================================================
-    {
-        Layer& layer = comp.layers[8];
-        layer.name = "9 · Wavetable";
-        layer.color = 4;
-        layer.group = 1;
-        layer.audio_output = 1; // Music Bus
-        layer.volume = 0.48f;
-        layer.pan = 0.12f;
-        layer.transition_secs = 0.2f;
-        setInstrument(layer, "wavetable", 0.58f);
-        layer.audio_effects.push_back(layerFx(
-            "reverb", json{{"room_size", 0.85f}, {"damp", 35.0f}, {"width", 100.0f},
-                           {"wet", 0.34f}, {"dry", 0.88f}}));
-        layer.audio_effects.push_back(layerFx(
-            "stutter", json{{"interval", "8n"}, {"auto_stutter", false}, {"engage", false},
-                            {"wet", 0.9f}}));
-
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 4;
-            const int roots[] = {48, 44, 51, 46};
-            for (int bar = 0; bar < 4; ++bar) {
-                const double start = bar * 2.0;
-                mc.notes.push_back(note(roots[bar], start, 1.9, 0.78f));
-                mc.notes.push_back(note(roots[bar] + 7, start, 1.9, 0.66f));
-                mc.notes.push_back(note(roots[bar] + 12, start, 1.9, 0.6f));
-            }
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("wave_pos", {{0.0, 0.15f}, {2.0, 0.6f}, {4.0, 0.9f}, {6.0, 0.5f},
-                                      {8.0, 0.15f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("cutoff", {{0.0, 0.25f}, {4.0, 0.7f}, {8.0, 0.3f}}));
-            Clip clip = midiClip("Wavetable · Chord Progression", mc);
-            clip.color = 1;
-            finalizeClip(clip);
-            put(layer, 0, std::move(clip));
-        }
-        {
-            MidiClipData mc;
-            mc.length_beats = 8.0f;
-            mc.grid_division = 8;
-            for (int i = 0; i < 32; ++i) {
-                const int pitch = 60 + ((i * 3) % 12) + ((i / 8) % 2) * 12;
-                mc.notes.push_back(note(pitch, i * 0.25, 0.18f, 0.7f));
-            }
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("wave_pos", {{0.0, 0.1f}, {1.0, 0.9f}, {2.0, 0.2f}, {3.0, 0.95f},
-                                      {4.0, 0.1f}, {6.0, 0.9f}, {8.0, 0.15f}}));
-            mc.synth_macro_envelopes.push_back(
-                macroEnv("warp", {{0.0, -0.6f}, {4.0, 0.6f}, {8.0, -0.6f}}));
-            Clip clip = midiClip("Wavetable · Morphing Arp", mc);
-            clip.color = 2;
-            finalizeClip(clip);
-            put(layer, 1, std::move(clip));
-        }
-    }
-
-    // =========================================================================
-    // L9 — Metallic Resonator (Granulator + Multitap Delay)
-    // =========================================================================
-    {
-        Layer& layer = comp.layers[9];
-        layer.name = "10 · Metallic Bells";
-        layer.color = 5;
-        layer.group = 1;
-        layer.audio_output = 2; // Rhythm Bus
-        layer.volume = 0.42f;
-        layer.transition_secs = 0.2f;
-        setInstrument(layer, "metallic", 0.55f);
-        layer.audio_effects.push_back(layerFx(
-            "granulator", json{{"grain_length", 70.0f}, {"overlap", 6.0f}, {"speed", 1.0f},
-                               {"width", 0.9f}, {"wet", 0.35f}}));
-        layer.audio_effects.push_back(layerFx(
-            "multitap_delay", json{{"sync_mode", "bpm_sync"}, {"interval", "8nt"},
-                                   {"taps", 4.0f}, {"feedback", 0.5f}, {"wet", 0.3f},
-                                   {"dry", 0.9f}}));
-
         {
             MidiClipData mc;
             mc.length_beats = 8.0f;
@@ -1574,10 +1380,11 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             mc.synth_macro_envelopes.push_back(
                 macroEnv("inharmonicity", {{0.0, 0.2f}, {3.0, 0.9f}, {6.0, 0.35f},
                                            {8.0, 0.2f}}));
-            Clip clip = midiClip("Metallic · Bell Arpeggio", mc);
+            Clip clip = midiClip("Metallic · Bell Arpeggio (Clip Instrument)", mc);
             clip.color = 1;
+            clipGraphAddClipInstrument(clip, "metallic");
             finalizeClip(clip);
-            put(layer, 0, std::move(clip));
+            ci[2] = std::move(clip);
         }
         {
             MidiClipData mc;
@@ -1588,34 +1395,18 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
                 mc.notes.push_back(note(tones[i % 8], i * 0.25, 0.4f, 0.68f));
             mc.synth_macro_envelopes.push_back(
                 macroEnv("strike_hardness", {{0.0, 0.4f}, {2.0, 0.9f}, {4.0, 0.45f}}));
-            Clip clip = midiClip("Metallic · Gamelan Grid", mc);
+            Clip clip = midiClip("Metallic · Gamelan Grid (Clip Instrument)", mc);
             clip.color = 2;
+            clipGraphAddClipInstrument(clip, "metallic");
             finalizeClip(clip);
-            put(layer, 1, std::move(clip));
+            ci[3] = std::move(clip);
         }
     }
 
     // =========================================================================
-    // L10 — Karplus Strong
+    // Clip instrument pool — Karplus Strong (x2)
     // =========================================================================
     {
-        Layer& layer = comp.layers[10];
-        layer.name = "11 · Karplus Strong";
-        layer.color = 6;
-        layer.group = 1;
-        layer.audio_output = 1; // Music Bus
-        layer.volume = 0.48f;
-        layer.pan = -0.08f;
-        layer.transition_secs = 0.2f;
-        setInstrument(layer, "karplus_strong", 0.58f);
-        layer.audio_effects.push_back(layerFx(
-            "multitap_delay", json{{"sync_mode", "bpm_sync"}, {"interval", "16n"},
-                                   {"taps", 2.0f}, {"feedback", 0.38f}, {"wet", 0.24f},
-                                   {"dry", 0.9f}}));
-        layer.audio_effects.push_back(layerFx(
-            "pumper", json{{"interval", "8n"}, {"amount", 0.25f}, {"length", 0.3f},
-                           {"attack", 0.03f}, {"curve", -0.3f}}));
-
         {
             MidiClipData mc;
             mc.length_beats = 8.0f;
@@ -1628,10 +1419,11 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
                 macroEnv("feedback", {{0.0, 0.35f}, {4.0, 0.8f}, {8.0, 0.4f}}));
             mc.synth_macro_envelopes.push_back(
                 macroEnv("filter", {{0.0, 0.25f}, {3.0, 0.85f}, {6.0, 0.35f}, {8.0, 0.25f}}));
-            Clip clip = midiClip("Karplus · Pluck Arpeggio", mc);
+            Clip clip = midiClip("Karplus · Pluck Arpeggio (Clip Instrument)", mc);
             clip.color = 1;
+            clipGraphAddClipInstrument(clip, "karplus_strong");
             finalizeClip(clip);
-            put(layer, 0, std::move(clip));
+            ci[0] = std::move(clip);
         }
         {
             MidiClipData mc;
@@ -1642,10 +1434,84 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
                 mc.notes.push_back(note(bassPlucks[i % 8], i * 0.25, 0.2f, 0.82f));
             mc.synth_macro_envelopes.push_back(
                 macroEnv("pitch_tone", {{0.0, 0.2f}, {2.0, 0.8f}, {4.0, 0.25f}}));
-            Clip clip = midiClip("Karplus · Bass Plucks", mc);
+            Clip clip = midiClip("Karplus · Bass Plucks (Clip Instrument)", mc);
             clip.color = 2;
+            clipGraphAddClipInstrument(clip, "karplus_strong");
             finalizeClip(clip);
-            put(layer, 1, std::move(clip));
+            ci[1] = std::move(clip);
+        }
+    }
+
+    // =========================================================================
+    // Clip instrument pool — Drum Synth (x2) + Synth (x2)
+    // =========================================================================
+    {
+        {
+            MidiClipData mc;
+            mc.length_beats = 4.0f;
+            mc.grid_division = 4;
+            mc.view_mode = 1;
+            for (int step = 0; step < 16; ++step) {
+                const double t = step * 0.25;
+                if (step % 4 == 0) mc.notes.push_back(note(36, t, 0.2f, 0.95f));
+                if (step % 4 == 2) mc.notes.push_back(note(38, t, 0.2f, 0.85f));
+                if (step % 2 == 0) mc.notes.push_back(note(42, t, 0.1f, 0.6f));
+            }
+            Clip clip = midiClip("Drum Synth · Clip Instrument Groove", mc, 1);
+            clip.color = 3;
+            clipGraphAddClipInstrument(clip, "drum_synth");
+            clip.effects.push_back(fx("bright_contrast", "punchy"));
+            finalizeClip(clip);
+            ci[4] = std::move(clip);
+        }
+        {
+            MidiClipData mc;
+            mc.length_beats = 4.0f;
+            mc.grid_division = 8;
+            mc.view_mode = 1;
+            for (int step = 0; step < 32; ++step) {
+                const double t = step * 0.125;
+                if (step % 8 == 0) mc.notes.push_back(note(36, t, 0.2f, 0.92f));
+                if (step % 8 == 5) mc.notes.push_back(note(38, t, 0.16f, 0.78f));
+                if (step % 4 == 2) mc.notes.push_back(note(46, t, 0.14f, 0.65f));
+                if (step >= 24) mc.notes.push_back(note(45 + (step % 3) * 2, t, 0.15f, 0.72f));
+            }
+            Clip clip = midiClip("Drum Synth · Clip Instrument Fill", mc, 1);
+            clip.color = 4;
+            clipGraphAddClipInstrument(clip, "drum_synth");
+            finalizeClip(clip);
+            ci[5] = std::move(clip);
+        }
+    }
+    {
+        {
+            MidiClipData mc;
+            mc.length_beats = 8.0f;
+            mc.grid_division = 4;
+            const int arp[] = {60, 63, 67, 70, 72, 70, 67, 63};
+            for (int i = 0; i < 32; ++i)
+                mc.notes.push_back(note(arp[i % 8] + ((i / 8) % 2) * 12, i * 0.25, 0.2f,
+                                        i % 4 == 0 ? 0.9f : 0.72f));
+            Clip clip = midiClip("Synth · Clip Instrument Arpeggio", mc);
+            clip.color = 5;
+            clipGraphAddClipInstrument(clip, "synth");
+            clip.effects.push_back(fx("bloom", "subtle"));
+            finalizeClip(clip);
+            ci[6] = std::move(clip);
+        }
+        {
+            MidiClipData mc;
+            mc.length_beats = 4.0f;
+            mc.grid_division = 4;
+            const int chords[2][3] = {{60, 63, 67}, {56, 60, 63}};
+            for (int bar = 0; bar < 2; ++bar)
+                for (int k = 0; k < 3; ++k)
+                    mc.notes.push_back(note(chords[bar][k] + 12, bar * 2.0, 1.5f, 0.75f));
+            Clip clip = midiClip("Synth · Clip Instrument Stabs", mc);
+            clip.color = 6;
+            clipGraphAddClipInstrument(clip, "synth");
+            finalizeClip(clip);
+            ci[7] = std::move(clip);
         }
     }
 
@@ -1664,24 +1530,26 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
         layout.grid = 16;
         layout.snap = true;
 
-        layout.controls.push_back(textControl(1, "RONA DEMO V020 · ALL MODULES", 40, 24, 1000,
+        layout.controls.push_back(textControl(1, "RONA DEMO V020 · 4 LAYERS · 5 GENRE PAGES", 40, 24, 1000,
                                               44, 30, true, "#80FFD2"));
         layout.controls.push_back(textControl(
             2, "DASHBOARD · 8 MACROS · MATRIX · PIANO MONITOR", 40, 72, 900, 28, 15, false,
             "#8EA3A0"));
 
         layout.controls.push_back(rotaryControl(
-            3, "VIS OPACITY", "#80FFD2", 48, 120, 160, 170, 1.0f,
+            3, "BASE + LAYER", "#80FFD2", 48, 120, 160, 170, 1.0f,
             {DashboardGroupBinding{"layer.0.opacity", 0.15f, 1.0f, "linear"},
              DashboardGroupBinding{"layer.1.opacity", 0.25f, 1.0f, "linear"}}));
         layout.controls.push_back(rotaryControl(
-            4, "VIS MASTER", "#6EC6FF", 228, 120, 160, 170, 1.0f,
+            4, "OVERLAY + TOP", "#6EC6FF", 228, 120, 160, 170, 1.0f,
             {DashboardGroupBinding{"layer.2.opacity", 0.35f, 1.0f, "ease_in_out"},
              DashboardGroupBinding{"layer.3.opacity", 0.35f, 1.0f, "ease_in_out"}}));
         layout.controls.push_back(rotaryControl(
-            5, "SYNTH OPACITY", "#B18CFF", 408, 120, 160, 170, 1.0f,
-            {DashboardGroupBinding{"layer.5.opacity", 0.2f, 1.0f, "linear"},
-             DashboardGroupBinding{"layer.8.opacity", 0.2f, 1.0f, "linear"}}));
+            5, "AUDIO MIX", "#B18CFF", 408, 120, 160, 170, 0.9f,
+            {DashboardGroupBinding{"layer.0.volume", 0.25f, 0.8f, "linear"},
+             DashboardGroupBinding{"layer.1.volume", 0.25f, 0.8f, "linear"},
+             DashboardGroupBinding{"layer.2.volume", 0.25f, 0.8f, "linear"},
+             DashboardGroupBinding{"layer.3.volume", 0.25f, 0.8f, "linear"}}));
         layout.controls.push_back(rotaryControl(
             6, "MASTER", "#FFD166", 588, 120, 160, 170, 0.92f,
             {DashboardGroupBinding{"comp.master", 0.4f, 1.0f, "ease_out"}}));
@@ -1693,8 +1561,7 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
             DashboardMatrixTarget target;
             target.layer = 0;
             target.column = i;
-            if (comp.layers[0].clips[static_cast<size_t>(i)])
-                target.clip_id = comp.layers[0].clips[static_cast<size_t>(i)]->id;
+            target.clip_id = 0; // works on every page/current deck
             cell.actions.push_back(target);
             cells.push_back(cell);
         }
@@ -1718,13 +1585,12 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
         std::vector<DashboardMatrixCell> audioCells;
         for (int i = 0; i < 8; ++i) {
             DashboardMatrixCell cell;
-            cell.label = "AUDIO " + std::to_string(i + 1);
-            const int layerIdx = 5 + (i % 6);
+            cell.label = "L" + std::to_string((i % 4) + 1) + " C" +
+                         std::to_string((i / 4) + 1);
             DashboardMatrixTarget target;
-            target.layer = layerIdx;
-            target.column = 0;
-            if (comp.layers[static_cast<size_t>(layerIdx)].clips[0])
-                target.clip_id = comp.layers[static_cast<size_t>(layerIdx)].clips[0]->id;
+            target.layer = i % 4;
+            target.column = i / 4;
+            target.clip_id = 0;
             cell.actions.push_back(target);
             audioCells.push_back(cell);
         }
@@ -1733,10 +1599,10 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
 
         layout.controls.push_back(textControl(
             10,
-            "Tips: klik cell grid untuk memicu clip. Layer 1-5 berisi semua source, VFX, 3D, "
-            "media, web, container, dan template AV. Layer 6-11 adalah 6 layer instrumen "
-            "dengan MIDI Clip + Synth Macro envelopes.",
-            800, 520, 720, 120, 17, false, "#C7D2D0"));
+            "4 layer global, 5 halaman genre (tab di bawah grid): Page 1 Tech House, Page 2 "
+            "Acid Trance, Page 3 Dubstep, Page 4 Drum & Bass, Page 5 Gamelan Fusion. Setiap "
+            "page memakai genre musik yang sama di semua clip/layernya.",
+            800, 520, 720, 140, 17, false, "#C7D2D0"));
 
         cfg.layouts.push_back(layout);
         cfg.active_layout = 1;
@@ -1745,43 +1611,219 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
         comp.dashboard_panel = cfg;
     }
 
-    // Refresh deck snapshot (Deck 1 mirrors the current layer grid, like the app save).
-    {
+    // Assemble five genre-based deck "pages", max 4 layers each. Every page combines
+    // genre-matched AV templates / wavetable / clip-instrument audio on Layers 1 & 4 with
+    // visuals on Layers 2 & 3.
+    auto place = [](Layer& row, int col, const std::optional<Clip>& proto) {
+        if (!proto) return;
+        row.clips[static_cast<size_t>(col)] = cloneClip(*proto);
+    };
+    auto makeDeck = [](const std::string& name, const std::vector<std::string>& cols,
+                       const std::vector<Layer>& rows) {
         Deck deck;
-        deck.name = "Deck 1";
-        deck.columns = comp.columns;
-        deck.clips.resize(comp.layers.size());
-        for (size_t l = 0; l < comp.layers.size(); ++l) deck.clips[l] = comp.layers[l].clips;
-        comp.decks.push_back(std::move(deck));
-        comp.current_deck = 0;
-    }
+        deck.name = name;
+        deck.columns.resize(kColumns);
+        for (int c = 0; c < kColumns; ++c) deck.columns[c].name = cols[c];
+        deck.clips.resize(4);
+        for (size_t l = 0; l < 4; ++l) deck.clips[l] = rows[l].clips;
+        return deck;
+    };
+    auto makeColumns = [](const char* const* names) {
+        std::vector<std::string> cols;
+        for (int c = 0; c < kColumns; ++c) cols.emplace_back(names[c]);
+        return cols;
+    };
+
+    // ---- Page 1 · TECH HOUSE ----
+    std::vector<Layer> p1 = makeRows();
+    place(p1[0], 0, avPool[0]);   // Bassline Generator · Tech House
+    place(p1[0], 1, avPool[1]);   // Drum Visual · Cyber Grid
+    place(p1[0], 2, avPool[2]);   // Euclidean Percussion · 808
+    place(p1[0], 3, sources[0]);
+    place(p1[0], 4, sources[1]);
+    place(p1[0], 5, sources[2]);
+    place(p1[0], 6, sources[3]);
+    place(p1[0], 7, sources[7]);
+    for (int c = 0; c < 8; ++c) place(p1[1], c, generative[static_cast<size_t>(c)]);
+    for (int c = 0; c < 5; ++c) place(p1[2], c, threeD[static_cast<size_t>(c)]);
+    place(p1[2], 5, media[0]);
+    place(p1[2], 6, media[4]);
+    place(p1[2], 7, media[7]);
+    place(p1[3], 0, wt[0]);
+    place(p1[3], 1, ci[0]);
+    place(p1[3], 2, ci[4]);
+    place(p1[3], 3, ci[7]);
+    place(p1[3], 4, ci[1]);
+    place(p1[3], 5, ci[2]);
+    place(p1[3], 6, wt[0]);
+    place(p1[3], 7, ci[6]);
+
+    // ---- Page 2 · ACID TRANCE ----
+    std::vector<Layer> p2 = makeRows();
+    place(p2[0], 0, avPool[3]);   // Acid Model-D Tunnel · Berlin 303
+    place(p2[0], 1, avPool[4]);   // Berlin Arp Superformula
+    place(p2[0], 2, avPool[5]);   // Bouncing Plucks & Ribbon
+    place(p2[0], 3, sources[6]);
+    place(p2[0], 4, sources[5]);
+    place(p2[0], 5, sources[4]);
+    place(p2[0], 6, sources[0]);
+    place(p2[0], 7, sources[1]);
+    for (int c = 0; c < 8; ++c) place(p2[1], c, generative[static_cast<size_t>(c)]);
+    place(p2[2], 0, media[1]); // Website inline code
+    place(p2[2], 1, media[2]); // SVG
+    place(p2[2], 2, media[3]); // Image PNG
+    place(p2[2], 3, media[5]); // WAV loop
+    place(p2[2], 4, media[6]); // Audio Analyzer
+    place(p2[2], 5, media[0]); // Media MP4
+    place(p2[2], 6, threeD[2]);
+    place(p2[2], 7, threeD[3]);
+    place(p2[3], 0, wt[1]);
+    place(p2[3], 1, ci[6]);
+    place(p2[3], 2, ci[0]);
+    place(p2[3], 3, ci[3]);
+    place(p2[3], 4, wt[1]);
+    place(p2[3], 5, ci[7]);
+    place(p2[3], 6, ci[2]);
+    place(p2[3], 7, ci[1]);
+
+    // ---- Page 3 · DUBSTEP ----
+    std::vector<Layer> p3 = makeRows();
+    place(p3[0], 0, avPool[6]);   // Wavetable Sub Bass · Cyber Reese
+    place(p3[0], 1, avPool[7]);   // Bassline Generator · Dubstep
+    place(p3[0], 2, avPool[11]);  // Drum Visual · Industrial
+    place(p3[0], 3, sources[0]);
+    place(p3[0], 4, sources[5]);
+    place(p3[0], 5, sources[4]);
+    place(p3[0], 6, sources[1]);
+    place(p3[0], 7, sources[2]);
+    for (int c = 0; c < 8; ++c) place(p3[1], c, generative[static_cast<size_t>(c)]);
+    place(p3[2], 0, threeD[1]);
+    place(p3[2], 1, threeD[4]);
+    place(p3[2], 2, threeD[0]);
+    place(p3[2], 3, media[4]);
+    place(p3[2], 4, media[5]);
+    place(p3[2], 5, media[0]);
+    place(p3[2], 6, media[7]);
+    place(p3[2], 7, media[6]);
+    place(p3[3], 0, wt[2]);
+    place(p3[3], 1, ci[4]);
+    place(p3[3], 2, ci[5]);
+    place(p3[3], 3, ci[7]);
+    place(p3[3], 4, ci[2]);
+    place(p3[3], 5, wt[2]);
+    place(p3[3], 6, ci[6]);
+    place(p3[3], 7, ci[4]);
+
+    // ---- Page 4 · DRUM & BASS ----
+    std::vector<Layer> p4 = makeRows();
+    place(p4[0], 0, avPool[9]);   // Bassline Generator · Drum & Bass
+    place(p4[0], 1, avPool[10]);  // Euclidean Percussion · Tribal
+    place(p4[0], 2, avPool[11]);  // Drum Visual · Industrial
+    place(p4[0], 3, sources[0]);
+    place(p4[0], 4, sources[2]);
+    place(p4[0], 5, sources[3]);
+    place(p4[0], 6, sources[7]);
+    place(p4[0], 7, sources[4]);
+    for (int c = 0; c < 8; ++c) place(p4[1], c, generative[static_cast<size_t>(c)]);
+    for (int c = 0; c < 5; ++c) place(p4[2], c, threeD[static_cast<size_t>(c)]);
+    place(p4[2], 5, media[1]);
+    place(p4[2], 6, media[2]);
+    place(p4[2], 7, media[3]);
+    place(p4[3], 0, wt[3]);
+    place(p4[3], 1, ci[4]);
+    place(p4[3], 2, ci[5]);
+    place(p4[3], 3, ci[7]);
+    place(p4[3], 4, ci[1]);
+    place(p4[3], 5, ci[2]);
+    place(p4[3], 6, wt[3]);
+    place(p4[3], 7, ci[6]);
+
+    // ---- Page 5 · GAMELAN FUSION ----
+    std::vector<Layer> p5 = makeRows();
+    place(p5[0], 0, avPool[8]);   // Euclidean Gamelan · Pelog Bronze
+    place(p5[0], 1, avPool[12]);  // Euclidean Gamelan · Tibetan Mandala
+    place(p5[0], 2, avPool[5]);   // Bouncing Plucks & Ribbon
+    place(p5[0], 3, sources[0]);
+    place(p5[0], 4, sources[4]);
+    place(p5[0], 5, sources[2]);
+    place(p5[0], 6, sources[5]);
+    place(p5[0], 7, sources[7]);
+    for (int c = 0; c < 8; ++c) place(p5[1], c, generative[static_cast<size_t>(c)]);
+    place(p5[2], 0, threeD[2]);
+    place(p5[2], 1, threeD[3]);
+    place(p5[2], 2, threeD[4]);
+    place(p5[2], 3, media[1]);
+    place(p5[2], 4, media[2]);
+    place(p5[2], 5, media[3]);
+    place(p5[2], 6, media[6]);
+    place(p5[2], 7, media[7]);
+    place(p5[3], 0, wt[4]);
+    place(p5[3], 1, ci[3]);
+    place(p5[3], 2, ci[0]);
+    place(p5[3], 3, ci[2]);
+    place(p5[3], 4, ci[1]);
+    place(p5[3], 5, ci[6]);
+    place(p5[3], 6, ci[5]);
+    place(p5[3], 7, wt[4]);
+
+    const char* pagesCols[5][kColumns] = {
+        {"1 · Start", "2 · Lift", "3 · Peak", "4 · Break", "5 · Build", "6 · Drop",
+         "7 · Fill", "8 · Outro"},
+        {"1 · 303 Acid", "2 · Sacred Arp", "3 · Karplus Waves", "4 · Static", "5 · Strobe",
+         "6 · Test Card", "7 · Gradient", "8 · Lines"},
+        {"1 · Cyber Reese", "2 · Dubstep Bass", "3 · Industrial", "4 · Gradient", "5 · Strobe",
+         "6 · Test Card", "7 · Lines", "8 · Rings"},
+        {"1 · DnB Bassline", "2 · Tribal Perc", "3 · Industrial", "4 · Gradient", "5 · Rings",
+         "6 · Spiral", "7 · Text", "8 · Test Card"},
+        {"1 · Pelog Bronze", "2 · Tibetan Gamelan", "3 · Karplus Waves", "4 · Gradient",
+         "5 · Test Card", "6 · Rings", "7 · Strobe", "8 · Text"},
+    };
+    comp.columns.resize(kColumns);
+    for (int c = 0; c < kColumns; ++c) comp.columns[c].name = pagesCols[0][c];
+    comp.decks.push_back(makeDeck("Page 1 · Tech House", makeColumns(pagesCols[0]), p1));
+    comp.decks.push_back(makeDeck("Page 2 · Acid Trance", makeColumns(pagesCols[1]), p2));
+    comp.decks.push_back(makeDeck("Page 3 · Dubstep", makeColumns(pagesCols[2]), p3));
+    comp.decks.push_back(makeDeck("Page 4 · Drum & Bass", makeColumns(pagesCols[3]), p4));
+    comp.decks.push_back(makeDeck("Page 5 · Gamelan Fusion", makeColumns(pagesCols[4]), p5));
+    comp.current_deck = 0;
+    for (size_t l = 0; l < 4; ++l) comp.layers[l].clips = p1[l].clips;
     comp.next_id = gNextId;
 
     // Validate every node graph in the composed project before writing.
     int graphCount = 0;
+    int clipCount = 0;
     bool invalid = false;
-    for (const Layer& layer : comp.layers) {
-        for (const auto& slot : layer.clips) {
-            if (!slot) continue;
-            auto check = [&](const NodeGraph& graph, const char* where) {
-                CompiledGraph compiled;
-                std::string error;
-                if (!compileNodeGraph(graph, compiled, &error)) {
-                    std::fprintf(stderr, "invalid graph (%s): %s\n", where, error.c_str());
-                    invalid = true;
-                }
-                ++graphCount;
-            };
-            const json& src = slot->source;
-            const std::string id = src.value("id", std::string());
-            if (id == "rona_nodes" && src.contains("settings") &&
-                src["settings"].is_object() && src["settings"].contains("graph")) {
-                check(NodeGraph::fromJson(src["settings"]["graph"]), slot->name.c_str());
+    std::vector<uint64_t> validatedClips;
+    auto validateClip = [&](const Clip& clip) {
+        if (std::find(validatedClips.begin(), validatedClips.end(), clip.id) !=
+            validatedClips.end())
+            return;
+        validatedClips.push_back(clip.id);
+        ++clipCount;
+        auto check = [&](const NodeGraph& graph, const char* where) {
+            CompiledGraph compiled;
+            std::string error;
+            if (!compileNodeGraph(graph, compiled, &error)) {
+                std::fprintf(stderr, "invalid graph (%s): %s\n", where, error.c_str());
+                invalid = true;
             }
-            if (slot->clip_graph)
-                check(slot->clip_graph->graph, slot->name.c_str());
+            ++graphCount;
+        };
+        const json& src = clip.source;
+        const std::string id = src.value("id", std::string());
+        if (id == "rona_nodes" && src.contains("settings") &&
+            src["settings"].is_object() && src["settings"].contains("graph")) {
+            check(NodeGraph::fromJson(src["settings"]["graph"]), clip.name.c_str());
         }
-    }
+        if (clip.clip_graph) check(clip.clip_graph->graph, clip.name.c_str());
+    };
+    for (const Layer& layer : comp.layers)
+        for (const auto& slot : layer.clips)
+            if (slot) validateClip(*slot);
+    for (const Deck& deck : comp.decks)
+        for (const auto& row : deck.clips)
+            for (const auto& slot : row)
+                if (slot) validateClip(*slot);
     if (invalid) return 3;
 
     const fs::path out(outPath);
@@ -1793,10 +1835,10 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
         std::fprintf(stderr, "save failed: %s\n", saved.error.c_str());
         return 4;
     }
-    std::printf("Wrote %s (%llu bytes, %d layers, %d columns, %d graphs validated)\n",
+    std::printf("Wrote %s (%llu bytes, 4 layers, %d columns, %zu genre pages, %d clips, %d graphs validated)\n",
                 out.string().c_str(),
-                static_cast<unsigned long long>(fs::file_size(out, ec)), 11, kColumns,
-                graphCount);
+                static_cast<unsigned long long>(fs::file_size(out, ec)), kColumns,
+                comp.decks.size(), clipCount, graphCount);
 
     // Reload to prove the saved archive opens cleanly.
     Composition loaded;

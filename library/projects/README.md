@@ -2,31 +2,45 @@
 
 ## `Rona Demo V020.rona` (default project & benchmark)
 
-Project showcase tunggal yang mendemokan seluruh modul RONA dalam 11 layer × 8 kolom:
+Project showcase tunggal dengan **4 layer global** dan **5 halaman (Deck/Page) berbasis
+genre musik** — maksimal 4 layer aktif agar ringan. Setiap halaman memakai satu genre yang
+sama di semua layer/clip: audio (AV template, wavetable layer instrument, clip instrument)
+dan visual (source, generative, VFX, 3D, media, web). Tab halaman ada di bawah grid clip
+(`Page 1 · Tech House` … `Page 5 · Gamelan Fusion`).
 
-- **Layer 1–5 (visual):** semua source family (Solid/Gradient/Checker, Lines, Rings,
-  Spiral, Test Card, Strobe, Static, Text), generative (Parametric 3D, Particle Life,
-  Voronoi & Plexus, Metaballs, Reaction Diffusion, L-System, Hyper Cube + MIDI In),
-  8 template Hybrid AV (Drum Visual, Euclidean Percussion/Gamelan, Acid Model-D,
-  Wavetable Bass, Bassline Generator, Bouncing Plucks, Berlin Arp), engine **3D**
-  (torus PBR + environment, instancer grid, embedded glTF/GLB, blend + mask, animated
-  transform), **Media** MP4/WAV, **Website** inline code, **SVG**, **Image** PNG,
-  **Audio Analyzer**, **Container** dengan nested pinned params, dan graph modular
-  (semua VFX + utility + audio node + Container audio).
-- **Layer 6–11 (audio):** Poly Synth, Model-D, Drum Player, Wavetable, Metallic,
-  Karplus Strong — masing-masing dengan MIDI Clip + Synth Macro envelopes, layer audio
-  FX (reverb, multitap delay, pumper, transient shaper, stutter, granulator), audio bus,
-  dan master audio FX.
-- **Sistem:** clip/layer/composition effects, pre/post transform ordering, crossfade,
-  modulation (BPM sync, clip FFT, timeline, envelope, dashboard, external control),
-  layer groups, 3 audio bus, Dashboard panel (macro, matrix trigger, piano monitor),
-  dan Deck 1.
+- **Page 1 · Tech House:** Bassline Generator Tech House, Drum Visual Cyber Grid,
+  Euclidean Percussion 808 (AV) + source families (Solid/Gradient/Checker, Lines, Rings,
+  Spiral, Text), generative & modular (Parametric 3D, Particle Life, Voronoi & Plexus,
+  Metaballs, Reaction Diffusion, L-System, Hyper Cube + MIDI In, graph modular VFX/audio/
+  Container), engine 3D (torus PBR + environment, instancer grid, glTF/GLB tertanam,
+  blend + mask, animated transform), Media MP4 + pre/post FX, Container pinned params, dan
+  musik Layer 4: Wavetable Tech House Stabs + Clip Instruments (Karplus, Drum Synth, Synth,
+  Metallic).
+- **Page 2 · Acid Trance:** Acid Model-D Tunnel Berlin 303, Berlin Arp Superformula,
+  Bouncing Plucks & Ribbon + Static/Strobe/Test Card/Gradient/Lines, Website inline code,
+  SVG, Image PNG, WAV loop, Audio Analyzer, Media, 3D, dan Wavetable Trance Pluck Arp +
+  Clip Instruments.
+- **Page 3 · Dubstep:** Wavetable Sub Bass Cyber Reese, Bassline Generator Dubstep, Drum
+  Visual Industrial + generative/3D/media, dan Wavetable Dubstep Growl (envelope wave_pos/
+  warp/cutoff) + Drum Synth/Synth/Metallic Clip Instruments.
+- **Page 4 · Drum & Bass:** Bassline Generator Drum & Bass, Euclidean Percussion Tribal,
+  Drum Visual Industrial, generative, 3D, Website/SVG/Image, dan Wavetable DnB Stabs +
+  Clip Instruments.
+- **Page 5 · Gamelan Fusion:** Euclidean Gamelan Pelog Bronze & Tibetan Mandala, Bouncing
+  Plucks, generative, 3D, Website/SVG/Image/Audio Analyzer/Container, dan Wavetable Gamelan
+  Plucks + Metallic/Karplus/Drum Synth/Synth Clip Instruments.
+- **Sistem (global):** 4 layer (AV Scene/Base + layer effect + dashboard modulation untuk
+  G6 crossfade; Visual FX; 3D/Media/Web; Top/Wavetable + Clip Instruments), 6 audio FX
+  layer (pumper, transient shaper, stutter, granulator, reverb, multitap delay), 2 audio
+  bus, layer groups, master audio FX, clip/layer/composition effects, Dashboard panel
+  (rotary/matrix/piano monitor), dan Deck/Page tabs.
 
 Project ini dibundel ke aplikasi sebagai **project default** saat instalasi baru
-(dibuka otomatis sekali pada launch pertama) dan dipakai sebagai bahan benchmark:
-`scripts/benchmark-macos.sh` (macOS/Linux) atau `scripts/benchmark.ps1` (Windows).
-Regenerasi deterministik: `rona-demo-project --out "library/projects/Rona Demo V020.rona"`
-(aset kecil di `tools/demo_assets/`).
+(dibuka otomatis sekali pada launch pertama, disalin ke `Documents/Rona`) dan dipakai
+sebagai bahan benchmark: `scripts/benchmark-macos.sh` (macOS/Linux) atau
+`scripts/benchmark.ps1` (Windows). Regenerasi deterministik:
+`rona-demo-project --out "library/projects/Rona Demo V020.rona"` (aset kecil di
+`tools/demo_assets/`).
 
 ## `effect-scopes.rona`
 

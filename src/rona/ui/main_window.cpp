@@ -12718,6 +12718,15 @@ bool MainWindow::openProjectPath(const QString& path) {
         });
     }
 
+    // Test hook: switch deck/page after opening a multi-deck project. RONA_TEST_DECK=1
+    if (qEnvironmentVariableIsSet("RONA_TEST_DECK")) {
+        QTimer::singleShot(700, this, [this] {
+            const int deck = qEnvironmentVariableIntValue("RONA_TEST_DECK");
+            if (deck > 0 && static_cast<size_t>(deck) < comp_.decks.size())
+                switchToDeck(static_cast<size_t>(deck));
+        });
+    }
+
     // Test hook: open the Node Editor on the first Nodes clip, so editor work can be
     // verified without driving the grid by hand. RONA_NODES_OPEN=1
     if (qEnvironmentVariableIsSet("RONA_NODES_OPEN")) {

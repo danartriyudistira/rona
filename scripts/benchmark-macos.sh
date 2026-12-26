@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/benchmark-macos.sh [--exe PATH] [--micro-exe PATH]
-#       [--project FILE.rona] [--duration SECS] [--layers 0-10] [--out-dir DIR]
+#       [--project FILE.rona] [--duration SECS] [--layers 0-3] [--out-dir DIR]
 #       [--skip-micro] [--skip-live] [--keep-cache]
 set -euo pipefail
 
@@ -13,7 +13,7 @@ EXE=""
 MICRO_EXE=""
 PROJECT="$ROOT/library/projects/Rona Demo V020.rona"
 DURATION=12
-LAYERS="0-10"
+LAYERS="0-3"
 OUT_DIR="$ROOT/artifacts/benchmarks"
 SKIP_MICRO=0
 SKIP_LIVE=0
