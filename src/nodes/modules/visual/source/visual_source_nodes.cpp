@@ -26,7 +26,8 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
     // AV node-composition sources: one video lane and/or one audio lane, wired into
     // ClipOutput and sharing the clip transport owned by the host runtime.
     out.push_back(visualNode(
-        "media.video", "Media Video", {}, {{"out", NodePortType::Texture}},
+        "media.video", "Media Video", {{"timeline", NodePortType::Timeline}},
+        {{"out", NodePortType::Texture}},
         {textParam("asset", "Asset", ""),
          floatParam("in_point", "Trim In (s)", -1.0f, 600.0f, -1.0f),
          floatParam("out_point", "Trim Out (s)", -1.0f, 600.0f, -1.0f),
@@ -48,7 +49,8 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("offset_seconds", "Lane Offset (s)", 0.0f, 600.0f, 0.0f)}));
 
     out.push_back(audioNode(
-        "media.audio", "Media Audio", {}, {{"out", NodePortType::Audio}},
+        "media.audio", "Media Audio", {},
+        {{"out", NodePortType::Audio}, {"timeline", NodePortType::Timeline}},
         {textParam("asset", "Asset", ""),
          floatParam("in_point", "Trim In (s)", -1.0f, 600.0f, -1.0f),
          floatParam("out_point", "Trim Out (s)", -1.0f, 600.0f, -1.0f),

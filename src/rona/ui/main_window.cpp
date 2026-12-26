@@ -10680,8 +10680,23 @@ void MainWindow::enforceUiTransport() {
         // block on the decoder mutex, so the steady state is now zero OBS calls between
         // throttled probes.
         const auto head = render::AudioEngine::instance().playhead(clip.id);
-        const bool warpVideo =
-            core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
+        bool warpVideo = false;
+        if (clip.clip_graph) {
+            const core::NodeGraphNode* videoNode =
+                core::clipGraphVideoNode(*clip.clip_graph);
+            const bool hasAudioNode =
+                core::clipGraphAudioNode(*clip.clip_graph) != nullptr;
+            if (videoNode)
+                warpVideo =
+                    core::clipGraphTimelineDriverFor(clip, videoNode->id) != 0;
+            // Video-only clips keep the legacy engine-loop native path (no audio lane
+            // exists, so there is no timeline cable to wire).
+            if (!hasAudioNode)
+                warpVideo = warpVideo || core::clipVideoFollowsWarp(clip) ||
+                            core::clipUsesEngineLoopVideo(clip);
+        } else {
+            warpVideo = core::clipVideoFollowsWarp(clip) || core::clipUsesEngineLoopVideo(clip);
+        }
         const uint64_t transportKey =
             clip.id ^ (entry.preview ? 0x8000000000000000ull : 0ull);
         VideoSync* videoSync = nullptr;
@@ -11876,7 +11891,10 @@ void MainWindow::openProjectPath(const QString& path) {
                 const auto& clips = comp_.layers[l].clips;
                 for (size_t c = 0; c < clips.size(); ++c) {
                     if (!clips[c]) continue;
-                    if (clips[c]->source.value("id", std::string()) != "rona_nodes") continue;
+                    // Test hook: also open clips that carry a ClipGraph (AV media lanes).
+                    if (clips[c]->source.value("id", std::string()) != "rona_nodes" &&
+                        !clips[c]->clip_graph)
+                        continue;
                     openNodeEditor(static_cast<int>(l), static_cast<int>(c));
                     return;
                 }

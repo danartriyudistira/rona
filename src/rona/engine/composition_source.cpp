@@ -587,13 +587,24 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     // node graph renderer so the full visual chain between media.video and clip_output runs.
     const bool nodeVisuals =
         clip && core::clipHasSplitMediaGraph(*clip) && core::clipGraphUsesNodeVisuals(*clip);
-    // Warped and Loop media clips render their picture through RONA's native decoder so the
-    // video frames follow the engine's source-time playhead instead of a second OBS/FFmpeg
-    // loop clock that drifts from the engine audio loop over repeated cycles.
-    const bool warpVideo = clip && !nodeVisuals && core::clipVideoFollowsWarp(*clip);
-    const bool engineLoopVideo = clip && !nodeVisuals && core::clipUsesEngineLoopVideo(*clip);
+    // Timeline cable: media.audio.timeline -> media.video.timeline. When wired, the video
+    // lane renders through the native decoder and follows the engine transport (warp,
+    // loop, pause, reverse, seek). Without the cable (v4 explicit disconnect or video-only
+    // clip) the video runs free on its own local clock.
+    uint32_t timelineDriverNode = 0;
+    bool hasAudioNode = false;
+    if (clip && clip->clip_graph) {
+        if (core::clipGraphAudioNode(*clip->clip_graph)) hasAudioNode = true;
+        if (const core::NodeGraphNode* videoNode = core::clipGraphVideoNode(*clip->clip_graph))
+            timelineDriverNode = core::clipGraphTimelineDriverFor(*clip, videoNode->id);
+    }
+    const bool timelineLinked = timelineDriverNode != 0;
+    const bool legacyNativeVideo =
+        clip && (!clip->clip_graph || !hasAudioNode) &&
+        (core::clipVideoFollowsWarp(*clip) || core::clipUsesEngineLoopVideo(*clip));
+    const bool warpVideo = clip && !nodeVisuals && (timelineLinked || legacyNativeVideo);
     if (nodeVisuals) id = "rona_nodes";
-    else if (warpVideo || engineLoopVideo) id = "rona_media";
+    else if (warpVideo) id = "rona_media";
 
     obs_data_t* settings = nodeVisuals ? obs_data_create() : buildSourceSettings(source);
     if (nodeVisuals) {
@@ -633,18 +644,29 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     if (id == "rona_nodes") {
         const double bpm = g_mix && g_mix->comp ? g_mix->comp->bpm : 120.0;
-        if (clip)
+        if (clip) {
             obs_data_set_int(settings, "speed_percent",
                              core::clipSpeedPercent(*clip, static_cast<float>(bpm)));
+            obs_data_set_int(settings, "clip_id", static_cast<long long>(clip->id));
+        }
         obs_data_set_double(settings, "bpm", bpm);
     }
     if (id == "rona_media" && clip) {
         // Rona's own decoder needs the transport-owned values; OBS's ffmpeg_source reads
         // them from its own media interface instead.
         obs_data_set_int(settings, "clip_id", static_cast<long long>(clip->id));
-        if (warpVideo) {
-            // The warp playhead spans the whole source; the cadence comes from the engine
-            // (source-time mapping), not from a local trim clock.
+        if (timelineLinked) {
+            // The audio transport (not the video node's local fields) drives position,
+            // pause, loop, reverse and warp; the decoder just follows sourceSeconds.
+            obs_data_set_double(settings, "in_point", 0.0);
+            obs_data_set_double(settings, "out_point", 0.0);
+            obs_data_set_int(settings, "play_mode", static_cast<int>(core::PlayMode::Loop));
+            const uint64_t key = (clip->id << 32) | static_cast<uint64_t>(timelineDriverNode);
+            const std::string keyText = std::to_string(key);
+            obs_data_set_string(settings, "transport_key", keyText.c_str());
+        } else if (warpVideo) {
+            // Legacy: warped/engine-loop video spans the whole source; the cadence comes
+            // from the engine source-time mapping, not from a local trim clock.
             obs_data_set_double(settings, "in_point", 0.0);
             obs_data_set_double(settings, "out_point", 0.0);
             obs_data_set_int(settings, "play_mode", static_cast<int>(core::PlayMode::Loop));

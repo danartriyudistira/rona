@@ -77,6 +77,11 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
+#if defined(RONA_HAVE_FFMPEG)
+extern "C" {
+#include <libavformat/avformat.h>
+}
+#endif
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -184,6 +189,7 @@ QString portLabel(core::NodePortType type) {
         case core::NodePortType::Geometry: return QStringLiteral("geometry");
         case core::NodePortType::Camera: return QStringLiteral("camera");
         case core::NodePortType::Light: return QStringLiteral("light");
+        case core::NodePortType::Timeline: return QStringLiteral("timeline");
         case core::NodePortType::Float:
         default: return QStringLiteral("float");
     }
@@ -201,6 +207,7 @@ QColor portColor(core::NodePortType type) {
         case core::NodePortType::Geometry: return QColor("#5CE1FF");
         case core::NodePortType::Camera: return QColor("#9AA7FF");
         case core::NodePortType::Light: return QColor("#FFE66B");
+        case core::NodePortType::Timeline: return QColor("#5CE1FF");
         case core::NodePortType::Float:
         default: return QColor("#AEB8C4");
     }
@@ -2999,7 +3006,52 @@ private:
         changed();
     }
 
+public:
+    /// Timeline control cable: media.audio.timeline -> media.video.timeline. Rewires the
+    /// single timeline input of `videoId` and validates the graph before committing.
+    void setTimelineLink(uint32_t videoId, uint32_t audioId) {
+        if (videoId == 0 || audioId == 0 || videoId == audioId) return;
+        const core::NodeGraphNode* video = graph_.findNode(videoId);
+        const core::NodeGraphNode* audio = graph_.findNode(audioId);
+        if (!video || !audio || video->type != "media.video" ||
+            audio->type != "media.audio")
+            return;
+        const auto previous = graph_.cables;
+        graph_.cables.erase(
+            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                           [&](const core::NodeGraphCable& c) {
+                               return (c.to == videoId && c.to_port == "timeline") ||
+                                      (c.from == audioId && c.from_port == "timeline");
+                           }),
+            graph_.cables.end());
+        graph_.cables.push_back(core::NodeGraphCable{audioId, "timeline", videoId, "timeline"});
+        core::CompiledGraph compiled;
+        if (!core::compileNodeGraph(graph_, compiled)) {
+            graph_.cables = previous;
+            return;
+        }
+        changed();
+    }
 
+    void clearTimelineLink(uint32_t videoId) {
+        if (videoId == 0) return;
+        const auto previous = graph_.cables;
+        graph_.cables.erase(
+            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                           [&](const core::NodeGraphCable& c) {
+                               return c.to == videoId && c.to_port == "timeline";
+                           }),
+            graph_.cables.end());
+        if (graph_.cables.size() == previous.size()) return;
+        core::CompiledGraph compiled;
+        if (!core::compileNodeGraph(graph_, compiled)) {
+            graph_.cables = previous;
+            return;
+        }
+        changed();
+    }
+
+private:
     // Defaults: every performance-saving option is ON except "Labels only on hover/selected".
     static constexpr const char* kOptionsSettingsPrefix = "nodes/view/v2/";
     static bool defaultHideCablesWhileDragging() { return true; }
@@ -4949,8 +5001,11 @@ private:
                 QColor line = base;
                 if (selected) line = ui::themedColor("#F4FFFC");
                 else if (hovered || nodePathLit) line = base.lighter(125);
-                QPen pen(line, selected ? 2.4 : type == core::NodePortType::Float ? 1.4 : 1.9);
-                if ((type == core::NodePortType::Float || invalid) && !selected)
+                QPen pen(line, selected ? 2.4
+                                        : type == core::NodePortType::Timeline ? 2.2
+                                        : type == core::NodePortType::Float ? 1.4 : 1.9);
+                if ((type == core::NodePortType::Float || type == core::NodePortType::Timeline ||
+                     invalid) && !selected)
                     pen.setStyle(Qt::DashLine);
                 painter.setBrush(Qt::NoBrush);
                 painter.setPen(pen);
@@ -5307,12 +5362,34 @@ private:
                 font.setPixelSize(7);
                 font.setBold(false);
                 painter.setFont(font);
-                painter.setPen(ui::themedColor("#6F757C"));
+                QString footerType = QString::fromStdString(node.type);
+                bool timelineLinkedNode = false;
+                if (node.type == "media.video") {
+                    for (const core::NodeGraphCable& c : graph_.cables) {
+                        if (c.to == node.id && c.to_port == "timeline" &&
+                            c.from_port == "timeline") {
+                            timelineLinkedNode = true;
+                            break;
+                        }
+                    }
+                    footerType += timelineLinkedNode ? QStringLiteral("  \u00b7 TL linked")
+                                                     : QStringLiteral("  \u00b7 free-running");
+                } else if (node.type == "media.audio") {
+                    for (const core::NodeGraphCable& c : graph_.cables) {
+                        if (c.from == node.id && c.from_port == "timeline" &&
+                            c.to_port == "timeline") {
+                            timelineLinkedNode = true;
+                            break;
+                        }
+                    }
+                    if (timelineLinkedNode) footerType += QStringLiteral("  \u00b7 TL out");
+                }
+                painter.setPen(timelineLinkedNode ? ui::themedColor("#5CE1FF")
+                                                  : ui::themedColor("#6F757C"));
                 const int typeLeft = badgeRect.right() + 6;
                 painter.drawText(QRect(typeLeft, rect.bottom() - kNodeFooter + 1,
                                        rect.right() - typeLeft - 62, kNodeFooter - 1),
-                                 Qt::AlignVCenter | Qt::AlignLeft,
-                                 QString::fromStdString(node.type));
+                                 Qt::AlignVCenter | Qt::AlignLeft, footerType);
                 const QString footerCount =
                     isContainer
                         ? QStringLiteral("%1 nodes / %2 wires")
@@ -8401,6 +8478,25 @@ void NodeEditorWindow::dragEnterEvent(QDragEnterEvent* event) {
     QDialog::dragEnterEvent(event);
 }
 
+namespace {
+bool mediaFileHasAudioStream(const QString& path) {
+#if defined(RONA_HAVE_FFMPEG)
+    if (path.isEmpty()) return false;
+    AVFormatContext* format = nullptr;
+    if (avformat_open_input(&format, path.toUtf8().constData(), nullptr, nullptr) != 0)
+        return false;
+    bool hasAudio = false;
+    if (avformat_find_stream_info(format, nullptr) >= 0)
+        hasAudio = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+    avformat_close_input(&format);
+    return hasAudio;
+#else
+    (void)path;
+    return false;
+#endif
+}
+} // namespace
+
 void NodeEditorWindow::dropEvent(QDropEvent* event) {
     if (!canvas_ || !event->mimeData() || !event->mimeData()->hasUrls()) {
         QDialog::dropEvent(event);
@@ -8416,49 +8512,58 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
     int placed = 0;
     int audioPlaced = 0;
     uint32_t lastId = 0;
-    for (const QUrl& url : event->mimeData()->urls()) {
-        if (!url.isLocalFile()) continue;
-        const QString path = url.toLocalFile();
-        if (path.isEmpty()) continue;
-        const QString suffix = QFileInfo(path).suffix().toLower();
-        if (suffix == QStringLiteral("glb") || suffix == QStringLiteral("gltf")) {
-            const core::NodeTypeSpec* spec = core::findNodeType("gltf_mesh");
-            if (!spec || !core::engine3DEnabled()) continue;
-            core::NodeGraphNode node;
-            node.id = canvas_->rootNextNodeId();
-            node.type = "gltf_mesh";
-            node.width = static_cast<float>(defaultNodeWidth(node.type));
-            node.height = static_cast<float>(defaultNodeHeight(node.type));
-            node.x = static_cast<float>(dropAt.x() + placed * 36.0);
-            node.y = static_cast<float>(dropAt.y() + placed * 28.0);
-            node.params = core::defaultParams(*spec);
-            node.params["path"] = QDir::fromNativeSeparators(path).toStdString();
-            lastId = node.id;
-            canvas_->activeGraph().nodes.push_back(std::move(node));
-            ++placed;
-            rememberNodeType(QStringLiteral("gltf_mesh"));
-            continue;
+
+    core::NodeGraph& graph = canvas_->activeGraph();
+    auto findNodeByType = [&](const char* type) -> core::NodeGraphNode* {
+        for (core::NodeGraphNode& node : graph.nodes)
+            if (node.type == type) return &node;
+        return nullptr;
+    };
+    // Timeline control cable media.audio.timeline -> media.video.timeline. Auto-created on
+    // AV drops (paired video + audio) and reusable when audio is dropped into a clip that
+    // already has a video lane.
+    auto linkTimeline = [&]() {
+        core::NodeGraphNode* video = findNodeByType("media.video");
+        core::NodeGraphNode* audio = findNodeByType("media.audio");
+        if (!video || !audio) return;
+        for (const core::NodeGraphCable& cable : graph.cables) {
+            if (cable.from == audio->id && cable.from_port == "timeline" &&
+                cable.to == video->id && cable.to_port == "timeline")
+                return;
         }
+        graph.cables.erase(
+            std::remove_if(graph.cables.begin(), graph.cables.end(),
+                           [&](const core::NodeGraphCable& cable) {
+                               return cable.to == video->id && cable.to_port == "timeline";
+                           }),
+            graph.cables.end());
+        graph.cables.push_back(
+            core::NodeGraphCable{audio->id, "timeline", video->id, "timeline"});
+    };
+    auto dropMediaFile = [&](bool audio, const QString& path, bool videoHasAudio) {
         static const QStringList kAudioExt = {
             QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("ogg"),
             QStringLiteral("aac"), QStringLiteral("flac"), QStringLiteral("m4a"),
             QStringLiteral("opus"), QStringLiteral("wma"), QStringLiteral("aiff")};
-        const bool audio = kAudioExt.contains(suffix);
+        (void)kAudioExt;
         const QString type = audio ? QStringLiteral("media.audio") : QStringLiteral("media.video");
         const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
-        if (!spec) continue;
+        if (!spec) return;
+        const bool extraAudioLane = audio && (addAudioLanes || audioPlaced > 0);
 
         // Node Editor drop replaces the existing media node of that lane; hold Ctrl/Shift
         // (or drop multiple audio files) to add extra media.audio mixer lanes.
         core::NodeGraphNode* existing = nullptr;
-        if (!(audio && (addAudioLanes || audioPlaced > 0))) {
-            for (core::NodeGraphNode& candidate : canvas_->activeGraph().nodes)
+        if (!extraAudioLane) {
+            for (core::NodeGraphNode& candidate : graph.nodes)
                 if (candidate.type == type.toStdString()) {
                     existing = &candidate;
                     break;
                 }
         }
         if (existing) {
+            const std::string oldAsset =
+                existing->params.is_object() ? existing->params.value("asset", "") : "";
             existing->params["asset"] = path.toStdString();
             if (audio) existing->params["muted"] = false;
             if (!existing->data.is_object()) existing->data = core::json::object();
@@ -8473,9 +8578,38 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             existing->data["view"] = true;
             lastId = existing->id;
             ++placed;
-            if (audio) ++audioPlaced;
+            if (audio) {
+                ++audioPlaced;
+                if (!extraAudioLane) linkTimeline();
+            } else if (!videoHasAudio && !oldAsset.empty()) {
+                // Video-only replacement of a previously paired AV video: drop the stale
+                // media.audio lane only when it was paired to the old video asset. Extra
+                // user audio lanes with other assets are preserved.
+                uint32_t staleAudioId = 0;
+                for (core::NodeGraphNode& candidate : graph.nodes) {
+                    if (candidate.type == "media.audio" &&
+                        candidate.params.value("asset", "") == oldAsset) {
+                        staleAudioId = candidate.id;
+                        break;
+                    }
+                }
+                if (staleAudioId != 0) {
+                    graph.nodes.erase(
+                        std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+                                       [staleAudioId](const core::NodeGraphNode& n) {
+                                           return n.id == staleAudioId;
+                                       }),
+                        graph.nodes.end());
+                    graph.cables.erase(
+                        std::remove_if(graph.cables.begin(), graph.cables.end(),
+                                       [staleAudioId](const core::NodeGraphCable& c) {
+                                           return c.from == staleAudioId || c.to == staleAudioId;
+                                       }),
+                        graph.cables.end());
+                }
+            }
             rememberNodeType(type);
-            continue;
+            return;
         }
 
         core::NodeGraphNode node;
@@ -8497,13 +8631,13 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
                                                        {"clear_on_media_end", false}}}}},
                                 {"view", true}};
         const uint32_t id = node.id;
-        canvas_->activeGraph().nodes.push_back(std::move(node));
+        graph.nodes.push_back(std::move(node));
 
         // Auto-wire to the existing Clip Output port (or the legacy Output for video).
         uint32_t destination = 0;
         std::string destinationPort;
         const std::string inputPort = audio ? "audio" : "video";
-        for (const core::NodeGraphNode& candidate : canvas_->activeGraph().nodes) {
+        for (const core::NodeGraphNode& candidate : graph.nodes) {
             if (candidate.id == id) continue;
             if (candidate.type == "clip_output") {
                 destination = candidate.id;
@@ -8516,7 +8650,7 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             }
         }
         if (destination != 0) {
-            auto& cables = canvas_->activeGraph().cables;
+            auto& cables = graph.cables;
             cables.erase(std::remove_if(cables.begin(), cables.end(),
                                         [destination, &destinationPort](
                                             const core::NodeGraphCable& cable) {
@@ -8526,10 +8660,51 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
                          cables.end());
             cables.push_back(core::NodeGraphCable{id, "out", destination, destinationPort});
         }
+        if (audio) {
+            ++audioPlaced;
+            if (!extraAudioLane) linkTimeline();
+        }
         lastId = id;
         ++placed;
-        if (audio) ++audioPlaced;
         rememberNodeType(type);
+    };
+
+    for (const QUrl& url : event->mimeData()->urls()) {
+        if (!url.isLocalFile()) continue;
+        const QString path = url.toLocalFile();
+        if (path.isEmpty()) continue;
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        if (suffix == QStringLiteral("glb") || suffix == QStringLiteral("gltf")) {
+            const core::NodeTypeSpec* spec = core::findNodeType("gltf_mesh");
+            if (!spec || !core::engine3DEnabled()) continue;
+            core::NodeGraphNode node;
+            node.id = canvas_->rootNextNodeId();
+            node.type = "gltf_mesh";
+            node.width = static_cast<float>(defaultNodeWidth(node.type));
+            node.height = static_cast<float>(defaultNodeHeight(node.type));
+            node.x = static_cast<float>(dropAt.x() + placed * 36.0);
+            node.y = static_cast<float>(dropAt.y() + placed * 28.0);
+            node.params = core::defaultParams(*spec);
+            node.params["path"] = QDir::fromNativeSeparators(path).toStdString();
+            lastId = node.id;
+            graph.nodes.push_back(std::move(node));
+            ++placed;
+            rememberNodeType(QStringLiteral("gltf_mesh"));
+            continue;
+        }
+        static const QStringList kAudioExt = {
+            QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("ogg"),
+            QStringLiteral("aac"), QStringLiteral("flac"), QStringLiteral("m4a"),
+            QStringLiteral("opus"), QStringLiteral("wma"), QStringLiteral("aiff")};
+        if (kAudioExt.contains(suffix)) {
+            dropMediaFile(true, path, false);
+            continue;
+        }
+        // Video/AV drop: probe the stream once so a video that carries audio is split into
+        // the linked pair media.video + media.audio (D11). Video-only stays a single node.
+        const bool videoHasAudio = mediaFileHasAudioStream(path);
+        dropMediaFile(false, path, videoHasAudio);
+        if (videoHasAudio) dropMediaFile(true, path, true);
     }
     if (placed == 0) {
         event->ignore();
@@ -9472,6 +9647,97 @@ void NodeEditorWindow::refreshNodePanel() {
         paramForm_->addRow(eucBar);
     }
 
+    bool timelineLinked = false;
+    uint32_t timelineDriverId = 0;
+    if (node->type == "media.video") {
+        const core::NodeGraph& graphNow = canvas_->activeGraph();
+        for (const core::NodeGraphCable& cable : graphNow.cables) {
+            if (cable.to != node->id || cable.to_port != "timeline" ||
+                cable.from_port != "timeline")
+                continue;
+            const core::NodeGraphNode* from = graphNow.findNode(cable.from);
+            if (from && from->type == "media.audio") {
+                timelineLinked = true;
+                timelineDriverId = from->id;
+                break;
+            }
+        }
+        auto* timelineRow = new QWidget(this);
+        auto* timelineLayout = new QHBoxLayout(timelineRow);
+        timelineLayout->setContentsMargins(0, 0, 0, 2);
+        timelineLayout->setSpacing(4);
+        auto* timelineStatus =
+            new QLabel(timelineLinked
+                           ? QStringLiteral("Linked to Media Audio #%1").arg(timelineDriverId)
+                           : QStringLiteral("Free-running (not linked)"),
+                       timelineRow);
+        timelineStatus->setWordWrap(true);
+        ui::applyStoredStyle(timelineStatus,
+                             timelineLinked ? QStringLiteral("color:#5CE1FF;font-size:10px;font-weight:600;")
+                                            : QStringLiteral("color:#FFB020;font-size:10px;font-weight:600;"));
+        timelineLayout->addWidget(timelineStatus, 1);
+        const uint32_t videoId = node->id;
+        if (timelineLinked) {
+            auto* selectBtn = new QPushButton(QStringLiteral("Select"), timelineRow);
+            selectBtn->setFixedHeight(22);
+            selectBtn->setToolTip(QStringLiteral("Select the Media Audio node driving this video timeline"));
+            connect(selectBtn, &QPushButton::clicked, this, [this, timelineDriverId] {
+                canvas_->selectNode(timelineDriverId);
+                refreshNodePanel();
+            });
+            timelineLayout->addWidget(selectBtn);
+            auto* unlinkBtn = new QPushButton(QStringLiteral("Disconnect"), timelineRow);
+            unlinkBtn->setFixedHeight(22);
+            unlinkBtn->setToolTip(QStringLiteral("Detach the timeline: video will run free independently"));
+            connect(unlinkBtn, &QPushButton::clicked, this, [this, videoId] {
+                canvas_->clearTimelineLink(videoId);
+                refreshNodePanel();
+            });
+            timelineLayout->addWidget(unlinkBtn);
+        } else {
+            uint32_t candidateAudio = 0;
+            for (const core::NodeGraphNode& n : canvas_->activeGraph().nodes)
+                if (n.type == "media.audio") {
+                    candidateAudio = n.id;
+                    break;
+                }
+            if (candidateAudio != 0) {
+                auto* linkBtn = new QPushButton(QStringLiteral("Connect timeline"), timelineRow);
+                linkBtn->setFixedHeight(22);
+                linkBtn->setToolTip(QStringLiteral("Follow the Media Audio node's timeline, loop, pause, reverse and warp"));
+                connect(linkBtn, &QPushButton::clicked, this, [this, videoId, candidateAudio] {
+                    canvas_->setTimelineLink(videoId, candidateAudio);
+                    refreshNodePanel();
+                });
+                timelineLayout->addWidget(linkBtn);
+            }
+        }
+        paramForm_->addRow(QStringLiteral("Timeline"), timelineRow);
+        if (!timelineLinked) {
+            auto* hint = new QLabel(
+                QStringLiteral("No timeline cable: video plays on its own clock. Connect "
+                               "media.audio.timeline to follow audio (warp, loop, pause, reverse)."),
+                this);
+            hint->setWordWrap(true);
+            ui::applyStoredStyle(hint, QStringLiteral("color:#6E7378;font-size:10px;"));
+            paramForm_->addRow(QString(), hint);
+        }
+    }
+    const bool dimVideoTransport = node->type == "media.video" && timelineLinked;
+    auto dimIfLinkedVideo = [&](QWidget* w, const std::string& key) {
+        if (!dimVideoTransport || !w) return;
+        static const char* const kTransportKeys[] = {
+            "in_point", "out_point", "cue_point", "play_mode", "direction",
+            "transport_mode", "speed", "bpm_multiplier", "beat_loop", "beats",
+            "pitch", "stretch_mode"};
+        for (const char* k : kTransportKeys) {
+            if (key == k) {
+                w->setEnabled(false);
+                w->setToolTip(QStringLiteral("Follows Media Audio timeline (disconnect the timeline cable to override)"));
+                break;
+            }
+        }
+    };
     for (const core::NodeParamSpec& param : spec->params) {
         if (node->type == "sequencer") {
             // Mode-aware parameter visibility: keep the inspector focused on controls relevant
@@ -9533,6 +9799,7 @@ void NodeEditorWindow::refreshNodePanel() {
             slider->setOnDragBegin([this] { beginHistoryGroup(); });
             slider->setOnDragEnd([this] { endHistoryGroup(); });
             paramForm_->addRow(label, slider);
+            dimIfLinkedVideo(slider, param.key);
         } else if (param.type == core::NodeParamSpec::Type::Bool) {
             auto* check = new QCheckBox(this);
             check->setObjectName(
@@ -9562,6 +9829,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         canvas_->notify();
                     });
             paramForm_->addRow(label, check);
+            dimIfLinkedVideo(check, param.key);
         } else if (param.type == core::NodeParamSpec::Type::Choice) {
             auto* combo = new QComboBox(this);
             combo->setObjectName(
@@ -9588,6 +9856,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         canvas_->notify();
                     });
             paramForm_->addRow(label, combo);
+            dimIfLinkedVideo(combo, param.key);
         } else if (param.type == core::NodeParamSpec::Type::Text) {
             const QString value = QString::fromStdString(
                 params.value(param.key, param.default_text));
@@ -9616,6 +9885,7 @@ void NodeEditorWindow::refreshNodePanel() {
                             canvas_->notify();
                         });
                 paramForm_->addRow(label, fonts);
+                dimIfLinkedVideo(fonts, param.key);
             } else {
                 auto* edit = new QLineEdit(value, this);
                 edit->setObjectName(name);
@@ -9640,6 +9910,7 @@ void NodeEditorWindow::refreshNodePanel() {
                             canvas_->notify();
                         });
                 paramForm_->addRow(label, edit);
+                dimIfLinkedVideo(edit, param.key);
             }
         } else {
             const QString value = QString::fromStdString(
@@ -9682,6 +9953,7 @@ void NodeEditorWindow::refreshNodePanel() {
                         canvas_->notify();
                     });
             paramForm_->addRow(label, button);
+            dimIfLinkedVideo(button, param.key);
         }
     }
 

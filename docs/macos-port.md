@@ -428,3 +428,23 @@ Verifikasi di macOS:
   (render 3D 1280×720 + readback + upload + Syphon) baik dengan maupun tanpa Node Editor
   terbuka. Residual manual: TCC camera/mic/screen, MIDI hardware, multi-monitor, VST2
   pihak ketiga, crash isolation, notarization, BUG-07.
+
+### Timeline cable Node Editor `media.audio → media.video` (26 Des 2026)
+
+- Port baru `NodePortType::Timeline`: `media.audio.timeline → media.video.timeline`
+  (kabel kontrol; cyan putus-putus). Default ClipGraph v4 menyertakan kabel; migrasi
+  v3→v4 otomatis; kabel yang dilepas di v4 tetap lepas (video free-running). Footer kartu
+  menampilkan `TL linked`/`free-running`/`TL out`; panel Properties video punya aksi
+  Select/Connect/Disconnect dan men-dim field transport saat linked.
+- `AudioEngine` mempublikasikan `MediaTransport` per voice (`timelineSeconds`,
+  `sourceSeconds` termasuk invers marker warp, `beat`, `velocity`, `playing`, `generation`).
+  `rona_media` mengikuti `transport_key`; jalur node graph memakai `NodeVideoFeed`
+  target-time (`frameAt`) sehingga warp/loop/pause/reverse juga berlaku di balik node efek
+  visual. Drop file AV di Node Editor otomatis membuat pasangan `media.video` +
+  `media.audio` + kabel timeline (probe FFmpeg).
+- Terverifikasi di macOS: unit test baru (7571 assertions / 154 test cases), ctest 2/2,
+  smoke native, build Debug/Release/`--no-obs`; project uji AV warp (direct `rona_media`
+  dan visual chain `rona_nodes`) menunjukkan `sourceSeconds`/`beat` mengikuti peta warp;
+  disconnect kabel membuat video free-running; project v3 termigrasi otomatis.
+- Residual: QA visual manual drag/drop di UI Node Editor dan benchmark fps visual chain
+  belum diukur formal.

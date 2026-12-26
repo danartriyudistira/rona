@@ -31,6 +31,34 @@ extern "C" {
 #include "rona/engine/native_audio.h"
 
 namespace rona::render {
+
+std::mutex g_transportMutex;
+std::unordered_map<uint64_t, MediaTransport> g_transports;
+
+uint64_t mediaTransportKey(uint64_t clipId, uint32_t audioNodeId) {
+    if (audioNodeId != 0) return (clipId << 32) | static_cast<uint64_t>(audioNodeId);
+    return clipId;
+}
+
+void replaceMediaTransports(const std::unordered_map<uint64_t, MediaTransport>& transports) {
+    std::lock_guard<std::mutex> lock(g_transportMutex);
+    g_transports = transports;
+}
+
+void clearMediaTransports() {
+    std::lock_guard<std::mutex> lock(g_transportMutex);
+    g_transports.clear();
+}
+
+bool lookupMediaTransport(uint64_t key, MediaTransport& out) {
+    if (key == 0) return false;
+    std::lock_guard<std::mutex> lock(g_transportMutex);
+    const auto it = g_transports.find(key);
+    if (it == g_transports.end() || !it->second.valid) return false;
+    out = it->second;
+    return true;
+}
+
 namespace {
 
 constexpr int64_t kNoSeek = INT64_MIN;
@@ -63,6 +91,7 @@ struct DecodedFrame {
 
 struct MediaSource {
     std::string path;
+    uint64_t transportKey = 0;
     uint64_t clipId = 0;
 
     // Decoder thread.
@@ -416,6 +445,17 @@ void readSettings(MediaSource* self, obs_data_t* settings) {
         self->reverseMode = false;
         self->lastTargetNs = kNoSeek;
     }
+    const char* transportKey = obs_data_get_string(settings, "transport_key");
+    uint64_t parsedKey = 0;
+    if (transportKey && *transportKey) {
+        try {
+            parsedKey = std::stoull(transportKey);
+        } catch (...) {
+            parsedKey = 0;
+        }
+    }
+    self->transportKey = parsedKey;
+
 }
 
 void* mediaCreate(obs_data_t* settings, obs_source_t* source) {
@@ -485,7 +525,24 @@ void mediaTick(void* data, float seconds) {
     // The audio engine's playhead wins when it has one for this clip; otherwise the source
     // runs its own clock so a clip without audio still plays.
     double published = 0.0;
-    const bool followsEngine = externalPlayhead(self->clipId, published);
+    bool followsEngine = false;
+    if (self->transportKey != 0) {
+        MediaTransport transport;
+        if (lookupMediaTransport(self->transportKey, transport)) {
+            published = transport.sourceSeconds;
+            followsEngine = true;
+        }
+    }
+    if (!followsEngine) followsEngine = externalPlayhead(self->clipId, published);
+    if (std::getenv("RONA_TIMELINE_DEBUG")) {
+        static thread_local int debugTick = 0;
+        if ((debugTick++ % 60) == 0)
+            std::fprintf(stderr,
+                         "rona-media: clip=%llu key=%llu follows=%d published=%.3f\n",
+                         static_cast<unsigned long long>(self->clipId),
+                         static_cast<unsigned long long>(self->transportKey),
+                         followsEngine ? 1 : 0, published);
+    }
     if (followsEngine) {
         // The engine's clock is the truth: it advances with the audio blocks it has already
         // mixed, so copying it keeps video, audio and every monitor instance on the same
@@ -736,8 +793,11 @@ void replaceExternalPlayheads(const std::unordered_map<uint64_t, double>& second
 }
 
 void clearExternalPlayheads() {
-    std::lock_guard<std::mutex> lock(g_playheadMutex);
-    g_playheads.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_playheadMutex);
+        g_playheads.clear();
+    }
+    clearMediaTransports();
 }
 
 } // namespace rona::render
@@ -749,6 +809,13 @@ namespace rona::render {
 bool registerMediaSource() { return false; }
 void replaceExternalPlayheads(const std::unordered_map<uint64_t, double>&) {}
 void clearExternalPlayheads() {}
+uint64_t mediaTransportKey(uint64_t clipId, uint32_t audioNodeId) {
+    if (audioNodeId != 0) return (clipId << 32) | static_cast<uint64_t>(audioNodeId);
+    return clipId;
+}
+void replaceMediaTransports(const std::unordered_map<uint64_t, MediaTransport>&) {}
+void clearMediaTransports() {}
+bool lookupMediaTransport(uint64_t, MediaTransport&) { return false; }
 
 } // namespace rona::render
 

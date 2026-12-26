@@ -5,6 +5,28 @@
 
 namespace rona::render {
 
+/// Transport sample published by the audio engine for one audio voice/lane. It is the
+/// contract that lets a video node connected through `media.audio.timeline ->
+/// media.video.timeline` follow the audio timeline (including warp, loop, pause, reverse).
+struct MediaTransport {
+    double timelineSeconds = 0.0; ///< played timeline position (warp cache seconds / clock)
+    double sourceSeconds = 0.0;   ///< source-media position (video frame selection)
+    double beat = 0.0;            ///< musical beat for beat-synced visual nodes
+    double velocity = 0.0;        ///< timeline rate (0 = paused/frozen, negative = reverse)
+    uint64_t generation = 0;
+    bool playing = false;
+    bool valid = false;
+};
+
+/// Stable transport key for one audio lane: `clipId << 32 | audioNodeId` (the same scheme
+/// as AudioClipSpec::voiceId); nodeId 0 falls back to clipId for legacy primary lanes.
+uint64_t mediaTransportKey(uint64_t clipId, uint32_t audioNodeId);
+
+/// Publishes the whole transport table (called from the audio thread with its scratch map).
+void replaceMediaTransports(const std::unordered_map<uint64_t, MediaTransport>& transports);
+void clearMediaTransports();
+bool lookupMediaTransport(uint64_t key, MediaTransport& out);
+
 /// Registers the `rona_media` source: Rona's own video decoder, independent of OBS's
 /// ffmpeg_source, whose frame is chosen by the transport playhead.
 ///

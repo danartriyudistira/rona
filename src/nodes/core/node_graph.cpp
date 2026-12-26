@@ -127,6 +127,7 @@ const char* nodePortTypeName(NodePortType type) {
         case NodePortType::Geometry: return "Geometry";
         case NodePortType::Camera: return "Camera";
         case NodePortType::Light: return "Light";
+        case NodePortType::Timeline: return "Timeline";
     }
     return "Texture";
 }
@@ -141,6 +142,7 @@ NodePortType nodePortTypeFromName(const std::string& name) {
     if (key == "geometry") return NodePortType::Geometry;
     if (key == "camera") return NodePortType::Camera;
     if (key == "light") return NodePortType::Light;
+    if (key == "timeline") return NodePortType::Timeline;
     return NodePortType::Texture;
 }
 

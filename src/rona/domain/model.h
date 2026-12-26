@@ -209,6 +209,10 @@ const NodeGraphNode* clipGraphAudioNode(const ClipGraph& graph);
 const NodeGraphNode* clipGraphOutputNode(const ClipGraph& graph);
 /// True for the split AV graph representation (media.video/media.audio -> clip_output).
 bool clipHasSplitMediaGraph(const Clip& clip);
+/// Control-cable links `media.audio.timeline -> media.video.timeline` (audioNodeId, videoNodeId).
+std::vector<std::pair<uint32_t, uint32_t>> clipGraphTimelineLinks(const Clip& clip);
+/// audioNodeId driving `videoNodeId` through the timeline cable (0 = free-running).
+uint32_t clipGraphTimelineDriverFor(const Clip& clip, uint32_t videoNodeId);
 bool clipGraphHasVideoLane(const Clip& clip);
 bool clipGraphHasAudioLane(const Clip& clip);
 std::string clipGraphVideoFile(const Clip& clip);
@@ -271,7 +275,7 @@ bool syncClipFromClipGraph(Clip& clip);
 /// True when this clip kind is auto-represented by a ClipGraph: media video/audio clips
 /// and MIDI clips (pure or hybrid). Other source kinds keep the legacy pipeline for now.
 bool clipSupportsNodeGraph(const Clip& clip);
-/// Synthesizes/upgrades the canonical v3 ClipGraph (`kind == "clip_graph"`, version 3)
+/// Synthesizes/upgrades the canonical ClipGraph (`kind == "clip_graph"`, version 4)
 /// from the legacy Clip fields when the clip supports it. Returns true when a graph was
 /// created or upgraded.
 bool ensureClipGraph(Clip& clip);

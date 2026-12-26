@@ -144,3 +144,24 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
   `NodeGraphSource` and the Node Editor preview pool; closing the editor releases preview
   feed references so preview-only decoders stop immediately.
 
+
+
+## Timeline cable (ClipGraph v4, 26 Des 2026)
+
+- `media.audio` now exposes a second output `timeline` (`NodePortType::Timeline`) beside its
+  `out` (Audio) signal; `media.video` accepts an optional `timeline` input. The control
+  cable `media.audio.timeline -> media.video.timeline` is the single source of truth for
+  A/V timeline coupling: while connected the video follows the audio lane's transport
+  (play/pause, loop/ping-pong/reverse, seek/scrub, trim, speed/BPM, warp); without the
+  cable the video is free-running. Default ClipGraph v4 graphs include the cable; v3
+  graphs are migrated by `ensureClipGraph()` (adding the default cable once).
+- `AudioEngine` publishes `render::MediaTransport` per voice (`voiceId = clipId << 32 |
+  audioNodeId`) with `timelineSeconds`, `sourceSeconds` (warp: inverse marker map),
+  `beat`, `velocity`, `playing`, `generation`. `rona_media` reads it by `transport_key`
+  setting; the node-graph renderer reads it by `(pool.clipId << 32 | driverNodeId)` and
+  drives a seekable `NodeVideoFeed::frameAt(sourceSeconds, playing, generation)`, so the
+  visual chain (`media.video -> visual FX -> clip_output.video`) also follows warp/loop.
+- Drop AV files onto the Node Editor canvas: FFmpeg probe detects an audio stream and
+  auto-creates/updates the paired `media.video` + `media.audio` nodes with the timeline
+  cable. Node Editor footer shows `TL linked`/`free-running`, and the properties panel
+  adds Timeline controls and dims transport fields while linked.

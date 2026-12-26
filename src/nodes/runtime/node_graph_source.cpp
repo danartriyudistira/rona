@@ -1,6 +1,7 @@
 #include "rona/domain/platform_sources.h"
 #include "nodes/runtime/node_graph_source.h"
 #include "nodes/runtime/node_graph_preview.h"
+#include "rona/engine/media_source.h"
 #include "nodes/runtime/audio_runtime.h"
 #include "rona/engine/audio_engine.h"
 
@@ -161,8 +162,44 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return image_;
     }
+    /// Timeline-linked mode: ask the decoder for the frame at `seconds` (source-media
+    /// time) with play/pause state. The worker seeks only when the target jumps or runs
+    /// backwards, then decodes forward to the requested timestamp.
+    QImage frameAt(double seconds, bool playing, uint64_t generation) {
+        {
+            std::lock_guard<std::mutex> lock(targetMutex_);
+            if (!hasTarget_ || generation != targetGeneration_) {
+                if (hasTarget_ && generation != targetGeneration_) hasTarget_ = false;
+                targetSeconds_ = std::max(0.0, seconds);
+                targetPlaying_ = playing;
+                targetGeneration_ = generation;
+                hasTarget_ = true;
+                targetSerial_.fetch_add(1, std::memory_order_release);
+            } else {
+                targetSeconds_ = std::max(0.0, seconds);
+                targetPlaying_ = playing;
+                targetSerial_.fetch_add(1, std::memory_order_release);
+            }
+        }
+        return latest();
+    }
 
 private:
+    bool readTarget(double& target, bool& playing, uint64_t& generation, uint64_t& serial) {
+        std::lock_guard<std::mutex> lock(targetMutex_);
+        if (!hasTarget_) return false;
+        target = targetSeconds_;
+        playing = targetPlaying_;
+        generation = targetGeneration_;
+        serial = targetSerial_.load(std::memory_order_acquire);
+        return true;
+    }
+
+    void sleepMs(int ms) {
+        for (int i = 0; i < ms && !stop_.load(std::memory_order_acquire); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
     void run() {
         AVFormatContext* format = nullptr;
         if (avformat_open_input(&format, path_.c_str(), nullptr, nullptr) != 0) return;
@@ -196,17 +233,143 @@ private:
         int swsW = 0, swsH = 0, swsFmt = -1;
         std::vector<uint8_t> rgba;
         const AVRational tb = stream->time_base;
+        const double tbSeconds = av_q2d(tb);
         double firstPts = -1.0;
+        auto publish = [&](AVFrame* f, double relSeconds) {
+            if (f->width <= 0 || f->height <= 0) return;
+            if (!sws || swsW != f->width || swsH != f->height || swsFmt != f->format) {
+                if (sws) sws_freeContext(sws);
+                sws = sws_getContext(f->width, f->height,
+                                     static_cast<AVPixelFormat>(f->format), f->width,
+                                     f->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr,
+                                     nullptr, nullptr);
+                swsW = f->width;
+                swsH = f->height;
+                swsFmt = f->format;
+            }
+            if (!sws) return;
+            rgba.resize(static_cast<size_t>(swsW) * swsH * 4);
+            uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
+            int dstLinesize[4] = {swsW * 4, 0, 0, 0};
+            sws_scale(sws, f->data, f->linesize, 0, swsH, dst, dstLinesize);
+            QImage image(rgba.data(), swsW, swsH, swsW * 4, QImage::Format_RGBA8888);
+            std::lock_guard<std::mutex> lock(mutex_);
+            image_ = image.copy();
+            imagePts_ = relSeconds;
+            haveImage_ = true;
+        };
+
+        // Per-mode state. Free-running mode (no linked timeline) reproduces the original
+        // wall-clock sequential loop; target mode follows the audio transport.
         auto clockStart = std::chrono::steady_clock::now();
+        bool eof = false;
+        bool targetMode = false;
+        double currentPts = 0.0;
+        bool haveDecoded = false;
+        double lastTarget = -1000.0;
+        uint64_t lastGeneration = 0;
+        uint64_t lastSerial = 0;
+        bool needSeek = false;
+
         while (!stop_.load(std::memory_order_acquire)) {
-            bool eof = false;
-            while (!eof && !stop_.load(std::memory_order_acquire)) {
-                const int read = av_read_frame(format, packet);
-                if (read == AVERROR_EOF) {
-                    eof = true;
-                    break;
+            double target = 0.0;
+            bool playing = true;
+            uint64_t generation = 0;
+            uint64_t serial = 0;
+            const bool hasTarget = readTarget(target, playing, generation, serial);
+            if (hasTarget) {
+                if (!targetMode) {
+                    targetMode = true;
+                    needSeek = true;
                 }
-                if (read < 0) {
+                if (generation != lastGeneration) {
+                    lastGeneration = generation;
+                    needSeek = true;
+                }
+                const bool jump = needSeek || !haveDecoded ||
+                                  target < currentPts - 0.20 ||
+                                  target > currentPts + 0.75;
+                if (jump) {
+                    const double fileTime = target + (firstPts > 0.0 ? firstPts : 0.0);
+                    const int64_t ts = std::max<int64_t>(
+                        0, static_cast<int64_t>(std::llround(fileTime / std::max(1e-9, tbSeconds))));
+                    if (av_seek_frame(format, streamIndex, ts, AVSEEK_FLAG_BACKWARD) >= 0) {
+                        avcodec_flush_buffers(context);
+                        eof = false;
+                    }
+                    needSeek = false;
+                    haveDecoded = false;
+                    currentPts = target;
+                }
+                if (!playing && haveDecoded && std::fabs(currentPts - target) < 0.04) {
+                    sleepMs(8);
+                    continue;
+                }
+                bool decodedAny = false;
+                bool reached = false;
+                while (!stop_.load(std::memory_order_acquire) && !reached && !eof) {
+                    const int read = av_read_frame(format, packet);
+                    if (read == AVERROR_EOF || read < 0) {
+                        eof = true;
+                        break;
+                    }
+                    if (packet->stream_index != streamIndex) {
+                        av_packet_unref(packet);
+                        continue;
+                    }
+                    if (avcodec_send_packet(context, packet) == 0) {
+                        while (avcodec_receive_frame(context, frame) == 0) {
+                            const double pts =
+                                (frame->best_effort_timestamp != AV_NOPTS_VALUE
+                                     ? frame->best_effort_timestamp
+                                     : (frame->pts != AV_NOPTS_VALUE ? frame->pts : 0)) *
+                                tbSeconds;
+                            if (firstPts < 0.0) firstPts = pts;
+                            currentPts = std::max(0.0, pts - firstPts);
+                            haveDecoded = true;
+                            decodedAny = true;
+                            publish(frame, currentPts);
+                            av_frame_unref(frame);
+                            if (currentPts >= target - 0.008) {
+                                reached = true;
+                                break;
+                            }
+                        }
+                    }
+                    av_packet_unref(packet);
+                }
+                // Pause when the transport is frozen on the requested frame.
+                if (!playing && std::fabs(currentPts - target) < 0.04) {
+                    sleepMs(8);
+                } else if (!decodedAny) {
+                    // EOF (EOF may have been hit before reaching target: hold last frame)
+                    // or no target change: avoid a busy loop.
+                    sleepMs(6);
+                } else if (!reached) {
+                    sleepMs(2);
+                }
+                (void)serial;
+                (void)lastTarget;
+                (void)lastSerial;
+                continue;
+            }
+
+            // --- Free-running sequential playback (Node Editor preview / unlinked clip) ---
+            if (targetMode) {
+                // Transport disappeared (disconnect): return to free-running from now.
+                targetMode = false;
+                firstPts = -1.0;
+                clockStart = std::chrono::steady_clock::now();
+                if (av_seek_frame(format, streamIndex, 0, AVSEEK_FLAG_BACKWARD) >= 0) {
+                    avcodec_flush_buffers(context);
+                    eof = false;
+                }
+            }
+            while (!eof && !stop_.load(std::memory_order_acquire)) {
+                double t2 = 0.0; bool p2 = true; uint64_t g2 = 0, s2 = 0;
+                if (readTarget(t2, p2, g2, s2)) break;
+                const int read = av_read_frame(format, packet);
+                if (read == AVERROR_EOF || read < 0) {
                     eof = true;
                     break;
                 }
@@ -216,53 +379,28 @@ private:
                 }
                 if (avcodec_send_packet(context, packet) == 0) {
                     while (avcodec_receive_frame(context, frame) == 0) {
-                        const double pts = (frame->best_effort_timestamp != AV_NOPTS_VALUE
-                                                ? frame->best_effort_timestamp
-                                                : (frame->pts != AV_NOPTS_VALUE ? frame->pts : 0)) *
-                                           av_q2d(tb);
+                        const double pts =
+                            (frame->best_effort_timestamp != AV_NOPTS_VALUE
+                                 ? frame->best_effort_timestamp
+                                 : (frame->pts != AV_NOPTS_VALUE ? frame->pts : 0)) *
+                            tbSeconds;
                         if (firstPts < 0.0) {
                             firstPts = pts;
                             clockStart = std::chrono::steady_clock::now();
                         }
-                        const double target = std::max(0.0, pts - firstPts);
+                        const double targetSec = std::max(0.0, pts - firstPts);
                         for (;;) {
                             const double elapsed = std::chrono::duration<double>(
                                                        std::chrono::steady_clock::now() -
                                                        clockStart)
                                                        .count();
-                            if (elapsed >= target || stop_.load(std::memory_order_acquire)) break;
+                            if (elapsed >= targetSec || stop_.load(std::memory_order_acquire))
+                                break;
+                            if (readTarget(t2, p2, g2, s2)) break;
                             std::this_thread::sleep_for(std::chrono::milliseconds(
-                                static_cast<int>(std::min(10.0, (target - elapsed) * 1000.0))));
+                                static_cast<int>(std::min(10.0, (targetSec - elapsed) * 1000.0))));
                         }
-                        if (frame->width > 0 && frame->height > 0) {
-                            if (!sws || swsW != frame->width || swsH != frame->height ||
-                                swsFmt != frame->format) {
-                                if (sws) sws_freeContext(sws);
-                                sws = sws_getContext(frame->width, frame->height,
-                                                     static_cast<AVPixelFormat>(frame->format),
-                                                     frame->width, frame->height,
-                                                     AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr,
-                                                     nullptr, nullptr);
-                                swsW = frame->width;
-                                swsH = frame->height;
-                                swsFmt = frame->format;
-                            }
-                            if (sws) {
-                                const int outW = swsW;
-                                const int outH = swsH;
-                                rgba.resize(static_cast<size_t>(outW) * outH * 4);
-                                uint8_t* dst[4] = {rgba.data(), nullptr, nullptr, nullptr};
-                                int dstLinesize[4] = {outW * 4, 0, 0, 0};
-                                sws_scale(sws, frame->data, frame->linesize, 0, outH, dst,
-                                          dstLinesize);
-                                QImage image(rgba.data(), outW, outH, outW * 4,
-                                             QImage::Format_RGBA8888);
-                                {
-                                    std::lock_guard<std::mutex> lock(mutex_);
-                                    image_ = image.copy();
-                                }
-                            }
-                        }
+                        publish(frame, targetSec);
                         av_frame_unref(frame);
                     }
                 }
@@ -270,16 +408,15 @@ private:
             }
             if (stop_.load(std::memory_order_acquire)) break;
             if (eof) {
-                // Rewind and loop; sleep briefly so a broken file cannot spin.
                 if (av_seek_frame(format, streamIndex, 0, AVSEEK_FLAG_BACKWARD) < 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    sleepMs(100);
                 } else {
                     avcodec_flush_buffers(context);
                 }
                 firstPts = -1.0;
                 clockStart = std::chrono::steady_clock::now();
-                for (int i = 0; i < 5 && !stop_.load(std::memory_order_acquire); ++i)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                eof = false;
+                sleepMs(8);
             }
         }
         if (sws) sws_freeContext(sws);
@@ -294,12 +431,21 @@ private:
     std::thread worker_;
     mutable std::mutex mutex_;
     QImage image_;
+    double imagePts_ = 0.0;
+    bool haveImage_ = false;
+    std::mutex targetMutex_;
+    bool hasTarget_ = false;
+    double targetSeconds_ = 0.0;
+    bool targetPlaying_ = true;
+    uint64_t targetGeneration_ = 0;
+    std::atomic<uint64_t> targetSerial_{0};
 };
 #else
 class NodeVideoFeed {
 public:
     explicit NodeVideoFeed(std::string) {}
     QImage latest() const { return {}; }
+    QImage frameAt(double, bool, uint64_t) { return {}; }
 };
 #endif
 
@@ -310,21 +456,17 @@ public:
 std::mutex g_videoFeedRegistryMutex;
 std::unordered_map<std::string, std::weak_ptr<NodeVideoFeed>> g_videoFeedRegistry;
 
-std::shared_ptr<NodeVideoFeed> acquireNodeVideoFeed(const std::string& asset) {
+std::shared_ptr<NodeVideoFeed> acquireNodeVideoFeed(const std::string& asset,
+                                                   uint64_t transportKey = 0) {
+    const std::string registryKey =
+        transportKey != 0 ? asset + "|" + std::to_string(transportKey) : asset;
     std::lock_guard<std::mutex> lock(g_videoFeedRegistryMutex);
-    const auto it = g_videoFeedRegistry.find(asset);
+    const auto it = g_videoFeedRegistry.find(registryKey);
     if (it != g_videoFeedRegistry.end()) {
-        if (auto existing = it->second.lock()) return existing;
-    }
-    // Opportunistic prune of expired entries so the registry stays bounded.
-    for (auto regIt = g_videoFeedRegistry.begin(); regIt != g_videoFeedRegistry.end();) {
-        if (regIt->second.expired())
-            regIt = g_videoFeedRegistry.erase(regIt);
-        else
-            ++regIt;
+        if (auto live = it->second.lock()) return live;
     }
     auto feed = std::make_shared<NodeVideoFeed>(asset);
-    g_videoFeedRegistry[asset] = feed;
+    g_videoFeedRegistry[registryKey] = feed;
     return feed;
 }
 
@@ -671,6 +813,7 @@ struct Visual3DNodeState {
 /// Keeps `QImage` reference counts strictly at 1 via raw `const QImage*` output pointers,
 /// eliminating ~1.3–2.0 GB/s of full-HD `QImage` allocation/page-fault churn at 60 FPS.
 struct VisualRenderPool {
+    uint64_t clipId = 0; ///< non-zero for live NodeGraphSource clips (timeline transport lookup)
     uint64_t planVersion = 0;
     int poolWidth = 0;
     int poolHeight = 0;
@@ -2705,9 +2848,47 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             } else if (node.type == "media.video" || node.type == "media_clip") {
                 const QString asset = nodeVideoAssetPath(node);
                 if (!asset.isEmpty()) {
-                    auto& feed = pool.videoFeeds[asset.toStdString()];
-                    if (!feed) feed = acquireNodeVideoFeed(asset.toStdString());
-                    const QImage picture = feed->latest();
+                    // Timeline cable: media.audio.timeline -> media.video.timeline. Only a
+                    // live NodeGraphSource clip (pool.clipId != 0) can resolve transport.
+                    uint32_t driverNodeId = 0;
+                    if (pool.clipId != 0 && step.inputs) {
+                        const auto timelineIt = step.inputs->find("timeline");
+                        if (timelineIt != step.inputs->end() && timelineIt->second < numNodes &&
+                            graph.nodes[timelineIt->second].type == "media.audio")
+                            driverNodeId = graph.nodes[timelineIt->second].id;
+                    }
+                    const uint64_t transportKey =
+                        driverNodeId != 0 ? ((pool.clipId << 32) | driverNodeId) : 0;
+                    const std::string feedKey =
+                        transportKey != 0
+                            ? asset.toStdString() + "|" + std::to_string(transportKey)
+                            : asset.toStdString();
+                    auto& feed = pool.videoFeeds[feedKey];
+                    if (!feed) feed = acquireNodeVideoFeed(asset.toStdString(), transportKey);
+                    QImage picture;
+                    if (transportKey != 0) {
+                        rona::render::MediaTransport transport;
+                        if (rona::render::lookupMediaTransport(transportKey, transport)) {
+                            if (std::getenv("RONA_TIMELINE_DEBUG")) {
+                                static int debugTick = 0;
+                                if ((debugTick++ % 60) == 0)
+                                    std::fprintf(stderr,
+                                                 "rona-nodes: media.video node=%u key=%llu "
+                                                 "source=%.3f timeline=%.3f beat=%.2f playing=%d\n",
+                                                 node.id,
+                                                 static_cast<unsigned long long>(transportKey),
+                                                 transport.sourceSeconds,
+                                                 transport.timelineSeconds, transport.beat,
+                                                 transport.playing ? 1 : 0);
+                            }
+                            picture = feed->frameAt(transport.sourceSeconds, transport.playing,
+                                                    transport.generation);
+                        } else {
+                            picture = feed->latest();
+                        }
+                    } else {
+                        picture = feed->latest();
+                    }
                     if (!picture.isNull()) {
                         const double sx = static_cast<double>(width) / picture.width();
                         const double sy = static_cast<double>(height) / picture.height();
@@ -4231,6 +4412,7 @@ struct NodeGraphSource {
     std::atomic<int> width{kDefaultWidth};
     std::atomic<int> height{kDefaultHeight};
     std::atomic<double> bpm{120.0};
+    std::atomic<uint64_t> clipId{0};
     std::atomic<double> rate{1.0};
     std::atomic<bool> playing{true};
 
@@ -4525,6 +4707,11 @@ void applySettings(NodeGraphSource* data, obs_data_t* settings) {
     const int speed = static_cast<int>(obs_data_get_int(settings, "speed_percent"));
     data->rate.store(speed > 0 ? static_cast<double>(speed) / 100.0 : 1.0);
     const double bpm = obs_data_get_double(settings, "bpm");
+    if (obs_data_has_user_value(settings, "clip_id") ||
+        obs_data_get_int(settings, "clip_id") > 0) {
+        const long long clipId = obs_data_get_int(settings, "clip_id");
+        if (clipId > 0) data->clipId.store(static_cast<uint64_t>(clipId), std::memory_order_relaxed);
+    }
     data->bpm.store(bpm > 1.0 ? bpm : 120.0);
 }
 
@@ -4677,6 +4864,7 @@ void nodeRender(void* p, gs_effect_t*) {
             const QImage* framePtr = nullptr;
             {
                 perf::ScopedTimer renderTimer(perf::Metric::VideoNodeRender);
+                data->visualPool.clipId = data->clipId.load(std::memory_order_relaxed);
                 framePtr = &renderVisual(*compiled, version, time, beat, targetW, targetH,
                                          data->noiseTile, data->visualPool, clipXform,
                                          &data->audioTelemetry, telemetryActive);

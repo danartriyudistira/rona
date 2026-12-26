@@ -249,12 +249,21 @@ satu node `particle_life` menjalankan simulasi stateful + renderer sekaligus, la
 
 ## ClipGraph otomatis, Warp/MIDI, dan Clip Instrument
 
-1. Input video/audio/MIDI langsung membuat ClipGraph v3 secara otomatis:
+1. Input video/audio/MIDI langsung membuat ClipGraph v4 secara otomatis:
    - video/audio: `media.video` + `media.audio` → `clip_output` (`video`/`audio`);
+   - **kabel Timeline**: `media.audio.timeline → media.video.timeline` (kontrol, bukan sinyal
+     audio). Selama tersambung, timeline & perilaku video (play/pause, loop/ping-pong/
+     reverse, seek, trim, speed/BPM, draw) mengikuti `media.audio`; tanpa kabel video
+     **free-running** dengan clock sendiri. Kartu node menampilkan `TL linked` /
+     `free-running` (video) dan `TL out` (audio). Panel Properties node video punya baris
+     **Timeline** dengan tombol Connect timeline / Disconnect / Select.
    - MIDI: `midi_clip` → `clip_output.midi`;
    - hybrid: media + `midi_clip` dalam satu clip.
-   Project lama menyintesis graph saat dibuka/diedit; field `Clip` lama tetap menjadi mirror
-   sehingga build lama dan playback engine tetap kompatibel.
+   Project lama (ClipGraph v3) dimigrasi otomatis ke v4 + kabel timeline default; field
+   `Clip` lama tetap menjadi mirror sehingga build lama dan playback engine tetap kompatibel.
+   Kabel timeline bisa dilepas/di-rewire; saat dilepas field transport video (trim, cue,
+   play mode, direction, transport, speed/BPM, beat loop, pitch/stretch) kembali aktif dan
+   nilainya tidak dihapus. Saat tersambung field tersebut di-dim karena mengikuti audio.
 2. Klik kanan → `Edit Nodes...` untuk membuka Node Editor (tidak perlu Convert to Node lagi).
 3. Panel **Audio Clip / Warp** mengedit data `audio_edit` pada node `media.audio`; panel
    **MIDI Clip** mengedit node `midi_clip`. Di Node Editor, node `media.audio` punya tombol
@@ -269,10 +278,15 @@ satu node `particle_life` menjalankan simulasi stateful + renderer sekaligus, la
 5. Untuk mengganti sumber lama, menu `Convert to Node` tetap tersedia sebagai fallback;
    ClipGraph lama v2 (`media_graph`) otomatis di-upgrade ke v3 saat dibuka/diedit.
 6. Drag file media ke canvas Node Editor:
-   - satu file audio biasa → mengganti lane audio yang ada;
+   - satu file audio biasa → mengganti lane audio yang ada (dan menyambungkan kabel
+     timeline bila clip sudah punya `media.video`);
    - **Ctrl/Shift + drop** atau beberapa file audio sekaligus → menambah lane audio baru
-     untuk mixing;
-   - video → mengganti lane video.
+     untuk mixing (tidak merebut kabel timeline yang ada);
+   - video berisi audio (AV) → membuat/mengganti pasangan `media.video` + `media.audio`
+     dengan asset yang sama, terhubung otomatis oleh kabel Timeline;
+   - video tanpa audio → hanya `media.video` (free-running); jika menggantikan video AV
+     lama, lane `media.audio` pasangan lama dibersihkan;
+   - `.glb/.gltf` → node `gltf_mesh`.
 7. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
    di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.

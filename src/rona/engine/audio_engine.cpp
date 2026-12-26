@@ -1492,7 +1492,22 @@ private:
     void publishPlayheads(const Scene& scene) {
         playheadScratch_.clear();
         playheadScratch_.reserve(voices_.size());
+        transportScratch_.clear();
+        transportScratch_.reserve(voices_.size());
         auto& next = playheadScratch_;
+        auto publishTransport = [&](const AudioClipSpec& spec, const Playhead& head,
+                                    bool warp) {
+            MediaTransport tr;
+            tr.valid = true;
+            tr.timelineSeconds = head.seconds;
+            tr.sourceSeconds = head.sourceSeconds;
+            tr.beat = warp ? (spec.warpPlayStart + head.seconds * spec.projectBpm / 60.0)
+                           : 0.0;
+            tr.velocity = head.velocity;
+            tr.playing = head.velocity != 0.0;
+            tr.generation = spec.generation;
+            transportScratch_[voiceKeyOf(spec)] = tr;
+        };
         auto addHead = [&](const AudioClipSpec& spec) {
             if (next.find(spec.clipId) != next.end()) return;
             const auto voiceIt = voices_.find(voiceKeyOf(spec));
@@ -1502,11 +1517,13 @@ private:
             head.seconds = voice->clock.position;
             head.velocity = voice->clock.velocity();
             head.valid = true;
-            if (voice->warpActive && warpActiveFor(spec))
+            const bool warp = voice->warpActive && warpActiveFor(spec);
+            if (warp)
                 head.sourceSeconds = warpSourceSecondsFor(spec, head.seconds);
             else
                 head.sourceSeconds = head.seconds;
             next[spec.clipId] = head;
+            publishTransport(spec, head, warp);
         };
         // First spec for each clip is the primary lane; it owns the clip playhead that
         // drives video sync.
@@ -1515,8 +1532,25 @@ private:
         // at the start point (velocity 0 for warped clips) keeps the video from running
         // ahead and then jumping backwards when the first audio block arrives.
         for (const AudioClipSpec& spec : scene.clips) {
-            if (next.find(spec.clipId) != next.end()) continue;
             const bool warp = warpActiveFor(spec);
+            if (next.find(spec.clipId) != next.end()) {
+                // Primary playhead exists (possibly from another lane); still publish the
+                // transport state for this audio lane if it has a voice.
+                const auto voiceIt = voices_.find(voiceKeyOf(spec));
+                if (voiceIt != voices_.end()) {
+                    auto existing = next.find(spec.clipId);
+                    if (existing != next.end() && voiceKeyOf(spec) != spec.clipId) {
+                        Playhead head;
+                        head.seconds = voiceIt->second->clock.position;
+                        head.sourceSeconds = warp ? warpSourceSecondsFor(spec, head.seconds)
+                                                  : head.seconds;
+                        head.velocity = voiceIt->second->clock.velocity();
+                        head.valid = true;
+                        publishTransport(spec, head, warp);
+                    }
+                }
+                continue;
+            }
             if (spec.nativeClipId == 0 && !warp) continue;
             Playhead head;
             head.seconds = spec.position;
@@ -1525,6 +1559,7 @@ private:
             head.velocity = 0.0;
             head.valid = true;
             next[spec.clipId] = head;
+            publishTransport(spec, head, warp);
         }
         {
             // Never block the audio thread behind a UI reader: skip this block's playhead
@@ -1542,6 +1577,7 @@ private:
         for (const auto& [clipId, head] : next)
             if (head.valid) secondsScratch_[clipId] = head.sourceSeconds;
         replaceExternalPlayheads(secondsScratch_);
+        replaceMediaTransports(transportScratch_);
     }
 
     void pushAudio(const float* left, const float* right, int frames, uint64_t timestamp,
@@ -1814,6 +1850,7 @@ private:
     std::unordered_map<uint64_t, std::array<float, 3>> nextClipFftScratch_;
     std::unordered_map<uint64_t, const AudioClipSpec*> specScratch_;
     std::unordered_map<uint64_t, Playhead> playheadScratch_;
+    std::unordered_map<uint64_t, MediaTransport> transportScratch_;
     std::unordered_map<uint64_t, double> secondsScratch_;
     std::unordered_map<uint64_t, AudioClipStatus> statusScratch_;
     std::atomic<double> offsetMs_{0.0};

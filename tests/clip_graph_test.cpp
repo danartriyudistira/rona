@@ -629,7 +629,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(ensureClipGraph(video));
     REQUIRE(video.clip_graph.has_value());
     REQUIRE(video.clip_graph->kind == "clip_graph");
-    REQUIRE(video.clip_graph->version == 3);
+    REQUIRE(video.clip_graph->version == 4);
     REQUIRE(clipHasSplitMediaGraph(video));
     REQUIRE(clipGraphVideoNode(*video.clip_graph) != nullptr);
     REQUIRE(clipGraphAudioNode(*video.clip_graph) != nullptr);
@@ -646,7 +646,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
                         {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
     REQUIRE(ensureClipGraph(audio));
     REQUIRE(audio.clip_graph->kind == "clip_graph");
-    REQUIRE(audio.clip_graph->version == 3);
+    REQUIRE(audio.clip_graph->version == 4);
     REQUIRE(clipGraphVideoNode(*audio.clip_graph) == nullptr);
     REQUIRE(clipGraphAudioNode(*audio.clip_graph) != nullptr);
     REQUIRE(audio.clip_graph->graph.nodes.size() == 2);
@@ -663,7 +663,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(clipSupportsNodeGraph(midi));
     REQUIRE(ensureClipGraph(midi));
     REQUIRE(midi.clip_graph->kind == "clip_graph");
-    REQUIRE(midi.clip_graph->version == 3);
+    REQUIRE(midi.clip_graph->version == 4);
     const NodeGraphNode* midiNode = clipGraphMidiNode(*midi.clip_graph);
     REQUIRE(midiNode != nullptr);
     REQUIRE(midiNode->data.contains("midi_clip"));
@@ -687,7 +687,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(clipGraphAudioNode(*hybrid.clip_graph) != nullptr);
     REQUIRE(clipGraphMidiNode(*hybrid.clip_graph) != nullptr);
     REQUIRE(hybrid.clip_graph->graph.nodes.size() == 4);
-    REQUIRE(hybrid.clip_graph->graph.cables.size() == 3);
+    REQUIRE(hybrid.clip_graph->graph.cables.size() == 4); // video, audio, timeline, midi
     REQUIRE(compileNodeGraph(hybrid.clip_graph->graph, compiled, &error));
 
     // Non-media, non-MIDI clips stay legacy for now.
@@ -880,7 +880,7 @@ TEST_CASE("ClipGraph v3 round-trips through project save/load and legacy clips u
     const Clip& loadedMidi = *loaded.layers[0].clips[0];
     REQUIRE(loadedMidi.clip_graph.has_value());
     REQUIRE(loadedMidi.clip_graph->kind == "clip_graph");
-    REQUIRE(loadedMidi.clip_graph->version == 3);
+    REQUIRE(loadedMidi.clip_graph->version == 4);
     REQUIRE(clipGraphMidiNode(*loadedMidi.clip_graph) != nullptr);
     REQUIRE(clipGraphHasClipInstrument(loadedMidi));
     REQUIRE(loadedMidi.midi_clip == midi.midi_clip);
@@ -1004,4 +1004,63 @@ TEST_CASE("ClipGraph v3 explicit MIDI routing, node deletion and audio lane edit
     REQUIRE(clipGraphMidiNode(*pure.clip_graph) != nullptr);
     REQUIRE(clipGraphHasAudioLane(pure));
     REQUIRE(compileNodeGraph(pure.clip_graph->graph, compiled, &error));
+}
+
+TEST_CASE("ClipGraph timeline cable links media.audio to media.video and migrates v3") {
+    Clip clip = makeMediaClip();
+    clip.id = 501;
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clip.clip_graph->version == 4);
+    const auto* video = clipGraphVideoNode(*clip.clip_graph);
+    const auto* audio = clipGraphAudioNode(*clip.clip_graph);
+    REQUIRE(video != nullptr);
+    REQUIRE(audio != nullptr);
+
+    // Default AV graph wires the control cable media.audio.timeline -> media.video.timeline.
+    auto links = clipGraphTimelineLinks(clip);
+    REQUIRE(links.size() == 1);
+    CHECK(links[0].first == audio->id);
+    CHECK(links[0].second == video->id);
+    CHECK(clipGraphTimelineDriverFor(clip, video->id) == audio->id);
+    CHECK(clipGraphTimelineDriverFor(clip, audio->id) == 0);
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(clip.clip_graph->graph, compiled, &error));
+
+    // Audio-only clips have no video timeline link.
+    Clip audioOnly = clip;
+    audioOnly.clip_graph.reset();
+    audioOnly.id = 502;
+    audioOnly.source = json{{"type", "obs"},
+                                  {"id", "ffmpeg_source"},
+                                  {"settings", json{{"is_local_file", true},
+                                                          {"local_file", "C:/media/song.wav"}}}};
+    REQUIRE(ensureClipGraph(audioOnly));
+    CHECK(clipGraphVideoNode(*audioOnly.clip_graph) == nullptr);
+    CHECK(clipGraphTimelineLinks(audioOnly).empty());
+
+    // v3 -> v4 migration adds the default timeline cable exactly once.
+    Clip v3 = makeMediaClip();
+    v3.id = 503;
+    REQUIRE(ensureClipGraph(v3));
+    v3.clip_graph->version = 3;
+    v3.clip_graph->graph.cables.erase(
+        std::remove_if(v3.clip_graph->graph.cables.begin(), v3.clip_graph->graph.cables.end(),
+                       [](const NodeGraphCable& c) { return c.to_port == "timeline"; }),
+        v3.clip_graph->graph.cables.end());
+    CHECK(clipGraphTimelineLinks(v3).empty());
+    CHECK(ensureClipGraph(v3));
+    CHECK(v3.clip_graph->version == 4);
+    CHECK(clipGraphTimelineLinks(v3).size() == 1);
+    CHECK_FALSE(ensureClipGraph(v3)); // idempotent
+    CHECK(clipGraphTimelineLinks(v3).size() == 1);
+
+    // Explicit disconnect in v4 persists: ensureClipGraph must not re-add the cable.
+    v3.clip_graph->graph.cables.erase(
+        std::remove_if(v3.clip_graph->graph.cables.begin(), v3.clip_graph->graph.cables.end(),
+                       [](const NodeGraphCable& c) { return c.to_port == "timeline"; }),
+        v3.clip_graph->graph.cables.end());
+    CHECK_FALSE(ensureClipGraph(v3));
+    CHECK(clipGraphTimelineLinks(v3).empty());
+    CHECK(clipGraphTimelineDriverFor(v3, clipGraphVideoNode(*v3.clip_graph)->id) == 0);
 }

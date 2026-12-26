@@ -17,7 +17,7 @@ constexpr const char* kClipOutputType = "clip_output";
 constexpr const char* kLegacyOutputType = "output";
 constexpr const char* kMidiNodeType = "midi_clip";
 constexpr const char* kClipGraphKind = "clip_graph";
-constexpr int kClipGraphVersion = 3;
+constexpr int kClipGraphVersion = 4;
 
 float nodeFloat(const NodeGraphNode& node, const char* key, float fallback) {
     if (!node.params.is_object()) return fallback;
@@ -543,6 +543,29 @@ bool clipHasSplitMediaGraph(const Clip& clip) {
                                clip.clip_graph->kind == kClipGraphKind);
 }
 
+std::vector<std::pair<uint32_t, uint32_t>> clipGraphTimelineLinks(const Clip& clip) {
+    std::vector<std::pair<uint32_t, uint32_t>> out;
+    if (!clipHasSplitMediaGraph(clip)) return out;
+    const NodeGraph& graph = clip.clip_graph->graph;
+    std::unordered_set<uint32_t> seenVideos;
+    for (const NodeGraphCable& cable : graph.cables) {
+        if (cable.from_port != "timeline" || cable.to_port != "timeline") continue;
+        const NodeGraphNode* from = graph.findNode(cable.from);
+        const NodeGraphNode* to = graph.findNode(cable.to);
+        if (!from || !to || from->type != kAudioNodeType || to->type != kVideoNodeType)
+            continue;
+        if (!seenVideos.insert(to->id).second) continue; // one timeline driver per video
+        out.emplace_back(from->id, to->id);
+    }
+    return out;
+}
+
+uint32_t clipGraphTimelineDriverFor(const Clip& clip, uint32_t videoNodeId) {
+    for (const auto& [audioId, videoId] : clipGraphTimelineLinks(clip))
+        if (videoId == videoNodeId) return audioId;
+    return 0;
+}
+
 bool clipGraphHasVideoLane(const Clip& clip) {
     if (!clipHasSplitMediaGraph(clip)) return false;
     const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
@@ -888,6 +911,10 @@ bool clipNeedsEngineAudio(const Clip& clip) {
            type == "video";
 }
 
+namespace {
+bool ensureClipGraphTimelineCable(NodeGraph& graph);
+} // namespace
+
 bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath) {
     if (assetPath.empty()) return false;
     if (!clip.clip_graph) {
@@ -971,6 +998,7 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         }
     }
     syncClipFromClipGraph(clip);
+    ensureClipGraphTimelineCable(graph);
     return true;
 }
 
@@ -1073,6 +1101,58 @@ bool clipGraphMidiData(const Clip& clip, MidiClipData& out) {
     return true;
 }
 
+namespace {
+
+/// Adds the default control cable media.audio.timeline -> media.video.timeline when both
+/// media lanes exist and the video timeline input is not already wired. Used by the
+/// default graph builder and by the v3 -> v4 migration. Returns true when a cable was added.
+bool ensureClipGraphTimelineCable(NodeGraph& graph) {
+    NodeGraphNode* video = nullptr;
+    NodeGraphNode* audio = nullptr;
+    for (NodeGraphNode& node : graph.nodes) {
+        if (node.type == kVideoNodeType && !video) video = &node;
+        else if (node.type == kAudioNodeType && !audio) audio = &node;
+    }
+    if (!video || !audio) return false;
+    uint32_t timelineVideoId = 0;
+    // A timeline cable is valid only from a media.audio timeline output into the
+    // media.video timeline input. Drop cables pointing at removed nodes so a stale cable
+    // never blocks repair.
+    graph.cables.erase(
+        std::remove_if(graph.cables.begin(), graph.cables.end(),
+                       [&](const NodeGraphCable& cable) {
+                           const NodeGraphNode* from = graph.findNode(cable.from);
+                           const NodeGraphNode* to = graph.findNode(cable.to);
+                           if (!from || !to) return true;
+                           return cable.to_port == "timeline" && cable.from_port == "timeline" &&
+                                  (from->type != kAudioNodeType || to->type != kVideoNodeType);
+                       }),
+        graph.cables.end());
+    for (const NodeGraphCable& cable : graph.cables) {
+        if (cable.to_port != "timeline") continue;
+        const NodeGraphNode* from = graph.findNode(cable.from);
+        if (cable.to == video->id && from && from->type == kAudioNodeType &&
+            cable.from_port == "timeline") {
+            timelineVideoId = cable.to;
+            break;
+        }
+    }
+    if (timelineVideoId == video->id) return false;
+    // Only one timeline input per video; remove an existing timeline cable to this video
+    // (e.g. from a different audio node) before wiring the canonical audio node.
+    graph.cables.erase(
+        std::remove_if(graph.cables.begin(), graph.cables.end(),
+                       [&](const NodeGraphCable& cable) {
+                           return cable.to == video->id && cable.to_port == "timeline";
+                       }),
+        graph.cables.end());
+    graph.cables.push_back(
+        NodeGraphCable{audio->id, "timeline", video->id, "timeline"});
+    return true;
+}
+
+} // namespace
+
 ClipGraph makeClipGraphFromClip(const Clip& clip) {
     ClipGraph out;
     out.version = kClipGraphVersion;
@@ -1091,24 +1171,28 @@ ClipGraph makeClipGraphFromClip(const Clip& clip) {
         return nextId++;
     };
 
+    uint32_t videoLaneId = 0;
+    uint32_t audioLaneId = 0;
     if (hasMedia && !audioOnly) {
         NodeGraphNode video = makeNode(allocId(), kVideoNodeType, 20.0f, 0.0f);
         fillMediaParams(video, clip, asset, false);
         fillNodeData(video, clip, clip.source);
-        const uint32_t videoId = video.id;
+        videoLaneId = video.id;
         out.graph.nodes.push_back(std::move(video));
-        out.graph.cables.push_back(NodeGraphCable{videoId, "out", outputId, "video"});
+        out.graph.cables.push_back(NodeGraphCable{videoLaneId, "out", outputId, "video"});
     }
     if (hasMedia) {
         NodeGraphNode audio = makeNode(allocId(), kAudioNodeType, 20.0f,
                                        audioOnly ? 0.0f : 160.0f);
         fillMediaParams(audio, clip, asset, true);
         fillNodeData(audio, clip, clip.source);
-        const uint32_t audioId = audio.id;
+        audioLaneId = audio.id;
         out.graph.nodes.push_back(std::move(audio));
-        if (audioId != outputId)
-            out.graph.cables.push_back(NodeGraphCable{audioId, "out", outputId, "audio"});
+        if (audioLaneId != outputId)
+            out.graph.cables.push_back(NodeGraphCable{audioLaneId, "out", outputId, "audio"});
     }
+    if (videoLaneId != 0 && audioLaneId != 0)
+        out.graph.cables.push_back(NodeGraphCable{audioLaneId, "timeline", videoLaneId, "timeline"});
     if (hasMidi) {
         uint32_t midiId = allocId();
         NodeGraphNode midi = makeNode(midiId, kMidiNodeType, 20.0f, 300.0f);
@@ -1133,6 +1217,9 @@ bool ensureClipGraph(Clip& clip) {
             clip.clip_graph = upgraded;
             return true;
         }
+        const bool upgradingToV4 =
+            (cg.kind == "media_graph") ||
+            (cg.kind == kClipGraphKind && cg.version < kClipGraphVersion);
         if (cg.kind == "media_graph") {
             cg.kind = kClipGraphKind;
             cg.version = kClipGraphVersion;
@@ -1142,6 +1229,7 @@ bool ensureClipGraph(Clip& clip) {
             changed = true;
         }
         if (cg.kind != kClipGraphKind) return changed;
+        if (upgradingToV4 && ensureClipGraphTimelineCable(cg.graph)) changed = true;
         if (wantsMidi && !clipGraphMidiNode(cg)) {
             ensureMidiNodeInGraph(cg.graph, &clip.midi_clip);
             changed = true;

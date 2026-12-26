@@ -378,3 +378,52 @@ dan editor NSView. Yang belum adalah verifikasi dengan plugin VST2 nyata.
   MIDI controller fisik, interaksi keyboard/mouse di Interactive Website window,
   multi-monitor/projector + Syphon receiver eksternal, plugin VST2 pihak ketiga nyata,
   crash isolation plugin, notarization, placeholder Website (BUG-07).
+
+
+## Pass 7 — Timeline cable `media.audio → media.video` di Node Editor (26 Des 2026)
+
+Fitur baru (kode bersama macOS/Windows) sesuai rencana
+`/Users/3day/.opencode/plan/media-warp-timeline-cable.md`:
+
+- **Port baru `NodePortType::Timeline`**: `media.audio` punya output `timeline` di samping
+  `out` (Audio); `media.video` punya input `timeline`. Kabel `media.audio.timeline →
+  media.video.timeline` menjadi satu-satunya sumber sinkronisasi audio→video; tanpa kabel
+  video **free-running**. Port/kabel berwarna cyan dan bergaya putus-putus; footer kartu
+  menampilkan `TL linked` / `free-running` / `TL out`; Properties node video punya baris
+  Timeline dengan tombol Select / Disconnect / Connect timeline serta field transport
+  di-dim saat linked.
+- **ClipGraph v4 + migrasi**: default graph AV menyertakan kabel timeline; project v3
+  dimigrasi otomatis satu kali (`ensureClipGraph`), sedangkan graph v4 yang kabelnya
+  sengaja dilepas tidak disambung ulang. Helper `clipGraphTimelineLinks()` /
+  `clipGraphTimelineDriverFor()`.
+- **Transport per voice**: `AudioEngine` menerbitkan `MediaTransport` per `voiceId`
+  (`clipId << 32 | audioNodeId`): `timelineSeconds`, `sourceSeconds` (warp: invers marker
+  map), `beat`, `velocity`, `playing`, `generation`. `rona_media` membacanya lewat setting
+  `transport_key`; `main_window` memilih native transport berdasarkan kabel.
+- **Node graph path**: `NodeVideoFeed` diubah menjadi seekable/target-time
+  (`frameAt(seconds, playing, generation)` dengan seek/preroll FFmpeg, cache frame, feed per
+  `(asset, transportKey)`); `NodeGraphSource` menerima `clip_id` dan `renderVisual` membaca
+  transport untuk node `media.video` yang punya kabel timeline, sehingga warp/loop ikut
+  bekerja walau video melewati node efek visual.
+- **Drop AV di Node Editor**: probe stream audio via FFmpeg; video ber-audio membuat/mengganti
+  pasangan `media.video` + `media.audio` + kabel timeline; video-only hanya `media.video`
+  (lane audio pasangan lama dibersihkan); audio-only tetap `media.audio` (lane ekstra
+  Ctrl/Shift dihormati).
+- **Verifikasi runtime (macOS, build Debug):**
+  - Project uji AV + warp (`/tmp/av_warp.rona`, 6 dtk 640×360 + sine 440 Hz, 12 beat @120
+    BPM, loop 4 beat): source `rona_media` dibuat dengan `transport_key=clipId<<32|3`,
+    `follows=1`, `sourceSeconds` maju mengikuti peta warp (0 → 0.77 → 1.77 → 2.77 dtk),
+    audio `warp=1`, `voices=1`, `peak=0.089`, frames Syphon maju.
+  - Project uji warped + visual chain (`media.video → colorize → clip_output.video`):
+    source `rona_nodes`; log `rona-nodes: media.video ... source=0.267 timeline=0.533
+    beat=1.07 playing=1` → `source=0.768 timeline=1.536 beat=3.07` (peta marker 6 dtk = 24
+    beat), membuktikan video di balik node efek mengikuti timeline warp audio.
+  - Kabel timeline dilepas (v4): visual chain menjadi free-running (tidak ada log transport
+    `rona-nodes`), video tetap berjalan mandiri; project v3 tanpa kabel dimigrasi otomatis
+    → `rona_media` + transport aktif.
+  - Unit test baru `ClipGraph timeline cable links media.audio to media.video and migrates
+    v3`: **7571 assertions / 154 test cases** lulus; `ctest` 2/2; smoke native lulus;
+    build Debug, Release, `Debug --no-obs` sukses.
+- **Residual:** pengujian visual manual drag kabel/drop AV di UI Node Editor dan benchmark
+  fps untuk visual chain + warp belum diukur formal; tetap disarankan QA manual + Windows
+  build check.
