@@ -232,9 +232,11 @@ struct ClipGraphAudioLane {
     syntetika::media::MediaLaneConfig lane;
     ClipAudioEdit audioEdit;
 };
-/// Compiles every active (unmuted, file-backed) media.audio node into a lane plan.
+/// Compiles file-backed media.audio nodes into a lane plan. Muted lanes are skipped by
+/// default; `includeMuted` keeps them (as silent voices) so a muted audio node can still
+/// drive the timeline cable for its linked media.video node.
 bool clipGraphAudioLanes(const Clip& clip, float projectBpm,
-                         std::vector<ClipGraphAudioLane>& out);
+                         std::vector<ClipGraphAudioLane>& out, bool includeMuted = false);
 /// Cheap content fingerprint for the audio-lane compiler output: changes whenever an
 /// audio lane's asset, params, audio edit or clip fallback values change. Used to cache
 /// compiled ClipPlans per clip across ticks.

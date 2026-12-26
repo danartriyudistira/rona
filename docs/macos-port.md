@@ -448,3 +448,18 @@ Verifikasi di macOS:
   disconnect kabel membuat video free-running; project v3 termigrasi otomatis.
 - Residual: QA visual manual drag/drop di UI Node Editor dan benchmark fps visual chain
   belum diukur formal.
+
+### Audit `media.audio` / `media.video` (26 Des 2026)
+
+- Audit semua fitur node media di ClipGraph v4: timeline cable linked (direct & visual
+  chain), free-running, migrasi v3, warp stretch/loop, trim+loop, beat loop, pause,
+  reverse, mute, gain/pan/pitch/stretch, drop AV. Ditemukan & diperbaiki:
+  - **BUG-18** — lane `media.audio` muted tidak menggerakkan timeline (sekarang
+    dikompilasi sebagai silent voice dengan `includeMuted=true`, `volume=0`; video tetap
+    mengikuti transport, peak 0).
+  - **BUG-19** — `beat_loop`/`beats` node diabaikan lane ClipGraph; kini dikompilasi ke
+    `PlaybackPolicy::beat_loop_beats` dan loop window engine (terverifikasi 2 beat = 1 dtk).
+- Test kini **7581 assertions / 155 test cases**; `ctest` 2/2; smoke native lulus.
+- Residual: `NodeVideoFeed` free-running belum menerapkan trim/speed/direction/play_mode
+  node; `direction=random_direction` lane engine diperlakukan forward; QA visual manual
+  drag/drop Node Editor belum disimulasikan.

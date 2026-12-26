@@ -43,6 +43,8 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-15 | `NodeGraphSource::destroy` memanggil `gs_texture_destroy()` tanpa graphics context → texture 1280×720 (2 GPU texture) bocor tiap ganti project setelah clip pernah aktif; log `gs_texture_destroy: called while not in a graphics context` | Sedang (kebocoran memori GPU) | **Diperbaiki** |
 | BUG-16 | `VstPluginInstance::loadStateBase64()` VST2 menganggap state gagal di-restore bila plugin mengembalikan 0 dari `effSetChunk` (konvensi VST2 SDK) padahal state sudah diterapkan | Rendah (API state VST2) | **Diperbaiki** |
 | BUG-17 | `NodeEditorWindow::refreshNodePanel()` memanggil `QFormLayout::takeAt(0)` saat form kosong → warning `QFormLayout::takeAt: Invalid index 0` setiap Node Editor dibuka tanpa node terpilih | Rendah (log/UI) | **Diperbaiki** |
+| BUG-18 | `media.audio` yang di-mute tidak lagi menjadi timeline driver: lane muted dibuang dari `clipGraphAudioLanes`, sehingga `media.video` linked kehilangan transport dan membeku | Sedang (timeline cable) | **Diperbaiki** |
+| BUG-19 | Parameter `Beat Loop` (`beat_loop`) dan `Beats` pada `media.audio` (ClipGraph) diabaikan oleh lane AudioEngine | Rendah–Sedang (fitur node) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -427,3 +429,32 @@ Fitur baru (kode bersama macOS/Windows) sesuai rencana
 - **Residual:** pengujian visual manual drag kabel/drop AV di UI Node Editor dan benchmark
   fps untuk visual chain + warp belum diukur formal; tetap disarankan QA manual + Windows
   build check.
+
+
+## Pass 8 — Audit fitur `media.audio` & `media.video` (26 Des 2026, `d110747`)
+
+Cakupan: seluruh parameter & perilaku node `media.audio` / `media.video` (ClipGraph v4,
+timeline cable, jalur langsung `rona_media`, jalur visual chain `rona_nodes`, warp cache,
+engine clock, UI Node Editor, drop AV). Diuji dengan project uji AV 6 dtk 640×360
+(video + sine 440 Hz) untuk tiap skenario.
+
+| Fitur | Hasil audit |
+|---|---|
+| Timeline cable linked (direct `rona_media`) | ✅ `transport_key=clipId<<32|3`, `follows=1`, `sourceSeconds` mengikuti transport |
+| Timeline cable linked lewat node visual (`colorize`) | ✅ `rona_nodes` + `NodeVideoFeed::frameAt`, `sourceSeconds`/`beat` mengikuti peta warp |
+| Kabel timeline dilepas (v4) | ✅ video free-running, tidak ada log transport; audio tetap berjalan |
+| Migrasi project v3 tanpa kabel | ✅ otomatis dapat kabel + `rona_media` transport aktif |
+| Warp `stretch` (cache Bungee) | ✅ `warp=1`, `voices=1`, `peak=0.089`; `sourceSeconds` mengikuti marker (6 dtk = 24 beat) |
+| Warp loop dalam beat (4 beat) | ✅ `sourceSeconds` berputar dalam window loop yang benar (0–1 dtk pada uji) |
+| Trim + loop non-warp (in 1 dtk, out 3 dtk) | ✅ `published` bergerak dalam 1..3 dtk dan wrap |
+| Beat loop (`beat_loop=2`, `beats=4` → 2 beat = 1 dtk) | ✅ loop 1..2 dtk terverifikasi; **BUG-19** ditemukan & diperbaiki (`PlaybackPolicy::beat_loop_beats`) |
+| Pause (`direction=pause`) | ✅ `published` tetap di posisi awal, velocity 0; audio hening |
+| Reverse (`direction=reverse`) | ✅ `published` menurun (2.968 → 1.965 dtk) dengan wrap |
+| Audio di-mute | ✅ **BUG-18** ditemukan & diperbaiki: lane muted dikompilasi sebagai voice senyap (`volume=0`) sehingga timeline tetap jalan; `peak=0.000`, video tetap mengikuti transport 1..3 dtk wrap |
+| Audio gain/pan/volume | ✅ dihitung di `buildGraphLaneSpec` (volume node, sample gain, pan, layer/bus/master); tidak berubah |
+| Pitch / `stretch_mode` | ✅ `PlaybackPolicy` pitch/stretch diteruskan ke `StretchVoice` (test unit existing) |
+| Unlinked visual chain / BPM sync / offset/av_offset | ⚠️ jalur linked terverifikasi; free-running `NodeVideoFeed` belum menerapkan trim/speed/direction/play_mode node (hanya forward loop) — residual; `direction=random_direction` untuk lane engine saat ini diperlakukan forward |
+| Unit test / CTest / smoke | ✅ **7581 assertions / 155 test cases**; `ctest` 2/2; smoke native lulus; build Debug/Release/`--no-obs` |
+- **Catatan audit:** semua skenario di atas dijalankan lewat build Debug macOS dengan
+  `RONA_TIMELINE_DEBUG=1` (log `rona-media`/`rona-nodes`) dan `audio.log`; tidak ada
+  error/warning tak wajar (selain peringatan libobs lama).

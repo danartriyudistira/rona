@@ -1064,3 +1064,24 @@ TEST_CASE("ClipGraph timeline cable links media.audio to media.video and migrate
     CHECK(clipGraphTimelineLinks(v3).empty());
     CHECK(clipGraphTimelineDriverFor(v3, clipGraphVideoNode(*v3.clip_graph)->id) == 0);
 }
+
+TEST_CASE("ClipGraph media lanes honor beat loop span and muted timeline drivers") {
+    Clip clip = makeMediaClip();
+    clip.id = 601;
+    clip.beat_loop = 2; // 1/2 bar division
+    clip.beats = 4.0f;
+    REQUIRE(ensureClipGraph(clip));
+    std::vector<ClipGraphAudioLane> lanes;
+    REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes));
+    REQUIRE(lanes.size() == 1);
+    CHECK(lanes[0].lane.policy.beat_loop_beats == Catch::Approx(2.0f));
+
+    // Muted media.audio lanes are excluded from normal playback lanes but can still be
+    // compiled as silent timeline drivers for a linked media.video node.
+    REQUIRE(clipGraphSetAudioMuted(clip, true));
+    CHECK_FALSE(clipGraphAudioLanes(clip, 120.0f, lanes));
+    REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes, true));
+    REQUIRE(lanes.size() == 1);
+    CHECK(lanes[0].lane.muted);
+    CHECK(clipGraphTimelineLinks(clip).size() == 1);
+}

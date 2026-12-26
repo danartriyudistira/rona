@@ -9436,7 +9436,9 @@ const std::vector<core::ClipGraphAudioLane>& MainWindow::cachedClipAudioLanesLoc
     if (!entry.valid || entry.fingerprint != fingerprint) {
         entry.valid = true;
         entry.fingerprint = fingerprint;
-        core::clipGraphAudioLanes(clip, comp_.bpm, entry.lanes);
+        // Include muted lanes as silent voices so a muted media.audio node still drives
+        // its linked media.video timeline (D9).
+        core::clipGraphAudioLanes(clip, comp_.bpm, entry.lanes, true);
     }
     return entry.lanes;
 }
@@ -10022,6 +10024,7 @@ void MainWindow::syncAudioEngine() {
                  : item.layerGainAudio * nodeClipGain) *
             core::sampleGainLinear(graphLane.lane.sampleGainDb);
         spec.pan = std::clamp(item.layerGainPan - clip.pan + graphLane.lane.pan, -1.0f, 1.0f);
+        if (graphLane.lane.muted) spec.volume = 0.0f; // timeline keeps running silently
 
         core::ClipAudioEdit syncedEdit = graphLane.audioEdit;
         if (syncedEdit.warp_markers.size() >= 2) {
@@ -10042,6 +10045,15 @@ void MainWindow::syncAudioEngine() {
             spec.rate = qEnvironmentVariable("RONA_AUDIO_RATE").toFloat();
 
         const bool warped = core::audioWarpValid(edit);
+        if (!warped && policy.beat_loop_beats > 0.0f) {
+            const double span =
+                static_cast<double>(policy.beat_loop_beats) * 60.0 / std::max(1.0, static_cast<double>(comp_.bpm));
+            const double baseOut = spec.out > 0.0 ? spec.out : duration;
+            if (baseOut > spec.in + 0.01) {
+                spec.out = std::clamp(spec.in + span, spec.in + 0.05, baseOut);
+                spec.position = std::clamp(spec.position, spec.in, spec.out);
+            }
+        }
         if (warped) {
             spec.warpEnabled = true;
             spec.warpMode = edit.warp_mode.empty() ? "stretch" : edit.warp_mode;

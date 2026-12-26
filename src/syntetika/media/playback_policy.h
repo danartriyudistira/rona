@@ -54,6 +54,9 @@ struct PlaybackPolicy {
     bool warp_valid = false;      ///< A valid warp map already drives the engine clock
     float pitch = 1.0f;           ///< Pitch multiplier for time-stretching
     int stretch_mode = 0;         ///< 0 auto, 1 native/off, 2 always stretch
+    /// Beat-loop span in project beats (0 = off). Legacy Clip params beat_loop/beats are
+    /// compiled into this so ClipGraph media.audio lanes honour the same loop span.
+    float beat_loop_beats = 0.0f;
 };
 
 /// Rate sent to the media source. Timeline uses speed. BPM Sync follows the project tempo:

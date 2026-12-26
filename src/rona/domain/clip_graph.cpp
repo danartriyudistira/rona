@@ -495,6 +495,15 @@ syntetika::media::PlaybackPolicy policyFromNode(const NodeGraphNode& node, const
     policy.pitch = std::clamp(nodeFloat(node, "pitch", clip.pitch), 0.25f, 4.0f);
     policy.stretch_mode =
         std::clamp(static_cast<int>(std::lround(nodeFloat(node, "stretch_mode", 0.0f))), 0, 2);
+    const int beatLoop = std::clamp(
+        static_cast<int>(std::lround(
+            nodeFloat(node, "beat_loop", static_cast<float>(clip.beat_loop)))),
+        0, 5);
+    static const float kBeatDivs[6] = {1.0f, 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f};
+    if (beatLoop > 0) {
+        const float beats = std::max(0.25f, nodeFloat(node, "beats", clip.beats));
+        policy.beat_loop_beats = beats * kBeatDivs[beatLoop];
+    }
     return policy;
 }
 
@@ -656,14 +665,15 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
 }
 
 bool clipGraphAudioLanes(const Clip& clip, float projectBpm,
-                         std::vector<ClipGraphAudioLane>& out) {
+                         std::vector<ClipGraphAudioLane>& out, bool includeMuted) {
     out.clear();
     if (!clipHasSplitMediaGraph(clip)) return false;
     std::vector<syntetika::media::MediaLaneConfig> lanes;
     if (!clipGraphToLanes(clip, projectBpm, lanes)) return false;
     for (syntetika::media::MediaLaneConfig& lane : lanes) {
         if (lane.kind != syntetika::media::MediaLaneKind::Audio) continue;
-        if (lane.muted || lane.asset.path.empty()) continue;
+        if (lane.asset.path.empty()) continue;
+        if (lane.muted && !includeMuted) continue;
         ClipGraphAudioLane entry;
         entry.nodeId = lane.nodeId;
         entry.lane = std::move(lane);
