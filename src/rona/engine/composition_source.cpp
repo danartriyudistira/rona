@@ -53,7 +53,6 @@ std::mutex g_proxiesMutex;
 
 struct NativeFftProbe {
     uint64_t clipId = 0;
-    obs_source_t* source = nullptr;
     media::FftAnalyzer analyzer{48000};
     std::mutex mutex;
 };
@@ -99,7 +98,6 @@ void attachNativeFftProbe(uint64_t clipId, obs_source_t* source) {
     if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)) return;
     auto probe = std::make_shared<NativeFftProbe>();
     probe->clipId = clipId;
-    probe->source = source;
     {
         std::lock_guard<std::mutex> lock(g_fftProbesMutex);
         g_fftProbes[source] = probe;

@@ -1243,7 +1243,6 @@ protected:
         midiDragNode_ = -1;
         midiDragNote_ = -1;
         cableDrag_ = false;
-        cableDragMoved_ = false;
         cableRewire_ = -1;
         cableDragTarget_ = PortHit{};
         palettePending_ = false;
@@ -1711,51 +1710,6 @@ protected:
         changed();
     }
 
-    bool insertNodeOnCable(int nodeIndex, int cableIndex) {
-        if (nodeIndex < 0 || nodeIndex >= static_cast<int>(graph_.nodes.size())) return false;
-        if (cableIndex < 0 || cableIndex >= static_cast<int>(graph_.cables.size())) return false;
-        const core::NodeGraphNode& node = graph_.nodes[static_cast<size_t>(nodeIndex)];
-        const core::NodeGraphCable cable = graph_.cables[static_cast<size_t>(cableIndex)];
-        if (cable.from == node.id || cable.to == node.id) return false;
-        const core::NodeTypeSpec* nodeSpec = core::findNodeType(node.type);
-        const auto fromIndex = nodeIndexFor(cable.from);
-        const auto toIndex = nodeIndexFor(cable.to);
-        if (!nodeSpec || !fromIndex || !toIndex) return false;
-        if (!core::findNodeType(graph_.nodes[*fromIndex].type) ||
-            !core::findNodeType(graph_.nodes[*toIndex].type))
-            return false;
-
-        core::NodePortType sourceType = core::NodePortType::Float;
-        for (const core::NodePortSpec& port : visibleOutputs(*fromIndex))
-            if (port.name == cable.from_port) sourceType = port.type;
-        core::NodePortType targetType = core::NodePortType::Float;
-        for (const core::NodePortSpec& port : visibleInputs(*toIndex))
-            if (port.name == cable.to_port) targetType = port.type;
-
-        const std::vector<core::NodePortSpec> nodeInputs = core::nodeInputPorts(node);
-        const std::vector<core::NodePortSpec> nodeOutputs = core::nodeOutputPorts(node);
-        std::string inputName;
-        for (const core::NodePortSpec& port : nodeInputs)
-            if (port.type == sourceType) {
-                inputName = port.name;
-                break;
-            }
-        std::string outputName;
-        for (const core::NodePortSpec& port : nodeOutputs)
-            if (port.type == targetType) {
-                outputName = port.name;
-                break;
-            }
-        if (inputName.empty() || outputName.empty()) return false;
-
-        graph_.cables.erase(graph_.cables.begin() + cableIndex);
-        graph_.cables.push_back(core::NodeGraphCable{cable.from, cable.from_port, node.id,
-                                                     inputName});
-        graph_.cables.push_back(core::NodeGraphCable{node.id, outputName, cable.to,
-                                                     cable.to_port});
-        return true;
-    }
-
     void disconnectSelection() {
         std::unordered_set<uint32_t> ids = selection_;
         if (ids.empty() && selected_ != 0) ids.insert(selected_);
@@ -1994,7 +1948,6 @@ protected:
         }
         if (port.valid && port.output) {
             cableDrag_ = true;
-            cableDragMoved_ = false;
             cableRewire_ = -1;
             cableDragTarget_ = PortHit{};
             cableFromNode_ = graph_.nodes[port.nodeIndex].id;
@@ -2016,7 +1969,6 @@ protected:
             // Pressing a wire and dragging pulls its source end, so the cable can be
             // repointed to another input instead of just sitting there highlighted.
             cableDrag_ = true;
-            cableDragMoved_ = false;
             cableDragTarget_ = PortHit{};
             cableRewire_ = cableIndex;
             cableRewireCable_ = cable;
@@ -2303,7 +2255,6 @@ protected:
             return;
         }
         if (cableDrag_) {
-            cableDragMoved_ = true;
             cableDragTarget_ = hitPort(pos);
             cableTo_ = cableDragTarget_.valid ? portCenter(cableDragTarget_)
                                               : toGraph(screen);
@@ -2471,32 +2422,26 @@ protected:
             const PortHit target = hitPort(pos);
             const bool rewiring = cableRewire_ >= 0;
             const core::NodeGraphCable previous = cableRewireCable_;
-            if (target.valid && !target.output) {
-                connectPorts(target);
-                selectedCable_ = -1;
-                if (rewiring && target.nodeIndex < graph_.nodes.size()) {
-                    const uint32_t targetId = graph_.nodes[target.nodeIndex].id;
-                    const bool sameTarget =
-                        previous.to == targetId && previous.to_port == target.port;
-                    const bool connected = std::any_of(
-                        graph_.cables.begin(), graph_.cables.end(),
-                        [&](const core::NodeGraphCable& c) {
-                            return c.from == previous.from &&
-                                   c.from_port == previous.from_port && c.to == targetId &&
-                                   c.to_port == target.port;
-                        });
-                    if (connected && !sameTarget) {
-                        graph_.cables.erase(
-                            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
-                                           [&](const core::NodeGraphCable& c) {
-                                               return c.from == previous.from &&
-                                                      c.from_port == previous.from_port &&
-                                                      c.to == previous.to &&
-                                                      c.to_port == previous.to_port;
-                                           }),
-                            graph_.cables.end());
-                        changed();
-                    }
+            bool connectedOk = false;
+            if (target.valid && !target.output) connectedOk = connectPorts(target);
+            selectedCable_ = -1;
+            if (rewiring && connectedOk && target.nodeIndex < graph_.nodes.size()) {
+                const uint32_t targetId = graph_.nodes[target.nodeIndex].id;
+                const bool sameTarget =
+                    previous.to == targetId && previous.to_port == target.port;
+                if (!sameTarget) {
+                    // Only drop the old segment after the new connection compiled cleanly;
+                    // a rejected rewire must never leave the source unwired.
+                    graph_.cables.erase(
+                        std::remove_if(graph_.cables.begin(), graph_.cables.end(),
+                                       [&](const core::NodeGraphCable& c) {
+                                           return c.from == previous.from &&
+                                                  c.from_port == previous.from_port &&
+                                                  c.to == previous.to &&
+                                                  c.to_port == previous.to_port;
+                                       }),
+                        graph_.cables.end());
+                    changed();
                 }
             }
             cableDrag_ = false;
@@ -2518,13 +2463,8 @@ protected:
             return;
         }
         if (draggingNode_ >= 0) {
-            if (dragMoved_ && dragNodes_.size() == 1) {
-                const int index = std::get<0>(dragNodes_.front());
-                if (index >= 0 && index < static_cast<int>(graph_.nodes.size())) {
-                    const int cableIndex = cableAt(nodeRect(index).center());
-                    if (cableIndex >= 0) insertNodeOnCable(index, cableIndex);
-                }
-            }
+            // Moving a node never rewires cables by itself: dropping a node over a wire
+            // must not silently splice it into that chain (route stability).
             draggingNode_ = -1;
             dragNodes_.clear();
             if (dragMoved_) changed();
@@ -2968,11 +2908,11 @@ private:
         return PortHit{};
     }
 
-    void connectPorts(const PortHit& target) {
-        if (target.nodeIndex >= graph_.nodes.size()) return;
+    bool connectPorts(const PortHit& target) {
+        if (target.nodeIndex >= graph_.nodes.size()) return false;
         // Compare ids, not indices: node ids and vector indices drift apart as soon as a
         // node is deleted, which used to reject valid connections.
-        if (graph_.nodes[target.nodeIndex].id == cableFromNode_) return;
+        if (graph_.nodes[target.nodeIndex].id == cableFromNode_) return false;
         const PortHit from = [&] {
             for (size_t i = 0; i < graph_.nodes.size(); ++i) {
                 if (graph_.nodes[i].id != cableFromNode_) continue;
@@ -2984,7 +2924,7 @@ private:
             }
             return PortHit{};
         }();
-        if (!from.valid || from.type != target.type) return;
+        if (!from.valid || from.type != target.type) return false;
 
         core::NodeGraphCable cable;
         cable.from = graph_.nodes[from.nodeIndex].id;
@@ -3003,9 +2943,10 @@ private:
         core::CompiledGraph compiled;
         if (!core::compileNodeGraph(graph_, compiled)) {
             graph_.cables = previous;
-            return;
+            return false;
         }
         changed();
+        return true;
     }
 
 public:
@@ -5512,7 +5453,6 @@ private:
     std::vector<std::tuple<int, float, float>> dragNodes_;
     QPointF dragStartGraph_;
     bool cableDrag_ = false;
-    bool cableDragMoved_ = false;
     int cableRewire_ = -1;
     core::NodeGraphCable cableRewireCable_;
     bool dragMoved_ = false;
@@ -8548,32 +8488,6 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
     uint32_t lastId = 0;
 
     core::NodeGraph& graph = canvas_->activeGraph();
-    auto findNodeByType = [&](const char* type) -> core::NodeGraphNode* {
-        for (core::NodeGraphNode& node : graph.nodes)
-            if (node.type == type) return &node;
-        return nullptr;
-    };
-    // Timeline control cable media.audio.timeline -> media.video.timeline. Auto-created on
-    // AV drops (paired video + audio) and reusable when audio is dropped into a clip that
-    // already has a video lane.
-    auto linkTimeline = [&]() {
-        core::NodeGraphNode* video = findNodeByType("media.video");
-        core::NodeGraphNode* audio = findNodeByType("media.audio");
-        if (!video || !audio) return;
-        for (const core::NodeGraphCable& cable : graph.cables) {
-            if (cable.from == audio->id && cable.from_port == "timeline" &&
-                cable.to == video->id && cable.to_port == "timeline")
-                return;
-        }
-        graph.cables.erase(
-            std::remove_if(graph.cables.begin(), graph.cables.end(),
-                           [&](const core::NodeGraphCable& cable) {
-                               return cable.to == video->id && cable.to_port == "timeline";
-                           }),
-            graph.cables.end());
-        graph.cables.push_back(
-            core::NodeGraphCable{audio->id, "timeline", video->id, "timeline"});
-    };
     auto dropMediaFile = [&](bool audio, const QString& path, bool videoHasAudio) {
         static const QStringList kAudioExt = {
             QStringLiteral("wav"), QStringLiteral("mp3"), QStringLiteral("ogg"),
@@ -8614,7 +8528,6 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
             ++placed;
             if (audio) {
                 ++audioPlaced;
-                if (!extraAudioLane) linkTimeline();
             } else if (!videoHasAudio && !oldAsset.empty()) {
                 // Video-only replacement of a previously paired AV video: drop the stale
                 // media.audio lane only when it was paired to the old video asset. Extra
@@ -8664,41 +8577,11 @@ void NodeEditorWindow::dropEvent(QDropEvent* event) {
                                                        {"looping", true},
                                                        {"clear_on_media_end", false}}}}},
                                 {"view", true}};
-        const uint32_t id = node.id;
+        lastId = node.id;
         graph.nodes.push_back(std::move(node));
-
-        // Auto-wire to the existing Clip Output port (or the legacy Output for video).
-        uint32_t destination = 0;
-        std::string destinationPort;
-        const std::string inputPort = audio ? "audio" : "video";
-        for (const core::NodeGraphNode& candidate : graph.nodes) {
-            if (candidate.id == id) continue;
-            if (candidate.type == "clip_output") {
-                destination = candidate.id;
-                destinationPort = inputPort;
-                break;
-            }
-            if (!audio && candidate.type == "output") {
-                destination = candidate.id;
-                destinationPort = "in";
-            }
-        }
-        if (destination != 0) {
-            auto& cables = graph.cables;
-            cables.erase(std::remove_if(cables.begin(), cables.end(),
-                                        [destination, &destinationPort](
-                                            const core::NodeGraphCable& cable) {
-                                            return cable.to == destination &&
-                                                   cable.to_port == destinationPort;
-                                        }),
-                         cables.end());
-            cables.push_back(core::NodeGraphCable{id, "out", destination, destinationPort});
-        }
-        if (audio) {
-            ++audioPlaced;
-            if (!extraAudioLane) linkTimeline();
-        }
-        lastId = id;
+        // Dropped media nodes stay unconnected; wiring is explicit so dropping media into a
+        // running graph never rewires or replaces the existing Clip Output chain.
+        if (audio) ++audioPlaced;
         ++placed;
         rememberNodeType(type);
     };

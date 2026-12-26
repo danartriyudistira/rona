@@ -397,3 +397,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (4) Sync mirror MIDI ClipGraph tidak lagi menulis ulang `data.notes`/`data.midi_clip` jika
   nilai MIDI tidak berubah, sehingga edit properti/parameter lain tidak mengubah signature
   data dan tidak memicu source recreate. Test 8346 assertions / 179 test cases.
+
+- **Audit stabilitas route Node Editor (26 Des):** (1) menghapus auto-splice saat drag node:
+  melepas node di atas kabel tidak lagi menyisipkan node ke kabel/merubah rantai aktif
+  (`insertNodeOnCable` dihapus); (2) drop media file (video/audio/glTF) ke Node Editor
+  tidak lagi auto-wire ke Clip Output atau auto-link timeline — node media diletakkan
+  terpisah dan wiring eksplisit; (3) rewire kabel hanya menghapus segmen lama bila koneksi
+  baru lolos kompilasi graph (kegagalan tidak membuat source unwired); (4) bersihkan field
+  tidak terpakai (`cableDragMoved_`, `NativeFftProbe::source`, lambda `findNodeByType`).
+  Test 8346 assertions / 179 test cases.
