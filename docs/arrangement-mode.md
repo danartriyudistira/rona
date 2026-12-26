@@ -219,6 +219,10 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
   mengirim patch. `syncClipFromClipGraph` / `syncClipTransformFromNode` menjaga mirror clip
   (untuk gizmo/preview) dan base modulation `param/...`. Modulasi lama `transform/*`
   dimigrasikan ke channel `param/<id>:<key>` dan dipin otomatis.
+- **Clip panel Transport:** section **Transport** hanya dibuat untuk clip media yang
+  memiliki nilai transport (`buildMediaClipPanel`). Source non-media (node generator,
+  Test Card, MIDI, text, browser, solid, dll.) tidak lagi menampilkan section Transport
+  kosong; legacy block transport non-media di `rebuildInspector` dihapus.
 - **Test:** `tests/clip_graph_test.cpp` (default v5, eksekusi transform node, mirror dua
   arah, skala master/axis, migrasi v4→v5, migrasi graph `rona_nodes`, adopsi transform,
   normalisasi schema lama, migrasi modulasi, pin default + unpin persisten) +
