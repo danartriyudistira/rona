@@ -11,7 +11,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXE=""
 MICRO_EXE=""
-PROJECT="$ROOT/library/projects/Rona Demo V020.rona"
+DEFAULT_PROJECT=""
+for candidate in \
+    "$ROOT/library/projects/Rona Demo V020.rona" \
+    "$ROOT/build-release/bin/64bit/resources/projects/Rona Demo V020.rona" \
+    "$ROOT/build/bin/64bit/resources/projects/Rona Demo V020.rona"; do
+    if [ -f "$candidate" ]; then DEFAULT_PROJECT="$candidate"; break; fi
+done
+PROJECT="${DEFAULT_PROJECT:-$ROOT/library/projects/Rona Demo V020.rona}"
 DURATION=12
 LAYERS="0-3"
 OUT_DIR="$ROOT/artifacts/benchmarks"

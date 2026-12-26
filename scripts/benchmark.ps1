@@ -76,14 +76,18 @@ $live = $null
 if (-not $SkipLive) {
     if (-not $Exe -or -not (Test-Path $Exe)) { throw "rona.exe not found: $Exe" }
     if (-not $Project) {
-        $candidate = Join-Path $repo 'library\projects\Rona Demo V020.rona'
-        if (-not (Test-Path $candidate)) {
-            $candidate = Join-Path $repo 'Project\Rona Demo.rona'
+        $exeDir = Split-Path -Parent $Exe
+        $candidates = @(
+            (Join-Path $exeDir 'resources\projects\Rona Demo V020.rona'),
+            (Join-Path $repo 'library\projects\Rona Demo V020.rona'),
+            (Join-Path $repo 'Project\Rona Demo V020.rona'),
+            (Join-Path $repo 'Project\Rona Demo.rona'),
+            (Join-Path $repo 'library\projects\sparks-particles.rona')
+        )
+        foreach ($candidate in $candidates) {
+            if (Test-Path $candidate) { $Project = $candidate; break }
         }
-        if (-not (Test-Path $candidate)) {
-            $candidate = Join-Path $repo 'library\projects\sparks-particles.rona'
-        }
-        $Project = $candidate
+        if (-not $Project) { $Project = $candidates[0] }
     } elseif (-not [System.IO.Path]::IsPathRooted($Project)) { $Project = Join-Path $repo $Project }
     if (-not (Test-Path $Project)) { throw "Benchmark project not found: $Project" }
 

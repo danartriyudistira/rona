@@ -81,11 +81,17 @@ try {
 
     if (-not $SkipApp) {
         if (-not $Project) {
-            $candidate = Join-Path $repo 'library\projects\Rona Demo V020.rona'
-            if (-not (Test-Path $candidate)) {
-                $candidate = Join-Path $repo 'library\projects\rona-complete-av-demo.rona'
+            $candidates = @(
+                (Join-Path $exeDir 'resources\projects\Rona Demo V020.rona'),
+                (Join-Path $exeDir 'resources\projects\rona-complete-av-demo.rona'),
+                (Join-Path $repo 'library\projects\Rona Demo V020.rona'),
+                (Join-Path $repo 'library\projects\rona-complete-av-demo.rona'),
+                (Join-Path $repo 'Project\Rona Demo V020.rona')
+            )
+            foreach ($candidate in $candidates) {
+                if (Test-Path $candidate) { $Project = $candidate; break }
             }
-            $Project = $candidate
+            if (-not $Project) { $Project = $candidates[0] }
         } elseif (-not [System.IO.Path]::IsPathRooted($Project)) {
             $Project = Join-Path $repo $Project
         }
