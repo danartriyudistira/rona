@@ -1742,6 +1742,8 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
                         const matrix4& ortho) {
     if (!accum || !scratch || !sceneSrc) return;
     if (!ctx->layerSceneTr) ctx->layerSceneTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->layerClipTr) ctx->layerClipTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!ctx->layerMixTr) ctx->layerMixTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 
     gs_texrender_reset(accum);
     if (gs_texrender_begin(accum, w, h)) {
