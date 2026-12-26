@@ -1626,3 +1626,58 @@ TEST_CASE("Transform params normalize legacy schema and migrate transform modula
     CHECK(migrated.isExposed(xformId, "rotation"));
     CHECK_FALSE(ensureClipTransformNode(clip)); // idempotent
 }
+
+TEST_CASE("Transform sliders are pinned by default and user unpinning persists") {
+    // ClipGraph (media) default: canonical transform sliders are exposed immediately.
+    Clip clip = makeMediaClip();
+    REQUIRE(ensureClipGraph(clip));
+    const NodeGraphNode* xform = clipGraphClipTransformNode(clip.clip_graph->graph);
+    REQUIRE(xform != nullptr);
+    const uint32_t xformId = xform->id;
+    for (const char* key : {"pos_x", "pos_y", "scale", "scale_x", "scale_y", "rotation",
+                            "anchor_x", "anchor_y"}) {
+        CHECK(clip.clip_graph->graph.isExposed(xformId, key));
+    }
+    // User unpins one slider in the Node Editor; ensureClipGraph must not re-pin it.
+    clip.clip_graph->graph.setExposed(xformId, "pos_x", false);
+    REQUIRE_FALSE(ensureClipGraph(clip));
+    CHECK_FALSE(clip.clip_graph->graph.isExposed(xformId, "pos_x"));
+    CHECK(clip.clip_graph->graph.isExposed(xformId, "pos_y"));
+    // A source with no Transform node yet (e.g. Test Card dropped into a cell) gets the
+    // node inserted + all sliders pinned on first ensure.
+    Clip card;
+    card.id = 970;
+    card.name = "Test Card";
+    NodeGraph graph;
+    NodeGraphNode testcard;
+    testcard.id = 1;
+    testcard.type = "testcard";
+    if (const NodeTypeSpec* s = findNodeType("testcard")) testcard.params = defaultParams(*s);
+    NodeGraphNode out;
+    out.id = 2;
+    out.type = "output";
+    graph.nodes = {testcard, out};
+    graph.cables = {NodeGraphCable{1, "out", 2, "in"}};
+    card.source = json{{"id", "rona_nodes"},
+                       {"type", "obs"},
+                       {"label", "Test Card"},
+                       {"settings", json{{"graph", graph.toJson()},
+                                         {"width", 1280},
+                                         {"height", 720}}}};
+    REQUIRE(ensureClipTransformNode(card));
+    const NodeGraph built = NodeGraph::fromJson(card.source["settings"]["graph"]);
+    const NodeGraphNode* inserted = clipGraphClipTransformNode(built);
+    REQUIRE(inserted != nullptr);
+    for (const char* key : {"pos_x", "pos_y", "scale", "scale_x", "scale_y", "rotation",
+                            "anchor_x", "anchor_y"}) {
+        CHECK(built.isExposed(inserted->id, key));
+    }
+    // Unpin pos_x, re-run ensure: stays unpinned.
+    NodeGraph unpinned = built;
+    unpinned.setExposed(inserted->id, "pos_x", false);
+    card.source["settings"]["graph"] = unpinned.toJson();
+    REQUIRE_FALSE(ensureClipTransformNode(card));
+    const NodeGraph after = NodeGraph::fromJson(card.source["settings"]["graph"]);
+    CHECK_FALSE(after.isExposed(inserted->id, "pos_x"));
+    CHECK(after.isExposed(inserted->id, "rotation"));
+}

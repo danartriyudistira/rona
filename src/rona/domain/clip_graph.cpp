@@ -1294,6 +1294,23 @@ bool migrateLegacyTransformModulation(Clip& clip, NodeGraph& graph, uint32_t xfo
     }
     return changed;
 }
+
+/// Every source with a Transform node pins its sliders by default so they show up in the
+/// Clip > Parameters panel immediately. Tracked with a node flag so a user can still unpin a
+/// slider in the Node Editor without it coming back on the next inspector rebuild.
+bool ensureDefaultTransformPins(NodeGraph& graph, NodeGraphNode& node) {
+    if (!node.data.is_object()) node.data = json::object();
+    if (node.data.value("clip_pin_defaults", false)) return false;
+    const NodeTypeSpec* spec = findNodeType("transform");
+    if (spec) {
+        for (const NodeParamSpec& param : spec->params) {
+            if (param.type != NodeParamSpec::Type::Float) continue;
+            graph.setExposed(node.id, param.key, true);
+        }
+    }
+    node.data["clip_pin_defaults"] = true;
+    return true;
+}
 } // namespace
 
 bool ensureClipTransformNode(Clip& clip) {
@@ -1311,6 +1328,11 @@ bool ensureClipTransformNode(Clip& clip) {
             applyClipTransformNodeToClip(*node, clip, synced);
             changed = changed || synced;
         }
+        for (NodeGraphNode& node : graph.nodes) {
+            if (!clipGraphNodeIsClipTransform(node)) continue;
+            if (ensureDefaultTransformPins(graph, node)) changed = true;
+            break;
+        }
         return changed;
     }
     NodeGraph graph;
@@ -1325,6 +1347,11 @@ bool ensureClipTransformNode(Clip& clip) {
         bool synced = false;
         applyClipTransformNodeToClip(*node, clip, synced);
         changed = changed || synced;
+    }
+    for (NodeGraphNode& node : graph.nodes) {
+        if (!clipGraphNodeIsClipTransform(node)) continue;
+        if (ensureDefaultTransformPins(graph, node)) changed = true;
+        break;
     }
     if (changed) writeSourceGraph(clip, graph, asString);
     return changed;
@@ -1868,6 +1895,12 @@ ClipGraph makeClipGraphFromClip(const Clip& clip) {
     }
     NodeGraphNode sink = makeNode(outputId, kClipOutputType, 420.0f, 60.0f);
     out.graph.nodes.push_back(std::move(sink));
+    // New default clip graphs pin the Transform sliders so they appear in Clip > Parameters.
+    for (NodeGraphNode& node : out.graph.nodes) {
+        if (!clipGraphNodeIsClipTransform(node)) continue;
+        ensureDefaultTransformPins(out.graph, node);
+        break;
+    }
     return out;
 }
 
@@ -1903,6 +1936,11 @@ bool ensureClipGraph(Clip& clip) {
                                            clip.anchor_y))
             changed = true;
         if (normalizeCanonicalClipTransform(cg.graph)) changed = true;
+        for (NodeGraphNode& node : cg.graph.nodes) {
+            if (!clipGraphNodeIsClipTransform(node)) continue;
+            if (ensureDefaultTransformPins(cg.graph, node)) changed = true;
+            break;
+        }
         if (const NodeGraphNode* xform = clipGraphClipTransformNode(cg.graph)) {
             bool synced = false;
             applyClipTransformNodeToClip(*xform, clip, synced);

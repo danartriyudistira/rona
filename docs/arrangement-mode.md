@@ -194,12 +194,15 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
     (`data["clip_transform"]=true`, `clip_transform_schema=2`).
   - `rona_nodes`: `NodeGraph::createDefault()` = `color_field -> transform -> output`;
     `ensureClipTransformNode` menyisipkan transform sebelum `output` untuk project lama.
-- **Clip parameters dari node:** slider Transform muncul di Clip > **Parameters** setelah
-  user mencentang pin ("Show this parameter in the Clip panel") pada slider di node editor.
-  Mekanisme `graph.exposed` + channel `param/<nodeId>:<key>` dipakai untuk ClipGraph media
-  maupun `rona_nodes` (slider `ModSlider` + modulation). Parameter node: `pos_x`, `pos_y`,
-  `scale` (master multiplier %), `scale_x`, `scale_y` (skala absolut %), `rotation`,
-  `anchor_x`, `anchor_y`. Skala efektif = `scale_x * scale / 100`.
+- **Clip parameters dari node (pin default):** setiap source yang memiliki node Transform
+  otomatis **mencentang (pin) semua slider Transform** sehingga langsung muncul di
+  Clip > **Parameters** — termasuk source yang baru di-drop (mis. Test Card) dan project
+  lama saat dimigrasi. Pin tetap bisa dilepas manual di Node Editor dan tidak akan
+  dipasang ulang (`node.data["clip_pin_defaults"]=true`). Mekanisme `graph.exposed` +
+  channel `param/<nodeId>:<key>` dipakai untuk ClipGraph media maupun `rona_nodes`
+  (slider `ModSlider` + modulation). Parameter node: `pos_x`, `pos_y`, `scale` (master
+  multiplier %), `scale_x`, `scale_y` (skala absolut %), `rotation`, `anchor_x`,
+  `anchor_y`. Skala efektif = `scale_x * scale / 100`.
 - **Renderer (single application):**
   - Clip yang dirender `rona_nodes` (source `rona_nodes` atau ClipGraph dengan node visual):
     transform node dieksekusi di graph renderer; `applyClipBounds` menetralkan transform
@@ -218,5 +221,5 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
   dimigrasikan ke channel `param/<id>:<key>` dan dipin otomatis.
 - **Test:** `tests/clip_graph_test.cpp` (default v5, eksekusi transform node, mirror dua
   arah, skala master/axis, migrasi v4→v5, migrasi graph `rona_nodes`, adopsi transform,
-  normalisasi schema lama, migrasi modulasi) + `tests/core_model_test.cpp`. Total
-  **7943 assertions / 172 test cases**; `ctest` 2/2.
+  normalisasi schema lama, migrasi modulasi, pin default + unpin persisten) +
+  `tests/core_model_test.cpp`. Total **7969 assertions / 173 test cases**; `ctest` 2/2.

@@ -318,7 +318,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 
 - **Penyesuaian pra-rilis (Transform node, 26 Des):** hanya ada satu modul transform, yaitu
   node `transform` di Node Editor (default graph `source -> transform -> output`, ClipGraph
-  v5 + `rona_nodes`). Kartu Transform clip-level dihapus untuk clip ber-node; parameter
-  transform muncul di Clip > Parameters setelah dicentang (pin) pada slider node. Node
+  v5 + `rona_nodes`). Kartu Transform clip-level dihapus untuk clip ber-node; semua slider
+  transform otomatis ter-pin (checkbox aktif) sehingga langsung muncul di Clip > Parameters
+  untuk setiap source yang memiliki Transform node (termasuk Test Card yang baru di-drop);
+  pin tetap bisa dilepas manual. Node
   transform dieksekusi graph renderer (atau dibaca `solveClipTransform` untuk media native)
   sehingga transform diterapkan sekali. Detail kontrak di `docs/arrangement-mode.md` §8.
