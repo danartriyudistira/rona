@@ -67,6 +67,9 @@ struct ModConfig {
     // FFT
     int band = 1; ///< 0 low, 1 mid, 2 high
     float gain = 1.0f;
+    /// Legacy FFT smoothing value kept for project round-trip compatibility. The analyzer
+    /// applies a fixed musical attack/release envelope; the old per-slider Smoothing control
+    /// was removed because it was never consumed by evaluateModulation().
     float smoothing = 0.8f;
 
     // Dashboard

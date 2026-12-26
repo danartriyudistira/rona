@@ -1397,18 +1397,6 @@ void ModSlider::rebuildBody() {
                 });
         addRow(QStringLiteral("Gain"), gain);
 
-        auto* smoothing = new QDoubleSpinBox(this);
-        smoothing->setRange(0.0, 0.99);
-        smoothing->setDecimals(2);
-        smoothing->setSingleStep(0.05);
-        smoothing->setValue(config_.smoothing);
-        connect(smoothing, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this](double value) {
-                    config_.smoothing = static_cast<float>(value);
-                    emitChange();
-                });
-        addRow(QStringLiteral("Smoothing"), smoothing);
-
         auto* meter = new BandMeter(this);
         meter->setLevels(bandLevels_);
         bandMeter_ = meter;

@@ -283,4 +283,20 @@ TEST_CASE("3-band FFT analyzer separates Low, Mid, and High tones") {
         fft.decay(0.5f);
         REQUIRE(fft.bands()[2] < b[2]);
     }
+
+    // analyzeWindow() returns the unsmoothed single-window response (not the attack-smoothed
+    // first frame of the streaming analyzer).
+    {
+        std::vector<float> window(1024, 0.0f);
+        for (size_t i = 0; i < window.size(); ++i) {
+            window[i] = 0.7f * static_cast<float>(
+                                   std::sin(2.0 * 3.14159265358979323846 * 1000.0 * i / kRate));
+        }
+        const auto instant = FftAnalyzer::analyzeWindow(window.data(), kRate);
+        REQUIRE(instant[1] > 0.35f);
+        REQUIRE(instant[0] < instant[1] * 0.5f);
+        REQUIRE(instant[2] < instant[1] * 0.5f);
+        REQUIRE(FftAnalyzer::analyzeWindow(nullptr, kRate) ==
+                std::array<float, 3>{0.0f, 0.0f, 0.0f});
+    }
 }

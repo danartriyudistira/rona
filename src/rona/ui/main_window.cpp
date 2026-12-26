@@ -2710,10 +2710,14 @@ void MainWindow::buildUi() {
     bar->addWidget(fftLabel);
     auto* fftGain = new QSlider(Qt::Horizontal, this);
     fftGain->setRange(0, 200);
-    fftGain->setValue(100);
+    fftGain->setValue(static_cast<int>(std::lround(
+        std::clamp(comp_.reactivity, 0.0f, 2.0f) * 100.0f)));
     fftGain->setFixedSize(78, 20);
-    fftGain->setToolTip(QStringLiteral("FFT modulation gain"));
+    fftGain->setToolTip(QStringLiteral(
+        "FFT modulation gain: scales Clip FFT, Composition FFT and External FFT together"));
     bar->addWidget(fftGain);
+    fftGainSlider_ = fftGain;
+    render::AudioEngine::instance().setFftGain(fftGain->value() / 100.0f);
     connect(fftGain, &QSlider::valueChanged, this, [this](int value) {
         render::AudioEngine::instance().setFftGain(value / 100.0f);
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7532,7 +7536,12 @@ void MainWindow::tick() {
     ModTickState modState;
     {
         auto& engine = render::AudioEngine::instance();
-        std::array<float, 3> compBands = engine.compositionFft();
+        const float fftGain = std::clamp(engine.fftGain(), 0.0f, 2.0f);
+        auto scaleFft = [fftGain](std::array<float, 3> bands) {
+            for (float& b : bands) b = std::clamp(b * fftGain, 0.0f, 1.0f);
+            return bands;
+        };
+        std::array<float, 3> compBands = scaleFft(engine.compositionFft());
         std::array<float, 3> extBands{0.0f, 0.0f, 0.0f};
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         const core::Composition* activeComp = &comp_;
@@ -7547,16 +7556,28 @@ void MainWindow::tick() {
             return std::find(activeClipIds.begin(), activeClipIds.end(), id) !=
                    activeClipIds.end();
         };
+        modState.layerClipFft.assign(activeLayers->size(),
+                                     std::array<float, 3>{0.0f, 0.0f, 0.0f});
         for (size_t l = 0; l < activeLayers->size() && l < activeComp->layers.size(); ++l) {
             const auto& rt = (*activeLayers)[l];
             const core::Clip* slot = render::activeClipFor(*activeComp, rt, l);
             if (!slot) continue;
             activeClipIds.push_back(slot->id);
+            // Fresh engine FFT (0 when silent) merged only with the native OBS probe map —
+            // never with the previous published frame, which used to latch active clips at
+            // their last peak indefinitely between notes.
             std::array<float, 3> cBands = engine.clipFft(slot->id);
-            if (const auto it = mix_.clipFft.find(slot->id); it != mix_.clipFft.end()) {
-                for (int b = 0; b < 3; ++b) cBands[b] = std::max(cBands[b], it->second[b]);
+            {
+                std::lock_guard<std::mutex> nativeLock(mix_.nativeFftMutex);
+                if (const auto nit = mix_.nativeClipFft.find(slot->id);
+                    nit != mix_.nativeClipFft.end()) {
+                    for (int b = 0; b < 3; ++b)
+                        cBands[b] = std::max(cBands[b], nit->second[b]);
+                }
             }
+            cBands = scaleFft(cBands);
             mix_.clipFft[slot->id] = cBands;
+            modState.layerClipFft[l] = cBands;
             const std::string sid = slot->source.value("id", std::string());
             if (platform_sources::isAudioInput(sid)) {
                 for (int b = 0; b < 3; ++b) extBands[b] = std::max(extBands[b], cBands[b]);
@@ -7564,16 +7585,41 @@ void MainWindow::tick() {
             for (int b = 0; b < 3; ++b) compBands[b] = std::max(compBands[b], cBands[b]);
         }
         if (mix_.preview.clip) activeClipIds.push_back(mix_.preview.clip->id);
-        for (auto& [cid, bands] : mix_.clipFft) {
-            if (!isActiveId(cid)) {
-                for (float& b : bands) {
+        for (auto it = mix_.clipFft.begin(); it != mix_.clipFft.end();) {
+            if (!isActiveId(it->first)) {
+                bool alive = false;
+                for (float& b : it->second) {
                     b *= 0.80f;
                     if (b < 0.002f) b = 0.0f;
+                    else alive = true;
+                }
+                if (!alive) {
+                    it = mix_.clipFft.erase(it);
+                    continue;
                 }
             }
+            ++it;
         }
-        if (extBands[0] == 0.0f && extBands[1] == 0.0f && extBands[2] == 0.0f)
-            extBands = compBands;
+        {
+            std::lock_guard<std::mutex> nativeLock(mix_.nativeFftMutex);
+            for (auto it = mix_.nativeClipFft.begin(); it != mix_.nativeClipFft.end();) {
+                if (!isActiveId(it->first)) {
+                    bool alive = false;
+                    for (float& b : it->second) {
+                        b *= 0.80f;
+                        if (b < 0.002f) b = 0.0f;
+                        else alive = true;
+                    }
+                    if (!alive) {
+                        it = mix_.nativeClipFft.erase(it);
+                        continue;
+                    }
+                }
+                ++it;
+            }
+        }
+        // External FFT is strictly the active Audio Input clip capture; when no audio input
+        // is playing/silent it stays at zero instead of silently mirroring the composition.
         mix_.compositionFft = compBands;
         mix_.externalFft = extBands;
 
@@ -8451,7 +8497,13 @@ void MainWindow::updateClipModulation(const ModTickState& state) {
     }
     if (layerPanel_ && state.layer && layerPanel_->isVisible()) {
         core::ModContext layerCtx = context;
-        layerCtx.clipFft = state.compFft;
+        // Match the renderer: Layer effects read Clip FFT from the active clip on that
+        // layer (zero when the layer has no active clip), not from the composition bus.
+        layerCtx.clipFft =
+            selectedLayer_ >= 0 &&
+                    static_cast<size_t>(selectedLayer_) < state.layerClipFft.size()
+                ? state.layerClipFft[static_cast<size_t>(selectedLayer_)]
+                : std::array<float, 3>{0.0f, 0.0f, 0.0f};
         updateEffectSlidersIn(layerPanel_, state.layer->effects, layerCtx, 0);
     }
 
@@ -12186,7 +12238,20 @@ void MainWindow::resetProject() {
         mix_.compositionFft = {0.0f, 0.0f, 0.0f};
         mix_.externalFft = {0.0f, 0.0f, 0.0f};
         mix_.clipFft.clear();
+        {
+            std::lock_guard<std::mutex> nativeLock(mix_.nativeFftMutex);
+            mix_.nativeClipFft.clear();
+        }
         render::clearExternalPlayheads();
+    }
+    {
+        const float reactivity = std::clamp(comp_.reactivity, 0.0f, 2.0f);
+        render::AudioEngine::instance().setFftGain(reactivity);
+        if (fftGainSlider_) {
+            const QSignalBlocker block(fftGainSlider_);
+            fftGainSlider_->setValue(
+                static_cast<int>(std::lround(reactivity * 100.0f)));
+        }
     }
     rebuildDeckBar();
     refreshDashboardPanel();
@@ -12370,6 +12435,10 @@ void MainWindow::openProjectPath(const QString& path) {
         mix_.compositionFft = {0.0f, 0.0f, 0.0f};
         mix_.externalFft = {0.0f, 0.0f, 0.0f};
         mix_.clipFft.clear();
+        {
+            std::lock_guard<std::mutex> nativeLock(mix_.nativeFftMutex);
+            mix_.nativeClipFft.clear();
+        }
         mix_.activeColumn = -1;
         mix_.queuedColumn = -1;
         selectedLayer_ = -1;
@@ -12377,6 +12446,15 @@ void MainWindow::openProjectPath(const QString& path) {
         errorColumn_.assign(comp_.layers.size(), std::nullopt);
         previewCell_.reset();
         lastCell_.reset();
+    }
+    {
+        const float reactivity = std::clamp(comp_.reactivity, 0.0f, 2.0f);
+        render::AudioEngine::instance().setFftGain(reactivity);
+        if (fftGainSlider_) {
+            const QSignalBlocker block(fftGainSlider_);
+            fftGainSlider_->setValue(
+                static_cast<int>(std::lround(reactivity * 100.0f)));
+        }
     }
 
     ++proxyToken_;

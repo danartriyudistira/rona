@@ -1125,6 +1125,7 @@ private:
                         std::max(0.0, voice->delayRemaining - blockSeconds);
                 voice->lastProduced = 0.0;
                 voice->lastPeak = 0.0;
+                voice->fft.decay(0.75f);
                 continue;
             }
 
@@ -1132,12 +1133,16 @@ private:
             // would repeat one grain forever, which sounds like a continuous tone.
             if (voice->clock.velocity() == 0.0) {
                 voice->lastProduced = 0.0;
+                voice->fft.decay(0.75f);
                 continue;
             }
 
             const int produced =
                 voice->stretch->render(voiceL, voiceR, frames);
-            if (produced <= 0) continue;
+            if (produced <= 0) {
+                voice->fft.decay(0.75f);
+                continue;
+            }
 
             const float baseGain = voice->volume * scene.master;
             const float basePan = std::clamp(voice->pan, -1.0f, 1.0f);
@@ -1288,8 +1293,10 @@ private:
             mixR[i] = std::clamp(mixR[i], -1.0f, 1.0f);
             peak = std::max(peak, std::max(std::fabs(mixL[i]), std::fabs(mixR[i])));
         }
-        const float fftGain = std::clamp(fftGain_.load(std::memory_order_relaxed), 0.0f, 2.0f);
-        compFftAnalyzer_.pushStereoPlanar(mixL, mixR, frames, fftGain);
+        // Raw bus FFT (0..1); the UI applies the shared FFT GAIN to every FFT source
+        // (composition bus, clip engine/probe and external input) so the control is
+        // consistent across all three modulation modes.
+        compFftAnalyzer_.pushStereoPlanar(mixL, mixR, frames, 1.0f);
         const auto compBands = compFftAnalyzer_.bands();
         for (int b = 0; b < 3; ++b)
             compFft_[b].store(compBands[b], std::memory_order_relaxed);

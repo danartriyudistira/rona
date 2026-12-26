@@ -184,8 +184,15 @@ void FftAnalyzer::computeFrame() {
 std::array<float, 3> FftAnalyzer::analyzeWindow(const float* window1024, int sampleRate) {
     if (!window1024) return {0.0f, 0.0f, 0.0f};
     FftAnalyzer analyzer(sampleRate);
-    analyzer.pushMono(window1024, kFftSize, 1.0f);
-    return analyzer.bands();
+    if (!analyzer.setup_ || !analyzer.alignedIn_ || !analyzer.alignedOut_ ||
+        !analyzer.alignedWork_) {
+        return {0.0f, 0.0f, 0.0f};
+    }
+    for (int i = 0; i < kFftSize; ++i)
+        analyzer.alignedIn_[i] = window1024[i] * analyzer.hann_[i];
+    pffft_transform_ordered(analyzer.setup_, analyzer.alignedIn_, analyzer.alignedOut_,
+                            analyzer.alignedWork_, PFFFT_FORWARD);
+    return computeBandsFromSpectrum(analyzer.alignedOut_, analyzer.sampleRate_);
 }
 
 } // namespace rona::media

@@ -6,9 +6,10 @@ struct PFFFT_Setup;
 
 namespace rona::media {
 
-/// Real-time 3-band FFT analyzer (Low: ~23–250 Hz, Mid: ~250–2500 Hz, High: ~2500–16000 Hz)
-/// built on PFFFT with a 1024-sample Hann window and asymmetric attack/release envelope
-/// smoothing. Used for Clip FFT, Composition FFT and External FFT modulation.
+/// Real-time 3-band FFT analyzer (bin spacing 46.875 Hz at 48 kHz: Low 46.9–234.4 Hz,
+/// Mid 281.3–2484.4 Hz, High 2531.3–16500 Hz) built on PFFFT with a 1024-sample Hann
+/// window and asymmetric attack/release envelope smoothing. Used for Clip FFT,
+/// Composition FFT and External FFT modulation.
 class FftAnalyzer {
 public:
     static constexpr int kFftSize = 1024;
@@ -39,7 +40,8 @@ public:
     /// Normalized 0..1 levels for [0]=Low, [1]=Mid, [2]=High.
     std::array<float, 3> bands() const { return bands_; }
 
-    /// Computes instantaneous unsmoothed 3-band levels from a single 1024-sample window.
+    /// Computes instantaneous unsmoothed 3-band levels directly from one 1024-sample window
+    /// (no attack/release smoothing; applies the same Hann window and band mapping).
     static std::array<float, 3> analyzeWindow(const float* window1024, int sampleRate = 48000);
 
 private:

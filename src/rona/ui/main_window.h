@@ -290,7 +290,9 @@ private:
         float crossfaderPhase = 0.5f;
         std::array<float, 3> compFft{};
         std::array<float, 3> extFft{};
-        std::array<float, 3> clipFft{};
+        std::array<float, 3> clipFft{}; ///< selected clip's FFT (matches clip effect/transform)
+        /// Active clip FFT per layer (matches the renderer's layer-effect Clip FFT input).
+        std::vector<std::array<float, 3>> layerClipFft;
         double activeSince = -1.0;
         const core::Clip* clip = nullptr;
         const core::Layer* layer = nullptr;
@@ -479,6 +481,7 @@ private:
     QComboBox* quantiseBox_ = nullptr;
     QComboBox* addLayerBox_ = nullptr;
     QSlider* masterSlider_ = nullptr;
+    QSlider* fftGainSlider_ = nullptr;
     QLabel* status_ = nullptr;
     QString statusNotice_;
     double statusNoticeUntil_ = 0.0;

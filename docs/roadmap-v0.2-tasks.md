@@ -367,3 +367,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   memiliki suara berbeda; saat clip tanpa envelope aktif, config instrumen layer dikembalikan
   ke nilai dasar. Slider macro yang ter-automasi menampilkan nilai berjalan dan di-lock selama
   envelope aktif. Test 8337 assertions / 178 test cases.
+
+- **Audit & perbaikan FFT (26 Des):** (1) Clip FFT tidak lagi lengket pada clip aktif:
+  peta native probe OBS dipisah (`MixState::nativeClipFft` + `nativeFftMutex`, audio callback
+  tidak lagi memegang `mix_.mutex`), tick hanya menggabungkan FFT engine fresh + native probe
+  (tanpa `max` dengan frame sebelumnya), menganalisa ulang decay/erase map, dan analyzer voice
+  media/synth men-decay saat pause/delay/silence; (2) External FFT tidak lagi fallback ke
+  Composition FFT saat tidak ada audio input clip/hening — tetap `0`; (3) FFT GAIN sekarang
+  diskalakan seragam ke Clip/Composition/Externalants di tick setelah analyzer bus raw, dan
+  nilainya dipulihkan dari `comp_.reactivity` saat buka project/reset + slider tersinkron;
+  (4) UI Layer Effect Clip FFT memakai FFT clip aktif layer (sama dengan renderer), bukan
+  composition FFT; (5) kontrol Smoothing FFT yang mati dihapus dari UI (field tetap
+  diserialisasi untuk kompatibilitas); (6) `FftAnalyzer::analyzeWindow()` kini benar-benar
+  unsmoothed dan komentar rentang band diperbaiki (Low 46.9–234.4 Hz, Mid 281–2484 Hz,
+  High 2531–16500 Hz). Test 8341 assertions / 178 test cases.

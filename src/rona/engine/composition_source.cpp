@@ -89,8 +89,8 @@ void onNativeAudioCapture(void* param, obs_source_t* source, const struct audio_
         bands = probe->analyzer.bands();
     }
     if (g_mix && probe->clipId != 0) {
-        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
-        g_mix->clipFft[probe->clipId] = bands;
+        std::lock_guard<std::mutex> lock(g_mix->nativeFftMutex);
+        g_mix->nativeClipFft[probe->clipId] = bands;
     }
 }
 

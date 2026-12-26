@@ -186,6 +186,12 @@ struct MixState {
     std::array<float, 3> compositionFft{0.0f, 0.0f, 0.0f};
     std::array<float, 3> externalFft{0.0f, 0.0f, 0.0f};
     std::unordered_map<uint64_t, std::array<float, 3>> clipFft;
+    /// Native OBS audio-capture probe bands, keyed by clip id. Kept separate from the
+    /// UI-published `clipFft` map so engine FFT values can fall back to zero cleanly instead
+    /// of being latched by max() against the previous frame. Guarded by its own mutex so the
+    /// OBS audio callback never blocks on the UI render-state mutex.
+    std::mutex nativeFftMutex;
+    std::unordered_map<uint64_t, std::array<float, 3>> nativeClipFft;
 
     std::recursive_mutex mutex;
 };

@@ -144,6 +144,7 @@ void resetLayerVoice(LayerVoiceRuntime& voice) {
     voice.silentBlocks = 100;
     voice.externalMidiLookaheadValid = false;
     voice.rampInit = false;
+    if (voice.fft) voice.fft->reset();
 }
 
 struct PreparedInstrumentConfigs {
@@ -1320,6 +1321,7 @@ int LayerSynthEngine::renderBlock(
         if (mediaStem == nullptr && tr.instrument.kind != "vst" &&
             d.sampleMidiScratch.empty() && voice.silentBlocks > 32 &&
             !clipMacroAutomationActive) {
+            if (voice.fft) voice.fft->decay(0.75f);
             continue;
         }
 
@@ -1497,6 +1499,10 @@ int LayerSynthEngine::renderBlock(
             if (!voice.fft) voice.fft = std::make_unique<media::FftAnalyzer>(d.sampleRate);
             voice.fft->pushStereoPlanar(d.trackL.data(), d.trackR.data(), nFrames, totalGain);
             outClipFft.emplace_back(tr.activeClipId, voice.fft->bands());
+        } else if (voice.fft) {
+            // Keep the analyzer's release envelope moving toward zero while the track is
+            // silent so the next note does not inherit a stale peak.
+            voice.fft->decay(0.75f);
         }
     }
 
