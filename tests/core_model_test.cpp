@@ -1925,7 +1925,7 @@ TEST_CASE("drop_shadow effect and node are registered") {
     REQUIRE(node->inputs[0].type == NodePortType::Texture);
     REQUIRE(node->outputs.size() == 1);
     REQUIRE(node->outputs[0].type == NodePortType::Texture);
-    REQUIRE(node->params.size() == 7);
+    REQUIRE(node->params.size() == 8); // 7 shadow params + generic Alpha
     // Float params are also exposed as modulation inputs on visual nodes.
     bool hasBlurInput = false;
     for (const NodePortSpec& port : node->inputs)
@@ -2824,7 +2824,7 @@ TEST_CASE("text node carries text, font and motion parameters") {
     REQUIRE(spec->label == "Text");
     for (const NodePortSpec& port : spec->inputs)
         REQUIRE(port.type == NodePortType::Float);
-    REQUIRE(spec->inputs.size() == 7);
+    REQUIRE(spec->inputs.size() == 8); // 7 float params + generic Alpha
     REQUIRE(spec->outputs.size() == 1);
     REQUIRE(spec->outputs[0].type == NodePortType::Texture);
 
@@ -3139,7 +3139,8 @@ TEST_CASE("image node feeds pictures into the graph") {
     const NodeTypeSpec* spec = findNodeType("image");
     REQUIRE(spec != nullptr);
     REQUIRE(spec->domain == NodeDomain::Visual);
-    REQUIRE(spec->inputs.empty());
+    REQUIRE(spec->inputs.size() == 1); // generic Alpha modulation input
+    REQUIRE(spec->inputs[0].name == "alpha");
     REQUIRE(spec->outputs.size() == 1);
     REQUIRE(spec->outputs[0].type == NodePortType::Texture);
 
@@ -3175,7 +3176,7 @@ TEST_CASE("particle morph node exposes the module parameters") {
     const NodeTypeSpec* spec = findNodeType("particle_morph");
     REQUIRE(spec != nullptr);
     REQUIRE(spec->domain == NodeDomain::Visual);
-    REQUIRE(spec->inputs.size() == 13);
+    REQUIRE(spec->inputs.size() == 14);
     REQUIRE(spec->inputs[0].name == "a");
     REQUIRE(spec->inputs[0].type == NodePortType::Texture);
     REQUIRE(spec->inputs[1].name == "b");
@@ -3406,8 +3407,9 @@ TEST_CASE("column trigger honours the layer never-ignore override") {
 TEST_CASE("in-graph Float parameter ports compile LFO/Envelope cables and mark graph animated") {
     const NodeTypeSpec* shapeSpec = findNodeType("shape");
     REQUIRE(shapeSpec != nullptr);
-    REQUIRE(shapeSpec->inputs.size() == 1);
+    REQUIRE(shapeSpec->inputs.size() == 2);
     REQUIRE(shapeSpec->inputs[0].name == "size");
+    REQUIRE(shapeSpec->inputs[1].name == "alpha");
     REQUIRE(shapeSpec->inputs[0].type == NodePortType::Float);
 
     const NodeTypeSpec* transformSpec = findNodeType("transform");
@@ -5990,7 +5992,7 @@ TEST_CASE("container nested graph round-trips with bounds flags and recursive id
     NodeGraphNode leafNode;
     leafNode.id = 40;
     leafNode.type = "solid";
-    leafNode.params = json{{"color", "#FF00AA"}};
+    leafNode.params = json{{"color", "#FF00AA"}, {"alpha", 1.0f}};
     leaf.nodes.push_back(leafNode);
 
     NodeGraphNode nested;
@@ -6015,7 +6017,7 @@ TEST_CASE("container nested graph round-trips with bounds flags and recursive id
     NodeGraphNode solid;
     solid.id = 11;
     solid.type = "solid";
-    solid.params = json{{"color", "#112233"}};
+    solid.params = json{{"color", "#112233"}, {"alpha", 1.0f}};
     child.nodes = {solid, transform, nested};
     child.cables = {NodeGraphCable{11, "out", 10, "in"}};
     child.view = NodeGraphView{12.0f, -8.0f, 1.25f};
@@ -6026,7 +6028,7 @@ TEST_CASE("container nested graph round-trips with bounds flags and recursive id
     source.type = "solid";
     source.x = 20.0f;
     source.y = 40.0f;
-    source.params = json{{"color", "#80FFD2"}};
+    source.params = json{{"color", "#80FFD2"}, {"alpha", 1.0f}};
     NodeGraphNode container;
     container.id = 3;
     container.type = "container";

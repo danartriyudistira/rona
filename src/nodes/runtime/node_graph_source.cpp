@@ -2449,9 +2449,14 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             if (output.isNull() || output.width() != width || output.height() != height) {
                 output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
             }
+            const bool strobeOpaqueBackground =
+                node.type == "strobe" &&
+                clamp(evalParam("background_opacity", 1.0f), 0.0f, 1.0f) >= 0.999f;
             if (node.type != "solid" && node.type != "gradient" &&
                 node.type != "checker" && node.type != "color_field" &&
                 node.type != "strobe") {
+                output.fill(Qt::transparent);
+            } else if (node.type == "strobe" && !strobeOpaqueBackground) {
                 output.fill(Qt::transparent);
             }
             QPainter painter(&output);
@@ -4392,6 +4397,32 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
 
         pool.nodeOutputs[index] = producedPtr ? producedPtr : &pool.emptyImage;
         lastVisualPtr = pool.nodeOutputs[index];
+        // Generic Alpha parameter for all visual modules without a dedicated opacity
+        // control: multiply the node's output alpha (premultiplied RGBA) by `alpha`.
+        if (producedPtr && spec && spec->domain == core::NodeDomain::Visual &&
+            node.type != "output" && node.type != "clip_output") {
+            const float alpha = clamp(evalParam("alpha", 1.0f), 0.0f, 1.0f);
+            if (alpha < 0.9995f) {
+                QImage& slot = pool.slotImages[index];
+                if (producedPtr != &slot) slot = producedPtr->copy();
+                if (slot.format() != QImage::Format_ARGB32_Premultiplied)
+                    slot = slot.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                for (int y = 0; y < slot.height(); ++y) {
+                    QRgb* line = reinterpret_cast<QRgb*>(slot.scanLine(y));
+                    for (int x = 0; x < slot.width(); ++x) {
+                        const QRgb px = line[x];
+                        line[x] = qRgba(
+                            static_cast<int>(std::lround(qRed(px) * alpha)),
+                            static_cast<int>(std::lround(qGreen(px) * alpha)),
+                            static_cast<int>(std::lround(qBlue(px) * alpha)),
+                            static_cast<int>(std::lround(qAlpha(px) * alpha)));
+                    }
+                }
+                producedPtr = &slot;
+                pool.nodeOutputs[index] = producedPtr;
+                lastVisualPtr = producedPtr;
+            }
+        }
         if (step.cacheable && nodeCacheAllowed && producedPtr) {
             pool.nodeCacheValid[index] = 1;
             pool.nodeCacheExternal[index] =

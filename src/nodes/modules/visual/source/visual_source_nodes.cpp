@@ -233,7 +233,8 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("division", "Beats per flash", 1.0f, 16.0f, 1.0f),
          floatParam("duty", "Duty", 0.05f, 0.95f, 0.25f),
          floatParam("fade", "Softness", 0.0f, 1.0f, 0.15f),
-         boolParam("invert", "Invert", false)}));
+         boolParam("invert", "Invert", false),
+         floatParam("background_opacity", "Background Alpha", 0.0f, 1.0f, 1.0f)}));
 
     // Native real-time spectrum analyzer inspired by the audioMotion-analyzer feature set
     // (octave/log bands, dB scale, smoothing, peak hold, LED bars, mirror, radial, gradients).

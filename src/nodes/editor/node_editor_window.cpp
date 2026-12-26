@@ -1083,52 +1083,7 @@ public:
     }
     void notify() { syncView(); changed(); }
     void refresh() { update(); }
-    /// Interactive node insertion helpers (palette / toolbar add). These let a newly added
-    /// node join the active visual chain immediately instead of sitting disconnected.
-    int selectedCableIndex() const { return selectedCable_; }
-    bool insertNodeOnSelectedCable(int nodeIndex) {
-        return insertNodeOnCable(nodeIndex, selectedCable_);
-    }
-    bool insertNodeOnCableAt(int nodeIndex, int cableIndex) {
-        return insertNodeOnCable(nodeIndex, cableIndex);
-    }
-    bool connectNewGeneratorToOutput(uint32_t nodeId, const std::string& outputPort) {
-        for (int i = 0; i < static_cast<int>(graph_.nodes.size()); ++i) {
-            if (graph_.nodes[static_cast<size_t>(i)].id == nodeId) continue;
-        }
-        core::NodeGraphNode* output = nullptr;
-        for (core::NodeGraphNode& candidate : graph_.nodes) {
-            if (candidate.type == "output") {
-                output = &candidate;
-                break;
-            }
-        }
-        if (!output) {
-            for (core::NodeGraphNode& candidate : graph_.nodes) {
-                if (candidate.type == "clip_output") {
-                    output = &candidate;
-                    break;
-                }
-            }
-        }
-        if (!output || output->id == nodeId) return false;
-        const char* visualPort = output->type == "clip_output" ? "video" : "in";
-        const uint32_t outputId = output->id;
-        std::string port = visualPort;
-        graph_.cables.erase(
-            std::remove_if(graph_.cables.begin(), graph_.cables.end(),
-                           [&](const core::NodeGraphCable& c) {
-                               if (c.to != outputId) return false;
-                               if (c.to_port == "video" || c.to_port == "in") {
-                                   port = c.to_port;
-                                   return true;
-                               }
-                               return false;
-                           }),
-            graph_.cables.end());
-        graph_.cables.push_back(core::NodeGraphCable{nodeId, outputPort, outputId, port});
-        return true;
-    }
+
     void saveViewport() { syncView(); changed(); }
     void deleteSelectedNodes() { deleteSelected(); }
     void frameAllNodes() { frameAll(); }
@@ -7616,7 +7571,7 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
     });
     canvas_->setOnSelection([this] { refreshNodePanel(); });
     canvas_->setOnAddNode(
-        [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos, true); });
+        [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); });
     canvas_->setOnOpenPalette([this](const QPointF& pos) { openPalette(pos, QString()); });
     canvas_->setOnOpen3DEditor([this](const std::string& type, uint32_t nodeId) {
         if (type == "camera3d")
@@ -8900,10 +8855,10 @@ void NodeEditorWindow::addNode(const QString& type) {
     // Toolbar fallback: keep the old stagger so repeated Add clicks spread out.
     const QPointF pos(40.0 + static_cast<double>(canvas_->activeGraph().nodes.size() % 5) * 28.0,
                       40.0 + static_cast<double>(canvas_->activeGraph().nodes.size() % 4) * 92.0);
-    addNodeAt(type, pos, true);
+    addNodeAt(type, pos);
 }
 
-void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos, bool autoWire) {
+void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos) {
     const core::NodeTypeSpec* spec = core::findNodeType(type.toStdString());
     if (!spec) return;
     core::NodeGraphNode node;
@@ -8936,79 +8891,6 @@ void NodeEditorWindow::addNodeAt(const QString& type, const QPointF& graphPos, b
                                {"outputs", core::json::array()}};
     const uint32_t newId = node.id;
     canvas_->activeGraph().nodes.push_back(std::move(node));
-    // A new visual source should be immediately visible in the common default graph. Do not
-    // disturb an existing connection if the graph already has an Output input wired.
-    if (type == QStringLiteral("svg")) {
-        uint32_t outputId = 0;
-        for (const auto& candidate : canvas_->activeGraph().nodes)
-            if (candidate.type == "output") outputId = candidate.id;
-        if (outputId != 0) {
-            const bool outputOccupied = std::any_of(
-                canvas_->activeGraph().cables.begin(), canvas_->activeGraph().cables.end(),
-                [outputId](const core::NodeGraphCable& cable) {
-                    return cable.to == outputId && cable.to_port == "in";
-                });
-            if (!outputOccupied)
-                canvas_->activeGraph().cables.push_back(core::NodeGraphCable{newId, "out", outputId, "in"});
-        }
-    }
-    // Interactive palette/toolbar add: wire the new visual node into the active chain so
-    // its effect is immediately visible (previously the node stayed disconnected, so the
-    // output did not change until the user manually re-wired every cable). Test hooks call
-    // addNodeAt with autoWire=false and keep their explicit wiring.
-    if (autoWire) {
-        core::NodeGraph& g = canvas_->activeGraph();
-        const int nodeIndex = static_cast<int>(g.nodes.size()) - 1;
-        core::NodeGraphNode& added = g.nodes.back();
-        const std::vector<core::NodePortSpec> ins = core::nodeInputPorts(added);
-        const std::vector<core::NodePortSpec> outs = core::nodeOutputPorts(added);
-        std::string texIn;
-        std::string texOut;
-        for (const core::NodePortSpec& p : ins)
-            if (p.type == core::NodePortType::Texture) {
-                texIn = p.name;
-                break;
-            }
-        for (const core::NodePortSpec& p : outs)
-            if (p.type == core::NodePortType::Texture) {
-                texOut = p.name;
-                break;
-            }
-        if (!texOut.empty()) {
-            bool wired = false;
-            const int selectedCable = canvas_->selectedCableIndex();
-            if (!texIn.empty() && selectedCable >= 0 &&
-                selectedCable < static_cast<int>(g.cables.size())) {
-                wired = canvas_->insertNodeOnSelectedCable(nodeIndex);
-            }
-            if (!wired && !texIn.empty()) {
-                for (int ci = 0; ci < static_cast<int>(g.cables.size()); ++ci) {
-                    const core::NodeGraphCable& cable = g.cables[static_cast<size_t>(ci)];
-                    const core::NodeGraphNode* to = g.findNode(cable.to);
-                    if (!to) continue;
-                    if (!((to->type == "output" && cable.to_port == "in") ||
-                          (to->type == "clip_output" &&
-                           (cable.to_port == "video" || cable.to_port == "in"))))
-                        continue;
-                    if (canvas_->insertNodeOnCableAt(nodeIndex, ci)) {
-                        wired = true;
-                        break;
-                    }
-                }
-            }
-            if (!wired && texIn.empty()) {
-                // A visual generator (shape/solid/gradient/testcard/...) becomes the new
-                // visible source feeding Output; undo restores the previous chain. Extra
-                // media lanes (media.video / media.audio) keep their explicit wiring.
-                const bool visualGenerator =
-                    added.type.rfind("media.", 0) != 0 &&
-                    added.type.rfind("midi", 0) != 0 && added.type != "clip_output" &&
-                    added.type != "output";
-                if (visualGenerator)
-                    wired = canvas_->connectNewGeneratorToOutput(added.id, texOut);
-            }
-        }
-    }
     canvas_->selectNode(canvas_->activeGraph().nodes.back().id);
     refreshNodePanel();
     canvas_->notify();
@@ -9022,7 +8904,7 @@ void NodeEditorWindow::openPalette(const QPointF& graphPos, const QString& seed)
             return !clipGraphMode_ || nodeAllowedInClipGraph(spec);
         });
         palette_->setCallbacks(
-            [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos, true); },
+            [this](const QString& type, const QPointF& pos) { addNodeAt(type, pos); },
             [this] {
                 if (canvas_) canvas_->setFocus();
             });

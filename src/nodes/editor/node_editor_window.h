@@ -68,7 +68,7 @@ protected:
 
 private:
     void addNode(const QString& type);
-    void addNodeAt(const QString& type, const QPointF& graphPos, bool autoWire = false);
+    void addNodeAt(const QString& type, const QPointF& graphPos);
     void openPalette(const QPointF& graphPos, const QString& seed = QString());
     void deleteSelected();
     void refreshNodePanel();

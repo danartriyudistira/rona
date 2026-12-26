@@ -55,6 +55,20 @@ NodeParamSpec choiceParam(const char* key, const char* label, std::vector<std::s
 NodeTypeSpec visualNode(std::string type, std::string label,
                         std::vector<NodePortSpec> inputs, std::vector<NodePortSpec> outputs,
                         std::vector<NodeParamSpec> params) {
+    // Every visual module without an existing node-level opacity control gets a generic
+    // Alpha slider (0..1). The renderer post-multiplies the node output alpha by it, so any
+    // generator/effect can be faded or made transparent without per-node plumbing.
+    const bool skipAlpha =
+        type == "output" || type == "clip_output" || type == "frame" ||
+        type == "container" || type == "transform" || type == "animation_transform" ||
+        type == "blend" || type == "svg" || type == "media.video" ||
+        type == "media_clip" || type == "switcher";
+    if (!skipAlpha) {
+        bool hasAlpha = false;
+        for (const NodeParamSpec& p : params)
+            if (p.key == "alpha") hasAlpha = true;
+        if (!hasAlpha) params.push_back(floatParam("alpha", "Alpha", 0.0f, 1.0f, 1.0f));
+    }
     for (const NodeParamSpec& p : params) {
         if (p.type != NodeParamSpec::Type::Float) continue;
         bool alreadyPresent = false;
